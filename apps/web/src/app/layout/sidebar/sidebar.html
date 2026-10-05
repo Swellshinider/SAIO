@@ -1,0 +1,67 @@
+<button
+  type="button"
+  class="sidebar__toggle"
+  [attr.aria-label]="(collapsed() ? 'sidebar.expand' : 'sidebar.collapse') | transloco"
+  [attr.aria-expanded]="!collapsed()"
+  (click)="toggle()"
+>
+  <svg viewBox="0 0 24 24" aria-hidden="true">
+    <path [attr.d]="collapsed() ? 'M9 6l6 6-6 6' : 'M15 6l-6 6 6 6'" />
+  </svg>
+</button>
+
+<div class="sidebar__brand">
+  <span class="sidebar__brand-text">SAIO</span>
+</div>
+
+<nav class="sidebar__nav" [attr.aria-label]="'shell.navigation' | transloco">
+  @for (area of areas; track area.path) {
+    <a
+      class="sidebar__link"
+      [routerLink]="'/' + area.path"
+      routerLinkActive="active"
+      ariaCurrentWhenActive="page"
+      [attr.title]="collapsed() ? ('nav.' + area.key | transloco) : null"
+    >
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path [attr.d]="area.icon" /></svg>
+      <span class="sidebar__label">{{ 'nav.' + area.key | transloco }}</span>
+    </a>
+  }
+</nav>
+
+<div class="sidebar__footer">
+  <svg viewBox="0 0 24 24" aria-hidden="true" class="sidebar__globe">
+    <path
+      d="M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z M3 12h18 M12 3a14 14 0 0 1 0 18 14 14 0 0 1 0-18"
+    />
+  </svg>
+  @if (!collapsed()) {
+    <label for="language-select" class="cdk-visually-hidden">{{ 'shell.language' | transloco }}</label>
+    <select id="language-select" (change)="selectLanguage($event)">
+      @for (language of languages; track language.code) {
+        <option [value]="language.code" [selected]="language.code === activeLang()">
+          {{ language.label }}
+        </option>
+      }
+    </select>
+  }
+</div>
+
+@if (!collapsed()) {
+  <!-- Focusable separator: the drag handle on the right border, adjustable with the keyboard. -->
+  <div
+    class="sidebar__resizer"
+    role="separator"
+    aria-orientation="vertical"
+    tabindex="0"
+    [attr.aria-label]="'sidebar.resize' | transloco"
+    [attr.aria-valuemin]="min"
+    [attr.aria-valuemax]="max"
+    [attr.aria-valuenow]="width()"
+    (pointerdown)="startDrag($event)"
+    (pointermove)="drag($event)"
+    (pointerup)="endDrag()"
+    (pointercancel)="endDrag()"
+    (keydown)="resizeWithKeyboard($event)"
+  ></div>
+}

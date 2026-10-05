@@ -1,0 +1,183 @@
+$brand-height: 57px;
+
+:host {
+  position: relative;
+  // Above the page so the toggle, which overlaps the border, is never covered.
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  border-inline-end: 1px solid var(--saio-border);
+  background: var(--saio-surface);
+  transition: width 150ms ease-in-out;
+}
+
+:host(.sidebar--dragging) {
+  transition: none;
+  user-select: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :host {
+    transition: none;
+  }
+}
+
+svg {
+  width: 1.125rem;
+  height: 1.125rem;
+  flex-shrink: 0;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.sidebar {
+  &__brand {
+    display: flex;
+    align-items: center;
+    height: $brand-height;
+    padding: 0 var(--saio-space-4);
+    overflow: hidden;
+    border-bottom: 1px solid var(--saio-border);
+    font-size: var(--saio-text-lg);
+    font-weight: 700;
+    letter-spacing: 0.05em;
+  }
+
+  // Centered on the right border, level with the line under the brand.
+  &__toggle {
+    position: absolute;
+    z-index: 2;
+    top: $brand-height;
+    inset-inline-end: -0.75rem;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 1.5rem;
+    height: 1.5rem;
+    padding: 0;
+    transform: translateY(-50%);
+    border: 1px solid var(--saio-border);
+    border-radius: 50%;
+    background: var(--saio-surface);
+    color: var(--saio-text-muted);
+    cursor: pointer;
+    transition:
+      background 150ms,
+      color 150ms;
+
+    svg {
+      width: 0.875rem;
+      height: 0.875rem;
+    }
+
+    &:hover {
+      background: var(--saio-bg);
+      color: var(--saio-text);
+    }
+  }
+
+  &__nav {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: var(--saio-space-1);
+    padding: var(--saio-space-4) var(--saio-space-2);
+    overflow-x: hidden;
+    overflow-y: auto;
+  }
+
+  &__link {
+    display: flex;
+    align-items: center;
+    gap: var(--saio-space-3);
+    padding: var(--saio-space-2);
+    border-radius: var(--saio-radius-sm);
+    color: var(--saio-text-muted);
+    text-decoration: none;
+    white-space: nowrap;
+    transition:
+      background 150ms,
+      color 150ms;
+
+    &:hover {
+      background: var(--saio-bg);
+      color: var(--saio-text);
+    }
+
+    &.active {
+      background: var(--saio-info-bg);
+      color: var(--saio-info);
+      font-weight: 600;
+    }
+  }
+
+  &__footer {
+    display: flex;
+    align-items: center;
+    gap: var(--saio-space-3);
+    padding: var(--saio-space-3) var(--saio-space-4);
+    border-top: 1px solid var(--saio-border);
+    color: var(--saio-text-muted);
+    font-size: var(--saio-text-sm);
+
+    select {
+      flex: 1;
+      min-width: 0;
+      padding: 0 var(--saio-space-1);
+      border: 1px solid var(--saio-border);
+      border-radius: var(--saio-radius-sm);
+      background: transparent;
+      color: var(--saio-text);
+      font: inherit;
+    }
+  }
+
+  &__resizer {
+    position: absolute;
+    z-index: 1;
+    top: 0;
+    bottom: 0;
+    inset-inline-end: -3px;
+    width: 6px;
+    cursor: col-resize;
+    transition: background-color 150ms;
+
+    &:hover,
+    &:focus-visible {
+      background: var(--saio-primary);
+    }
+  }
+}
+
+// Collapsed rail: icons only. Labels stay in the DOM so every link keeps its name.
+:host(.sidebar--collapsed) {
+  .sidebar__brand {
+    padding: 0;
+  }
+
+  .sidebar__brand-text {
+    @extend %visually-hidden;
+  }
+
+  .sidebar__label {
+    @extend %visually-hidden;
+  }
+
+  .sidebar__footer {
+    justify-content: center;
+    padding-inline: 0;
+  }
+}
+
+%visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

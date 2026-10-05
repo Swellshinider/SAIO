@@ -1,0 +1,45 @@
+import { Approval, Project, Session, WorkflowRun } from './models';
+
+export type ScenarioId =
+  | 'solo'
+  | 'team-admin'
+  | 'team-developer-approver'
+  | 'team-developer'
+  | 'team-reviewer'
+  | 'team-viewer'
+  | 'empty'
+  | 'loading'
+  | 'error';
+
+/** Present only when the implementation is a simulation. The real API reports `null`. */
+export interface SimulationInfo {
+  scenario: ScenarioId;
+  scenarios: readonly ScenarioId[];
+  /** Selects a scenario and reloads the app so every screen starts from it. */
+  selectScenario(id: ScenarioId): void;
+}
+
+/**
+ * The data-access boundary. Components depend on this class only. The real REST client
+ * replaces the mock in `app.config.ts` without screen rewrites. Methods are added as
+ * each area is built; resources map to docs/architecture.md#api.
+ *
+ * Failures reject with an `ApiError` (see models.ts).
+ */
+export abstract class SaioApi {
+  /** `null` for a real backend; set for any simulated implementation. */
+  abstract readonly simulation: SimulationInfo | null;
+
+  /** GET session (actor, organization and project memberships). */
+  abstract getSession(): Promise<Session>;
+  /** GET /projects, limited to what the actor can see. */
+  abstract listProjects(): Promise<Project[]>;
+  /** GET /approvals, limited to projects the actor can see. */
+  abstract listApprovals(): Promise<Approval[]>;
+  /** POST /approvals/{id}/approve (one-time). */
+  abstract approve(id: string): Promise<Approval>;
+  /** POST /approvals/{id}/reject. */
+  abstract reject(id: string, reason: string | null): Promise<Approval>;
+  /** GET /workflow-runs, limited to projects the actor can see. */
+  abstract listWorkflowRuns(): Promise<WorkflowRun[]>;
+}

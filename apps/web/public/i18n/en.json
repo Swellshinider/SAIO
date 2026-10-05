@@ -1,0 +1,127 @@
+{
+  "nav": {
+    "dashboard": "Dashboard",
+    "projects": "Projects",
+    "tasks": "Tasks",
+    "workflows": "Workflows",
+    "agents": "Agents",
+    "providers": "Providers",
+    "approvals": "Approvals",
+    "artifacts": "Artifacts",
+    "audit": "Audit",
+    "team": "Team and account",
+    "notifications": "Notifications",
+    "platform": "Platform"
+  },
+  "shell": {
+    "navigation": "Main navigation",
+    "language": "Language",
+    "signedInAs": "Signed in as {{name}} ({{role}})"
+  },
+  "sidebar": {
+    "collapse": "Collapse sidebar",
+    "expand": "Expand sidebar",
+    "resize": "Resize sidebar"
+  },
+  "simulation": {
+    "title": "Simulation mode.",
+    "description": "This is local mock data. Nothing here calls a backend, a provider or a runner.",
+    "scenario": "Scenario"
+  },
+  "scenarios": {
+    "solo": "Solo developer",
+    "team-admin": "Team: Admin",
+    "team-developer-approver": "Team: Developer who can approve",
+    "team-developer": "Team: Developer",
+    "team-reviewer": "Team: Reviewer",
+    "team-viewer": "Team: Viewer",
+    "empty": "Empty workspace",
+    "loading": "Loading never finishes",
+    "error": "Backend errors"
+  },
+  "roles": {
+    "owner": "Owner",
+    "admin": "Admin",
+    "developer": "Developer",
+    "reviewer": "Reviewer",
+    "viewer": "Viewer"
+  },
+  "placeholder": {
+    "body": "This area is not built yet. It arrives in a later step of the UI phase."
+  },
+  "common": {
+    "loading": "Loading…",
+    "retry": "Try again",
+    "cancel": "Cancel"
+  },
+  "errors": {
+    "PERMISSION_DENIED": "You are not allowed to do this.",
+    "NOT_FOUND": "This item was not found or is no longer available to you.",
+    "CONFLICT": "This item changed in the meantime. The list was refreshed.",
+    "INTERNAL_ERROR": "Something went wrong. Try again.",
+    "reference": "Reference: {{id}}"
+  },
+  "approvals": {
+    "intro": "Human decisions that workflow runs are waiting for.",
+    "simulationNotice": "Decisions on this page are simulated. They change local mock data only and do not run any real operation.",
+    "empty": {
+      "title": "Nothing to approve",
+      "body": "No workflow run is waiting for a decision in the projects you can see."
+    },
+    "pendingCount": "Pending decisions: {{count}}",
+    "runsWaiting": "Workflow runs waiting: {{count}}",
+    "pendingHeading": "Waiting for a decision",
+    "nonePending": "No pending decisions.",
+    "decidedHeading": "Decided",
+    "operations": {
+      "implementation": "Start implementation",
+      "schema_migration": "Run a schema migration",
+      "file_deletion": "Delete files",
+      "network_access": "Use the network",
+      "dependency_install": "Install a dependency",
+      "commit": "Commit changes",
+      "push": "Push a branch",
+      "pull_request": "Create a pull request",
+      "merge": "Merge a pull request",
+      "deployment": "Deploy",
+      "high_risk_command": "Run a high-risk command"
+    },
+    "risk": {
+      "low": "Low risk",
+      "medium": "Medium risk",
+      "high": "High risk",
+      "critical": "Critical risk"
+    },
+    "status": {
+      "pending": "Pending",
+      "approved": "Approved",
+      "rejected": "Denied"
+    },
+    "fields": {
+      "project": "Project",
+      "run": "Workflow run",
+      "requestedBy": "Requested by agent role",
+      "requestedAt": "Requested",
+      "scope": "Permission scope",
+      "resources": "Affected resources"
+    },
+    "persistence": {
+      "one_time": "one time",
+      "persistent": "persistent"
+    },
+    "actions": {
+      "approve": "Approve once",
+      "deny": "Deny",
+      "confirmDeny": "Confirm denial"
+    },
+    "reasonLabel": "Reason (optional)",
+    "restricted": "Your role cannot decide this approval. The backend enforces this; the buttons only reflect it.",
+    "decidedBy": "Decided by {{user}} on {{date}}.",
+    "you": "you",
+    "reason": "Reason: {{reason}}",
+    "simulated": {
+      "approved": "Simulated approval. Only local mock data changed; no backend operation ran.",
+      "rejected": "Simulated denial. Only local mock data changed; no backend operation ran."
+    }
+  }
+}

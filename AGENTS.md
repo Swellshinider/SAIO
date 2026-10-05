@@ -48,6 +48,8 @@ Commands arrive with the component they run, so some do not exist yet.
 | `task stack:up` | Start the full stack with Docker Compose. | Step 3 |
 | `task check` | All checks available in the current phase. | Step 1 |
 
+Available now: `web:dev`, `web:check`, `i18n:validate` and `check`.
+
 Default tests must never need live provider credentials or paid provider calls.
 
 ## Commits and PRs
@@ -70,6 +72,10 @@ apps/
 docs/      architecture, security, development, ADRs
 Taskfile.yml
 ```
+
+Inside `apps/web/src/app`: `core/` (models, the `SaioApi` boundary, permissions, `mock/`),
+`layout/` (shell parts such as the sidebar), `pages/<area>/` (one folder per area) and
+`app.config.ts`, the only file that wires the mock. ESLint rejects mock imports elsewhere. Catalogs are in `apps/web/public/i18n`.
 
 Apps are independently deployable and share no source code. Shared contracts
 (API, events, artifact schemas) are decided at step 2; until then each app owns

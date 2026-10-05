@@ -1,0 +1,42 @@
+version: '3'
+
+tasks:
+  web:install:
+    internal: true
+    dir: apps/web
+    sources:
+      - package.json
+      - pnpm-lock.yaml
+    generates:
+      - node_modules/.modules.yaml
+    cmds:
+      - pnpm install --frozen-lockfile
+
+  web:dev:
+    desc: Run the mocked Angular UI locally, no Docker.
+    dir: apps/web
+    deps: [web:install]
+    cmds:
+      - pnpm start
+
+  web:check:
+    desc: UI unit tests, i18n validator tests, lint and build.
+    dir: apps/web
+    deps: [web:install]
+    cmds:
+      - pnpm test
+      - pnpm i18n:test
+      - pnpm lint
+      - pnpm build
+
+  i18n:validate:
+    desc: Check every key has a real value in en, pt-BR and es.
+    dir: apps/web
+    cmds:
+      - pnpm i18n:validate
+
+  check:
+    desc: Run all checks available in the current phase.
+    cmds:
+      - task: web:check
+      - task: i18n:validate

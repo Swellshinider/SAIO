@@ -1,0 +1,74 @@
+// SAIO design tokens. Components read these CSS custom properties and never
+// hardcode colors, spacing or type. Dark mode follows the system preference.
+
+:root {
+  color-scheme: light dark;
+
+  --saio-font-sans: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --saio-font-mono: ui-monospace, 'Cascadia Code', Consolas, monospace;
+
+  --saio-text-sm: 0.8125rem;
+  --saio-text-md: 0.9375rem;
+  --saio-text-lg: 1.125rem;
+  --saio-text-xl: 1.5rem;
+
+  --saio-space-1: 0.25rem;
+  --saio-space-2: 0.5rem;
+  --saio-space-3: 0.75rem;
+  --saio-space-4: 1rem;
+  --saio-space-6: 1.5rem;
+  --saio-space-8: 2rem;
+
+  --saio-radius: 0.5rem;
+  --saio-radius-sm: 0.25rem;
+
+  // Light palette
+  --saio-bg: #f6f7f9;
+  --saio-surface: #ffffff;
+  --saio-border: #d6dae1;
+  --saio-text: #1b1f27;
+  --saio-text-muted: #566070;
+  --saio-primary: #2447c8;
+  --saio-primary-text: #ffffff;
+  --saio-focus: #2447c8;
+
+  --saio-success: #17663a;
+  --saio-success-bg: #e2f4e9;
+  --saio-warning: #8a5300;
+  --saio-warning-bg: #fdf0d6;
+  --saio-danger: #b3261e;
+  --saio-danger-bg: #fce8e6;
+  --saio-info: #1e5a99;
+  --saio-info-bg: #e3effb;
+
+  // The simulation banner must always stand out from regular content.
+  --saio-sim-bg: #fff3bf;
+  --saio-sim-text: #4a3b00;
+  --saio-sim-border: #d9b400;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --saio-bg: #12151b;
+    --saio-surface: #1b2029;
+    --saio-border: #343c4a;
+    --saio-text: #e8ebf0;
+    --saio-text-muted: #a2acbb;
+    --saio-primary: #7c9bff;
+    --saio-primary-text: #0c1020;
+    --saio-focus: #9db4ff;
+
+    --saio-success: #6fd09a;
+    --saio-success-bg: #153324;
+    --saio-warning: #f0b95a;
+    --saio-warning-bg: #3a2b0f;
+    --saio-danger: #ff8d85;
+    --saio-danger-bg: #401a18;
+    --saio-info: #8fc2f5;
+    --saio-info-bg: #13283f;
+
+    --saio-sim-bg: #4a3b00;
+    --saio-sim-text: #fff3bf;
+    --saio-sim-border: #b38f00;
+  }
+}

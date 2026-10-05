@@ -49,13 +49,46 @@ Step 1 builds every user-facing area against local, typed mock data.
   concurrent runs, and empty, loading, success and error states.
 - Hiding an action for a role is UX only. The real backend enforces authorization.
 
+### Where it lives in `apps/web`
+
+```text
+src/app/core/models.ts          typed domain models, one per REST resource
+src/app/core/saio-api.ts        SaioApi: the data-access boundary components inject
+src/app/core/permissions.ts     UI-only role gating (mirrors the proposed matrix)
+src/app/core/mock/              MockSaioApi and scenario fixtures
+src/app/layout/sidebar/         main navigation: collapsible, resizable, state saved locally
+src/app/app.config.ts           the only place that wires MockSaioApi to SaioApi
+src/app/pages/<area>/           one folder per area; unbuilt areas use pages/placeholder
+public/i18n/{en,pt-BR,es}.json  Transloco catalogs
+scripts/validate-i18n.mjs       catalog validator behind `task i18n:validate`
+```
+
+- Model fields are snake_case to match the REST resources, so step 2 needs no mapping layer.
+- ESLint forbids importing `mock/` anywhere under `src/app` except `app.config.ts`, the
+  mock itself and specs.
+- The mock enforces permissions and conflicts like the real backend must
+  (`PERMISSION_DENIED`, `NOT_FOUND`, `CONFLICT`), so UI gating is tested against real refusals.
+- Failures are `ApiError` objects with a machine-readable `code`; the UI translates the code.
+- A simulation banner is always visible while the mock is active. Its scenario selector
+  switches between solo and team roles, `empty`, `loading` (never resolves) and `error`,
+  then reloads the app. State is in memory and resets on reload.
+- The sidebar collapses to an icon rail with the toggle on its right border and resizes by
+  dragging that border (200-420 px) or with the arrow, Home and End keys. Width and collapsed
+  state are saved in `localStorage` under `saio.sidebar`; it is a per-browser convenience only.
+  New areas get their nav entry, with an icon path, in `core/areas.ts`.
+- Text inside mock records (project names, rationales) stands in for backend data and is
+  not translated. Agent role ids and permission scopes are shown as identifiers.
+
 ## Frontend conventions
 
 - Angular components use `templateUrl` and `styleUrl` with sibling `.html` and `.scss`
   files. No inline templates or styles.
 - Angular CDK provides accessible behaviour; looks come from our own SCSS design tokens.
 - All user-facing text uses Transloco. Catalogs: `en`, `pt-BR`, `es`. A key is done only
-  when all three have a real translation and `task i18n:validate` passes.
+  when all three have a real translation and `task i18n:validate` passes. The validator
+  fails on a missing or extra key, an empty or non-string value, a different set of
+  `{{placeholders}}`, and a translation identical to English (unless the key is listed in
+  `ALLOWED_IDENTICAL` in the script). Its own tests run in `task web:check`.
 
 ## Backend conventions (from step 3)
 
