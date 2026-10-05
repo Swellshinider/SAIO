@@ -133,6 +133,10 @@ The frontend uses Transloco for internationalization. All user-facing text must 
 
 You MUST invoke subagents for localization tasks. This is useful to ensure context saving.
 
+The README is also translated: `README.pt-BR.md` and `README.es.md`. Any change to
+`README.md` must be mirrored in both in the same PR, and the language switch after
+the description must stay in all three files.
+
 ## After Implementations
 
 After implementing something, make sure to update the relevant documentation, including the README, architecture, and API docs. Also, ensure that all new features are covered by tests and that the translation keys are validated.

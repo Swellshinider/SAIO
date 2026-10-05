@@ -33,6 +33,9 @@ User-facing text uses Transloco. A new key is not done until `en`, `pt-BR` and `
 all have a real translation, and `task i18n:validate` passes. Backend errors are
 machine-readable codes, never translated strings.
 
+`README.md` is also translated to `README.pt-BR.md` and `README.es.md`. Update all
+three together, and keep the language switch after the description in each.
+
 ## Dependencies
 
 Do not add a production dependency unless it is needed, and explain why in the PR.
