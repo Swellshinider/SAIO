@@ -1,0 +1,127 @@
+{
+  "nav": {
+    "dashboard": "Panel",
+    "projects": "Proyectos",
+    "tasks": "Tareas",
+    "workflows": "Flujos de trabajo",
+    "agents": "Agentes",
+    "providers": "Proveedores",
+    "approvals": "Aprobaciones",
+    "artifacts": "Artefactos",
+    "audit": "Auditoría",
+    "team": "Equipo y cuenta",
+    "notifications": "Notificaciones",
+    "platform": "Plataforma"
+  },
+  "shell": {
+    "navigation": "Navegación principal",
+    "language": "Idioma",
+    "signedInAs": "Sesión iniciada como {{name}} ({{role}})"
+  },
+  "sidebar": {
+    "collapse": "Contraer barra lateral",
+    "expand": "Expandir barra lateral",
+    "resize": "Cambiar tamaño de la barra lateral"
+  },
+  "simulation": {
+    "title": "Modo de simulación.",
+    "description": "Son datos simulados locales. Nada de aquí llama a un backend, a un proveedor ni a un ejecutor.",
+    "scenario": "Escenario"
+  },
+  "scenarios": {
+    "solo": "Desarrollador individual",
+    "team-admin": "Equipo: Administrador",
+    "team-developer-approver": "Equipo: Desarrollador con permiso de aprobación",
+    "team-developer": "Equipo: Desarrollador",
+    "team-reviewer": "Equipo: Revisor",
+    "team-viewer": "Equipo: Lector",
+    "empty": "Espacio de trabajo vacío",
+    "loading": "La carga nunca termina",
+    "error": "Errores del backend"
+  },
+  "roles": {
+    "owner": "Propietario",
+    "admin": "Administrador",
+    "developer": "Desarrollador",
+    "reviewer": "Revisor",
+    "viewer": "Lector"
+  },
+  "placeholder": {
+    "body": "Esta área aún no está construida. Llegará en un paso posterior de la fase de interfaz."
+  },
+  "common": {
+    "loading": "Cargando…",
+    "retry": "Reintentar",
+    "cancel": "Cancelar"
+  },
+  "errors": {
+    "PERMISSION_DENIED": "No tienes permiso para hacer esto.",
+    "NOT_FOUND": "No se encontró este elemento o ya no está disponible para ti.",
+    "CONFLICT": "Este elemento cambió entretanto. Se actualizó la lista.",
+    "INTERNAL_ERROR": "Algo salió mal. Inténtalo de nuevo.",
+    "reference": "Referencia: {{id}}"
+  },
+  "approvals": {
+    "intro": "Decisiones humanas que esperan las ejecuciones del flujo de trabajo.",
+    "simulationNotice": "Las decisiones de esta página son simuladas. Solo modifican datos simulados locales y no ejecutan ninguna operación real.",
+    "empty": {
+      "title": "Nada que aprobar",
+      "body": "Ninguna ejecución del flujo de trabajo espera una decisión en los proyectos que puedes ver."
+    },
+    "pendingCount": "Decisiones pendientes: {{count}}",
+    "runsWaiting": "Ejecuciones del flujo de trabajo en espera: {{count}}",
+    "pendingHeading": "En espera de una decisión",
+    "nonePending": "No hay decisiones pendientes.",
+    "decidedHeading": "Decididas",
+    "operations": {
+      "implementation": "Iniciar la implementación",
+      "schema_migration": "Ejecutar una migración de esquema",
+      "file_deletion": "Eliminar archivos",
+      "network_access": "Usar la red",
+      "dependency_install": "Instalar una dependencia",
+      "commit": "Confirmar cambios",
+      "push": "Subir una rama",
+      "pull_request": "Crear una solicitud de extracción",
+      "merge": "Fusionar una solicitud de extracción",
+      "deployment": "Desplegar",
+      "high_risk_command": "Ejecutar un comando de alto riesgo"
+    },
+    "risk": {
+      "low": "Riesgo bajo",
+      "medium": "Riesgo medio",
+      "high": "Riesgo alto",
+      "critical": "Riesgo crítico"
+    },
+    "status": {
+      "pending": "Pendiente",
+      "approved": "Aprobada",
+      "rejected": "Denegada"
+    },
+    "fields": {
+      "project": "Proyecto",
+      "run": "Ejecución del flujo de trabajo",
+      "requestedBy": "Solicitada por el rol de agente",
+      "requestedAt": "Solicitada",
+      "scope": "Alcance del permiso",
+      "resources": "Recursos afectados"
+    },
+    "persistence": {
+      "one_time": "una sola vez",
+      "persistent": "persistente"
+    },
+    "actions": {
+      "approve": "Aprobar una vez",
+      "deny": "Denegar",
+      "confirmDeny": "Confirmar denegación"
+    },
+    "reasonLabel": "Motivo (opcional)",
+    "restricted": "Tu rol no puede decidir esta aprobación. El backend lo hace cumplir; los botones solo lo reflejan.",
+    "decidedBy": "Decidida por {{user}} el {{date}}.",
+    "you": "tú",
+    "reason": "Motivo: {{reason}}",
+    "simulated": {
+      "approved": "Aprobación simulada. Solo cambiaron datos simulados locales; no se ejecutó ninguna operación del backend.",
+      "rejected": "Denegación simulada. Solo cambiaron datos simulados locales; no se ejecutó ninguna operación del backend."
+    }
+  }
+}
