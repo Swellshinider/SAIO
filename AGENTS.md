@@ -4,13 +4,51 @@ This document is intended for LLMs and AI-powered coding assistants that are con
 
 This document should be updated whenever there are changes to the architecture, coding standards, or contribution guidelines. It is critical that all AI coding assistants read and understand this document before contributing to the project.
 
+Read the docs before changing code: [`docs/architecture.md`](docs/architecture.md),
+[`docs/security.md`](docs/security.md), [`docs/development.md`](docs/development.md)
+and the decisions in [`docs/adr/`](docs/adr/README.md).
+
+## What SAIO is
+
+A multi-agent software engineering orchestration platform. Agents reason, the
+orchestration engine controls, policies restrict, artifacts communicate, runners
+execute, and humans authorize. It is a workflow engine with an agent runtime,
+not a chain of hardcoded LLM calls.
+
+## Current phase
+
+**Step 1: Angular UI with typed local mock data.** No backend exists yet. The
+order of work is in [ADR-0003](docs/adr/0003-mock-first-implementation-order.md).
+Do not add backend code, live provider calls, or Docker requirements to the UI
+phase. Mocked actions must be identifiable as simulations.
+
 ## Stack
 
-TODO
+- Frontend: Angular, TypeScript, Transloco, Angular CDK, SCSS. Managed with `pnpm`.
+- Backend (from step 3): Python, FastAPI, Pydantic v2, SQLAlchemy 2 + Alembic,
+  PostgreSQL, Redis. Managed with `uv`.
+- Execution: Docker sandboxes and Git worktrees.
+- Contributor commands: [Task](https://taskfile.dev/).
+
+The full list and the reasoning are in [ADR-0001](docs/adr/0001-technology-stack.md).
 
 ## Commands
 
-TODO
+Task is the only command interface. Run `task --list` to discover commands.
+Commands arrive with the component they run, so some do not exist yet.
+
+| Command | Purpose | Arrives with |
+| --- | --- | --- |
+| `task web:dev` | Run the mocked Angular UI locally, no Docker. | Step 1 |
+| `task web:check` | UI tests, lint and build. | Step 1 |
+| `task i18n:validate` | Every key has a real value in `en`, `pt-BR` and `es`. | Step 1 |
+| `task infra:up` | Start PostgreSQL and Redis with Docker Compose. | Step 3 |
+| `task api:dev` | Run the backend against those services. | Step 3 |
+| `task db:migrate` | Apply database migrations. | Step 3 |
+| `task stack:up` | Start the full stack with Docker Compose. | Step 3 |
+| `task check` | All checks available in the current phase. | Step 1 |
+
+Default tests must never need live provider credentials or paid provider calls.
 
 ## Commits and PRs
 
@@ -19,14 +57,66 @@ TODO
   `chore` (for example `fix: keep chat pinned to newest message`).
 - PRs are squash-merged and the title drives the release-note label, so an
   unprefixed title is misfiled under Maintenance.
+- Branch prefixes: `feature/`, `bugfix/`, `docs/`, `refactor/`, `test/`, `chore/`.
+- Details are in [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 ## Where code goes
 
-TODO
+```text
+apps/
+  web/     Angular UI (control and observability surface)
+  api/     Python API and worker (control plane)
+  cli/     future command-line client
+docs/      architecture, security, development, ADRs
+Taskfile.yml
+```
+
+Apps are independently deployable and share no source code. Shared contracts
+(API, events, artifact schemas) are decided at step 2; until then each app owns
+its own types. Backend modules under `apps/api` follow
+[`docs/architecture.md`](docs/architecture.md#backend-modules).
 
 ## Conventions
 
-TODO
+- Follow the patterns already in the repository before adding new ones.
+- Prefer the smallest change that solves the problem. No speculative abstractions.
+- Angular components use `templateUrl` and `styleUrl` with sibling `.html` and
+  `.scss` files. No inline templates or styles.
+- The UI reads data through a replaceable data-access interface. Components never
+  import mock data directly.
+- The frontend is not a security boundary. It may hide actions, but the backend
+  enforces authorization on every operation.
+- Use the Angular CDK for behaviour and our own SCSS design tokens for looks.
+- Python: strong typing, Pydantic models for contracts, one owner per database
+  migration, no schema changes outside migrations.
+- Never commit secrets, `.env` files, or credentials.
+
+## Non-negotiable rules
+
+These bind every contribution.
+
+1. Workflow state is persisted. PostgreSQL is the durable source of truth; Redis
+   is never the sole store. Never reduce the design to hardcoded sequential LLM calls.
+2. Security policy is enforced by runtime and tool boundaries, not by prompts.
+3. Machine-read agent outputs have versioned schemas. Markdown is never the
+   internal protocol.
+4. Planner, Explorer and Reviewer are read-only by default.
+5. Workers run in isolated workspaces. Concurrent workers never share a mutable checkout.
+6. A deterministic test failure cannot be overridden by an LLM.
+7. Rework loops are bounded. Limits end in a blocked or awaiting-decision state.
+8. Secrets are encrypted at rest, referenced not embedded, and redacted in logs.
+9. Provider credentials never reach unrelated agents. Subscription auth uses only
+   provider-supported native mechanisms; native client tokens are never extracted
+   or reused.
+10. Every important action is audited with its human or agent actor.
+11. Base commits are recorded and repository drift is detected.
+12. External side effects are idempotent or reconcilable.
+13. Repository content is untrusted input and cannot override policy.
+14. The backend never trusts frontend authorization state.
+15. Docker is the default isolation, and host escape paths stay closed: no host
+    Docker socket or host filesystem access by default.
+16. Release boundaries such as MVP or V1 are planning decisions and never constrain
+    the architecture.
 
 ## Internationalization
 
@@ -37,7 +127,8 @@ TODO
 
 ## SAIO Localization
 
-We currently support 3 languages.
+We currently support 3 languages: English (`en`), Brazilian Portuguese (`pt-BR`)
+and Spanish (`es`).
 The frontend uses Transloco for internationalization. All user-facing text must be translatable, and new keys must be added to the translation catalogs. The backend error codes are machine-readable and never translated strings.
 
 You MUST invoke subagents for localization tasks. This is useful to ensure context saving.

@@ -1,0 +1,54 @@
+# Contributing to SAIO
+
+Read [`AGENTS.md`](AGENTS.md) and the docs it links before changing code. The
+rules there apply to people and AI assistants alike.
+
+## Workflow
+
+1. Do not work on `main`. Branch with a prefix: `feature/`, `bugfix/`, `docs/`,
+   `refactor/`, `test/` or `chore/`.
+2. Keep the change small and limited to the task. No unrelated refactors.
+3. Run `task check` (and `task i18n:validate` if you touched text) before pushing.
+4. Open a pull request. Do not bypass branch protection or required checks.
+
+## Commits and pull requests
+
+- Subjects use `type(scope): summary`, with `type` one of `feat`, `fix`, `docs`,
+  `perf`, `security`, `ci`, `refactor`, `test`, `chore`.
+- PRs are squash-merged, and the title drives the release-note label.
+- A PR explains the change and the reasoning where it is not obvious. Include a
+  screenshot for UI changes and link related issues.
+
+## Tests
+
+- Cover new behaviour with tests. Start with the narrowest relevant check, then
+  run the wider one.
+- Default tests never need live provider credentials or paid provider calls. Use
+  mocks or recorded fixtures.
+- Do not disable or weaken a failing test to make a change pass.
+
+## Translations
+
+User-facing text uses Transloco. A new key is not done until `en`, `pt-BR` and `es`
+all have a real translation, and `task i18n:validate` passes. Backend errors are
+machine-readable codes, never translated strings.
+
+## Dependencies
+
+Do not add a production dependency unless it is needed, and explain why in the PR.
+Use `pnpm` for the web app and `uv` for the API, and respect the existing lockfiles.
+
+## Architecture decisions
+
+A decision with long-term impact needs an ADR in [`docs/adr/`](docs/adr/README.md).
+Use the template there and add it to the index.
+
+## Security
+
+Never commit secrets, `.env` files or credentials. Report vulnerabilities through
+the repository's private GitHub security advisory reporting, not a public issue.
+
+## License
+
+By contributing you agree that your work is licensed under the
+[AGPL-3.0](LICENSE).
