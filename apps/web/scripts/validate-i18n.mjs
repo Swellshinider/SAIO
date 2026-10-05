@@ -10,7 +10,17 @@ export const LANGUAGES = ['en', 'pt-BR', 'es'];
 // Keys whose translated value may legitimately equal the English one
 // (for example brand names or technical terms). Values with no letters, such as
 // "—" or "{{count}}", are exempt automatically.
-export const ALLOWED_IDENTICAL = new Set([]);
+export const ALLOWED_IDENTICAL = new Set([
+  'workflows.definitionValue',
+  'workflows.costs.tokens',
+  'workflows.agent.model.version',
+  'workflows.agent.context.tokens',
+  'workflows.agent.activity.workspace',
+  'workflows.agent.activity.sandbox',
+  'workflows.diagram.nodeState',
+  'workflows.diagram.columns.status',
+  'workflows.diagram.legendStatus',
+]);
 
 function flatten(obj, prefix = '', out = {}) {
   for (const [k, v] of Object.entries(obj)) {

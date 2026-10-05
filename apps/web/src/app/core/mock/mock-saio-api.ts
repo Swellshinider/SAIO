@@ -1,10 +1,24 @@
 import { Injectable } from '@angular/core';
-import { Approval, ApiError, ApiErrorCode, Project, Session, WorkflowRun } from '../models';
+import {
+  Approval,
+  ApiError,
+  ApiErrorCode,
+  Project,
+  Session,
+  TERMINAL_STATES,
+  WorkflowRun,
+  WorkflowRunCommand,
+  WorkflowRunDetail,
+  WorkflowState,
+} from '../models';
 import { hasPermission } from '../permissions';
 import { SaioApi, ScenarioId, SimulationInfo } from '../saio-api';
-import { buildScenario, ScenarioData } from './scenarios';
+import { buildScenario, eventType, ScenarioData } from './scenarios';
 
 const STORAGE_KEY = 'saio.mock.scenario';
+
+/** States in which the run is idle on purpose, so its nodes stay `waiting` rather than `running`. */
+const WAITING_STATES: readonly WorkflowState[] = ['AWAITING_APPROVAL', 'BLOCKED', 'AWAITING_USER_DECISION'];
 
 const SCENARIOS: readonly ScenarioId[] = [
   'solo',
@@ -78,8 +92,85 @@ export class MockSaioApi extends SaioApi {
 
   listWorkflowRuns(): Promise<WorkflowRun[]> {
     return this.respond(() =>
-      structuredClone(this.visible(this.data.runs, (r) => r.project_id)),
+      this.visible(this.data.runs, (r) => r.project_id).map(
+        (r): WorkflowRun => ({
+          id: r.id,
+          organization_id: r.organization_id,
+          project_id: r.project_id,
+          task_id: r.task_id,
+          workflow_definition_id: r.workflow_definition_id,
+          workflow_definition_version: r.workflow_definition_version,
+          state: r.state,
+          started_at: r.started_at,
+          updated_at: r.updated_at,
+        }),
+      ),
     );
+  }
+
+  getWorkflowRun(id: string): Promise<WorkflowRunDetail> {
+    return this.respond(() => structuredClone(this.findRun(id)));
+  }
+
+  controlWorkflowRun(id: string, command: WorkflowRunCommand): Promise<WorkflowRunDetail> {
+    return this.respond(() => {
+      const run = this.findRun(id);
+      const permission = command === 'cancel' ? 'workflow.cancel' : 'workflow.execute';
+      if (!hasPermission(this.data.session, permission, run.project_id)) {
+        throw apiError('PERMISSION_DENIED');
+      }
+      const last = run.transitions[run.transitions.length - 1];
+      const terminal = TERMINAL_STATES.includes(run.state);
+      if (command === 'resume' ? run.state !== 'PAUSED' : terminal || (command === 'pause' && run.state === 'PAUSED')) {
+        throw apiError('CONFLICT');
+      }
+
+      // Resuming returns to the state the run left when it was paused.
+      const next: WorkflowState =
+        command === 'pause' ? 'PAUSED' : command === 'cancel' ? 'CANCELLED' : (last.previous_state ?? 'CREATED');
+      const stillWaiting = WAITING_STATES.includes(next);
+      const occurred_at = new Date().toISOString();
+      for (const node of run.nodes) {
+        if (command === 'pause' && node.status === 'running') node.status = 'waiting';
+        if (command === 'resume' && node.status === 'waiting' && !stillWaiting) node.status = 'running';
+        if (command === 'cancel' && (node.status === 'running' || node.status === 'waiting')) {
+          node.status = 'skipped';
+        }
+      }
+      if (command === 'cancel') {
+        for (const agentRun of run.agent_runs) {
+          if (agentRun.status === 'running') {
+            agentRun.status = 'cancelled';
+            agentRun.finished_at = occurred_at;
+            if (agentRun.workspace.path) agentRun.workspace.sandbox_status = 'released';
+          }
+        }
+      }
+
+      const correlation_id = `sim-${crypto.randomUUID().slice(0, 8)}`;
+      run.transitions.push({
+        previous_state: run.state,
+        new_state: next,
+        occurred_at,
+        actor: { kind: 'user', id: this.data.session.user.id },
+        reason: null,
+        agent_run_id: null,
+        correlation_id,
+      });
+      run.events.push({ id: `ev-${run.id}-${run.events.length}`, type: eventType(next), occurred_at, agent_run_id: null });
+      run.state = next;
+      run.updated_at = occurred_at;
+      return structuredClone(run);
+    });
+  }
+
+  /** A run in a project the actor cannot read looks the same as a missing one. */
+  private findRun(id: string): WorkflowRunDetail {
+    const run = this.data.runs.find((r) => r.id === id);
+    if (!run || !hasPermission(this.data.session, 'project.read', run.project_id)) {
+      throw apiError('NOT_FOUND');
+    }
+    return run;
   }
 
   approve(id: string): Promise<Approval> {

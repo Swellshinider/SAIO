@@ -123,5 +123,321 @@
       "approved": "Simulated approval. Only local mock data changed; no backend operation ran.",
       "rejected": "Simulated denial. Only local mock data changed; no backend operation ran."
     }
+  },
+  "workflows": {
+    "intro": "Workflow runs in the projects you can see, from triage to pull request.",
+    "agent": {
+      "heading": "Agent details",
+      "empty": {
+        "title": "No node selected.",
+        "body": "Select a node in the diagram or list to see its model, context, tokens, timing and activity.",
+        "keyboard": "Keyboard: press Tab to reach a node, the left and right arrow keys to follow dependencies, and Escape to clear the selection."
+      },
+      "role": "Role:",
+      "noRole": "none (no agent)",
+      "type": "Type:",
+      "clear": "Clear selection",
+      "failure": {
+        "title": "Failure",
+        "category": "Category",
+        "recovery": "Recovery"
+      },
+      "blocked": {
+        "title": "Blocked",
+        "body": "Skipped because {{node}} failed. Fix and retry it to unblock this step."
+      },
+      "model": {
+        "title": "Model and provider",
+        "provider": "Provider",
+        "model": "Model",
+        "authMethod": "Auth method",
+        "profile": "Agent profile",
+        "version": "v{{version}}"
+      },
+      "noAgent": {
+        "human_approval": "No agent. A person decides.",
+        "test_pipeline": "No agent. Runs deterministic commands in the isolated workspace.",
+        "review_pipeline": "No single agent. Reviewer agents start after tests pass and report their own context and cost.",
+        "source_control": "No agent. Performs a source-control action through the project integration.",
+        "other": "No agent runs this step."
+      },
+      "notStarted": "Not started - no agent run yet.",
+      "context": {
+        "title": "Context",
+        "window": "Context window",
+        "used": "Context used",
+        "remaining": "Remaining",
+        "tokens": "{{value}} tokens",
+        "barLabel": "Context used {{used}} of {{window}} tokens ({{percent}}%). System instructions {{system}}, repository context {{repository}}, tool results {{tools}}, conversation {{conversation}}.",
+        "segments": {
+          "system_instructions": "System instructions",
+          "repository_context": "Repository context",
+          "tool_results": "Tool results",
+          "conversation": "Conversation"
+        }
+      },
+      "level": {
+        "ok": "{{percent}}% - healthy",
+        "warn": "{{percent}}% - near limit",
+        "crit": "{{percent}}% - critical"
+      },
+      "tokens": {
+        "title": "Tokens and cost",
+        "input": "Input (uncached)",
+        "output": "Output",
+        "cached": "Cached reads",
+        "total": "Total (input + output)",
+        "estimated": "Estimated cost",
+        "actual": "Actual cost",
+        "actualSoFar": "Actual so far",
+        "unavailable": "Not available",
+        "notReported": "Not reported by the provider (native subscription)",
+        "tokenShare": "Token budget share",
+        "costShare": "Cost budget share",
+        "shareOf": "{{percent}} of {{max}}"
+      },
+      "timing": {
+        "title": "Timing",
+        "queued": "Queued",
+        "started": "Started",
+        "finished": "Finished",
+        "runningSince": "Running since {{time}}",
+        "duration": "Duration",
+        "attempt": "Attempt",
+        "attemptValue": "{{attempt}} of {{max}}",
+        "retried": "(retried)"
+      },
+      "activity": {
+        "title": "Activity",
+        "toolCalls": "Tool calls",
+        "filesRead": "Files read",
+        "filesWritten": "Files written",
+        "commands": "Commands executed",
+        "showing": "Showing {{shown}} most recent of {{total}}.",
+        "artifacts": "Artifacts created",
+        "noArtifacts": "None yet.",
+        "workspace": "Workspace",
+        "noWorkspace": "None",
+        "sandbox": "Sandbox",
+        "sandboxStatus": {
+          "not_started": "Not started",
+          "active": "Active",
+          "released": "Released",
+          "not_required": "Not required"
+        }
+      },
+      "deps": {
+        "title": "Dependencies",
+        "dependsOn": "Depends on",
+        "unblocks": "Unblocks",
+        "noneEntry": "Nothing. This is an entry node.",
+        "noneFinal": "Nothing. This is the final step.",
+        "select": "Select {{id}}, {{status}}"
+      }
+    },
+    "simulationNotice": "Commands on this page are simulated. They change local mock data only and do not run any real operation.",
+    "back": "All workflow runs",
+    "runTitle": "Workflow run {{id}}",
+    "empty": {
+      "title": "No workflow runs",
+      "body": "No workflow run exists in the projects you can see."
+    },
+    "activeCount": "Active runs: {{count}}",
+    "activeHeading": "Active",
+    "noneActive": "No active runs.",
+    "finishedHeading": "Finished",
+    "definitionValue": "{{id}} v{{version}}",
+    "fields": {
+      "project": "Project",
+      "task": "Task",
+      "definition": "Workflow definition",
+      "started": "Started",
+      "updated": "Last update"
+    },
+    "states": {
+      "CREATED": "Created",
+      "TRIAGED": "Triaged",
+      "EXPLORING": "Exploring",
+      "CONTEXT_READY": "Context ready",
+      "PLANNING": "Planning",
+      "AWAITING_APPROVAL": "Awaiting approval",
+      "IMPLEMENTING": "Implementing",
+      "INTEGRATING": "Integrating",
+      "TESTING": "Testing",
+      "REVIEWING": "Reviewing",
+      "READY_FOR_PR": "Ready for pull request",
+      "PR_CREATED": "Pull request created",
+      "COMPLETED": "Completed",
+      "PAUSED": "Paused",
+      "BLOCKED": "Blocked",
+      "REWORK_REQUIRED": "Rework required",
+      "AWAITING_USER_DECISION": "Awaiting your decision",
+      "FAILED": "Failed",
+      "CANCELLED": "Cancelled",
+      "ABORTED": "Aborted"
+    },
+    "awaitingApproval": "This run is waiting for a human decision.",
+    "openApprovals": "Open approvals",
+    "reason": "Reason: {{reason}}",
+    "controls": {
+      "heading": "Controls",
+      "finished": "This run has finished, so it can no longer be controlled.",
+      "cancelPrompt": "Cancel this run? Active nodes stop and the run cannot be resumed.",
+      "restricted": "Your role cannot use every control. The backend enforces this; the buttons only reflect it."
+    },
+    "actions": {
+      "pause": "Pause run",
+      "resume": "Resume run",
+      "cancel": "Cancel run",
+      "confirmCancel": "Confirm cancellation",
+      "keep": "Keep the run"
+    },
+    "simulated": {
+      "pause": "Simulated pause. Only local mock data changed; no backend operation ran.",
+      "resume": "Simulated resume. Only local mock data changed; no backend operation ran.",
+      "cancel": "Simulated cancellation. Only local mock data changed; no backend operation ran."
+    },
+    "graph": {
+      "heading": "Execution graph",
+      "intro": "Nodes are grouped by stage. A node starts after the nodes it depends on, and nodes in the same stage can run in parallel.",
+      "stage": "Stage {{number}}",
+      "role": "Agent role"
+    },
+    "diagram": {
+      "toolbar": "Diagram controls",
+      "zoomOut": "Zoom out",
+      "zoomOutHint": "Zoom out (-)",
+      "zoomIn": "Zoom in",
+      "zoomInHint": "Zoom in (+)",
+      "reset": "Reset",
+      "resetHint": "Reset view (0)",
+      "fit": "Fit",
+      "showStages": "Show stages",
+      "view": "View",
+      "viewDiagram": "Diagram",
+      "viewList": "List",
+      "viewport": "Interactive workflow diagram",
+      "hint": "Drag to pan. Scroll, or press plus and minus, to zoom. Press Tab to reach the nodes, then use the arrow keys to move between connected nodes, Enter to select, and Escape to clear the selection. A list view is available as an alternative.",
+      "graphTitle": "Dependency graph of workflow run {{id}}",
+      "graphDescription": "{{nodes}} nodes in {{stages}} stages, left to right. Edges: {{edges}}. The same data is available in the list view.",
+      "edgeItem": "{{from}} to {{to}}",
+      "edgesNone": "none",
+      "nodeName": "{{title}}, {{id}}",
+      "nodeState": "Status: {{status}}",
+      "nodeContext": "Context: {{level}}",
+      "nodeCost": "Cost: {{cost}}",
+      "nodeDepends": "Depends on {{deps}}",
+      "dependsNothing": "nothing",
+      "costNone": "none yet",
+      "contextLevels": {
+        "ok": "{{percent}}% healthy",
+        "warn": "{{percent}}% near limit",
+        "crit": "{{percent}}% critical"
+      },
+      "notReported": "Not reported",
+      "noAgent": "No agent",
+      "notStarted": "Not started",
+      "selected": "Selected {{id}}, {{status}}",
+      "listCaption": "Nodes of workflow run {{id}} in dependency order. Select a node to see its details.",
+      "columns": {
+        "stage": "Stage",
+        "node": "Node",
+        "type": "Type",
+        "status": "Status",
+        "context": "Context",
+        "cost": "Cost",
+        "dependsOn": "Depends on"
+      },
+      "legendStatus": "Status",
+      "legendType": "Node type",
+      "legendEdges": "Edges",
+      "edgeDone": "Completed"
+    },
+    "nodeTypes": {
+      "agent": "Agent",
+      "orchestrator_decision": "Orchestrator decision",
+      "dynamic_fanout": "Dynamic fan-out",
+      "human_approval": "Human approval",
+      "dynamic_dag": "Dynamic DAG",
+      "integration": "Integration",
+      "test_pipeline": "Test pipeline",
+      "review_pipeline": "Review pipeline",
+      "source_control": "Source control"
+    },
+    "nodeStatus": {
+      "pending": "Pending",
+      "running": "Running",
+      "waiting": "Waiting",
+      "succeeded": "Succeeded",
+      "failed": "Failed",
+      "skipped": "Skipped"
+    },
+    "timeline": {
+      "heading": "Timeline",
+      "transition": "{{from}} → {{to}}",
+      "system": "Workflow engine",
+      "you": "you"
+    },
+    "costs": {
+      "heading": "Agent runs and costs",
+      "none": "No agent has run yet.",
+      "role": "Agent role",
+      "provider": "Provider",
+      "model": "Model",
+      "tokens": "Tokens",
+      "cost": "Cost",
+      "notReported": "Not reported by the provider",
+      "totalCost": "Reported cost: {{used}} of {{max}}",
+      "totalTokens": "Tokens: {{used}} of {{max}}",
+      "partial": "Some agents run on a native subscription client that reports no cost, so the cost total is partial."
+    },
+    "summary": {
+      "heading": "Run summary",
+      "tokens": "Tokens used",
+      "of": "{{used}} of {{max}}",
+      "budgetShare": "{{percent}}% of the run budget",
+      "cost": "Reported cost",
+      "partial": "Partial: agents reporting no cost: {{count}}",
+      "allReported": "All agents reported cost",
+      "active": "Active agents",
+      "running": "Running: {{count}}",
+      "noneRunning": "None running",
+      "pressured": "Most context-pressured agent",
+      "pressuredNone": "No agent has used context yet",
+      "level": {
+        "ok": "{{percent}}% - healthy",
+        "warn": "{{percent}}% - near limit",
+        "crit": "{{percent}}% - critical"
+      }
+    },
+    "events": {
+      "heading": "Events"
+    },
+    "errors": {
+      "heading": "Errors",
+      "none": "No errors recorded.",
+      "node": "Node",
+      "retryable": "Retryable",
+      "notRetryable": "Not retryable"
+    },
+    "failureCategories": {
+      "PROVIDER_ERROR": "Provider error",
+      "RATE_LIMITED": "Rate limited",
+      "AUTHENTICATION_ERROR": "Authentication error",
+      "MODEL_UNAVAILABLE": "Model unavailable",
+      "INVALID_AGENT_OUTPUT": "Invalid agent output",
+      "POLICY_DENIED": "Denied by policy",
+      "SANDBOX_FAILURE": "Sandbox failure",
+      "COMMAND_FAILURE": "Command failure",
+      "TEST_FAILURE": "Test failure",
+      "REVIEW_FAILURE": "Review failure",
+      "MERGE_CONFLICT": "Merge conflict",
+      "REPOSITORY_CHANGED": "Repository changed",
+      "TIMEOUT": "Timeout",
+      "BUDGET_EXCEEDED": "Budget exceeded",
+      "USER_REJECTED": "Rejected by a user",
+      "DEPENDENCY_BLOCKED": "Dependency blocked",
+      "INTERNAL_ERROR": "Internal error"
+    }
   }
 }
