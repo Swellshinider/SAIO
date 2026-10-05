@@ -32,7 +32,81 @@ describe('MockSaioApi', () => {
     const mock = new MockSaioApi();
     mock.latencyMs = 0;
     expect((await mock.getSession()).user.id).toBe('u-solo');
-    expect((await mock.listWorkflowRuns()).length).toBe(2);
+    expect((await mock.listWorkflowRuns()).length).toBe(4);
+  });
+
+  it('lists run summaries without the detail records', async () => {
+    const [first] = await api('team-admin').listWorkflowRuns();
+    expect(first).not.toHaveProperty('nodes');
+    expect(first).toHaveProperty('state');
+  });
+
+  it('returns a run with its DAG, transitions, agent runs and failures', async () => {
+    const mock = api('team-admin');
+    const running = await mock.getWorkflowRun('r-6');
+    expect(running.nodes.filter((n) => n.status === 'running').map((n) => n.id)).toEqual(['worker_a', 'worker_b']);
+    expect(running.transitions.at(-1)?.new_state).toBe('IMPLEMENTING');
+    // A subscription client reports no cost; an API key does.
+    const explorer = running.agent_runs.find((a) => a.node_id === 'explore_api');
+    expect(explorer).toMatchObject({ auth_method: 'NATIVE_SUBSCRIPTION', cost_usd: null });
+    expect(running.agent_runs.find((a) => a.role === 'planner')?.cost_usd).toBeGreaterThan(0);
+    expect((await mock.getWorkflowRun('r-10')).failures[0].category).toBe('MERGE_CONFLICT');
+  });
+
+  it('keeps every agent run consistent with its node and context window', async () => {
+    const detail = await api('team-admin').getWorkflowRun('r-6');
+    expect(detail.agent_runs.map((a) => a.node_id).sort()).toEqual(
+      detail.nodes.filter((n) => n.role && n.status !== 'pending').map((n) => n.id).sort(),
+    );
+    for (const agentRun of detail.agent_runs) {
+      const spent = Object.values(agentRun.context_breakdown).reduce((sum, n) => sum + n, 0);
+      expect(agentRun.context_used, agentRun.node_id).toBe(spent);
+      expect(agentRun.context_used).toBeLessThanOrEqual(agentRun.context_window);
+    }
+    // Running agents have not finished; the workers hold an isolated worktree.
+    const worker = detail.agent_runs.find((a) => a.node_id === 'worker_a');
+    expect(worker?.finished_at).toBeNull();
+    expect(worker?.workspace).toMatchObject({ path: 'worktrees/t-r-6/worker_a', sandbox_status: 'active' });
+  });
+
+  it('hides runs from projects the actor cannot read', async () => {
+    expect((await rejection(api('team-reviewer').getWorkflowRun('r-10'))).code).toBe('NOT_FOUND');
+    expect((await rejection(api('team-admin').getWorkflowRun('nope'))).code).toBe('NOT_FOUND');
+  });
+
+  it('pauses and resumes a run back to the state it left, recording the actor', async () => {
+    const admin = api('team-admin');
+    const paused = await admin.controlWorkflowRun('r-6', 'pause');
+    expect(paused.state).toBe('PAUSED');
+    expect(paused.nodes.some((n) => n.status === 'running')).toBe(false);
+    expect(paused.transitions.at(-1)?.actor).toEqual({ kind: 'user', id: 'u-admin' });
+    const resumed = await admin.controlWorkflowRun('r-6', 'resume');
+    expect(resumed.state).toBe('IMPLEMENTING');
+    expect(resumed.nodes.filter((n) => n.status === 'running').length).toBe(2);
+  });
+
+  it('cancels an active run and refuses to cancel a finished one', async () => {
+    const admin = api('team-admin');
+    const cancelled = await admin.controlWorkflowRun('r-6', 'cancel');
+    expect(cancelled.state).toBe('CANCELLED');
+    expect(cancelled.nodes.some((n) => n.status === 'running')).toBe(false);
+    expect((await rejection(admin.controlWorkflowRun('r-9', 'cancel'))).code).toBe('CONFLICT');
+  });
+
+  it('refuses commands the run state does not allow', async () => {
+    const admin = api('team-admin');
+    expect((await rejection(admin.controlWorkflowRun('r-6', 'resume'))).code).toBe('CONFLICT');
+    expect((await rejection(admin.controlWorkflowRun('r-11', 'pause'))).code).toBe('CONFLICT');
+    expect((await rejection(admin.controlWorkflowRun('r-9', 'pause'))).code).toBe('CONFLICT');
+  });
+
+  it('enforces run permissions like the backend', async () => {
+    expect((await rejection(api('team-viewer').controlWorkflowRun('r-6', 'pause'))).code).toBe('PERMISSION_DENIED');
+    expect((await rejection(api('team-reviewer').controlWorkflowRun('r-6', 'cancel'))).code).toBe('PERMISSION_DENIED');
+    const developer = api('team-developer');
+    expect((await developer.controlWorkflowRun('r-6', 'pause')).state).toBe('PAUSED');
+    // Cobalt is not one of this developer's projects.
+    expect((await rejection(developer.controlWorkflowRun('r-4', 'cancel'))).code).toBe('NOT_FOUND');
   });
 
   it('only returns records from projects the actor can read', async () => {

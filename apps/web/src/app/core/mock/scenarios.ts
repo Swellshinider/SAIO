@@ -1,12 +1,24 @@
 import {
+  ActivityList,
+  AgentRun,
+  AgentRunActivity,
+  AgentRunArtifact,
+  AgentRunStatus,
   Approval,
+  ContextBreakdown,
   Organization,
   Project,
   ProjectMember,
+  ProviderAuthMethod,
   Role,
   Session,
   User,
-  WorkflowRun,
+  WorkflowFailure,
+  WorkflowNode,
+  WorkflowNodeStatus,
+  WorkflowRunDetail,
+  WorkflowState,
+  WorkflowTransition,
 } from '../models';
 import { ScenarioId } from '../saio-api';
 
@@ -17,7 +29,8 @@ export interface ScenarioData {
   session: Session;
   projects: Project[];
   approvals: Approval[];
-  runs: WorkflowRun[];
+  /** Full run records. The list endpoint returns only the summary fields. */
+  runs: WorkflowRunDetail[];
 }
 
 const TEAM_ORG: Organization = { id: 'org-acme', name: 'Acme Engineering' };
@@ -109,12 +122,329 @@ function approval(org: Organization, seed: ApprovalSeed, minute: number): Approv
   };
 }
 
+const STARTED = '2026-10-05T08:30:00Z';
+
+/** The default software-change workflow (architecture.md#workflow-engine), as a DAG. */
+const NODES: Omit<WorkflowNode, 'status'>[] = [
+  { id: 'triage', node_type: 'agent', role: 'manager', depends_on: [],
+    summary: 'Classifies the task and chooses a workflow path.' },
+  { id: 'orchestrate', node_type: 'orchestrator_decision', role: 'orchestrator', depends_on: ['triage'],
+    summary: 'Decides to fan out into parallel API and UI exploration.' },
+  { id: 'explore_api', node_type: 'agent', role: 'explorer', depends_on: ['orchestrate'],
+    summary: 'Maps the order endpoints, auth middleware and OpenAPI contract.' },
+  { id: 'explore_ui', node_type: 'agent', role: 'explorer', depends_on: ['orchestrate'],
+    summary: 'Maps the orders table, data hooks and i18n catalog in the web app.' },
+  { id: 'context', node_type: 'agent', role: 'synthesizer', depends_on: ['explore_api', 'explore_ui'],
+    summary: 'Merges both exploration reports into one context bundle.' },
+  { id: 'plan', node_type: 'agent', role: 'planner', depends_on: ['context'],
+    summary: 'Writes the implementation plan and splits it into two disjoint work items.' },
+  { id: 'approve_plan', node_type: 'human_approval', role: null, depends_on: ['plan'],
+    summary: 'A person reviews the plan before any code is written.' },
+  { id: 'worker_a', node_type: 'agent', role: 'worker', depends_on: ['approve_plan'],
+    summary: 'Implements the order endpoint changes and API tests.' },
+  { id: 'worker_b', node_type: 'agent', role: 'worker', depends_on: ['approve_plan'],
+    summary: 'Implements the orders table and data hook changes in the web app.' },
+  { id: 'integrate', node_type: 'integration', role: 'integrator', depends_on: ['worker_a', 'worker_b'],
+    summary: 'Merges both worker branches and resolves conflicts.' },
+  { id: 'tests', node_type: 'test_pipeline', role: null, depends_on: ['integrate'],
+    summary: 'Runs unit tests, lint and type checks. Deterministic, no agent.' },
+  { id: 'review', node_type: 'review_pipeline', role: null, depends_on: ['tests'],
+    summary: 'Independent reviewers check the integrated change.' },
+  { id: 'pull_request', node_type: 'source_control', role: null, depends_on: ['review'],
+    summary: 'Opens a pull request for the integrated branch.' },
+];
+
+const NO_ACTIVITY: ActivityList = { count: 0, recent: [] };
+
+/** What each agent node runs on and has done. Context used is the sum of `breakdown`. */
+interface AgentSeed {
+  provider: string;
+  model: string;
+  auth_method: ProviderAuthMethod;
+  profile: string;
+  profile_version: number;
+  context_window: number;
+  breakdown: ContextBreakdown;
+  input_tokens: number;
+  output_tokens: number;
+  cached_tokens: number;
+  /** `null` for native subscription clients, which report no cost. */
+  cost_usd: number | null;
+  estimated_cost_usd: number | null;
+  attempt?: number;
+  activity: AgentRunActivity;
+  artifacts: AgentRunArtifact[];
+  /** Isolated worktree, when the agent needs one. */
+  workspace: { mode: 'read-only' | 'read-write' } | null;
+}
+
+const SUBSCRIPTION = { provider: 'Claude Code (subscription)', auth_method: 'NATIVE_SUBSCRIPTION' } as const;
+const ANTHROPIC = { provider: 'Anthropic API', auth_method: 'API_KEY' } as const;
+const OPENAI = { provider: 'OpenAI API', auth_method: 'API_KEY' } as const;
+
+const bd = (
+  system_instructions: number,
+  repository_context: number,
+  tool_results: number,
+  conversation: number,
+): ContextBreakdown => ({ system_instructions, repository_context, tool_results, conversation });
+
+const list = (count: number, ...recent: string[]): ActivityList => ({ count, recent });
+
+const AGENTS: Record<string, AgentSeed> = {
+  triage: {
+    ...SUBSCRIPTION, model: 'claude-sonnet', profile: 'manager-triage', profile_version: 4,
+    context_window: 200_000, breakdown: bd(6_200, 9_800, 14_100, 8_300),
+    input_tokens: 18_300, output_tokens: 2_900, cached_tokens: 31_000, cost_usd: null, estimated_cost_usd: null,
+    activity: {
+      tool_calls: 14, files_read: list(9, 'README.md', 'docs/architecture.md', 'src/api/routes/index.ts'),
+      files_written: NO_ACTIVITY, commands: list(3, 'git log --oneline -n 20', 'git status --short'),
+    },
+    artifacts: [{ schema: 'triage_report.v1', content_hash: 'sha256:4c1e9a07d2b8' }], workspace: null,
+  },
+  orchestrate: {
+    ...OPENAI, model: 'gpt-mini', profile: 'orchestrator-core', profile_version: 2,
+    context_window: 1_000_000, breakdown: bd(4_100, 22_800, 9_300, 25_000),
+    input_tokens: 24_500, output_tokens: 1_800, cached_tokens: 40_000, cost_usd: 0.04, estimated_cost_usd: 0.05,
+    activity: {
+      tool_calls: 3, files_read: list(2, 'artifacts/triage/triage_report.json', 'wf/wf-software-change.v3.yaml'),
+      files_written: NO_ACTIVITY, commands: NO_ACTIVITY,
+    },
+    artifacts: [{ schema: 'orchestrator_decision.v1', content_hash: 'sha256:a03f5e61c9d7' }], workspace: null,
+  },
+  explore_api: {
+    ...SUBSCRIPTION, model: 'claude-sonnet', profile: 'explorer-readonly', profile_version: 6,
+    context_window: 200_000, breakdown: bd(5_900, 61_400, 38_700, 12_300),
+    input_tokens: 96_800, output_tokens: 8_600, cached_tokens: 198_000, cost_usd: null, estimated_cost_usd: null,
+    activity: {
+      tool_calls: 63,
+      files_read: list(41, 'src/api/routes/orders.ts', 'src/api/middleware/auth.ts', 'openapi/atlas.yaml', 'src/api/schemas/order.ts'),
+      files_written: NO_ACTIVITY,
+      commands: list(12, 'rg "OrderService" src/api', 'pnpm tsc --noEmit -p apps/api', 'git ls-files src/api | wc -l'),
+    },
+    artifacts: [{ schema: 'exploration_report.v1', content_hash: 'sha256:19d8b4c7e02a' }], workspace: { mode: 'read-only' },
+  },
+  explore_ui: {
+    ...SUBSCRIPTION, model: 'claude-sonnet', profile: 'explorer-readonly', profile_version: 6,
+    context_window: 200_000, breakdown: bd(5_900, 48_300, 36_500, 13_500),
+    input_tokens: 81_400, output_tokens: 7_100, cached_tokens: 171_000, cost_usd: null, estimated_cost_usd: null,
+    activity: {
+      tool_calls: 52,
+      files_read: list(37, 'apps/web/src/orders/OrderTable.tsx', 'apps/web/src/orders/useOrders.ts', 'apps/web/src/api/client.ts', 'apps/web/src/i18n/en.json'),
+      files_written: NO_ACTIVITY,
+      commands: list(9, 'rg "useOrders" apps/web/src', 'pnpm --filter web lint --max-warnings 0'),
+    },
+    artifacts: [{ schema: 'exploration_report.v1', content_hash: 'sha256:6be20f9a41c3' }], workspace: { mode: 'read-only' },
+  },
+  context: {
+    ...ANTHROPIC, model: 'claude-opus', profile: 'synthesizer-context', profile_version: 3,
+    context_window: 200_000, breakdown: bd(7_200, 18_400, 6_900, 64_000),
+    input_tokens: 71_900, output_tokens: 9_800, cached_tokens: 52_000, cost_usd: 1.84, estimated_cost_usd: 1.9,
+    activity: {
+      tool_calls: 11,
+      files_read: list(6, 'artifacts/explore_api/exploration_report.json', 'artifacts/explore_ui/exploration_report.json'),
+      files_written: list(1, 'artifacts/context/context_bundle.json'),
+      commands: list(2, 'node scripts/validate-artifact.js context_bundle.v1'),
+    },
+    artifacts: [{ schema: 'context_bundle.v1', content_hash: 'sha256:e47c1d98b05f' }], workspace: null,
+  },
+  plan: {
+    ...ANTHROPIC, model: 'claude-opus', profile: 'planner-structured', profile_version: 5,
+    context_window: 200_000, breakdown: bd(8_100, 41_600, 22_700, 97_400),
+    input_tokens: 142_600, output_tokens: 18_900, cached_tokens: 244_000, cost_usd: 5.71, estimated_cost_usd: 5.2,
+    attempt: 2,
+    activity: {
+      tool_calls: 19,
+      files_read: list(12, 'artifacts/context/context_bundle.json', 'apps/api/src/routes/orders.ts', 'apps/web/src/orders/OrderTable.tsx'),
+      files_written: list(2, 'artifacts/plan/plan.md', 'artifacts/plan/plan.json'),
+      commands: list(4, 'node scripts/validate-artifact.js implementation_plan.v1'),
+    },
+    artifacts: [{ schema: 'implementation_plan.v1', content_hash: 'sha256:d2f60a8e17b4' }], workspace: null,
+  },
+  worker_a: {
+    ...SUBSCRIPTION, model: 'claude-opus', profile: 'worker-impl', profile_version: 7,
+    context_window: 200_000, breakdown: bd(7_400, 52_900, 61_700, 26_600),
+    input_tokens: 203_700, output_tokens: 31_300, cached_tokens: 366_000, cost_usd: null, estimated_cost_usd: null,
+    activity: {
+      tool_calls: 118,
+      files_read: list(64, 'apps/api/src/routes/orders.ts', 'apps/api/src/schemas/order.ts', 'apps/api/test/orders.spec.ts', 'openapi/atlas.yaml'),
+      files_written: list(14, 'apps/api/src/routes/orders.ts', 'apps/api/src/schemas/order.ts', 'apps/api/src/services/order-service.ts', 'apps/api/test/orders.spec.ts'),
+      commands: list(27, 'pnpm --filter api test -- orders', 'pnpm --filter api tsc --noEmit', 'git diff --stat'),
+    },
+    artifacts: [], workspace: { mode: 'read-write' },
+  },
+  worker_b: {
+    ...OPENAI, model: 'gpt-mini', profile: 'worker-impl-gpt', profile_version: 2,
+    context_window: 1_000_000, breakdown: bd(5_000, 96_300, 78_800, 32_300),
+    input_tokens: 159_200, output_tokens: 22_800, cached_tokens: 150_000, cost_usd: 1.27, estimated_cost_usd: 3.4,
+    activity: {
+      tool_calls: 93,
+      files_read: list(51, 'apps/web/src/orders/OrderTable.tsx', 'apps/web/src/orders/useOrders.ts', 'apps/web/src/api/client.ts'),
+      files_written: list(9, 'apps/web/src/orders/OrderTable.tsx', 'apps/web/src/orders/useOrders.ts', 'apps/web/src/orders/OrderTable.test.tsx', 'apps/web/src/i18n/en.json'),
+      commands: list(19, 'pnpm --filter web test -- OrderTable', 'pnpm --filter web lint', 'git diff --stat'),
+    },
+    artifacts: [], workspace: { mode: 'read-write' },
+  },
+  integrate: {
+    ...ANTHROPIC, model: 'claude-opus', profile: 'integrator-merge', profile_version: 3,
+    context_window: 200_000, breakdown: bd(6_800, 31_200, 24_400, 18_900),
+    input_tokens: 64_300, output_tokens: 7_200, cached_tokens: 88_000, cost_usd: 1.62, estimated_cost_usd: 2.1,
+    activity: {
+      tool_calls: 22, files_read: list(18, 'apps/api/src/routes/orders.ts', 'apps/web/src/orders/OrderTable.tsx'),
+      files_written: list(3, 'apps/web/src/orders/useOrders.ts'),
+      commands: list(8, 'git merge --no-ff worker_a', 'git merge --no-ff worker_b', 'git diff --stat'),
+    },
+    artifacts: [{ schema: 'integration_report.v1', content_hash: 'sha256:7c20d1b9e4a6' }], workspace: { mode: 'read-write' },
+  },
+};
+
+/** States on the happy path, in order. Every other state branches off one of them. */
+const PATH: WorkflowState[] = [
+  'CREATED', 'TRIAGED', 'EXPLORING', 'CONTEXT_READY', 'PLANNING', 'AWAITING_APPROVAL',
+  'IMPLEMENTING', 'INTEGRATING', 'TESTING', 'REVIEWING', 'READY_FOR_PR', 'PR_CREATED', 'COMPLETED',
+];
+
+/** Nodes that are active while a run sits in an on-path state. COMPLETED has none. */
+const ACTIVE: Partial<Record<WorkflowState, Record<string, WorkflowNodeStatus>>> = {
+  CREATED: { triage: 'running' },
+  TRIAGED: { orchestrate: 'running' },
+  EXPLORING: { explore_api: 'running', explore_ui: 'running' },
+  CONTEXT_READY: { context: 'running' },
+  PLANNING: { plan: 'running' },
+  AWAITING_APPROVAL: { approve_plan: 'waiting' },
+  IMPLEMENTING: { worker_a: 'running', worker_b: 'running' },
+  INTEGRATING: { integrate: 'running' },
+  TESTING: { tests: 'running' },
+  REVIEWING: { review: 'running' },
+  READY_FOR_PR: { pull_request: 'running' },
+  PR_CREATED: { pull_request: 'running' },
+};
+
+/** What an off-path state does to the nodes that were active when the run left the path. */
+const OVERRIDE: Partial<Record<WorkflowState, WorkflowNodeStatus>> = {
+  PAUSED: 'waiting',
+  BLOCKED: 'waiting',
+  AWAITING_USER_DECISION: 'waiting',
+  FAILED: 'failed',
+  CANCELLED: 'skipped',
+};
+
+/** A node that has not started has no agent run. A waiting node's run is still in progress. */
+const AGENT_RUN_STATUS: Partial<Record<WorkflowNodeStatus, AgentRunStatus>> = {
+  succeeded: 'succeeded',
+  running: 'running',
+  waiting: 'running',
+  failed: 'failed',
+  skipped: 'cancelled',
+};
+
+const EVENT_TYPES: Partial<Record<WorkflowState, string>> = {
+  CREATED: 'WorkflowCreated',
+  AWAITING_APPROVAL: 'ApprovalRequested',
+  PR_CREATED: 'PullRequestCreated',
+  COMPLETED: 'WorkflowCompleted',
+  PAUSED: 'WorkflowPaused',
+  BLOCKED: 'WorkflowBlocked',
+  FAILED: 'WorkflowFailed',
+  CANCELLED: 'WorkflowCancelled',
+};
+
+export function eventType(state: WorkflowState): string {
+  return EVENT_TYPES[state] ?? 'WorkflowStateChanged';
+}
+
+interface RunOptions {
+  /** The on-path state a PAUSED, BLOCKED, AWAITING_USER_DECISION, FAILED or CANCELLED run left. */
+  from?: WorkflowState;
+  reason?: string;
+  failure?: Omit<WorkflowFailure, 'correlation_id'>;
+}
+
 function run(
   org: Organization,
   id: string,
   project_id: string,
-  state: WorkflowRun['state'],
-): WorkflowRun {
+  state: WorkflowState,
+  options: RunOptions = {},
+): WorkflowRunDetail {
+  const onPath = options.from ?? state;
+  const steps = PATH.slice(0, PATH.indexOf(onPath) + 1);
+  if (options.from) steps.push(state);
+  const at = (i: number) =>
+    new Date(Date.parse(STARTED) + i * 180_000).toISOString().replace('.000Z', 'Z');
+  const starter = org.id === SOLO_ORG.id ? USERS.solo.id : USERS.owner.id;
+
+  const transitions: WorkflowTransition[] = steps.map((new_state, i) => {
+    const byUser = i === 0 || new_state === 'PAUSED';
+    return {
+      previous_state: steps[i - 1] ?? null,
+      new_state,
+      occurred_at: at(i),
+      actor: byUser ? { kind: 'user', id: starter } : { kind: 'system', id: 'workflow-engine' },
+      reason: i === steps.length - 1 ? (options.reason ?? null) : null,
+      agent_run_id: null,
+      correlation_id: `corr-${id}-${i}`,
+    };
+  });
+
+  const active = ACTIVE[onPath] ?? {};
+  const first = Math.min(NODES.length, ...Object.keys(active).map((n) => NODES.findIndex((x) => x.id === n)));
+  const nodes: WorkflowNode[] = NODES.map((node, i) => ({
+    ...node,
+    depends_on: [...node.depends_on],
+    status: active[node.id]
+      ? (OVERRIDE[state] ?? active[node.id])
+      : i < first
+        ? 'succeeded'
+        : 'pending',
+  }));
+
+  const agent_runs: AgentRun[] = nodes.flatMap((node, i) => {
+    const status = AGENT_RUN_STATUS[node.status];
+    const seed = AGENTS[node.id];
+    if (!node.role || !status || !seed) return [];
+    const started = Date.parse(at(i)) + 2_000;
+    const iso = (ms: number) => new Date(ms).toISOString().replace('.000Z', 'Z');
+    const finished =
+      status === 'running' ? null : status === 'cancelled' ? at(steps.length - 1) : iso(started + 150_000);
+    return [
+      {
+        id: `ar-${id}-${node.id}`,
+        workflow_run_id: id,
+        node_id: node.id,
+        agent_profile_id: seed.profile,
+        agent_profile_version: seed.profile_version,
+        role: node.role,
+        status,
+        provider: seed.provider,
+        auth_method: seed.auth_method,
+        model: seed.model,
+        context_window: seed.context_window,
+        context_used: Object.values(seed.breakdown).reduce((sum, n) => sum + n, 0),
+        context_breakdown: { ...seed.breakdown },
+        input_tokens: seed.input_tokens,
+        output_tokens: seed.output_tokens,
+        cached_tokens: seed.cached_tokens,
+        cost_usd: seed.cost_usd,
+        estimated_cost_usd: seed.estimated_cost_usd,
+        queued_at: at(i),
+        started_at: iso(started),
+        finished_at: finished,
+        attempt: seed.attempt ?? 1,
+        max_attempts: 3,
+        activity: structuredClone(seed.activity),
+        artifacts: status === 'succeeded' ? structuredClone(seed.artifacts) : [],
+        workspace: seed.workspace
+          ? {
+              path: `worktrees/t-${id}/${node.id}`,
+              sandbox_status: finished ? 'released' : 'active',
+              sandbox_mode: seed.workspace.mode,
+            }
+          : { path: null, sandbox_status: 'not_required', sandbox_mode: null },
+      },
+    ];
+  });
+
   return {
     id,
     organization_id: org.id,
@@ -123,8 +453,19 @@ function run(
     workflow_definition_id: 'wf-software-change',
     workflow_definition_version: 3,
     state,
-    started_at: '2026-10-05T08:30:00Z',
-    updated_at: '2026-10-05T09:15:00Z',
+    started_at: STARTED,
+    updated_at: at(steps.length - 1),
+    nodes,
+    transitions,
+    agent_runs,
+    events: transitions.map((t, i) => ({
+      id: `ev-${id}-${i}`,
+      type: eventType(t.new_state),
+      occurred_at: t.occurred_at,
+      agent_run_id: null,
+    })),
+    failures: options.failure ? [{ ...options.failure, correlation_id: `corr-${id}-failure` }] : [],
+    budget: { max_cost_usd: 20, max_total_tokens: 2_000_000 },
   };
 }
 
@@ -187,12 +528,45 @@ const TEAM_APPROVALS: Approval[] = [
   }, 2),
 ];
 
-const TEAM_RUNS: WorkflowRun[] = [
+const TEAM_RUNS: WorkflowRunDetail[] = [
   run(TEAM_ORG, 'r-1', 'p-atlas', 'AWAITING_APPROVAL'),
   run(TEAM_ORG, 'r-2', 'p-atlas', 'AWAITING_APPROVAL'),
   run(TEAM_ORG, 'r-3', 'p-beacon', 'AWAITING_APPROVAL'),
   run(TEAM_ORG, 'r-4', 'p-cobalt', 'AWAITING_APPROVAL'),
   run(TEAM_ORG, 'r-5', 'p-atlas', 'AWAITING_APPROVAL'),
+  run(TEAM_ORG, 'r-6', 'p-atlas', 'IMPLEMENTING'),
+  run(TEAM_ORG, 'r-7', 'p-beacon', 'BLOCKED', {
+    from: 'IMPLEMENTING',
+    reason: 'Provider authentication is required.',
+    failure: {
+      category: 'AUTHENTICATION_ERROR',
+      summary: 'The worker could not authenticate with its provider connection.',
+      retryable: true,
+      node_id: 'worker_a',
+    },
+  }),
+  run(TEAM_ORG, 'r-8', 'p-atlas', 'AWAITING_USER_DECISION', {
+    from: 'TESTING',
+    reason: 'Test cycle limit reached (3 of 3).',
+    failure: {
+      category: 'TEST_FAILURE',
+      summary: '2 deterministic tests still fail after 3 targeted rework cycles.',
+      retryable: false,
+      node_id: 'tests',
+    },
+  }),
+  run(TEAM_ORG, 'r-9', 'p-cobalt', 'COMPLETED'),
+  run(TEAM_ORG, 'r-10', 'p-beacon', 'FAILED', {
+    from: 'INTEGRATING',
+    reason: 'The worker branches do not merge cleanly.',
+    failure: {
+      category: 'MERGE_CONFLICT',
+      summary: 'Conflict in src/checkout/cart.ts between the two worker branches.',
+      retryable: false,
+      node_id: 'integrate',
+    },
+  }),
+  run(TEAM_ORG, 'r-11', 'p-cobalt', 'PAUSED', { from: 'IMPLEMENTING', reason: 'Paused by user.' }),
 ];
 
 const SOLO_APPROVALS: Approval[] = [
@@ -220,9 +594,11 @@ const SOLO_APPROVALS: Approval[] = [
     permission_scope: 'database.destructive on test', risk_level: 'high', persistence: 'one_time',
   }, 14),
 ];
-const SOLO_RUNS: WorkflowRun[] = [
+const SOLO_RUNS: WorkflowRunDetail[] = [
   run(SOLO_ORG, 'r-s1', 'p-solo', 'AWAITING_APPROVAL'),
   run(SOLO_ORG, 'r-s2', 'p-solo', 'AWAITING_APPROVAL'),
+  run(SOLO_ORG, 'r-s3', 'p-solo', 'TESTING'),
+  run(SOLO_ORG, 'r-s4', 'p-solo', 'COMPLETED'),
 ];
 
 function team(actor: User): ScenarioData {

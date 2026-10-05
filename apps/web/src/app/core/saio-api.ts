@@ -1,4 +1,11 @@
-import { Approval, Project, Session, WorkflowRun } from './models';
+import {
+  Approval,
+  Project,
+  Session,
+  WorkflowRun,
+  WorkflowRunCommand,
+  WorkflowRunDetail,
+} from './models';
 
 export type ScenarioId =
   | 'solo'
@@ -42,4 +49,8 @@ export abstract class SaioApi {
   abstract reject(id: string, reason: string | null): Promise<Approval>;
   /** GET /workflow-runs, limited to projects the actor can see. */
   abstract listWorkflowRuns(): Promise<WorkflowRun[]>;
+  /** GET /workflow-runs/{id}: the run with its nodes, transitions, agent runs, events and failures. */
+  abstract getWorkflowRun(id: string): Promise<WorkflowRunDetail>;
+  /** POST /workflow-runs/{id}/pause|resume|cancel. */
+  abstract controlWorkflowRun(id: string, command: WorkflowRunCommand): Promise<WorkflowRunDetail>;
 }

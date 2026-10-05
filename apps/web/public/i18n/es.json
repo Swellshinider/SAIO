@@ -123,5 +123,321 @@
       "approved": "Aprobación simulada. Solo cambiaron datos simulados locales; no se ejecutó ninguna operación del backend.",
       "rejected": "Denegación simulada. Solo cambiaron datos simulados locales; no se ejecutó ninguna operación del backend."
     }
+  },
+  "workflows": {
+    "intro": "Ejecuciones del flujo de trabajo en los proyectos que puedes ver, desde la clasificación hasta la solicitud de extracción.",
+    "agent": {
+      "heading": "Detalles del agente",
+      "empty": {
+        "title": "Ningún nodo seleccionado.",
+        "body": "Selecciona un nodo en el diagrama o en la lista para ver su modelo, contexto, tokens, tiempos y actividad.",
+        "keyboard": "Teclado: pulsa Tab para llegar a un nodo, las flechas izquierda y derecha para seguir las dependencias y Esc para borrar la selección."
+      },
+      "role": "Rol:",
+      "noRole": "ninguno (sin agente)",
+      "type": "Tipo:",
+      "clear": "Borrar selección",
+      "failure": {
+        "title": "Fallo",
+        "category": "Categoría",
+        "recovery": "Recuperación"
+      },
+      "blocked": {
+        "title": "Bloqueado",
+        "body": "Omitido porque {{node}} falló. Corrígelo y reinténtalo para desbloquear este paso."
+      },
+      "model": {
+        "title": "Modelo y proveedor",
+        "provider": "Proveedor",
+        "model": "Modelo",
+        "authMethod": "Método de autenticación",
+        "profile": "Perfil del agente",
+        "version": "v{{version}}"
+      },
+      "noAgent": {
+        "human_approval": "Sin agente. Decide una persona.",
+        "test_pipeline": "Sin agente. Ejecuta comandos deterministas en el workspace aislado.",
+        "review_pipeline": "Sin un agente único. Los agentes revisores empiezan cuando las pruebas pasan e informan su propio contexto y costo.",
+        "source_control": "Sin agente. Realiza una acción de control de código fuente mediante la integración del proyecto.",
+        "other": "Ningún agente ejecuta este paso."
+      },
+      "notStarted": "No iniciado - aún no hay ejecución de agente.",
+      "context": {
+        "title": "Contexto",
+        "window": "Ventana de contexto",
+        "used": "Contexto usado",
+        "remaining": "Restante",
+        "tokens": "{{value}} tokens",
+        "barLabel": "Contexto usado: {{used}} de {{window}} tokens ({{percent}}%). Instrucciones del sistema {{system}}, contexto del repositorio {{repository}}, resultados de herramientas {{tools}}, conversación {{conversation}}.",
+        "segments": {
+          "system_instructions": "Instrucciones del sistema",
+          "repository_context": "Contexto del repositorio",
+          "tool_results": "Resultados de herramientas",
+          "conversation": "Conversación"
+        }
+      },
+      "level": {
+        "ok": "{{percent}}% - saludable",
+        "warn": "{{percent}}% - cerca del límite",
+        "crit": "{{percent}}% - crítico"
+      },
+      "tokens": {
+        "title": "Tokens y costo",
+        "input": "Entrada (sin caché)",
+        "output": "Salida",
+        "cached": "Lecturas en caché",
+        "total": "Total (entrada + salida)",
+        "estimated": "Costo estimado",
+        "actual": "Costo real",
+        "actualSoFar": "Real hasta ahora",
+        "unavailable": "No disponible",
+        "notReported": "No informado por el proveedor (suscripción nativa)",
+        "tokenShare": "Parte del presupuesto de tokens",
+        "costShare": "Parte del presupuesto de costos",
+        "shareOf": "{{percent}} de {{max}}"
+      },
+      "timing": {
+        "title": "Tiempos",
+        "queued": "En cola",
+        "started": "Iniciado",
+        "finished": "Finalizado",
+        "runningSince": "En ejecución desde {{time}}",
+        "duration": "Duración",
+        "attempt": "Intento",
+        "attemptValue": "{{attempt}} de {{max}}",
+        "retried": "(reintentado)"
+      },
+      "activity": {
+        "title": "Actividad",
+        "toolCalls": "Llamadas a herramientas",
+        "filesRead": "Archivos leídos",
+        "filesWritten": "Archivos escritos",
+        "commands": "Comandos ejecutados",
+        "showing": "Mostrando los {{shown}} más recientes de {{total}}.",
+        "artifacts": "Artefactos creados",
+        "noArtifacts": "Ninguno todavía.",
+        "workspace": "Workspace",
+        "noWorkspace": "Ninguno",
+        "sandbox": "Sandbox",
+        "sandboxStatus": {
+          "not_started": "No iniciado",
+          "active": "Activo",
+          "released": "Liberado",
+          "not_required": "No requerido"
+        }
+      },
+      "deps": {
+        "title": "Dependencias",
+        "dependsOn": "Depende de",
+        "unblocks": "Desbloquea",
+        "noneEntry": "Nada. Este es un nodo de entrada.",
+        "noneFinal": "Nada. Este es el paso final.",
+        "select": "Seleccionar {{id}}, {{status}}"
+      }
+    },
+    "simulationNotice": "Los comandos de esta página son simulados. Solo modifican datos simulados locales y no ejecutan ninguna operación real.",
+    "back": "Todas las ejecuciones del flujo de trabajo",
+    "runTitle": "Ejecución del flujo de trabajo {{id}}",
+    "empty": {
+      "title": "Ninguna ejecución del flujo de trabajo",
+      "body": "No existe ninguna ejecución del flujo de trabajo en los proyectos que puedes ver."
+    },
+    "activeCount": "Ejecuciones activas: {{count}}",
+    "activeHeading": "Activas",
+    "noneActive": "No hay ejecuciones activas.",
+    "finishedHeading": "Finalizadas",
+    "definitionValue": "{{id}} v{{version}}",
+    "fields": {
+      "project": "Proyecto",
+      "task": "Tarea",
+      "definition": "Definición del flujo de trabajo",
+      "started": "Iniciada",
+      "updated": "Última actualización"
+    },
+    "states": {
+      "CREATED": "Creada",
+      "TRIAGED": "Clasificada",
+      "EXPLORING": "Explorando",
+      "CONTEXT_READY": "Contexto listo",
+      "PLANNING": "Planificando",
+      "AWAITING_APPROVAL": "En espera de aprobación",
+      "IMPLEMENTING": "Implementando",
+      "INTEGRATING": "Integrando",
+      "TESTING": "Probando",
+      "REVIEWING": "Revisando",
+      "READY_FOR_PR": "Lista para solicitud de extracción",
+      "PR_CREATED": "Solicitud de extracción creada",
+      "COMPLETED": "Completada",
+      "PAUSED": "Pausada",
+      "BLOCKED": "Bloqueada",
+      "REWORK_REQUIRED": "Se requiere rehacer el trabajo",
+      "AWAITING_USER_DECISION": "En espera de tu decisión",
+      "FAILED": "Fallida",
+      "CANCELLED": "Cancelada",
+      "ABORTED": "Abortada"
+    },
+    "awaitingApproval": "Esta ejecución espera una decisión humana.",
+    "openApprovals": "Abrir aprobaciones",
+    "reason": "Motivo: {{reason}}",
+    "controls": {
+      "heading": "Controles",
+      "finished": "Esta ejecución ha finalizado, por lo que ya no se puede controlar.",
+      "cancelPrompt": "¿Cancelar esta ejecución? Los nodos activos se detienen y la ejecución no se puede reanudar.",
+      "restricted": "Tu rol no puede usar todos los controles. El backend lo hace cumplir; los botones solo lo reflejan."
+    },
+    "actions": {
+      "pause": "Pausar ejecución",
+      "resume": "Reanudar ejecución",
+      "cancel": "Cancelar ejecución",
+      "confirmCancel": "Confirmar cancelación",
+      "keep": "Mantener la ejecución"
+    },
+    "simulated": {
+      "pause": "Pausa simulada. Solo cambiaron datos simulados locales; no se ejecutó ninguna operación del backend.",
+      "resume": "Reanudación simulada. Solo cambiaron datos simulados locales; no se ejecutó ninguna operación del backend.",
+      "cancel": "Cancelación simulada. Solo cambiaron datos simulados locales; no se ejecutó ninguna operación del backend."
+    },
+    "graph": {
+      "heading": "Grafo de ejecución",
+      "intro": "Los nodos se agrupan por etapa. Un nodo empieza después de los nodos de los que depende, y los nodos de la misma etapa pueden ejecutarse en paralelo.",
+      "stage": "Etapa {{number}}",
+      "role": "Rol de agente"
+    },
+    "diagram": {
+      "toolbar": "Controles del diagrama",
+      "zoomOut": "Alejar",
+      "zoomOutHint": "Alejar (-)",
+      "zoomIn": "Acercar",
+      "zoomInHint": "Acercar (+)",
+      "reset": "Restablecer",
+      "resetHint": "Restablecer vista (0)",
+      "fit": "Ajustar",
+      "showStages": "Mostrar etapas",
+      "view": "Vista",
+      "viewDiagram": "Diagrama",
+      "viewList": "Lista",
+      "viewport": "Diagrama interactivo del flujo de trabajo",
+      "hint": "Arrastra para desplazar. Usa la rueda, o pulsa más y menos, para hacer zoom. Pulsa Tab para llegar a los nodos y usa las flechas para moverte entre nodos conectados, Enter para seleccionar y Esc para borrar la selección. Hay una vista de lista como alternativa.",
+      "graphTitle": "Grafo de dependencias de la ejecución del flujo de trabajo {{id}}",
+      "graphDescription": "{{nodes}} nodos en {{stages}} etapas, de izquierda a derecha. Aristas: {{edges}}. Los mismos datos están disponibles en la vista de lista.",
+      "edgeItem": "{{from}} a {{to}}",
+      "edgesNone": "ninguna",
+      "nodeName": "{{title}}, {{id}}",
+      "nodeState": "Estado: {{status}}",
+      "nodeContext": "Contexto: {{level}}",
+      "nodeCost": "Costo: {{cost}}",
+      "nodeDepends": "Depende de {{deps}}",
+      "dependsNothing": "nada",
+      "costNone": "ninguno todavía",
+      "contextLevels": {
+        "ok": "{{percent}}% saludable",
+        "warn": "{{percent}}% cerca del límite",
+        "crit": "{{percent}}% crítico"
+      },
+      "notReported": "No informado",
+      "noAgent": "Sin agente",
+      "notStarted": "No iniciado",
+      "selected": "{{id}} seleccionado, {{status}}",
+      "listCaption": "Nodos de la ejecución del flujo de trabajo {{id}} en orden de dependencia. Selecciona un nodo para ver sus detalles.",
+      "columns": {
+        "stage": "Etapa",
+        "node": "Nodo",
+        "type": "Tipo",
+        "status": "Estado",
+        "context": "Contexto",
+        "cost": "Costo",
+        "dependsOn": "Depende de"
+      },
+      "legendStatus": "Estado",
+      "legendType": "Tipo de nodo",
+      "legendEdges": "Aristas",
+      "edgeDone": "Completada"
+    },
+    "nodeTypes": {
+      "agent": "Agente",
+      "orchestrator_decision": "Decisión del orquestador",
+      "dynamic_fanout": "Fan-out dinámico",
+      "human_approval": "Aprobación humana",
+      "dynamic_dag": "DAG dinámico",
+      "integration": "Integración",
+      "test_pipeline": "Pipeline de pruebas",
+      "review_pipeline": "Pipeline de revisión",
+      "source_control": "Control de código fuente"
+    },
+    "nodeStatus": {
+      "pending": "Pendiente",
+      "running": "En ejecución",
+      "waiting": "En espera",
+      "succeeded": "Completado con éxito",
+      "failed": "Fallido",
+      "skipped": "Omitido"
+    },
+    "timeline": {
+      "heading": "Cronología",
+      "transition": "{{from}} → {{to}}",
+      "system": "Motor de flujo de trabajo",
+      "you": "tú"
+    },
+    "costs": {
+      "heading": "Ejecuciones de agentes y costos",
+      "none": "Aún no se ha ejecutado ningún agente.",
+      "role": "Rol de agente",
+      "provider": "Proveedor",
+      "model": "Modelo",
+      "tokens": "Tokens",
+      "cost": "Costo",
+      "notReported": "No informado por el proveedor",
+      "totalCost": "Costo informado: {{used}} de {{max}}",
+      "totalTokens": "Tokens: {{used}} de {{max}}",
+      "partial": "Algunos agentes se ejecutan en un cliente de suscripción nativo que no informa el costo, por lo que el total de costos es parcial."
+    },
+    "summary": {
+      "heading": "Resumen de la ejecución",
+      "tokens": "Tokens usados",
+      "of": "{{used}} de {{max}}",
+      "budgetShare": "{{percent}}% del presupuesto de la ejecución",
+      "cost": "Costo informado",
+      "partial": "Parcial: agentes que no informan costo: {{count}}",
+      "allReported": "Todos los agentes informaron el costo",
+      "active": "Agentes activos",
+      "running": "En ejecución: {{count}}",
+      "noneRunning": "Ninguno en ejecución",
+      "pressured": "Agente con más presión de contexto",
+      "pressuredNone": "Ningún agente ha usado contexto todavía",
+      "level": {
+        "ok": "{{percent}}% - saludable",
+        "warn": "{{percent}}% - cerca del límite",
+        "crit": "{{percent}}% - crítico"
+      }
+    },
+    "events": {
+      "heading": "Eventos"
+    },
+    "errors": {
+      "heading": "Errores",
+      "none": "No hay errores registrados.",
+      "node": "Nodo",
+      "retryable": "Se puede reintentar",
+      "notRetryable": "No se puede reintentar"
+    },
+    "failureCategories": {
+      "PROVIDER_ERROR": "Error del proveedor",
+      "RATE_LIMITED": "Límite de solicitudes alcanzado",
+      "AUTHENTICATION_ERROR": "Error de autenticación",
+      "MODEL_UNAVAILABLE": "Modelo no disponible",
+      "INVALID_AGENT_OUTPUT": "Salida del agente no válida",
+      "POLICY_DENIED": "Denegada por la política",
+      "SANDBOX_FAILURE": "Fallo del sandbox",
+      "COMMAND_FAILURE": "Fallo de comando",
+      "TEST_FAILURE": "Fallo en las pruebas",
+      "REVIEW_FAILURE": "Fallo en la revisión",
+      "MERGE_CONFLICT": "Conflicto de fusión",
+      "REPOSITORY_CHANGED": "Repositorio modificado",
+      "TIMEOUT": "Tiempo agotado",
+      "BUDGET_EXCEEDED": "Presupuesto excedido",
+      "USER_REJECTED": "Rechazada por un usuario",
+      "DEPENDENCY_BLOCKED": "Dependencia bloqueada",
+      "INTERNAL_ERROR": "Error interno"
+    }
   }
 }

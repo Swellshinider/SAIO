@@ -123,5 +123,321 @@
       "approved": "Aprovação simulada. Apenas dados fictícios locais mudaram; nenhuma operação do backend foi executada.",
       "rejected": "Negação simulada. Apenas dados fictícios locais mudaram; nenhuma operação do backend foi executada."
     }
+  },
+  "workflows": {
+    "intro": "Execuções do fluxo de trabalho nos projetos que você pode ver, da triagem ao pull request.",
+    "agent": {
+      "heading": "Detalhes do agente",
+      "empty": {
+        "title": "Nenhum nó selecionado.",
+        "body": "Selecione um nó no diagrama ou na lista para ver seu modelo, contexto, tokens, tempo e atividade.",
+        "keyboard": "Teclado: pressione Tab para chegar a um nó, as setas esquerda e direita para seguir as dependências e Esc para limpar a seleção."
+      },
+      "role": "Função:",
+      "noRole": "nenhuma (sem agente)",
+      "type": "Tipo:",
+      "clear": "Limpar seleção",
+      "failure": {
+        "title": "Falha",
+        "category": "Categoria",
+        "recovery": "Recuperação"
+      },
+      "blocked": {
+        "title": "Bloqueado",
+        "body": "Ignorado porque {{node}} falhou. Corrija e tente novamente esse nó para desbloquear esta etapa."
+      },
+      "model": {
+        "title": "Modelo e provedor",
+        "provider": "Provedor",
+        "model": "Modelo",
+        "authMethod": "Método de autenticação",
+        "profile": "Perfil do agente",
+        "version": "v{{version}}"
+      },
+      "noAgent": {
+        "human_approval": "Sem agente. Uma pessoa decide.",
+        "test_pipeline": "Sem agente. Executa comandos determinísticos no workspace isolado.",
+        "review_pipeline": "Sem agente único. Os agentes revisores começam depois que os testes passam e informam seu próprio contexto e custo.",
+        "source_control": "Sem agente. Executa uma ação de controle de versão por meio da integração do projeto.",
+        "other": "Nenhum agente executa esta etapa."
+      },
+      "notStarted": "Não iniciado - nenhuma execução de agente ainda.",
+      "context": {
+        "title": "Contexto",
+        "window": "Janela de contexto",
+        "used": "Contexto usado",
+        "remaining": "Restante",
+        "tokens": "{{value}} tokens",
+        "barLabel": "Contexto usado: {{used}} de {{window}} tokens ({{percent}}%). Instruções do sistema {{system}}, contexto do repositório {{repository}}, resultados de ferramentas {{tools}}, conversa {{conversation}}.",
+        "segments": {
+          "system_instructions": "Instruções do sistema",
+          "repository_context": "Contexto do repositório",
+          "tool_results": "Resultados de ferramentas",
+          "conversation": "Conversa"
+        }
+      },
+      "level": {
+        "ok": "{{percent}}% - saudável",
+        "warn": "{{percent}}% - perto do limite",
+        "crit": "{{percent}}% - crítico"
+      },
+      "tokens": {
+        "title": "Tokens e custo",
+        "input": "Entrada (sem cache)",
+        "output": "Saída",
+        "cached": "Leituras em cache",
+        "total": "Total (entrada + saída)",
+        "estimated": "Custo estimado",
+        "actual": "Custo real",
+        "actualSoFar": "Real até agora",
+        "unavailable": "Não disponível",
+        "notReported": "Não informado pelo provedor (assinatura nativa)",
+        "tokenShare": "Parcela do orçamento de tokens",
+        "costShare": "Parcela do orçamento de custo",
+        "shareOf": "{{percent}} de {{max}}"
+      },
+      "timing": {
+        "title": "Tempo",
+        "queued": "Na fila",
+        "started": "Iniciado",
+        "finished": "Concluído",
+        "runningSince": "Em execução desde {{time}}",
+        "duration": "Duração",
+        "attempt": "Tentativa",
+        "attemptValue": "{{attempt}} de {{max}}",
+        "retried": "(repetida)"
+      },
+      "activity": {
+        "title": "Atividade",
+        "toolCalls": "Chamadas de ferramentas",
+        "filesRead": "Arquivos lidos",
+        "filesWritten": "Arquivos escritos",
+        "commands": "Comandos executados",
+        "showing": "Mostrando os {{shown}} mais recentes de {{total}}.",
+        "artifacts": "Artefatos criados",
+        "noArtifacts": "Nenhum ainda.",
+        "workspace": "Workspace",
+        "noWorkspace": "Nenhum",
+        "sandbox": "Sandbox",
+        "sandboxStatus": {
+          "not_started": "Não iniciado",
+          "active": "Ativo",
+          "released": "Liberado",
+          "not_required": "Não necessário"
+        }
+      },
+      "deps": {
+        "title": "Dependências",
+        "dependsOn": "Depende de",
+        "unblocks": "Desbloqueia",
+        "noneEntry": "Nada. Este é um nó de entrada.",
+        "noneFinal": "Nada. Esta é a etapa final.",
+        "select": "Selecionar {{id}}, {{status}}"
+      }
+    },
+    "simulationNotice": "Os comandos desta página são simulados. Eles alteram apenas dados fictícios locais e não executam nenhuma operação real.",
+    "back": "Todas as execuções do fluxo de trabalho",
+    "runTitle": "Execução do fluxo de trabalho {{id}}",
+    "empty": {
+      "title": "Nenhuma execução do fluxo de trabalho",
+      "body": "Nenhuma execução do fluxo de trabalho existe nos projetos que você pode ver."
+    },
+    "activeCount": "Execuções ativas: {{count}}",
+    "activeHeading": "Ativas",
+    "noneActive": "Nenhuma execução ativa.",
+    "finishedHeading": "Finalizadas",
+    "definitionValue": "{{id}} v{{version}}",
+    "fields": {
+      "project": "Projeto",
+      "task": "Tarefa",
+      "definition": "Definição do fluxo de trabalho",
+      "started": "Iniciada em",
+      "updated": "Última atualização"
+    },
+    "states": {
+      "CREATED": "Criada",
+      "TRIAGED": "Triada",
+      "EXPLORING": "Explorando",
+      "CONTEXT_READY": "Contexto pronto",
+      "PLANNING": "Planejando",
+      "AWAITING_APPROVAL": "Aguardando aprovação",
+      "IMPLEMENTING": "Implementando",
+      "INTEGRATING": "Integrando",
+      "TESTING": "Testando",
+      "REVIEWING": "Revisando",
+      "READY_FOR_PR": "Pronta para pull request",
+      "PR_CREATED": "Pull request criado",
+      "COMPLETED": "Concluída",
+      "PAUSED": "Pausada",
+      "BLOCKED": "Bloqueada",
+      "REWORK_REQUIRED": "Retrabalho necessário",
+      "AWAITING_USER_DECISION": "Aguardando sua decisão",
+      "FAILED": "Falhou",
+      "CANCELLED": "Cancelada",
+      "ABORTED": "Abortada"
+    },
+    "awaitingApproval": "Esta execução está aguardando uma decisão humana.",
+    "openApprovals": "Abrir aprovações",
+    "reason": "Motivo: {{reason}}",
+    "controls": {
+      "heading": "Controles",
+      "finished": "Esta execução foi finalizada, então não pode mais ser controlada.",
+      "cancelPrompt": "Cancelar esta execução? Os nós ativos são interrompidos e a execução não pode ser retomada.",
+      "restricted": "Sua função não pode usar todos os controles. O backend garante isso; os botões apenas refletem essa regra."
+    },
+    "actions": {
+      "pause": "Pausar execução",
+      "resume": "Retomar execução",
+      "cancel": "Cancelar execução",
+      "confirmCancel": "Confirmar cancelamento",
+      "keep": "Manter a execução"
+    },
+    "simulated": {
+      "pause": "Pausa simulada. Apenas dados fictícios locais mudaram; nenhuma operação do backend foi executada.",
+      "resume": "Retomada simulada. Apenas dados fictícios locais mudaram; nenhuma operação do backend foi executada.",
+      "cancel": "Cancelamento simulado. Apenas dados fictícios locais mudaram; nenhuma operação do backend foi executada."
+    },
+    "graph": {
+      "heading": "Grafo de execução",
+      "intro": "Os nós são agrupados por etapa. Um nó começa depois dos nós de que depende, e os nós da mesma etapa podem rodar em paralelo.",
+      "stage": "Etapa {{number}}",
+      "role": "Função do agente"
+    },
+    "diagram": {
+      "toolbar": "Controles do diagrama",
+      "zoomOut": "Diminuir zoom",
+      "zoomOutHint": "Diminuir zoom (-)",
+      "zoomIn": "Aumentar zoom",
+      "zoomInHint": "Aumentar zoom (+)",
+      "reset": "Redefinir",
+      "resetHint": "Redefinir visualização (0)",
+      "fit": "Ajustar",
+      "showStages": "Mostrar etapas",
+      "view": "Visualização",
+      "viewDiagram": "Diagrama",
+      "viewList": "Lista",
+      "viewport": "Diagrama interativo do fluxo de trabalho",
+      "hint": "Arraste para mover. Role, ou pressione mais e menos, para dar zoom. Pressione Tab para chegar aos nós e use as setas para navegar entre nós conectados, Enter para selecionar e Esc para limpar a seleção. Uma visualização em lista está disponível como alternativa.",
+      "graphTitle": "Grafo de dependências da execução do fluxo de trabalho {{id}}",
+      "graphDescription": "{{nodes}} nós em {{stages}} etapas, da esquerda para a direita. Arestas: {{edges}}. Os mesmos dados estão disponíveis na visualização em lista.",
+      "edgeItem": "{{from}} para {{to}}",
+      "edgesNone": "nenhuma",
+      "nodeName": "{{title}}, {{id}}",
+      "nodeState": "Status: {{status}}",
+      "nodeContext": "Contexto: {{level}}",
+      "nodeCost": "Custo: {{cost}}",
+      "nodeDepends": "Depende de {{deps}}",
+      "dependsNothing": "nada",
+      "costNone": "nenhum ainda",
+      "contextLevels": {
+        "ok": "{{percent}}% saudável",
+        "warn": "{{percent}}% perto do limite",
+        "crit": "{{percent}}% crítico"
+      },
+      "notReported": "Não informado",
+      "noAgent": "Sem agente",
+      "notStarted": "Não iniciado",
+      "selected": "{{id}} selecionado, {{status}}",
+      "listCaption": "Nós da execução do fluxo de trabalho {{id}} em ordem de dependência. Selecione um nó para ver seus detalhes.",
+      "columns": {
+        "stage": "Etapa",
+        "node": "Nó",
+        "type": "Tipo",
+        "status": "Status",
+        "context": "Contexto",
+        "cost": "Custo",
+        "dependsOn": "Depende de"
+      },
+      "legendStatus": "Status",
+      "legendType": "Tipo de nó",
+      "legendEdges": "Arestas",
+      "edgeDone": "Concluída"
+    },
+    "nodeTypes": {
+      "agent": "Agente",
+      "orchestrator_decision": "Decisão do orquestrador",
+      "dynamic_fanout": "Fan-out dinâmico",
+      "human_approval": "Aprovação humana",
+      "dynamic_dag": "DAG dinâmico",
+      "integration": "Integração",
+      "test_pipeline": "Pipeline de testes",
+      "review_pipeline": "Pipeline de revisão",
+      "source_control": "Controle de versão"
+    },
+    "nodeStatus": {
+      "pending": "Pendente",
+      "running": "Em execução",
+      "waiting": "Em espera",
+      "succeeded": "Concluído com sucesso",
+      "failed": "Falhou",
+      "skipped": "Ignorado"
+    },
+    "timeline": {
+      "heading": "Linha do tempo",
+      "transition": "{{from}} → {{to}}",
+      "system": "Motor de fluxo de trabalho",
+      "you": "você"
+    },
+    "costs": {
+      "heading": "Execuções de agentes e custos",
+      "none": "Nenhum agente foi executado ainda.",
+      "role": "Função do agente",
+      "provider": "Provedor",
+      "model": "Modelo",
+      "tokens": "Tokens",
+      "cost": "Custo",
+      "notReported": "Não informado pelo provedor",
+      "totalCost": "Custo informado: {{used}} de {{max}}",
+      "totalTokens": "Tokens: {{used}} de {{max}}",
+      "partial": "Alguns agentes rodam em um cliente de assinatura nativo que não informa custo, então o total de custo é parcial."
+    },
+    "summary": {
+      "heading": "Resumo da execução",
+      "tokens": "Tokens usados",
+      "of": "{{used}} de {{max}}",
+      "budgetShare": "{{percent}}% do orçamento da execução",
+      "cost": "Custo informado",
+      "partial": "Parcial: agentes que não informam custo: {{count}}",
+      "allReported": "Todos os agentes informaram o custo",
+      "active": "Agentes ativos",
+      "running": "Em execução: {{count}}",
+      "noneRunning": "Nenhum em execução",
+      "pressured": "Agente com mais pressão de contexto",
+      "pressuredNone": "Nenhum agente usou contexto ainda",
+      "level": {
+        "ok": "{{percent}}% - saudável",
+        "warn": "{{percent}}% - perto do limite",
+        "crit": "{{percent}}% - crítico"
+      }
+    },
+    "events": {
+      "heading": "Eventos"
+    },
+    "errors": {
+      "heading": "Erros",
+      "none": "Nenhum erro registrado.",
+      "node": "Nó",
+      "retryable": "Pode tentar novamente",
+      "notRetryable": "Não pode tentar novamente"
+    },
+    "failureCategories": {
+      "PROVIDER_ERROR": "Erro do provedor",
+      "RATE_LIMITED": "Limite de requisições atingido",
+      "AUTHENTICATION_ERROR": "Erro de autenticação",
+      "MODEL_UNAVAILABLE": "Modelo indisponível",
+      "INVALID_AGENT_OUTPUT": "Saída do agente inválida",
+      "POLICY_DENIED": "Negada pela política",
+      "SANDBOX_FAILURE": "Falha no sandbox",
+      "COMMAND_FAILURE": "Falha de comando",
+      "TEST_FAILURE": "Falha nos testes",
+      "REVIEW_FAILURE": "Falha na revisão",
+      "MERGE_CONFLICT": "Conflito de merge",
+      "REPOSITORY_CHANGED": "Repositório alterado",
+      "TIMEOUT": "Tempo esgotado",
+      "BUDGET_EXCEEDED": "Orçamento excedido",
+      "USER_REJECTED": "Negada por um usuário",
+      "DEPENDENCY_BLOCKED": "Dependência bloqueada",
+      "INTERNAL_ERROR": "Erro interno"
+    }
   }
 }

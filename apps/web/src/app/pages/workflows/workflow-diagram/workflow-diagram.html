@@ -1,0 +1,341 @@
+<svg class="sr-only" width="0" height="0" aria-hidden="true" focusable="false">
+  <defs>
+    <symbol id="wd-i-pending" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5" stroke-dasharray="2 2.2" /></symbol>
+    <symbol id="wd-i-running" viewBox="0 0 16 16"><path d="M8 2.5a5.5 5.5 0 1 0 5.5 5.5" /></symbol>
+    <symbol id="wd-i-waiting" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.75" /><path d="M6.5 5.5v5M9.5 5.5v5" /></symbol>
+    <symbol id="wd-i-succeeded" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.75" /><path d="M5.2 8.2l2 2 3.6-4" /></symbol>
+    <symbol id="wd-i-failed" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.75" /><path d="M5.9 5.9l4.2 4.2M10.1 5.9l-4.2 4.2" /></symbol>
+    <symbol id="wd-i-skipped" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.75" /><path d="M4.8 11.2l6.4-6.4" /></symbol>
+    <symbol id="wd-i-agent" viewBox="0 0 16 16"><rect x="3" y="5.5" width="10" height="7.5" rx="2" /><path d="M8 5.5V3M6 9h.01M10 9h.01" /></symbol>
+    <symbol id="wd-i-decision" viewBox="0 0 16 16"><path d="M8 14V9M8 9L3.5 4.5M8 9l4.5-4.5M3.5 4.5h3M3.5 4.5v3M12.5 4.5h-3M12.5 4.5v3" /></symbol>
+    <symbol id="wd-i-person" viewBox="0 0 16 16"><circle cx="8" cy="5.5" r="2.5" /><path d="M3 13.5c0-2.8 2.2-4.5 5-4.5s5 1.7 5 4.5" /></symbol>
+    <symbol id="wd-i-merge" viewBox="0 0 16 16"><circle cx="4" cy="3.7" r="1.8" /><circle cx="4" cy="12.3" r="1.8" /><circle cx="12" cy="8.5" r="1.8" /><path d="M4 5.5v5M4 6.5c0 2 2.2 2 4 2h2.2" /></symbol>
+    <symbol id="wd-i-test" viewBox="0 0 16 16"><path d="M6 2.5h4M6.5 2.5v4L3.2 12.3c-.5 1 .1 1.7 1.1 1.7h7.4c1 0 1.6-.7 1.1-1.7L9.5 6.5v-4M5 10h6" /></symbol>
+    <symbol id="wd-i-review" viewBox="0 0 16 16"><path d="M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z" /><circle cx="8" cy="8" r="2" /></symbol>
+    <symbol id="wd-i-pr" viewBox="0 0 16 16"><circle cx="4" cy="3.7" r="1.8" /><circle cx="4" cy="12.3" r="1.8" /><circle cx="12" cy="12.3" r="1.8" /><path d="M4 5.5v5M12 10.5V6.5c0-1.4-1-2.5-2.5-2.5H8M9.6 2.4L8 4l1.6 1.6" /></symbol>
+    <symbol id="wd-i-plus" viewBox="0 0 16 16"><path d="M8 3v10M3 8h10" /></symbol>
+    <symbol id="wd-i-minus" viewBox="0 0 16 16"><path d="M3 8h10" /></symbol>
+    <symbol id="wd-i-reset" viewBox="0 0 16 16"><path d="M2.5 8a5.5 5.5 0 1 0 1.8-4.1M2.5 2.5v3h3" /></symbol>
+    <symbol id="wd-i-fit" viewBox="0 0 16 16"><path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10" /></symbol>
+    <symbol id="wd-i-list" viewBox="0 0 16 16"><path d="M5.5 4h8M5.5 8h8M5.5 12h8M2.5 4h.01M2.5 8h.01M2.5 12h.01" /></symbol>
+    <symbol id="wd-i-graph" viewBox="0 0 16 16"><circle cx="3.5" cy="8" r="1.5" /><circle cx="12.5" cy="3.8" r="1.5" /><circle cx="12.5" cy="12.2" r="1.5" /><path d="M5 8c3 0 3-4.2 6-4.2M5 8c3 0 3 4.2 6 4.2" /></symbol>
+  </defs>
+</svg>
+
+<ng-template #icon let-name>
+  <svg class="ic" [class.spin]="name === 'running'" aria-hidden="true" focusable="false">
+    <use [attr.href]="'#wd-i-' + name" />
+  </svg>
+</ng-template>
+
+<ng-template #badge let-status>
+  <span class="badge st-{{ status }}">
+    <ng-container [ngTemplateOutlet]="icon" [ngTemplateOutletContext]="{ $implicit: status }" />
+    {{ 'workflows.nodeStatus.' + status | transloco }}
+  </span>
+</ng-template>
+
+<section class="card" aria-labelledby="graph-heading">
+  <div class="head">
+    <h2 id="graph-heading">{{ 'workflows.graph.heading' | transloco }}</h2>
+    <div class="toolbar" role="toolbar" [attr.aria-label]="'workflows.diagram.toolbar' | transloco">
+      @if (mode() === 'diagram') {
+        <span class="group">
+          <button
+            type="button"
+            class="btn"
+            [attr.aria-label]="'workflows.diagram.zoomOut' | transloco"
+            [title]="'workflows.diagram.zoomOutHint' | transloco"
+            (click)="zoomBy(0.8)"
+          >
+            <ng-container [ngTemplateOutlet]="icon" [ngTemplateOutletContext]="{ $implicit: 'minus' }" />
+          </button>
+          <span class="zoom-value">{{ zoomPercent() }}%</span>
+          <button
+            type="button"
+            class="btn"
+            [attr.aria-label]="'workflows.diagram.zoomIn' | transloco"
+            [title]="'workflows.diagram.zoomInHint' | transloco"
+            (click)="zoomBy(1.25)"
+          >
+            <ng-container [ngTemplateOutlet]="icon" [ngTemplateOutletContext]="{ $implicit: 'plus' }" />
+          </button>
+          <button type="button" class="btn" [title]="'workflows.diagram.resetHint' | transloco" (click)="reset()">
+            <ng-container [ngTemplateOutlet]="icon" [ngTemplateOutletContext]="{ $implicit: 'reset' }" />
+            {{ 'workflows.diagram.reset' | transloco }}
+          </button>
+          <button type="button" class="btn" (click)="fit()">
+            <ng-container [ngTemplateOutlet]="icon" [ngTemplateOutletContext]="{ $implicit: 'fit' }" />
+            {{ 'workflows.diagram.fit' | transloco }}
+          </button>
+          <button
+            type="button"
+            class="btn"
+            role="switch"
+            [attr.aria-checked]="showStages()"
+            (click)="showStages.set(!showStages())"
+          >
+            {{ 'workflows.diagram.showStages' | transloco }}
+          </button>
+        </span>
+      }
+      <span class="segmented" role="group" [attr.aria-label]="'workflows.diagram.view' | transloco">
+        <button type="button" class="btn" [attr.aria-pressed]="mode() === 'diagram'" (click)="mode.set('diagram')">
+          <ng-container [ngTemplateOutlet]="icon" [ngTemplateOutletContext]="{ $implicit: 'graph' }" />
+          {{ 'workflows.diagram.viewDiagram' | transloco }}
+        </button>
+        <button type="button" class="btn" [attr.aria-pressed]="mode() === 'list'" (click)="mode.set('list')">
+          <ng-container [ngTemplateOutlet]="icon" [ngTemplateOutletContext]="{ $implicit: 'list' }" />
+          {{ 'workflows.diagram.viewList' | transloco }}
+        </button>
+      </span>
+    </div>
+  </div>
+
+  <!-- Kept in the DOM while the list is shown, so the viewport keeps its element and observer. -->
+  <div [hidden]="mode() !== 'diagram'">
+    <div
+      #viewport
+      class="viewport"
+      [class.panning]="panning()"
+      tabindex="0"
+      role="group"
+      [attr.aria-label]="'workflows.diagram.viewport' | transloco"
+      [attr.aria-describedby]="'wd-hint-' + runId()"
+      (keydown)="onDiagramKey($event)"
+      (wheel)="onWheel($event)"
+      (pointerdown)="onPointerDown($event)"
+      (pointermove)="onPointerMove($event)"
+      (pointerup)="endDrag()"
+      (pointercancel)="endDrag()"
+      (scroll)="onViewportScroll($event)"
+    >
+      <div
+        class="world"
+        [class.animate]="animate()"
+        [class.no-stages]="!showStages()"
+        [class.dimming]="activeId() !== null"
+        [style.width.px]="layout().width"
+        [style.height.px]="layout().height"
+        [style.transform]="worldTransform()"
+      >
+        @for (column of layout().stages; track $index) {
+          <div
+            class="stage"
+            [style.left.px]="geometry.PAD - geometry.GX / 2 + $index * (geometry.W + geometry.GX)"
+            [style.width.px]="geometry.W + geometry.GX"
+            [style.height.px]="layout().height"
+          >
+            <b>{{ 'workflows.graph.stage' | transloco: { number: $index + 1 } }}</b>
+          </div>
+        }
+
+        <svg
+          class="edges"
+          role="img"
+          [attr.width]="layout().width"
+          [attr.height]="layout().height"
+          [attr.aria-labelledby]="'wd-title-' + runId() + ' wd-desc-' + runId()"
+        >
+          <title [attr.id]="'wd-title-' + runId()">
+            {{ 'workflows.diagram.graphTitle' | transloco: { id: runId() } }}
+          </title>
+          <desc [attr.id]="'wd-desc-' + runId()">{{ edgesDescription() }}</desc>
+          @for (edge of layout().edges; track edge.from + '>' + edge.to) {
+            <g
+              class="edge"
+              [class]="'st-' + edge.status"
+              [class.hl]="activeId() === edge.from || activeId() === edge.to"
+            >
+              <path [attr.d]="edge.path" />
+              <polygon [attr.points]="edge.arrow" />
+            </g>
+          }
+        </svg>
+
+        @for (card of cards(); track card.node.id) {
+          <button
+            type="button"
+            class="node"
+            [class]="'st-' + card.node.status"
+            [class.human]="card.node.node_type === 'human_approval'"
+            [class.rel]="related().has(card.node.id)"
+            [attr.data-id]="card.node.id"
+            [style.left.px]="card.placed.x"
+            [style.top.px]="card.placed.y"
+            [style.width.px]="geometry.W"
+            [style.height.px]="geometry.H"
+            [tabindex]="card.node.id === tabId() ? 0 : -1"
+            [attr.aria-pressed]="selectedId() === card.node.id"
+            [attr.aria-label]="nodeLabel(card)"
+            (click)="onNodeClick(card.node.id)"
+            (keydown)="onNodeKey($event, card.placed)"
+            (mouseenter)="hoverId.set(card.node.id)"
+            (mouseleave)="hoverId.set(null)"
+            (focus)="onNodeFocus(card.node.id)"
+            (blur)="focusId.set(null)"
+          >
+            <span class="row">
+              <ng-container
+                [ngTemplateOutlet]="icon"
+                [ngTemplateOutletContext]="{ $implicit: typeIcon(card.node.node_type) }"
+              />
+              <span class="role">
+                {{ card.node.role ?? ('workflows.nodeTypes.' + card.node.node_type | transloco) }}
+              </span>
+              <span class="id">{{ card.node.id }}</span>
+            </span>
+            <span class="type">{{ 'workflows.nodeTypes.' + card.node.node_type | transloco }}</span>
+            <span class="row">
+              <ng-container [ngTemplateOutlet]="badge" [ngTemplateOutletContext]="{ $implicit: card.node.status }" />
+              @if (card.run) {
+                <span class="cost" [class.reported]="card.run.cost_usd !== null">{{ costText(card) }}</span>
+              }
+            </span>
+            @if (card.run) {
+              <span class="row">
+                <span class="mini lv-{{ card.level }}" [style.--p]="card.pct + '%'"><i></i></span>
+                <span class="pct lv-{{ card.level }}">{{ contextText(card) }}</span>
+              </span>
+            } @else {
+              <span class="note">{{ note(card) }}</span>
+            }
+          </button>
+        }
+      </div>
+
+      <div
+        class="minimap"
+        aria-hidden="true"
+        (pointerdown)="onMinimapDown($event)"
+        (pointermove)="onMinimapMove($event)"
+      >
+        <svg
+          preserveAspectRatio="none"
+          [attr.viewBox]="'0 0 ' + layout().width + ' ' + layout().height"
+          focusable="false"
+        >
+          @for (card of cards(); track card.node.id) {
+            <rect
+              class="mm-node"
+              [class]="'st-' + card.node.status"
+              [attr.x]="card.placed.x"
+              [attr.y]="card.placed.y"
+              [attr.width]="geometry.W"
+              [attr.height]="geometry.H"
+              rx="12"
+            />
+          }
+          <rect
+            class="mm-view"
+            [attr.x]="viewBox().x"
+            [attr.y]="viewBox().y"
+            [attr.width]="viewBox().width"
+            [attr.height]="viewBox().height"
+          />
+        </svg>
+      </div>
+    </div>
+    <p class="sr-only" [id]="'wd-hint-' + runId()">{{ 'workflows.diagram.hint' | transloco }}</p>
+  </div>
+
+  @if (mode() === 'list') {
+    <div class="table-wrap">
+      <table>
+        <caption>
+          {{
+            'workflows.diagram.listCaption' | transloco: { id: runId() }
+          }}
+        </caption>
+        <thead>
+          <tr>
+            <th scope="col">{{ 'workflows.diagram.columns.stage' | transloco }}</th>
+            <th scope="col">{{ 'workflows.diagram.columns.node' | transloco }}</th>
+            <th scope="col">{{ 'workflows.diagram.columns.type' | transloco }}</th>
+            <th scope="col">{{ 'workflows.diagram.columns.status' | transloco }}</th>
+            <th scope="col">{{ 'workflows.diagram.columns.context' | transloco }}</th>
+            <th scope="col">{{ 'workflows.diagram.columns.cost' | transloco }}</th>
+            <th scope="col">{{ 'workflows.diagram.columns.dependsOn' | transloco }}</th>
+          </tr>
+        </thead>
+        <tbody>
+          @for (card of cards(); track card.node.id) {
+            <tr [class.selected]="selectedId() === card.node.id">
+              <td [attr.data-label]="'workflows.diagram.columns.stage' | transloco">{{ card.placed.stage + 1 }}</td>
+              <td [attr.data-label]="'workflows.diagram.columns.node' | transloco">
+                <button
+                  type="button"
+                  class="btn"
+                  [attr.aria-pressed]="selectedId() === card.node.id"
+                  (click)="select(card.node.id)"
+                >
+                  {{ card.node.id }}
+                </button>
+              </td>
+              <td [attr.data-label]="'workflows.diagram.columns.type' | transloco">
+                {{ 'workflows.nodeTypes.' + card.node.node_type | transloco }}
+                @if (card.node.role) {
+                  · {{ card.node.role }}
+                }
+              </td>
+              <td [attr.data-label]="'workflows.diagram.columns.status' | transloco">
+                <ng-container
+                  [ngTemplateOutlet]="badge"
+                  [ngTemplateOutletContext]="{ $implicit: card.node.status }"
+                />
+              </td>
+              <td [attr.data-label]="'workflows.diagram.columns.context' | transloco">{{ tableContext(card) }}</td>
+              <td [attr.data-label]="'workflows.diagram.columns.cost' | transloco">
+                {{ card.run ? costText(card) : '—' }}
+              </td>
+              <td [attr.data-label]="'workflows.diagram.columns.dependsOn' | transloco">
+                {{ card.node.depends_on.join(', ') || '—' }}
+              </td>
+            </tr>
+          }
+        </tbody>
+      </table>
+    </div>
+  }
+
+  <div class="legend">
+    <section>
+      <h3>{{ 'workflows.diagram.legendStatus' | transloco }}</h3>
+      <ul>
+        @for (status of statuses; track status) {
+          <li>
+            <ng-container [ngTemplateOutlet]="badge" [ngTemplateOutletContext]="{ $implicit: status }" />
+          </li>
+        }
+      </ul>
+    </section>
+    <section>
+      <h3>{{ 'workflows.diagram.legendType' | transloco }}</h3>
+      <ul>
+        @for (type of legendTypes; track type) {
+          <li>
+            <ng-container [ngTemplateOutlet]="icon" [ngTemplateOutletContext]="{ $implicit: typeIcon(type) }" />
+            {{ 'workflows.nodeTypes.' + type | transloco }}
+          </li>
+        }
+      </ul>
+    </section>
+    <section>
+      <h3>{{ 'workflows.diagram.legendEdges' | transloco }}</h3>
+      <ul>
+        <li>
+          <svg class="legend-edge st-succeeded" aria-hidden="true"><line x1="0" y1="4" x2="30" y2="4" /></svg>
+          {{ 'workflows.diagram.edgeDone' | transloco }}
+        </li>
+        <li>
+          <svg class="legend-edge st-running" aria-hidden="true"><line x1="0" y1="4" x2="30" y2="4" /></svg>
+          {{ 'workflows.nodeStatus.running' | transloco }}
+        </li>
+        <li>
+          <svg class="legend-edge st-pending" aria-hidden="true"><line x1="0" y1="4" x2="30" y2="4" /></svg>
+          {{ 'workflows.diagram.notStarted' | transloco }}
+        </li>
+      </ul>
+    </section>
+  </div>
+</section>

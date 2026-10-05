@@ -133,6 +133,9 @@ export type WorkflowState =
   | 'CANCELLED'
   | 'ABORTED';
 
+/** States a run never leaves. */
+export const TERMINAL_STATES: readonly WorkflowState[] = ['COMPLETED', 'FAILED', 'CANCELLED', 'ABORTED'];
+
 export interface WorkflowRun {
   id: string;
   organization_id: string;
@@ -147,15 +150,148 @@ export interface WorkflowRun {
 
 export type AgentRunStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
 
+/** How the context window of an agent run is spent, in tokens. */
+export interface ContextBreakdown {
+  system_instructions: number;
+  repository_context: number;
+  tool_results: number;
+  conversation: number;
+}
+
+/** A count plus the most recent entries (not the full list). */
+export interface ActivityList {
+  count: number;
+  recent: string[];
+}
+
+export interface AgentRunActivity {
+  tool_calls: number;
+  files_read: ActivityList;
+  files_written: ActivityList;
+  commands: ActivityList;
+}
+
+export interface AgentRunArtifact {
+  schema: string;
+  content_hash: string;
+}
+
+export type SandboxStatus = 'not_started' | 'active' | 'released' | 'not_required';
+
+export interface AgentRunWorkspace {
+  /** Isolated worktree. `null` when the agent needs no workspace. */
+  path: string | null;
+  sandbox_status: SandboxStatus;
+  sandbox_mode: 'read-only' | 'read-write' | null;
+}
+
+/** One agent execution (architecture.md#observability). Created when a node starts. */
 export interface AgentRun {
   id: string;
   workflow_run_id: string;
+  /** The workflow node this run executes. */
+  node_id: string;
   agent_profile_id: string;
   agent_profile_version: number;
   role: string;
   status: AgentRunStatus;
+  provider: string;
+  auth_method: ProviderAuthMethod;
+  model: string;
+  /** Model context window, in tokens. */
+  context_window: number;
+  /** Tokens currently in context. Equals the sum of `context_breakdown`. */
+  context_used: number;
+  context_breakdown: ContextBreakdown;
+  /** Uncached input only. Cached reads are reported separately and are not counted here. */
+  input_tokens: number;
+  output_tokens: number;
+  cached_tokens: number;
+  /** `null` when the provider does not report cost (native subscription). Never an estimate. */
+  cost_usd: number | null;
+  /** Estimate shown before or during a run. `null` when no price data exists. */
+  estimated_cost_usd: number | null;
+  queued_at: Iso8601;
   started_at: Iso8601;
+  /** `null` while the run is still going. */
+  finished_at: Iso8601 | null;
+  attempt: number;
+  max_attempts: number;
+  activity: AgentRunActivity;
+  artifacts: AgentRunArtifact[];
+  workspace: AgentRunWorkspace;
 }
+
+export type WorkflowNodeStatus = 'pending' | 'running' | 'waiting' | 'succeeded' | 'failed' | 'skipped';
+
+/** One node of the run's DAG (architecture.md#workflow-engine). */
+export interface WorkflowNode {
+  id: string;
+  node_type: string;
+  role: string | null;
+  /** What the node does. Backend data, not a UI string. */
+  summary: string;
+  depends_on: string[];
+  status: WorkflowNodeStatus;
+}
+
+/** Recorded on every state change (architecture.md#states). */
+export interface WorkflowTransition {
+  previous_state: WorkflowState | null;
+  new_state: WorkflowState;
+  occurred_at: Iso8601;
+  actor: { kind: 'user' | 'agent' | 'system'; id: string };
+  reason: string | null;
+  agent_run_id: string | null;
+  correlation_id: string;
+}
+
+export interface WorkflowEvent {
+  id: string;
+  /** Domain event name such as `WorkflowCreated` or `ApprovalRequested`. */
+  type: string;
+  occurred_at: Iso8601;
+  agent_run_id: string | null;
+}
+
+export type FailureCategory =
+  | 'PROVIDER_ERROR'
+  | 'RATE_LIMITED'
+  | 'AUTHENTICATION_ERROR'
+  | 'MODEL_UNAVAILABLE'
+  | 'INVALID_AGENT_OUTPUT'
+  | 'POLICY_DENIED'
+  | 'SANDBOX_FAILURE'
+  | 'COMMAND_FAILURE'
+  | 'TEST_FAILURE'
+  | 'REVIEW_FAILURE'
+  | 'MERGE_CONFLICT'
+  | 'REPOSITORY_CHANGED'
+  | 'TIMEOUT'
+  | 'BUDGET_EXCEEDED'
+  | 'USER_REJECTED'
+  | 'DEPENDENCY_BLOCKED'
+  | 'INTERNAL_ERROR';
+
+/** architecture.md#failure-and-recovery. The summary is data from the backend, not a UI string. */
+export interface WorkflowFailure {
+  category: FailureCategory;
+  summary: string;
+  retryable: boolean;
+  node_id: string;
+  correlation_id: string;
+}
+
+export interface WorkflowRunDetail extends WorkflowRun {
+  nodes: WorkflowNode[];
+  transitions: WorkflowTransition[];
+  agent_runs: AgentRun[];
+  events: WorkflowEvent[];
+  failures: WorkflowFailure[];
+  budget: { max_cost_usd: number; max_total_tokens: number };
+}
+
+export type WorkflowRunCommand = 'pause' | 'resume' | 'cancel';
 
 /** Gate points from architecture.md#approvals. */
 export type ApprovalOperation =
