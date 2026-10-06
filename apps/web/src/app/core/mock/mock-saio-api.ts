@@ -4,6 +4,9 @@ import {
   ApiError,
   ApiErrorCode,
   Project,
+  ProjectInput,
+  ProjectMemberDetail,
+  Repository,
   SAIO_SOURCE,
   Session,
   Task,
@@ -100,6 +103,67 @@ export class MockSaioApi extends SaioApi {
 
   listProjects(): Promise<Project[]> {
     return this.respond(() => structuredClone(this.visible(this.data.projects, (p) => p.id)));
+  }
+
+  getProject(id: string): Promise<Project> {
+    return this.respond(() => structuredClone(this.findProject(id)));
+  }
+
+  createProject(input: ProjectInput): Promise<Project> {
+    return this.respond(() => {
+      const { session } = this.data;
+      if (!hasPermission(session, 'project.manage')) throw apiError('PERMISSION_DENIED');
+
+      const created: Project = {
+        id: `p-${crypto.randomUUID().slice(0, 6)}`,
+        organization_id: session.organization.id,
+        name: input.name.trim(),
+        description: input.description.trim(),
+        repository_ids: [],
+        created_at: new Date().toISOString(),
+      };
+      this.data.projects.push(created);
+      this.data.members.push({
+        project_id: created.id,
+        user_id: session.user.id,
+        role: session.user.role,
+        approval_grant_enabled: false,
+        display_name: session.user.display_name,
+      });
+      return structuredClone(created);
+    });
+  }
+
+  listProjectMembers(projectId: string): Promise<ProjectMemberDetail[]> {
+    return this.respond(() => {
+      this.findProject(projectId);
+      return structuredClone(this.data.members.filter((m) => m.project_id === projectId));
+    });
+  }
+
+  setApprovalGrant(projectId: string, userId: string, enabled: boolean): Promise<ProjectMemberDetail> {
+    return this.respond(() => {
+      const { session, members } = this.data;
+      this.findProject(projectId);
+      if (!hasPermission(session, 'project.manage')) throw apiError('PERMISSION_DENIED');
+
+      const target = members.find((m) => m.project_id === projectId && m.user_id === userId);
+      if (!target) throw apiError('NOT_FOUND');
+      // An Admin never manages an Owner.
+      if (target.role === 'owner' && session.user.role !== 'owner') throw apiError('PERMISSION_DENIED');
+      // The switch exists only for Developers; every other role has its fixed permissions.
+      if (target.role !== 'developer') throw apiError('CONFLICT');
+
+      target.approval_grant_enabled = enabled;
+      return structuredClone(target);
+    });
+  }
+
+  listRepositories(projectId: string): Promise<Repository[]> {
+    return this.respond(() => {
+      this.findProject(projectId);
+      return structuredClone(this.data.repositories.filter((r) => r.project_id === projectId));
+    });
   }
 
   listApprovals(): Promise<Approval[]> {
@@ -255,6 +319,13 @@ export class MockSaioApi extends SaioApi {
       run.updated_at = occurred_at;
       return structuredClone(run);
     });
+  }
+
+  /** A project the actor cannot read looks the same as a missing one. */
+  private findProject(id: string): Project {
+    const project = this.data.projects.find((p) => p.id === id);
+    if (!project || !hasPermission(this.data.session, 'project.read', id)) throw apiError('NOT_FOUND');
+    return project;
   }
 
   /** A task in a project the actor cannot read looks the same as a missing one. */

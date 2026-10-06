@@ -453,13 +453,15 @@ exposing prompt or repository content by default.
 ## API
 
 Versioned REST under `/api/v1`: `projects`, `organization`, `projects/{id}/members`,
-`tasks`, `agents`, `providers`, `workflows`, `workflow-runs`, `approvals`,
+`projects/{id}/repositories`, `tasks`, `agents`, `providers`, `workflows`, `workflow-runs`, `approvals`,
 `artifacts`, `audit`. State-changing commands that CRUD cannot express use explicit
 endpoints, for example `POST /workflow-runs/{id}/pause|resume|cancel`,
 `POST /approvals/{id}/approve|reject`, `POST /tasks/{id}/sync` (refresh an external
 task from its source) and `POST /workflow-runs` with a `task_id` (start a run). An
 external task accepts only a `status` change through `PATCH /tasks/{id}`; the rest of
-its fields belong to its source. Team-scoped requests derive the actor and
+its fields belong to its source. A Developer's `approval.grant` switch changes through
+`PATCH /projects/{id}/members/{user_id}`, allowed to Owners and Admins only; an Admin
+never changes an Owner. Team-scoped requests derive the actor and
 access from the backend session, never from client-submitted role claims.
 
 ## Frontend

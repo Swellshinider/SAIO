@@ -9,6 +9,7 @@ const placeholder: Loader = () => import('./pages/placeholder/placeholder').then
 const BUILT: Partial<Record<string, Loader>> = {
   approvals: () => import('./pages/approvals/approvals').then((m) => m.Approvals),
   dashboard: () => import('./pages/dashboard/dashboard').then((m) => m.Dashboard),
+  projects: () => import('./pages/projects/projects').then((m) => m.Projects),
   tasks: () => import('./pages/tasks/tasks').then((m) => m.Tasks),
   workflows: () => import('./pages/workflows/workflows').then((m) => m.Workflows),
 };
@@ -21,6 +22,17 @@ export const routes: Routes = [
     loadComponent: BUILT[path] ?? placeholder,
   })),
   // `new` is declared before `:id/edit` so it is never read as a task id.
+  // `new` is declared before `:id` so it is never read as a project id.
+  {
+    path: 'projects/new',
+    data: { area: 'projects' },
+    loadComponent: () => import('./pages/projects/project-form/project-form').then((m) => m.ProjectForm),
+  },
+  {
+    path: 'projects/:id',
+    data: { area: 'projects' },
+    loadComponent: () => import('./pages/projects/project-detail/project-detail').then((m) => m.ProjectDetail),
+  },
   {
     path: 'tasks/new',
     data: { area: 'tasks' },

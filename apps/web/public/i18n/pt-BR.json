@@ -158,6 +158,101 @@
       "rejected": "Negação simulada. Apenas dados fictícios locais mudaram; nenhuma operação do backend foi executada."
     }
   },
+  "projects": {
+    "intro": "Os projetos agrupam repositórios, tarefas e membros.",
+    "simulationNotice": "Tudo nesta página são dados fictícios locais. A criação de projetos e a alteração das permissões de aprovação são simuladas: elas alteram apenas dados fictícios locais e não executam nenhuma operação real.",
+    "back": "Todos os projetos",
+    "restricted": "Acesso restrito: somente Proprietários e Administradores podem criar projetos.",
+    "loadError": "Não foi possível carregar os projetos",
+    "myRole": "Minha função: {{role}}",
+    "viewTasks": "Ver tarefas",
+    "viewTasksFor": "Ver tarefas de {{name}}",
+    "actions": {
+      "new": "Novo projeto",
+      "create": "Criar projeto"
+    },
+    "counts": {
+      "projects": {
+        "one": "{{count}} projeto",
+        "other": "{{count}} projetos"
+      },
+      "repositories": {
+        "one": "{{count}} repositório",
+        "other": "{{count}} repositórios"
+      },
+      "members": {
+        "one": "{{count}} membro",
+        "other": "{{count}} membros"
+      }
+    },
+    "empty": {
+      "title": "Nenhum projeto ainda",
+      "bodyManage": "Os projetos agrupam repositórios, tarefas e membros. Crie seu primeiro projeto para começar.",
+      "bodyMember": "Os projetos agrupam repositórios, tarefas e membros. Você ainda não é membro de nenhum projeto."
+    },
+    "search": {
+      "label": "Buscar projetos",
+      "placeholder": "Buscar por nome ou descrição",
+      "match": "{{shown}} de {{total}} correspondem a “{{query}}”",
+      "clear": "Limpar busca"
+    },
+    "noResults": {
+      "title": "Nenhum projeto corresponde a “{{query}}”",
+      "body": "Tente outro nome ou limpe a busca."
+    },
+    "form": {
+      "title": "Novo projeto",
+      "intro": "Crie um projeto para agrupar repositórios, tarefas e membros.",
+      "name": "Nome",
+      "required": "(obrigatório)",
+      "optional": "(opcional)",
+      "nameHelp": "Até 80 caracteres.",
+      "nameRequired": "Informe um nome para o projeto.",
+      "description": "Descrição",
+      "descriptionHelp": "Até 280 caracteres."
+    },
+    "detail": {
+      "created": "Criado em {{date}} UTC",
+      "notFound": {
+        "title": "Projeto não encontrado",
+        "heading": "Não foi possível encontrar este projeto",
+        "body": "O projeto não existe ou você não é membro dele.",
+        "back": "Voltar aos projetos"
+      },
+      "repositories": {
+        "heading": "Repositórios",
+        "caption": "Repositórios vinculados a {{name}}",
+        "name": "Nome",
+        "url": "URL",
+        "branch": "Branch padrão",
+        "none": "Nenhum repositório está vinculado a este projeto ainda."
+      },
+      "members": {
+        "heading": "Membros",
+        "caption": "Membros de {{name}} com suas funções e permissões de aprovação",
+        "help": "Proprietários e Administradores sempre podem aprovar. Desenvolvedores só podem aprovar quando a permissão está ativada. Revisores e Visualizadores não podem aprovar.",
+        "restricted": "Acesso restrito: somente Proprietários e Administradores podem alterar quem pode aprovar.",
+        "member": "Membro",
+        "role": "Função",
+        "canApprove": "Pode aprovar",
+        "approveFor": "Pode aprovar: {{name}}",
+        "you": "(você)",
+        "on": "Ativada",
+        "off": "Desativada",
+        "always": "Sempre",
+        "no": "Não",
+        "ownerLocked": "Administradores não podem alterar Proprietários."
+      },
+      "grant": {
+        "on": "Permissão de aprovação de {{name}} ativada.",
+        "off": "Permissão de aprovação de {{name}} desativada."
+      }
+    },
+    "simulated": {
+      "create": "Criação de projeto simulada. Apenas dados fictícios locais mudaram; nenhuma operação do backend foi executada.",
+      "grant": "Alteração de permissão de aprovação simulada. Apenas dados fictícios locais mudaram; nenhuma operação do backend foi executada."
+    }
+  },
   "tasks": {
     "intro": "Acompanhe o trabalho dos seus projetos e inicie um fluxo de trabalho a partir de qualquer tarefa.",
     "simulationNotice": "As alterações nas tarefas são simuladas. Elas alteram apenas dados fictícios locais e não executam nenhuma operação real.",

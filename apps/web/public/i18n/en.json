@@ -158,6 +158,101 @@
       "rejected": "Simulated denial. Only local mock data changed; no backend operation ran."
     }
   },
+  "projects": {
+    "intro": "Projects group repositories, tasks and members.",
+    "simulationNotice": "Everything on this page is local mock data. Creating projects and changing approval grants is simulated: it changes local mock data only and does not run any real operation.",
+    "back": "All projects",
+    "restricted": "Restricted: Only Owners and Admins can create projects.",
+    "loadError": "Projects could not be loaded",
+    "myRole": "My role: {{role}}",
+    "viewTasks": "View tasks",
+    "viewTasksFor": "View tasks for {{name}}",
+    "actions": {
+      "new": "New project",
+      "create": "Create project"
+    },
+    "counts": {
+      "projects": {
+        "one": "{{count}} project",
+        "other": "{{count}} projects"
+      },
+      "repositories": {
+        "one": "{{count}} repository",
+        "other": "{{count}} repositories"
+      },
+      "members": {
+        "one": "{{count}} member",
+        "other": "{{count}} members"
+      }
+    },
+    "empty": {
+      "title": "No projects yet",
+      "bodyManage": "Projects group repositories, tasks and members. Create your first project to get started.",
+      "bodyMember": "Projects group repositories, tasks and members. You are not a member of any project yet."
+    },
+    "search": {
+      "label": "Search projects",
+      "placeholder": "Search by name or description",
+      "match": "{{shown}} of {{total}} match “{{query}}”",
+      "clear": "Clear search"
+    },
+    "noResults": {
+      "title": "No projects match “{{query}}”",
+      "body": "Try a different name or clear the search."
+    },
+    "form": {
+      "title": "New project",
+      "intro": "Create a project to group repositories, tasks and members.",
+      "name": "Name",
+      "required": "(required)",
+      "optional": "(optional)",
+      "nameHelp": "Up to 80 characters.",
+      "nameRequired": "Enter a project name.",
+      "description": "Description",
+      "descriptionHelp": "Up to 280 characters."
+    },
+    "detail": {
+      "created": "Created {{date}} UTC",
+      "notFound": {
+        "title": "Project not found",
+        "heading": "This project could not be found",
+        "body": "The project does not exist or you are not a member of it.",
+        "back": "Back to projects"
+      },
+      "repositories": {
+        "heading": "Repositories",
+        "caption": "Repositories linked to {{name}}",
+        "name": "Name",
+        "url": "URL",
+        "branch": "Default branch",
+        "none": "No repositories are linked to this project yet."
+      },
+      "members": {
+        "heading": "Members",
+        "caption": "Members of {{name}} with their roles and approval grants",
+        "help": "Owners and Admins can always approve. Developers can approve only when the grant is on. Reviewers and Viewers cannot approve.",
+        "restricted": "Restricted: Only Owners and Admins can change who can approve.",
+        "member": "Member",
+        "role": "Role",
+        "canApprove": "Can approve",
+        "approveFor": "Can approve: {{name}}",
+        "you": "(you)",
+        "on": "On",
+        "off": "Off",
+        "always": "Always",
+        "no": "No",
+        "ownerLocked": "Admins cannot change Owners."
+      },
+      "grant": {
+        "on": "Approval grant for {{name}} turned on.",
+        "off": "Approval grant for {{name}} turned off."
+      }
+    },
+    "simulated": {
+      "create": "Simulated project creation. Only local mock data changed; no backend operation ran.",
+      "grant": "Simulated approval grant change. Only local mock data changed; no backend operation ran."
+    }
+  },
   "tasks": {
     "intro": "Track work across your projects and start a workflow from any task.",
     "simulationNotice": "Task changes are simulated. They change local mock data only and do not run any real operation.",

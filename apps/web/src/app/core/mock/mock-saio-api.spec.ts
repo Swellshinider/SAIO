@@ -221,6 +221,47 @@ describe('MockSaioApi', () => {
     expect((await rejection(api('team-viewer').startWorkflowRun('t-a-1'))).code).toBe('PERMISSION_DENIED');
   });
 
+  it('lists the members and repositories of a project the actor can read', async () => {
+    const mock = api('team-viewer');
+    expect((await mock.getProject('p-atlas')).repository_ids).toHaveLength(2);
+    expect((await mock.listRepositories('p-atlas')).map((r) => r.name)).toEqual(['atlas-api', 'atlas-sdk']);
+    const roles = (await mock.listProjectMembers('p-atlas')).map((m) => m.role);
+    expect(roles).toEqual(expect.arrayContaining(['owner', 'admin', 'developer', 'reviewer', 'viewer']));
+  });
+
+  it('treats a project the actor is not a member of like a missing one', async () => {
+    const viewer = api('team-viewer');
+    for (const call of [viewer.getProject('p-cobalt'), viewer.listProjectMembers('p-cobalt'), viewer.listRepositories('p-cobalt')]) {
+      expect((await rejection(call)).code).toBe('NOT_FOUND');
+    }
+    expect((await rejection(viewer.getProject('p-nope'))).code).toBe('NOT_FOUND');
+  });
+
+  it('creates a project only for an Owner or Admin and lists the creator as a member', async () => {
+    const admin = api('team-admin');
+    const created = await admin.createProject({ name: ' Delta ', description: ' New ' });
+    expect(created).toMatchObject({ name: 'Delta', description: 'New', repository_ids: [] });
+    expect((await admin.listProjects()).map((p) => p.id)).toContain(created.id);
+    expect((await admin.listProjectMembers(created.id)).map((m) => m.user_id)).toEqual(['u-admin']);
+    expect((await rejection(api('team-developer').createProject({ name: 'X', description: '' }))).code).toBe('PERMISSION_DENIED');
+  });
+
+  it('lets an Admin switch approval.grant for a Developer only', async () => {
+    const admin = api('team-admin');
+    const on = await admin.setApprovalGrant('p-atlas', 'u-junior', true);
+    expect(on.approval_grant_enabled).toBe(true);
+    expect((await admin.listProjectMembers('p-atlas')).find((m) => m.user_id === 'u-junior')?.approval_grant_enabled).toBe(true);
+    // Reviewers and Owners have fixed permissions and Admins never manage an Owner.
+    expect((await rejection(admin.setApprovalGrant('p-atlas', 'u-reviewer', true))).code).toBe('CONFLICT');
+    expect((await rejection(admin.setApprovalGrant('p-atlas', 'u-owner', true))).code).toBe('PERMISSION_DENIED');
+    expect((await rejection(admin.setApprovalGrant('p-atlas', 'u-ghost', true))).code).toBe('NOT_FOUND');
+  });
+
+  it('refuses approval.grant changes from anyone but an Owner or Admin', async () => {
+    const senior = api('team-developer-approver');
+    expect((await rejection(senior.setApprovalGrant('p-atlas', 'u-junior', true))).code).toBe('PERMISSION_DENIED');
+  });
+
   it('returns nothing in the empty scenario', async () => {
     const mock = api('empty');
     expect(await mock.listApprovals()).toEqual([]);

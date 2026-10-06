@@ -1,0 +1,212 @@
+<section class="project">
+  <a class="project__back" routerLink="/projects">
+    <svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+      <path d="M9.5 3.5L5 8l4.5 4.5" />
+    </svg>
+    {{ 'projects.back' | transloco }}
+  </a>
+
+  @switch (state()) {
+    @case ('loading') {
+      <p class="state" role="status">{{ 'common.loading' | transloco }}</p>
+    }
+    @case ('error') {
+      <div class="state state--error" role="alert">
+        <p>
+          {{ 'errors.' + (loadError()?.code ?? 'INTERNAL_ERROR') | transloco }}
+          @if (loadError(); as error) {
+            <span class="state__reference">
+              {{ 'errors.reference' | transloco: { id: error.correlation_id } }}
+            </span>
+          }
+        </p>
+        <button type="button" class="saio-button" (click)="retry()">
+          {{ 'common.retry' | transloco }}
+        </button>
+      </div>
+    }
+    @case ('notFound') {
+      <h1>{{ 'projects.detail.notFound.title' | transloco }}</h1>
+      <div class="state state--error">
+        <h2>{{ 'projects.detail.notFound.heading' | transloco }}</h2>
+        <p>{{ 'projects.detail.notFound.body' | transloco }}</p>
+        @if (loadError(); as error) {
+          <p class="mono">{{ 'errors.reference' | transloco: { id: error.correlation_id } }}</p>
+        }
+        <a class="saio-button" routerLink="/projects">{{ 'projects.detail.notFound.back' | transloco }}</a>
+      </div>
+    }
+    @case ('ready') {
+      @let p = detail()!;
+
+      <header class="project__header">
+        <h1>{{ p.name }}</h1>
+        @if (p.description) {
+          <p class="muted">{{ p.description }}</p>
+        }
+        <div class="meta">
+          @if (myRole(); as role) {
+            <span class="badge" [class.badge--neutral]="!canManage()">
+              {{ 'projects.myRole' | transloco: { role: 'roles.' + role | transloco } }}
+            </span>
+          }
+          <span>{{ 'projects.detail.created' | transloco: { date: formatDate(p.created_at) } }}</span>
+          <a routerLink="/tasks">{{ 'projects.viewTasks' | transloco }}</a>
+        </div>
+      </header>
+
+      @if (simulated) {
+        <p class="notice">{{ 'projects.simulationNotice' | transloco }}</p>
+      }
+
+      <div class="result" role="status">
+        @if (result(); as text) {
+          <p>{{ text }}</p>
+          @if (simulated) {
+            <p class="notice">{{ 'projects.simulated.grant' | transloco }}</p>
+          }
+        }
+      </div>
+      @if (actionError(); as error) {
+        <p class="alert" role="alert">
+          {{ 'errors.' + error.code | transloco }}
+          {{ 'errors.reference' | transloco: { id: error.correlation_id } }}
+        </p>
+      }
+
+      <section class="panel" aria-labelledby="project-repositories">
+        <div class="panel__head">
+          <h2 id="project-repositories">{{ 'projects.detail.repositories.heading' | transloco }}</h2>
+          <span class="muted">
+            {{ countKey('repositories', repositoryList().length) | transloco: { count: repositoryList().length } }}
+          </span>
+        </div>
+        @if (repositoryList().length > 0) {
+          <table class="table" role="table">
+            <caption class="cdk-visually-hidden">
+              {{ 'projects.detail.repositories.caption' | transloco: { name: p.name } }}
+            </caption>
+            <thead role="rowgroup">
+              <tr role="row">
+                <th scope="col" role="columnheader">{{ 'projects.detail.repositories.name' | transloco }}</th>
+                <th scope="col" role="columnheader">{{ 'projects.detail.repositories.url' | transloco }}</th>
+                <th scope="col" role="columnheader">{{ 'projects.detail.repositories.branch' | transloco }}</th>
+              </tr>
+            </thead>
+            <tbody role="rowgroup">
+              @for (r of repositoryList(); track r.id) {
+                <tr role="row">
+                  <th scope="row" role="rowheader" [attr.data-label]="'projects.detail.repositories.name' | transloco">
+                    {{ r.name }}
+                  </th>
+                  <td role="cell" class="table__url" [attr.data-label]="'projects.detail.repositories.url' | transloco">
+                    {{ r.url }}
+                  </td>
+                  <td role="cell" [attr.data-label]="'projects.detail.repositories.branch' | transloco">
+                    <span class="badge badge--neutral">{{ r.default_branch }}</span>
+                  </td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        } @else {
+          <p class="state state--dashed">{{ 'projects.detail.repositories.none' | transloco }}</p>
+        }
+      </section>
+
+      <section class="panel" aria-labelledby="project-members">
+        <div class="panel__head">
+          <h2 id="project-members">{{ 'projects.detail.members.heading' | transloco }}</h2>
+          <span class="muted">
+            {{ countKey('members', memberList().length) | transloco: { count: memberList().length } }}
+          </span>
+        </div>
+        <p class="help">{{ 'projects.detail.members.help' | transloco }}</p>
+        @if (!canManage()) {
+          <p id="project-members-restricted" class="restricted">
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+              <path d="M3.5 7h9v6.5h-9z M5.5 7V5.2a2.5 2.5 0 0 1 5 0V7" />
+            </svg>
+            {{ 'projects.detail.members.restricted' | transloco }}
+          </p>
+        }
+        <table class="table" role="table">
+          <caption class="cdk-visually-hidden">
+            {{ 'projects.detail.members.caption' | transloco: { name: p.name } }}
+          </caption>
+          <thead role="rowgroup">
+            <tr role="row">
+              <th scope="col" role="columnheader">{{ 'projects.detail.members.member' | transloco }}</th>
+              <th scope="col" role="columnheader">{{ 'projects.detail.members.role' | transloco }}</th>
+              <th scope="col" role="columnheader">{{ 'projects.detail.members.canApprove' | transloco }}</th>
+            </tr>
+          </thead>
+          <tbody role="rowgroup">
+            @for (m of memberList(); track m.user_id) {
+              <tr role="row">
+                <th scope="row" role="rowheader" [attr.data-label]="'projects.detail.members.member' | transloco">
+                  <span class="who">
+                    {{ m.display_name }}
+                    @if (m.user_id === myId()) {
+                      <span class="muted">{{ 'projects.detail.members.you' | transloco }}</span>
+                    }
+                  </span>
+                  <span class="who__id mono muted">{{ m.user_id }}</span>
+                </th>
+                <td role="cell" [attr.data-label]="'projects.detail.members.role' | transloco">
+                  <span class="badge" [class.badge--neutral]="m.role !== 'owner' && m.role !== 'admin'">
+                    {{ 'roles.' + m.role | transloco }}
+                  </span>
+                </td>
+                <td role="cell" [attr.data-label]="'projects.detail.members.canApprove' | transloco">
+                  @if (m.role === 'developer') {
+                    <button
+                      type="button"
+                      class="switch"
+                      role="switch"
+                      [attr.aria-checked]="m.approval_grant_enabled"
+                      [attr.aria-label]="'projects.detail.members.approveFor' | transloco: { name: m.display_name }"
+                      [attr.aria-describedby]="canManage() ? null : 'project-members-restricted'"
+                      [disabled]="!canManage()"
+                      (click)="toggle(m)"
+                    >
+                      <span class="switch__track" aria-hidden="true"></span>
+                      <span aria-hidden="true">
+                        {{ (m.approval_grant_enabled ? 'projects.detail.members.on' : 'projects.detail.members.off') | transloco }}
+                      </span>
+                    </button>
+                  } @else if (m.role === 'owner' && myRole() === 'admin') {
+                    <div class="stack">
+                      <button
+                        type="button"
+                        class="switch"
+                        role="switch"
+                        aria-checked="true"
+                        disabled
+                        [attr.aria-label]="'projects.detail.members.approveFor' | transloco: { name: m.display_name }"
+                        [attr.aria-describedby]="'owner-locked-' + m.user_id"
+                      >
+                        <span class="switch__track" aria-hidden="true"></span>
+                        <span aria-hidden="true">{{ 'projects.detail.members.always' | transloco }}</span>
+                      </button>
+                      <span [id]="'owner-locked-' + m.user_id" class="restricted">
+                        <svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+                          <path d="M3.5 7h9v6.5h-9z M5.5 7V5.2a2.5 2.5 0 0 1 5 0V7" />
+                        </svg>
+                        {{ 'projects.detail.members.ownerLocked' | transloco }}
+                      </span>
+                    </div>
+                  } @else if (m.role === 'owner' || m.role === 'admin') {
+                    <span>{{ 'projects.detail.members.always' | transloco }}</span>
+                  } @else {
+                    <span class="muted">{{ 'projects.detail.members.no' | transloco }}</span>
+                  }
+                </td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      </section>
+    }
+  }
+</section>
