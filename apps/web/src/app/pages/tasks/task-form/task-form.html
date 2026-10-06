@@ -1,0 +1,130 @@
+<section class="form-page">
+  <a class="form-page__back" routerLink="/tasks">{{ 'tasks.back' | transloco }}</a>
+
+  @switch (state()) {
+    @case ('loading') {
+      <p class="state" role="status">{{ 'common.loading' | transloco }}</p>
+    }
+    @case ('error') {
+      <div class="state state--error" role="alert">
+        <p>
+          {{ 'errors.' + (loadError()?.code ?? 'INTERNAL_ERROR') | transloco }}
+          @if (loadError(); as error) {
+            <span class="state__reference">
+              {{ 'errors.reference' | transloco: { id: error.correlation_id } }}
+            </span>
+          }
+        </p>
+        @if (loadError()?.code !== 'NOT_FOUND') {
+          <button type="button" class="saio-button" (click)="retry()">
+            {{ 'common.retry' | transloco }}
+          </button>
+        }
+      </div>
+    }
+    @case ('ready') {
+      <header>
+        <h1>{{ (editing() ? 'tasks.form.editTitle' : 'tasks.form.newTitle') | transloco }}</h1>
+      </header>
+      @if (simulated) {
+        <p class="notice">{{ 'tasks.simulationNotice' | transloco }}</p>
+      }
+      @switch (lockedBy()) {
+        @case ('external') {
+          <p class="note" role="note">
+            {{ 'tasks.form.externalNote' | transloco: { source: 'tasks.sources.' + source() | transloco } }}
+          </p>
+        }
+        @case ('restricted') {
+          <p class="note" role="note">{{ 'tasks.restricted' | transloco }}</p>
+        }
+      }
+
+      <form class="form" [formGroup]="form" novalidate (ngSubmit)="save()">
+        <div class="field">
+          <label for="task-project">{{ 'tasks.form.project' | transloco }}</label>
+          <select id="task-project" class="control" formControlName="project_id" aria-describedby="task-project-help">
+            @for (p of projectOptions(); track p.id) {
+              <option [value]="p.id">{{ p.name }}</option>
+            }
+          </select>
+          <p id="task-project-help" class="field__help">
+            {{ (editing() ? 'tasks.form.projectLocked' : 'tasks.form.projectHelp') | transloco }}
+          </p>
+        </div>
+
+        <div class="field">
+          <label for="task-title">{{ 'tasks.form.title' | transloco }}</label>
+          <input
+            id="task-title"
+            class="control"
+            type="text"
+            formControlName="title"
+            required
+            [attr.aria-invalid]="titleInvalid()"
+            [attr.aria-describedby]="titleInvalid() ? 'task-title-error' : null"
+          />
+          @if (titleInvalid()) {
+            <p id="task-title-error" class="field__error" role="alert">
+              {{ 'tasks.form.titleRequired' | transloco }}
+            </p>
+          }
+        </div>
+
+        <div class="field">
+          <label for="task-description">{{ 'tasks.fields.description' | transloco }}</label>
+          <textarea id="task-description" class="control" rows="4" formControlName="description"></textarea>
+        </div>
+
+        <div class="field">
+          <label for="task-acceptance">{{ 'tasks.fields.acceptance' | transloco }}</label>
+          <textarea
+            id="task-acceptance"
+            class="control"
+            rows="4"
+            formControlName="acceptance"
+            aria-describedby="task-acceptance-help"
+          ></textarea>
+          <p id="task-acceptance-help" class="field__help">{{ 'tasks.form.acceptanceHelp' | transloco }}</p>
+        </div>
+
+        <div class="field">
+          <label for="task-priority">{{ 'tasks.fields.priority' | transloco }}</label>
+          <select id="task-priority" class="control" formControlName="priority">
+            @for (p of priorities; track p) {
+              <option [value]="p">{{ 'tasks.priority.' + p | transloco }}</option>
+            }
+          </select>
+        </div>
+
+        <div class="field">
+          <label for="task-labels">{{ 'tasks.fields.labels' | transloco }}</label>
+          <input
+            id="task-labels"
+            class="control"
+            type="text"
+            formControlName="labels"
+            aria-describedby="task-labels-help"
+          />
+          <p id="task-labels-help" class="field__help">{{ 'tasks.form.labelsHelp' | transloco }}</p>
+        </div>
+
+        @if (actionError(); as error) {
+          <p class="alert" role="alert">
+            {{ 'errors.' + error.code | transloco }}
+            {{ 'errors.reference' | transloco: { id: error.correlation_id } }}
+          </p>
+        }
+
+        <div class="form__actions">
+          <a class="saio-button" routerLink="/tasks">{{ 'common.cancel' | transloco }}</a>
+          @if (lockedBy() === null) {
+            <button type="submit" class="saio-button saio-button--primary" [disabled]="saving()">
+              {{ 'tasks.actions.save' | transloco }}
+            </button>
+          }
+        </div>
+      </form>
+    }
+  }
+</section>

@@ -4,7 +4,11 @@ import {
   ApiError,
   ApiErrorCode,
   Project,
+  SAIO_SOURCE,
   Session,
+  Task,
+  TaskInput,
+  TaskPatch,
   TERMINAL_STATES,
   WorkflowRun,
   WorkflowRunCommand,
@@ -13,7 +17,7 @@ import {
 } from '../models';
 import { hasPermission } from '../permissions';
 import { SaioApi, ScenarioId, SimulationInfo } from '../saio-api';
-import { buildScenario, eventType, ScenarioData } from './scenarios';
+import { buildScenario, eventType, run as buildRun, ScenarioData } from './scenarios';
 
 const STORAGE_KEY = 'saio.mock.scenario';
 
@@ -44,6 +48,20 @@ function storedScenario(): ScenarioId {
 
 function apiError(code: ApiErrorCode, retryable = false): ApiError {
   return { code, retryable, correlation_id: `sim-${crypto.randomUUID().slice(0, 8)}` };
+}
+
+function toSummary(r: WorkflowRunDetail): WorkflowRun {
+  return {
+    id: r.id,
+    organization_id: r.organization_id,
+    project_id: r.project_id,
+    task_id: r.task_id,
+    workflow_definition_id: r.workflow_definition_id,
+    workflow_definition_version: r.workflow_definition_version,
+    state: r.state,
+    started_at: r.started_at,
+    updated_at: r.updated_at,
+  };
 }
 
 /**
@@ -90,22 +108,97 @@ export class MockSaioApi extends SaioApi {
     );
   }
 
+  listTasks(): Promise<Task[]> {
+    return this.respond(() => structuredClone(this.visible(this.data.tasks, (t) => t.project_id)));
+  }
+
+  getTask(id: string): Promise<Task> {
+    return this.respond(() => structuredClone(this.findTask(id)));
+  }
+
+  createTask(input: TaskInput): Promise<Task> {
+    return this.respond(() => {
+      const { session, projects } = this.data;
+      if (!projects.some((p) => p.id === input.project_id) || !hasPermission(session, 'project.read', input.project_id)) {
+        throw apiError('NOT_FOUND');
+      }
+      if (!hasPermission(session, 'task.manage', input.project_id)) throw apiError('PERMISSION_DENIED');
+
+      const now = new Date().toISOString();
+      const created: Task = {
+        ...input,
+        id: `t-${crypto.randomUUID().slice(0, 6)}`,
+        external_id: null,
+        source: SAIO_SOURCE,
+        status: 'open',
+        dependencies: [],
+        blocked_by: [],
+        related_tasks: [],
+        attachments: [],
+        metadata: {},
+        created_at: now,
+        updated_at: now,
+      };
+      this.data.tasks.push(created);
+      return structuredClone(created);
+    });
+  }
+
+  updateTask(id: string, patch: TaskPatch): Promise<Task> {
+    return this.respond(() => {
+      const task = this.findTask(id);
+      if (!hasPermission(this.data.session, 'task.manage', task.project_id)) throw apiError('PERMISSION_DENIED');
+      // An external source owns everything except the status SAIO tracks.
+      const { status, ...content } = patch;
+      if (task.source !== SAIO_SOURCE && Object.keys(content).length > 0) throw apiError('CONFLICT');
+      if (status && status !== task.status) {
+        if (status === 'done' && this.hasActiveRun(task.id)) throw apiError('CONFLICT');
+        if (status === 'in_progress' && this.isBlocked(task)) throw apiError('CONFLICT');
+        task.status = status;
+      }
+      Object.assign(task, content, { updated_at: new Date().toISOString() });
+      return structuredClone(task);
+    });
+  }
+
+  syncTask(id: string): Promise<Task> {
+    return this.respond(() => {
+      const task = this.findTask(id);
+      if (!hasPermission(this.data.session, 'task.manage', task.project_id)) throw apiError('PERMISSION_DENIED');
+      if (task.source === SAIO_SOURCE) throw apiError('CONFLICT');
+      task.metadata = { ...task.metadata, synced_at: new Date().toISOString() };
+      return structuredClone(task);
+    });
+  }
+
+  startWorkflowRun(taskId: string): Promise<WorkflowRun> {
+    return this.respond(() => {
+      const task = this.findTask(taskId);
+      if (!hasPermission(this.data.session, 'workflow.execute', task.project_id)) {
+        throw apiError('PERMISSION_DENIED');
+      }
+      if (task.status === 'done' || this.hasActiveRun(task.id) || this.isBlocked(task)) {
+        throw apiError('CONFLICT');
+      }
+
+      const now = new Date().toISOString();
+      const created = {
+        ...buildRun(this.data.session.organization, `r-${crypto.randomUUID().slice(0, 6)}`, task.project_id, 'CREATED'),
+        task_id: task.id,
+        started_at: now,
+        updated_at: now,
+      };
+      created.transitions[0].occurred_at = now;
+      created.events[0].occurred_at = now;
+      this.data.runs.push(created);
+      task.status = 'in_progress';
+      task.updated_at = now;
+      return toSummary(created);
+    });
+  }
+
   listWorkflowRuns(): Promise<WorkflowRun[]> {
-    return this.respond(() =>
-      this.visible(this.data.runs, (r) => r.project_id).map(
-        (r): WorkflowRun => ({
-          id: r.id,
-          organization_id: r.organization_id,
-          project_id: r.project_id,
-          task_id: r.task_id,
-          workflow_definition_id: r.workflow_definition_id,
-          workflow_definition_version: r.workflow_definition_version,
-          state: r.state,
-          started_at: r.started_at,
-          updated_at: r.updated_at,
-        }),
-      ),
-    );
+    return this.respond(() => this.visible(this.data.runs, (r) => r.project_id).map(toSummary));
   }
 
   getWorkflowRun(id: string): Promise<WorkflowRunDetail> {
@@ -162,6 +255,24 @@ export class MockSaioApi extends SaioApi {
       run.updated_at = occurred_at;
       return structuredClone(run);
     });
+  }
+
+  /** A task in a project the actor cannot read looks the same as a missing one. */
+  private findTask(id: string): Task {
+    const task = this.data.tasks.find((t) => t.id === id);
+    if (!task || !hasPermission(this.data.session, 'project.read', task.project_id)) {
+      throw apiError('NOT_FOUND');
+    }
+    return task;
+  }
+
+  private hasActiveRun(taskId: string): boolean {
+    return this.data.runs.some((r) => r.task_id === taskId && !TERMINAL_STATES.includes(r.state));
+  }
+
+  /** Blocked while any task it waits on is not done. */
+  private isBlocked(task: Task): boolean {
+    return task.blocked_by.some((id) => this.data.tasks.find((t) => t.id === id)?.status !== 'done');
   }
 
   /** A run in a project the actor cannot read looks the same as a missing one. */

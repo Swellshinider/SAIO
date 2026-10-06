@@ -124,6 +124,134 @@
       "rejected": "Denegación simulada. Solo cambiaron datos simulados locales; no se ejecutó ninguna operación del backend."
     }
   },
+  "tasks": {
+    "intro": "Sigue el trabajo de tus proyectos e inicia un flujo de trabajo desde cualquier tarea.",
+    "simulationNotice": "Los cambios en las tareas son simulados. Solo modifican datos simulados locales y no ejecutan ninguna operación real.",
+    "back": "Todas las tareas",
+    "restricted": "Tu rol no puede gestionar tareas ni iniciar flujos de trabajo aquí. El backend lo hace cumplir; los controles solo lo reflejan.",
+    "empty": {
+      "title": "Aún no hay tareas",
+      "body": "Las tareas creadas en SAIO, o sincronizadas desde GitHub, GitLab, Jira, Linear y Markdown, aparecen aquí."
+    },
+    "noResults": {
+      "title": "Ninguna tarea coincide con estos filtros",
+      "body": "Prueba con otro término de búsqueda o borra los filtros para ver todas las tareas."
+    },
+    "filters": {
+      "heading": "Filtrar tareas",
+      "search": "Buscar",
+      "searchPlaceholder": "Título, id o etiqueta",
+      "project": "Proyecto",
+      "source": "Origen",
+      "priority": "Prioridad",
+      "label": "Etiqueta",
+      "all": "Todas",
+      "clear": "Borrar filtros",
+      "count": "Tareas mostradas: {{count}}"
+    },
+    "board": {
+      "statusTabs": "Mostrar estado",
+      "noTasks": "Sin tareas",
+      "taskCount": "{{count}} tareas"
+    },
+    "status": {
+      "open": "Abierta",
+      "in_progress": "En progreso",
+      "blocked": "Bloqueada",
+      "done": "Completada"
+    },
+    "priority": {
+      "low": "Baja",
+      "medium": "Media",
+      "high": "Alta",
+      "critical": "Crítica",
+      "badge": "Prioridad {{priority}}"
+    },
+    "sources": {
+      "saio": "SAIO",
+      "github": "GitHub",
+      "gitlab": "GitLab",
+      "jira": "Jira",
+      "linear": "Linear",
+      "markdown": "Markdown"
+    },
+    "fields": {
+      "description": "Descripción",
+      "acceptance": "Criterios de aceptación",
+      "priority": "Prioridad",
+      "labels": "Etiquetas",
+      "created": "Creada",
+      "updated": "Última actualización"
+    },
+    "actions": {
+      "new": "Nueva tarea",
+      "start": "Iniciar flujo de trabajo",
+      "startFor": "Iniciar flujo de trabajo para “{{title}}”",
+      "moveTo": "Mover a…",
+      "moveCard": "Mover “{{title}}” a",
+      "current": "(actual)",
+      "edit": "Editar",
+      "sync": "Sincronizar desde el origen",
+      "save": "Guardar",
+      "close": "Cerrar"
+    },
+    "card": {
+      "blockedBy": "Bloqueada por {{count}}",
+      "moreLabels": "y {{count}} más: {{labels}}",
+      "locked": "Gestionada en {{source}}. Los campos son de solo lectura en SAIO."
+    },
+    "moved": "“{{title}}” se movió a {{status}}.",
+    "errors": {
+      "activeRun": "Esta tarea tiene una ejecución del flujo de trabajo todavía activa. Deja que termine o cancélala primero.",
+      "blocked": "Esta tarea espera a tareas sin terminar: {{count}}. Termínalas primero."
+    },
+    "simulated": {
+      "move": "Cambio de estado simulado. Solo cambiaron datos simulados locales; no se ejecutó ninguna operación del backend.",
+      "start": "Inicio de flujo de trabajo simulado. Solo cambiaron datos simulados locales; no se ejecutó ninguna operación del backend.",
+      "sync": "Sincronización simulada. Solo cambiaron datos simulados locales; no se ejecutó ninguna operación del backend.",
+      "create": "Creación de tarea simulada. Solo cambiaron datos simulados locales; no se ejecutó ninguna operación del backend.",
+      "update": "Actualización de tarea simulada. Solo cambiaron datos simulados locales; no se ejecutó ninguna operación del backend."
+    },
+    "runs": {
+      "count": "Ejecuciones: {{count}}",
+      "none": "Aún no hay ejecuciones",
+      "started": "Iniciada el {{date}}"
+    },
+    "detail": {
+      "heading": "Detalles de la tarea",
+      "actions": "Acciones de la tarea",
+      "noDescription": "Sin descripción.",
+      "none": "Ninguno",
+      "relationships": "Relaciones",
+      "dependsOn": "Depende de",
+      "blockedBy": "Bloqueada por",
+      "related": "Relacionadas",
+      "source": "Origen",
+      "externalId": "ID externo",
+      "link": "Enlace",
+      "openIn": "Abrir en {{source}}",
+      "newTab": "(se abre en una pestaña nueva)",
+      "lastSynced": "Última sincronización",
+      "neverSynced": "Nunca",
+      "createdInSaio": "Creada en SAIO",
+      "externalNote": "Los campos de {{source}} son de solo lectura en SAIO. Cámbialos allí y luego sincroniza.",
+      "saioNote": "Esta tarea se creó en SAIO, por lo que sus campos se pueden editar aquí.",
+      "runs": "Ejecuciones del flujo de trabajo",
+      "noLabels": "Sin etiquetas"
+    },
+    "form": {
+      "newTitle": "Nueva tarea",
+      "editTitle": "Editar tarea",
+      "project": "Proyecto",
+      "projectHelp": "Solo se listan los proyectos que puedes gestionar.",
+      "projectLocked": "Una tarea no se puede mover a otro proyecto.",
+      "title": "Título (obligatorio)",
+      "titleRequired": "El título es obligatorio",
+      "acceptanceHelp": "Un criterio por línea.",
+      "labelsHelp": "Separa las etiquetas con comas, por ejemplo api, security.",
+      "externalNote": "Gestionada en {{source}}. Sus campos son de solo lectura aquí. Cámbialos allí y luego sincroniza."
+    }
+  },
   "workflows": {
     "intro": "Ejecuciones del flujo de trabajo en los proyectos que puedes ver, desde la clasificación hasta la solicitud de extracción.",
     "agent": {

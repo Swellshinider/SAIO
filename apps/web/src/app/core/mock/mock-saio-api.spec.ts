@@ -149,10 +149,83 @@ describe('MockSaioApi', () => {
     expect((await rejection(admin.approve('ap-7'))).code).toBe('CONFLICT');
   });
 
+  it('only lists tasks from projects the actor can read', async () => {
+    const tasks = await api('team-reviewer').listTasks();
+    expect(tasks.length).toBeGreaterThan(0);
+    expect(tasks.every((t) => t.project_id === 'p-atlas')).toBe(true);
+    expect((await rejection(api('team-reviewer').getTask('t-r-3'))).code).toBe('NOT_FOUND');
+  });
+
+  it('aligns seeded tasks with the runs that point at them', async () => {
+    const mock = api('team-admin');
+    const ids = new Set((await mock.listTasks()).map((t) => t.id));
+    for (const run of await mock.listWorkflowRuns()) expect(ids.has(run.task_id), run.task_id).toBe(true);
+  });
+
+  it('creates an open SAIO task for a member who can manage tasks', async () => {
+    const developer = api('team-developer');
+    const input = {
+      project_id: 'p-atlas', title: 'New thing', description: '', acceptance_criteria: ['It works'],
+      priority: 'high' as const, labels: ['api'],
+    };
+    const created = await developer.createTask(input);
+    expect(created).toMatchObject({ source: 'saio', status: 'open', external_id: null, title: 'New thing' });
+    expect((await developer.getTask(created.id)).acceptance_criteria).toEqual(['It works']);
+    expect((await rejection(api('team-viewer').createTask(input))).code).toBe('PERMISSION_DENIED');
+    expect((await rejection(developer.createTask({ ...input, project_id: 'p-cobalt' }))).code).toBe('NOT_FOUND');
+  });
+
+  it('lets an external task change status but not its content', async () => {
+    const admin = api('team-admin');
+    expect((await admin.updateTask('t-b-2', { status: 'in_progress' })).status).toBe('in_progress');
+    expect((await rejection(admin.updateTask('t-b-2', { title: 'Renamed' }))).code).toBe('CONFLICT');
+    expect((await admin.updateTask('t-a-1', { title: 'Renamed' })).title).toBe('Renamed');
+  });
+
+  it('refuses status moves the task state does not allow', async () => {
+    const admin = api('team-admin');
+    // An active run must finish before its task is done.
+    expect((await rejection(admin.updateTask('t-r-6', { status: 'done' }))).code).toBe('CONFLICT');
+    // A task that waits on an unfinished task cannot start.
+    expect((await rejection(admin.updateTask('t-a-2', { status: 'in_progress' }))).code).toBe('CONFLICT');
+    expect((await admin.updateTask('t-a-1', { status: 'done' })).status).toBe('done');
+    expect((await rejection(api('team-viewer').updateTask('t-a-1', { status: 'done' }))).code).toBe('PERMISSION_DENIED');
+  });
+
+  it('syncs external tasks only', async () => {
+    const admin = api('team-admin');
+    const before = (await admin.getTask('t-b-2')).metadata['synced_at'];
+    const synced = await admin.syncTask('t-b-2');
+    expect(synced.metadata['synced_at']).not.toBe(before);
+    expect(synced.metadata['url']).toBeDefined();
+    expect((await rejection(admin.syncTask('t-a-1'))).code).toBe('CONFLICT');
+    expect((await rejection(api('team-reviewer').syncTask('t-b-2'))).code).toBe('NOT_FOUND');
+  });
+
+  it('starts a workflow run for a task and moves it to in progress', async () => {
+    const developer = api('team-developer');
+    const started = await developer.startWorkflowRun('t-a-1');
+    expect(started).toMatchObject({ task_id: 't-a-1', project_id: 'p-atlas', state: 'CREATED' });
+    expect((await developer.getTask('t-a-1')).status).toBe('in_progress');
+    expect((await developer.getWorkflowRun(started.id)).transitions[0].actor.kind).toBe('user');
+    expect((await developer.listWorkflowRuns()).some((r) => r.id === started.id)).toBe(true);
+    // The first run is still active.
+    expect((await rejection(developer.startWorkflowRun('t-a-1'))).code).toBe('CONFLICT');
+  });
+
+  it('refuses to start a run for a done or blocked task, or without permission', async () => {
+    const admin = api('team-admin');
+    expect((await rejection(admin.startWorkflowRun('t-r-9'))).code).toBe('CONFLICT');
+    expect((await rejection(admin.startWorkflowRun('t-r-7'))).code).toBe('CONFLICT');
+    expect((await rejection(api('team-reviewer').startWorkflowRun('t-a-1'))).code).toBe('PERMISSION_DENIED');
+    expect((await rejection(api('team-viewer').startWorkflowRun('t-a-1'))).code).toBe('PERMISSION_DENIED');
+  });
+
   it('returns nothing in the empty scenario', async () => {
     const mock = api('empty');
     expect(await mock.listApprovals()).toEqual([]);
     expect(await mock.listWorkflowRuns()).toEqual([]);
+    expect(await mock.listTasks()).toEqual([]);
   });
 
   it('fails data calls in the error scenario but keeps the session', async () => {

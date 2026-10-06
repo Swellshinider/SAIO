@@ -54,7 +54,13 @@ export interface Repository {
 }
 
 export type TaskStatus = 'open' | 'in_progress' | 'blocked' | 'done';
+export const TASK_STATUSES: readonly TaskStatus[] = ['open', 'in_progress', 'blocked', 'done'];
 export type Priority = 'low' | 'medium' | 'high' | 'critical';
+export const PRIORITIES: readonly Priority[] = ['low', 'medium', 'high', 'critical'];
+
+/** Tasks created in SAIO. Every other source is external and read-only here. */
+export const SAIO_SOURCE = 'saio';
+export const TASK_SOURCES: readonly string[] = [SAIO_SOURCE, 'github', 'gitlab', 'jira', 'linear', 'markdown'];
 
 /** Normalized task (architecture.md#tasks-and-task-sources). */
 export interface Task {
@@ -76,6 +82,19 @@ export interface Task {
   created_at: Iso8601;
   updated_at: Iso8601;
 }
+
+/** Fields a person sets when creating a SAIO task. */
+export interface TaskInput {
+  project_id: string;
+  title: string;
+  description: string;
+  acceptance_criteria: string[];
+  priority: Priority;
+  labels: string[];
+}
+
+/** A partial update. Only `status` may change on an external task; the rest is owned by its source. */
+export type TaskPatch = Partial<Omit<TaskInput, 'project_id'>> & { status?: TaskStatus };
 
 export interface AgentProfile {
   id: string;

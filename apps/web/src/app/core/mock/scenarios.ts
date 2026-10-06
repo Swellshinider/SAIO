@@ -11,7 +11,9 @@ import {
   ProjectMember,
   ProviderAuthMethod,
   Role,
+  SAIO_SOURCE,
   Session,
+  Task,
   User,
   WorkflowFailure,
   WorkflowNode,
@@ -29,6 +31,7 @@ export interface ScenarioData {
   session: Session;
   projects: Project[];
   approvals: Approval[];
+  tasks: Task[];
   /** Full run records. The list endpoint returns only the summary fields. */
   runs: WorkflowRunDetail[];
 }
@@ -360,7 +363,7 @@ interface RunOptions {
   failure?: Omit<WorkflowFailure, 'correlation_id'>;
 }
 
-function run(
+export function run(
   org: Organization,
   id: string,
   project_id: string,
@@ -601,11 +604,147 @@ const SOLO_RUNS: WorkflowRunDetail[] = [
   run(SOLO_ORG, 'r-s4', 'p-solo', 'COMPLETED'),
 ];
 
+type TaskSeed = Pick<Task, 'id' | 'project_id' | 'title'> & Partial<Task>;
+
+function task(seed: TaskSeed): Task {
+  return {
+    external_id: null,
+    source: SAIO_SOURCE,
+    description: '',
+    acceptance_criteria: [],
+    priority: 'medium',
+    status: 'open',
+    labels: [],
+    dependencies: [],
+    blocked_by: [],
+    related_tasks: [],
+    attachments: [],
+    metadata: {},
+    created_at: '2026-09-24T09:00:00Z',
+    updated_at: '2026-10-05T09:00:00Z',
+    ...seed,
+  };
+}
+
+/** Source fields of a task that lives in an external system. */
+function from(source: string, external_id: string, url: string): Partial<Task> {
+  return { source, external_id, metadata: { url, synced_at: '2026-10-05T07:00:00Z' } };
+}
+
+// Ids `t-r-*` match the `task_id` the runs above point to. Runs that are active keep their
+// task `in_progress`; a task blocked by an unfinished task is `blocked`.
+const TEAM_TASKS: Task[] = [
+  task({
+    id: 't-r-1', project_id: 'p-atlas', title: 'Track refresh token families on sessions',
+    ...from('github', '#482', 'https://github.example.test/acme/atlas/issues/482'),
+    status: 'in_progress', priority: 'high', labels: ['security', 'auth'],
+    description: 'Detect refresh token reuse by tracking the family each token belongs to.',
+    acceptance_criteria: ['A reused refresh token revokes its whole family', 'Existing sessions keep working'],
+    related_tasks: ['t-r-5'],
+  }),
+  task({
+    id: 't-r-2', project_id: 'p-atlas', title: 'Replace the hand-rolled JWT parsing',
+    ...from('jira', 'ATLAS-117', 'https://jira.example.test/browse/ATLAS-117'),
+    status: 'in_progress', labels: ['security'],
+    acceptance_criteria: ['Tokens are verified with a maintained library', 'Expired tokens are rejected'],
+  }),
+  task({
+    id: 't-r-3', project_id: 'p-beacon', title: 'Replace the legacy checkout flow',
+    ...from('linear', 'BCN-31', 'https://linear.example.test/acme/issue/BCN-31'),
+    status: 'in_progress', priority: 'high', labels: ['checkout'],
+    description: 'Move customers to the new checkout and delete the old module.',
+    acceptance_criteria: ['The new flow covers every payment method', 'The legacy module is removed'],
+  }),
+  task({
+    id: 't-r-4', project_id: 'p-cobalt', title: 'Update the staging deployment scripts',
+    ...from('gitlab', '#58', 'https://gitlab.example.test/acme/cobalt/-/issues/58'),
+    status: 'in_progress', priority: 'high', labels: ['deploy'],
+  }),
+  task({
+    id: 't-r-5', project_id: 'p-atlas', title: 'Add rate limiting to the public API',
+    status: 'in_progress', priority: 'high', labels: ['api', 'security', 'reliability'],
+    description: 'Limit requests per API key so one client cannot starve the others.',
+    acceptance_criteria: ['Limits apply per API key', 'Over-limit calls return 429 with Retry-After'],
+    related_tasks: ['t-r-1'],
+  }),
+  task({ id: 't-r-6', project_id: 'p-atlas', title: 'Paginate the orders endpoint', status: 'in_progress', labels: ['api'] }),
+  task({
+    id: 't-r-7', project_id: 'p-beacon', title: 'Fix flaky checkout test',
+    ...from('github', '#274', 'https://github.example.test/acme/beacon/issues/274'),
+    status: 'blocked', labels: ['testing'], blocked_by: ['t-b-1'],
+  }),
+  task({
+    id: 't-r-8', project_id: 'p-atlas', title: 'Stabilize the order export tests',
+    status: 'in_progress', priority: 'high', labels: ['testing'],
+  }),
+  task({
+    id: 't-r-9', project_id: 'p-cobalt', title: 'Move builds to the new runner image',
+    ...from('markdown', 'docs/tasks/runner-image.md', 'https://git.example.test/acme/cobalt/blob/main/docs/tasks/runner-image.md'),
+    status: 'done', priority: 'low',
+  }),
+  task({
+    id: 't-r-10', project_id: 'p-beacon', title: 'Merge cart and wishlist state',
+    ...from('jira', 'BCN-44', 'https://jira.example.test/browse/BCN-44'),
+    status: 'in_progress', labels: ['frontend'],
+  }),
+  task({ id: 't-r-11', project_id: 'p-cobalt', title: 'Parallelize the image publish step', status: 'in_progress', priority: 'low' }),
+  task({
+    id: 't-a-1', project_id: 'p-atlas', title: 'Migrate the session store to Redis',
+    priority: 'high', labels: ['infra'], dependencies: ['t-r-1'],
+    description: 'Sessions move out of the database so API nodes stay stateless.',
+    acceptance_criteria: ['No session is lost during the cutover', 'The database table is dropped'],
+  }),
+  task({
+    id: 't-a-2', project_id: 'p-atlas', title: 'Document the rate limit headers',
+    status: 'blocked', priority: 'low', labels: ['docs'], blocked_by: ['t-r-5'],
+  }),
+  task({
+    id: 't-a-3', project_id: 'p-atlas', title: 'Remove the deprecated v1 orders route',
+    ...from('github', '#501', 'https://github.example.test/acme/atlas/issues/501'),
+    status: 'done', priority: 'low',
+  }),
+  task({
+    id: 't-b-1', project_id: 'p-beacon', title: 'Rotate the provider credentials used by CI',
+    priority: 'high', labels: ['ci'],
+  }),
+  task({
+    id: 't-b-2', project_id: 'p-beacon', title: 'Upgrade Angular to the latest minor',
+    ...from('linear', 'BCN-52', 'https://linear.example.test/acme/issue/BCN-52'),
+    priority: 'low', labels: ['frontend'],
+  }),
+  task({ id: 't-c-1', project_id: 'p-cobalt', title: 'Add a deployment dry-run mode', labels: ['deploy'] }),
+];
+
+const SOLO_TASKS: Task[] = [
+  task({
+    id: 't-r-s1', project_id: 'p-solo', title: 'Add rate limiting to the public endpoints',
+    status: 'in_progress', priority: 'high', labels: ['api'],
+  }),
+  task({ id: 't-r-s2', project_id: 'p-solo', title: 'Adopt the new lint rule set', status: 'in_progress' }),
+  task({
+    id: 't-r-s3', project_id: 'p-solo', title: 'Fix the failing date parsing test',
+    ...from('github', '#12', 'https://github.example.test/sam/side-project/issues/12'),
+    status: 'in_progress', labels: ['testing'],
+  }),
+  task({
+    id: 't-r-s4', project_id: 'p-solo', title: 'Write the contributor guide',
+    ...from('markdown', 'docs/tasks/contributing.md', 'https://git.example.test/sam/side-project/blob/main/docs/tasks/contributing.md'),
+    status: 'done', priority: 'low',
+  }),
+  task({ id: 't-s-1', project_id: 'p-solo', title: 'Set up the release workflow', labels: ['ci'] }),
+  task({ id: 't-s-2', project_id: 'p-solo', title: 'Handle empty responses in the CLI', priority: 'low' }),
+  task({
+    id: 't-s-3', project_id: 'p-solo', title: 'Update the screenshots in the README',
+    status: 'blocked', priority: 'low', blocked_by: ['t-s-1'],
+  }),
+];
+
 function team(actor: User): ScenarioData {
   return {
     session: { user: actor, organization: TEAM_ORG, memberships: MEMBERSHIPS[actor.id] ?? [] },
     projects: structuredClone(TEAM_PROJECTS),
     approvals: structuredClone(TEAM_APPROVALS),
+    tasks: structuredClone(TEAM_TASKS),
     runs: structuredClone(TEAM_RUNS),
   };
 }
@@ -615,6 +754,7 @@ function solo(withData: boolean): ScenarioData {
     session: { user: USERS.solo, organization: SOLO_ORG, memberships: [] },
     projects: structuredClone(SOLO_PROJECTS),
     approvals: withData ? structuredClone(SOLO_APPROVALS) : [],
+    tasks: withData ? structuredClone(SOLO_TASKS) : [],
     runs: withData ? structuredClone(SOLO_RUNS) : [],
   };
 }

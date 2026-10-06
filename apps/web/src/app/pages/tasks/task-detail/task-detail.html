@@ -1,0 +1,241 @@
+<div class="detail">
+  @switch (state()) {
+    @case ('loading') {
+      <p class="state" role="status">{{ 'common.loading' | transloco }}</p>
+    }
+    @case ('error') {
+      <div class="state state--error" role="alert">
+        <p>
+          {{ 'errors.' + (loadError()?.code ?? 'INTERNAL_ERROR') | transloco }}
+          @if (loadError(); as error) {
+            <span class="state__reference">
+              {{ 'errors.reference' | transloco: { id: error.correlation_id } }}
+            </span>
+          }
+        </p>
+        <div class="actions">
+          @if (loadError()?.code !== 'NOT_FOUND') {
+            <button type="button" class="saio-button" (click)="retry()">
+              {{ 'common.retry' | transloco }}
+            </button>
+          }
+          <button type="button" class="saio-button" (click)="closed.emit()">
+            {{ 'tasks.actions.close' | transloco }}
+          </button>
+        </div>
+      </div>
+    }
+    @case ('ready') {
+      @let t = detail()!;
+
+      <header class="detail__header">
+        <h2>{{ t.title }}</h2>
+        <div class="row">
+          <span class="badge badge--{{ statusTone(t.status) }}">{{ 'tasks.status.' + t.status | transloco }}</span>
+          <span class="badge badge--{{ priorityTone(t.priority) }}">
+            {{ 'tasks.priority.badge' | transloco: { priority: 'tasks.priority.' + t.priority | transloco } }}
+          </span>
+          <span class="chip chip--source">
+            {{ 'tasks.sources.' + t.source | transloco }}
+            @if (t.external_id) {
+              <code>{{ t.external_id }}</code>
+            }
+          </span>
+          <span class="muted">{{ projectName() }}</span>
+        </div>
+      </header>
+
+      <div class="actions" role="group" [attr.aria-label]="'tasks.detail.actions' | transloco">
+        <button
+          type="button"
+          class="saio-button saio-button--primary"
+          [disabled]="!canStart() || busy()"
+          (click)="start(t)"
+        >
+          <svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+            <path d="M5.5 3.5l7 4.5-7 4.5z" />
+          </svg>
+          {{ 'tasks.actions.start' | transloco }}
+        </button>
+        <label class="field">
+          <span>{{ 'tasks.actions.moveTo' | transloco }}</span>
+          <select class="control" [disabled]="!canManage() || busy()" (change)="moveFromSelect($event, t)">
+            <option value="" selected>{{ 'tasks.actions.moveTo' | transloco }}</option>
+            @for (status of statuses; track status) {
+              <option [value]="status" [disabled]="status === t.status">
+                {{ 'tasks.status.' + status | transloco }}
+                @if (status === t.status) {
+                  {{ 'tasks.actions.current' | transloco }}
+                }
+              </option>
+            }
+          </select>
+        </label>
+        @if (isSaio()) {
+          @if (canManage()) {
+            <a class="saio-button" [routerLink]="['/tasks', t.id, 'edit']">{{ 'tasks.actions.edit' | transloco }}</a>
+          } @else {
+            <button type="button" class="saio-button" disabled>{{ 'tasks.actions.edit' | transloco }}</button>
+          }
+        } @else {
+          <button type="button" class="saio-button" [disabled]="!canManage() || busy()" (click)="sync(t)">
+            {{ 'tasks.actions.sync' | transloco }}
+          </button>
+        }
+      </div>
+      @if (!canManage() || !canStart()) {
+        <p class="muted">{{ 'tasks.restricted' | transloco }}</p>
+      }
+      <div class="result" role="status">
+        @if (outcome(); as done) {
+          @if (simulated) {
+            <p class="notice">{{ 'tasks.simulated.' + done | transloco }}</p>
+          }
+        }
+      </div>
+      @if (actionError(); as error) {
+        <p class="alert" role="alert">
+          {{ error.key | transloco: error.params }}
+          {{ 'errors.reference' | transloco: { id: error.reference } }}
+        </p>
+      }
+
+      <section aria-labelledby="detail-description">
+        <h3 id="detail-description">{{ 'tasks.fields.description' | transloco }}</h3>
+        @if (t.description) {
+          <p>{{ t.description }}</p>
+        } @else {
+          <p class="muted">{{ 'tasks.detail.noDescription' | transloco }}</p>
+        }
+      </section>
+
+      <section aria-labelledby="detail-acceptance">
+        <h3 id="detail-acceptance">{{ 'tasks.fields.acceptance' | transloco }}</h3>
+        @if (t.acceptance_criteria.length > 0) {
+          <ul class="list">
+            @for (criterion of t.acceptance_criteria; track $index) {
+              <li>{{ criterion }}</li>
+            }
+          </ul>
+        } @else {
+          <p class="muted">{{ 'tasks.detail.none' | transloco }}</p>
+        }
+      </section>
+
+      <section aria-labelledby="detail-relationships">
+        <h3 id="detail-relationships">{{ 'tasks.detail.relationships' | transloco }}</h3>
+        <dl class="rel">
+          @for (group of relations(); track group.label) {
+            <div>
+              <dt>{{ group.label | transloco }}</dt>
+              <dd>
+                <ul>
+                  @for (id of group.ids; track id) {
+                    <li>
+                      @if (related(id); as other) {
+                        <a routerLink="/tasks" [queryParams]="{ task: other.id }" queryParamsHandling="merge">
+                          {{ other.title }}
+                        </a>
+                        <span class="badge badge--{{ statusTone(other.status) }}">
+                          {{ 'tasks.status.' + other.status | transloco }}
+                        </span>
+                      } @else {
+                        <code>{{ id }}</code>
+                      }
+                    </li>
+                  } @empty {
+                    <li class="muted">{{ 'tasks.detail.none' | transloco }}</li>
+                  }
+                </ul>
+              </dd>
+            </div>
+          }
+        </dl>
+      </section>
+
+      <section aria-labelledby="detail-source">
+        <h3 id="detail-source">{{ 'tasks.detail.source' | transloco }}</h3>
+        <dl class="kv">
+          <dt>{{ 'tasks.detail.source' | transloco }}</dt>
+          <dd>
+            {{ 'tasks.sources.' + t.source | transloco }}
+            @if (isSaio()) {
+              ({{ 'tasks.detail.createdInSaio' | transloco }})
+            }
+          </dd>
+          @if (!isSaio()) {
+            @if (t.external_id) {
+              <dt>{{ 'tasks.detail.externalId' | transloco }}</dt>
+              <dd>
+                <code>{{ t.external_id }}</code>
+              </dd>
+            }
+            <dt>{{ 'tasks.detail.lastSynced' | transloco }}</dt>
+            <dd>
+              @if (syncedAt(); as at) {
+                {{ formatDate(at) }}
+              } @else {
+                {{ 'tasks.detail.neverSynced' | transloco }}
+              }
+            </dd>
+            @if (externalUrl(); as url) {
+              <dt>{{ 'tasks.detail.link' | transloco }}</dt>
+              <dd>
+                <a [href]="url" target="_blank" rel="noopener noreferrer">
+                  {{ 'tasks.detail.openIn' | transloco: { source: 'tasks.sources.' + t.source | transloco } }}
+                  <span class="cdk-visually-hidden">{{ 'tasks.detail.newTab' | transloco }}</span>
+                </a>
+              </dd>
+            }
+          }
+        </dl>
+        <p class="muted">
+          @if (isSaio()) {
+            {{ 'tasks.detail.saioNote' | transloco }}
+          } @else {
+            {{ 'tasks.detail.externalNote' | transloco: { source: 'tasks.sources.' + t.source | transloco } }}
+          }
+        </p>
+      </section>
+
+      <section aria-labelledby="detail-runs">
+        <h3 id="detail-runs">{{ 'tasks.detail.runs' | transloco }}</h3>
+        @if (taskRuns().length > 0) {
+          <ul class="runs">
+            @for (run of taskRuns(); track run.id) {
+              <li>
+                <span class="badge badge--{{ runTone(run.state) }}">{{ 'workflows.states.' + run.state | transloco }}</span>
+                <a [routerLink]="['/workflows', run.id]">{{ 'workflows.runTitle' | transloco: { id: run.id } }}</a>
+                <span class="muted runs__when">
+                  {{ 'tasks.runs.started' | transloco: { date: formatDate(run.started_at) } }}
+                </span>
+              </li>
+            }
+          </ul>
+        } @else {
+          <p class="state state--dashed">{{ 'tasks.runs.none' | transloco }}</p>
+        }
+      </section>
+
+      <section aria-labelledby="detail-labels">
+        <h3 id="detail-labels">{{ 'tasks.fields.labels' | transloco }}</h3>
+        <div class="row">
+          @for (label of t.labels; track label) {
+            <span class="chip">{{ label }}</span>
+          } @empty {
+            <span class="muted">{{ 'tasks.detail.noLabels' | transloco }}</span>
+          }
+        </div>
+      </section>
+
+      <section>
+        <dl class="kv">
+          <dt>{{ 'tasks.fields.created' | transloco }}</dt>
+          <dd>{{ formatDate(t.created_at) }}</dd>
+          <dt>{{ 'tasks.fields.updated' | transloco }}</dt>
+          <dd>{{ formatDate(t.updated_at) }}</dd>
+        </dl>
+      </section>
+    }
+  }
+</div>
