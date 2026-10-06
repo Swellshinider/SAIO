@@ -137,7 +137,9 @@ We currently support 3 languages: English (`en`), Brazilian Portuguese (`pt-BR`)
 and Spanish (`es`).
 The frontend uses Transloco for internationalization. All user-facing text must be translatable, and new keys must be added to the translation catalogs. The backend error codes are machine-readable and never translated strings.
 
-You MUST invoke subagents for localization tasks. This is useful to ensure context saving.
+You MUST invoke a subagent for localization tasks. Use a single subagent for all
+target languages (`pt-BR` and `es`) in one run, never one subagent per language. This
+saves context and keeps terminology consistent across the catalogs.
 
 The README is also translated: `README.pt-BR.md` and `README.es.md`. Any change to
 `README.md` must be mirrored in both in the same PR, and the language switch after
