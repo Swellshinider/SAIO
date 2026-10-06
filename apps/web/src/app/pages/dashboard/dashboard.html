@@ -1,0 +1,163 @@
+<section class="dashboard">
+  <header class="dashboard__header">
+    <h1>{{ 'nav.dashboard' | transloco }}</h1>
+    <p>{{ 'dashboard.intro' | transloco }}</p>
+    @if (simulated) {
+      <p class="notice">{{ 'dashboard.simulationNotice' | transloco }}</p>
+    }
+  </header>
+
+  @switch (state()) {
+    @case ('loading') {
+      <p class="state" role="status">{{ 'common.loading' | transloco }}</p>
+    }
+    @case ('error') {
+      <div class="state state--error" role="alert">
+        <p>
+          {{ 'errors.' + (loadError()?.code ?? 'INTERNAL_ERROR') | transloco }}
+          @if (loadError(); as error) {
+            <span class="state__reference">
+              {{ 'errors.reference' | transloco: { id: error.correlation_id } }}
+            </span>
+          }
+        </p>
+        <button type="button" class="saio-button" (click)="retry()">
+          {{ 'common.retry' | transloco }}
+        </button>
+      </div>
+    }
+    @case ('empty') {
+      <div class="state">
+        <h2>{{ 'dashboard.empty.title' | transloco }}</h2>
+        <p>{{ 'dashboard.empty.body' | transloco }}</p>
+        @if (canCreate()) {
+          <a class="saio-button saio-button--primary" routerLink="/tasks/new">
+            {{ 'dashboard.empty.create' | transloco }}
+          </a>
+        } @else {
+          <p class="restricted">{{ 'dashboard.restrictedTasks' | transloco }}</p>
+        }
+      </div>
+    }
+    @case ('ready') {
+      <ul class="tiles" [attr.aria-label]="'dashboard.summary' | transloco">
+        <li>
+          <a class="tile" [class.tile--warning]="pending().length" routerLink="/approvals">
+            <span class="tile__count">{{ pending().length }}</span>
+            <span class="tile__label">{{ 'dashboard.tiles.pending' | transloco }}</span>
+          </a>
+        </li>
+        <li>
+          <a class="tile tile--info" routerLink="/workflows">
+            <span class="tile__count">{{ activeRuns().length }}</span>
+            <span class="tile__label">{{ 'dashboard.tiles.active' | transloco }}</span>
+          </a>
+        </li>
+        <li>
+          <a class="tile" [class.tile--danger]="attentionRuns().length" routerLink="/workflows">
+            <span class="tile__count">{{ attentionRuns().length }}</span>
+            <span class="tile__label">{{ 'dashboard.tiles.attention' | transloco }}</span>
+          </a>
+        </li>
+        <li>
+          <a class="tile" routerLink="/tasks">
+            <span class="tile__count">{{ openTasks() }}</span>
+            <span class="tile__label">{{ 'dashboard.tiles.openTasks' | transloco }}</span>
+          </a>
+        </li>
+      </ul>
+
+      <div class="panels">
+        <section class="panel panel--wide" aria-labelledby="needs-heading">
+          <div class="panel__header">
+            <h2 id="needs-heading">{{ 'dashboard.attention.heading' | transloco }}</h2>
+            <a routerLink="/approvals">{{ 'dashboard.attention.all' | transloco }}</a>
+          </div>
+          @if (shownPending().length || attentionRuns().length) {
+            <ul class="list">
+              @for (approval of shownPending(); track approval.id) {
+                <li>
+                  <a class="list__title" routerLink="/approvals">
+                    {{ 'approvals.operations.' + approval.operation | transloco }}
+                  </a>
+                  <span class="badge badge--{{ riskTone(approval.risk_level) }}">
+                    {{ 'approvals.risk.' + approval.risk_level | transloco }}
+                  </span>
+                  <span class="list__meta">
+                    {{ approvalTask(approval) }} · {{ projectName(approval.project_id) }}
+                  </span>
+                  @if (canDecide(approval)) {
+                    <a class="saio-button" routerLink="/approvals">{{ 'dashboard.attention.review' | transloco }}</a>
+                  } @else {
+                    <span class="restricted">{{ 'dashboard.viewOnly' | transloco }}</span>
+                  }
+                </li>
+              }
+              @for (run of attentionRuns(); track run.id) {
+                <li>
+                  <a class="list__title" [routerLink]="['/workflows', run.id]">{{ runTask(run) }}</a>
+                  <span class="badge badge--{{ runTone(run.state) }}">
+                    {{ 'workflows.states.' + run.state | transloco }}
+                  </span>
+                  <span class="list__meta">
+                    {{ projectName(run.project_id) }} · {{ formatDate(run.updated_at) }}
+                  </span>
+                </li>
+              }
+            </ul>
+          } @else {
+            <p class="none">{{ 'dashboard.attention.none' | transloco }}</p>
+          }
+          @if (approvalsRestricted()) {
+            <p class="restricted">{{ 'dashboard.restrictedApprovals' | transloco }}</p>
+          }
+        </section>
+
+        <section class="panel" aria-labelledby="active-heading">
+          <div class="panel__header">
+            <h2 id="active-heading">{{ 'dashboard.active.heading' | transloco }}</h2>
+            <a routerLink="/workflows">{{ 'dashboard.active.all' | transloco }}</a>
+          </div>
+          @if (activeRuns().length) {
+            <ul class="list">
+              @for (run of activeRuns(); track run.id) {
+                <li>
+                  <a class="list__title" [routerLink]="['/workflows', run.id]">{{ runTask(run) }}</a>
+                  <span class="badge badge--{{ runTone(run.state) }}">
+                    {{ 'workflows.states.' + run.state | transloco }}
+                  </span>
+                  <span class="list__meta">
+                    <code>{{ run.id }}</code> · {{ formatDate(run.updated_at) }}
+                  </span>
+                </li>
+              }
+            </ul>
+          } @else {
+            <p class="none">{{ 'dashboard.active.none' | transloco }}</p>
+          }
+        </section>
+
+        <section class="panel" aria-labelledby="status-heading">
+          <div class="panel__header">
+            <h2 id="status-heading">{{ 'dashboard.byStatus.heading' | transloco }}</h2>
+            <a routerLink="/tasks">{{ 'dashboard.byStatus.all' | transloco }}</a>
+          </div>
+          <ul class="bars">
+            @for (bar of statusBars(); track bar.status) {
+              <li class="bar bar--{{ statusTone(bar.status) }}">
+                <span>{{ 'tasks.status.' + bar.status | transloco }}</span>
+                <span class="bar__track" aria-hidden="true">
+                  <span class="bar__fill" [style.width.%]="bar.percent"></span>
+                </span>
+                <strong>{{ bar.count }}</strong>
+              </li>
+            }
+          </ul>
+          @if (!canCreate()) {
+            <p class="restricted">{{ 'dashboard.restrictedTasks' | transloco }}</p>
+          }
+        </section>
+      </div>
+    }
+  }
+</section>

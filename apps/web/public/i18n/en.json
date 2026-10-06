@@ -61,6 +61,40 @@
     "INTERNAL_ERROR": "Something went wrong. Try again.",
     "reference": "Reference: {{id}}"
   },
+  "dashboard": {
+    "intro": "What needs you now across your projects: approvals, workflow runs and tasks.",
+    "simulationNotice": "Everything on this page is simulated local mock data. Nothing here runs a real operation.",
+    "summary": "Summary",
+    "tiles": {
+      "pending": "Pending approvals",
+      "active": "Active runs",
+      "attention": "Runs needing attention",
+      "openTasks": "Open tasks"
+    },
+    "empty": {
+      "title": "Nothing to show yet",
+      "body": "Create a task or start a workflow run and a summary of your work appears here.",
+      "create": "New task"
+    },
+    "attention": {
+      "heading": "Needs attention",
+      "all": "All approvals",
+      "review": "Review",
+      "none": "Nothing needs you right now."
+    },
+    "active": {
+      "heading": "Active runs",
+      "all": "All workflows",
+      "none": "No runs are active."
+    },
+    "byStatus": {
+      "heading": "Tasks by status",
+      "all": "All tasks"
+    },
+    "viewOnly": "View only",
+    "restrictedApprovals": "Your role cannot decide some of these approvals. You can follow their progress; the backend enforces this.",
+    "restrictedTasks": "Your role cannot manage tasks. The backend enforces this; the page only reflects it."
+  },
   "approvals": {
     "intro": "Human decisions that workflow runs are waiting for.",
     "simulationNotice": "Decisions on this page are simulated. They change local mock data only and do not run any real operation.",

@@ -61,6 +61,40 @@
     "INTERNAL_ERROR": "Algo salió mal. Inténtalo de nuevo.",
     "reference": "Referencia: {{id}}"
   },
+  "dashboard": {
+    "intro": "Lo que necesita tu atención ahora en tus proyectos: aprobaciones, ejecuciones de flujos de trabajo y tareas.",
+    "simulationNotice": "Todo en esta página son datos simulados locales. Nada aquí ejecuta una operación real.",
+    "summary": "Resumen",
+    "tiles": {
+      "pending": "Aprobaciones pendientes",
+      "active": "Ejecuciones activas",
+      "attention": "Ejecuciones que requieren atención",
+      "openTasks": "Tareas abiertas"
+    },
+    "empty": {
+      "title": "Aún no hay nada que mostrar",
+      "body": "Crea una tarea o inicia una ejecución de flujo de trabajo y aquí aparecerá un resumen de tu trabajo.",
+      "create": "Nueva tarea"
+    },
+    "attention": {
+      "heading": "Requiere atención",
+      "all": "Todas las aprobaciones",
+      "review": "Revisar",
+      "none": "Nada requiere tu atención ahora."
+    },
+    "active": {
+      "heading": "Ejecuciones activas",
+      "all": "Todos los flujos de trabajo",
+      "none": "No hay ejecuciones activas."
+    },
+    "byStatus": {
+      "heading": "Tareas por estado",
+      "all": "Todas las tareas"
+    },
+    "viewOnly": "Solo lectura",
+    "restrictedApprovals": "Tu rol no puede decidir algunas de estas aprobaciones. Puedes seguir su progreso; el backend lo hace cumplir.",
+    "restrictedTasks": "Tu rol no puede gestionar tareas. El backend lo hace cumplir; la página solo lo refleja."
+  },
   "approvals": {
     "intro": "Decisiones humanas que esperan las ejecuciones del flujo de trabajo.",
     "simulationNotice": "Las decisiones de esta página son simuladas. Solo modifican datos simulados locales y no ejecutan ninguna operación real.",

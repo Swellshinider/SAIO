@@ -61,6 +61,40 @@
     "INTERNAL_ERROR": "Algo deu errado. Tente novamente.",
     "reference": "Referência: {{id}}"
   },
+  "dashboard": {
+    "intro": "O que precisa de você agora nos seus projetos: aprovações, execuções de fluxos de trabalho e tarefas.",
+    "simulationNotice": "Tudo nesta página são dados fictícios locais simulados. Nada aqui executa uma operação real.",
+    "summary": "Resumo",
+    "tiles": {
+      "pending": "Aprovações pendentes",
+      "active": "Execuções ativas",
+      "attention": "Execuções que precisam de atenção",
+      "openTasks": "Tarefas em aberto"
+    },
+    "empty": {
+      "title": "Nada para mostrar ainda",
+      "body": "Crie uma tarefa ou inicie uma execução de fluxo de trabalho e um resumo do seu trabalho aparecerá aqui.",
+      "create": "Nova tarefa"
+    },
+    "attention": {
+      "heading": "Precisa de atenção",
+      "all": "Todas as aprovações",
+      "review": "Revisar",
+      "none": "Nada precisa de você agora."
+    },
+    "active": {
+      "heading": "Execuções ativas",
+      "all": "Todos os fluxos de trabalho",
+      "none": "Nenhuma execução está ativa."
+    },
+    "byStatus": {
+      "heading": "Tarefas por status",
+      "all": "Todas as tarefas"
+    },
+    "viewOnly": "Somente leitura",
+    "restrictedApprovals": "Sua função não pode decidir algumas destas aprovações. Você pode acompanhar o andamento delas; o backend garante isso.",
+    "restrictedTasks": "Sua função não pode gerenciar tarefas. O backend garante isso; a página apenas reflete essa regra."
+  },
   "approvals": {
     "intro": "Decisões humanas que as execuções do fluxo de trabalho estão aguardando.",
     "simulationNotice": "As decisões desta página são simuladas. Elas alteram apenas dados fictícios locais e não executam nenhuma operação real.",
