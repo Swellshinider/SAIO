@@ -2,6 +2,9 @@ import {
   Approval,
   Project,
   Session,
+  Task,
+  TaskInput,
+  TaskPatch,
   WorkflowRun,
   WorkflowRunCommand,
   WorkflowRunDetail,
@@ -41,6 +44,18 @@ export abstract class SaioApi {
   abstract getSession(): Promise<Session>;
   /** GET /projects, limited to what the actor can see. */
   abstract listProjects(): Promise<Project[]>;
+  /** GET /tasks, limited to projects the actor can see. */
+  abstract listTasks(): Promise<Task[]>;
+  /** GET /tasks/{id}. */
+  abstract getTask(id: string): Promise<Task>;
+  /** POST /tasks. Creates a SAIO task; external tasks come from their source. */
+  abstract createTask(input: TaskInput): Promise<Task>;
+  /** PATCH /tasks/{id}. External tasks accept only `status`. */
+  abstract updateTask(id: string, patch: TaskPatch): Promise<Task>;
+  /** POST /tasks/{id}/sync. Refreshes an external task from its source. */
+  abstract syncTask(id: string): Promise<Task>;
+  /** POST /workflow-runs with `{ task_id }`. */
+  abstract startWorkflowRun(taskId: string): Promise<WorkflowRun>;
   /** GET /approvals, limited to projects the actor can see. */
   abstract listApprovals(): Promise<Approval[]>;
   /** POST /approvals/{id}/approve (one-time). */

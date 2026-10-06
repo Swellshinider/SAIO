@@ -1,0 +1,508 @@
+.tasks {
+  display: grid;
+  gap: var(--saio-space-4);
+
+  &__header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: var(--saio-space-3) var(--saio-space-6);
+  }
+
+  &__title {
+    display: grid;
+    gap: var(--saio-space-2);
+
+    p {
+      margin: 0;
+      color: var(--saio-text-muted);
+    }
+  }
+
+  &__simulated,
+  &__result p {
+    margin: 0;
+  }
+
+  &__restricted {
+    display: flex;
+    align-items: center;
+    gap: var(--saio-space-2);
+    margin: 0;
+    color: var(--saio-text-muted);
+    font-size: var(--saio-text-sm);
+  }
+
+  &__result:empty {
+    display: none;
+  }
+
+  &__result {
+    display: grid;
+    gap: var(--saio-space-2);
+  }
+}
+
+.notice {
+  padding: var(--saio-space-2) var(--saio-space-3);
+  border-inline-start: 4px solid var(--saio-sim-border);
+  background: var(--saio-sim-bg);
+  color: var(--saio-sim-text);
+  font-size: var(--saio-text-sm);
+}
+
+.alert {
+  margin: 0;
+  padding: var(--saio-space-3) var(--saio-space-4);
+  border: 1px solid var(--saio-danger);
+  border-radius: var(--saio-radius);
+  background: var(--saio-danger-bg);
+  color: var(--saio-danger);
+}
+
+.icon {
+  flex: none;
+  width: 1rem;
+  height: 1rem;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.saio-button {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--saio-space-2);
+}
+
+.state {
+  display: grid;
+  justify-items: start;
+  gap: var(--saio-space-3);
+  padding: var(--saio-space-6);
+  border: 1px dashed var(--saio-border);
+  border-radius: var(--saio-radius);
+  background: var(--saio-surface);
+
+  p {
+    margin: 0;
+  }
+
+  &--error {
+    border-style: solid;
+    border-color: var(--saio-danger);
+    background: var(--saio-danger-bg);
+    color: var(--saio-danger);
+  }
+
+  &__reference {
+    display: block;
+    font-size: var(--saio-text-sm);
+  }
+}
+
+.control {
+  width: 100%;
+  min-height: 2.25rem;
+  padding: 0 var(--saio-space-2);
+  border: 1px solid var(--saio-border);
+  border-radius: var(--saio-radius-sm);
+  background: var(--saio-bg);
+  color: var(--saio-text);
+  font: inherit;
+  font-size: var(--saio-text-sm);
+
+  &:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+  }
+
+  &--small {
+    min-height: 2rem;
+  }
+}
+
+.filters {
+  display: grid;
+  grid-template-columns: minmax(11rem, 2fr) repeat(4, minmax(7.5rem, 1fr)) auto;
+  align-items: end;
+  gap: var(--saio-space-3);
+  padding: var(--saio-space-3) var(--saio-space-4);
+  border: 1px solid var(--saio-border);
+  border-radius: var(--saio-radius);
+  background: var(--saio-surface);
+
+  .field {
+    display: grid;
+    gap: var(--saio-space-1);
+    font-size: var(--saio-text-sm);
+    font-weight: 600;
+  }
+
+  &__end {
+    display: flex;
+    align-items: center;
+    gap: var(--saio-space-3);
+    min-height: 2.25rem;
+  }
+
+  &__count {
+    margin: 0;
+    font-size: var(--saio-text-sm);
+    font-weight: 600;
+    white-space: nowrap;
+  }
+}
+
+.tabs {
+  display: none;
+}
+
+.board {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  align-items: start;
+  gap: var(--saio-space-3);
+  overflow-x: auto;
+}
+
+.col {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border: 1px solid var(--saio-border);
+  border-radius: var(--saio-radius);
+  background: color-mix(in srgb, var(--saio-surface) 45%, var(--saio-bg));
+
+  &__head {
+    display: flex;
+    align-items: center;
+    gap: var(--saio-space-2);
+    padding: var(--saio-space-3) var(--saio-space-3) var(--saio-space-2);
+
+    h2 {
+      font-size: var(--saio-text-md);
+    }
+  }
+
+  &__body {
+    display: grid;
+    gap: var(--saio-space-2);
+    min-height: 6rem;
+    margin: 0 var(--saio-space-2) var(--saio-space-2);
+    padding: var(--saio-space-1);
+    border: 2px dashed transparent;
+    border-radius: var(--saio-radius);
+    list-style: none;
+
+    &--over {
+      border-color: var(--saio-primary);
+      background: var(--saio-info-bg);
+    }
+  }
+
+  &__empty {
+    display: grid;
+    place-items: center;
+    min-height: 5rem;
+    padding: var(--saio-space-3);
+    border: 1px dashed var(--saio-text-muted);
+    border-radius: var(--saio-radius);
+    color: var(--saio-text-muted);
+    font-size: var(--saio-text-sm);
+  }
+}
+
+// Card styles stay at the top level (not nested in .col) so the drag preview, which the
+// CDK moves out of the column, keeps them.
+.task {
+  display: grid;
+  min-width: 0;
+  gap: var(--saio-space-2);
+  padding: var(--saio-space-3);
+  border: 1px solid var(--saio-border);
+  border-radius: var(--saio-radius);
+  background: var(--saio-surface);
+  cursor: grab;
+
+  &:hover {
+    border-color: var(--saio-text-muted);
+  }
+
+  &:focus-within {
+    border-color: var(--saio-focus);
+  }
+
+  &.cdk-drag-disabled {
+    cursor: default;
+  }
+
+  &.cdk-drag-placeholder {
+    opacity: 0.45;
+    border-style: dashed;
+    border-color: var(--saio-primary);
+  }
+
+  &.cdk-drag-preview {
+    box-sizing: border-box;
+    box-shadow: 0 0.5rem 1rem color-mix(in srgb, var(--saio-text) 25%, transparent);
+    cursor: grabbing;
+  }
+
+  &.cdk-drag-animating {
+    transition: transform 200ms ease;
+  }
+
+  &__top {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--saio-space-2);
+  }
+
+  &__title {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    color: var(--saio-text);
+    font-weight: 600;
+    text-decoration-color: var(--saio-border);
+    text-underline-offset: 0.2em;
+
+    &:hover {
+      color: var(--saio-primary);
+      text-decoration-color: currentColor;
+    }
+  }
+
+  &__row,
+  &__foot {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--saio-space-1) var(--saio-space-2);
+  }
+
+  &__foot {
+    color: var(--saio-text-muted);
+    font-size: var(--saio-text-sm);
+  }
+
+  &__project {
+    color: var(--saio-text-muted);
+    font-size: var(--saio-text-sm);
+  }
+
+  &__lock {
+    display: inline-flex;
+    color: var(--saio-text-muted);
+  }
+}
+
+.icon-button {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 2.25rem;
+  height: 2.25rem;
+  border: 1px solid var(--saio-border);
+  border-radius: var(--saio-radius);
+  background: var(--saio-surface);
+  color: var(--saio-text);
+  cursor: pointer;
+
+  &:hover:not(:disabled) {
+    border-color: var(--saio-primary);
+    color: var(--saio-primary);
+  }
+
+  &:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+}
+
+.chip {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  gap: 0.3em;
+  min-height: 1.5rem;
+  padding: 0 var(--saio-space-2);
+  border: 1px solid var(--saio-border);
+  border-radius: var(--saio-radius-sm);
+  background: var(--saio-surface);
+  font-size: var(--saio-text-sm);
+
+  &--source {
+    font-weight: 600;
+  }
+
+  code {
+    color: var(--saio-text-muted);
+    font-family: var(--saio-font-mono);
+    font-weight: 400;
+  }
+}
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--saio-space-1);
+  padding: 0 var(--saio-space-2);
+  border-radius: 999px;
+  background: var(--saio-info-bg);
+  color: var(--saio-info);
+  font-size: var(--saio-text-sm);
+  font-weight: 600;
+  white-space: nowrap;
+
+  .icon {
+    width: 0.875rem;
+    height: 0.875rem;
+  }
+
+  &--success {
+    background: var(--saio-success-bg);
+    color: var(--saio-success);
+  }
+
+  &--warning {
+    background: var(--saio-warning-bg);
+    color: var(--saio-warning);
+  }
+
+  &--danger {
+    background: var(--saio-danger-bg);
+    color: var(--saio-danger);
+  }
+
+  &--neutral {
+    border: 1px solid var(--saio-border);
+    background: transparent;
+    color: var(--saio-text-muted);
+  }
+}
+
+.drawer {
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+
+  &__scrim {
+    position: absolute;
+    inset: 0;
+    padding: 0;
+    border: 0;
+    background: color-mix(in srgb, var(--saio-text) 45%, transparent);
+    cursor: default;
+  }
+
+  &__panel {
+    position: absolute;
+    inset-block: 0;
+    inset-inline-end: 0;
+    display: flex;
+    flex-direction: column;
+    width: min(36rem, 100%);
+    overflow-y: auto;
+    border-inline-start: 1px solid var(--saio-border);
+    background: var(--saio-surface);
+  }
+
+  &__bar {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    display: flex;
+    justify-content: flex-end;
+    padding: var(--saio-space-3) var(--saio-space-4);
+    border-bottom: 1px solid var(--saio-border);
+    background: var(--saio-surface);
+  }
+}
+
+// Below 48rem the board shows one column at a time and the drawer fills the screen.
+@media (max-width: 47.99rem) {
+  .saio-button,
+  .control,
+  .control--small {
+    min-height: 2.75rem;
+  }
+
+  .icon-button {
+    width: 2.75rem;
+    height: 2.75rem;
+  }
+
+  .tasks__header .saio-button {
+    width: 100%;
+    justify-content: center;
+  }
+
+  .filters {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+
+    .field--search,
+    &__end {
+      grid-column: 1 / -1;
+    }
+
+    &__end {
+      justify-content: space-between;
+    }
+  }
+
+  .tabs {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: var(--saio-space-1);
+    padding: var(--saio-space-1);
+    border: 1px solid var(--saio-border);
+    border-radius: var(--saio-radius);
+    background: var(--saio-surface);
+
+    &__button {
+      display: grid;
+      align-content: center;
+      justify-items: center;
+      min-height: 2.75rem;
+      padding: var(--saio-space-1);
+      border: 0;
+      border-radius: var(--saio-radius-sm);
+      background: transparent;
+      color: var(--saio-text);
+      font: inherit;
+      font-size: var(--saio-text-sm);
+      line-height: 1.2;
+      cursor: pointer;
+
+      &[aria-pressed='true'] {
+        background: var(--saio-primary);
+        color: var(--saio-primary-text);
+      }
+    }
+  }
+
+  .board {
+    display: block;
+    overflow: visible;
+  }
+
+  .col {
+    display: none;
+
+    &--active {
+      display: flex;
+    }
+  }
+
+  .drawer__panel {
+    width: 100%;
+    border-inline-start: 0;
+  }
+}

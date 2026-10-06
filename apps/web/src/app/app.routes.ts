@@ -8,6 +8,7 @@ const placeholder: Loader = () => import('./pages/placeholder/placeholder').then
 /** Areas with a real page. The rest render the placeholder until their PR lands. */
 const BUILT: Partial<Record<string, Loader>> = {
   approvals: () => import('./pages/approvals/approvals').then((m) => m.Approvals),
+  tasks: () => import('./pages/tasks/tasks').then((m) => m.Tasks),
   workflows: () => import('./pages/workflows/workflows').then((m) => m.Workflows),
 };
 
@@ -18,6 +19,17 @@ export const routes: Routes = [
     data: { area: key },
     loadComponent: BUILT[path] ?? placeholder,
   })),
+  // `new` is declared before `:id/edit` so it is never read as a task id.
+  {
+    path: 'tasks/new',
+    data: { area: 'tasks' },
+    loadComponent: () => import('./pages/tasks/task-form/task-form').then((m) => m.TaskForm),
+  },
+  {
+    path: 'tasks/:id/edit',
+    data: { area: 'tasks' },
+    loadComponent: () => import('./pages/tasks/task-form/task-form').then((m) => m.TaskForm),
+  },
   {
     path: 'workflows/:id',
     data: { area: 'workflows' },

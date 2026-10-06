@@ -124,6 +124,134 @@
       "rejected": "Simulated denial. Only local mock data changed; no backend operation ran."
     }
   },
+  "tasks": {
+    "intro": "Track work across your projects and start a workflow from any task.",
+    "simulationNotice": "Task changes are simulated. They change local mock data only and do not run any real operation.",
+    "back": "All tasks",
+    "restricted": "Your role cannot manage tasks or start workflows here. The backend enforces this; the controls only reflect it.",
+    "empty": {
+      "title": "No tasks yet",
+      "body": "Tasks created in SAIO, or synced from GitHub, GitLab, Jira, Linear and Markdown, appear here."
+    },
+    "noResults": {
+      "title": "No tasks match these filters",
+      "body": "Try a different search term or clear the filters to see every task."
+    },
+    "filters": {
+      "heading": "Filter tasks",
+      "search": "Search",
+      "searchPlaceholder": "Title, id or label",
+      "project": "Project",
+      "source": "Source",
+      "priority": "Priority",
+      "label": "Label",
+      "all": "All",
+      "clear": "Clear filters",
+      "count": "Tasks shown: {{count}}"
+    },
+    "board": {
+      "statusTabs": "Show status",
+      "noTasks": "No tasks",
+      "taskCount": "{{count}} tasks"
+    },
+    "status": {
+      "open": "Open",
+      "in_progress": "In progress",
+      "blocked": "Blocked",
+      "done": "Done"
+    },
+    "priority": {
+      "low": "Low",
+      "medium": "Medium",
+      "high": "High",
+      "critical": "Critical",
+      "badge": "{{priority}} priority"
+    },
+    "sources": {
+      "saio": "SAIO",
+      "github": "GitHub",
+      "gitlab": "GitLab",
+      "jira": "Jira",
+      "linear": "Linear",
+      "markdown": "Markdown"
+    },
+    "fields": {
+      "description": "Description",
+      "acceptance": "Acceptance criteria",
+      "priority": "Priority",
+      "labels": "Labels",
+      "created": "Created",
+      "updated": "Last update"
+    },
+    "actions": {
+      "new": "New task",
+      "start": "Start workflow",
+      "startFor": "Start workflow for “{{title}}”",
+      "moveTo": "Move to…",
+      "moveCard": "Move “{{title}}” to",
+      "current": "(current)",
+      "edit": "Edit",
+      "sync": "Sync from source",
+      "save": "Save",
+      "close": "Close"
+    },
+    "card": {
+      "blockedBy": "Blocked by {{count}}",
+      "moreLabels": "and {{count}} more: {{labels}}",
+      "locked": "Managed in {{source}}. Fields are read-only in SAIO."
+    },
+    "moved": "Moved “{{title}}” to {{status}}.",
+    "errors": {
+      "activeRun": "This task has a workflow run that is still active. Let it finish or cancel it first.",
+      "blocked": "This task is waiting on unfinished tasks: {{count}}. Finish them first."
+    },
+    "simulated": {
+      "move": "Simulated status change. Only local mock data changed; no backend operation ran.",
+      "start": "Simulated workflow start. Only local mock data changed; no backend operation ran.",
+      "sync": "Simulated sync. Only local mock data changed; no backend operation ran.",
+      "create": "Simulated task creation. Only local mock data changed; no backend operation ran.",
+      "update": "Simulated task update. Only local mock data changed; no backend operation ran."
+    },
+    "runs": {
+      "count": "Runs: {{count}}",
+      "none": "No runs yet",
+      "started": "Started {{date}}"
+    },
+    "detail": {
+      "heading": "Task details",
+      "actions": "Task actions",
+      "noDescription": "No description.",
+      "none": "None",
+      "relationships": "Relationships",
+      "dependsOn": "Depends on",
+      "blockedBy": "Blocked by",
+      "related": "Related",
+      "source": "Source",
+      "externalId": "External ID",
+      "link": "Link",
+      "openIn": "Open in {{source}}",
+      "newTab": "(opens in a new tab)",
+      "lastSynced": "Last synced",
+      "neverSynced": "Never",
+      "createdInSaio": "Created in SAIO",
+      "externalNote": "Fields from {{source}} are read-only in SAIO. Change them there, then sync.",
+      "saioNote": "This task was created in SAIO, so its fields can be edited here.",
+      "runs": "Workflow runs",
+      "noLabels": "No labels"
+    },
+    "form": {
+      "newTitle": "New task",
+      "editTitle": "Edit task",
+      "project": "Project",
+      "projectHelp": "Only projects you can manage are listed.",
+      "projectLocked": "A task cannot move to another project.",
+      "title": "Title (required)",
+      "titleRequired": "Title is required",
+      "acceptanceHelp": "One criterion per line.",
+      "labelsHelp": "Separate labels with commas, for example api, security.",
+      "externalNote": "Managed in {{source}}. Its fields are read-only here. Change them there, then sync."
+    }
+  },
   "workflows": {
     "intro": "Workflow runs in the projects you can see, from triage to pull request.",
     "agent": {

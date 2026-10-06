@@ -20,6 +20,12 @@ export const ALLOWED_IDENTICAL = new Set([
   'workflows.diagram.nodeState',
   'workflows.diagram.columns.status',
   'workflows.diagram.legendStatus',
+  'tasks.sources.saio',
+  'tasks.sources.github',
+  'tasks.sources.gitlab',
+  'tasks.sources.jira',
+  'tasks.sources.linear',
+  'tasks.sources.markdown',
 ]);
 
 function flatten(obj, prefix = '', out = {}) {
