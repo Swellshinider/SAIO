@@ -26,6 +26,8 @@ export const ALLOWED_IDENTICAL = new Set([
   'tasks.sources.jira',
   'tasks.sources.linear',
   'tasks.sources.markdown',
+  'projects.detail.repositories.url',
+  'projects.detail.members.no',
 ]);
 
 function flatten(obj, prefix = '', out = {}) {

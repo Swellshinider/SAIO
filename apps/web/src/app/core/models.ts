@@ -45,6 +45,17 @@ export interface ProjectMember {
   approval_grant_enabled: boolean;
 }
 
+/** A member as listed by GET /projects/{id}/members, with the name the UI shows. */
+export interface ProjectMemberDetail extends ProjectMember {
+  display_name: string;
+}
+
+/** Fields a person sets when creating a project. */
+export interface ProjectInput {
+  name: string;
+  description: string;
+}
+
 export interface Repository {
   id: string;
   project_id: string;

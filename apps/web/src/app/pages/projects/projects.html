@@ -1,0 +1,135 @@
+<section class="projects">
+  <header class="projects__header">
+    <h1>{{ 'nav.projects' | transloco }}</h1>
+    <p>{{ 'projects.intro' | transloco }}</p>
+  </header>
+
+  @if (simulated) {
+    <p class="notice">{{ 'projects.simulationNotice' | transloco }}</p>
+  }
+
+  <ng-template #newProject>
+    <div class="projects__action">
+      @if (canCreate()) {
+        <a class="saio-button saio-button--primary" routerLink="/projects/new">
+          <svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+            <path d="M8 3v10M3 8h10" />
+          </svg>
+          {{ 'projects.actions.new' | transloco }}
+        </a>
+      } @else {
+        <button type="button" class="saio-button" disabled aria-describedby="projects-restricted">
+          <svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+            <path d="M3.5 7h9v6.5h-9z M5.5 7V5.2a2.5 2.5 0 0 1 5 0V7" />
+          </svg>
+          {{ 'projects.actions.new' | transloco }}
+        </button>
+        <span id="projects-restricted" class="restricted">{{ 'projects.restricted' | transloco }}</span>
+      }
+    </div>
+  </ng-template>
+
+  @switch (state()) {
+    @case ('loading') {
+      <p class="state" role="status">{{ 'common.loading' | transloco }}</p>
+      <div class="cards" aria-hidden="true">
+        <div class="skeleton"></div>
+        <div class="skeleton"></div>
+        <div class="skeleton"></div>
+      </div>
+    }
+    @case ('error') {
+      <div class="state state--error" role="alert">
+        <h2>{{ 'projects.loadError' | transloco }}</h2>
+        <p>
+          {{ 'errors.' + (loadError()?.code ?? 'INTERNAL_ERROR') | transloco }}
+          @if (loadError(); as error) {
+            <span class="state__reference">
+              {{ 'errors.reference' | transloco: { id: error.correlation_id } }}
+            </span>
+          }
+        </p>
+        <button type="button" class="saio-button" (click)="retry()">
+          {{ 'common.retry' | transloco }}
+        </button>
+      </div>
+    }
+    @case ('empty') {
+      <div class="state">
+        <h2>{{ 'projects.empty.title' | transloco }}</h2>
+        <p>{{ (canCreate() ? 'projects.empty.bodyManage' : 'projects.empty.bodyMember') | transloco }}</p>
+        <ng-container *ngTemplateOutlet="newProject" />
+      </div>
+    }
+    @case ('ready') {
+      <div class="toolbar">
+        <label class="field">
+          <span>{{ 'projects.search.label' | transloco }}</span>
+          <input
+            #searchBox
+            class="control"
+            type="search"
+            autocomplete="off"
+            [value]="search()"
+            [placeholder]="'projects.search.placeholder' | transloco"
+            (input)="search.set(searchBox.value)"
+          />
+        </label>
+        <ng-container *ngTemplateOutlet="newProject" />
+      </div>
+
+      <p class="count" role="status">
+        @let total = all().length;
+        @if (query()) {
+          {{
+            'projects.search.match'
+              | transloco
+                : {
+                    shown: visible().length,
+                    total: (countKey('projects', total) | transloco: { count: total }),
+                    query: query(),
+                  }
+          }}
+        } @else {
+          {{ countKey('projects', total) | transloco: { count: total } }}
+        }
+      </p>
+
+      @if (visible().length === 0) {
+        <div class="state">
+          <h2>{{ 'projects.noResults.title' | transloco: { query: query() } }}</h2>
+          <p>{{ 'projects.noResults.body' | transloco }}</p>
+          <button type="button" class="saio-button" (click)="clearSearch(searchBox)">
+            {{ 'projects.search.clear' | transloco }}
+          </button>
+        </div>
+      } @else {
+        <ul class="cards">
+          @for (p of visible(); track p.id) {
+            <li>
+              <article class="card">
+                <div class="card__head">
+                  <h2>
+                    <a [routerLink]="['/projects', p.id]">{{ p.name }}</a>
+                  </h2>
+                  @if (role(p); as mine) {
+                    <span class="badge" [class.badge--neutral]="!canCreate()">
+                      {{ 'projects.myRole' | transloco: { role: 'roles.' + mine | transloco } }}
+                    </span>
+                  }
+                </div>
+                <p class="muted">{{ p.description }}</p>
+                <div class="card__foot">
+                  <span>{{ countKey('repositories', p.repository_ids.length) | transloco: { count: p.repository_ids.length } }}</span>
+                  <a routerLink="/tasks" [attr.aria-label]="'projects.viewTasksFor' | transloco: { name: p.name }">
+                    {{ 'projects.viewTasks' | transloco }}
+                  </a>
+                </div>
+              </article>
+            </li>
+          }
+        </ul>
+      }
+    }
+  }
+</section>

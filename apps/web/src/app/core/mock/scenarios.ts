@@ -9,7 +9,9 @@ import {
   Organization,
   Project,
   ProjectMember,
+  ProjectMemberDetail,
   ProviderAuthMethod,
+  Repository,
   Role,
   SAIO_SOURCE,
   Session,
@@ -30,6 +32,9 @@ import { ScenarioId } from '../saio-api';
 export interface ScenarioData {
   session: Session;
   projects: Project[];
+  /** Every member of every project, not only the actor's own memberships. */
+  members: ProjectMemberDetail[];
+  repositories: Repository[];
   approvals: Approval[];
   tasks: Task[];
   /** Full run records. The list endpoint returns only the summary fields. */
@@ -53,13 +58,25 @@ const USERS = {
   solo: user('u-solo', 'Sam Solo', 'owner', SOLO_ORG.id),
 };
 
+function repository(project_id: string, name: string, path: string): Repository {
+  return { id: `repo-${name}`, project_id, name, url: `https://git.example.test/${path}`, default_branch: 'main' };
+}
+
+const TEAM_REPOSITORIES: Repository[] = [
+  repository('p-atlas', 'atlas-api', 'acme/atlas-api'),
+  repository('p-atlas', 'atlas-sdk', 'acme/atlas-sdk'),
+  repository('p-beacon', 'beacon-web', 'acme/beacon-web'),
+  repository('p-cobalt', 'cobalt-infra', 'acme/cobalt-infra'),
+];
+const SOLO_REPOSITORIES: Repository[] = [repository('p-solo', 'side-project', 'sam/side-project')];
+
 function project(id: string, name: string, description: string, org: Organization): Project {
   return {
     id,
     organization_id: org.id,
     name,
     description,
-    repository_ids: [`repo-${id}`],
+    repository_ids: [...TEAM_REPOSITORIES, ...SOLO_REPOSITORIES].filter((r) => r.project_id === id).map((r) => r.id),
     created_at: '2026-09-01T09:00:00Z',
   };
 }
@@ -96,6 +113,18 @@ const MEMBERSHIPS: Record<string, ProjectMember[]> = {
     member(USERS.viewer.id, 'p-beacon', 'viewer'),
   ],
 };
+
+function detail(m: ProjectMember): ProjectMemberDetail {
+  const known = Object.values(USERS).find((u) => u.id === m.user_id);
+  return { ...m, display_name: known?.display_name ?? m.user_id };
+}
+
+// Owners and Admins reach every project, so they are listed on each one.
+const TEAM_MEMBERS: ProjectMemberDetail[] = [
+  ...TEAM_PROJECTS.flatMap((p) => [USERS.owner, USERS.admin].map((u) => detail(member(u.id, p.id, u.role)))),
+  ...Object.values(MEMBERSHIPS).flat().map(detail),
+];
+const SOLO_MEMBERS: ProjectMemberDetail[] = [detail(member(USERS.solo.id, 'p-solo', 'owner'))];
 
 type ApprovalSeed = Pick<
   Approval,
@@ -743,6 +772,8 @@ function team(actor: User): ScenarioData {
   return {
     session: { user: actor, organization: TEAM_ORG, memberships: MEMBERSHIPS[actor.id] ?? [] },
     projects: structuredClone(TEAM_PROJECTS),
+    members: structuredClone(TEAM_MEMBERS),
+    repositories: structuredClone(TEAM_REPOSITORIES),
     approvals: structuredClone(TEAM_APPROVALS),
     tasks: structuredClone(TEAM_TASKS),
     runs: structuredClone(TEAM_RUNS),
@@ -753,6 +784,8 @@ function solo(withData: boolean): ScenarioData {
   return {
     session: { user: USERS.solo, organization: SOLO_ORG, memberships: [] },
     projects: structuredClone(SOLO_PROJECTS),
+    members: structuredClone(SOLO_MEMBERS),
+    repositories: structuredClone(SOLO_REPOSITORIES),
     approvals: withData ? structuredClone(SOLO_APPROVALS) : [],
     tasks: withData ? structuredClone(SOLO_TASKS) : [],
     runs: withData ? structuredClone(SOLO_RUNS) : [],

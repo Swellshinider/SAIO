@@ -158,6 +158,101 @@
       "rejected": "Denegación simulada. Solo cambiaron datos simulados locales; no se ejecutó ninguna operación del backend."
     }
   },
+  "projects": {
+    "intro": "Los proyectos agrupan repositorios, tareas y miembros.",
+    "simulationNotice": "Todo lo de esta página son datos simulados locales. La creación de proyectos y el cambio de los permisos de aprobación son simulados: solo modifican datos simulados locales y no ejecutan ninguna operación real.",
+    "back": "Todos los proyectos",
+    "restricted": "Acceso restringido: solo los Propietarios y los Administradores pueden crear proyectos.",
+    "loadError": "No se pudieron cargar los proyectos",
+    "myRole": "Mi rol: {{role}}",
+    "viewTasks": "Ver tareas",
+    "viewTasksFor": "Ver tareas de {{name}}",
+    "actions": {
+      "new": "Nuevo proyecto",
+      "create": "Crear proyecto"
+    },
+    "counts": {
+      "projects": {
+        "one": "{{count}} proyecto",
+        "other": "{{count}} proyectos"
+      },
+      "repositories": {
+        "one": "{{count}} repositorio",
+        "other": "{{count}} repositorios"
+      },
+      "members": {
+        "one": "{{count}} miembro",
+        "other": "{{count}} miembros"
+      }
+    },
+    "empty": {
+      "title": "Aún no hay proyectos",
+      "bodyManage": "Los proyectos agrupan repositorios, tareas y miembros. Crea tu primer proyecto para empezar.",
+      "bodyMember": "Los proyectos agrupan repositorios, tareas y miembros. Todavía no eres miembro de ningún proyecto."
+    },
+    "search": {
+      "label": "Buscar proyectos",
+      "placeholder": "Buscar por nombre o descripción",
+      "match": "{{shown}} de {{total}} coinciden con “{{query}}”",
+      "clear": "Borrar búsqueda"
+    },
+    "noResults": {
+      "title": "Ningún proyecto coincide con “{{query}}”",
+      "body": "Prueba con otro nombre o borra la búsqueda."
+    },
+    "form": {
+      "title": "Nuevo proyecto",
+      "intro": "Crea un proyecto para agrupar repositorios, tareas y miembros.",
+      "name": "Nombre",
+      "required": "(obligatorio)",
+      "optional": "(opcional)",
+      "nameHelp": "Hasta 80 caracteres.",
+      "nameRequired": "Introduce un nombre para el proyecto.",
+      "description": "Descripción",
+      "descriptionHelp": "Hasta 280 caracteres."
+    },
+    "detail": {
+      "created": "Creado el {{date}} UTC",
+      "notFound": {
+        "title": "Proyecto no encontrado",
+        "heading": "No se pudo encontrar este proyecto",
+        "body": "El proyecto no existe o no eres miembro de él.",
+        "back": "Volver a los proyectos"
+      },
+      "repositories": {
+        "heading": "Repositorios",
+        "caption": "Repositorios vinculados a {{name}}",
+        "name": "Nombre",
+        "url": "URL",
+        "branch": "Rama predeterminada",
+        "none": "Todavía no hay repositorios vinculados a este proyecto."
+      },
+      "members": {
+        "heading": "Miembros",
+        "caption": "Miembros de {{name}} con sus roles y permisos de aprobación",
+        "help": "Los Propietarios y los Administradores siempre pueden aprobar. Los Desarrolladores solo pueden aprobar cuando el permiso está activado. Los Revisores y los Lectores no pueden aprobar.",
+        "restricted": "Acceso restringido: solo los Propietarios y los Administradores pueden cambiar quién puede aprobar.",
+        "member": "Miembro",
+        "role": "Rol",
+        "canApprove": "Puede aprobar",
+        "approveFor": "Puede aprobar: {{name}}",
+        "you": "(tú)",
+        "on": "Activado",
+        "off": "Desactivado",
+        "always": "Siempre",
+        "no": "No",
+        "ownerLocked": "Los Administradores no pueden cambiar a los Propietarios."
+      },
+      "grant": {
+        "on": "Permiso de aprobación de {{name}} activado.",
+        "off": "Permiso de aprobación de {{name}} desactivado."
+      }
+    },
+    "simulated": {
+      "create": "Creación de proyecto simulada. Solo cambiaron datos simulados locales; no se ejecutó ninguna operación del backend.",
+      "grant": "Cambio de permiso de aprobación simulado. Solo cambiaron datos simulados locales; no se ejecutó ninguna operación del backend."
+    }
+  },
   "tasks": {
     "intro": "Sigue el trabajo de tus proyectos e inicia un flujo de trabajo desde cualquier tarea.",
     "simulationNotice": "Los cambios en las tareas son simulados. Solo modifican datos simulados locales y no ejecutan ninguna operación real.",

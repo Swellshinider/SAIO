@@ -1,6 +1,9 @@
 import {
   Approval,
   Project,
+  ProjectInput,
+  ProjectMemberDetail,
+  Repository,
   Session,
   Task,
   TaskInput,
@@ -44,6 +47,16 @@ export abstract class SaioApi {
   abstract getSession(): Promise<Session>;
   /** GET /projects, limited to what the actor can see. */
   abstract listProjects(): Promise<Project[]>;
+  /** GET /projects/{id}. */
+  abstract getProject(id: string): Promise<Project>;
+  /** POST /projects. Needs `project.manage`. */
+  abstract createProject(input: ProjectInput): Promise<Project>;
+  /** GET /projects/{id}/members. */
+  abstract listProjectMembers(projectId: string): Promise<ProjectMemberDetail[]>;
+  /** PATCH /projects/{id}/members/{user_id} with `{ approval_grant_enabled }`. Developers only. */
+  abstract setApprovalGrant(projectId: string, userId: string, enabled: boolean): Promise<ProjectMemberDetail>;
+  /** GET /projects/{id}/repositories. */
+  abstract listRepositories(projectId: string): Promise<Repository[]>;
   /** GET /tasks, limited to projects the actor can see. */
   abstract listTasks(): Promise<Task[]>;
   /** GET /tasks/{id}. */
