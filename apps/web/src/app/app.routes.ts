@@ -8,6 +8,7 @@ const placeholder: Loader = () => import('./pages/placeholder/placeholder').then
 /** Areas with a real page. The rest render the placeholder until their PR lands. */
 const BUILT: Partial<Record<string, Loader>> = {
   approvals: () => import('./pages/approvals/approvals').then((m) => m.Approvals),
+  dashboard: () => import('./pages/dashboard/dashboard').then((m) => m.Dashboard),
   tasks: () => import('./pages/tasks/tasks').then((m) => m.Tasks),
   workflows: () => import('./pages/workflows/workflows').then((m) => m.Workflows),
 };
