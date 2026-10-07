@@ -1,4 +1,4 @@
-import { ApiError } from '../models';
+import { AgentProfileInput, ApiError } from '../models';
 import { ScenarioId } from '../saio-api';
 import { MockSaioApi } from './mock-saio-api';
 
@@ -275,6 +275,70 @@ describe('MockSaioApi', () => {
     const error = await rejection(mock.listApprovals());
     expect(error).toMatchObject({ code: 'INTERNAL_ERROR', retryable: true });
     expect(error.correlation_id).toMatch(/^sim-/);
+  });
+
+  describe('agent profiles', () => {
+    const input = async (mock: MockSaioApi): Promise<AgentProfileInput> => {
+      const { name, description, role, model_policy, instructions, permissions, limits, output_schema } =
+        await mock.getAgentProfile('worker-impl');
+      return { name, description, role, model_policy, instructions, permissions, limits, output_schema };
+    };
+
+    it('lists the profiles for every role and none when empty', async () => {
+      const profiles = await api('team-viewer').listAgentProfiles();
+      expect(profiles.map((p) => p.id)).toContain('worker-impl');
+      expect(profiles.find((p) => p.id === 'worker-legacy')?.enabled).toBe(false);
+      expect(await api('empty').listAgentProfiles()).toEqual([]);
+    });
+
+    it('matches the profile ids and versions the runs point to', async () => {
+      const mock = api('team-admin');
+      const detail = await mock.getWorkflowRun('r-6');
+      for (const agentRun of detail.agent_runs) {
+        const profile = await mock.getAgentProfile(agentRun.agent_profile_id);
+        expect(profile.version, agentRun.agent_profile_id).toBe(agentRun.agent_profile_version);
+      }
+    });
+
+    it('reports a missing profile as not found', async () => {
+      expect((await rejection(api('team-admin').getAgentProfile('nope'))).code).toBe('NOT_FOUND');
+    });
+
+    it('creates a profile at version 1 and lets an admin duplicate one', async () => {
+      const mock = api('team-admin');
+      const created = await mock.createAgentProfile({ ...(await input(mock)), name: ' Worker copy ' });
+      expect(created).toMatchObject({ name: 'Worker copy', version: 1, enabled: true });
+      expect(created.id).toMatch(/^worker-copy-/);
+      expect(created.versions).toEqual([expect.objectContaining({ change: 'created', actor: 'Adam Admin' })]);
+      expect((await mock.listAgentProfiles()).map((p) => p.id)).toContain(created.id);
+    });
+
+    it('creates a new version on edit and on enable or disable, and ignores a no-op', async () => {
+      const mock = api('team-admin');
+      const before = await mock.getAgentProfile('worker-impl');
+      expect((await mock.updateAgentProfile('worker-impl', { name: before.name })).version).toBe(before.version);
+
+      const edited = await mock.updateAgentProfile('worker-impl', { limits: { ...before.limits, max_turns: 10 } });
+      expect(edited).toMatchObject({ version: before.version + 1 });
+      expect(edited.versions.at(-1)).toMatchObject({ change: 'edited' });
+
+      const disabled = await mock.updateAgentProfile('worker-impl', { enabled: false });
+      expect(disabled).toMatchObject({ enabled: false, version: before.version + 2 });
+      expect(disabled.versions.at(-1)).toMatchObject({ change: 'disabled' });
+      expect((await mock.updateAgentProfile('worker-impl', { enabled: true })).versions.at(-1)).toMatchObject({
+        change: 'enabled',
+      });
+    });
+
+    it('lets only owners and admins manage profiles', async () => {
+      for (const scenario of ['team-developer-approver', 'team-reviewer', 'team-viewer'] as const) {
+        const mock = api(scenario);
+        expect((await rejection(mock.createAgentProfile(await input(mock)))).code).toBe('PERMISSION_DENIED');
+        expect((await rejection(mock.updateAgentProfile('worker-impl', { enabled: false }))).code).toBe(
+          'PERMISSION_DENIED',
+        );
+      }
+    });
   });
 
   it('never resolves data calls in the loading scenario', async () => {

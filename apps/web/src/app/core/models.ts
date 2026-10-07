@@ -107,14 +107,83 @@ export interface TaskInput {
 /** A partial update. Only `status` may change on an external task; the rest is owned by its source. */
 export type TaskPatch = Partial<Omit<TaskInput, 'project_id'>> & { status?: TaskStatus };
 
+/** Roles SAIO ships templates for (architecture.md#standard-roles). Custom roles are allowed. */
+export const STANDARD_AGENT_ROLES: readonly string[] = [
+  'manager',
+  'orchestrator',
+  'explorer',
+  'context_synthesizer',
+  'planner',
+  'worker',
+  'integrator',
+  'test_agent',
+  'reviewer',
+  'review_synthesizer',
+];
+
+export type NetworkMode = 'none' | 'restricted' | 'open';
+export const NETWORK_MODES: readonly NetworkMode[] = ['none', 'restricted', 'open'];
+export type SecretsMode = 'none' | 'referenced';
+export const SECRETS_MODES: readonly SecretsMode[] = ['none', 'referenced'];
+
+export interface AgentPermissions {
+  filesystem: { read: boolean; write: boolean; delete: boolean; allowed_paths: string[] };
+  shell: { execute: boolean };
+  git: { read: boolean; commit: boolean; push: boolean };
+  network: { mode: NetworkMode };
+  secrets: { mode: SecretsMode };
+}
+
+export interface AgentLimits {
+  max_turns: number;
+  max_runtime_seconds: number;
+  max_tool_calls: number;
+  /** Most parallel instances a flow may run for this profile. 1 keeps the agent single. */
+  max_instances: number;
+}
+
+export type AgentProfileChange = 'created' | 'edited' | 'enabled' | 'disabled';
+
+export interface AgentProfileVersion {
+  version: number;
+  created_at: Iso8601;
+  actor: string;
+  change: AgentProfileChange;
+}
+
+/** A project-level change to a profile. Read-only in the UI for now. */
+export interface AgentProjectOverride {
+  project_id: string;
+  /** What the project changes, as the backend describes it. */
+  summary: string;
+}
+
+/** Reusable agent profile (architecture.md#agents). */
 export interface AgentProfile {
   id: string;
+  name: string;
+  description: string;
   role: string;
   version: number;
   enabled: boolean;
   model_policy: { strategy: string; provider: string; model: string; fallbacks: string[] };
+  instructions: { preset: string; custom: string | null };
+  permissions: AgentPermissions;
+  limits: AgentLimits;
   output_schema: string;
+  updated_at: Iso8601;
+  versions: AgentProfileVersion[];
+  project_overrides: AgentProjectOverride[];
 }
+
+/** Fields a person sets when creating, duplicating or editing a profile. */
+export type AgentProfileInput = Pick<
+  AgentProfile,
+  'name' | 'description' | 'role' | 'model_policy' | 'instructions' | 'permissions' | 'limits' | 'output_schema'
+>;
+
+/** A partial update. Saving content or toggling `enabled` each create a new version. */
+export type AgentProfilePatch = Partial<AgentProfileInput> & { enabled?: boolean };
 
 export type ProviderAuthMethod = 'API_KEY' | 'NATIVE_SUBSCRIPTION' | 'WORKLOAD_IDENTITY';
 export type ProviderStatus =
@@ -134,12 +203,99 @@ export interface Provider {
   secret_ref: string | null;
 }
 
+export type FlowNodeKind =
+  | 'agent'
+  | 'human_approval'
+  | 'test_runner'
+  | 'orchestrator_decision'
+  | 'integration'
+  | 'pull_request'
+  | 'fan_out'
+  | 'join';
+export const FLOW_NODE_KINDS: readonly FlowNodeKind[] = [
+  'agent',
+  'human_approval',
+  'test_runner',
+  'orchestrator_decision',
+  'integration',
+  'pull_request',
+  'fan_out',
+  'join',
+];
+
+/** How many instances of a node run: `max_instances` / `min_instances` / chosen per run / one per plan item. */
+export type SpawnPolicy = 'fixed' | 'orchestrator' | 'per_plan_item' | 'conditional';
+export const SPAWN_POLICIES: readonly SpawnPolicy[] = ['fixed', 'orchestrator', 'per_plan_item', 'conditional'];
+export type FailureAction = 'retry' | 'block' | 'await_decision';
+export const FAILURE_ACTIONS: readonly FailureAction[] = ['retry', 'block', 'await_decision'];
+export type FlowMode = 'manual' | 'recommended' | 'automatic';
+export const FLOW_MODES: readonly FlowMode[] = ['manual', 'recommended', 'automatic'];
+
+/** Roles that stay read-only unless a node confirms an override (AGENTS.md rule 4). */
+export const READ_ONLY_ROLES: readonly string[] = ['planner', 'explorer', 'reviewer'];
+/** Most agents one organization lets run at the same time. A flow's own limit may be lower. */
+export const ORG_CONCURRENCY_CAP = 8;
+
+/** One step of an editable workflow definition. A node with `max_instances > 1` is a multiplied agent. */
+export interface FlowNode {
+  id: string;
+  kind: FlowNodeKind;
+  /** Required for `agent` nodes, `null` for every other kind. */
+  profile_id: string | null;
+  /** Forward edges: ids of the nodes this one waits for. Array order of `nodes` is the order inside a stage. */
+  depends_on: string[];
+  spawn: { policy: SpawnPolicy; min_instances: number; max_instances: number; concurrency_cap: number };
+  timeout_seconds: number;
+  on_failure: { action: FailureAction; max_retries: number };
+  approval_required: boolean;
+  /** The person confirmed that this read-only role may write (read-only roles only). */
+  write_override: boolean;
+  /** Kind-specific fields: approval gate (`approvers`, `expiry_hours`), test runner (`commands`), decision (`options`). */
+  config: { approvers?: Role[]; expiry_hours?: number; commands?: string[]; options?: string[] };
+}
+
+/** A back edge that sends the run to an earlier node. Always bounded. */
+export interface FlowReworkEdge {
+  from: string;
+  to: string;
+  max_loops: number;
+}
+
+export interface FlowSettings {
+  max_concurrency: number;
+  budget_usd: number;
+  /** 1 to 10. When reached, the run ends blocked or awaiting a decision (AGENTS.md rule 7). */
+  max_rework_loops: number;
+  mode: FlowMode;
+  default_on_failure: FailureAction;
+}
+
+export interface WorkflowDefinitionVersion {
+  version: number;
+  created_at: Iso8601;
+  actor: string;
+}
+
+/** An editable workflow definition: a flow of agent profiles and control steps (architecture.md#agents). */
 export interface WorkflowDefinition {
   id: string;
   name: string;
+  description: string;
   version: number;
-  node_types: string[];
+  /** Templates are read-only. Duplicate one to edit it. */
+  template: boolean;
+  nodes: FlowNode[];
+  rework_edges: FlowReworkEdge[];
+  settings: FlowSettings;
+  updated_at: Iso8601;
+  versions: WorkflowDefinitionVersion[];
 }
+
+/** What a person edits: the flow without identity, version or history. */
+export type WorkflowDefinitionInput = Pick<
+  WorkflowDefinition,
+  'name' | 'description' | 'nodes' | 'rework_edges' | 'settings'
+>;
 
 export type WorkflowState =
   | 'CREATED'
@@ -387,6 +543,7 @@ export type ApiErrorCode =
   | 'PERMISSION_DENIED'
   | 'NOT_FOUND'
   | 'CONFLICT'
+  | 'VALIDATION_FAILED'
   | 'INTERNAL_ERROR';
 
 /** Machine-readable error. The UI translates `code`; the backend never sends prose. */

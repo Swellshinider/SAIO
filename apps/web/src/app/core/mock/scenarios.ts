@@ -1,5 +1,10 @@
 import {
   ActivityList,
+  AgentLimits,
+  AgentPermissions,
+  AgentProfile,
+  AgentProfileVersion,
+  AgentProjectOverride,
   AgentRun,
   AgentRunActivity,
   AgentRunArtifact,
@@ -39,6 +44,8 @@ export interface ScenarioData {
   tasks: Task[];
   /** Full run records. The list endpoint returns only the summary fields. */
   runs: WorkflowRunDetail[];
+  /** Organization-level agent profiles. */
+  agents: AgentProfile[];
 }
 
 const TEAM_ORG: Organization = { id: 'org-acme', name: 'Acme Engineering' };
@@ -768,6 +775,118 @@ const SOLO_TASKS: Task[] = [
   }),
 ];
 
+const SUBSCRIPTION_POLICY = { provider: SUBSCRIPTION.provider, model: 'claude-sonnet' };
+
+const READ_ONLY: AgentPermissions = {
+  filesystem: { read: true, write: false, delete: false, allowed_paths: ['**'] },
+  shell: { execute: false },
+  git: { read: true, commit: false, push: false },
+  network: { mode: 'none' },
+  secrets: { mode: 'none' },
+};
+const NO_ACCESS: AgentPermissions = {
+  filesystem: { read: false, write: false, delete: false, allowed_paths: [] },
+  shell: { execute: false },
+  git: { read: false, commit: false, push: false },
+  network: { mode: 'none' },
+  secrets: { mode: 'none' },
+};
+const WORKER_ACCESS: AgentPermissions = {
+  filesystem: { read: true, write: true, delete: false, allowed_paths: ['backend/**', 'tests/**'] },
+  shell: { execute: true },
+  git: { read: true, commit: false, push: false },
+  network: { mode: 'restricted' },
+  secrets: { mode: 'none' },
+};
+const INTEGRATOR_ACCESS: AgentPermissions = {
+  ...WORKER_ACCESS,
+  filesystem: { read: true, write: true, delete: false, allowed_paths: ['**'] },
+  git: { read: true, commit: true, push: false },
+};
+
+interface ProfileSeed extends Pick<AgentProfile, 'id' | 'name' | 'role' | 'description' | 'version' | 'permissions'> {
+  provider: string;
+  model: string;
+  schema: string;
+  fallbacks?: string[];
+  limits?: Partial<AgentLimits>;
+  custom?: string;
+  disabled?: boolean;
+  overrides?: AgentProjectOverride[];
+}
+
+/** One profile with a version history: created, then edited each version. A disabled profile ends on `disabled`. */
+function profile(seed: ProfileSeed, actor: string): AgentProfile {
+  const day = (n: number) => `2026-09-${String(n + 1).padStart(2, '0')}T10:00:00Z`;
+  const versions: AgentProfileVersion[] = Array.from({ length: seed.version }, (_, i) => ({
+    version: i + 1,
+    created_at: day(i * 2),
+    actor,
+    change: i === 0 ? 'created' : seed.disabled && i === seed.version - 1 ? 'disabled' : 'edited',
+  }));
+  return {
+    id: seed.id,
+    name: seed.name,
+    description: seed.description,
+    role: seed.role,
+    version: seed.version,
+    enabled: !seed.disabled,
+    model_policy: { strategy: 'user_fixed', provider: seed.provider, model: seed.model, fallbacks: seed.fallbacks ?? [] },
+    instructions: { preset: seed.role, custom: seed.custom ?? null },
+    permissions: seed.permissions,
+    limits: { max_turns: 50, max_runtime_seconds: 1800, max_tool_calls: 200, max_instances: 1, ...seed.limits },
+    output_schema: seed.schema,
+    updated_at: versions[versions.length - 1].created_at,
+    versions,
+    project_overrides: seed.overrides ?? [],
+  };
+}
+
+/**
+ * Ids match the `agent_profile_id` the runs above point to. `projectId` receives the one
+ * project override so it always names a project that exists in the scenario.
+ */
+function agentProfiles(projectId: string, actor: string): AgentProfile[] {
+  const seeds: ProfileSeed[] = [
+    { id: 'manager-triage', name: 'Manager triage', role: 'manager', version: 4, permissions: READ_ONLY,
+      description: 'Reads the task, finds dependencies and blockers and estimates complexity.',
+      ...SUBSCRIPTION_POLICY, schema: 'ManagerAnalysis.v1', limits: { max_turns: 20 } },
+    { id: 'orchestrator-core', name: 'Orchestrator', role: 'orchestrator', version: 2, permissions: NO_ACCESS,
+      description: 'Recommends fan-out, worker assignment and responses to test and review failures.',
+      provider: OPENAI.provider, model: 'gpt-mini', schema: 'OrchestratorDecision.v1', limits: { max_turns: 30 } },
+    { id: 'explorer-readonly', name: 'Explorer (read-only)', role: 'explorer', version: 6, permissions: READ_ONLY,
+      description: 'Investigates the repository and reports evidence with file and symbol citations.',
+      ...SUBSCRIPTION_POLICY, schema: 'ExplorationReport.v1' },
+    { id: 'synthesizer-context', name: 'Context synthesizer', role: 'context_synthesizer', version: 3,
+      permissions: NO_ACCESS, description: 'Combines the task, rules and exploration reports into a TaskContext.',
+      provider: ANTHROPIC.provider, model: 'claude-opus', schema: 'TaskContext.v1', limits: { max_turns: 10 } },
+    { id: 'planner-structured', name: 'Planner', role: 'planner', version: 5, permissions: READ_ONLY,
+      description: 'Produces an execution plan with risks, validation and an execution graph.',
+      provider: ANTHROPIC.provider, model: 'claude-opus', fallbacks: ['claude-sonnet'], schema: 'ExecutionPlan.v1',
+      overrides: [{ project_id: projectId, summary: 'Requires the migration checklist in every plan.' }] },
+    { id: 'worker-impl', name: 'Worker', role: 'worker', version: 7, permissions: WORKER_ACCESS,
+      description: 'Implements one plan node in an isolated workspace.',
+      ...SUBSCRIPTION_POLICY, model: 'claude-opus', schema: 'WorkerReport.v1' },
+    { id: 'worker-impl-gpt', name: 'Worker (GPT)', role: 'worker', version: 2, permissions: WORKER_ACCESS,
+      description: 'The same worker role on a different provider.',
+      provider: OPENAI.provider, model: 'gpt-mini', schema: 'WorkerReport.v1' },
+    { id: 'integrator-merge', name: 'Integrator', role: 'integrator', version: 3, permissions: INTEGRATOR_ACCESS,
+      description: 'Merges worker branches, resolves conflicts and runs fast checks.',
+      provider: ANTHROPIC.provider, model: 'claude-opus', schema: 'IntegrationReport.v1' },
+    { id: 'reviewer-security', name: 'Security reviewer', role: 'reviewer', version: 2, permissions: READ_ONLY,
+      description: 'Reviews the integrated change for security issues. Findings carry a severity.',
+      provider: ANTHROPIC.provider, model: 'claude-opus', schema: 'ReviewFindings.v1' },
+    { id: 'worker-legacy', name: 'Worker (legacy)', role: 'worker', version: 3, permissions: WORKER_ACCESS,
+      description: 'Replaced by Worker. Kept for reference.',
+      provider: OPENAI.provider, model: 'gpt-mini', schema: 'WorkerReport.v1', disabled: true },
+    { id: 'docs-writer', name: 'Docs writer', role: 'docs_writer', version: 1,
+      permissions: { ...WORKER_ACCESS, filesystem: { ...WORKER_ACCESS.filesystem, allowed_paths: ['docs/**', '*.md'] } },
+      description: 'A custom role that updates documentation.',
+      ...SUBSCRIPTION_POLICY, custom: 'Follow the repository writing style guide.', schema: 'WorkerReport.v1' },
+  ];
+  return seeds.map((seed) => profile(seed, actor));
+}
+
 function team(actor: User): ScenarioData {
   return {
     session: { user: actor, organization: TEAM_ORG, memberships: MEMBERSHIPS[actor.id] ?? [] },
@@ -777,6 +896,7 @@ function team(actor: User): ScenarioData {
     approvals: structuredClone(TEAM_APPROVALS),
     tasks: structuredClone(TEAM_TASKS),
     runs: structuredClone(TEAM_RUNS),
+    agents: agentProfiles('p-beacon', USERS.admin.display_name),
   };
 }
 
@@ -789,6 +909,7 @@ function solo(withData: boolean): ScenarioData {
     approvals: withData ? structuredClone(SOLO_APPROVALS) : [],
     tasks: withData ? structuredClone(SOLO_TASKS) : [],
     runs: withData ? structuredClone(SOLO_RUNS) : [],
+    agents: withData ? agentProfiles('p-solo', USERS.solo.display_name) : [],
   };
 }
 

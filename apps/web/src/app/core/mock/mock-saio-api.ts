@@ -1,5 +1,8 @@
 import { Injectable } from '@angular/core';
 import {
+  AgentProfile,
+  AgentProfileInput,
+  AgentProfilePatch,
   Approval,
   ApiError,
   ApiErrorCode,
@@ -13,6 +16,8 @@ import {
   TaskInput,
   TaskPatch,
   TERMINAL_STATES,
+  WorkflowDefinition,
+  WorkflowDefinitionInput,
   WorkflowRun,
   WorkflowRunCommand,
   WorkflowRunDetail,
@@ -99,6 +104,91 @@ export class MockSaioApi extends SaioApi {
 
   getSession(): Promise<Session> {
     return this.respond(() => structuredClone(this.data.session), { gated: false });
+  }
+
+  listAgentProfiles(): Promise<AgentProfile[]> {
+    return this.respond(() => structuredClone(this.data.agents));
+  }
+
+  getAgentProfile(id: string): Promise<AgentProfile> {
+    return this.respond(() => structuredClone(this.findAgent(id)));
+  }
+
+  createAgentProfile(input: AgentProfileInput): Promise<AgentProfile> {
+    return this.respond(() => {
+      if (!hasPermission(this.data.session, 'agent.manage')) throw apiError('PERMISSION_DENIED');
+
+      const name = input.name.trim();
+      const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+      const now = new Date().toISOString();
+      const created: AgentProfile = {
+        ...structuredClone(input),
+        id: `${slug || 'agent'}-${crypto.randomUUID().slice(0, 4)}`,
+        name,
+        description: input.description.trim(),
+        version: 1,
+        enabled: true,
+        updated_at: now,
+        versions: [{ version: 1, created_at: now, actor: this.data.session.user.display_name, change: 'created' }],
+        project_overrides: [],
+      };
+      this.data.agents.push(created);
+      return structuredClone(created);
+    });
+  }
+
+  updateAgentProfile(id: string, patch: AgentProfilePatch): Promise<AgentProfile> {
+    return this.respond(() => {
+      const agent = this.findAgent(id);
+      if (!hasPermission(this.data.session, 'agent.manage')) throw apiError('PERMISSION_DENIED');
+
+      const { enabled, ...content } = patch;
+      const edited = Object.entries(content).some(
+        ([key, value]) => JSON.stringify(agent[key as keyof AgentProfileInput]) !== JSON.stringify(value),
+      );
+      const toggled = enabled !== undefined && enabled !== agent.enabled;
+      if (edited || toggled) {
+        Object.assign(agent, structuredClone(content));
+        if (toggled) agent.enabled = enabled;
+        const now = new Date().toISOString();
+        agent.version += 1;
+        agent.updated_at = now;
+        agent.versions.push({
+          version: agent.version,
+          created_at: now,
+          actor: this.data.session.user.display_name,
+          change: edited ? 'edited' : agent.enabled ? 'enabled' : 'disabled',
+        });
+      }
+      return structuredClone(agent);
+    });
+  }
+
+  // CONTRACT STUB. Task `flow-mock` replaces these four methods.
+  listWorkflowDefinitions(): Promise<WorkflowDefinition[]> {
+    return this.respond(() => []);
+  }
+
+  getWorkflowDefinition(id: string): Promise<WorkflowDefinition> {
+    return this.respond(() => {
+      throw apiError('NOT_FOUND');
+      void id;
+    });
+  }
+
+  createWorkflowDefinition(input: WorkflowDefinitionInput): Promise<WorkflowDefinition> {
+    return this.respond(() => {
+      throw apiError('INTERNAL_ERROR');
+      void input;
+    });
+  }
+
+  saveWorkflowDefinition(id: string, input: WorkflowDefinitionInput): Promise<WorkflowDefinition> {
+    return this.respond(() => {
+      throw apiError('INTERNAL_ERROR');
+      void id;
+      void input;
+    });
   }
 
   listProjects(): Promise<Project[]> {
@@ -319,6 +409,12 @@ export class MockSaioApi extends SaioApi {
       run.updated_at = occurred_at;
       return structuredClone(run);
     });
+  }
+
+  private findAgent(id: string): AgentProfile {
+    const agent = this.data.agents.find((a) => a.id === id);
+    if (!agent) throw apiError('NOT_FOUND');
+    return agent;
   }
 
   /** A project the actor cannot read looks the same as a missing one. */
