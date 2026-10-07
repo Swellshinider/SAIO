@@ -55,6 +55,7 @@ Step 1 builds every user-facing area against local, typed mock data.
 src/app/core/models.ts          typed domain models, one per REST resource
 src/app/core/saio-api.ts        SaioApi: the data-access boundary components inject
 src/app/core/permissions.ts     UI-only role gating (mirrors the proposed matrix)
+src/app/core/flow/              pure flow layout, editing, validation, history, simulation and YAML helpers
 src/app/core/mock/              MockSaioApi and scenario fixtures
 src/app/layout/sidebar/         main navigation: collapsible, resizable, state saved locally
 src/app/app.config.ts           the only place that wires MockSaioApi to SaioApi

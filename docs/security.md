@@ -172,6 +172,10 @@ is a member):
 | `audit.read` | ✓ | ✓ | own | own | – |
 | Manage organization, members and invitations | ✓ | ✓ (not Owners) | – | – | – |
 
+`agent.manage` lets Owners and Admins manage agent profiles and workflow definitions.
+In the Step 1 mock, Owners, Admins and Developers with `workflow.execute` may run the
+flow simulation; Reviewers and Viewers may not. The simulation does not execute agents.
+
 **Developer approval is a per-member switch.** A Developer cannot approve anything by
 default. An Owner or Admin enables or disables `approval.grant` for each Developer,
 per project, so senior developers can approve while junior ones cannot. The backend
