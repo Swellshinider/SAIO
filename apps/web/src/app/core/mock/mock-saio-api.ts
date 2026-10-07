@@ -23,6 +23,7 @@ import {
   WorkflowRunDetail,
   WorkflowState,
 } from '../models';
+import { hasErrors, validateFlow } from '../flow/flow-validation';
 import { hasPermission } from '../permissions';
 import { SaioApi, ScenarioId, SimulationInfo } from '../saio-api';
 import { buildScenario, eventType, run as buildRun, ScenarioData } from './scenarios';
@@ -164,30 +165,62 @@ export class MockSaioApi extends SaioApi {
     });
   }
 
-  // CONTRACT STUB. Task `flow-mock` replaces these four methods.
   listWorkflowDefinitions(): Promise<WorkflowDefinition[]> {
-    return this.respond(() => []);
+    return this.respond(() => structuredClone(this.data.flows));
   }
 
   getWorkflowDefinition(id: string): Promise<WorkflowDefinition> {
-    return this.respond(() => {
-      throw apiError('NOT_FOUND');
-      void id;
-    });
+    return this.respond(() => structuredClone(this.findWorkflowDefinition(id)));
   }
 
   createWorkflowDefinition(input: WorkflowDefinitionInput): Promise<WorkflowDefinition> {
     return this.respond(() => {
-      throw apiError('INTERNAL_ERROR');
-      void input;
+      if (!hasPermission(this.data.session, 'agent.manage')) throw apiError('PERMISSION_DENIED');
+      if (hasErrors(validateFlow(input, this.data.agents))) throw apiError('VALIDATION_FAILED');
+
+      const name = input.name.trim();
+      const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+      const now = new Date().toISOString();
+      const created: WorkflowDefinition = {
+        ...structuredClone(input),
+        id: `wf-${slug || 'flow'}-${crypto.randomUUID().slice(0, 4)}`,
+        name,
+        description: input.description.trim(),
+        version: 1,
+        template: false,
+        updated_at: now,
+        versions: [{ version: 1, created_at: now, actor: this.data.session.user.display_name }],
+      };
+      this.data.flows.push(created);
+      return structuredClone(created);
     });
   }
 
   saveWorkflowDefinition(id: string, input: WorkflowDefinitionInput): Promise<WorkflowDefinition> {
     return this.respond(() => {
-      throw apiError('INTERNAL_ERROR');
-      void id;
-      void input;
+      const flow = this.findWorkflowDefinition(id);
+      if (!hasPermission(this.data.session, 'agent.manage')) throw apiError('PERMISSION_DENIED');
+      if (flow.template) throw apiError('CONFLICT');
+      if (hasErrors(validateFlow(input, this.data.agents))) throw apiError('VALIDATION_FAILED');
+
+      const content = {
+        name: flow.name,
+        description: flow.description,
+        nodes: flow.nodes,
+        rework_edges: flow.rework_edges,
+        settings: flow.settings,
+      };
+      if (JSON.stringify(content) === JSON.stringify(input)) return structuredClone(flow);
+
+      Object.assign(flow, structuredClone(input));
+      flow.version += 1;
+      flow.updated_at = new Date().toISOString();
+      flow.versions.push({
+        version: flow.version,
+        created_at: flow.updated_at,
+        actor: this.data.session.user.display_name,
+      });
+      return structuredClone(flow);
     });
   }
 
@@ -415,6 +448,12 @@ export class MockSaioApi extends SaioApi {
     const agent = this.data.agents.find((a) => a.id === id);
     if (!agent) throw apiError('NOT_FOUND');
     return agent;
+  }
+
+  private findWorkflowDefinition(id: string): WorkflowDefinition {
+    const flow = this.data.flows.find((definition) => definition.id === id);
+    if (!flow) throw apiError('NOT_FOUND');
+    return flow;
   }
 
   /** A project the actor cannot read looks the same as a missing one. */
