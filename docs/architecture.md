@@ -122,6 +122,10 @@ Normalized fields: `id`, `external_id`, `source`, `project_id`, `title`,
 Agents are reusable profiles, not rigid classes. A profile defines the role, a
 model policy, instructions, permissions, limits and an output schema. Users can
 create, duplicate, edit, disable and version profiles, and override them per project.
+The UI models profiles with `id`, `name`, `description`, `role`, `version`, `enabled`,
+`model_policy`, `instructions`, `permissions`, `limits`, `output_schema`, `updated_at`,
+`versions` and `project_overrides`; project overrides are read-only in Step 1. Owners
+and Admins can manage profiles. Each save or enable/disable change creates a version.
 
 ```yaml
 agent_profile:
@@ -135,9 +139,17 @@ agent_profile:
     git: { read: true, commit: false, push: false }
     network: { mode: restricted }
     secrets: { mode: none }
-  limits: { max_turns: 50, max_runtime_seconds: 1800, max_tool_calls: 200 }
+  limits: { max_turns: 50, max_runtime_seconds: 1800, max_tool_calls: 200, max_instances: 2 }
   output_schema: WorkerReport.v1
 ```
+
+The Agents area lays out the execution flow from left to right: Manager, Orchestrator,
+Explorer, Context Synthesizer, Planner, Human Approval, Worker, Integrator, Tests,
+Reviewer, Review Synthesizer and Pull Request. Selecting a profile opens its
+configuration at `/agents/:id` for its model policy, instructions, permissions
+matrix, limits, version history and read-only per-project overrides. A profile with
+`limits.max_instances > 1` appears as a stacked card with an `xN parallel` badge and
+expands to show its instances.
 
 ### Standard roles
 
@@ -176,7 +188,33 @@ pause and cancel, coordinates rework, publishes events and computes final status
 Definitions are versioned DAGs. Node types include `agent`, `orchestrator_decision`,
 `dynamic_fanout`, `human_approval`, `dynamic_dag`, `integration`, `test_pipeline`,
 `review_pipeline` and `source_control`. A running workflow keeps the versions it
-started with unless explicitly migrated or restarted. Cyclic graphs are rejected.
+started with unless explicitly migrated or restarted. Forward-edge cycles are
+rejected; loops use separate bounded rework edges.
+
+### Editable workflow definitions
+
+In Step 1, users can select the read-only Default template or one of their own flows,
+and duplicate a template. Owners and Admins can edit a flow by adding palette steps,
+connecting them, inserting steps on edges, deleting steps, and undoing or redoing
+changes. Definitions contain nodes, forward `depends_on` edges and separate bounded
+`rework_edges`. Agent nodes set a spawn policy (`fixed`, `orchestrator`,
+`per_plan_item` or `conditional`), minimum and maximum instances, a concurrency cap,
+timeout, `on_failure` behavior and an optional approval gate. Flow settings set maximum
+concurrency, budget, bounded rework loops, and manual, recommended or automatic mode.
+Saving creates a new definition version, and the definition can be viewed as YAML.
+
+Live validation is shared between the UI and mock. It checks forward cycles,
+unbounded rework edges, per-stage concurrency above the flow or organization limit,
+write permissions on read-only planner, explorer or reviewer profiles without an
+explicit override, disconnected steps, workers not preceded by both a planner and
+approval gate, missing or disabled profiles, invalid spawn settings, and settings
+out of range. The UI and mock only simulate validation, saves and runs; no agent
+executes. The Workflow Engine still validates definitions and enforces policy at
+runtime.
+
+Simulate Run animates a task through spawning and approval gates, and supports pause,
+resume, cancel, spawning one more instance and killing an instance. It is marked as a
+simulation. Owners, Admins and Developers may run it; Reviewers and Viewers may not.
 
 The default software-change workflow is a template, not a mandatory chain:
 
@@ -464,15 +502,22 @@ its fields belong to its source. A Developer's `approval.grant` switch changes t
 never changes an Owner. Team-scoped requests derive the actor and
 access from the backend session, never from client-submitted role claims.
 
+The Step 1 `SaioApi` mock uses `/agent-profiles` for `listAgentProfiles`,
+`getAgentProfile`, `createAgentProfile` and `updateAgentProfile`, and
+`/workflow-definitions` for `listWorkflowDefinitions`, `getWorkflowDefinition`,
+`createWorkflowDefinition` and `saveWorkflowDefinition`. Blocking validation errors
+from `createWorkflowDefinition` use the `VALIDATION_FAILED` API error code.
+
 ## Frontend
 
 Angular and TypeScript. The UI is a control and observability surface and holds no
 authoritative security logic. Areas: dashboard, projects, tasks, workflow view
-(graph, timeline, events, costs, errors), agents, providers, approvals (approve
+(graph, timeline, events, costs, errors), agents (profiles, workflow definitions and
+simulated runs), providers, approvals (approve
 once, deny, and approve a policy scope where the role permits), artifacts
 (structured view, Markdown view, version diff, export), audit, team and account,
-notifications and settings, and platform configuration (workflow definitions,
-cost limits, tool permissions, secret references, plugins, diagnostics).
+notifications and settings, and platform configuration (cost limits, tool permissions,
+secret references, plugins, diagnostics).
 
 Step 1 builds all of it against typed local mocks. Mock scenarios cover solo and
 team use, role-restricted actions, pending approvals, concurrent runs, and empty,
