@@ -1,0 +1,111 @@
+:host {
+  display: block;
+}
+
+.issues {
+  border: 1px solid var(--saio-border);
+  border-radius: var(--saio-radius);
+  background: var(--saio-surface);
+
+  &__head {
+    margin: 0;
+    font-size: var(--saio-text-md);
+  }
+
+  &__toggle {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--saio-space-2);
+    width: 100%;
+    min-height: 2.5rem;
+    padding: 0 var(--saio-space-3);
+    border: 0;
+    background: none;
+    color: var(--saio-text);
+    font: inherit;
+    font-weight: 650;
+    text-align: start;
+    cursor: pointer;
+  }
+}
+
+[hidden] {
+  display: none !important;
+}
+
+.count {
+  padding: 0 var(--saio-space-2);
+  border: 1px solid var(--saio-border);
+  border-radius: 999px;
+  color: var(--saio-text-muted);
+  font-size: var(--saio-text-sm);
+  font-weight: 600;
+
+  &--error {
+    border-color: var(--saio-danger);
+    background: var(--saio-danger-bg);
+    color: var(--saio-danger);
+  }
+
+  &--warn {
+    border-color: var(--saio-warning);
+    background: var(--saio-warning-bg);
+    color: var(--saio-warning);
+  }
+}
+
+.ok {
+  margin: 0;
+  padding: var(--saio-space-2) var(--saio-space-3) var(--saio-space-3);
+  color: var(--saio-success);
+  font-size: var(--saio-text-sm);
+  font-weight: 600;
+}
+
+.list {
+  display: grid;
+  gap: var(--saio-space-1);
+  margin: 0;
+  padding: 0 var(--saio-space-3) var(--saio-space-3);
+  list-style: none;
+}
+
+.item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--saio-space-2);
+  padding: var(--saio-space-2) var(--saio-space-3);
+  border-inline-start: 4px solid var(--saio-warning);
+  background: var(--saio-warning-bg);
+  font-size: var(--saio-text-sm);
+
+  &--error {
+    border-inline-start-color: var(--saio-danger);
+    background: var(--saio-danger-bg);
+  }
+
+  &__tag {
+    font-size: 0.6875rem;
+    font-weight: 700;
+    text-transform: uppercase;
+  }
+
+  &__text {
+    flex: 1 1 14rem;
+  }
+}
+
+.btn {
+  min-height: 2rem;
+  padding: 0 var(--saio-space-3);
+  border: 1px solid var(--saio-border);
+  border-radius: var(--saio-radius-sm);
+  background: var(--saio-surface);
+  color: var(--saio-text);
+  font: inherit;
+  font-size: var(--saio-text-sm);
+  font-weight: 600;
+  cursor: pointer;
+}

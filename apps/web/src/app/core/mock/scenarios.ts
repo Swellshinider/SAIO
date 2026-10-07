@@ -1,11 +1,18 @@
 import {
   ActivityList,
+  AgentLimits,
+  AgentPermissions,
+  AgentProfile,
+  AgentProfileVersion,
+  AgentProjectOverride,
   AgentRun,
   AgentRunActivity,
   AgentRunArtifact,
   AgentRunStatus,
   Approval,
   ContextBreakdown,
+  FlowNode,
+  FlowSettings,
   Organization,
   Project,
   ProjectMember,
@@ -20,6 +27,8 @@ import {
   WorkflowFailure,
   WorkflowNode,
   WorkflowNodeStatus,
+  WorkflowDefinition,
+  WorkflowDefinitionVersion,
   WorkflowRunDetail,
   WorkflowState,
   WorkflowTransition,
@@ -39,6 +48,10 @@ export interface ScenarioData {
   tasks: Task[];
   /** Full run records. The list endpoint returns only the summary fields. */
   runs: WorkflowRunDetail[];
+  /** Organization-level agent profiles. */
+  agents: AgentProfile[];
+  /** Organization-level workflow definitions. */
+  flows: WorkflowDefinition[];
 }
 
 const TEAM_ORG: Organization = { id: 'org-acme', name: 'Acme Engineering' };
@@ -768,6 +781,243 @@ const SOLO_TASKS: Task[] = [
   }),
 ];
 
+const SUBSCRIPTION_POLICY = { provider: SUBSCRIPTION.provider, model: 'claude-sonnet' };
+
+const READ_ONLY: AgentPermissions = {
+  filesystem: { read: true, write: false, delete: false, allowed_paths: ['**'] },
+  shell: { execute: false },
+  git: { read: true, commit: false, push: false },
+  network: { mode: 'none' },
+  secrets: { mode: 'none' },
+};
+const NO_ACCESS: AgentPermissions = {
+  filesystem: { read: false, write: false, delete: false, allowed_paths: [] },
+  shell: { execute: false },
+  git: { read: false, commit: false, push: false },
+  network: { mode: 'none' },
+  secrets: { mode: 'none' },
+};
+const WORKER_ACCESS: AgentPermissions = {
+  filesystem: { read: true, write: true, delete: false, allowed_paths: ['backend/**', 'tests/**'] },
+  shell: { execute: true },
+  git: { read: true, commit: false, push: false },
+  network: { mode: 'restricted' },
+  secrets: { mode: 'none' },
+};
+const INTEGRATOR_ACCESS: AgentPermissions = {
+  ...WORKER_ACCESS,
+  filesystem: { read: true, write: true, delete: false, allowed_paths: ['**'] },
+  git: { read: true, commit: true, push: false },
+};
+
+interface ProfileSeed extends Pick<AgentProfile, 'id' | 'name' | 'role' | 'description' | 'version' | 'permissions'> {
+  provider: string;
+  model: string;
+  schema: string;
+  fallbacks?: string[];
+  limits?: Partial<AgentLimits>;
+  custom?: string;
+  disabled?: boolean;
+  overrides?: AgentProjectOverride[];
+}
+
+/** One profile with a version history: created, then edited each version. A disabled profile ends on `disabled`. */
+function profile(seed: ProfileSeed, actor: string): AgentProfile {
+  const day = (n: number) => `2026-09-${String(n + 1).padStart(2, '0')}T10:00:00Z`;
+  const versions: AgentProfileVersion[] = Array.from({ length: seed.version }, (_, i) => ({
+    version: i + 1,
+    created_at: day(i * 2),
+    actor,
+    change: i === 0 ? 'created' : seed.disabled && i === seed.version - 1 ? 'disabled' : 'edited',
+  }));
+  return {
+    id: seed.id,
+    name: seed.name,
+    description: seed.description,
+    role: seed.role,
+    version: seed.version,
+    enabled: !seed.disabled,
+    model_policy: { strategy: 'user_fixed', provider: seed.provider, model: seed.model, fallbacks: seed.fallbacks ?? [] },
+    instructions: { preset: seed.role, custom: seed.custom ?? null },
+    permissions: seed.permissions,
+    limits: { max_turns: 50, max_runtime_seconds: 1800, max_tool_calls: 200, max_instances: 1, ...seed.limits },
+    output_schema: seed.schema,
+    updated_at: versions[versions.length - 1].created_at,
+    versions,
+    project_overrides: seed.overrides ?? [],
+  };
+}
+
+/**
+ * Ids match the `agent_profile_id` the runs above point to. `projectId` receives the one
+ * project override so it always names a project that exists in the scenario.
+ */
+function agentProfiles(projectId: string, actor: string): AgentProfile[] {
+  const seeds: ProfileSeed[] = [
+    { id: 'manager-triage', name: 'Manager triage', role: 'manager', version: 4, permissions: READ_ONLY,
+      description: 'Reads the task, finds dependencies and blockers and estimates complexity.',
+      ...SUBSCRIPTION_POLICY, schema: 'ManagerAnalysis.v1', limits: { max_turns: 20 } },
+    { id: 'orchestrator-core', name: 'Orchestrator', role: 'orchestrator', version: 2, permissions: NO_ACCESS,
+      description: 'Recommends fan-out, worker assignment and responses to test and review failures.',
+      provider: OPENAI.provider, model: 'gpt-mini', schema: 'OrchestratorDecision.v1', limits: { max_turns: 30 } },
+    { id: 'explorer-readonly', name: 'Explorer (read-only)', role: 'explorer', version: 6, permissions: READ_ONLY,
+      description: 'Investigates the repository and reports evidence with file and symbol citations.',
+      ...SUBSCRIPTION_POLICY, schema: 'ExplorationReport.v1', limits: { max_instances: 3 } },
+    { id: 'synthesizer-context', name: 'Context synthesizer', role: 'context_synthesizer', version: 3,
+      permissions: NO_ACCESS, description: 'Combines the task, rules and exploration reports into a TaskContext.',
+      provider: ANTHROPIC.provider, model: 'claude-opus', schema: 'TaskContext.v1', limits: { max_turns: 10 } },
+    { id: 'planner-structured', name: 'Planner', role: 'planner', version: 5, permissions: READ_ONLY,
+      description: 'Produces an execution plan with risks, validation and an execution graph.',
+      provider: ANTHROPIC.provider, model: 'claude-opus', fallbacks: ['claude-sonnet'], schema: 'ExecutionPlan.v1',
+      overrides: [{ project_id: projectId, summary: 'Requires the migration checklist in every plan.' }] },
+    { id: 'worker-impl', name: 'Worker', role: 'worker', version: 7, permissions: WORKER_ACCESS,
+      description: 'Implements one plan node in an isolated workspace.',
+      ...SUBSCRIPTION_POLICY, model: 'claude-opus', schema: 'WorkerReport.v1', limits: { max_instances: 4 } },
+    { id: 'worker-impl-gpt', name: 'Worker (GPT)', role: 'worker', version: 2, permissions: WORKER_ACCESS,
+      description: 'The same worker role on a different provider.',
+      provider: OPENAI.provider, model: 'gpt-mini', schema: 'WorkerReport.v1', limits: { max_instances: 4 } },
+    { id: 'integrator-merge', name: 'Integrator', role: 'integrator', version: 3, permissions: INTEGRATOR_ACCESS,
+      description: 'Merges worker branches, resolves conflicts and runs fast checks.',
+      provider: ANTHROPIC.provider, model: 'claude-opus', schema: 'IntegrationReport.v1' },
+    { id: 'reviewer-security', name: 'Security reviewer', role: 'reviewer', version: 2, permissions: READ_ONLY,
+      description: 'Reviews the integrated change for security issues. Findings carry a severity.',
+      provider: ANTHROPIC.provider, model: 'claude-opus', schema: 'ReviewFindings.v1', limits: { max_instances: 2 } },
+    { id: 'test-analyst', name: 'Test analyst', role: 'test_agent', version: 2, permissions: READ_ONLY,
+      description: 'Interprets test results and identifies gaps without changing the repository.',
+      provider: ANTHROPIC.provider, model: 'claude-opus', schema: 'TestReport.v1' },
+    { id: 'review-synthesizer', name: 'Review synthesizer', role: 'review_synthesizer', version: 1,
+      permissions: NO_ACCESS, description: 'Combines review findings into a final review report.',
+      provider: ANTHROPIC.provider, model: 'claude-opus', schema: 'ReviewReport.v1' },
+    { id: 'worker-legacy', name: 'Worker (legacy)', role: 'worker', version: 3, permissions: WORKER_ACCESS,
+      description: 'Replaced by Worker. Kept for reference.',
+      provider: OPENAI.provider, model: 'gpt-mini', schema: 'WorkerReport.v1', disabled: true, limits: { max_instances: 4 } },
+    { id: 'docs-writer', name: 'Docs writer', role: 'docs_writer', version: 1,
+      permissions: { ...WORKER_ACCESS, filesystem: { ...WORKER_ACCESS.filesystem, allowed_paths: ['docs/**', '*.md'] } },
+      description: 'A custom role that updates documentation.',
+      ...SUBSCRIPTION_POLICY, custom: 'Follow the repository writing style guide.', schema: 'WorkerReport.v1' },
+  ];
+  return seeds.map((seed) => profile(seed, actor));
+}
+
+const DEFAULT_FLOW_SETTINGS: FlowSettings = {
+  max_concurrency: 6,
+  budget_usd: 25,
+  max_rework_loops: 3,
+  mode: 'recommended',
+  default_on_failure: 'block',
+};
+
+function flowNode(
+  id: string,
+  kind: FlowNode['kind'],
+  profile_id: string | null,
+  depends_on: string[],
+  options: Partial<Pick<FlowNode, 'spawn' | 'approval_required' | 'config'>> = {},
+): FlowNode {
+  return {
+    id,
+    kind,
+    profile_id,
+    depends_on,
+    timeout_seconds: 1800,
+    on_failure: { action: 'block', max_retries: 0 },
+    approval_required: options.approval_required ?? false,
+    write_override: false,
+    config: options.config ?? {},
+    spawn: options.spawn ?? { policy: 'fixed', min_instances: 1, max_instances: 1, concurrency_cap: 1 },
+  };
+}
+
+function workflowDefinition(
+  actor: string,
+  seed: Pick<WorkflowDefinition, 'id' | 'name' | 'description' | 'version' | 'template' | 'nodes' | 'rework_edges'> & {
+    settings?: Partial<FlowSettings>;
+  },
+): WorkflowDefinition {
+  const day = (n: number) => `2026-09-${String(n + 1).padStart(2, '0')}T10:00:00Z`;
+  const versions: WorkflowDefinitionVersion[] = Array.from({ length: seed.version }, (_, i) => ({
+    version: i + 1,
+    created_at: day(i * 2),
+    actor,
+  }));
+  return {
+    ...seed,
+    settings: { ...DEFAULT_FLOW_SETTINGS, ...seed.settings },
+    updated_at: versions[versions.length - 1].created_at,
+    versions,
+  };
+}
+
+function workflowDefinitions(actor: string, withData = true): WorkflowDefinition[] {
+  const flows = [
+    workflowDefinition(actor, {
+      id: 'wf-software-change',
+      name: 'Default flow',
+      description: 'Triage, explore, plan, implement, test, review and open a pull request.',
+      version: 1,
+      template: true,
+      nodes: [
+        flowNode('manager', 'agent', 'manager-triage', []),
+        flowNode('orchestrator', 'agent', 'orchestrator-core', ['manager']),
+        flowNode('explorer', 'agent', 'explorer-readonly', ['orchestrator'], {
+          spawn: { policy: 'orchestrator', min_instances: 1, max_instances: 3, concurrency_cap: 3 },
+        }),
+        flowNode('synthesizer', 'agent', 'synthesizer-context', ['explorer']),
+        flowNode('planner', 'agent', 'planner-structured', ['synthesizer']),
+        flowNode('plan_approval', 'human_approval', null, ['planner'], {
+          approval_required: true,
+          config: { approvers: ['owner', 'admin', 'reviewer'], expiry_hours: 24 },
+        }),
+        flowNode('worker', 'agent', 'worker-impl', ['plan_approval'], {
+          spawn: { policy: 'per_plan_item', min_instances: 1, max_instances: 4, concurrency_cap: 4 },
+        }),
+        flowNode('integrator', 'agent', 'integrator-merge', ['worker']),
+        flowNode('tests', 'test_runner', null, ['integrator'], { config: { commands: ['pnpm test', 'pnpm lint'] } }),
+        flowNode('test_agent', 'agent', 'test-analyst', ['integrator']),
+        flowNode('reviewer', 'agent', 'reviewer-security', ['tests', 'test_agent'], {
+          spawn: { policy: 'orchestrator', min_instances: 1, max_instances: 2, concurrency_cap: 2 },
+        }),
+        flowNode('review_synthesizer', 'agent', 'review-synthesizer', ['reviewer']),
+        flowNode('pull_request', 'pull_request', null, ['review_synthesizer']),
+      ],
+      rework_edges: [{ from: 'reviewer', to: 'worker', max_loops: 2 }],
+    }),
+    workflowDefinition(actor, {
+      id: 'wf-hotfix',
+      name: 'Hotfix flow',
+      description: 'Skips exploration and planning for urgent fixes.',
+      version: 3,
+      template: false,
+      nodes: [
+        flowNode('manager', 'agent', 'manager-triage', []),
+        flowNode('worker', 'agent', 'worker-impl', ['manager'], {
+          spawn: { policy: 'fixed', min_instances: 1, max_instances: 2, concurrency_cap: 2 },
+        }),
+        flowNode('integrator', 'agent', 'integrator-merge', ['worker']),
+        flowNode('tests', 'test_runner', null, ['integrator'], { config: { commands: ['pnpm test'] } }),
+        flowNode('reviewer', 'agent', 'reviewer-security', ['tests']),
+      ],
+      rework_edges: [{ from: 'reviewer', to: 'worker', max_loops: 2 }],
+      settings: { max_concurrency: 4, max_rework_loops: 2, mode: 'manual' },
+    }),
+    workflowDefinition(actor, {
+      id: 'wf-docs-only',
+      name: 'Docs-only flow',
+      description: 'Documentation changes only.',
+      version: 1,
+      template: false,
+      nodes: [
+        flowNode('manager', 'agent', 'manager-triage', []),
+        flowNode('docs_writer', 'agent', 'docs-writer', ['manager']),
+        flowNode('reviewer', 'agent', 'reviewer-security', ['docs_writer']),
+      ],
+      rework_edges: [],
+      settings: { mode: 'automatic', max_rework_loops: 1 },
+    }),
+  ];
+  return withData ? flows : flows.slice(0, 1);
+}
+
 function team(actor: User): ScenarioData {
   return {
     session: { user: actor, organization: TEAM_ORG, memberships: MEMBERSHIPS[actor.id] ?? [] },
@@ -777,6 +1027,8 @@ function team(actor: User): ScenarioData {
     approvals: structuredClone(TEAM_APPROVALS),
     tasks: structuredClone(TEAM_TASKS),
     runs: structuredClone(TEAM_RUNS),
+    agents: agentProfiles('p-beacon', USERS.admin.display_name),
+    flows: workflowDefinitions(USERS.admin.display_name),
   };
 }
 
@@ -789,6 +1041,8 @@ function solo(withData: boolean): ScenarioData {
     approvals: withData ? structuredClone(SOLO_APPROVALS) : [],
     tasks: withData ? structuredClone(SOLO_TASKS) : [],
     runs: withData ? structuredClone(SOLO_RUNS) : [],
+    agents: withData ? agentProfiles('p-solo', USERS.solo.display_name) : [],
+    flows: workflowDefinitions(USERS.solo.display_name, withData),
   };
 }
 

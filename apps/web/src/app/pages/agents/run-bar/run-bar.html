@@ -1,0 +1,95 @@
+<section class="run" aria-labelledby="run-heading">
+  <h2 id="run-heading">{{ 'agents.sim.heading' | transloco }}</h2>
+
+  @if (!live()) {
+    <div class="start">
+      <div class="field">
+        <label for="run-task">{{ 'agents.sim.task' | transloco }}</label>
+        <select id="run-task" class="control" (change)="taskIndex.set($any($event.target).selectedIndex)">
+          @for (title of tasks(); track $index) {
+            <option [selected]="$index === taskIndex()">{{ title }}</option>
+          }
+        </select>
+      </div>
+      <button type="button" class="btn btn--primary" [disabled]="tasks().length === 0" (click)="start.emit(taskIndex())">
+        {{ (run() ? 'agents.sim.again' : 'agents.sim.start') | transloco }}
+      </button>
+    </div>
+  }
+
+  @if (run(); as r) {
+    <p class="state" role="status">
+      <strong>{{ 'agents.sim.states.' + r.state | transloco }}</strong>
+      <span class="mono">{{ elapsed(r.elapsed_ms) }}</span>
+    </p>
+
+    @if (live()) {
+      <div class="controls" role="group" [attr.aria-label]="'agents.sim.controls' | transloco">
+        @if (r.state === 'paused') {
+          <button type="button" class="btn" (click)="resumeRun.emit()">{{ 'agents.sim.resume' | transloco }}</button>
+        } @else {
+          <button type="button" class="btn" [disabled]="r.state !== 'running'" (click)="pauseRun.emit()">{{ 'agents.sim.pause' | transloco }}</button>
+        }
+        <button type="button" class="btn btn--danger" (click)="cancelRun.emit()">{{ 'agents.sim.cancel' | transloco }}</button>
+        @if (r.state === 'waiting_approval') {
+          <button type="button" class="btn btn--primary" (click)="approve.emit()">{{ 'agents.sim.approve' | transloco }}</button>
+        }
+        <span class="speed" role="group" [attr.aria-label]="'agents.sim.speed' | transloco">
+          @for (s of speeds; track s) {
+            <button type="button" class="btn" [attr.aria-pressed]="speed() === s" (click)="speed.set(s)">{{ s }}x</button>
+          }
+        </span>
+      </div>
+
+      <div class="spawn">
+        <p class="help" id="run-spawn-help">
+          @if (selectedMulti(); as node) {
+            {{ 'agents.sim.spawnFor' | transloco: { id: node.id } }}
+          } @else {
+            {{ 'agents.sim.spawnPick' | transloco }}
+          }
+        </p>
+        <div class="controls">
+          <button
+            type="button"
+            class="btn"
+            aria-describedby="run-spawn-reason"
+            [disabled]="spawnBlock() !== null"
+            (click)="spawn.emit(selectedId()!)"
+          >
+            {{ 'agents.sim.spawn' | transloco }}
+          </button>
+          <button
+            type="button"
+            class="btn"
+            aria-describedby="run-kill-reason"
+            [disabled]="killBlock() !== null"
+            (click)="kill.emit(selectedId()!)"
+          >
+            {{ 'agents.sim.kill' | transloco }}
+          </button>
+        </div>
+        <p id="run-spawn-reason" class="help">
+          @if (spawnBlock(); as block) {
+            {{ 'agents.sim.spawn' | transloco }}: {{ 'agents.sim.blocks.' + block | transloco }}
+          }
+        </p>
+        <p id="run-kill-reason" class="help">
+          @if (killBlock(); as block) {
+            {{ 'agents.sim.kill' | transloco }}: {{ 'agents.sim.blocks.' + block | transloco }}
+          }
+        </p>
+      </div>
+    }
+
+    <h3>{{ 'agents.sim.log' | transloco }}</h3>
+    <ol class="log" role="log" aria-live="polite" [attr.aria-label]="'agents.sim.log' | transloco">
+      @for (event of events(); track event.seq) {
+        <li>
+          <span class="mono muted">{{ elapsed(event.at_ms) }}</span>
+          {{ 'agents.sim.events.' + event.type | transloco: { node: event.node_id ?? '', instance: event.params['instance'] ?? '', count: event.params['count'] ?? '' } }}
+        </li>
+      }
+    </ol>
+  }
+</section>

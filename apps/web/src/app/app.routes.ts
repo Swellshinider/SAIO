@@ -7,6 +7,7 @@ const placeholder: Loader = () => import('./pages/placeholder/placeholder').then
 
 /** Areas with a real page. The rest render the placeholder until their PR lands. */
 const BUILT: Partial<Record<string, Loader>> = {
+  agents: () => import('./pages/agents/agents').then((m) => m.Agents),
   approvals: () => import('./pages/approvals/approvals').then((m) => m.Approvals),
   dashboard: () => import('./pages/dashboard/dashboard').then((m) => m.Dashboard),
   projects: () => import('./pages/projects/projects').then((m) => m.Projects),
@@ -23,6 +24,22 @@ export const routes: Routes = [
   })),
   // `new` is declared before `:id/edit` so it is never read as a task id.
   // `new` is declared before `:id` so it is never read as a project id.
+  // `new` is declared before `:id` so it is never read as an agent id.
+  {
+    path: 'agents/new',
+    data: { area: 'agents' },
+    loadComponent: () => import('./pages/agents/agent-form/agent-form').then((m) => m.AgentForm),
+  },
+  {
+    path: 'agents/:id/edit',
+    data: { area: 'agents' },
+    loadComponent: () => import('./pages/agents/agent-form/agent-form').then((m) => m.AgentForm),
+  },
+  {
+    path: 'agents/:id',
+    data: { area: 'agents' },
+    loadComponent: () => import('./pages/agents/agent-detail/agent-detail').then((m) => m.AgentDetail),
+  },
   {
     path: 'projects/new',
     data: { area: 'projects' },

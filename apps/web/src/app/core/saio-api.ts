@@ -1,4 +1,7 @@
 import {
+  AgentProfile,
+  AgentProfileInput,
+  AgentProfilePatch,
   Approval,
   Project,
   ProjectInput,
@@ -8,6 +11,8 @@ import {
   Task,
   TaskInput,
   TaskPatch,
+  WorkflowDefinition,
+  WorkflowDefinitionInput,
   WorkflowRun,
   WorkflowRunCommand,
   WorkflowRunDetail,
@@ -45,6 +50,22 @@ export abstract class SaioApi {
 
   /** GET session (actor, organization and project memberships). */
   abstract getSession(): Promise<Session>;
+  /** GET /agent-profiles. Visible to every member of the organization. */
+  abstract listAgentProfiles(): Promise<AgentProfile[]>;
+  /** GET /agent-profiles/{id}. */
+  abstract getAgentProfile(id: string): Promise<AgentProfile>;
+  /** POST /agent-profiles. Also used to duplicate a profile. Needs `agent.manage`. */
+  abstract createAgentProfile(input: AgentProfileInput): Promise<AgentProfile>;
+  /** PATCH /agent-profiles/{id}. Edits and enable/disable each create a new version. Needs `agent.manage`. */
+  abstract updateAgentProfile(id: string, patch: AgentProfilePatch): Promise<AgentProfile>;
+  /** GET /workflow-definitions. Visible to every member of the organization. */
+  abstract listWorkflowDefinitions(): Promise<WorkflowDefinition[]>;
+  /** GET /workflow-definitions/{id}. */
+  abstract getWorkflowDefinition(id: string): Promise<WorkflowDefinition>;
+  /** POST /workflow-definitions. Also used to duplicate a flow. Needs `agent.manage`. Rejects blocking validation errors with VALIDATION_FAILED. */
+  abstract createWorkflowDefinition(input: WorkflowDefinitionInput): Promise<WorkflowDefinition>;
+  /** PUT /workflow-definitions/{id}. Creates a new version. A template answers CONFLICT. Needs `agent.manage`. */
+  abstract saveWorkflowDefinition(id: string, input: WorkflowDefinitionInput): Promise<WorkflowDefinition>;
   /** GET /projects, limited to what the actor can see. */
   abstract listProjects(): Promise<Project[]>;
   /** GET /projects/{id}. */

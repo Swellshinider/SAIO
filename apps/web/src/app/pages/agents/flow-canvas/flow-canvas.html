@@ -1,0 +1,295 @@
+<svg class="sr-only" width="0" height="0" aria-hidden="true" focusable="false">
+  <defs>
+    <symbol id="fc-i-agent" viewBox="0 0 16 16"><rect x="3" y="5.5" width="10" height="7.5" rx="2" /><path d="M8 5.5V3M6 9h.01M10 9h.01" /></symbol>
+    <symbol id="fc-i-person" viewBox="0 0 16 16"><circle cx="8" cy="5.5" r="2.5" /><path d="M3 13.5c0-2.8 2.2-4.5 5-4.5s5 1.7 5 4.5" /></symbol>
+    <symbol id="fc-i-test" viewBox="0 0 16 16"><path d="M6 2.5h4M6.5 2.5v4L3.2 12.3c-.5 1 .1 1.7 1.1 1.7h7.4c1 0 1.6-.7 1.1-1.7L9.5 6.5v-4M5 10h6" /></symbol>
+    <symbol id="fc-i-decision" viewBox="0 0 16 16"><path d="M8 14V9M8 9L3.5 4.5M8 9l4.5-4.5M3.5 4.5h3M3.5 4.5v3M12.5 4.5h-3M12.5 4.5v3" /></symbol>
+    <symbol id="fc-i-merge" viewBox="0 0 16 16"><circle cx="4" cy="3.7" r="1.8" /><circle cx="4" cy="12.3" r="1.8" /><circle cx="12" cy="8.5" r="1.8" /><path d="M4 5.5v5M4 6.5c0 2 2.2 2 4 2h2.2" /></symbol>
+    <symbol id="fc-i-pr" viewBox="0 0 16 16"><circle cx="4" cy="3.7" r="1.8" /><circle cx="4" cy="12.3" r="1.8" /><circle cx="12" cy="12.3" r="1.8" /><path d="M4 5.5v5M12 10.5V6.5c0-1.4-1-2.5-2.5-2.5H8M9.6 2.4L8 4l1.6 1.6" /></symbol>
+    <symbol id="fc-i-fanout" viewBox="0 0 16 16"><circle cx="3" cy="8" r="1.4" /><circle cx="13" cy="3.5" r="1.4" /><circle cx="13" cy="8" r="1.4" /><circle cx="13" cy="12.5" r="1.4" /><path d="M4.4 8H11.6M4.4 8C8 8 8.5 3.5 11.6 3.5M4.4 8C8 8 8.5 12.5 11.6 12.5" /></symbol>
+    <symbol id="fc-i-join" viewBox="0 0 16 16"><circle cx="13" cy="8" r="1.4" /><circle cx="3" cy="3.5" r="1.4" /><circle cx="3" cy="8" r="1.4" /><circle cx="3" cy="12.5" r="1.4" /><path d="M4.4 8H11.6M4.4 3.5C8 3.5 8 8 11.6 8M4.4 12.5C8 12.5 8 8 11.6 8" /></symbol>
+    <symbol id="fc-i-plus" viewBox="0 0 16 16"><path d="M8 3v10M3 8h10" /></symbol>
+    <symbol id="fc-i-minus" viewBox="0 0 16 16"><path d="M3 8h10" /></symbol>
+    <symbol id="fc-i-close" viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8" /></symbol>
+    <symbol id="fc-i-fit" viewBox="0 0 16 16"><path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10" /></symbol>
+    <symbol id="fc-i-stack" viewBox="0 0 16 16"><rect x="5" y="2.5" width="8.5" height="8" rx="1.8" /><path d="M2.5 5.5v6.2c0 1 .8 1.8 1.8 1.8H10.5" /></symbol>
+    <symbol id="fc-i-warning" viewBox="0 0 16 16"><path d="M8 2.5l6 10.5H2z M8 6.8v3 M8 11.4h.01" /></symbol>
+    <symbol id="fc-i-error" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.75" /><path d="M5.9 5.9l4.2 4.2M10.1 5.9l-4.2 4.2" /></symbol>
+    <symbol id="fc-i-pending" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5" stroke-dasharray="2 2.2" /></symbol>
+    <symbol id="fc-i-running" viewBox="0 0 16 16"><path d="M8 2.5a5.5 5.5 0 1 0 5.5 5.5" /></symbol>
+    <symbol id="fc-i-waiting" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.75" /><path d="M6.5 5.5v5M9.5 5.5v5" /></symbol>
+    <symbol id="fc-i-succeeded" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.75" /><path d="M5.2 8.2l2 2 3.6-4" /></symbol>
+    <symbol id="fc-i-failed" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.75" /><path d="M5.9 5.9l4.2 4.2M10.1 5.9l-4.2 4.2" /></symbol>
+    <symbol id="fc-i-cancelled" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.75" /><path d="M4.8 11.2l6.4-6.4" /></symbol>
+    <symbol id="fc-i-skipped" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.75" /><path d="M4.8 11.2l6.4-6.4" /></symbol>
+  </defs>
+</svg>
+
+<ng-template #ic let-name let-spin="spin">
+  <svg class="ic" [class.spin]="spin" aria-hidden="true" focusable="false">
+    <use [attr.href]="'#fc-i-' + name" />
+  </svg>
+</ng-template>
+
+<section class="canvas" [attr.aria-label]="'agents.canvas.heading' | transloco">
+  <div class="toolbar" role="toolbar" [attr.aria-label]="'agents.canvas.toolbar' | transloco">
+    <span class="group">
+      <button type="button" class="btn" [attr.aria-label]="'agents.canvas.zoomOut' | transloco" (click)="zoomBy(0.8)">
+        <ng-container [ngTemplateOutlet]="ic" [ngTemplateOutletContext]="{ $implicit: 'minus' }" />
+      </button>
+      <span class="zoom-value">{{ zoomPercent() }}%</span>
+      <button type="button" class="btn" [attr.aria-label]="'agents.canvas.zoomIn' | transloco" (click)="zoomBy(1.25)">
+        <ng-container [ngTemplateOutlet]="ic" [ngTemplateOutletContext]="{ $implicit: 'plus' }" />
+      </button>
+      <button type="button" class="btn" (click)="fit()">
+        <ng-container [ngTemplateOutlet]="ic" [ngTemplateOutletContext]="{ $implicit: 'fit' }" />
+        {{ 'agents.canvas.fit' | transloco }}
+      </button>
+    </span>
+    <button type="button" class="btn" role="switch" [attr.aria-checked]="showStages()" (click)="showStages.set(!showStages())">
+      {{ 'agents.canvas.showStages' | transloco }}
+    </button>
+    <button type="button" class="btn" role="switch" [attr.aria-checked]="allExpanded()" (click)="toggleAll()">
+      <ng-container [ngTemplateOutlet]="ic" [ngTemplateOutletContext]="{ $implicit: 'stack' }" />
+      {{ 'agents.canvas.expandAll' | transloco }}
+    </button>
+  </div>
+
+  <div
+    #viewport
+    class="viewport"
+    [class.panning]="panning()"
+    [class.linking]="linking() !== null"
+    tabindex="0"
+    role="group"
+    [attr.aria-label]="'agents.canvas.viewport' | transloco"
+    [attr.aria-describedby]="'fc-hint-' + flowId()"
+    (keydown)="onDiagramKey($event)"
+    (wheel)="onWheel($event)"
+    (pointerdown)="onPointerDown($event)"
+    (pointermove)="onPointerMove($event)"
+    (pointerup)="onPointerUp($event)"
+    (pointercancel)="endDrag()"
+    (scroll)="onViewportScroll($event)"
+    (dragover)="onDragOver($event)"
+    (dragleave)="dropTarget.set(null)"
+    (drop)="onDrop($event)"
+  >
+    <div
+      class="world"
+      [class.animate]="animate()"
+      [class.no-stages]="!showStages()"
+      [class.dimming]="activeId() !== null"
+      [style.width.px]="layout().width"
+      [style.height.px]="layout().height"
+      [style.transform]="worldTransform()"
+    >
+      @for (stage of layout().stages; track stage.index) {
+        <div class="stage" [style.left.px]="stage.x" [style.width.px]="stage.w" [style.height.px]="layout().height">
+          <b>{{ 'agents.canvas.stage' | transloco: { number: stage.index + 1 } }}</b>
+        </div>
+      }
+
+      <svg
+        class="edges"
+        role="img"
+        [attr.width]="layout().width"
+        [attr.height]="layout().height"
+        [attr.aria-labelledby]="'fc-title-' + flowId() + ' fc-desc-' + flowId()"
+      >
+        <title [attr.id]="'fc-title-' + flowId()">{{ 'agents.canvas.graphTitle' | transloco }}</title>
+        <desc [attr.id]="'fc-desc-' + flowId()">{{ edgesDescription() }}</desc>
+        @for (item of edges(); track item.edge.from + '>' + item.edge.to + item.edge.rework) {
+          <g
+            class="edge"
+            [class]="'st-' + item.status"
+            [class.rework]="item.edge.rework"
+            [class.selected]="item.selected"
+            [class.hl]="activeId() === item.edge.from || activeId() === item.edge.to"
+          >
+            <path class="edge__line" [attr.d]="item.edge.path" />
+            <polygon [attr.points]="item.edge.arrow" />
+            @if (item.edge.rework && item.edge.label; as label) {
+              <text class="edge__label" [attr.x]="label.x" [attr.y]="label.y" text-anchor="middle">{{ reworkLabel(item.edge) }}</text>
+            }
+            <path
+              class="edge__hit"
+              [attr.d]="item.edge.path"
+              [attr.data-edge-from]="item.edge.from"
+              [attr.data-edge-to]="item.edge.to"
+              (click)="selectEdge(item.edge)"
+            >
+              <title>{{ edgeLabel(item.edge) }}</title>
+            </path>
+          </g>
+        }
+        @if (linkLine(); as line) {
+          <path class="link" [attr.d]="line" />
+        }
+      </svg>
+
+      @for (item of edges(); track item.edge.from + '>' + item.edge.to + item.edge.rework) {
+        @if (item.selected) {
+          <div class="edge-tools" role="group" [style.left.px]="item.mid.x" [style.top.px]="item.mid.y" [attr.aria-label]="edgeLabel(item.edge)">
+            @if (!item.edge.rework) {
+              <button
+                type="button"
+                class="btn btn--small"
+                [attr.aria-label]="'agents.canvas.insertOnEdge' | transloco"
+                [title]="'agents.canvas.insertOnEdge' | transloco"
+                (click)="insertOnEdge.emit({ from: item.edge.from, to: item.edge.to, rework: false })"
+              >
+                <ng-container [ngTemplateOutlet]="ic" [ngTemplateOutletContext]="{ $implicit: 'plus' }" />
+              </button>
+            }
+            <button
+              type="button"
+              class="btn btn--small btn--danger"
+              [attr.aria-label]="'agents.canvas.removeEdge' | transloco"
+              [title]="'agents.canvas.removeEdge' | transloco"
+              (click)="removeEdge.emit({ from: item.edge.from, to: item.edge.to, rework: item.edge.rework })"
+            >
+              <ng-container [ngTemplateOutlet]="ic" [ngTemplateOutletContext]="{ $implicit: 'close' }" />
+            </button>
+          </div>
+        }
+      }
+
+      @for (card of cards(); track card.node.id) {
+        <div
+          class="node"
+          [class]="'st-' + (card.sim?.status ?? 'idle')"
+          [class.multi]="card.multiplied"
+          [class.open]="card.expanded"
+          [class.missing]="card.missing"
+          [class.control]="card.node.kind !== 'agent'"
+          [class.off]="card.profile && !card.profile.enabled"
+          [class.rel]="related().has(card.node.id)"
+          [class.drop]="dropTarget() === card.node.id"
+          [class.picked]="selectedId() === card.node.id"
+          [attr.data-node-id]="card.node.id"
+          [style.left.px]="card.layout.box.x"
+          [style.top.px]="card.layout.box.y"
+          [style.width.px]="card.layout.box.w"
+          [style.height.px]="card.layout.box.h"
+        >
+          @if (card.multiplied && !card.expanded) {
+            <span class="layer layer--1" aria-hidden="true"></span>
+            <span class="layer layer--2" aria-hidden="true"></span>
+          }
+          @if (card.expanded) {
+            <span class="lane" aria-hidden="true"></span>
+          }
+          <button
+            type="button"
+            class="node__main"
+            [class.compact]="card.expanded"
+            [style.height.px]="card.expanded ? null : geometry.H"
+            [tabindex]="card.node.id === tabId() ? 0 : -1"
+            [attr.aria-pressed]="selectedId() === card.node.id"
+            [attr.aria-expanded]="card.multiplied ? card.expanded : null"
+            [attr.aria-label]="nodeLabel(card)"
+            (click)="activate(card)"
+            (keydown)="onNodeKey($event, card.layout)"
+            (mouseenter)="hoverId.set(card.node.id)"
+            (mouseleave)="hoverId.set(null)"
+            (focus)="onNodeFocus(card.node.id)"
+            (blur)="focusId.set(null)"
+          >
+            <span class="row">
+              <ng-container [ngTemplateOutlet]="ic" [ngTemplateOutletContext]="{ $implicit: icon(card.node.kind) }" />
+              <span class="title">{{ title(card) }}</span>
+              <span class="id">{{ card.node.id }}</span>
+            </span>
+            <span class="sub">{{ subtitle(card) }}</span>
+            <span class="row row--badges">
+              @if (card.profile; as profile) {
+                <span class="chip">{{ 'agents.version' | transloco: { version: profile.version } }}</span>
+                <span class="chip" [class.chip--on]="profile.enabled">
+                  {{ (profile.enabled ? 'agents.status.enabled' : 'agents.status.disabled') | transloco }}
+                </span>
+              } @else if (card.missing) {
+                <span class="chip chip--warn">{{ 'agents.canvas.noProfile' | transloco }}</span>
+              }
+              @if (card.sim; as sim) {
+                <span class="chip chip--status">
+                  <ng-container [ngTemplateOutlet]="ic" [ngTemplateOutletContext]="{ $implicit: sim.status, spin: sim.status === 'running' }" />
+                  {{ statusText(sim.status) }}
+                </span>
+              }
+              @if (card.severity; as severity) {
+                <span class="chip" [class.chip--error]="severity === 'error'" [class.chip--warn]="severity === 'warning'">
+                  <ng-container [ngTemplateOutlet]="ic" [ngTemplateOutletContext]="{ $implicit: severity }" />
+                  {{ 'agents.canvas.severity.' + severity | transloco }}
+                </span>
+              }
+            </span>
+            @if (card.summary; as summary) {
+              <span class="sub sub--summary">{{ summary.key | transloco: summary.params }}</span>
+            }
+          </button>
+
+          @if (card.multiplied) {
+            <button
+              type="button"
+              class="node__multi"
+              [attr.aria-expanded]="card.expanded"
+              [attr.aria-label]="'agents.canvas.toggleInstances' | transloco: { id: card.node.id, count: card.node.spawn.max_instances }"
+              (click)="toggleExpanded(card.node.id)"
+            >
+              <ng-container [ngTemplateOutlet]="ic" [ngTemplateOutletContext]="{ $implicit: 'fanout' }" />
+              {{ multiplierText(card) }}
+            </button>
+          }
+
+          @if (mode() === 'edit') {
+            <span class="port port--in" aria-hidden="true" [style.top.px]="card.layout.box.h / 2"></span>
+            <button
+              type="button"
+              class="port port--out"
+              tabindex="-1"
+              [style.top.px]="card.layout.box.h / 2"
+              [attr.aria-label]="'agents.canvas.drawFrom' | transloco: { id: card.node.id }"
+              [title]="'agents.canvas.drawHint' | transloco"
+              (pointerdown)="startLink($event, card.node.id)"
+            ></button>
+          }
+
+          @for (instance of card.instances; track instance.layout.index) {
+            <button
+              type="button"
+              class="inst"
+              [class]="'inst st-' + (instance.status ?? 'idle')"
+              [style.left.px]="instance.layout.x - card.layout.box.x"
+              [style.top.px]="instance.layout.y - card.layout.box.y"
+              [style.width.px]="instance.layout.w"
+              [style.height.px]="instance.layout.h"
+              [attr.aria-label]="instanceLabel(card, instance)"
+              (click)="activateInstance(card)"
+            >
+              <span class="row">
+                <ng-container [ngTemplateOutlet]="ic" [ngTemplateOutletContext]="{ $implicit: icon(card.node.kind) }" />
+                <span class="title">{{ 'agents.canvas.instanceName' | transloco: { title: title(card), letter: instance.letter } }}</span>
+              </span>
+              <span class="sub">
+                {{ 'agents.canvas.instanceOf' | transloco: { index: instance.layout.index + 1, count: instance.layout.count } }}
+                @if (instance.status; as status) {
+                  · {{ statusText(status) }}
+                }
+              </span>
+            </button>
+          }
+        </div>
+      }
+
+      @if (flow().nodes.length === 0) {
+        <p class="empty">{{ 'agents.canvas.empty' | transloco }}</p>
+      }
+    </div>
+
+    <saio-flow-minimap [width]="layout().width" [height]="layout().height" [boxes]="boxes()" [view]="viewBox()" (pan)="centerAt($event.x, $event.y, false)" />
+  </div>
+  <p class="sr-only" [id]="'fc-hint-' + flowId()">{{ 'agents.canvas.hint' | transloco }}</p>
+
+  <saio-flow-legend />
+</section>

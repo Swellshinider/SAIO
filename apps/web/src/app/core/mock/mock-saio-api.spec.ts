@@ -1,4 +1,5 @@
-import { ApiError } from '../models';
+import { AgentProfileInput, ApiError, WorkflowDefinitionInput } from '../models';
+import { validateFlow } from '../flow/flow-validation';
 import { ScenarioId } from '../saio-api';
 import { MockSaioApi } from './mock-saio-api';
 
@@ -275,6 +276,206 @@ describe('MockSaioApi', () => {
     const error = await rejection(mock.listApprovals());
     expect(error).toMatchObject({ code: 'INTERNAL_ERROR', retryable: true });
     expect(error.correlation_id).toMatch(/^sim-/);
+  });
+
+  describe('agent profiles', () => {
+    const input = async (mock: MockSaioApi): Promise<AgentProfileInput> => {
+      const { name, description, role, model_policy, instructions, permissions, limits, output_schema } =
+        await mock.getAgentProfile('worker-impl');
+      return { name, description, role, model_policy, instructions, permissions, limits, output_schema };
+    };
+
+    it('lists the profiles for every role and none when empty', async () => {
+      const profiles = await api('team-viewer').listAgentProfiles();
+      expect(profiles.map((p) => p.id)).toContain('worker-impl');
+      expect(profiles.find((p) => p.id === 'worker-legacy')?.enabled).toBe(false);
+      expect(await api('empty').listAgentProfiles()).toEqual([]);
+    });
+
+    it('seeds the profile instance limits and keeps added profiles after the reviewer', async () => {
+      const profiles = await api('team-admin').listAgentProfiles();
+      expect(profiles.map((p) => [p.id, p.limits.max_instances])).toEqual([
+        ['manager-triage', 1],
+        ['orchestrator-core', 1],
+        ['explorer-readonly', 3],
+        ['synthesizer-context', 1],
+        ['planner-structured', 1],
+        ['worker-impl', 4],
+        ['worker-impl-gpt', 4],
+        ['integrator-merge', 1],
+        ['reviewer-security', 2],
+        ['test-analyst', 1],
+        ['review-synthesizer', 1],
+        ['worker-legacy', 4],
+        ['docs-writer', 1],
+      ]);
+    });
+
+    it('matches the profile ids and versions the runs point to', async () => {
+      const mock = api('team-admin');
+      const detail = await mock.getWorkflowRun('r-6');
+      for (const agentRun of detail.agent_runs) {
+        const profile = await mock.getAgentProfile(agentRun.agent_profile_id);
+        expect(profile.version, agentRun.agent_profile_id).toBe(agentRun.agent_profile_version);
+      }
+    });
+
+    it('reports a missing profile as not found', async () => {
+      expect((await rejection(api('team-admin').getAgentProfile('nope'))).code).toBe('NOT_FOUND');
+    });
+
+    it('creates a profile at version 1 and lets an admin duplicate one', async () => {
+      const mock = api('team-admin');
+      const created = await mock.createAgentProfile({ ...(await input(mock)), name: ' Worker copy ' });
+      expect(created).toMatchObject({ name: 'Worker copy', version: 1, enabled: true });
+      expect(created.id).toMatch(/^worker-copy-/);
+      expect(created.versions).toEqual([expect.objectContaining({ change: 'created', actor: 'Adam Admin' })]);
+      expect((await mock.listAgentProfiles()).map((p) => p.id)).toContain(created.id);
+    });
+
+    it('creates a new version on edit and on enable or disable, and ignores a no-op', async () => {
+      const mock = api('team-admin');
+      const before = await mock.getAgentProfile('worker-impl');
+      expect((await mock.updateAgentProfile('worker-impl', { name: before.name })).version).toBe(before.version);
+
+      const edited = await mock.updateAgentProfile('worker-impl', { limits: { ...before.limits, max_turns: 10 } });
+      expect(edited).toMatchObject({ version: before.version + 1 });
+      expect(edited.versions.at(-1)).toMatchObject({ change: 'edited' });
+
+      const disabled = await mock.updateAgentProfile('worker-impl', { enabled: false });
+      expect(disabled).toMatchObject({ enabled: false, version: before.version + 2 });
+      expect(disabled.versions.at(-1)).toMatchObject({ change: 'disabled' });
+      expect((await mock.updateAgentProfile('worker-impl', { enabled: true })).versions.at(-1)).toMatchObject({
+        change: 'enabled',
+      });
+    });
+
+    it('lets only owners and admins manage profiles', async () => {
+      for (const scenario of ['team-developer-approver', 'team-reviewer', 'team-viewer'] as const) {
+        const mock = api(scenario);
+        expect((await rejection(mock.createAgentProfile(await input(mock)))).code).toBe('PERMISSION_DENIED');
+        expect((await rejection(mock.updateAgentProfile('worker-impl', { enabled: false }))).code).toBe(
+          'PERMISSION_DENIED',
+        );
+      }
+    });
+  });
+
+  describe('workflow definitions', () => {
+    const input = async (mock: MockSaioApi, id = 'wf-software-change'): Promise<WorkflowDefinitionInput> => {
+      const { name, description, nodes, rework_edges, settings } = await mock.getWorkflowDefinition(id);
+      return { name, description, nodes, rework_edges, settings };
+    };
+
+    it('lists the three team flows and only the default template when empty', async () => {
+      expect((await api('team-admin').listWorkflowDefinitions()).map((flow) => flow.id)).toEqual([
+        'wf-software-change',
+        'wf-hotfix',
+        'wf-docs-only',
+      ]);
+      expect(await api('empty').listWorkflowDefinitions()).toMatchObject([
+        { id: 'wf-software-change', template: true },
+      ]);
+      expect((await api('solo').listWorkflowDefinitions())[0].versions[0].actor).toBe('Sam Solo');
+    });
+
+    it('gets a flow and reports an unknown id as not found', async () => {
+      expect(await api('team-admin').getWorkflowDefinition('wf-software-change')).toMatchObject({
+        id: 'wf-software-change',
+        template: true,
+      });
+      expect((await rejection(api('team-admin').getWorkflowDefinition('nope'))).code).toBe('NOT_FOUND');
+    });
+
+    it('duplicates template content as a version 1 editable flow', async () => {
+      const mock = api('team-admin');
+      const created = await mock.createWorkflowDefinition({
+        ...(await input(mock)),
+        name: ' Default flow copy ',
+        description: ' copied template ',
+      });
+      expect(created).toMatchObject({
+        name: 'Default flow copy',
+        description: 'copied template',
+        version: 1,
+        template: false,
+      });
+      expect(created.id).toMatch(/^wf-default-flow-copy-/);
+      expect(created.versions).toEqual([{ version: 1, actor: 'Adam Admin', created_at: created.updated_at }]);
+    });
+
+    it('creates versions and history entries only when content changes', async () => {
+      const mock = api('team-admin');
+      const before = await mock.getWorkflowDefinition('wf-hotfix');
+      expect((await mock.saveWorkflowDefinition(before.id, await input(mock, before.id))).version).toBe(before.version);
+
+      const saved = await mock.saveWorkflowDefinition(before.id, {
+        ...(await input(mock, before.id)),
+        description: 'Urgent fixes.',
+      });
+      expect(saved).toMatchObject({ version: before.version + 1, description: 'Urgent fixes.' });
+      expect(saved.versions).toHaveLength(before.versions.length + 1);
+      expect(saved.versions.at(-1)).toMatchObject({ version: before.version + 1, actor: 'Adam Admin' });
+    });
+
+    it('refuses template edits and reports missing or unauthorized saves', async () => {
+      const admin = api('team-admin');
+      const templateInput = await input(admin);
+      expect((await rejection(admin.saveWorkflowDefinition('wf-software-change', templateInput))).code).toBe('CONFLICT');
+      expect((await rejection(admin.saveWorkflowDefinition('nope', templateInput))).code).toBe('NOT_FOUND');
+      expect(
+        (await rejection(api('team-developer').saveWorkflowDefinition('wf-hotfix', await input(admin, 'wf-hotfix')))).code,
+      ).toBe('PERMISSION_DENIED');
+    });
+
+    it('lets only owners and admins create flows', async () => {
+      const source = api('team-admin');
+      const templateInput = await input(source);
+      for (const scenario of ['team-developer', 'team-reviewer', 'team-viewer'] as const) {
+        expect((await rejection(api(scenario).createWorkflowDefinition(templateInput))).code).toBe('PERMISSION_DENIED');
+      }
+    });
+
+    it('references existing profiles and node ids in every shipped flow', async () => {
+      const mock = api('team-admin');
+      const profileIds = new Set((await mock.listAgentProfiles()).map((profile) => profile.id));
+      for (const flow of await mock.listWorkflowDefinitions()) {
+        const nodeIds = new Set(flow.nodes.map((node) => node.id));
+        for (const node of flow.nodes) {
+          if (node.kind === 'agent') expect(node.profile_id !== null && profileIds.has(node.profile_id)).toBe(true);
+          for (const dependency of node.depends_on) expect(nodeIds.has(dependency)).toBe(true);
+        }
+        for (const edge of flow.rework_edges) {
+          expect(nodeIds.has(edge.from)).toBe(true);
+          expect(nodeIds.has(edge.to)).toBe(true);
+        }
+      }
+    });
+
+    it('ships flows that validate: the template and the docs flow are clean, the hotfix flow has one warning', async () => {
+      const mock = api('team-admin');
+      const profiles = await mock.listAgentProfiles();
+      const issuesOf = async (id: string) => validateFlow(await input(mock, id), profiles);
+      expect(await issuesOf('wf-software-change')).toEqual([]);
+      expect(await issuesOf('wf-docs-only')).toEqual([]);
+      expect(await issuesOf('wf-hotfix')).toMatchObject([{ code: 'WORKER_WITHOUT_PLAN', severity: 'warning', node_id: 'worker' }]);
+    });
+
+    it('rejects a flow with blocking validation errors on create and on save', async () => {
+      const mock = api('team-admin');
+      const broken = { ...(await input(mock, 'wf-hotfix')), nodes: [] };
+      expect((await rejection(mock.createWorkflowDefinition(broken))).code).toBe('VALIDATION_FAILED');
+      expect((await rejection(mock.saveWorkflowDefinition('wf-hotfix', broken))).code).toBe('VALIDATION_FAILED');
+      // Nothing was stored.
+      expect((await mock.getWorkflowDefinition('wf-hotfix')).version).toBe(3);
+      expect((await mock.listWorkflowDefinitions()).length).toBe(3);
+    });
+
+    it('accepts a flow that only has warnings', async () => {
+      const mock = api('team-admin');
+      const saved = await mock.createWorkflowDefinition({ ...(await input(mock, 'wf-hotfix')), name: 'Hotfix copy' });
+      expect(saved).toMatchObject({ version: 1, template: false });
+    });
   });
 
   it('never resolves data calls in the loading scenario', async () => {
