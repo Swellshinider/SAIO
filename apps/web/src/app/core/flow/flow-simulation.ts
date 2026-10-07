@@ -1,6 +1,5 @@
 import type { FlowNode, WorkflowDefinitionInput } from '../models';
 
-// CONTRACT STUB. Task `flow-engine` replaces the bodies. Types and signatures are fixed.
 // A deterministic, pure state machine. Nothing executes: it only animates a flow for the UI.
 // Every function returns a new `SimRun` and never mutates its input. Time only moves through `tick`.
 

@@ -335,19 +335,28 @@
   gap: var(--saio-space-3);
   min-width: 0;
 
+  &__main {
+    display: grid;
+    gap: var(--saio-space-3);
+    min-width: 0;
+  }
+
+  &__side {
+    display: grid;
+    gap: var(--saio-space-3);
+    align-content: start;
+    min-width: 0;
+  }
+
   &--edit {
-    grid-template-columns: minmax(12rem, 15rem) minmax(0, 1fr) minmax(16rem, 22rem);
+    grid-template-columns: minmax(0, 1fr) minmax(17rem, 21rem);
     align-items: start;
   }
 }
 
-@media (max-width: 80rem) {
+@media (max-width: 70rem) {
   .stage--edit {
-    grid-template-columns: minmax(11rem, 13rem) minmax(0, 1fr);
-
-    saio-flow-inspector {
-      grid-column: 1 / -1;
-    }
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
@@ -387,10 +396,6 @@
   .saio-button,
   .control {
     min-height: 2.75rem;
-  }
-
-  .stage--edit {
-    grid-template-columns: minmax(0, 1fr);
   }
 
   .state {

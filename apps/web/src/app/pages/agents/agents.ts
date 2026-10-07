@@ -152,6 +152,8 @@ export class Agents {
   protected readonly expanded = signal<ReadonlySet<string>>(new Set());
   protected readonly insertTarget = signal<EdgeRef | null>(null);
   protected readonly showYaml = signal(false);
+  /** What the side column shows: the palette, or the inspector for the selected step. */
+  protected readonly sideTab = signal<'add' | 'edit'>('add');
 
   // ---- feedback ----
 
@@ -375,9 +377,15 @@ export class Agents {
     this.addFromPalette(event.item, event.afterId, event.edge);
   }
 
+  /** A step picked on the canvas, in the table or from the validation panel opens the inspector. */
+  protected onSelect(id: string | null): void {
+    this.selectedId.set(id);
+    if (id) this.sideTab.set('edit');
+  }
+
   protected goToNode(id: string): void {
     this.selectedEdge.set(null);
-    this.selectedId.set(id);
+    this.onSelect(id);
   }
 
   // ---- saving ----

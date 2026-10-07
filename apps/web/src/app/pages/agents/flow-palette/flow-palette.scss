@@ -5,21 +5,19 @@
 
 .palette {
   display: grid;
-  gap: var(--saio-space-2);
+  gap: var(--saio-space-1);
   align-content: start;
-  max-height: clamp(420px, 70vh, 720px);
-  padding: var(--saio-space-3);
-  overflow: auto;
+  padding: var(--saio-space-2) var(--saio-space-3);
   border: 1px solid var(--saio-border);
   border-radius: var(--saio-radius);
   background: var(--saio-surface);
 
   h2 {
-    font-size: var(--saio-text-lg);
+    font-size: var(--saio-text-md);
   }
 
   h3 {
-    margin-top: var(--saio-space-2);
+    margin-top: var(--saio-space-1);
     color: var(--saio-text-muted);
     font-size: var(--saio-text-sm);
   }
@@ -54,7 +52,8 @@
 
 .field {
   display: grid;
-  gap: var(--saio-space-1);
+  gap: 2px;
+  max-width: 16rem;
   font-size: var(--saio-text-sm);
   font-weight: 600;
 }
@@ -72,18 +71,19 @@
 }
 
 .items {
-  display: grid;
-  gap: var(--saio-space-1);
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--saio-space-1) var(--saio-space-2);
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
 .item {
-  display: grid;
-  width: 100%;
-  gap: 2px;
-  padding: var(--saio-space-2) var(--saio-space-3);
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 4px var(--saio-space-3);
   border: 1px solid var(--saio-border);
   border-radius: var(--saio-radius-sm);
   background: var(--saio-bg);

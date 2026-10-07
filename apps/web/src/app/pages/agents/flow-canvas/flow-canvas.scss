@@ -324,6 +324,21 @@
     }
   }
 
+  // An expanded node is a lane of instance cards; its own card shrinks to a label on the lane.
+  &__main.compact {
+    top: -14px;
+    left: 10px;
+    width: auto;
+    max-width: calc(100% - 7rem);
+    padding: 2px 10px;
+    border-radius: 999px;
+
+    .sub,
+    .row--badges {
+      display: none;
+    }
+  }
+
   &.control .node__main {
     border-radius: 26px;
     padding-inline: 16px;
@@ -378,8 +393,8 @@
 
 .node__multi {
   position: absolute;
-  top: -12px;
-  right: 10px;
+  top: -26px;
+  right: 8px;
   z-index: 3;
   display: inline-flex;
   align-items: center;

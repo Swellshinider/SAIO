@@ -183,7 +183,8 @@
           <button
             type="button"
             class="node__main"
-            [style.height.px]="geometry.H"
+            [class.compact]="card.expanded"
+            [style.height.px]="card.expanded ? null : geometry.H"
             [tabindex]="card.node.id === tabId() ? 0 : -1"
             [attr.aria-pressed]="selectedId() === card.node.id"
             [attr.aria-expanded]="card.multiplied ? card.expanded : null"
@@ -242,11 +243,12 @@
           }
 
           @if (mode() === 'edit') {
-            <span class="port port--in" aria-hidden="true"></span>
+            <span class="port port--in" aria-hidden="true" [style.top.px]="card.layout.box.h / 2"></span>
             <button
               type="button"
               class="port port--out"
               tabindex="-1"
+              [style.top.px]="card.layout.box.h / 2"
               [attr.aria-label]="'agents.canvas.drawFrom' | transloco: { id: card.node.id }"
               [title]="'agents.canvas.drawHint' | transloco"
               (pointerdown)="startLink($event, card.node.id)"

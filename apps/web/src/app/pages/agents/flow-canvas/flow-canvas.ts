@@ -60,6 +60,7 @@ const MAX_ZOOM = 2;
 /** How much of the world must stay inside the viewport, in pixels. */
 const KEEP = 80;
 const DRAG_THRESHOLD = 5;
+const START_ZOOM = 0.8;
 const DND_TYPE = 'application/x-saio-flow-item';
 
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
@@ -205,7 +206,7 @@ export class FlowCanvas {
     const from = link ? this.layoutById().get(link.from) : null;
     if (!link || !from) return null;
     const x1 = from.box.x + from.box.w;
-    const y1 = from.box.y + FLOW_L.H / 2;
+    const y1 = from.box.y + from.box.h / 2;
     const dx = Math.max(40, Math.abs(link.x - x1) / 2);
     return `M${x1} ${y1}C${x1 + dx} ${y1} ${link.x - dx} ${link.y} ${link.x} ${link.y}`;
   });
@@ -237,7 +238,7 @@ export class FlowCanvas {
     effect(() => {
       this.flowId();
       untracked(() => {
-        if (this.initialized) this.fit();
+        if (this.initialized) this.start();
       });
     });
   }
@@ -338,7 +339,7 @@ export class FlowCanvas {
     if (!from || !to) return { x: 0, y: 0 };
     return {
       x: (from.box.x + from.box.w + to.box.x) / 2,
-      y: (from.box.y + FLOW_L.H / 2 + to.box.y + FLOW_L.H / 2) / 2,
+      y: (from.box.y + from.box.h / 2 + to.box.y + to.box.h / 2) / 2,
     };
   }
 
@@ -478,6 +479,13 @@ export class FlowCanvas {
     this.commit({ s, tx: (w - width * s) / 2, ty: (h - height * s) / 2 }, true);
   }
 
+  /** The first view of a flow: readable, at its start. `fit` shows the whole flow instead. */
+  private start(): void {
+    const { h } = this.measure();
+    const s = START_ZOOM;
+    this.commit({ s, tx: 24, ty: Math.max(8, (h - this.layout().height * s) / 2) }, true);
+  }
+
   private zoomAt(cx: number, cy: number, scale: number): void {
     const { s, tx, ty } = this.view();
     const next = clamp(scale, MIN_ZOOM, MAX_ZOOM);
@@ -528,7 +536,7 @@ export class FlowCanvas {
     if (this.initialized) this.commit(this.view());
     else {
       this.initialized = true;
-      this.fit();
+      this.start();
     }
   }
 

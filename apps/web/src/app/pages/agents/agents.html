@@ -244,19 +244,11 @@
 
       @if (view() === 'list') {
         @if (flow || isNew()) {
-          <saio-flow-table [flow]="draft()" [profiles]="agents()" [run]="run()" [selectedId]="selectedId()" (selectNode)="selectedId.set($event)" />
+          <saio-flow-table [flow]="draft()" [profiles]="agents()" [run]="run()" [selectedId]="selectedId()" (selectNode)="onSelect($event)" />
         }
       } @else if (flow || isNew()) {
         <div class="stage" [class.stage--edit]="mode() === 'edit'">
-          @if (mode() === 'edit') {
-            <saio-flow-palette
-              [profiles]="agents()"
-              [insertTarget]="insertTarget()"
-              [afterId]="selectedId()"
-              (add)="addFromPalette($event)"
-              (cancelInsert)="insertTarget.set(null)"
-            />
-          }
+          <div class="stage__main">
           <saio-flow-canvas
             [flowId]="flowId()"
             [flow]="draft()"
@@ -264,7 +256,8 @@
             [mode]="mode()"
             [run]="run()"
             [issues]="mode() === 'edit' ? issues() : []"
-            [(selectedId)]="selectedId"
+            [selectedId]="selectedId()"
+            (selectedIdChange)="onSelect($event)"
             [(selectedEdge)]="selectedEdge"
             [(expanded)]="expanded"
             (openProfile)="openProfile($event)"
@@ -274,7 +267,26 @@
             (removeEdge)="onDisconnect($event)"
             (removeSelected)="removeSelection()"
           />
+          </div>
           @if (mode() === 'edit') {
+            <div class="stage__side">
+              <span class="seg" role="group" [attr.aria-label]="'agents.inspector.heading' | transloco">
+                <button type="button" class="saio-button" [attr.aria-pressed]="sideTab() === 'add'" (click)="sideTab.set('add')">
+                  {{ 'agents.palette.heading' | transloco }}
+                </button>
+                <button type="button" class="saio-button" [attr.aria-pressed]="sideTab() === 'edit'" (click)="sideTab.set('edit')">
+                  {{ 'agents.inspector.heading' | transloco }}
+                </button>
+              </span>
+              @if (sideTab() === 'add') {
+            <saio-flow-palette
+              [profiles]="agents()"
+              [insertTarget]="insertTarget()"
+              [afterId]="selectedId()"
+              (add)="addFromPalette($event)"
+              (cancelInsert)="insertTarget.set(null)"
+            />
+              } @else {
             <saio-flow-inspector
               [flow]="draft()"
               [profiles]="agents()"
@@ -289,6 +301,8 @@
               (removeNode)="onRemoveNode($event)"
               (setReworkLoops)="setReworkLoops($event)"
             />
+              }
+            </div>
           }
         </div>
       }

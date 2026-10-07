@@ -178,7 +178,10 @@ describe('Agents flow editor', () => {
   it('opens a user flow with a palette, an inspector and its validation', async () => {
     const fixture = setup('team-admin');
     await editHotfix(fixture);
-    expect(one(fixture, 'saio-flow-inspector')).not.toBeNull();
+    // The palette comes first; the inspector opens when a step is selected, or on request.
+    expect(one(fixture, 'saio-flow-inspector')).toBeNull();
+    button(fixture, 'Inspector').click();
+    await until(fixture, () => expect(one(fixture, 'saio-flow-inspector')).not.toBeNull());
     expect(one(fixture, 'saio-flow-issues')).not.toBeNull();
     expect(text(fixture)).toContain('0 errors');
     expect(text(fixture)).toContain('1 warnings');
@@ -192,6 +195,10 @@ describe('Agents flow editor', () => {
     await editHotfix(fixture);
     main(fixture, 'worker').click();
     await until(fixture, () => expect(main(fixture, 'worker').getAttribute('aria-pressed')).toBe('true'));
+    // Selecting a step opens the inspector; the palette is one click away and adds after the selection.
+    expect(one(fixture, 'saio-flow-palette')).toBeNull();
+    button(fixture, 'Add a step').click();
+    await until(fixture, () => expect(text(fixture)).toContain('Click a step to add it after worker'));
     const approval = all<HTMLButtonElement>(fixture, 'saio-flow-palette .item').find((b) => b.textContent?.includes('Human approval'))!;
     approval.click();
     await until(fixture, () => expect(all(fixture, '.node')).toHaveLength(6));
@@ -239,6 +246,7 @@ describe('Agents flow editor', () => {
     main(fixture, 'integrator').click();
     await until(fixture, () => expect(one(fixture, '#insp-connect')).not.toBeNull());
     choose(one(fixture, '#insp-connect'), 'manager');
+    await until(fixture, () => expect(button(fixture, 'Connect').disabled).toBe(false));
     button(fixture, 'Connect').click();
     await until(fixture, () => expect(text(fixture)).toContain('would make steps wait for each other in a loop'));
     expect(all(fixture, '.node')).toHaveLength(5);
@@ -318,6 +326,53 @@ describe('Agents simulated run', () => {
     await until(fixture, () => expect(button(fixture, 'Resume')).toBeTruthy());
     button(fixture, 'Cancel').click();
     await until(fixture, () => expect(text(fixture)).toContain('Run cancelled'));
+  });
+
+  it('waits at the approval gate, then lets the person spawn and kill instances of a multiplied agent', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      const fixture = setup('team-admin');
+      await ready(fixture);
+      button(fixture, 'Simulate run').click();
+      await until(fixture, () => expect(one(fixture, 'saio-run-bar')).not.toBeNull());
+      button(fixture, 'Start').click();
+      await until(fixture, () => expect(button(fixture, '4x')).toBeTruthy());
+      button(fixture, '4x').click();
+
+      // The plan approval holds the run until a person approves it.
+      const advanceUntil = (done: () => boolean) => {
+        for (let i = 0; i < 2000 && !done(); i++) {
+          vi.advanceTimersByTime(100);
+          fixture.detectChanges();
+        }
+        expect(done()).toBe(true);
+      };
+      advanceUntil(() => text(fixture).includes('Waiting for approval'));
+      expect(text(fixture)).toContain('plan_approval is waiting for approval');
+      expect(node(fixture, 'worker').classList).toContain('st-pending');
+      button(fixture, 'Approve plan (simulated)').click();
+      fixture.detectChanges();
+      expect(text(fixture)).toContain('plan_approval approved (simulated)');
+
+      // The worker spawns its instances one by one, within its limits.
+      advanceUntil(() => /worker: instance 1 of \d spawned/.test(text(fixture)));
+      main(fixture, 'worker').click();
+      fixture.detectChanges();
+      const spawn = button(fixture, 'Spawn +1 instance');
+      const kill = button(fixture, 'Kill instance');
+      expect(kill.disabled).toBe(false);
+      kill.click();
+      fixture.detectChanges();
+      expect(text(fixture)).toContain('worker: instance 1 killed');
+      expect(spawn.disabled).toBe(false);
+
+      button(fixture, 'Cancel').click();
+      fixture.detectChanges();
+      expect(text(fixture)).toContain('Run cancelled');
+      expect(button(fixture, 'Start again')).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('cannot spawn another instance until a multiplied agent is selected', async () => {

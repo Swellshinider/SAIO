@@ -1,6 +1,5 @@
 import type { FlowNode, WorkflowDefinitionInput } from '../models';
 
-// CONTRACT STUB. Task `flow-engine` replaces the body. Types and constants are fixed.
 // Geometry is in world pixels, before the view zoom, like `pages/workflows/diagram-layout.ts`.
 
 /** Same horizontal rhythm as the workflow diagram. `INST_H` is the height of one expanded instance card. */
