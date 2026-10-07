@@ -1,4 +1,4 @@
-// CONTRACT STUB. Task `flow-editing` replaces the bodies. Pure undo and redo for any value.
+// Pure undo and redo for any value.
 
 export interface FlowHistory<T> {
   past: T[];
@@ -18,16 +18,30 @@ export function createHistory<T>(present: T): FlowHistory<T> {
  * (the oldest are dropped).
  */
 export function commit<T>(history: FlowHistory<T>, next: T): FlowHistory<T> {
-  void next;
-  return history;
+  if (next === history.present) return history;
+  return {
+    past: [...history.past, history.present].slice(-HISTORY_LIMIT),
+    present: next,
+    future: [],
+  };
 }
 
 export function undo<T>(history: FlowHistory<T>): FlowHistory<T> {
-  return history;
+  if (!canUndo(history)) return history;
+  return {
+    past: history.past.slice(0, -1),
+    present: history.past[history.past.length - 1],
+    future: [history.present, ...history.future],
+  };
 }
 
 export function redo<T>(history: FlowHistory<T>): FlowHistory<T> {
-  return history;
+  if (!canRedo(history)) return history;
+  return {
+    past: [...history.past, history.present].slice(-HISTORY_LIMIT),
+    present: history.future[0],
+    future: history.future.slice(1),
+  };
 }
 
 export function canUndo<T>(history: FlowHistory<T>): boolean {
