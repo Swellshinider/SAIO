@@ -1,4 +1,5 @@
 import { AgentProfileInput, ApiError, WorkflowDefinitionInput } from '../models';
+import { validateFlow } from '../flow/flow-validation';
 import { ScenarioId } from '../saio-api';
 import { MockSaioApi } from './mock-saio-api';
 
@@ -449,6 +450,31 @@ describe('MockSaioApi', () => {
           expect(nodeIds.has(edge.to)).toBe(true);
         }
       }
+    });
+
+    it('ships flows that validate: the template and the docs flow are clean, the hotfix flow has one warning', async () => {
+      const mock = api('team-admin');
+      const profiles = await mock.listAgentProfiles();
+      const issuesOf = async (id: string) => validateFlow(await input(mock, id), profiles);
+      expect(await issuesOf('wf-software-change')).toEqual([]);
+      expect(await issuesOf('wf-docs-only')).toEqual([]);
+      expect(await issuesOf('wf-hotfix')).toMatchObject([{ code: 'WORKER_WITHOUT_PLAN', severity: 'warning', node_id: 'worker' }]);
+    });
+
+    it('rejects a flow with blocking validation errors on create and on save', async () => {
+      const mock = api('team-admin');
+      const broken = { ...(await input(mock, 'wf-hotfix')), nodes: [] };
+      expect((await rejection(mock.createWorkflowDefinition(broken))).code).toBe('VALIDATION_FAILED');
+      expect((await rejection(mock.saveWorkflowDefinition('wf-hotfix', broken))).code).toBe('VALIDATION_FAILED');
+      // Nothing was stored.
+      expect((await mock.getWorkflowDefinition('wf-hotfix')).version).toBe(3);
+      expect((await mock.listWorkflowDefinitions()).length).toBe(3);
+    });
+
+    it('accepts a flow that only has warnings', async () => {
+      const mock = api('team-admin');
+      const saved = await mock.createWorkflowDefinition({ ...(await input(mock, 'wf-hotfix')), name: 'Hotfix copy' });
+      expect(saved).toMatchObject({ version: 1, template: false });
     });
   });
 

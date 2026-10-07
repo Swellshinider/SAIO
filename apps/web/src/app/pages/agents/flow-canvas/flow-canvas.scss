@@ -1,0 +1,575 @@
+:host {
+  // Tints derived from the design tokens, never raw colours.
+  --fc-line: color-mix(in srgb, var(--saio-text-muted) 55%, var(--saio-surface));
+  --fc-selected: color-mix(in srgb, var(--saio-primary) 9%, var(--saio-surface));
+  display: block;
+  min-width: 0;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+.ic {
+  width: 1rem;
+  height: 1rem;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.canvas {
+  min-width: 0;
+  border: 1px solid var(--saio-border);
+  border-radius: var(--saio-radius);
+  background: var(--saio-surface);
+  color: var(--saio-text);
+}
+
+.toolbar,
+.group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--saio-space-2);
+}
+
+.toolbar {
+  padding: var(--saio-space-2) var(--saio-space-3);
+  border-bottom: 1px solid var(--saio-border);
+}
+
+.group {
+  gap: var(--saio-space-1);
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 2.25rem;
+  min-height: 2.25rem;
+  padding: 0 var(--saio-space-3);
+  border: 1px solid var(--fc-line);
+  border-radius: var(--saio-radius);
+  background: var(--saio-surface);
+  color: var(--saio-text);
+  font: inherit;
+  font-size: var(--saio-text-sm);
+  font-weight: 600;
+  cursor: pointer;
+
+  &:hover {
+    border-color: var(--saio-text);
+    background: var(--saio-bg);
+  }
+
+  &[aria-checked='true'] {
+    border-color: var(--saio-primary);
+    background: var(--fc-selected);
+    color: var(--saio-primary);
+  }
+
+  &--small {
+    min-width: 2rem;
+    min-height: 2rem;
+    padding: 0 var(--saio-space-2);
+  }
+
+  &--danger {
+    color: var(--saio-danger);
+  }
+}
+
+.zoom-value {
+  min-width: 3rem;
+  text-align: center;
+  font-family: var(--saio-font-mono);
+}
+
+.viewport {
+  position: relative;
+  height: clamp(420px, 62vh, 640px);
+  overflow: hidden;
+  background:
+    radial-gradient(circle, color-mix(in srgb, var(--saio-text-muted) 25%, transparent) 1px, transparent 1px) 0 0 / 24px 24px,
+    var(--saio-bg);
+  cursor: grab;
+  touch-action: pan-y;
+  user-select: none;
+
+  &.panning {
+    cursor: grabbing;
+  }
+
+  &.linking {
+    cursor: crosshair;
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--saio-focus);
+    outline-offset: -3px;
+  }
+}
+
+.world {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform-origin: 0 0;
+
+  &.no-stages .stage {
+    display: none;
+  }
+
+  &.dimming {
+    .edge:not(.hl) {
+      opacity: 0.18;
+    }
+
+    .node:not(.rel) {
+      opacity: 0.42;
+    }
+  }
+}
+
+.stage {
+  position: absolute;
+  top: 0;
+  padding: var(--saio-space-2) var(--saio-space-3);
+  border-inline-start: 1px dashed var(--saio-border);
+  font-size: var(--saio-text-sm);
+  pointer-events: none;
+}
+
+.edges {
+  position: absolute;
+  top: 0;
+  left: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.empty {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  margin: 0;
+  color: var(--saio-text-muted);
+  transform: translate(-50%, -50%);
+}
+
+// ---- status tints ----
+
+.st-idle,
+.st-pending,
+.st-skipped,
+.st-cancelled {
+  --st: var(--saio-text-muted);
+  --st-bg: var(--saio-surface);
+}
+
+.st-idle {
+  --st: var(--fc-line);
+}
+
+.st-running {
+  --st: var(--saio-info);
+  --st-bg: var(--saio-info-bg);
+}
+
+.st-waiting {
+  --st: var(--saio-warning);
+  --st-bg: var(--saio-warning-bg);
+}
+
+.st-succeeded {
+  --st: var(--saio-success);
+  --st-bg: var(--saio-success-bg);
+}
+
+.st-failed {
+  --st: var(--saio-danger);
+  --st-bg: var(--saio-danger-bg);
+}
+
+// ---- edges ----
+
+.edge {
+  color: var(--st, var(--fc-line));
+  transition: opacity 0.15s;
+
+  &__line {
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.75;
+    stroke-linecap: round;
+  }
+
+  polygon {
+    fill: currentColor;
+  }
+
+  &__hit {
+    fill: none;
+    stroke: transparent;
+    stroke-width: 14;
+    pointer-events: none;
+  }
+
+  &.st-pending .edge__line,
+  &.st-cancelled .edge__line {
+    stroke-dasharray: 1 6;
+    stroke-width: 2.25;
+  }
+
+  &.st-running .edge__line {
+    stroke-dasharray: 7 5;
+  }
+
+  &.rework {
+    color: var(--saio-warning);
+
+    .edge__line {
+      stroke-dasharray: 6 5;
+    }
+  }
+
+  &.hl .edge__line,
+  &.selected .edge__line {
+    stroke-width: 3;
+  }
+
+  &.selected {
+    color: var(--saio-primary);
+  }
+
+  &__label {
+    fill: var(--saio-warning);
+    font-size: 12px;
+    font-weight: 600;
+    paint-order: stroke;
+    stroke: var(--saio-bg);
+    stroke-width: 4px;
+  }
+}
+
+.viewport:not(.linking) .edge__hit {
+  pointer-events: stroke;
+  cursor: pointer;
+}
+
+.link {
+  fill: none;
+  stroke: var(--saio-primary);
+  stroke-width: 2.5;
+  stroke-dasharray: 6 4;
+}
+
+.edge-tools {
+  position: absolute;
+  z-index: 3;
+  display: flex;
+  gap: var(--saio-space-1);
+  transform: translate(-50%, -50%);
+}
+
+// ---- nodes ----
+
+.node {
+  position: absolute;
+  transition: opacity 0.15s;
+
+  &__main {
+    position: absolute;
+    top: 0;
+    left: 0;
+    z-index: 1;
+    display: flex;
+    width: 100%;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 2px;
+    margin: 0;
+    padding: var(--saio-space-2) 10px;
+    border: 1.5px solid var(--st);
+    border-radius: var(--saio-radius);
+    background: var(--st-bg);
+    color: var(--saio-text);
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+
+    &:hover {
+      background: var(--fc-selected);
+    }
+
+    &:focus-visible {
+      outline: 3px solid var(--saio-focus);
+      outline-offset: 3px;
+    }
+
+    &[aria-pressed='true'] {
+      background: var(--fc-selected);
+      box-shadow: 0 0 0 3px var(--saio-primary);
+    }
+  }
+
+  &.control .node__main {
+    border-radius: 26px;
+    padding-inline: 16px;
+  }
+
+  &.missing .node__main {
+    border-style: dashed;
+    color: var(--saio-text-muted);
+  }
+
+  &.off .node__main {
+    border-style: dotted;
+    opacity: 0.75;
+  }
+
+  &.drop .node__main {
+    box-shadow: 0 0 0 3px var(--saio-success);
+  }
+
+  &.st-pending .node__main,
+  &.st-skipped .node__main,
+  &.st-cancelled .node__main {
+    border-style: dashed;
+  }
+}
+
+// A multiplied agent: two cards peek out behind the front one.
+.layer {
+  position: absolute;
+  inset: 0;
+  border: 1.5px solid var(--saio-warning);
+  border-radius: var(--saio-radius);
+  background: var(--saio-surface);
+
+  &--1 {
+    transform: translate(6px, 6px);
+  }
+
+  &--2 {
+    transform: translate(12px, 12px);
+    opacity: 0.7;
+  }
+}
+
+.lane {
+  position: absolute;
+  inset: -10px;
+  border: 1.5px dashed var(--saio-warning);
+  border-radius: calc(var(--saio-radius) + 6px);
+  background: color-mix(in srgb, var(--saio-warning-bg) 55%, transparent);
+}
+
+.node__multi {
+  position: absolute;
+  top: -12px;
+  right: 10px;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 1.5rem;
+  padding: 0 var(--saio-space-2);
+  border: 1.5px solid var(--saio-warning);
+  border-radius: 999px;
+  background: var(--saio-warning-bg);
+  color: var(--saio-warning);
+  font: inherit;
+  font-size: 0.75rem;
+  font-weight: 700;
+  cursor: pointer;
+
+  &:hover {
+    background: var(--saio-surface);
+  }
+
+  &:focus-visible {
+    outline: 3px solid var(--saio-focus);
+    outline-offset: 2px;
+  }
+}
+
+.port {
+  position: absolute;
+  top: 60px;
+  z-index: 3;
+  width: 14px;
+  height: 14px;
+  margin-top: -7px;
+  padding: 0;
+  border: 2px solid var(--saio-primary);
+  border-radius: 50%;
+  background: var(--saio-surface);
+  opacity: 0;
+  transition: opacity 0.12s;
+
+  &--in {
+    left: -7px;
+  }
+
+  &--out {
+    right: -7px;
+    cursor: crosshair;
+  }
+}
+
+.node:hover .port,
+.node:focus-within .port,
+.viewport.linking .port {
+  opacity: 1;
+}
+
+.inst {
+  position: absolute;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  margin: 0;
+  padding: 0 10px;
+  border: 1.5px solid var(--st);
+  border-radius: var(--saio-radius);
+  background: var(--st-bg, var(--saio-surface));
+  color: var(--saio-text);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+
+  &:hover {
+    background: var(--fc-selected);
+  }
+
+  &:focus-visible {
+    outline: 3px solid var(--saio-focus);
+    outline-offset: 2px;
+  }
+
+  &.st-pending {
+    border-style: dashed;
+  }
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+
+  &--badges {
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+}
+
+.title {
+  overflow: hidden;
+  font-size: var(--saio-text-sm);
+  font-weight: 650;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.id {
+  margin-inline-start: auto;
+  color: var(--saio-text-muted);
+  font-family: var(--saio-font-mono);
+  font-size: 0.75rem;
+  white-space: nowrap;
+}
+
+.sub {
+  overflow: hidden;
+  color: var(--saio-text-muted);
+  font-size: 0.75rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+
+  &--summary {
+    color: var(--saio-text);
+  }
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 6px;
+  border: 1px solid var(--saio-border);
+  border-radius: 999px;
+  background: var(--saio-bg);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  line-height: 1.5;
+  white-space: nowrap;
+
+  .ic {
+    width: 0.8125rem;
+    height: 0.8125rem;
+  }
+
+  &--on {
+    border-color: var(--saio-success);
+    background: var(--saio-success-bg);
+    color: var(--saio-success);
+  }
+
+  &--warn {
+    border-color: var(--saio-warning);
+    background: var(--saio-warning-bg);
+    color: var(--saio-warning);
+  }
+
+  &--error {
+    border-color: var(--saio-danger);
+    background: var(--saio-danger-bg);
+    color: var(--saio-danger);
+  }
+
+  &--status {
+    border-color: var(--st);
+    color: var(--st);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .world.animate {
+    transition: transform 0.25s ease;
+  }
+
+  .edge.st-running .edge__line {
+    animation: fc-flow 0.8s linear infinite;
+  }
+
+  .spin {
+    animation: fc-spin 1.2s linear infinite;
+  }
+}
+
+@keyframes fc-flow {
+  to {
+    stroke-dashoffset: -12;
+  }
+}
+
+@keyframes fc-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}

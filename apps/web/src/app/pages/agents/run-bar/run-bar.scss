@@ -1,0 +1,135 @@
+:host {
+  display: block;
+  min-width: 0;
+}
+
+.run {
+  display: grid;
+  gap: var(--saio-space-3);
+  padding: var(--saio-space-3);
+  border: 1px solid var(--saio-border);
+  border-radius: var(--saio-radius);
+  background: var(--saio-surface);
+
+  h2 {
+    font-size: var(--saio-text-lg);
+  }
+
+  h3 {
+    margin: 0;
+    color: var(--saio-text-muted);
+    font-size: var(--saio-text-sm);
+  }
+}
+
+.start,
+.controls,
+.speed {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--saio-space-2);
+}
+
+.speed {
+  margin-inline-start: auto;
+  align-items: center;
+}
+
+.field {
+  display: grid;
+  flex: 1 1 14rem;
+  gap: var(--saio-space-1);
+
+  label {
+    font-size: var(--saio-text-sm);
+    font-weight: 600;
+  }
+}
+
+.control {
+  min-height: 2.25rem;
+  padding: 0 var(--saio-space-2);
+  border: 1px solid var(--saio-border);
+  border-radius: var(--saio-radius-sm);
+  background: var(--saio-bg);
+  color: var(--saio-text);
+  font: inherit;
+  font-size: var(--saio-text-sm);
+}
+
+.btn {
+  min-height: 2.25rem;
+  padding: 0 var(--saio-space-3);
+  border: 1px solid var(--saio-border);
+  border-radius: var(--saio-radius-sm);
+  background: var(--saio-surface);
+  color: var(--saio-text);
+  font: inherit;
+  font-size: var(--saio-text-sm);
+  font-weight: 600;
+  cursor: pointer;
+
+  &[aria-pressed='true'] {
+    border-color: var(--saio-primary);
+    background: var(--saio-info-bg);
+    color: var(--saio-primary);
+  }
+
+  &--primary {
+    border-color: var(--saio-primary);
+    background: var(--saio-primary);
+    color: var(--saio-primary-text);
+  }
+
+  &--danger {
+    color: var(--saio-danger);
+  }
+
+  &:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+}
+
+.state {
+  display: flex;
+  align-items: center;
+  gap: var(--saio-space-3);
+  margin: 0;
+}
+
+.mono {
+  font-family: var(--saio-font-mono);
+}
+
+.muted,
+.help {
+  color: var(--saio-text-muted);
+}
+
+.help {
+  margin: 0;
+  font-size: var(--saio-text-sm);
+}
+
+.spawn {
+  display: grid;
+  gap: var(--saio-space-1);
+}
+
+.log {
+  display: grid;
+  gap: 2px;
+  max-height: 11rem;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+  font-size: var(--saio-text-sm);
+
+  li {
+    display: flex;
+    gap: var(--saio-space-2);
+  }
+}

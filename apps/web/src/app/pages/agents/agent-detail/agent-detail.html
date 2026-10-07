@@ -1,0 +1,265 @@
+<section class="agent">
+  <a class="agent__back" routerLink="/agents">
+    <svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+      <path d="M9.5 3.5L5 8l4.5 4.5" />
+    </svg>
+    {{ 'agents.back' | transloco }}
+  </a>
+
+  @switch (state()) {
+    @case ('loading') {
+      <p class="state" role="status">{{ 'common.loading' | transloco }}</p>
+    }
+    @case ('error') {
+      <div class="state state--error" role="alert">
+        <p>
+          {{ 'errors.' + (loadError()?.code ?? 'INTERNAL_ERROR') | transloco }}
+          @if (loadError(); as error) {
+            <span class="state__reference">
+              {{ 'errors.reference' | transloco: { id: error.correlation_id } }}
+            </span>
+          }
+        </p>
+        <button type="button" class="saio-button" (click)="retry()">
+          {{ 'common.retry' | transloco }}
+        </button>
+      </div>
+    }
+    @case ('notFound') {
+      <h1>{{ 'agents.detail.notFound.title' | transloco }}</h1>
+      <div class="state state--error">
+        <h2>{{ 'agents.detail.notFound.heading' | transloco }}</h2>
+        <p>{{ 'agents.detail.notFound.body' | transloco }}</p>
+        @if (loadError(); as error) {
+          <p class="mono">{{ 'errors.reference' | transloco: { id: error.correlation_id } }}</p>
+        }
+        <a class="saio-button" routerLink="/agents">{{ 'agents.detail.notFound.back' | transloco }}</a>
+      </div>
+    }
+    @case ('ready') {
+      @let p = detail();
+
+      <header class="agent__header">
+        <h1>{{ p.name }}</h1>
+        <p class="muted">{{ p.description }}</p>
+        <div class="meta">
+          <span class="badge">{{ p.role }}</span>
+          <span class="badge badge--neutral">{{ 'agents.version' | transloco: { version: p.version } }}</span>
+          <span class="badge" [class.badge--success]="p.enabled" [class.badge--neutral]="!p.enabled">
+            {{ (p.enabled ? 'agents.status.enabled' : 'agents.status.disabled') | transloco }}
+          </span>
+          @if (p.limits.max_instances > 1) {
+            <span class="badge badge--multi">
+              {{ 'agents.multiplied' | transloco: { count: p.limits.max_instances } }}
+            </span>
+          }
+          <span>{{ 'agents.detail.updated' | transloco: { date: formatDate(p.updated_at) } }}</span>
+          <span class="mono">{{ p.output_schema }}</span>
+        </div>
+        <div class="actions">
+          @if (canManage()) {
+            <a class="saio-button saio-button--primary" [routerLink]="['/agents', p.id, 'edit']">
+              {{ 'agents.actions.edit' | transloco }}
+            </a>
+            <button type="button" class="saio-button" (click)="duplicate()">
+              {{ 'agents.actions.duplicate' | transloco }}
+            </button>
+            <button type="button" class="saio-button" [disabled]="busy()" (click)="toggleEnabled()">
+              {{ (p.enabled ? 'agents.actions.disable' : 'agents.actions.enable') | transloco }}
+            </button>
+          } @else {
+            <span class="restricted">
+              <svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+                <path d="M3.5 7h9v6.5h-9z M5.5 7V5.2a2.5 2.5 0 0 1 5 0V7" />
+              </svg>
+              {{ 'agents.restricted' | transloco }}
+            </span>
+          }
+        </div>
+      </header>
+
+      @if (simulated) {
+        <p class="notice">{{ 'agents.simulationNotice' | transloco }}</p>
+      }
+
+      <div class="result" role="status">
+        @if (result(); as text) {
+          <p>{{ text }}</p>
+          @if (simulated) {
+            <p class="notice">{{ 'agents.simulated.toggle' | transloco }}</p>
+          }
+        }
+      </div>
+      @if (actionError(); as error) {
+        <p class="alert" role="alert">
+          {{ 'errors.' + error.code | transloco }}
+          {{ 'errors.reference' | transloco: { id: error.correlation_id } }}
+        </p>
+      }
+
+      <section class="panel" aria-labelledby="agent-model">
+        <h2 id="agent-model">{{ 'agents.detail.model.heading' | transloco }}</h2>
+        <dl class="kv">
+          <dt>{{ 'agents.detail.model.strategy' | transloco }}</dt>
+          <dd>{{ p.model_policy.strategy }}</dd>
+          <dt>{{ 'agents.detail.model.provider' | transloco }}</dt>
+          <dd>{{ p.model_policy.provider }}</dd>
+          <dt>{{ 'agents.detail.model.model' | transloco }}</dt>
+          <dd class="mono">{{ p.model_policy.model }}</dd>
+          <dt>{{ 'agents.detail.model.fallbacks' | transloco }}</dt>
+          <dd>
+            @if (p.model_policy.fallbacks.length > 0) {
+              <ul class="chips">
+                @for (f of p.model_policy.fallbacks; track f) {
+                  <li class="chip mono">{{ f }}</li>
+                }
+              </ul>
+            } @else {
+              <span class="muted">{{ 'agents.detail.none' | transloco }}</span>
+            }
+          </dd>
+        </dl>
+      </section>
+
+      <section class="panel" aria-labelledby="agent-instructions">
+        <h2 id="agent-instructions">{{ 'agents.detail.instructions.heading' | transloco }}</h2>
+        <dl class="kv">
+          <dt>{{ 'agents.detail.instructions.preset' | transloco }}</dt>
+          <dd class="mono">{{ p.instructions.preset }}</dd>
+          <dt>{{ 'agents.detail.instructions.custom' | transloco }}</dt>
+          <dd>
+            @if (p.instructions.custom) {
+              {{ p.instructions.custom }}
+            } @else {
+              <span class="muted">{{ 'agents.detail.none' | transloco }}</span>
+            }
+          </dd>
+        </dl>
+      </section>
+
+      <section class="panel" aria-labelledby="agent-permissions">
+        <h2 id="agent-permissions">{{ 'agents.detail.permissions.heading' | transloco }}</h2>
+        <table class="table">
+          <caption class="cdk-visually-hidden">{{ 'agents.detail.permissions.caption' | transloco: { name: p.name } }}</caption>
+          <thead>
+            <tr>
+              <th scope="col">{{ 'agents.detail.permissions.area' | transloco }}</th>
+              <th scope="col">{{ 'agents.detail.permissions.access' | transloco }}</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th scope="row">{{ 'agents.detail.permissions.filesystem' | transloco }}</th>
+              <td>
+                <ul class="chips">
+                  @for (a of fsKeys; track a) {
+                    <li class="chip" [class.chip--on]="p.permissions.filesystem[a]">
+                      {{ 'agents.detail.permissions.' + a | transloco }}:
+                      {{ (p.permissions.filesystem[a] ? 'agents.detail.allowed' : 'agents.detail.denied') | transloco }}
+                    </li>
+                  }
+                </ul>
+                <p class="paths">
+                  <span class="muted">{{ 'agents.detail.permissions.paths' | transloco }}</span>
+                  @for (path of p.permissions.filesystem.allowed_paths; track path) {
+                    <code class="chip mono">{{ path }}</code>
+                  } @empty {
+                    <span class="muted">{{ 'agents.detail.none' | transloco }}</span>
+                  }
+                </p>
+              </td>
+            </tr>
+            <tr>
+              <th scope="row">{{ 'agents.detail.permissions.shell' | transloco }}</th>
+              <td>
+                <span class="chip" [class.chip--on]="p.permissions.shell.execute">
+                  {{ 'agents.detail.permissions.execute' | transloco }}:
+                  {{ (p.permissions.shell.execute ? 'agents.detail.allowed' : 'agents.detail.denied') | transloco }}
+                </span>
+              </td>
+            </tr>
+            <tr>
+              <th scope="row">{{ 'agents.detail.permissions.git' | transloco }}</th>
+              <td>
+                <ul class="chips">
+                  @for (a of gitKeys; track a) {
+                    <li class="chip" [class.chip--on]="p.permissions.git[a]">
+                      {{ 'agents.detail.permissions.' + a | transloco }}:
+                      {{ (p.permissions.git[a] ? 'agents.detail.allowed' : 'agents.detail.denied') | transloco }}
+                    </li>
+                  }
+                </ul>
+              </td>
+            </tr>
+            <tr>
+              <th scope="row">{{ 'agents.detail.permissions.network' | transloco }}</th>
+              <td>{{ 'agents.detail.permissions.modes.' + p.permissions.network.mode | transloco }}</td>
+            </tr>
+            <tr>
+              <th scope="row">{{ 'agents.detail.permissions.secrets' | transloco }}</th>
+              <td>{{ 'agents.detail.permissions.modes.' + p.permissions.secrets.mode | transloco }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section class="panel" aria-labelledby="agent-limits">
+        <h2 id="agent-limits">{{ 'agents.detail.limits.heading' | transloco }}</h2>
+        <dl class="kv">
+          <dt>{{ 'agents.detail.limits.turns' | transloco }}</dt>
+          <dd>{{ p.limits.max_turns }}</dd>
+          <dt>{{ 'agents.detail.limits.runtime' | transloco }}</dt>
+          <dd>{{ formatDuration(p.limits.max_runtime_seconds) }}</dd>
+          <dt>{{ 'agents.detail.limits.toolCalls' | transloco }}</dt>
+          <dd>{{ p.limits.max_tool_calls }}</dd>
+          <dt>{{ 'agents.detail.limits.instances' | transloco }}</dt>
+          <dd>{{ p.limits.max_instances }}</dd>
+        </dl>
+      </section>
+
+      <section class="panel" aria-labelledby="agent-versions">
+        <h2 id="agent-versions">{{ 'agents.detail.versions.heading' | transloco }}</h2>
+        <table class="table">
+          <caption class="cdk-visually-hidden">{{ 'agents.detail.versions.caption' | transloco: { name: p.name } }}</caption>
+          <thead>
+            <tr>
+              <th scope="col">{{ 'agents.detail.versions.version' | transloco }}</th>
+              <th scope="col">{{ 'agents.detail.versions.date' | transloco }}</th>
+              <th scope="col">{{ 'agents.detail.versions.actor' | transloco }}</th>
+              <th scope="col">{{ 'agents.detail.versions.change' | transloco }}</th>
+            </tr>
+          </thead>
+          <tbody>
+            @for (v of versions(); track v.version) {
+              <tr>
+                <th scope="row" [attr.data-label]="'agents.detail.versions.version' | transloco">v{{ v.version }}</th>
+                <td [attr.data-label]="'agents.detail.versions.date' | transloco">{{ formatDate(v.created_at) }}</td>
+                <td [attr.data-label]="'agents.detail.versions.actor' | transloco">{{ v.actor }}</td>
+                <td [attr.data-label]="'agents.detail.versions.change' | transloco">
+                  {{ 'agents.detail.versions.changes.' + v.change | transloco }}
+                </td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      </section>
+
+      <section class="panel" aria-labelledby="agent-overrides">
+        <h2 id="agent-overrides">{{ 'agents.detail.overrides.heading' | transloco }}</h2>
+        <p class="help">{{ 'agents.detail.overrides.help' | transloco }}</p>
+        @if (p.project_overrides.length > 0) {
+          <ul class="list">
+            @for (o of p.project_overrides; track o.project_id) {
+              <li>
+                <a [routerLink]="['/projects', o.project_id]" class="mono">{{ o.project_id }}</a>
+                <span>{{ o.summary }}</span>
+              </li>
+            }
+          </ul>
+        } @else {
+          <p class="state state--dashed">{{ 'agents.detail.overrides.none' | transloco }}</p>
+        }
+      </section>
+    }
+  }
+</section>

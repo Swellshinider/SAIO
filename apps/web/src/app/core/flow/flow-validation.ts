@@ -5,8 +5,6 @@ import {
   WorkflowDefinitionInput,
 } from '../models';
 
-// CONTRACT STUB. Task `flow-validation` replaces the body. The signature and types are fixed.
-
 export type FlowIssueSeverity = 'error' | 'warning';
 
 export type FlowIssueCode =
