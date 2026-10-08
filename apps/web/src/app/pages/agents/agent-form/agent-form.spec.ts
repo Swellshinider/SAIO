@@ -5,11 +5,16 @@ import { provideTestTransloco } from '../../../../testing/transloco';
 import { button, provideMockApi, root, text, until } from '../../../../testing/page';
 import { AgentForm } from './agent-form';
 
-function setup(scenario: ScenarioId, inputs: { id?: string; from?: string } = {}): ComponentFixture<AgentForm> {
+function setup(
+  scenario: ScenarioId,
+  inputs: { id?: string; from?: string } = {},
+  prepare?: (api: SaioApi) => void,
+): ComponentFixture<AgentForm> {
   TestBed.configureTestingModule({
     imports: [AgentForm],
     providers: [provideRouter([{ path: '**', children: [] }]), provideTestTransloco(), provideMockApi(scenario)],
   });
+  prepare?.(TestBed.inject(SaioApi));
   const fixture = TestBed.createComponent(AgentForm);
   for (const [name, value] of Object.entries(inputs)) fixture.componentRef.setInput(name, value);
   fixture.detectChanges();
@@ -58,6 +63,31 @@ describe('Agent form', () => {
     await until(fixture, () =>
       expect(document.querySelector('.cdk-live-announcer-element')?.textContent).toContain('Simulated agent creation'),
     );
+  });
+
+  it('offers the enabled provider connections and starts a new profile on the first one', async () => {
+    const fixture = setup('team-admin', {}, (api) => void api.updateProvider('anthropic', { enabled: false }));
+    const select = () => field<HTMLSelectElement>(fixture, 'provider');
+    const options = () => [...select().options].map((o) => o.value);
+    await until(fixture, () => expect(options()).toEqual(['OpenAI API', 'Codex (subscription)', 'Claude Code (subscription)']));
+    expect(select().value).toBe('OpenAI API');
+  });
+
+  it('keeps the provider of the profile being edited even when its connection is disabled', async () => {
+    const fixture = setup('team-admin', { id: 'worker-legacy' }, (api) => void api.updateProvider('openai', { enabled: false }));
+    await until(fixture, () => expect(field<HTMLSelectElement>(fixture, 'provider')?.value).toBe('OpenAI API'));
+  });
+
+  it('cannot be saved without a provider, and says so, when no connection is enabled', async () => {
+    const fixture = setup('empty');
+    await until(fixture, () => expect(button(fixture, 'Create agent')).toBeTruthy());
+    type(field(fixture, 'name'), 'Release notes');
+    type(field(fixture, 'model'), 'claude-sonnet');
+    type(field(fixture, 'schema'), 'NotesReport.v1');
+    button(fixture, 'Create agent').click();
+    await until(fixture, () => expect(root(fixture).querySelector('#agent-provider-error')?.getAttribute('role')).toBe('alert'));
+    expect(text(fixture)).toContain('Choose a provider');
+    expect(TestBed.inject(Router).url).toBe('/');
   });
 
   it('prefills a duplicate from another profile with a copy name', async () => {

@@ -391,6 +391,11 @@ every authentication method is allowed under every provider's policy.
 - **Diagnostics** distinguish: configured, authenticated, available, rate-limited,
   unavailable, misconfigured.
 
+The Providers area lists one connection per adapter with its diagnostic status, the
+checks behind it (installed, authenticated, reachable, quota), subscription versus
+API-billed execution, the data boundary and the agent profiles that use it, plus the
+model registry. Agent profiles pick their provider from the enabled connections.
+
 ## Artifacts and contracts
 
 Machine-read outputs use versioned schemas: `ManagerAnalysis.v1`,
@@ -507,6 +512,15 @@ The Step 1 `SaioApi` mock uses `/agent-profiles` for `listAgentProfiles`,
 `/workflow-definitions` for `listWorkflowDefinitions`, `getWorkflowDefinition`,
 `createWorkflowDefinition` and `saveWorkflowDefinition`. Blocking validation errors
 from `createWorkflowDefinition` use the `VALIDATION_FAILED` API error code.
+
+It also uses `/providers` for `listProviders`, `getProvider`, `testProvider`
+(`POST /providers/{id}/test`) and `updateProvider` (`PATCH /providers/{id}`), and
+`/models` for `listModels`. Only Owners and Admins (`provider.manage`) may test or
+update a connection. `updateProvider` accepts `enabled` and a `secret_ref` that must be
+a `secret://` reference; a pasted key answers `VALIDATION_FAILED`, and a secret on a
+native client answers `CONFLICT`. Secret values are never part of any response. In Step 1
+`testProvider` is scripted: no provider is called, a connection with a failing check keeps
+its status and any other becomes `available`.
 
 ## Frontend
 

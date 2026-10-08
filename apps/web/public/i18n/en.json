@@ -1179,6 +1179,7 @@
       "provider": "Provider",
       "model": "Model",
       "modelRequired": "A model is required.",
+      "providerRequired": "Choose a provider. Ask an Owner or Admin to enable one if the list is empty.",
       "fallbacks": "Fallback models",
       "fallbacksHelp": "Comma separated, tried in order.",
       "instructionsGroup": "Instructions",
@@ -1205,6 +1206,171 @@
       "limitsInvalid": "Limits must be whole numbers from 1.",
       "outputSchema": "Output schema",
       "schemaRequired": "An output schema is required."
+    }
+  },
+  "providers": {
+    "intro": "Connections to model providers, and the models they expose. SAIO stores secret references only, never secret values.",
+    "simulationNotice": "Simulation mode. Everything on this page is local mock data. Testing a connection, enabling or disabling it and rotating a secret reference are simulated. No provider is called and nothing is saved.",
+    "restricted": "Restricted: Only Owners and Admins can manage providers.",
+    "loadError": "Providers could not be loaded",
+    "enabled": "Enabled",
+    "disabled": "Disabled",
+    "empty": {
+      "title": "No provider connections yet",
+      "body": "Connections to model providers appear here once an Owner or Admin configures them."
+    },
+    "tabs": {
+      "label": "Providers sections",
+      "connections": "Connections",
+      "models": "Models"
+    },
+    "kind": {
+      "api": "Adapter: API",
+      "native_client": "Adapter: native client"
+    },
+    "billing": {
+      "subscription": "Subscription",
+      "api_billed": "API-billed",
+      "help": {
+        "subscription": "Covered by the signed-in subscription. SAIO does not see per-token prices.",
+        "api_billed": "Billed per token to your provider account. Prices come from the provider."
+      }
+    },
+    "fields": {
+      "authMethod": "Auth method",
+      "secretRef": "Secret reference",
+      "noSecret": "None. The native client signs in on its own.",
+      "lastChecked": "Last checked"
+    },
+    "boundary": {
+      "label": "Data boundary.",
+      "api": "SAIO sends prompts and repository context to {{name}} over HTTPS (provider API transmission).",
+      "native_client": "The {{name}} client on the worker machine transmits data to its provider. SAIO only starts the client (native client transmission)."
+    },
+    "counts": {
+      "usedBy": {
+        "one": "Used by {{count}} agent profile",
+        "other": "Used by {{count}} agent profiles"
+      },
+      "models": {
+        "one": "{{count}} model",
+        "other": "{{count}} models"
+      },
+      "more": "+{{count}} more"
+    },
+    "actions": {
+      "details": "Details and diagnostics for {{name}}",
+      "detailsShort": "Details and diagnostics",
+      "close": "Close"
+    },
+    "legend": {
+      "heading": "Status and auth reference"
+    },
+    "auth": {
+      "API_KEY": "An API key stored in your secret manager. SAIO keeps only a reference.",
+      "NATIVE_SUBSCRIPTION": "A native client signed in with a subscription. SAIO never sees the token.",
+      "WORKLOAD_IDENTITY": "The workload identity of the cloud environment. No stored secret."
+    },
+    "status": {
+      "configured": "Configured",
+      "authenticated": "Authenticated",
+      "available": "Available",
+      "rate_limited": "Rate limited",
+      "unavailable": "Unavailable",
+      "misconfigured": "Misconfigured"
+    },
+    "checks": {
+      "installed": "Installed",
+      "authenticated": "Authenticated",
+      "reachable": "Reachable",
+      "quota_ok": "Quota OK"
+    },
+    "results": {
+      "pass": "Pass",
+      "fail": "Fail",
+      "not_applicable": "Not applicable",
+      "unknown": "Not checked"
+    },
+    "models": {
+      "filter": "Provider",
+      "allProviders": "All providers",
+      "caption": "Models exposed by provider connections",
+      "columns": {
+        "id": "Model id",
+        "provider": "Provider",
+        "providerModelId": "Provider model id",
+        "context": "Context limit",
+        "capabilities": "Capabilities",
+        "pricing": "Pricing",
+        "availability": "Availability",
+        "lifecycle": "Lifecycle"
+      },
+      "tokens": "{{count}} tokens",
+      "capabilities": {
+        "tools": "Tools",
+        "structured_output": "Structured output",
+        "images": "Images",
+        "reasoning": "Reasoning"
+      },
+      "supported": "supported",
+      "unsupported": "not supported",
+      "price": "${{input}} in / ${{output}} out per 1M tokens (sample)",
+      "priceUnknown": "Provider-native or unknown",
+      "availability": {
+        "disabled": "Disabled",
+        "available": "Available",
+        "rate_limited": "Rate limited",
+        "unverified": "Not verified",
+        "unavailable": "Unavailable"
+      },
+      "deprecated": "Deprecated, retires {{date}}",
+      "current": "Current"
+    },
+    "detail": {
+      "heading": "Connection details",
+      "loadError": "This connection could not be loaded",
+      "notFound": "Connection not found",
+      "simulation": "Simulation. No provider is called from this panel. Results are scripted mock data.",
+      "outcome": {
+        "test": "Test finished for {{name}}: {{status}}. No provider was called; the result is scripted mock data.",
+        "enabled": "{{name}} is enabled. Only local mock data changed.",
+        "disabled": "{{name}} is disabled. Only local mock data changed.",
+        "rotate": "The secret reference for {{name}} was changed. Only local mock data changed."
+      },
+      "actionsDisabled": "Actions below are disabled.",
+      "diagnostics": "Diagnostics",
+      "test": "Test connection",
+      "testHelp": "Last checked {{date}}. Simulated: no network request is made.",
+      "connection": "Connection",
+      "enabledHelp": "Agent profiles can use this connection.",
+      "disabledHelp": "Agent profiles cannot use this connection until it is enabled again.",
+      "secret": {
+        "heading": "Secret reference",
+        "current": "Current reference",
+        "label": "New secret reference",
+        "help": "Write-only. The field is empty on purpose and hidden while you type. SAIO stores a reference to your secret manager, never the secret value.",
+        "required": "Enter a secret reference.",
+        "invalid": "Use a reference that looks like secret://providers/name/default, not a key.",
+        "rotate": "Rotate secret reference"
+      },
+      "client": {
+        "heading": "Native client",
+        "never": "SAIO never extracts tokens from native clients.",
+        "neverBody": "It checks that the client is installed and signed in, and starts it as the signed-in user. There is no token field for this connection.",
+        "guidance": "Sign-in guidance",
+        "step1": "Install the {{name}} client on the machine that runs SAIO workers.",
+        "step2": "Run the client's own sign-in command in a terminal and sign in with your subscription account.",
+        "step3": "Come back here and press Test connection. It only checks installed and authenticated."
+      },
+      "billing": "Billing and data boundary",
+      "usedBy": "Used by",
+      "usedByNone": "No agent profile uses this connection yet."
+    },
+    "simulated": {
+      "test": "Simulated connection test. Only local mock data changed; no provider was called.",
+      "enabled": "Simulated: connection enabled. Only local mock data changed; no backend operation ran.",
+      "disabled": "Simulated: connection disabled. Only local mock data changed; no backend operation ran.",
+      "rotate": "Simulated secret reference change. Only local mock data changed; no backend operation ran."
     }
   }
 }

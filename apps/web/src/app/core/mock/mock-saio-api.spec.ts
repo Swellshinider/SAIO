@@ -478,6 +478,69 @@ describe('MockSaioApi', () => {
     });
   });
 
+  describe('providers', () => {
+    it('lists the four connections and their models to every role, and none when empty', async () => {
+      const providers = await api('team-viewer').listProviders();
+      expect(providers.map((p) => [p.id, p.kind, p.status])).toEqual([
+        ['openai', 'api', 'authenticated'],
+        ['anthropic', 'api', 'rate_limited'],
+        ['codex', 'native_client', 'misconfigured'],
+        ['claude-code', 'native_client', 'available'],
+      ]);
+      expect(providers.every((p) => p.secret_ref === null || p.secret_ref.startsWith('secret://'))).toBe(true);
+      const models = await api('team-viewer').listModels();
+      expect(models.every((m) => providers.some((p) => p.id === m.provider_id))).toBe(true);
+      expect(models.filter((m) => m.provider_id === 'claude-code').every((m) => m.pricing === null)).toBe(true);
+      expect(await api('empty').listProviders()).toEqual([]);
+      expect(await api('empty').listModels()).toEqual([]);
+    });
+
+    it('names the connections the way agent profiles name their provider', async () => {
+      const mock = api('team-admin');
+      const names = (await mock.listProviders()).map((p) => p.name);
+      const used = (await mock.listAgentProfiles()).map((a) => a.model_policy.provider);
+      expect(used.every((name) => names.includes(name))).toBe(true);
+    });
+
+    it('answers NOT_FOUND for an unknown connection', async () => {
+      expect((await rejection(api('team-admin').getProvider('nope'))).code).toBe('NOT_FOUND');
+    });
+
+    it('lets an Admin test a connection: a healthy one becomes available, a failing one keeps its status', async () => {
+      const mock = api('team-admin');
+      const before = (await mock.getProvider('openai')).last_checked_at;
+      const healthy = await mock.testProvider('openai');
+      expect(healthy.status).toBe('available');
+      expect(healthy.last_checked_at > before).toBe(true);
+      expect((await mock.testProvider('anthropic')).status).toBe('rate_limited');
+      expect((await mock.testProvider('codex')).status).toBe('misconfigured');
+    });
+
+    it('enables, disables and rotates the secret reference of an API connection', async () => {
+      const mock = api('team-admin');
+      expect((await mock.updateProvider('openai', { enabled: false })).enabled).toBe(false);
+      const rotated = await mock.updateProvider('openai', { secret_ref: 'secret://providers/openai/rotated' });
+      expect(rotated.secret_ref).toBe('secret://providers/openai/rotated');
+      expect((await mock.getProvider('openai')).enabled).toBe(false);
+    });
+
+    it('refuses a pasted key and a secret on a native client', async () => {
+      const mock = api('team-admin');
+      expect((await rejection(mock.updateProvider('openai', { secret_ref: 'sk-live-123' }))).code).toBe('VALIDATION_FAILED');
+      expect((await rejection(mock.updateProvider('claude-code', { secret_ref: 'secret://x/y' }))).code).toBe('CONFLICT');
+      expect((await mock.getProvider('openai')).secret_ref).toBe('secret://providers/openai/default');
+    });
+
+    it('lets only Owners and Admins change a connection', async () => {
+      for (const scenario of ['team-developer', 'team-reviewer', 'team-viewer'] as const) {
+        const mock = api(scenario);
+        expect((await rejection(mock.testProvider('openai'))).code).toBe('PERMISSION_DENIED');
+        expect((await rejection(mock.updateProvider('openai', { enabled: false }))).code).toBe('PERMISSION_DENIED');
+      }
+      expect((await api('solo').updateProvider('openai', { enabled: false })).enabled).toBe(false);
+    });
+  });
+
   it('never resolves data calls in the loading scenario', async () => {
     const mock = api('loading');
     const outcome = await Promise.race([
