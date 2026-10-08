@@ -11,6 +11,7 @@ import {
   AgentRunStatus,
   Approval,
   ArtifactDetail,
+  AuditEvent,
   ContextBreakdown,
   FlowNode,
   FlowSettings,
@@ -38,6 +39,7 @@ import {
 } from '../models';
 import { ScenarioId } from '../saio-api';
 import { artifactsFor } from './artifacts';
+import { auditFor } from './audit';
 
 // Fixtures for the simulated backend. Text inside records (project names, rationales)
 // stands in for backend data and is intentionally not translated.
@@ -62,6 +64,8 @@ export interface ScenarioData {
   models: Model[];
   /** Every version of every artifact the runs produced, with content. */
   artifacts: ArtifactDetail[];
+  /** The append-only audit log, newest first. */
+  audit: AuditEvent[];
 }
 
 const TEAM_ORG: Organization = { id: 'org-acme', name: 'Acme Engineering' };
@@ -1074,39 +1078,67 @@ function models(): Model[] {
   ];
 }
 
+function userNames(): Record<string, string> {
+  return Object.fromEntries(Object.values(USERS).map((u) => [u.id, u.display_name]));
+}
+
 function team(actor: User): ScenarioData {
   const runs = structuredClone(TEAM_RUNS);
+  const approvals = structuredClone(TEAM_APPROVALS);
+  const agents = agentProfiles('p-beacon', USERS.admin.display_name);
+  const members = structuredClone(TEAM_MEMBERS);
   return {
     session: { user: actor, organization: TEAM_ORG, memberships: MEMBERSHIPS[actor.id] ?? [] },
     projects: structuredClone(TEAM_PROJECTS),
-    members: structuredClone(TEAM_MEMBERS),
+    members,
     repositories: structuredClone(TEAM_REPOSITORIES),
-    approvals: structuredClone(TEAM_APPROVALS),
+    approvals,
     tasks: structuredClone(TEAM_TASKS),
     runs,
-    agents: agentProfiles('p-beacon', USERS.admin.display_name),
+    agents,
     flows: workflowDefinitions(USERS.admin.display_name),
     providers: providers(),
     models: models(),
     artifacts: artifactsFor(runs),
+    audit: auditFor({
+      organizationId: TEAM_ORG.id,
+      runs,
+      approvals,
+      agents,
+      members,
+      names: userNames(),
+      admin: { id: USERS.admin.id, label: USERS.admin.display_name },
+    }),
   };
 }
 
 function solo(withData: boolean): ScenarioData {
   const runs = withData ? structuredClone(SOLO_RUNS) : [];
+  const approvals = withData ? structuredClone(SOLO_APPROVALS) : [];
+  const agents = withData ? agentProfiles('p-solo', USERS.solo.display_name) : [];
+  const members = structuredClone(SOLO_MEMBERS);
   return {
     session: { user: USERS.solo, organization: SOLO_ORG, memberships: [] },
     projects: structuredClone(SOLO_PROJECTS),
-    members: structuredClone(SOLO_MEMBERS),
+    members,
     repositories: structuredClone(SOLO_REPOSITORIES),
-    approvals: withData ? structuredClone(SOLO_APPROVALS) : [],
+    approvals,
     tasks: withData ? structuredClone(SOLO_TASKS) : [],
     runs,
-    agents: withData ? agentProfiles('p-solo', USERS.solo.display_name) : [],
+    agents,
     flows: workflowDefinitions(USERS.solo.display_name, withData),
     providers: withData ? providers() : [],
     models: withData ? models() : [],
     artifacts: artifactsFor(runs),
+    audit: auditFor({
+      organizationId: SOLO_ORG.id,
+      runs,
+      approvals,
+      agents,
+      members,
+      names: userNames(),
+      admin: { id: USERS.solo.id, label: USERS.solo.display_name },
+    }),
   };
 }
 

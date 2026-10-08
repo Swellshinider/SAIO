@@ -52,6 +52,9 @@
           }
           <span>{{ 'projects.detail.created' | transloco: { date: formatDate(p.created_at) } }}</span>
           <a routerLink="/tasks">{{ 'projects.viewTasks' | transloco }}</a>
+          @if (canAudit()) {
+            <a routerLink="/audit" [queryParams]="{ project: p.id }">{{ 'projects.viewAudit' | transloco }}</a>
+          }
         </div>
       </header>
 

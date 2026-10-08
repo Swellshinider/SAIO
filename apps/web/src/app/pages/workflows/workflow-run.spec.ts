@@ -19,6 +19,17 @@ function setup(scenario: ScenarioId, id: string): ComponentFixture<WorkflowRunPa
 afterEach(() => sessionStorage.clear());
 
 describe('Workflow run page', () => {
+  it('links to the audit events of the run, but only for someone who may read them', async () => {
+    const admin = setup('team-admin', 'r-1');
+    await until(admin, () => expect(root(admin).querySelector('h1')).not.toBeNull());
+    expect(root(admin).querySelector('a[href="/audit?run=r-1"]')).not.toBeNull();
+    TestBed.resetTestingModule();
+
+    const viewer = setup('team-viewer', 'r-1');
+    await until(viewer, () => expect(root(viewer).querySelector('h1')).not.toBeNull());
+    expect(root(viewer).querySelector('a[href^="/audit"]')).toBeNull();
+  });
+
   it('shows the loading state while data is pending', async () => {
     const fixture = setup('loading', 'r-s3');
     await until(fixture, () => expect(text(fixture)).toContain('Loading…'));

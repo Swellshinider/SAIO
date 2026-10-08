@@ -28,6 +28,17 @@ const grant = (f: ComponentFixture<unknown>, name: string) =>
 afterEach(() => sessionStorage.clear());
 
 describe('Project detail', () => {
+  it('links to the audit log of the project, but only for someone who may read it', async () => {
+    const admin = setup('team-admin');
+    await until(admin, () => expect(root(admin).querySelector('h1')).not.toBeNull());
+    expect(root(admin).querySelector('a[href="/audit?project=p-atlas"]')).not.toBeNull();
+    TestBed.resetTestingModule();
+
+    const viewer = setup('team-viewer');
+    await until(viewer, () => expect(root(viewer).querySelector('h1')).not.toBeNull());
+    expect(root(viewer).querySelector('a[href^="/audit"]')).toBeNull();
+  });
+
   it('shows the loading state while data is pending', async () => {
     const fixture = setup('loading');
     await until(fixture, () => expect(text(fixture)).toContain('Loading…'));

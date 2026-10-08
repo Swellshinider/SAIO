@@ -586,14 +586,33 @@ export interface ArtifactDetail extends Artifact {
   markdown: string;
 }
 
+export type AuditResult = 'success' | 'denied' | 'failure';
+export const AUDIT_RESULTS: readonly AuditResult[] = ['success', 'denied', 'failure'];
+export type AuditActorKind = 'user' | 'agent' | 'system';
+export const AUDIT_ACTOR_KINDS: readonly AuditActorKind[] = ['user', 'agent', 'system'];
+
+/** security.md#audit: who, what, when, where, why, under which permission and with what result. Append-only. */
 export interface AuditEvent {
   id: string;
   organization_id: string;
+  /** `null` for an organization-level event: only Owners and Admins can read those. */
   project_id: string | null;
-  actor: { kind: 'user' | 'agent'; id: string };
+  /** `label` is the name recorded at the time, so the log still reads well after a rename. */
+  actor: { kind: AuditActorKind; id: string; label: string };
   action: string;
-  result: 'success' | 'denied' | 'failure';
+  result: AuditResult;
   occurred_at: Iso8601;
+  target: { kind: string; id: string; label: string } | null;
+  /** The permission that was checked. `null` for a system action. */
+  permission: string | null;
+  reason: string | null;
+  task_id: string | null;
+  workflow_run_id: string | null;
+  agent_run_id: string | null;
+  model: string | null;
+  correlation_id: string;
+  /** Extra facts. A sensitive value is redacted by the backend: `value` is then `null`. */
+  details: { key: string; value: string | null; redacted: boolean }[];
 }
 
 /** Failure categories from architecture.md#failure-and-recovery plus API-level codes. */

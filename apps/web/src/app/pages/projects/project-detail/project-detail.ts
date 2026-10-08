@@ -71,6 +71,10 @@ export class ProjectDetail {
     () => this.session.hasValue() && hasPermission(this.session.value(), 'project.manage', this.id()),
   );
 
+  protected readonly canAudit = computed(
+    () => this.session.hasValue() && hasPermission(this.session.value(), 'audit.read', this.id()),
+  );
+
   protected readonly busy = signal(false);
   protected readonly result = signal<string | null>(null);
   protected readonly actionError = signal<ApiError | null>(null);
