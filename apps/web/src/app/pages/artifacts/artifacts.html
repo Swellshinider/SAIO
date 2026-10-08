@@ -1,0 +1,144 @@
+<section class="artifacts">
+  <header class="artifacts__header">
+    <h1>{{ 'nav.artifacts' | transloco }}</h1>
+    <p>{{ 'artifacts.intro' | transloco }}</p>
+  </header>
+
+  @if (simulated) {
+    <p class="notice">{{ 'artifacts.simulationNotice' | transloco }}</p>
+  }
+
+  @switch (state()) {
+    @case ('loading') {
+      <p class="state" role="status">{{ 'common.loading' | transloco }}</p>
+      <div class="skeletons" aria-hidden="true">
+        <div class="skeleton"></div>
+        <div class="skeleton"></div>
+        <div class="skeleton"></div>
+        <div class="skeleton"></div>
+      </div>
+    }
+    @case ('error') {
+      <div class="state state--error" role="alert">
+        <h2>{{ 'artifacts.loadError' | transloco }}</h2>
+        <p>
+          {{ 'errors.' + (loadError()?.code ?? 'INTERNAL_ERROR') | transloco }}
+          @if (loadError(); as error) {
+            <span class="state__reference">
+              {{ 'errors.reference' | transloco: { id: error.correlation_id } }}
+            </span>
+          }
+        </p>
+        <button type="button" class="saio-button" (click)="retry()">
+          {{ 'common.retry' | transloco }}
+        </button>
+      </div>
+    }
+    @case ('empty') {
+      <div class="state">
+        <h2>{{ 'artifacts.empty.title' | transloco }}</h2>
+        <p>{{ 'artifacts.empty.body' | transloco }}</p>
+        <a class="saio-button" routerLink="/workflows">{{ 'artifacts.empty.action' | transloco }}</a>
+      </div>
+    }
+    @case ('ready') {
+      <div class="toolbar" role="search" [attr.aria-label]="'artifacts.filters.label' | transloco">
+        <label class="field">
+          <span>{{ 'artifacts.filters.project' | transloco }}</span>
+          <select #projectFilter class="control" (change)="setFilter('project', projectFilter.value)">
+            <option value="" [selected]="!project()">{{ 'artifacts.filters.allProjects' | transloco }}</option>
+            @for (p of projectOptions(); track p.id) {
+              <option [value]="p.id" [selected]="project() === p.id">{{ p.name }}</option>
+            }
+          </select>
+        </label>
+        <label class="field">
+          <span>{{ 'artifacts.filters.schema' | transloco }}</span>
+          <select #schemaFilter class="control" (change)="setFilter('schema', schemaFilter.value)">
+            <option value="" [selected]="!schema()">{{ 'artifacts.filters.allSchemas' | transloco }}</option>
+            @for (s of schemaOptions(); track s) {
+              <option [value]="s" [selected]="schema() === s">{{ s }}</option>
+            }
+          </select>
+        </label>
+        <label class="field">
+          <span>{{ 'artifacts.filters.run' | transloco }}</span>
+          <select #runFilter class="control" (change)="setFilter('run', runFilter.value)">
+            <option value="" [selected]="!run()">{{ 'artifacts.filters.allRuns' | transloco }}</option>
+            @for (r of runOptions(); track r) {
+              <option [value]="r" [selected]="run() === r">{{ r }}</option>
+            }
+          </select>
+        </label>
+        <button type="button" class="saio-button" [disabled]="!filtered()" (click)="clearFilters()">
+          {{ 'artifacts.filters.clear' | transloco }}
+        </button>
+        <p class="count" role="status">
+          {{ 'artifacts.count.' + (rows().length === 1 ? 'one' : 'other') | transloco: { count: rows().length } }}
+        </p>
+      </div>
+
+      @if (rows().length > 0) {
+        <div class="table-wrap">
+          <table class="table">
+            <caption class="visually-hidden">{{ 'artifacts.caption' | transloco }}</caption>
+            <thead>
+              <tr>
+                <th scope="col">{{ 'artifacts.columns.schema' | transloco }}</th>
+                <th scope="col">{{ 'artifacts.columns.task' | transloco }}</th>
+                <th scope="col">{{ 'artifacts.columns.run' | transloco }}</th>
+                <th scope="col">{{ 'artifacts.columns.role' | transloco }}</th>
+                <th scope="col">{{ 'artifacts.columns.created' | transloco }}</th>
+                <th scope="col">{{ 'artifacts.columns.hash' | transloco }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (a of rows(); track a.id) {
+                <tr class="row" (click)="open($event, a.id)">
+                  <th scope="row" [attr.data-label]="'artifacts.columns.schema' | transloco">
+                    <div class="schema">
+                      <a [routerLink]="['/artifacts', a.id]">{{ a.schema }}</a>
+                      <span class="tags">
+                        <span class="badge badge--info">v{{ a.version }}</span>
+                        @if (versionCount().get(a.lineage_id); as n) {
+                          @if (n > 1) {
+                            <span class="badge badge--neutral">{{ 'artifacts.versions' | transloco: { count: n } }}</span>
+                          }
+                        }
+                      </span>
+                    </div>
+                  </th>
+                  <td [attr.data-label]="'artifacts.columns.task' | transloco">
+                    <a [routerLink]="['/tasks']" [queryParams]="{ task: a.task_id }">{{ a.task_id }}</a>
+                    @if (taskTitle(a.task_id); as title) {
+                      <div class="help">{{ title }}</div>
+                    }
+                  </td>
+                  <td [attr.data-label]="'artifacts.columns.run' | transloco">
+                    <a [routerLink]="['/workflows', a.workflow_run_id]">{{ a.workflow_run_id }}</a>
+                    <div class="help">{{ projectName(a.project_id) }}</div>
+                  </td>
+                  <td class="role" [attr.data-label]="'artifacts.columns.role' | transloco">{{ a.agent_role }}</td>
+                  <td [attr.data-label]="'artifacts.columns.created' | transloco">
+                    <time [attr.datetime]="a.created_at">{{ dateTime(a.created_at) }}</time>
+                  </td>
+                  <td [attr.data-label]="'artifacts.columns.hash' | transloco">
+                    <code [attr.title]="a.content_hash">{{ shortHash(a.content_hash) }}</code>
+                  </td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        </div>
+      } @else {
+        <div class="state">
+          <h2>{{ 'artifacts.noResults.title' | transloco }}</h2>
+          <p>{{ 'artifacts.noResults.body' | transloco }}</p>
+          <button type="button" class="saio-button" (click)="clearFilters()">
+            {{ 'artifacts.filters.clear' | transloco }}
+          </button>
+        </div>
+      }
+    }
+  }
+</section>

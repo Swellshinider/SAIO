@@ -1,5 +1,6 @@
 import { Component, ElementRef, computed, effect, inject, input, output, viewChild } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
+import { RouterLink } from '@angular/router';
 import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
 import {
   AgentRun,
@@ -58,7 +59,7 @@ interface ActivityBox {
 
 @Component({
   selector: 'saio-agent-details',
-  imports: [TranslocoPipe],
+  imports: [RouterLink, TranslocoPipe],
   templateUrl: './agent-details.html',
   styleUrl: './agent-details.scss',
 })

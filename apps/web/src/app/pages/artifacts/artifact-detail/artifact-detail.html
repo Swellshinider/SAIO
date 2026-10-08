@@ -1,0 +1,244 @@
+<ng-template #icon let-path>
+  <svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path [attr.d]="path" /></svg>
+</ng-template>
+
+<section class="detail">
+  <a class="back" routerLink="/artifacts">
+    <svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path [attr.d]="icons.back" /></svg>
+    {{ 'artifacts.detail.back' | transloco }}
+  </a>
+
+  @switch (state()) {
+    @case ('loading') {
+      <p class="state" role="status">{{ 'common.loading' | transloco }}</p>
+      <div class="skeleton" aria-hidden="true"></div>
+    }
+    @case ('notFound') {
+      <div class="state state--error" role="alert">
+        <h1>{{ 'artifacts.detail.notFound' | transloco }}</h1>
+        <p>
+          {{ 'errors.NOT_FOUND' | transloco }}
+          @if (loadError(); as error) {
+            <span class="state__reference">{{ 'errors.reference' | transloco: { id: error.correlation_id } }}</span>
+          }
+        </p>
+        <a class="saio-button" routerLink="/artifacts">{{ 'artifacts.detail.back' | transloco }}</a>
+      </div>
+    }
+    @case ('error') {
+      <div class="state state--error" role="alert">
+        <h1>{{ 'artifacts.detail.loadError' | transloco }}</h1>
+        <p>
+          {{ 'errors.' + (loadError()?.code ?? 'INTERNAL_ERROR') | transloco }}
+          @if (loadError(); as error) {
+            <span class="state__reference">{{ 'errors.reference' | transloco: { id: error.correlation_id } }}</span>
+          }
+        </p>
+        <button type="button" class="saio-button" (click)="retry()">{{ 'common.retry' | transloco }}</button>
+      </div>
+    }
+    @case ('ready') {
+      @let a = artifact();
+      <header class="head">
+        <div>
+          <h1>{{ a.schema }}</h1>
+          <p class="help">
+            {{ 'artifacts.detail.subtitle' | transloco: { task: a.task_id, title: task()?.title ?? '' } }}
+          </p>
+        </div>
+
+        <div class="row">
+          <label class="field">
+            <span>{{ 'artifacts.detail.version' | transloco }}</span>
+            <select #versionSelect class="control" (change)="selectVersion(versionSelect.value)">
+              @for (v of versions().slice().reverse(); track v.id) {
+                <option [value]="v.id" [selected]="v.id === a.id">
+                  v{{ v.version }}{{ v.version === latest() ? ' ' + ('artifacts.detail.latest' | transloco) : '' }}
+                </option>
+              }
+            </select>
+          </label>
+          <div class="hashbox">
+            <span class="help">{{ 'artifacts.detail.hash' | transloco }}</span>
+            <code [attr.title]="a.content_hash">{{ hashShown(a.content_hash) }}</code>
+            <button type="button" class="saio-button" (click)="copyHash()">
+              <ng-container *ngTemplateOutlet="icon; context: { $implicit: icons.copy }" />
+              {{ 'artifacts.detail.copy' | transloco }}
+            </button>
+          </div>
+          <span class="note-lock">
+            <ng-container *ngTemplateOutlet="icon; context: { $implicit: icons.lock }" />
+            {{ 'artifacts.detail.immutable' | transloco }}
+          </span>
+        </div>
+
+        <div class="row">
+          <button type="button" class="saio-button" (click)="download('json')">
+            <ng-container *ngTemplateOutlet="icon; context: { $implicit: icons.download }" />
+            {{ 'artifacts.detail.exportJson' | transloco }}
+          </button>
+          <button type="button" class="saio-button" (click)="download('md')">
+            <ng-container *ngTemplateOutlet="icon; context: { $implicit: icons.download }" />
+            {{ 'artifacts.detail.exportMarkdown' | transloco }}
+          </button>
+          <span class="badge badge--success">
+            <ng-container *ngTemplateOutlet="icon; context: { $implicit: icons.check }" />
+            {{ 'artifacts.detail.finalized' | transloco }}
+          </span>
+        </div>
+      </header>
+
+      @if (simulated) {
+        <p class="notice">{{ 'artifacts.simulationNotice' | transloco }}</p>
+      }
+
+      <div class="layout">
+        <section class="panel" [attr.aria-label]="'artifacts.detail.content' | transloco">
+          <div class="tabs" role="tablist" [attr.aria-label]="'artifacts.detail.views' | transloco">
+            @for (t of tabs; track t) {
+              <button
+                type="button"
+                role="tab"
+                class="tab"
+                [id]="'artifact-tab-' + t"
+                [attr.aria-selected]="selectedTab() === t"
+                aria-controls="artifact-panel"
+                [attr.tabindex]="selectedTab() === t ? 0 : -1"
+                (click)="selectTab(t)"
+                (keydown)="moveTab($event)"
+              >
+                {{ 'artifacts.detail.tabs.' + t | transloco }}
+              </button>
+            }
+          </div>
+
+          <div role="tabpanel" id="artifact-panel" [attr.aria-labelledby]="'artifact-tab-' + selectedTab()" class="tabpanel">
+            @switch (selectedTab()) {
+              @case ('structured') {
+                <div class="code" tabindex="0" role="region" [attr.aria-label]="'artifacts.detail.structuredLabel' | transloco">
+                  @for (line of structuredLines(); track $index) {
+                    <div class="cl"><span class="ln" aria-hidden="true">{{ $index + 1 }}</span><code>{{ line }}</code></div>
+                  }
+                </div>
+              }
+              @case ('markdown') {
+                <div class="code" tabindex="0" role="region" [attr.aria-label]="'artifacts.detail.markdownLabel' | transloco">
+                  @for (line of markdownLines(); track $index) {
+                    <div class="cl"><span class="ln" aria-hidden="true">{{ $index + 1 }}</span><code>{{ line }}</code></div>
+                  }
+                </div>
+              }
+              @case ('diff') {
+                @if (!base()) {
+                  <p class="state state--dashed" role="note">{{ 'artifacts.detail.diff.single' | transloco }}</p>
+                } @else {
+                  <div class="dctl">
+                    <label class="field">
+                      <span>{{ 'artifacts.detail.diff.compare' | transloco: { version: a.version } }}</span>
+                      <select #compareSelect class="control" (change)="setCompare(compareSelect.value)">
+                        @for (v of others(); track v.id) {
+                          <option [value]="v.version" [selected]="v.id === base()?.id">v{{ v.version }}</option>
+                        }
+                      </select>
+                    </label>
+                    <label class="field">
+                      <span>{{ 'artifacts.detail.diff.format' | transloco }}</span>
+                      <select #formatSelect class="control" (change)="setFormat(formatSelect.value)">
+                        <option value="markdown" [selected]="selectedFormat() === 'markdown'">
+                          {{ 'artifacts.detail.diff.markdown' | transloco }}
+                        </option>
+                        <option value="structured" [selected]="selectedFormat() === 'structured'">
+                          {{ 'artifacts.detail.diff.structured' | transloco }}
+                        </option>
+                      </select>
+                    </label>
+                  </div>
+
+                  @if (diffError(); as error) {
+                    <p class="state state--error" role="alert">{{ 'errors.' + error.code | transloco }}</p>
+                  } @else if (diff(); as d) {
+                    <p class="dsum" role="status">
+                      <strong>v{{ d.from }} → v{{ d.to }}</strong>
+                      <span class="badge badge--success">{{ 'artifacts.detail.diff.added' | transloco: { count: d.added } }}</span>
+                      <span class="badge badge--danger">{{ 'artifacts.detail.diff.removed' | transloco: { count: d.removed } }}</span>
+                      <span class="help">{{ 'artifacts.detail.diff.unchanged' | transloco: { count: d.unchanged } }}</span>
+                    </p>
+                    <div
+                      class="code"
+                      tabindex="0"
+                      role="region"
+                      [attr.aria-label]="'artifacts.detail.diff.label' | transloco: { from: d.from, to: d.to }"
+                    >
+                      @for (row of d.rows; track $index) {
+                        <div class="dl dl--{{ row.kind }}">
+                          <span class="ln" aria-hidden="true">{{ row.before }}</span>
+                          <span class="ln" aria-hidden="true">{{ row.after }}</span>
+                          <span class="gut" aria-hidden="true">{{ row.kind === 'added' ? '+' : row.kind === 'removed' ? '−' : '' }}</span>
+                          <code>
+                            @if (row.kind !== 'same') {
+                              <span class="visually-hidden">{{ 'artifacts.detail.diff.' + row.kind + 'Line' | transloco }}</span>
+                            }
+                            {{ row.text }}
+                          </code>
+                        </div>
+                      }
+                    </div>
+                  } @else {
+                    <p class="state" role="status">{{ 'common.loading' | transloco }}</p>
+                  }
+                }
+              }
+            }
+          </div>
+        </section>
+
+        <aside class="panel prov" aria-labelledby="artifact-prov">
+          <h2 id="artifact-prov">{{ 'artifacts.detail.provenance.heading' | transloco }}</h2>
+          <dl class="kv">
+            <dt>{{ 'artifacts.detail.provenance.agentRun' | transloco }}</dt>
+            <dd>
+              <a [routerLink]="['/workflows', a.workflow_run_id]">{{ a.agent_run_id }}</a>
+              <span class="help role">({{ a.agent_role }})</span>
+            </dd>
+            <dt>{{ 'artifacts.detail.provenance.run' | transloco }}</dt>
+            <dd>
+              <a [routerLink]="['/workflows', a.workflow_run_id]">{{ a.workflow_run_id }}</a>
+              @if (project(); as p) {
+                <span class="help">{{ p.name }}</span>
+              }
+            </dd>
+            <dt>{{ 'artifacts.detail.provenance.task' | transloco }}</dt>
+            <dd>
+              <a [routerLink]="['/tasks']" [queryParams]="{ task: a.task_id }">{{ a.task_id }}</a>
+              @if (task(); as t) {
+                <span class="help">{{ t.title }}</span>
+              }
+            </dd>
+            <dt>{{ 'artifacts.detail.provenance.sources' | transloco }}</dt>
+            <dd>
+              @if (sourceArtifacts().length > 0) {
+                <ul class="chips">
+                  @for (s of sourceArtifacts(); track s.id) {
+                    <li><a class="chip" [routerLink]="['/artifacts', s.id]">{{ s.schema }} v{{ s.version }}</a></li>
+                  }
+                </ul>
+              } @else {
+                <span class="help">{{ 'artifacts.detail.provenance.noSources' | transloco }}</span>
+              }
+            </dd>
+            <dt>{{ 'artifacts.detail.provenance.commit' | transloco }}</dt>
+            <dd>
+              @if (a.provenance.commit_sha; as sha) {
+                <code>{{ sha }}</code>
+              } @else {
+                <span class="help">{{ 'artifacts.detail.provenance.noCommit' | transloco }}</span>
+              }
+            </dd>
+            <dt>{{ 'artifacts.detail.provenance.created' | transloco }}</dt>
+            <dd><time [attr.datetime]="a.created_at">{{ dateTime(a.created_at) }}</time></dd>
+          </dl>
+        </aside>
+      </div>
+    }
+  }
+</section>

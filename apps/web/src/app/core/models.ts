@@ -557,14 +557,33 @@ export interface Approval {
   decision_reason: string | null;
 }
 
+/** architecture.md#artifacts-and-contracts. Immutable once finalized: a correction is a new version in the same lineage. */
 export interface Artifact {
   id: string;
+  project_id: string;
   task_id: string;
   workflow_run_id: string;
   agent_run_id: string;
+  /** Role of the generating agent. Backend data, not a UI string. */
+  agent_role: string;
   schema: string;
+  /** Groups every version of the same artifact. */
+  lineage_id: string;
+  version: number;
   created_at: Iso8601;
   content_hash: string;
+  provenance: {
+    /** Artifacts the generating agent read as input. */
+    source_artifact_ids: string[];
+    commit_sha: string | null;
+  };
+}
+
+/** The list endpoint omits the content; the detail endpoint adds the structured and the Markdown view. */
+export interface ArtifactDetail extends Artifact {
+  /** The machine-read content, validated against `schema`. */
+  content: Record<string, unknown>;
+  markdown: string;
 }
 
 export interface AuditEvent {

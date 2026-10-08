@@ -1372,5 +1372,93 @@
       "disabled": "Simulado: conexão desativada. Apenas dados fictícios locais mudaram; nenhuma operação do backend foi executada.",
       "rotate": "Troca de referência de segredo simulada. Apenas dados fictícios locais mudaram; nenhuma operação do backend foi executada."
     }
+  },
+  "artifacts": {
+    "intro": "Saídas versionadas que os agentes produzem em uma execução do fluxo de trabalho. Cada versão é imutável depois de finalizada.",
+    "simulationNotice": "Tudo nesta página são dados fictícios locais simulados. Nada aqui executa uma operação real.",
+    "loadError": "Não foi possível carregar os artefatos",
+    "caption": "Versões de artefatos, da mais recente para a mais antiga",
+    "versions": "{{count}} versões",
+    "count": {
+      "one": "{{count}} versão de artefato",
+      "other": "{{count}} versões de artefato"
+    },
+    "empty": {
+      "title": "Nenhum artefato ainda",
+      "body": "Os artefatos são criados quando um agente conclui uma etapa em uma execução do fluxo de trabalho, por exemplo um relatório de triagem ou um plano de implementação.",
+      "action": "Ver execuções do fluxo de trabalho"
+    },
+    "noResults": {
+      "title": "Nenhum artefato corresponde a estes filtros",
+      "body": "Tente outro projeto, esquema ou execução do fluxo de trabalho."
+    },
+    "filters": {
+      "label": "Filtrar artefatos",
+      "project": "Projeto",
+      "schema": "Esquema",
+      "run": "Execução do fluxo de trabalho",
+      "allProjects": "Todos os projetos",
+      "allSchemas": "Todos os esquemas",
+      "allRuns": "Todas as execuções",
+      "clear": "Limpar filtros"
+    },
+    "columns": {
+      "schema": "Esquema",
+      "task": "Tarefa",
+      "run": "Execução do fluxo de trabalho",
+      "role": "Função do agente",
+      "created": "Criado em",
+      "hash": "Hash do conteúdo"
+    },
+    "detail": {
+      "back": "Todos os artefatos",
+      "notFound": "Não foi possível encontrar este artefato",
+      "loadError": "Não foi possível carregar este artefato",
+      "subtitle": "Artefato da tarefa {{task}}: {{title}}",
+      "version": "Versão",
+      "latest": "(mais recente)",
+      "hash": "Hash do conteúdo",
+      "copy": "Copiar",
+      "copied": "Hash do conteúdo copiado para a área de transferência.",
+      "copyFailed": "Não foi possível copiar o hash do conteúdo. Selecione-o na página.",
+      "immutable": "Imutável depois de finalizado",
+      "finalized": "Finalizado",
+      "exportJson": "Exportar JSON",
+      "exportMarkdown": "Exportar Markdown",
+      "exported": "{{name}} exportado.",
+      "content": "Conteúdo do artefato",
+      "views": "Visualizações do artefato",
+      "structuredLabel": "JSON estruturado, com números de linha",
+      "markdownLabel": "Código-fonte Markdown, com números de linha",
+      "tabs": {
+        "structured": "Estruturado",
+        "markdown": "Texto Markdown",
+        "diff": "Diferenças"
+      },
+      "diff": {
+        "single": "Este artefato tem apenas uma versão, então ainda não há o que comparar. Uma nova versão é criada quando um agente revisa a saída.",
+        "compare": "Comparar v{{version}} com",
+        "format": "Formato",
+        "markdown": "Código-fonte Markdown",
+        "structured": "JSON estruturado",
+        "added": "+{{count}} adicionadas",
+        "removed": "−{{count}} removidas",
+        "unchanged": "{{count}} sem alteração",
+        "label": "Diff da v{{from}} para a v{{to}}. O sinal de mais marca as linhas adicionadas e o de menos marca as removidas.",
+        "addedLine": "Adicionada:",
+        "removedLine": "Removida:"
+      },
+      "provenance": {
+        "heading": "Proveniência",
+        "agentRun": "Execução do agente que gerou",
+        "run": "Execução do fluxo de trabalho",
+        "task": "Tarefa",
+        "sources": "Artefatos de origem",
+        "noSources": "Nenhum. Esta é a primeira etapa da execução.",
+        "commit": "SHA do commit",
+        "noCommit": "nenhum",
+        "created": "Criado em"
+      }
+    }
   }
 }

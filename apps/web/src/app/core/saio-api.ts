@@ -3,6 +3,8 @@ import {
   AgentProfileInput,
   AgentProfilePatch,
   Approval,
+  Artifact,
+  ArtifactDetail,
   Model,
   Project,
   Provider,
@@ -113,6 +115,10 @@ export abstract class SaioApi {
   abstract listWorkflowRuns(): Promise<WorkflowRun[]>;
   /** GET /workflow-runs/{id}: the run with its nodes, transitions, agent runs, events and failures. */
   abstract getWorkflowRun(id: string): Promise<WorkflowRunDetail>;
+  /** GET /artifacts, every version, limited to projects the actor can see. Content is omitted. */
+  abstract listArtifacts(): Promise<Artifact[]>;
+  /** GET /artifacts/{id}: one version with its structured content and Markdown view. */
+  abstract getArtifact(id: string): Promise<ArtifactDetail>;
   /** POST /workflow-runs/{id}/pause|resume|cancel. */
   abstract controlWorkflowRun(id: string, command: WorkflowRunCommand): Promise<WorkflowRunDetail>;
 }

@@ -1372,5 +1372,93 @@
       "disabled": "Simulado: conexión desactivada. Solo cambiaron datos simulados locales; no se ejecutó ninguna operación del backend.",
       "rotate": "Cambio de referencia de secreto simulado. Solo cambiaron datos simulados locales; no se ejecutó ninguna operación del backend."
     }
+  },
+  "artifacts": {
+    "intro": "Salidas versionadas que los agentes producen en una ejecución del flujo de trabajo. Cada versión es inmutable una vez finalizada.",
+    "simulationNotice": "Todo en esta página son datos simulados locales. Nada aquí ejecuta una operación real.",
+    "loadError": "No se pudieron cargar los artefactos",
+    "caption": "Versiones de artefactos, de la más reciente a la más antigua",
+    "versions": "{{count}} versiones",
+    "count": {
+      "one": "{{count}} versión de artefacto",
+      "other": "{{count}} versiones de artefacto"
+    },
+    "empty": {
+      "title": "Aún no hay artefactos",
+      "body": "Los artefactos se crean cuando un agente termina un paso en una ejecución del flujo de trabajo, por ejemplo un informe de triaje o un plan de implementación.",
+      "action": "Ver ejecuciones del flujo de trabajo"
+    },
+    "noResults": {
+      "title": "Ningún artefacto coincide con estos filtros",
+      "body": "Prueba con otro proyecto, esquema o ejecución del flujo de trabajo."
+    },
+    "filters": {
+      "label": "Filtrar artefactos",
+      "project": "Proyecto",
+      "schema": "Esquema",
+      "run": "Ejecución del flujo de trabajo",
+      "allProjects": "Todos los proyectos",
+      "allSchemas": "Todos los esquemas",
+      "allRuns": "Todas las ejecuciones",
+      "clear": "Borrar filtros"
+    },
+    "columns": {
+      "schema": "Esquema",
+      "task": "Tarea",
+      "run": "Ejecución del flujo de trabajo",
+      "role": "Rol del agente",
+      "created": "Creado",
+      "hash": "Hash del contenido"
+    },
+    "detail": {
+      "back": "Todos los artefactos",
+      "notFound": "No se pudo encontrar este artefacto",
+      "loadError": "No se pudo cargar este artefacto",
+      "subtitle": "Artefacto de la tarea {{task}}: {{title}}",
+      "version": "Versión",
+      "latest": "(más reciente)",
+      "hash": "Hash del contenido",
+      "copy": "Copiar",
+      "copied": "Hash del contenido copiado al portapapeles.",
+      "copyFailed": "No se pudo copiar el hash del contenido. Selecciónalo en la página.",
+      "immutable": "Inmutable una vez finalizado",
+      "finalized": "Finalizado",
+      "exportJson": "Exportar JSON",
+      "exportMarkdown": "Exportar Markdown",
+      "exported": "{{name}} exportado.",
+      "content": "Contenido del artefacto",
+      "views": "Vistas del artefacto",
+      "structuredLabel": "JSON estructurado, con números de línea",
+      "markdownLabel": "Código fuente Markdown, con números de línea",
+      "tabs": {
+        "structured": "Estructurado",
+        "markdown": "Texto Markdown",
+        "diff": "Diferencias"
+      },
+      "diff": {
+        "single": "Este artefacto tiene una sola versión, así que todavía no hay nada que comparar. Se crea una nueva versión cuando un agente revisa la salida.",
+        "compare": "Comparar v{{version}} con",
+        "format": "Formato",
+        "markdown": "Código fuente Markdown",
+        "structured": "JSON estructurado",
+        "added": "+{{count}} añadidas",
+        "removed": "−{{count}} eliminadas",
+        "unchanged": "{{count}} sin cambios",
+        "label": "Diff de la v{{from}} a la v{{to}}. El signo más marca las líneas añadidas y el signo menos marca las eliminadas.",
+        "addedLine": "Añadida:",
+        "removedLine": "Eliminada:"
+      },
+      "provenance": {
+        "heading": "Procedencia",
+        "agentRun": "Ejecución del agente que lo generó",
+        "run": "Ejecución del flujo de trabajo",
+        "task": "Tarea",
+        "sources": "Artefactos de origen",
+        "noSources": "Ninguno. Este es el primer paso de la ejecución.",
+        "commit": "SHA del commit",
+        "noCommit": "ninguno",
+        "created": "Creado el"
+      }
+    }
   }
 }
