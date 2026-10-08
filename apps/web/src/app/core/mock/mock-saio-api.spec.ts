@@ -591,6 +591,78 @@ describe('MockSaioApi', () => {
     });
   });
 
+  describe('audit', () => {
+    it('lists events newest first, each with an actor and a correlation id', async () => {
+      const events = await api('team-admin').listAuditEvents();
+      expect(events.length).toBeGreaterThan(0);
+      const dates = events.map((e) => e.occurred_at);
+      expect(dates).toEqual([...dates].sort().reverse());
+      expect(new Set(events.map((e) => e.id)).size).toBe(events.length);
+      expect(events.every((e) => e.actor.label && e.correlation_id)).toBe(true);
+      expect(new Set(events.map((e) => e.actor.kind))).toEqual(new Set(['user', 'agent', 'system']));
+      expect(new Set(events.map((e) => e.result))).toEqual(new Set(['success', 'denied', 'failure']));
+    });
+
+    it('never carries a redacted value', async () => {
+      const events = await api('team-admin').listAuditEvents();
+      const redacted = events.flatMap((e) => e.details).filter((d) => d.redacted);
+      expect(redacted.length).toBeGreaterThan(0);
+      expect(redacted.every((d) => d.value === null)).toBe(true);
+    });
+
+    it('shows a Developer only their own projects, and organization-level events only to Owners and Admins', async () => {
+      const all = await api('team-admin').listAuditEvents();
+      expect(all.some((e) => e.project_id === null)).toBe(true);
+
+      const visible = await api('team-developer').listAuditEvents();
+      expect(visible.length).toBeGreaterThan(0);
+      expect(visible.length).toBeLessThan(all.length);
+      expect(visible.some((e) => e.project_id === null || e.project_id === 'p-cobalt')).toBe(false);
+    });
+
+    it('refuses a Viewer, who has no audit.read anywhere', async () => {
+      expect((await rejection(api('team-viewer').listAuditEvents())).code).toBe('PERMISSION_DENIED');
+    });
+
+    it('is empty in the empty scenario', async () => {
+      expect(await api('empty').listAuditEvents()).toEqual([]);
+    });
+
+    it('records a decision, a grant change and a run command as new events at the top', async () => {
+      const mock = api('team-admin');
+      const before = (await mock.listAuditEvents()).length;
+
+      const pending = (await mock.listApprovals()).find((a) => a.status === 'pending')!;
+      await mock.approve(pending.id);
+      await mock.setApprovalGrant('p-beacon', 'u-senior', true);
+      await mock.controlWorkflowRun('r-6', 'pause');
+
+      const events = await mock.listAuditEvents();
+      expect(events.length).toBe(before + 3);
+      expect(events.slice(0, 3).map((e) => e.action).sort()).toEqual([
+        'approval.approved',
+        'approval_grant.changed',
+        'workflow_run.paused',
+      ]);
+      expect(events[0].actor).toEqual({ kind: 'user', id: 'u-admin', label: 'Adam Admin' });
+      expect(new Set(events.map((e) => e.id)).size).toBe(events.length);
+    });
+
+    it('records nothing when a grant does not change or a call is refused', async () => {
+      const mock = api('team-developer');
+      const before = (await mock.listAuditEvents()).length;
+      await rejection(mock.setApprovalGrant('p-atlas', 'u-junior', true));
+      const pending = (await mock.listApprovals()).find((a) => a.status === 'pending')!;
+      await rejection(mock.approve(pending.id));
+      expect((await mock.listAuditEvents()).length).toBe(before);
+
+      const admin = api('team-admin');
+      const count = (await admin.listAuditEvents()).length;
+      await admin.setApprovalGrant('p-atlas', 'u-senior', true);
+      expect((await admin.listAuditEvents()).length).toBe(count);
+    });
+  });
+
   it('never resolves data calls in the loading scenario', async () => {
     const mock = api('loading');
     const outcome = await Promise.race([

@@ -5,6 +5,7 @@ import {
   Approval,
   Artifact,
   ArtifactDetail,
+  AuditEvent,
   Model,
   Project,
   Provider,
@@ -119,6 +120,12 @@ export abstract class SaioApi {
   abstract listArtifacts(): Promise<Artifact[]>;
   /** GET /artifacts/{id}: one version with its structured content and Markdown view. */
   abstract getArtifact(id: string): Promise<ArtifactDetail>;
+  /**
+   * GET /audit, newest first, limited to what the actor may read. Needs `audit.read`: Owners and Admins
+   * read everything, Developers and Reviewers only their own projects, Viewers get PERMISSION_DENIED.
+   * ponytail: no paging or server-side filters; step 2 decides the cursor and filter contract.
+   */
+  abstract listAuditEvents(): Promise<AuditEvent[]>;
   /** POST /workflow-runs/{id}/pause|resume|cancel. */
   abstract controlWorkflowRun(id: string, command: WorkflowRunCommand): Promise<WorkflowRunDetail>;
 }

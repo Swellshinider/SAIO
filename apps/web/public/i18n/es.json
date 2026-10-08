@@ -167,6 +167,7 @@
     "loadError": "No se pudieron cargar los proyectos",
     "myRole": "Mi rol: {{role}}",
     "viewTasks": "Ver tareas",
+    "viewAudit": "Ver auditoría",
     "viewTasksFor": "Ver tareas de {{name}}",
     "actions": {
       "new": "Nuevo proyecto",
@@ -496,6 +497,7 @@
     "simulationNotice": "Los comandos de esta página son simulados. Solo modifican datos simulados locales y no ejecutan ninguna operación real.",
     "back": "Todas las ejecuciones del flujo de trabajo",
     "runTitle": "Ejecución del flujo de trabajo {{id}}",
+    "viewAudit": "Ver auditoría",
     "empty": {
       "title": "Ninguna ejecución del flujo de trabajo",
       "body": "No existe ninguna ejecución del flujo de trabajo en los proyectos que puedes ver."
@@ -1459,6 +1461,86 @@
         "noCommit": "ninguno",
         "created": "Creado el"
       }
+    }
+  },
+  "audit": {
+    "intro": "Quién hizo qué, sobre qué objeto y si estaba permitido. Aquí se registran las acciones de personas, agentes y del sistema.",
+    "appendOnly": "Registro de solo adición. Nadie puede editar ni eliminar un evento de auditoría, y esta página no tiene esas acciones. Los valores de los secretos siempre se ocultan.",
+    "simulationNotice": "Todo en esta página son datos simulados locales. Los ids de evento, los ids de correlación y los valores ocultados son ejemplos. Aprobar, rechazar, pausar o cambiar un permiso en esta simulación añade un evento aquí.",
+    "scopeHint": "Se muestran solo los eventos de tus proyectos. Los eventos a nivel de organización son visibles para Propietarios y Administradores.",
+    "loadError": "No se pudo cargar el registro de auditoría",
+    "noAccess": {
+      "title": "No puedes leer el registro de auditoría",
+      "body": "Leer eventos de auditoría requiere el permiso audit.read en un proyecto. Pídeselo a un Propietario o Administrador si lo necesitas."
+    },
+    "caption": "Eventos de auditoría, del más reciente al más antiguo",
+    "count": {
+      "one": "{{count}} evento",
+      "other": "{{count}} eventos"
+    },
+    "empty": {
+      "title": "Aún no se ha auditado nada",
+      "body": "Los eventos aparecen aquí a medida que actúan personas, agentes y el sistema: iniciar ejecuciones, decidir aprobaciones, cambiar ajustes."
+    },
+    "noResults": {
+      "title": "Ningún evento de auditoría coincide con estos filtros",
+      "body": "Cambia o borra los filtros para ver más eventos."
+    },
+    "filters": {
+      "label": "Filtrar eventos de auditoría",
+      "search": "Buscar",
+      "project": "Proyecto",
+      "allProjects": "Todos los proyectos",
+      "organization": "Organización (sin proyecto)",
+      "actor": "Autor",
+      "allActors": "Todos los autores",
+      "result": "Resultado",
+      "allResults": "Todos los resultados",
+      "run": "Ejecución del flujo de trabajo",
+      "allRuns": "Todas las ejecuciones",
+      "clear": "Borrar filtros"
+    },
+    "columns": {
+      "time": "Hora",
+      "actor": "Autor",
+      "action": "Acción",
+      "target": "Objeto",
+      "project": "Proyecto",
+      "result": "Resultado"
+    },
+    "actorKind": {
+      "user": "Persona",
+      "agent": "Agente",
+      "system": "Sistema"
+    },
+    "result": {
+      "success": "Éxito",
+      "denied": "Denegado",
+      "failure": "Fallo"
+    },
+    "you": "tú",
+    "organization": "Organización",
+    "detail": {
+      "heading": "Evento de auditoría",
+      "close": "Cerrar",
+      "time": "Hora",
+      "actor": "Autor",
+      "result": "Resultado",
+      "reason": "Motivo",
+      "permission": "Permiso comprobado",
+      "noPermission": "Ninguno (no es una acción de una persona)",
+      "target": "Objeto",
+      "project": "Proyecto",
+      "task": "Tarea",
+      "run": "Ejecución del flujo de trabajo",
+      "agentRun": "Ejecución del agente",
+      "model": "Modelo",
+      "correlation": "Id de correlación",
+      "none": "Ninguno",
+      "details": "Detalles",
+      "noDetails": "No se registraron más detalles.",
+      "redacted": "[ocultado]",
+      "redactedLabel": "Valor ocultado"
     }
   }
 }

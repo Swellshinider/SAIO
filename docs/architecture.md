@@ -530,6 +530,18 @@ Both calls are limited to projects the actor can read, and an artifact elsewhere
 `NOT_FOUND`. The Artifacts area derives a version diff and the JSON and Markdown exports
 from the detail, so those need no endpoint of their own.
 
+It also uses `/audit` for `listAuditEvents` (`GET /audit`), newest first. An event names the
+actor (person, agent or system, with the name recorded at the time), the action, the target,
+the result (`success`, `denied` or `failure`), the permission that was checked, the reason,
+and the task, workflow run, agent run, model and correlation id it belongs to. Sensitive
+details are redacted by the backend: the value is absent and `redacted` is true. The log is
+append-only, so there is no endpoint to change or delete an event. Reading needs
+`audit.read`: Owners and Admins read the whole log, including events with no project;
+Developers and Reviewers read the events of their own projects; a Viewer answers
+`PERMISSION_DENIED`. The Step 1 mock filters in the browser and records an event when a
+simulated approval decision, approval-grant change or run command succeeds; paging and
+server-side filters are decided with the contracts at step 2.
+
 ## Frontend
 
 Angular and TypeScript. The UI is a control and observability surface and holds no

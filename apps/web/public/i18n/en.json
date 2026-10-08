@@ -167,6 +167,7 @@
     "loadError": "Projects could not be loaded",
     "myRole": "My role: {{role}}",
     "viewTasks": "View tasks",
+    "viewAudit": "View audit",
     "viewTasksFor": "View tasks for {{name}}",
     "actions": {
       "new": "New project",
@@ -496,6 +497,7 @@
     "simulationNotice": "Commands on this page are simulated. They change local mock data only and do not run any real operation.",
     "back": "All workflow runs",
     "runTitle": "Workflow run {{id}}",
+    "viewAudit": "View audit",
     "empty": {
       "title": "No workflow runs",
       "body": "No workflow run exists in the projects you can see."
@@ -1459,6 +1461,86 @@
         "noCommit": "none",
         "created": "Created at"
       }
+    }
+  },
+  "audit": {
+    "intro": "Who did what, to which target, and whether it was allowed. Actions by people, agents and the system are recorded here.",
+    "appendOnly": "Append-only log. Nobody can edit or delete an audit event, and this page has no such actions. Secret values are always redacted.",
+    "simulationNotice": "Everything on this page is simulated local mock data. Event ids, correlation ids and redacted values are samples. Approving, rejecting, pausing or changing a grant in this simulation adds an event here.",
+    "scopeHint": "Showing events of your projects only. Organization-level events are visible to Owners and Admins.",
+    "loadError": "The audit log could not be loaded",
+    "noAccess": {
+      "title": "You cannot read the audit log",
+      "body": "Reading audit events needs the audit.read permission on a project. Ask an Owner or Admin if you need it."
+    },
+    "caption": "Audit events, newest first",
+    "count": {
+      "one": "{{count}} event",
+      "other": "{{count}} events"
+    },
+    "empty": {
+      "title": "Nothing has been audited yet",
+      "body": "Events appear here as people, agents and the system act: starting runs, deciding approvals, changing settings."
+    },
+    "noResults": {
+      "title": "No audit events match these filters",
+      "body": "Change or clear the filters to see more events."
+    },
+    "filters": {
+      "label": "Filter audit events",
+      "search": "Search",
+      "project": "Project",
+      "allProjects": "All projects",
+      "organization": "Organization (no project)",
+      "actor": "Actor",
+      "allActors": "All actors",
+      "result": "Result",
+      "allResults": "All results",
+      "run": "Workflow run",
+      "allRuns": "All runs",
+      "clear": "Clear filters"
+    },
+    "columns": {
+      "time": "Time",
+      "actor": "Actor",
+      "action": "Action",
+      "target": "Target",
+      "project": "Project",
+      "result": "Result"
+    },
+    "actorKind": {
+      "user": "Person",
+      "agent": "Agent",
+      "system": "System"
+    },
+    "result": {
+      "success": "Success",
+      "denied": "Denied",
+      "failure": "Failure"
+    },
+    "you": "you",
+    "organization": "Organization",
+    "detail": {
+      "heading": "Audit event",
+      "close": "Close",
+      "time": "Time",
+      "actor": "Actor",
+      "result": "Result",
+      "reason": "Reason",
+      "permission": "Permission checked",
+      "noPermission": "None (not a person's action)",
+      "target": "Target",
+      "project": "Project",
+      "task": "Task",
+      "run": "Workflow run",
+      "agentRun": "Agent run",
+      "model": "Model",
+      "correlation": "Correlation id",
+      "none": "None",
+      "details": "Details",
+      "noDetails": "No further details were recorded.",
+      "redacted": "[redacted]",
+      "redactedLabel": "Value redacted"
     }
   }
 }

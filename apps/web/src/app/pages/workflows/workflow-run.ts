@@ -182,6 +182,11 @@ export class WorkflowRunPage {
     }
   }
 
+  protected readonly canAudit = computed(() => {
+    const run = this.detail();
+    return this.session.hasValue() && run !== undefined && hasPermission(this.session.value(), 'audit.read', run.project_id);
+  });
+
   private allowed(permission: 'workflow.execute' | 'workflow.cancel'): boolean {
     const run = this.detail();
     return this.session.hasValue() && run !== undefined && hasPermission(this.session.value(), permission, run.project_id);

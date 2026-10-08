@@ -7,6 +7,7 @@ import {
   Artifact,
   ArtifactDetail,
   ApiError,
+  AuditEvent,
   ApiErrorCode,
   Model,
   Project,
@@ -31,6 +32,7 @@ import {
 import { hasErrors, validateFlow } from '../flow/flow-validation';
 import { hasPermission } from '../permissions';
 import { SaioApi, ScenarioId, SimulationInfo } from '../saio-api';
+import { approvalDecided, grantChanged } from './audit';
 import { buildScenario, eventType, run as buildRun, ScenarioData } from './scenarios';
 
 const STORAGE_KEY = 'saio.mock.scenario';
@@ -324,7 +326,13 @@ export class MockSaioApi extends SaioApi {
       // The switch exists only for Developers; every other role has its fixed permissions.
       if (target.role !== 'developer') throw apiError('CONFLICT');
 
-      target.approval_grant_enabled = enabled;
+      if (target.approval_grant_enabled !== enabled) {
+        target.approval_grant_enabled = enabled;
+        const { user } = session;
+        this.record(
+          grantChanged(session.organization.id, target, { id: user.id, label: user.display_name }, new Date().toISOString()),
+        );
+      }
       return structuredClone(target);
     });
   }
@@ -485,6 +493,24 @@ export class MockSaioApi extends SaioApi {
         correlation_id,
       });
       run.events.push({ id: `ev-${run.id}-${run.events.length}`, type: eventType(next), occurred_at, agent_run_id: null });
+      const { user } = this.data.session;
+      this.record({
+        organization_id: run.organization_id,
+        project_id: run.project_id,
+        actor: { kind: 'user', id: user.id, label: user.display_name },
+        action: `workflow_run.${next.toLowerCase()}`,
+        result: 'success',
+        occurred_at,
+        target: { kind: 'workflow_run', id: run.id, label: run.id },
+        permission,
+        reason: null,
+        task_id: run.task_id,
+        workflow_run_id: run.id,
+        agent_run_id: null,
+        model: null,
+        correlation_id,
+        details: [{ key: 'previous_state', value: run.state, redacted: false }],
+      });
       run.state = next;
       run.updated_at = occurred_at;
       return structuredClone(run);
@@ -502,6 +528,20 @@ export class MockSaioApi extends SaioApi {
         })
         .sort((a, b) => b.created_at.localeCompare(a.created_at)),
     );
+  }
+
+  listAuditEvents(): Promise<AuditEvent[]> {
+    return this.respond(() => {
+      const { session, projects } = this.data;
+      // Without a project id, `audit.read` holds only for Owners and Admins: they alone read organization-level events.
+      const orgWide = hasPermission(session, 'audit.read');
+      if (!orgWide && !projects.some((p) => hasPermission(session, 'audit.read', p.id))) {
+        throw apiError('PERMISSION_DENIED');
+      }
+      return structuredClone(
+        this.data.audit.filter((e) => (e.project_id === null ? orgWide : hasPermission(session, 'audit.read', e.project_id))),
+      );
+    });
   }
 
   getArtifact(id: string): Promise<ArtifactDetail> {
@@ -592,8 +632,16 @@ export class MockSaioApi extends SaioApi {
       approval.decided_by_user_id = session.user.id;
       approval.decided_at = new Date().toISOString();
       approval.decision_reason = reason;
+      const run = this.data.runs.find((r) => r.id === approval.workflow_run_id);
+      this.record({ ...approvalDecided(approval, session.user.display_name), task_id: run?.task_id ?? null });
       return structuredClone(approval);
     });
+  }
+
+  /** Appends to the log. Nothing edits or removes an event. */
+  private record(draft: Omit<AuditEvent, 'id'>): void {
+    const id = `evt-${String(this.data.audit.length + 1).padStart(4, '0')}`;
+    this.data.audit.unshift({ ...draft, id });
   }
 
   /** Records visible to the session: the mock's stand-in for backend tenancy checks. */

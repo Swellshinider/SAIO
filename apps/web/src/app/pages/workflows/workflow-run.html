@@ -28,6 +28,9 @@
         <span class="badge badge--{{ tone(run.state) }}">
           {{ 'workflows.states.' + run.state | transloco }}
         </span>
+        @if (canAudit()) {
+          <a routerLink="/audit" [queryParams]="{ run: run.id }">{{ 'workflows.viewAudit' | transloco }}</a>
+        }
       </header>
 
       <dl class="run__details">

@@ -10,6 +10,7 @@ const BUILT: Partial<Record<string, Loader>> = {
   agents: () => import('./pages/agents/agents').then((m) => m.Agents),
   approvals: () => import('./pages/approvals/approvals').then((m) => m.Approvals),
   artifacts: () => import('./pages/artifacts/artifacts').then((m) => m.Artifacts),
+  audit: () => import('./pages/audit/audit').then((m) => m.Audit),
   dashboard: () => import('./pages/dashboard/dashboard').then((m) => m.Dashboard),
   projects: () => import('./pages/projects/projects').then((m) => m.Projects),
   providers: () => import('./pages/providers/providers').then((m) => m.Providers),

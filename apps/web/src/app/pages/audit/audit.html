@@ -1,0 +1,310 @@
+<section class="audit">
+  <header class="audit__header">
+    <h1>{{ 'nav.audit' | transloco }}</h1>
+    <p>{{ 'audit.intro' | transloco }}</p>
+  </header>
+
+  <p class="info" role="note">{{ 'audit.appendOnly' | transloco }}</p>
+  @if (simulated) {
+    <p class="notice">{{ 'audit.simulationNotice' | transloco }}</p>
+  }
+
+  @switch (state()) {
+    @case ('loading') {
+      <p class="state" role="status">{{ 'common.loading' | transloco }}</p>
+      <div class="skeletons" aria-hidden="true">
+        <div class="skeleton"></div>
+        <div class="skeleton"></div>
+        <div class="skeleton"></div>
+        <div class="skeleton"></div>
+      </div>
+    }
+    @case ('denied') {
+      <div class="state state--error" role="alert">
+        <h2>{{ 'audit.noAccess.title' | transloco }}</h2>
+        <p>{{ 'audit.noAccess.body' | transloco }}</p>
+      </div>
+    }
+    @case ('error') {
+      <div class="state state--error" role="alert">
+        <h2>{{ 'audit.loadError' | transloco }}</h2>
+        <p>
+          {{ 'errors.' + (loadError()?.code ?? 'INTERNAL_ERROR') | transloco }}
+          @if (loadError(); as error) {
+            <span class="state__reference">
+              {{ 'errors.reference' | transloco: { id: error.correlation_id } }}
+            </span>
+          }
+        </p>
+        <button type="button" class="saio-button" (click)="retry()">
+          {{ 'common.retry' | transloco }}
+        </button>
+      </div>
+    }
+    @case ('empty') {
+      <div class="state">
+        <h2>{{ 'audit.empty.title' | transloco }}</h2>
+        <p>{{ 'audit.empty.body' | transloco }}</p>
+      </div>
+    }
+    @case ('ready') {
+      @if (scoped()) {
+        <p class="hint" role="note">{{ 'audit.scopeHint' | transloco }}</p>
+      }
+      <div class="toolbar" role="search" [attr.aria-label]="'audit.filters.label' | transloco">
+        <label class="field">
+          <span>{{ 'audit.filters.search' | transloco }}</span>
+          <input
+            #search
+            type="search"
+            class="control"
+            [value]="q() ?? ''"
+            (input)="setFilter('q', search.value)"
+          />
+        </label>
+        <label class="field">
+          <span>{{ 'audit.filters.project' | transloco }}</span>
+          <select #projectFilter class="control" (change)="setFilter('project', projectFilter.value)">
+            <option value="" [selected]="!project()">{{ 'audit.filters.allProjects' | transloco }}</option>
+            @for (p of projectOptions(); track p.id) {
+              <option [value]="p.id" [selected]="project() === p.id">{{ p.name }}</option>
+            }
+            @if (hasOrganizationEvents()) {
+              <option [value]="organization" [selected]="project() === organization">
+                {{ 'audit.filters.organization' | transloco }}
+              </option>
+            }
+          </select>
+        </label>
+        <label class="field">
+          <span>{{ 'audit.filters.actor' | transloco }}</span>
+          <select #actorFilter class="control" (change)="setFilter('actor', actorFilter.value)">
+            <option value="" [selected]="!actor()">{{ 'audit.filters.allActors' | transloco }}</option>
+            @for (k of actorKinds; track k) {
+              <option [value]="k" [selected]="actor() === k">{{ 'audit.actorKind.' + k | transloco }}</option>
+            }
+          </select>
+        </label>
+        <label class="field">
+          <span>{{ 'audit.filters.result' | transloco }}</span>
+          <select #resultFilter class="control" (change)="setFilter('result', resultFilter.value)">
+            <option value="" [selected]="!result()">{{ 'audit.filters.allResults' | transloco }}</option>
+            @for (r of results; track r) {
+              <option [value]="r" [selected]="result() === r">{{ 'audit.result.' + r | transloco }}</option>
+            }
+          </select>
+        </label>
+        <label class="field">
+          <span>{{ 'audit.filters.run' | transloco }}</span>
+          <select #runFilter class="control" (change)="setFilter('run', runFilter.value)">
+            <option value="" [selected]="!run()">{{ 'audit.filters.allRuns' | transloco }}</option>
+            @for (r of runOptions(); track r) {
+              <option [value]="r" [selected]="run() === r">{{ r }}</option>
+            }
+          </select>
+        </label>
+        <button type="button" class="saio-button" [disabled]="!filtered()" (click)="clearFilters()">
+          {{ 'audit.filters.clear' | transloco }}
+        </button>
+        <p class="count" role="status">
+          {{ 'audit.count.' + (rows().length === 1 ? 'one' : 'other') | transloco: { count: rows().length } }}
+        </p>
+      </div>
+
+      @if (rows().length > 0) {
+        <div class="table-wrap">
+          <table class="table">
+            <caption class="visually-hidden">{{ 'audit.caption' | transloco }}</caption>
+            <thead>
+              <tr>
+                <th scope="col">{{ 'audit.columns.time' | transloco }}</th>
+                <th scope="col">{{ 'audit.columns.actor' | transloco }}</th>
+                <th scope="col">{{ 'audit.columns.action' | transloco }}</th>
+                <th scope="col">{{ 'audit.columns.target' | transloco }}</th>
+                <th scope="col">{{ 'audit.columns.project' | transloco }}</th>
+                <th scope="col">{{ 'audit.columns.result' | transloco }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (e of rows(); track e.id) {
+                <tr class="row" (click)="open($event, e.id)">
+                  <td [attr.data-label]="'audit.columns.time' | transloco">
+                    <time [attr.datetime]="e.occurred_at">{{ dateTime(e.occurred_at) }}</time>
+                  </td>
+                  <td [attr.data-label]="'audit.columns.actor' | transloco">
+                    <span class="actor">
+                      <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path [attr.d]="actorIcon[e.actor.kind]" /></svg>
+                      <span class="actor__text">
+                        <span class="actor__name">
+                          {{ e.actor.label }}
+                          @if (e.actor.kind === 'user' && isSelf(e.actor.id)) {
+                            <span class="badge badge--neutral">{{ 'audit.you' | transloco }}</span>
+                          }
+                        </span>
+                        <span class="help">{{ 'audit.actorKind.' + e.actor.kind | transloco }}</span>
+                      </span>
+                    </span>
+                  </td>
+                  <th scope="row" [attr.data-label]="'audit.columns.action' | transloco">
+                    <a
+                      class="action"
+                      routerLink="/audit"
+                      [queryParams]="{ event: e.id }"
+                      queryParamsHandling="merge"
+                    >{{ e.action }}</a>
+                  </th>
+                  <td [attr.data-label]="'audit.columns.target' | transloco">
+                    @if (e.target; as target) {
+                      {{ target.label }}
+                      <div class="help">{{ target.kind }}</div>
+                    } @else {
+                      <span class="help">{{ 'audit.detail.none' | transloco }}</span>
+                    }
+                  </td>
+                  <td [attr.data-label]="'audit.columns.project' | transloco">
+                    {{ projectName(e.project_id) ?? ('audit.organization' | transloco) }}
+                  </td>
+                  <td [attr.data-label]="'audit.columns.result' | transloco">
+                    <span [class]="'badge badge--' + resultTone[e.result]">
+                      <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path [attr.d]="resultIcon[e.result]" /></svg>
+                      {{ 'audit.result.' + e.result | transloco }}
+                    </span>
+                  </td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        </div>
+      } @else {
+        <div class="state">
+          <h2>{{ 'audit.noResults.title' | transloco }}</h2>
+          <p>{{ 'audit.noResults.body' | transloco }}</p>
+          <button type="button" class="saio-button" (click)="clearFilters()">
+            {{ 'audit.filters.clear' | transloco }}
+          </button>
+        </div>
+      }
+    }
+  }
+</section>
+
+@if (selected(); as e) {
+  <div class="drawer">
+    <button
+      type="button"
+      class="drawer__scrim"
+      tabindex="-1"
+      [attr.aria-label]="'audit.detail.close' | transloco"
+      (click)="closeDetail()"
+    ></button>
+    <div
+      class="drawer__panel"
+      role="dialog"
+      aria-modal="true"
+      cdkTrapFocus
+      [cdkTrapFocusAutoCapture]="true"
+      [attr.aria-label]="'audit.detail.heading' | transloco"
+      (keydown.escape)="closeDetail()"
+    >
+      <div class="drawer__bar">
+        <h2 class="drawer__title">{{ e.id }}</h2>
+        <button type="button" class="saio-button" (click)="closeDetail()">
+          {{ 'audit.detail.close' | transloco }}
+        </button>
+      </div>
+      <div class="drawer__body">
+        <dl class="kv">
+          <dt>{{ 'audit.columns.action' | transloco }}</dt>
+          <dd><code>{{ e.action }}</code></dd>
+          <dt>{{ 'audit.detail.result' | transloco }}</dt>
+          <dd>
+            <span [class]="'badge badge--' + resultTone[e.result]">
+              <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path [attr.d]="resultIcon[e.result]" /></svg>
+              {{ 'audit.result.' + e.result | transloco }}
+            </span>
+          </dd>
+          <dt>{{ 'audit.detail.time' | transloco }}</dt>
+          <dd><time [attr.datetime]="e.occurred_at">{{ dateTime(e.occurred_at) }}</time></dd>
+          <dt>{{ 'audit.detail.actor' | transloco }}</dt>
+          <dd>
+            {{ e.actor.label }}
+            @if (e.actor.kind === 'user' && isSelf(e.actor.id)) {
+              <span class="badge badge--neutral">{{ 'audit.you' | transloco }}</span>
+            }
+            <span class="help">({{ 'audit.actorKind.' + e.actor.kind | transloco }})</span>
+          </dd>
+          <dt>{{ 'audit.detail.reason' | transloco }}</dt>
+          <dd>{{ e.reason ?? ('audit.detail.none' | transloco) }}</dd>
+          <dt>{{ 'audit.detail.permission' | transloco }}</dt>
+          <dd>
+            @if (e.permission) {
+              <code>{{ e.permission }}</code>
+            } @else {
+              {{ 'audit.detail.noPermission' | transloco }}
+            }
+          </dd>
+          <dt>{{ 'audit.detail.target' | transloco }}</dt>
+          <dd>
+            @if (e.target; as target) {
+              {{ target.label }} <span class="help">({{ target.kind }})</span>
+            } @else {
+              {{ 'audit.detail.none' | transloco }}
+            }
+          </dd>
+          <dt>{{ 'audit.detail.project' | transloco }}</dt>
+          <dd>{{ projectName(e.project_id) ?? ('audit.organization' | transloco) }}</dd>
+          <dt>{{ 'audit.detail.task' | transloco }}</dt>
+          <dd>
+            @if (e.task_id) {
+              <a routerLink="/tasks" [queryParams]="{ task: e.task_id }">{{ e.task_id }}</a>
+            } @else {
+              {{ 'audit.detail.none' | transloco }}
+            }
+          </dd>
+          <dt>{{ 'audit.detail.run' | transloco }}</dt>
+          <dd>
+            @if (e.workflow_run_id) {
+              <a [routerLink]="['/workflows', e.workflow_run_id]">{{ e.workflow_run_id }}</a>
+            } @else {
+              {{ 'audit.detail.none' | transloco }}
+            }
+          </dd>
+          <dt>{{ 'audit.detail.agentRun' | transloco }}</dt>
+          <dd>
+            @if (e.agent_run_id) {
+              <code>{{ e.agent_run_id }}</code>
+            } @else {
+              {{ 'audit.detail.none' | transloco }}
+            }
+          </dd>
+          <dt>{{ 'audit.detail.model' | transloco }}</dt>
+          <dd>{{ e.model ?? ('audit.detail.none' | transloco) }}</dd>
+          <dt>{{ 'audit.detail.correlation' | transloco }}</dt>
+          <dd><code class="select-all">{{ e.correlation_id }}</code></dd>
+        </dl>
+
+        <h3>{{ 'audit.detail.details' | transloco }}</h3>
+        @if (e.details.length > 0) {
+          <dl class="kv">
+            @for (d of e.details; track d.key) {
+              <dt><code>{{ d.key }}</code></dt>
+              <dd>
+                @if (d.redacted) {
+                  <span class="redacted">
+                    <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path [attr.d]="icons.lock" /></svg>
+                    {{ 'audit.detail.redacted' | transloco }}
+                    <span class="visually-hidden">{{ 'audit.detail.redactedLabel' | transloco }}</span>
+                  </span>
+                } @else {
+                  {{ d.value }}
+                }
+              </dd>
+            }
+          </dl>
+        } @else {
+          <p class="help">{{ 'audit.detail.noDetails' | transloco }}</p>
+        }
+      </div>
+    </div>
+  </div>
+}
