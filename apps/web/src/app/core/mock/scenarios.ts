@@ -13,8 +13,10 @@ import {
   ContextBreakdown,
   FlowNode,
   FlowSettings,
+  Model,
   Organization,
   Project,
+  Provider,
   ProjectMember,
   ProjectMemberDetail,
   ProviderAuthMethod,
@@ -52,6 +54,10 @@ export interface ScenarioData {
   agents: AgentProfile[];
   /** Organization-level workflow definitions. */
   flows: WorkflowDefinition[];
+  /** Organization-level provider connections. Names match `model_policy.provider` on the profiles. */
+  providers: Provider[];
+  /** The model registry across providers. */
+  models: Model[];
 }
 
 const TEAM_ORG: Organization = { id: 'org-acme', name: 'Acme Engineering' };
@@ -1018,6 +1024,52 @@ function workflowDefinitions(actor: string, withData = true): WorkflowDefinition
   return withData ? flows : flows.slice(0, 1);
 }
 
+type Diagnostics = Provider['diagnostics'];
+
+const API_DIAGNOSTICS: Diagnostics = { installed: 'not_applicable', authenticated: 'pass', reachable: 'pass', quota_ok: 'pass' };
+const CLIENT_DIAGNOSTICS: Diagnostics = { installed: 'pass', authenticated: 'pass', reachable: 'pass', quota_ok: 'pass' };
+
+/** One connection per adapter boundary in architecture.md#providers-and-models. */
+function providers(): Provider[] {
+  return [
+    { id: 'openai', name: OPENAI.provider, kind: 'api', auth_method: OPENAI.auth_method, status: 'authenticated',
+      enabled: true, secret_ref: 'secret://providers/openai/default', last_checked_at: '2026-10-07T08:12:00Z',
+      diagnostics: API_DIAGNOSTICS },
+    { id: 'anthropic', name: ANTHROPIC.provider, kind: 'api', auth_method: ANTHROPIC.auth_method, status: 'rate_limited',
+      enabled: true, secret_ref: 'secret://providers/anthropic/default', last_checked_at: '2026-10-07T08:24:00Z',
+      diagnostics: { ...API_DIAGNOSTICS, quota_ok: 'fail' } },
+    { id: 'codex', name: 'Codex (subscription)', kind: 'native_client', auth_method: 'NATIVE_SUBSCRIPTION',
+      status: 'misconfigured', enabled: true, secret_ref: null, last_checked_at: '2026-10-07T07:58:00Z',
+      diagnostics: { installed: 'pass', authenticated: 'fail', reachable: 'unknown', quota_ok: 'unknown' } },
+    { id: 'claude-code', name: SUBSCRIPTION.provider, kind: 'native_client', auth_method: SUBSCRIPTION.auth_method,
+      status: 'available', enabled: true, secret_ref: null, last_checked_at: '2026-10-07T08:20:00Z',
+      diagnostics: CLIENT_DIAGNOSTICS },
+  ];
+}
+
+const CAPS = { tools: true, structured_output: true, images: true, reasoning: false };
+
+function models(): Model[] {
+  const api = (id: string, provider_id: string, provider_model_id: string, context_limit: number, pricing: Model['pricing'],
+    capabilities: Partial<Model['capabilities']> = {}, retires_at: string | null = null): Model =>
+    ({ id, provider_id, provider_model_id, context_limit, capabilities: { ...CAPS, ...capabilities }, pricing, retires_at });
+  const price = (input_per_mtok: number, output_per_mtok: number) => ({ input_per_mtok, output_per_mtok });
+  return [
+    api('gpt-mini', 'openai', 'gpt-mini-2026-08', 1_000_000, price(0.4, 1.6)),
+    api('gpt-large', 'openai', 'gpt-large-2026-05', 400_000, price(2.5, 10), { reasoning: true }),
+    api('gpt-legacy', 'openai', 'gpt-legacy-2025-03', 128_000, price(1, 4),
+      { structured_output: false, images: false }, '2026-12-31T00:00:00Z'),
+    api('claude-opus', 'anthropic', 'claude-opus-2026-07', 200_000, price(12, 60), { reasoning: true }),
+    api('claude-sonnet', 'anthropic', 'claude-sonnet-2026-07', 200_000, price(3, 15), { reasoning: true }),
+    // A native client reports no prices, so the UI shows usage as provider-native or unknown.
+    api('claude-opus', 'claude-code', 'opus (client alias)', 200_000, null, { structured_output: false, reasoning: true }),
+    api('claude-sonnet', 'claude-code', 'sonnet (client alias)', 200_000, null,
+      { structured_output: false, reasoning: true }, '2027-01-15T00:00:00Z'),
+    api('codex-default', 'codex', 'client default', 400_000, null,
+      { structured_output: false, images: false, reasoning: true }),
+  ];
+}
+
 function team(actor: User): ScenarioData {
   return {
     session: { user: actor, organization: TEAM_ORG, memberships: MEMBERSHIPS[actor.id] ?? [] },
@@ -1029,6 +1081,8 @@ function team(actor: User): ScenarioData {
     runs: structuredClone(TEAM_RUNS),
     agents: agentProfiles('p-beacon', USERS.admin.display_name),
     flows: workflowDefinitions(USERS.admin.display_name),
+    providers: providers(),
+    models: models(),
   };
 }
 
@@ -1043,6 +1097,8 @@ function solo(withData: boolean): ScenarioData {
     runs: withData ? structuredClone(SOLO_RUNS) : [],
     agents: withData ? agentProfiles('p-solo', USERS.solo.display_name) : [],
     flows: workflowDefinitions(USERS.solo.display_name, withData),
+    providers: withData ? providers() : [],
+    models: withData ? models() : [],
   };
 }
 

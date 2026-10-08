@@ -27,9 +27,6 @@ const LOADED: readonly ResourceStatus[] = ['resolved', 'reloading', 'local'];
 /** Marks the "custom role" choice of the role select. */
 const CUSTOM = 'custom';
 
-/** Provider names the simulated backend knows. */
-const PROVIDERS = ['Anthropic API', 'OpenAI API', 'Claude Code (subscription)'];
-
 const required = (control: AbstractControl): ValidationErrors | null => (String(control.value).trim() ? null : { required: true });
 const positiveInteger = (control: AbstractControl): ValidationErrors | null =>
   Number.isInteger(control.value) && control.value >= 1 ? null : { positive: true };
@@ -64,7 +61,6 @@ export class AgentForm {
 
   protected readonly roles = [...STANDARD_AGENT_ROLES, CUSTOM];
   protected readonly custom = CUSTOM;
-  protected readonly providers = PROVIDERS;
   protected readonly networkModes: readonly NetworkMode[] = NETWORK_MODES;
   protected readonly secretsModes: readonly SecretsMode[] = SECRETS_MODES;
 
@@ -73,7 +69,15 @@ export class AgentForm {
     params: () => this.id() ?? this.from() ?? null,
     loader: ({ params }) => (params === null ? Promise.resolve(null) : this.api.getAgentProfile(params)),
   });
-  private readonly sources = [this.session, this.source];
+  private readonly providerList = resource({ loader: () => this.api.listProviders() });
+  private readonly sources = [this.session, this.source, this.providerList];
+
+  /** Enabled connections, plus the one the profile already uses so editing never blanks it. */
+  protected readonly providers = computed(() => {
+    const names = (this.providerList.hasValue() ? this.providerList.value() : []).filter((p) => p.enabled).map((p) => p.name);
+    const current = this.source.hasValue() ? this.source.value()?.model_policy.provider : undefined;
+    return current && !names.includes(current) ? [...names, current] : names;
+  });
 
   protected readonly loadError = computed(() => {
     const failed = this.sources.find((s) => s.status() === 'error');
@@ -95,7 +99,7 @@ export class AgentForm {
     description: new FormControl('', { nonNullable: true }),
     role: new FormControl('worker', { nonNullable: true }),
     customRole: new FormControl('', { nonNullable: true }),
-    provider: new FormControl(PROVIDERS[0], { nonNullable: true }),
+    provider: new FormControl('', { nonNullable: true, validators: [required] }),
     model: new FormControl('', { nonNullable: true, validators: [required] }),
     fallbacks: new FormControl('', { nonNullable: true }),
     preset: new FormControl('', { nonNullable: true }),
@@ -140,6 +144,16 @@ export class AgentForm {
     effect(() => {
       const profile = this.source.hasValue() ? this.source.value() : null;
       if (profile) untracked(() => this.fill(profile));
+    });
+
+    // A new profile starts on the first enabled connection.
+    effect(() => {
+      const [first] = this.providers();
+      if (first && !this.editing() && !this.from()) {
+        untracked(() => {
+          if (!this.form.controls.provider.value) this.form.controls.provider.setValue(first);
+        });
+      }
     });
 
     effect(() => {

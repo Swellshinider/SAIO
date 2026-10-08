@@ -114,11 +114,20 @@
           <legend>{{ 'agents.form.modelGroup' | transloco }}</legend>
           <div class="field">
             <label for="agent-provider">{{ 'agents.form.provider' | transloco }}</label>
-            <select id="agent-provider" class="control" formControlName="provider">
-              @for (p of providers; track p) {
+            <select
+              id="agent-provider"
+              class="control"
+              formControlName="provider"
+              [attr.aria-invalid]="invalid('provider')"
+              [attr.aria-describedby]="invalid('provider') ? 'agent-provider-error' : null"
+            >
+              @for (p of providers(); track p) {
                 <option [value]="p">{{ p }}</option>
               }
             </select>
+            @if (invalid('provider')) {
+              <p id="agent-provider-error" class="field__error" role="alert">{{ 'agents.form.providerRequired' | transloco }}</p>
+            }
           </div>
           <div class="field">
             <label for="agent-model">{{ 'agents.form.model' | transloco }}</label>

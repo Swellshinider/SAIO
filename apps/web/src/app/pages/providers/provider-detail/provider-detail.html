@@ -1,0 +1,206 @@
+@switch (state()) {
+  @case ('loading') {
+    <p class="state" role="status">{{ 'common.loading' | transloco }}</p>
+  }
+  @case ('error') {
+    <div class="state state--error" role="alert">
+      <h2>{{ 'providers.detail.loadError' | transloco }}</h2>
+      <p>
+        {{ 'errors.' + (loadError()?.code ?? 'INTERNAL_ERROR') | transloco }}
+        @if (loadError(); as error) {
+          <span class="state__reference">{{ 'errors.reference' | transloco: { id: error.correlation_id } }}</span>
+        }
+      </p>
+      <button type="button" class="saio-button" (click)="retry()">{{ 'common.retry' | transloco }}</button>
+    </div>
+  }
+  @case ('notFound') {
+    <div class="state state--error" role="alert">
+      <h2>{{ 'providers.detail.notFound' | transloco }}</h2>
+      <p>
+        {{ 'errors.NOT_FOUND' | transloco }}
+        @if (loadError(); as error) {
+          <span class="state__reference">{{ 'errors.reference' | transloco: { id: error.correlation_id } }}</span>
+        }
+      </p>
+      <button type="button" class="saio-button" (click)="closed.emit()">{{ 'providers.actions.close' | transloco }}</button>
+    </div>
+  }
+  @case ('ready') {
+    @let p = provider()!;
+    <div class="detail">
+      <header class="detail__head">
+        <h2>{{ p.name }}</h2>
+        <div class="tags">
+          <span class="badge badge--{{ statusTone(p.status) }}">
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path [attr.d]="statusIcon(p.status)" /></svg>
+            {{ 'providers.status.' + p.status | transloco }}
+          </span>
+          <span class="badge badge--neutral">
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+              <path [attr.d]="p.kind === 'api' ? icons.cloud : icons.terminal" />
+            </svg>
+            {{ 'providers.kind.' + p.kind | transloco }}
+          </span>
+          <span class="badge" [class.badge--warning]="billing(p) === 'api_billed'">
+            {{ 'providers.billing.' + billing(p) | transloco }}
+          </span>
+          <span class="badge" [class.badge--success]="p.enabled" [class.badge--neutral]="!p.enabled">
+            {{ 'providers.' + (p.enabled ? 'enabled' : 'disabled') | transloco }}
+          </span>
+        </div>
+        <p class="help">
+          <code>{{ p.auth_method }}</code>
+          {{ 'providers.auth.' + p.auth_method | transloco }}
+        </p>
+      </header>
+
+      @if (simulated) {
+        <p class="notice">{{ 'providers.detail.simulation' | transloco }}</p>
+      }
+
+      @if (outcome(); as done) {
+        <p class="outcome" role="status">
+          {{ 'providers.detail.outcome.' + done | transloco: { name: p.name, status: 'providers.status.' + p.status | transloco } }}
+        </p>
+      }
+      @if (actionError(); as error) {
+        <div class="state state--error" role="alert">
+          <p>
+            {{ (error.code === 'VALIDATION_FAILED' ? 'providers.detail.secret.invalid' : 'errors.' + error.code) | transloco }}
+            <span class="state__reference">{{ 'errors.reference' | transloco: { id: error.correlation_id } }}</span>
+          </p>
+        </div>
+      }
+
+      @if (!canManage()) {
+        <p class="restricted">
+          <svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path [attr.d]="icons.lock" /></svg>
+          {{ 'providers.restricted' | transloco }} {{ 'providers.detail.actionsDisabled' | transloco }}
+        </p>
+      }
+
+      <section aria-labelledby="provider-diagnostics">
+        <h3 id="provider-diagnostics">{{ 'providers.detail.diagnostics' | transloco }}</h3>
+        <ul class="checklist" [attr.aria-busy]="busy()">
+          @for (check of checks; track check) {
+            @let result = p.diagnostics[check];
+            <li class="check">
+              <span class="badge badge--{{ resultTone(result) }}">
+                <svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path [attr.d]="resultIcon(result)" /></svg>
+                {{ 'providers.results.' + result | transloco }}
+              </span>
+              <strong>{{ 'providers.checks.' + check | transloco }}</strong>
+            </li>
+          }
+        </ul>
+        <div class="row">
+          <button type="button" class="saio-button saio-button--primary" [disabled]="!canManage()" (click)="test(p)">
+            {{ 'providers.detail.test' | transloco }}
+          </button>
+          <span class="help">{{ 'providers.detail.testHelp' | transloco: { date: dateTime(p.last_checked_at) } }}</span>
+        </div>
+      </section>
+
+      <section aria-labelledby="provider-connection">
+        <h3 id="provider-connection">{{ 'providers.detail.connection' | transloco }}</h3>
+        <button
+          type="button"
+          role="switch"
+          class="switch"
+          aria-describedby="provider-enabled-help"
+          [attr.aria-checked]="p.enabled"
+          [disabled]="!canManage()"
+          (click)="toggle(p)"
+        >
+          <span class="switch__track" aria-hidden="true"></span>
+          {{ 'providers.' + (p.enabled ? 'enabled' : 'disabled') | transloco }}
+        </button>
+        <p id="provider-enabled-help" class="help">
+          {{ (p.enabled ? 'providers.detail.enabledHelp' : 'providers.detail.disabledHelp') | transloco }}
+        </p>
+      </section>
+
+      @if (p.kind === 'api') {
+        <section aria-labelledby="provider-secret">
+          <h3 id="provider-secret">{{ 'providers.detail.secret.heading' | transloco }}</h3>
+          <dl class="facts">
+            <dt>{{ 'providers.detail.secret.current' | transloco }}</dt>
+            <dd>
+              <code>{{ p.secret_ref }}</code>
+            </dd>
+          </dl>
+          <form class="field" novalidate (submit)="$event.preventDefault(); rotate(p, reference)">
+            <label for="provider-secret-ref">{{ 'providers.detail.secret.label' | transloco }}</label>
+            <input
+              #reference
+              id="provider-secret-ref"
+              class="control"
+              type="password"
+              autocomplete="off"
+              spellcheck="false"
+              [placeholder]="'secret://providers/' + p.id + '/rotated'"
+              [disabled]="!canManage()"
+              [attr.aria-invalid]="secretError() !== null"
+              [attr.aria-describedby]="secretError() ? 'provider-secret-help provider-secret-error' : 'provider-secret-help'"
+            />
+            <p id="provider-secret-help" class="help">{{ 'providers.detail.secret.help' | transloco }}</p>
+            @if (secretError(); as reason) {
+              <p id="provider-secret-error" class="field__error" role="alert">
+                {{ 'providers.detail.secret.' + (reason === 'required' ? 'required' : 'invalid') | transloco }}
+              </p>
+            }
+            <div class="row">
+              <button type="submit" class="saio-button" [disabled]="!canManage()">
+                {{ 'providers.detail.secret.rotate' | transloco }}
+              </button>
+            </div>
+          </form>
+        </section>
+      } @else {
+        <section aria-labelledby="provider-client">
+          <h3 id="provider-client">{{ 'providers.detail.client.heading' | transloco }}</h3>
+          <p class="callout">
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path [attr.d]="icons.lock" /></svg>
+            <span>
+              <strong>{{ 'providers.detail.client.never' | transloco }}</strong>
+              {{ 'providers.detail.client.neverBody' | transloco }}
+            </span>
+          </p>
+          <h4>{{ 'providers.detail.client.guidance' | transloco }}</h4>
+          <ol class="steps">
+            <li>{{ 'providers.detail.client.step1' | transloco: { name: p.name } }}</li>
+            <li>{{ 'providers.detail.client.step2' | transloco }}</li>
+            <li>{{ 'providers.detail.client.step3' | transloco }}</li>
+          </ol>
+        </section>
+      }
+
+      <section aria-labelledby="provider-billing">
+        <h3 id="provider-billing">{{ 'providers.detail.billing' | transloco }}</h3>
+        <p>{{ 'providers.billing.help.' + billing(p) | transloco }}</p>
+        <p class="callout">
+          <svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path [attr.d]="icons.lock" /></svg>
+          <span>
+            <strong>{{ 'providers.boundary.label' | transloco }}</strong>
+            {{ 'providers.boundary.' + p.kind | transloco: { name: p.name } }}
+          </span>
+        </p>
+      </section>
+
+      <section aria-labelledby="provider-used-by">
+        <h3 id="provider-used-by">{{ 'providers.detail.usedBy' | transloco }}</h3>
+        @if (usedBy().length > 0) {
+          <p class="help">{{ countKey(usedBy().length) | transloco: { count: usedBy().length } }}</p>
+          <div class="chips">
+            @for (a of usedBy(); track a.id) {
+              <a class="chip" [routerLink]="['/agents', a.id]">{{ a.name }}</a>
+            }
+          </div>
+        } @else {
+          <p class="state state--dashed">{{ 'providers.detail.usedByNone' | transloco }}</p>
+        }
+      </section>
+    </div>
+  }
+}

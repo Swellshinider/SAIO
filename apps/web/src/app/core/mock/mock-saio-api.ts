@@ -6,9 +6,12 @@ import {
   Approval,
   ApiError,
   ApiErrorCode,
+  Model,
   Project,
   ProjectInput,
   ProjectMemberDetail,
+  Provider,
+  ProviderPatch,
   Repository,
   SAIO_SOURCE,
   Session,
@@ -222,6 +225,48 @@ export class MockSaioApi extends SaioApi {
       });
       return structuredClone(flow);
     });
+  }
+
+  listProviders(): Promise<Provider[]> {
+    return this.respond(() => structuredClone(this.data.providers));
+  }
+
+  getProvider(id: string): Promise<Provider> {
+    return this.respond(() => structuredClone(this.findProvider(id)));
+  }
+
+  testProvider(id: string): Promise<Provider> {
+    return this.respond(() => {
+      const provider = this.findProvider(id);
+      if (!hasPermission(this.data.session, 'provider.manage')) throw apiError('PERMISSION_DENIED');
+
+      // Scripted: no provider is called. A failing check keeps its status, otherwise the connection is available.
+      const failing = Object.values(provider.diagnostics).includes('fail');
+      if (!failing) provider.status = 'available';
+      provider.last_checked_at = new Date().toISOString();
+      return structuredClone(provider);
+    });
+  }
+
+  updateProvider(id: string, patch: ProviderPatch): Promise<Provider> {
+    return this.respond(() => {
+      const provider = this.findProvider(id);
+      if (!hasPermission(this.data.session, 'provider.manage')) throw apiError('PERMISSION_DENIED');
+
+      if (patch.secret_ref !== undefined) {
+        // A native client signs in on its own, so it has no secret to reference.
+        if (provider.kind !== 'api') throw apiError('CONFLICT');
+        // Only a reference is accepted, so a pasted key is refused instead of stored.
+        if (!/^secret:\/\/[\w./-]+$/.test(patch.secret_ref)) throw apiError('VALIDATION_FAILED');
+        provider.secret_ref = patch.secret_ref;
+      }
+      if (patch.enabled !== undefined) provider.enabled = patch.enabled;
+      return structuredClone(provider);
+    });
+  }
+
+  listModels(): Promise<Model[]> {
+    return this.respond(() => structuredClone(this.data.models));
   }
 
   listProjects(): Promise<Project[]> {
@@ -448,6 +493,12 @@ export class MockSaioApi extends SaioApi {
     const agent = this.data.agents.find((a) => a.id === id);
     if (!agent) throw apiError('NOT_FOUND');
     return agent;
+  }
+
+  private findProvider(id: string): Provider {
+    const provider = this.data.providers.find((p) => p.id === id);
+    if (!provider) throw apiError('NOT_FOUND');
+    return provider;
   }
 
   private findWorkflowDefinition(id: string): WorkflowDefinition {

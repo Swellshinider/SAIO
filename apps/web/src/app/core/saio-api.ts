@@ -3,7 +3,10 @@ import {
   AgentProfileInput,
   AgentProfilePatch,
   Approval,
+  Model,
   Project,
+  Provider,
+  ProviderPatch,
   ProjectInput,
   ProjectMemberDetail,
   Repository,
@@ -66,6 +69,16 @@ export abstract class SaioApi {
   abstract createWorkflowDefinition(input: WorkflowDefinitionInput): Promise<WorkflowDefinition>;
   /** PUT /workflow-definitions/{id}. Creates a new version. A template answers CONFLICT. Needs `agent.manage`. */
   abstract saveWorkflowDefinition(id: string, input: WorkflowDefinitionInput): Promise<WorkflowDefinition>;
+  /** GET /providers. Visible to every member of the organization; secret values never leave the backend. */
+  abstract listProviders(): Promise<Provider[]>;
+  /** GET /providers/{id}. */
+  abstract getProvider(id: string): Promise<Provider>;
+  /** POST /providers/{id}/test. Runs the diagnostics again. Needs `provider.manage`. */
+  abstract testProvider(id: string): Promise<Provider>;
+  /** PATCH /providers/{id}. Enables or disables it, or points it at a new secret reference. Needs `provider.manage`. */
+  abstract updateProvider(id: string, patch: ProviderPatch): Promise<Provider>;
+  /** GET /models. The model registry across providers. */
+  abstract listModels(): Promise<Model[]>;
   /** GET /projects, limited to what the actor can see. */
   abstract listProjects(): Promise<Project[]>;
   /** GET /projects/{id}. */

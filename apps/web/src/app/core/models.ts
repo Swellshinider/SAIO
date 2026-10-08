@@ -186,6 +186,7 @@ export type AgentProfileInput = Pick<
 export type AgentProfilePatch = Partial<AgentProfileInput> & { enabled?: boolean };
 
 export type ProviderAuthMethod = 'API_KEY' | 'NATIVE_SUBSCRIPTION' | 'WORKLOAD_IDENTITY';
+export const PROVIDER_AUTH_METHODS: readonly ProviderAuthMethod[] = ['API_KEY', 'NATIVE_SUBSCRIPTION', 'WORKLOAD_IDENTITY'];
 export type ProviderStatus =
   | 'configured'
   | 'authenticated'
@@ -193,14 +194,52 @@ export type ProviderStatus =
   | 'rate_limited'
   | 'unavailable'
   | 'misconfigured';
+export const PROVIDER_STATUSES: readonly ProviderStatus[] = [
+  'configured',
+  'authenticated',
+  'available',
+  'rate_limited',
+  'unavailable',
+  'misconfigured',
+];
+
+/** An API adapter, or a native client that owns its own sign-in (architecture.md#providers-and-models). */
+export type ProviderKind = 'api' | 'native_client';
+export type DiagnosticCheck = 'installed' | 'authenticated' | 'reachable' | 'quota_ok';
+export type DiagnosticResult = 'pass' | 'fail' | 'not_applicable' | 'unknown';
+export const DIAGNOSTIC_CHECKS: readonly DiagnosticCheck[] = ['installed', 'authenticated', 'reachable', 'quota_ok'];
 
 export interface Provider {
   id: string;
+  /** Matches `model_policy.provider` on agent profiles. */
   name: string;
+  kind: ProviderKind;
   auth_method: ProviderAuthMethod;
   status: ProviderStatus;
-  /** A reference such as `secret://providers/openai/default`, never the secret. */
+  enabled: boolean;
+  /** A reference such as `secret://providers/openai/default`, never the secret. `null` for native clients. */
   secret_ref: string | null;
+  last_checked_at: Iso8601;
+  diagnostics: Record<DiagnosticCheck, DiagnosticResult>;
+}
+
+/** What a person may change on a connection. The secret itself is never sent, only its reference. */
+export interface ProviderPatch {
+  enabled?: boolean;
+  secret_ref?: string;
+}
+
+/** One entry of the model registry (architecture.md#providers-and-models). */
+export interface Model {
+  id: string;
+  provider_id: string;
+  provider_model_id: string;
+  context_limit: number;
+  capabilities: { tools: boolean; structured_output: boolean; images: boolean; reasoning: boolean };
+  /** USD per million tokens. `null` when the provider does not report prices (native subscription). */
+  pricing: { input_per_mtok: number; output_per_mtok: number } | null;
+  /** Set when the provider has announced the model's retirement. */
+  retires_at: Iso8601 | null;
 }
 
 export type FlowNodeKind =

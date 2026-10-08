@@ -1179,6 +1179,7 @@
       "provider": "Proveedor",
       "model": "Modelo",
       "modelRequired": "El modelo es obligatorio.",
+      "providerRequired": "Elige un proveedor. Pide a un Propietario o Administrador que active uno si la lista está vacía.",
       "fallbacks": "Modelos alternativos",
       "fallbacksHelp": "Separados por comas; se prueban en orden.",
       "instructionsGroup": "Instrucciones",
@@ -1205,6 +1206,171 @@
       "limitsInvalid": "Los límites deben ser números enteros a partir de 1.",
       "outputSchema": "Esquema de salida",
       "schemaRequired": "El esquema de salida es obligatorio."
+    }
+  },
+  "providers": {
+    "intro": "Conexiones con proveedores de modelos y los modelos que exponen. SAIO guarda solo referencias de secretos, nunca los valores de los secretos.",
+    "simulationNotice": "Modo de simulación. Todo en esta página son datos simulados locales. Probar una conexión, activarla o desactivarla y cambiar una referencia de secreto son acciones simuladas. No se llama a ningún proveedor y no se guarda nada.",
+    "restricted": "Acceso restringido: solo los Propietarios y los Administradores pueden gestionar proveedores.",
+    "loadError": "No se pudieron cargar los proveedores",
+    "enabled": "Activado",
+    "disabled": "Desactivado",
+    "empty": {
+      "title": "Aún no hay conexiones con proveedores",
+      "body": "Las conexiones con proveedores de modelos aparecen aquí cuando un Propietario o Administrador las configura."
+    },
+    "tabs": {
+      "label": "Secciones de proveedores",
+      "connections": "Conexiones",
+      "models": "Modelos"
+    },
+    "kind": {
+      "api": "Adaptador: API",
+      "native_client": "Adaptador: cliente nativo"
+    },
+    "billing": {
+      "subscription": "Suscripción",
+      "api_billed": "Facturado por la API",
+      "help": {
+        "subscription": "Cubierto por la suscripción con la sesión iniciada. SAIO no ve los precios por token.",
+        "api_billed": "Se factura por token en tu cuenta del proveedor. Los precios los define el proveedor."
+      }
+    },
+    "fields": {
+      "authMethod": "Método de autenticación",
+      "secretRef": "Referencia de secreto",
+      "noSecret": "Ninguna. El cliente nativo inicia sesión por su cuenta.",
+      "lastChecked": "Última verificación"
+    },
+    "boundary": {
+      "label": "Límite de datos.",
+      "api": "SAIO envía prompts y contexto del repositorio a {{name}} por HTTPS (transmisión por la API del proveedor).",
+      "native_client": "El cliente {{name}} en la máquina del worker transmite datos a su proveedor. SAIO solo inicia el cliente (transmisión por el cliente nativo)."
+    },
+    "counts": {
+      "usedBy": {
+        "one": "Usado por {{count}} perfil de agente",
+        "other": "Usado por {{count}} perfiles de agente"
+      },
+      "models": {
+        "one": "{{count}} modelo",
+        "other": "{{count}} modelos"
+      },
+      "more": "+{{count}} más"
+    },
+    "actions": {
+      "details": "Detalles y diagnósticos de {{name}}",
+      "detailsShort": "Detalles y diagnósticos",
+      "close": "Cerrar"
+    },
+    "legend": {
+      "heading": "Referencia de estado y autenticación"
+    },
+    "auth": {
+      "API_KEY": "Una clave de API guardada en tu gestor de secretos. SAIO conserva solo una referencia.",
+      "NATIVE_SUBSCRIPTION": "Un cliente nativo con la sesión iniciada mediante una suscripción. SAIO nunca ve el token.",
+      "WORKLOAD_IDENTITY": "La identidad de carga de trabajo del entorno en la nube. No se almacena ningún secreto."
+    },
+    "status": {
+      "configured": "Configurado",
+      "authenticated": "Autenticado",
+      "available": "Disponible",
+      "rate_limited": "Límite de tasa alcanzado",
+      "unavailable": "No disponible",
+      "misconfigured": "Mal configurado"
+    },
+    "checks": {
+      "installed": "Instalado",
+      "authenticated": "Autenticado",
+      "reachable": "Accesible",
+      "quota_ok": "Cuota OK"
+    },
+    "results": {
+      "pass": "Aprobado",
+      "fail": "Falló",
+      "not_applicable": "No aplica",
+      "unknown": "No verificado"
+    },
+    "models": {
+      "filter": "Proveedor",
+      "allProviders": "Todos los proveedores",
+      "caption": "Modelos expuestos por las conexiones con proveedores",
+      "columns": {
+        "id": "ID del modelo",
+        "provider": "Proveedor",
+        "providerModelId": "ID del modelo en el proveedor",
+        "context": "Límite de contexto",
+        "capabilities": "Capacidades",
+        "pricing": "Precio",
+        "availability": "Disponibilidad",
+        "lifecycle": "Ciclo de vida"
+      },
+      "tokens": "{{count}} tokens de contexto",
+      "capabilities": {
+        "tools": "Herramientas",
+        "structured_output": "Salida estructurada",
+        "images": "Imágenes",
+        "reasoning": "Razonamiento"
+      },
+      "supported": "compatible",
+      "unsupported": "no compatible",
+      "price": "${{input}} de entrada / ${{output}} de salida por 1M de tokens (ejemplo)",
+      "priceUnknown": "Nativo del proveedor o desconocido",
+      "availability": {
+        "disabled": "Desactivado",
+        "available": "Disponible",
+        "rate_limited": "Límite de tasa alcanzado",
+        "unverified": "No verificado",
+        "unavailable": "No disponible"
+      },
+      "deprecated": "Obsoleto, se retira el {{date}}",
+      "current": "Actual"
+    },
+    "detail": {
+      "heading": "Detalles de la conexión",
+      "loadError": "No se pudo cargar esta conexión",
+      "notFound": "Conexión no encontrada",
+      "simulation": "Simulación. Este panel no llama a ningún proveedor. Los resultados son datos simulados con guion.",
+      "outcome": {
+        "test": "Prueba finalizada para {{name}}: {{status}}. No se llamó a ningún proveedor; el resultado son datos simulados con guion.",
+        "enabled": "{{name}} está activado. Solo cambiaron datos simulados locales.",
+        "disabled": "{{name}} está desactivado. Solo cambiaron datos simulados locales.",
+        "rotate": "Se cambió la referencia de secreto de {{name}}. Solo cambiaron datos simulados locales."
+      },
+      "actionsDisabled": "Las acciones de abajo están desactivadas.",
+      "diagnostics": "Diagnósticos",
+      "test": "Probar conexión",
+      "testHelp": "Última verificación: {{date}}. Simulado: no se hace ninguna solicitud de red.",
+      "connection": "Conexión",
+      "enabledHelp": "Los perfiles de agente pueden usar esta conexión.",
+      "disabledHelp": "Los perfiles de agente no pueden usar esta conexión hasta que se vuelva a activar.",
+      "secret": {
+        "heading": "Referencia de secreto",
+        "current": "Referencia actual",
+        "label": "Nueva referencia de secreto",
+        "help": "Solo escritura. El campo está vacío a propósito y oculto mientras escribes. SAIO guarda una referencia a tu gestor de secretos, nunca el valor del secreto.",
+        "required": "Ingresa una referencia de secreto.",
+        "invalid": "Usa una referencia con un formato como secret://providers/name/default, no una clave.",
+        "rotate": "Cambiar referencia de secreto"
+      },
+      "client": {
+        "heading": "Cliente nativo",
+        "never": "SAIO nunca extrae tokens de los clientes nativos.",
+        "neverBody": "Verifica que el cliente esté instalado y con la sesión iniciada, y lo inicia como el usuario que inició sesión. Esta conexión no tiene campo de token.",
+        "guidance": "Guía de inicio de sesión",
+        "step1": "Instala el cliente {{name}} en la máquina que ejecuta los workers de SAIO.",
+        "step2": "Ejecuta el comando de inicio de sesión del propio cliente en una terminal e inicia sesión con tu cuenta de suscripción.",
+        "step3": "Vuelve aquí y presiona Probar conexión. Solo verifica que esté instalado y autenticado."
+      },
+      "billing": "Facturación y límite de datos",
+      "usedBy": "Usado por",
+      "usedByNone": "Ningún perfil de agente usa esta conexión todavía."
+    },
+    "simulated": {
+      "test": "Prueba de conexión simulada. Solo cambiaron datos simulados locales; no se llamó a ningún proveedor.",
+      "enabled": "Simulado: conexión activada. Solo cambiaron datos simulados locales; no se ejecutó ninguna operación del backend.",
+      "disabled": "Simulado: conexión desactivada. Solo cambiaron datos simulados locales; no se ejecutó ninguna operación del backend.",
+      "rotate": "Cambio de referencia de secreto simulado. Solo cambiaron datos simulados locales; no se ejecutó ninguna operación del backend."
     }
   }
 }
