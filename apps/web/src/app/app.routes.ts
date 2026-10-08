@@ -9,6 +9,7 @@ const placeholder: Loader = () => import('./pages/placeholder/placeholder').then
 const BUILT: Partial<Record<string, Loader>> = {
   agents: () => import('./pages/agents/agents').then((m) => m.Agents),
   approvals: () => import('./pages/approvals/approvals').then((m) => m.Approvals),
+  artifacts: () => import('./pages/artifacts/artifacts').then((m) => m.Artifacts),
   dashboard: () => import('./pages/dashboard/dashboard').then((m) => m.Dashboard),
   projects: () => import('./pages/projects/projects').then((m) => m.Projects),
   providers: () => import('./pages/providers/providers').then((m) => m.Providers),
@@ -40,6 +41,11 @@ export const routes: Routes = [
     path: 'agents/:id',
     data: { area: 'agents' },
     loadComponent: () => import('./pages/agents/agent-detail/agent-detail').then((m) => m.AgentDetail),
+  },
+  {
+    path: 'artifacts/:id',
+    data: { area: 'artifacts' },
+    loadComponent: () => import('./pages/artifacts/artifact-detail/artifact-detail').then((m) => m.ArtifactDetail),
   },
   {
     path: 'projects/new',

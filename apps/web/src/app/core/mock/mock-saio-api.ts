@@ -4,6 +4,8 @@ import {
   AgentProfileInput,
   AgentProfilePatch,
   Approval,
+  Artifact,
+  ArtifactDetail,
   ApiError,
   ApiErrorCode,
   Model,
@@ -486,6 +488,30 @@ export class MockSaioApi extends SaioApi {
       run.state = next;
       run.updated_at = occurred_at;
       return structuredClone(run);
+    });
+  }
+
+  listArtifacts(): Promise<Artifact[]> {
+    return this.respond(() =>
+      this.visible(this.data.artifacts, (a) => a.project_id)
+        .map((a) => {
+          const meta: Partial<ArtifactDetail> = structuredClone(a);
+          delete meta.content;
+          delete meta.markdown;
+          return meta as Artifact;
+        })
+        .sort((a, b) => b.created_at.localeCompare(a.created_at)),
+    );
+  }
+
+  getArtifact(id: string): Promise<ArtifactDetail> {
+    return this.respond(() => {
+      const artifact = this.data.artifacts.find((a) => a.id === id);
+      // An artifact in a project the actor cannot read looks the same as a missing one.
+      if (!artifact || !hasPermission(this.data.session, 'project.read', artifact.project_id)) {
+        throw apiError('NOT_FOUND');
+      }
+      return structuredClone(artifact);
     });
   }
 

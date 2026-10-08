@@ -522,6 +522,14 @@ native client answers `CONFLICT`. Secret values are never part of any response. 
 `testProvider` is scripted: no provider is called, a connection with a failing check keeps
 its status and any other becomes `available`.
 
+It also uses `/artifacts` for `listArtifacts` and `getArtifact` (`GET /artifacts/{id}`).
+The list returns every version without content; the detail adds the structured `content`
+and the `markdown` view of one version. Versions of the same artifact share a
+`lineage_id`, and finalized versions are never edited: a correction is a new version.
+Both calls are limited to projects the actor can read, and an artifact elsewhere answers
+`NOT_FOUND`. The Artifacts area derives a version diff and the JSON and Markdown exports
+from the detail, so those need no endpoint of their own.
+
 ## Frontend
 
 Angular and TypeScript. The UI is a control and observability surface and holds no

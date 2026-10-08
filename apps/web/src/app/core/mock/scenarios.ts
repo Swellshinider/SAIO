@@ -10,6 +10,7 @@ import {
   AgentRunArtifact,
   AgentRunStatus,
   Approval,
+  ArtifactDetail,
   ContextBreakdown,
   FlowNode,
   FlowSettings,
@@ -36,6 +37,7 @@ import {
   WorkflowTransition,
 } from '../models';
 import { ScenarioId } from '../saio-api';
+import { artifactsFor } from './artifacts';
 
 // Fixtures for the simulated backend. Text inside records (project names, rationales)
 // stands in for backend data and is intentionally not translated.
@@ -58,6 +60,8 @@ export interface ScenarioData {
   providers: Provider[];
   /** The model registry across providers. */
   models: Model[];
+  /** Every version of every artifact the runs produced, with content. */
+  artifacts: ArtifactDetail[];
 }
 
 const TEAM_ORG: Organization = { id: 'org-acme', name: 'Acme Engineering' };
@@ -1071,6 +1075,7 @@ function models(): Model[] {
 }
 
 function team(actor: User): ScenarioData {
+  const runs = structuredClone(TEAM_RUNS);
   return {
     session: { user: actor, organization: TEAM_ORG, memberships: MEMBERSHIPS[actor.id] ?? [] },
     projects: structuredClone(TEAM_PROJECTS),
@@ -1078,15 +1083,17 @@ function team(actor: User): ScenarioData {
     repositories: structuredClone(TEAM_REPOSITORIES),
     approvals: structuredClone(TEAM_APPROVALS),
     tasks: structuredClone(TEAM_TASKS),
-    runs: structuredClone(TEAM_RUNS),
+    runs,
     agents: agentProfiles('p-beacon', USERS.admin.display_name),
     flows: workflowDefinitions(USERS.admin.display_name),
     providers: providers(),
     models: models(),
+    artifacts: artifactsFor(runs),
   };
 }
 
 function solo(withData: boolean): ScenarioData {
+  const runs = withData ? structuredClone(SOLO_RUNS) : [];
   return {
     session: { user: USERS.solo, organization: SOLO_ORG, memberships: [] },
     projects: structuredClone(SOLO_PROJECTS),
@@ -1094,11 +1101,12 @@ function solo(withData: boolean): ScenarioData {
     repositories: structuredClone(SOLO_REPOSITORIES),
     approvals: withData ? structuredClone(SOLO_APPROVALS) : [],
     tasks: withData ? structuredClone(SOLO_TASKS) : [],
-    runs: withData ? structuredClone(SOLO_RUNS) : [],
+    runs,
     agents: withData ? agentProfiles('p-solo', USERS.solo.display_name) : [],
     flows: workflowDefinitions(USERS.solo.display_name, withData),
     providers: withData ? providers() : [],
     models: withData ? models() : [],
+    artifacts: artifactsFor(runs),
   };
 }
 

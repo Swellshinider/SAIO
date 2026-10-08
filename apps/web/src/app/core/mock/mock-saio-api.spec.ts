@@ -541,6 +541,56 @@ describe('MockSaioApi', () => {
     });
   });
 
+  describe('artifacts', () => {
+    it('lists every version newest first, without content', async () => {
+      const artifacts = await api('team-admin').listArtifacts();
+      expect(artifacts.length).toBeGreaterThan(0);
+      expect(artifacts.some((a) => 'content' in a || 'markdown' in a)).toBe(false);
+      const dates = artifacts.map((a) => a.created_at);
+      expect(dates).toEqual([...dates].sort().reverse());
+    });
+
+    it('keeps an earlier attempt as an older version of the same lineage', async () => {
+      const artifacts = await api('team-admin').listArtifacts();
+      const plans = artifacts.filter((a) => a.workflow_run_id === 'r-9' && a.schema === 'implementation_plan.v1');
+      expect(plans.map((a) => a.version).sort()).toEqual([1, 2]);
+      expect(new Set(plans.map((a) => a.lineage_id)).size).toBe(1);
+      expect(new Set(plans.map((a) => a.content_hash)).size).toBe(2);
+    });
+
+    it('resolves every hash an agent run lists, and every source it names', async () => {
+      const mock = api('team-admin');
+      const [artifacts, run] = await Promise.all([mock.listArtifacts(), mock.getWorkflowRun('r-9')]);
+      const hashes = run.agent_runs.flatMap((r) => r.artifacts.map((a) => a.content_hash));
+      expect(hashes.length).toBeGreaterThan(0);
+      for (const hash of hashes) expect(artifacts.some((a) => a.content_hash === hash)).toBe(true);
+      const ids = new Set(artifacts.map((a) => a.id));
+      for (const source of artifacts.flatMap((a) => a.provenance.source_artifact_ids)) expect(ids.has(source)).toBe(true);
+    });
+
+    it('returns the structured and the Markdown view for one version', async () => {
+      const mock = api('team-admin');
+      const [meta] = await mock.listArtifacts();
+      const detail = await mock.getArtifact(meta.id);
+      expect(detail.content['schema']).toBe(meta.schema);
+      expect(detail.markdown.startsWith('# ')).toBe(true);
+    });
+
+    it('hides artifacts from projects the actor cannot read', async () => {
+      const all = await api('team-admin').listArtifacts();
+      const viewer = api('team-viewer');
+      const visible = await viewer.listArtifacts();
+      expect(visible.length).toBeLessThan(all.length);
+      const hidden = all.find((a) => !visible.some((v) => v.id === a.id))!;
+      expect((await rejection(viewer.getArtifact(hidden.id))).code).toBe('NOT_FOUND');
+      expect((await rejection(viewer.getArtifact('missing'))).code).toBe('NOT_FOUND');
+    });
+
+    it('is empty in the empty scenario', async () => {
+      expect(await api('empty').listArtifacts()).toEqual([]);
+    });
+  });
+
   it('never resolves data calls in the loading scenario', async () => {
     const mock = api('loading');
     const outcome = await Promise.race([

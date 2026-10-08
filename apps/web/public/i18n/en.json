@@ -1372,5 +1372,93 @@
       "disabled": "Simulated: connection disabled. Only local mock data changed; no backend operation ran.",
       "rotate": "Simulated secret reference change. Only local mock data changed; no backend operation ran."
     }
+  },
+  "artifacts": {
+    "intro": "Versioned outputs that agents produce in a workflow run. Every version is immutable once finalized.",
+    "simulationNotice": "Everything on this page is simulated local mock data. Nothing here runs a real operation.",
+    "loadError": "Artifacts could not be loaded",
+    "caption": "Artifact versions, newest first",
+    "versions": "{{count}} versions",
+    "count": {
+      "one": "{{count}} artifact version",
+      "other": "{{count}} artifact versions"
+    },
+    "empty": {
+      "title": "No artifacts yet",
+      "body": "Artifacts are created when an agent finishes a step in a workflow run, for example a triage report or an implementation plan.",
+      "action": "View workflow runs"
+    },
+    "noResults": {
+      "title": "No artifacts match these filters",
+      "body": "Try a different project, schema or workflow run."
+    },
+    "filters": {
+      "label": "Filter artifacts",
+      "project": "Project",
+      "schema": "Schema",
+      "run": "Workflow run",
+      "allProjects": "All projects",
+      "allSchemas": "All schemas",
+      "allRuns": "All runs",
+      "clear": "Clear filters"
+    },
+    "columns": {
+      "schema": "Schema",
+      "task": "Task",
+      "run": "Workflow run",
+      "role": "Agent role",
+      "created": "Created",
+      "hash": "Content hash"
+    },
+    "detail": {
+      "back": "All artifacts",
+      "notFound": "This artifact could not be found",
+      "loadError": "This artifact could not be loaded",
+      "subtitle": "Artifact for task {{task}}: {{title}}",
+      "version": "Version",
+      "latest": "(latest)",
+      "hash": "Content hash",
+      "copy": "Copy",
+      "copied": "Content hash copied to the clipboard.",
+      "copyFailed": "The content hash could not be copied. Select it in the page instead.",
+      "immutable": "Immutable once finalized",
+      "finalized": "Finalized",
+      "exportJson": "Export JSON",
+      "exportMarkdown": "Export Markdown",
+      "exported": "Exported {{name}}.",
+      "content": "Artifact content",
+      "views": "Artifact views",
+      "structuredLabel": "Structured JSON, line numbers shown",
+      "markdownLabel": "Markdown source, line numbers shown",
+      "tabs": {
+        "structured": "Structured",
+        "markdown": "Markdown",
+        "diff": "Diff"
+      },
+      "diff": {
+        "single": "This artifact has only one version, so there is nothing to compare yet. A new version is created when an agent revises the output.",
+        "compare": "Compare v{{version}} with",
+        "format": "Format",
+        "markdown": "Markdown source",
+        "structured": "Structured JSON",
+        "added": "+{{count}} added",
+        "removed": "−{{count}} removed",
+        "unchanged": "{{count}} unchanged",
+        "label": "Diff from v{{from}} to v{{to}}. Plus marks added lines, minus marks removed lines.",
+        "addedLine": "Added:",
+        "removedLine": "Removed:"
+      },
+      "provenance": {
+        "heading": "Provenance",
+        "agentRun": "Generating agent run",
+        "run": "Workflow run",
+        "task": "Task",
+        "sources": "Source artifacts",
+        "noSources": "None. This is a first step of the run.",
+        "commit": "Commit SHA",
+        "noCommit": "none",
+        "created": "Created at"
+      }
+    }
   }
 }
