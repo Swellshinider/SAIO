@@ -565,6 +565,22 @@ per channel. Only the in-app channel has an adapter, so turning any other channe
 organization-level audit event; reading state is not audited. The shell shows the unread count from the same list.
 Paging, push delivery and the read-state contract are decided with the contracts at step 2.
 
+It also uses `/platform/settings`, `/secret-references`, `/plugins` and `/platform/health` for the Platform
+area. Everyone in the organization can read them. `PATCH /platform/settings` with `budget` and/or
+`tool_policy` needs `platform.manage` (Owners and Admins) and answers `VALIDATION_FAILED` for a non-positive
+limit, a threshold outside 1 to 100, a malformed host or a repeated entry; hard system policy has no field there,
+so it cannot be changed. `GET /secret-references` returns references only (`secret://...`, scope, the providers
+that use it and whether it resolves): a secret value is never part of any response. `POST /secret-references`
+needs `secret.manage`, refuses anything that is not a reference, including a pasted key, with
+`VALIDATION_FAILED`, and answers `CONFLICT` for a duplicate; `DELETE` answers `CONFLICT` while a provider still
+uses it. `PATCH /plugins/{id}` with `{ enabled }` needs `platform.manage` and answers `CONFLICT` for a plugin
+whose adapter does not exist yet. `POST /platform/health/checks` needs `platform.manage`; the simulation scripts
+its result and probes nothing. Each change adds an organization-level audit event
+(`platform.settings_updated`, `secret_reference.created`, `secret_reference.deleted`, `plugin.enabled`,
+`plugin.disabled`, `platform.health_checked`); reading is not audited. Who may read or edit platform
+configuration is not fixed by the role matrix yet: the UI assumes everyone reads and Owners and Admins edit,
+like providers and agents. Step 2 confirms it with the contracts.
+
 ## Frontend
 
 Angular and TypeScript. The UI is a control and observability surface and holds no
@@ -649,6 +665,7 @@ This is a dependency order, not a release taxonomy. See
 | 4 | Where shared contracts live (OpenAPI, JSON Schema, generated types). | Open, decided at step 2 |
 | 5 | Artifact storage default (local filesystem vs MinIO) for single-server deployment. | Open |
 | 6 | Secret store implementation for the first backend (encrypted application storage assumed). | Open |
+| 7 | Platform configuration (budget defaults, tool policy ceiling, plugins, diagnostics): everyone reads, Owners and Admins edit (`platform.manage`). | Proposed |
 
 Docs added with the code: provider adapter, agent profile and workflow development
 guides, artifact schemas, production deployment, backup and restore, troubleshooting.

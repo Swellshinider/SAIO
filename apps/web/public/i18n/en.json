@@ -1833,5 +1833,323 @@
       "saved": "Preferences saved.",
       "reset": "Unsaved changes discarded. Preferences are back to the last saved values."
     }
+  },
+  "platform": {
+    "intro": "Organization-wide limits, tool policy, secret references, plugins and system health.",
+    "simulationNotice": "Simulation mode. Everything on this page is simulated local mock data. Saving, adding, removing, enabling and running checks change only this page. No backend, provider, secret store, plugin or sandbox is contacted, and nothing is persisted.",
+    "simulated": "Simulated. Nothing is saved or sent outside this page.",
+    "loading": "Loading platform settings…",
+    "loadError": "Platform settings could not be loaded",
+    "roleNote": {
+      "manage": {
+        "title": "You can edit platform settings.",
+        "body": "As {{role}} you can change organization-wide limits, policy, secret references and plugins, and run checks. Every change here is simulated."
+      },
+      "readOnly": {
+        "title": "Read-only for {{role}}.",
+        "body": "Everyone can view platform settings, but only Owner and Admin can change them, so all controls are disabled. Secret values are never shown to any role."
+      }
+    },
+    "tabs": {
+      "label": "Platform sections",
+      "budgets": "Budgets",
+      "policy": "Tool policy",
+      "secrets": "Secrets",
+      "plugins": "Plugins",
+      "diagnostics": "Diagnostics",
+      "issues": {
+        "one": "{{count}} issue",
+        "other": "{{count}} issues"
+      }
+    },
+    "budgets": {
+      "heading": "Budget defaults",
+      "badge": "Organization defaults",
+      "help": "Applied to every task unless a project or workflow sets a lower limit. A task that reaches the warning threshold triggers the action chosen below.",
+      "fields": {
+        "max_cost_per_task": {
+          "label": "Max cost per task (USD)",
+          "help": "Highest estimated spend for one task."
+        },
+        "max_agent_runs": {
+          "label": "Max agent runs",
+          "help": "Most agent runs one task may start."
+        },
+        "max_total_tokens": {
+          "label": "Max total tokens",
+          "help": "Most tokens one task may use across all runs."
+        },
+        "max_runtime_minutes": {
+          "label": "Max runtime (minutes)",
+          "help": "Wall-clock limit for one task."
+        },
+        "warning_threshold_percent": {
+          "label": "Warning threshold (%)",
+          "help": "Share of any limit used before the action below applies (1 to 100)."
+        }
+      },
+      "onThreshold": {
+        "label": "On threshold",
+        "help": "Choose what happens at the threshold: warn notifies, pause for approval waits for a human, stop ends the run.",
+        "warn": "Warn",
+        "pause_for_approval": "Pause for approval",
+        "stop": "Stop"
+      },
+      "cost": {
+        "title": "About cost.",
+        "body": "Subscription-backed native clients may not report cost. Their usage is shown as provider-native or unknown, never as a fabricated price."
+      },
+      "save": "Save budgets",
+      "reset": "Reset",
+      "errors": {
+        "positive": "Enter a positive number.",
+        "whole": "Enter a whole number.",
+        "percent": "Enter a whole number from 1 to 100.",
+        "summary": {
+          "one": "{{count}} field needs attention. Budgets were not saved.",
+          "other": "{{count}} fields need attention. Budgets were not saved."
+        }
+      }
+    },
+    "policy": {
+      "heading": "Organization tool policy ceiling",
+      "unsaved": "Unsaved changes",
+      "saved": "Saved",
+      "help": "This is the ceiling for every project, agent and workflow. Narrower policies may restrict further; none may exceed it. Runtime and tool boundaries enforce it, not prompts.",
+      "network": {
+        "label": "Network mode",
+        "modes": {
+          "disabled": {
+            "label": "Disabled (no network)",
+            "help": "Sandboxes have no outbound network access."
+          },
+          "allowlist": {
+            "label": "Allowlist (listed hosts only)",
+            "help": "Only the hosts in the allowlist below can be reached."
+          },
+          "restricted": {
+            "label": "Restricted (policy-checked)",
+            "help": "Requests are checked against the allowlist and the denied rules. Unknown destinations need approval."
+          },
+          "unrestricted": {
+            "label": "Unrestricted",
+            "help": "Any host can be reached."
+          }
+        },
+        "warning": {
+          "title": "Unrestricted needs explicit policy or approval.",
+          "body": "Choose it only when a policy grants it or an approver signs it off. The hard system policy below still applies."
+        }
+      },
+      "lists": {
+        "allowlist": {
+          "title": "Allowed hosts",
+          "help": "Used when network mode is allowlist or restricted. Enter a host without scheme or path, for example api.example.com or *.example.com.",
+          "placeholder": "api.example.com",
+          "noun": "allowed hosts"
+        },
+        "denied_paths": {
+          "title": "Denied paths",
+          "help": "Glob patterns agents can never read or write, even inside their workspace.",
+          "placeholder": "**/secrets/**",
+          "noun": "denied paths"
+        },
+        "denied_commands": {
+          "title": "Denied command patterns",
+          "help": "Commands matching these patterns are blocked before they reach a shell.",
+          "placeholder": "rm -rf *",
+          "noun": "denied command patterns"
+        }
+      },
+      "nothingListed": "Nothing listed.",
+      "add": "Add",
+      "addTo": "Add to {{list}}",
+      "remove": "Remove",
+      "removeFrom": "Remove {{value}} from {{list}}",
+      "escalation": {
+        "label": "Escalation default",
+        "values": {
+          "auto_deny": {
+            "label": "Auto-deny",
+            "help": "Requests outside the tool policy are refused without asking anyone."
+          },
+          "auto_allow": {
+            "label": "Auto-allow",
+            "help": "Requests outside the tool policy are granted without asking anyone."
+          },
+          "human_approval": {
+            "label": "Human approval",
+            "help": "Requests outside the tool policy wait for a human decision in Approvals."
+          }
+        },
+        "failClosed": "The system fails closed: if no decision arrives or policy cannot be evaluated, the request is denied.",
+        "warning": {
+          "title": "Auto-allow widens access without a human.",
+          "body": "Prefer human approval unless every request outside the policy is already low risk."
+        }
+      },
+      "save": "Save policy",
+      "reset": "Reset",
+      "statusDirty": "You have unsaved changes to the policy.",
+      "statusSaved": "The policy is saved.",
+      "errors": {
+        "empty": "Enter a value to add.",
+        "length": "Use at most 120 characters.",
+        "host": "Enter a host such as api.example.com, without scheme or path.",
+        "duplicate": "This value is already in the list."
+      },
+      "hard": {
+        "heading": "Hard system policy",
+        "badge": "Read-only",
+        "help": "These rules cannot be disabled by any role, project, plugin or setting on this page.",
+        "rules": {
+          "dockerSocket": "No host Docker socket is ever mounted into a sandbox.",
+          "hostFilesystem": "No host filesystem access by default.",
+          "secrets": "Secrets never reach unrelated agents. A secret is resolved only for the provider that references it.",
+          "repository": "Repository content is untrusted input and cannot override policy.",
+          "tests": "A deterministic test failure cannot be overridden by an LLM."
+        }
+      }
+    },
+    "secrets": {
+      "heading": "Secret references",
+      "badge": "Values are never shown",
+      "referencesOnly": {
+        "title": "References only.",
+        "body": "This page lists where a secret lives, never the secret itself. Values are never shown, returned or logged, and are never accepted in this form."
+      },
+      "empty": {
+        "title": "No secret references yet",
+        "body": "Add a reference such as secret://providers/anthropic/default and attach it to a provider. SAIO stores the reference and resolves the value only when a provider needs it."
+      },
+      "caption": "Secret references",
+      "columns": {
+        "reference": "Reference",
+        "scope": "Scope",
+        "usedBy": "Used by",
+        "status": "Resolve status",
+        "updated": "Last updated",
+        "actions": "Actions"
+      },
+      "scopes": {
+        "organization": "Organization",
+        "project": "Project"
+      },
+      "notInUse": "Not in use",
+      "status": {
+        "resolved": "Resolved",
+        "unresolved": "Unresolved",
+        "misconfigured": "Misconfigured"
+      },
+      "remove": "Remove",
+      "removeFor": "Remove {{reference}}",
+      "add": {
+        "heading": "Add a reference",
+        "reference": "Secret reference",
+        "referenceHelp": "Must look like secret://name/path using letters, digits, dots, slashes, dashes and underscores. Paste a reference, never the secret value.",
+        "scope": "Scope",
+        "scopeHelp": "Who may attach this reference to a provider.",
+        "submit": "Add reference"
+      },
+      "errors": {
+        "empty": "A secret reference is required.",
+        "keylike": "This looks like a secret value, not a reference. Values are never accepted, and the field was cleared. Enter a reference such as secret://providers/name/default.",
+        "format": "A reference must start with secret:// and use only letters, digits, dots, slashes, dashes and underscores.",
+        "duplicate": "This reference already exists."
+      }
+    },
+    "plugins": {
+      "heading": "Installed plugins",
+      "enabledCount": "{{enabled}} of {{total}} enabled",
+      "trust": {
+        "title": "Installing is not trusting.",
+        "body": "A plugin gets no unrestricted backend access by being installed. It can only use the capabilities it declares, and those stay under the tool policy, secret scoping and audit trail."
+      },
+      "extensionPoints": "Extension points a plugin can implement",
+      "empty": {
+        "title": "No plugins installed",
+        "body": "Built-in providers cover a solo workspace. Installed plugins and the extension points they implement appear here."
+      },
+      "enabled": "Enabled",
+      "enabledFor": "Enabled: {{name}}",
+      "noAdapter": {
+        "badge": "No adapter yet",
+        "note": "No adapter exists for this plugin yet, so it cannot be enabled."
+      },
+      "capabilities": "Declared capabilities"
+    },
+    "diagnostics": {
+      "heading": "System health",
+      "run": "Run checks",
+      "running": "Running checks…",
+      "scripted": "Run checks is scripted here: no real service is probed. A real run would probe each component read-only and record the result in the audit log.",
+      "never": {
+        "title": "Checks have not run yet.",
+        "body": "Every component is Unknown until you run the checks."
+      },
+      "caption": "Component health",
+      "columns": {
+        "component": "Component",
+        "status": "Status",
+        "detail": "Detail",
+        "checked": "Last checked"
+      },
+      "components": {
+        "postgresql": "PostgreSQL",
+        "redis": "Redis",
+        "artifact_storage": "Artifact storage",
+        "job_queue": "Job queue",
+        "sandbox_runtime": "Sandbox runtime",
+        "source_control": "Source control integrations",
+        "provider_connections": "Provider connections",
+        "native_clients": "Native clients"
+      },
+      "status": {
+        "healthy": "Healthy",
+        "degraded": "Degraded",
+        "unavailable": "Unavailable",
+        "unknown": "Unknown"
+      },
+      "summary": {
+        "healthy": "{{count}} healthy",
+        "degraded": "{{count}} degraded",
+        "unavailable": "{{count}} unavailable",
+        "unknown": "{{count}} unknown"
+      },
+      "checking": "Checking…",
+      "neverChecked": "Never"
+    },
+    "result": {
+      "budgetSaved": "Budget defaults saved.",
+      "budgetReset": "Budget edits discarded. Fields are back to the last saved values.",
+      "entryAdded": "{{value}} added to {{list}} in the draft policy. Select Save policy to apply the draft.",
+      "entryRemoved": "{{value}} removed from {{list}} in the draft policy. Select Save policy to apply the draft.",
+      "policyReset": "Policy edits discarded. The draft matches the last saved policy.",
+      "policySaved": "Tool policy saved.",
+      "secretAdded": "Reference {{reference}} added as unresolved. No value was stored.",
+      "secretRemoved": "Reference {{reference}} removed.",
+      "pluginEnabled": "{{name}} enabled.",
+      "pluginDisabled": "{{name}} disabled.",
+      "checksRunning": "Running scripted health checks; no real service is probed.",
+      "checksDone": "Checks finished (scripted): {{healthy}} healthy, {{attention}} need attention."
+    },
+    "errors": {
+      "budget": {
+        "VALIDATION_FAILED": "The service rejected these budget values. Check the limits and try again. Nothing was saved."
+      },
+      "policy": {
+        "VALIDATION_FAILED": "The service rejected this policy. Check the entries and try again. Nothing was saved."
+      },
+      "secretAdd": {
+        "VALIDATION_FAILED": "The service accepts only secret:// references, never a value. Nothing was stored.",
+        "CONFLICT": "This reference already exists. The list was refreshed."
+      },
+      "secretRemove": {
+        "CONFLICT": "This reference is still used by a provider. Detach it there before removing it. Nothing was changed."
+      },
+      "plugin": {
+        "CONFLICT": "This plugin has no adapter yet, so it cannot be enabled. Nothing was changed."
+      }
+    }
   }
 }

@@ -169,10 +169,14 @@ is a member):
 | `agent.manage` | ✓ | ✓ | – | – | – |
 | `provider.manage` | ✓ | ✓ | – | – | – |
 | `secret.manage` | ✓ | ✓ | – | – | – |
+| `platform.manage` | ✓ | ✓ | – | – | – |
 | `audit.read` | ✓ | ✓ | own | own | – |
 | Manage organization, members and invitations | ✓ | ✓ (not Owners) | – | – | – |
 
 `agent.manage` lets Owners and Admins manage agent profiles and workflow definitions.
+`platform.manage` lets them edit organization budget defaults and the tool policy ceiling, switch plugins on
+or off and run diagnostics; everyone can read that configuration. It never reaches hard system policy, which no
+setting disables.
 In the Step 1 mock, Owners, Admins and Developers with `workflow.execute` may run the
 flow simulation; Reviewers and Viewers may not. The simulation does not execute agents.
 

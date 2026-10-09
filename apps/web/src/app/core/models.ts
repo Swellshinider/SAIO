@@ -688,6 +688,102 @@ export interface NotificationPreference {
   channels: Record<NotificationChannel, boolean>;
 }
 
+/** What happens when a run reaches its warning threshold (architecture.md#budgets). */
+export const BUDGET_ACTIONS = ['warn', 'pause_for_approval', 'stop'] as const;
+export type BudgetAction = (typeof BUDGET_ACTIONS)[number];
+
+/** Organization defaults a project or workflow may lower but never raise. */
+export interface PlatformBudget {
+  /** USD. Subscription clients report no cost, so this only bounds API-key usage. */
+  max_cost_per_task: number;
+  max_agent_runs: number;
+  max_total_tokens: number;
+  max_runtime_minutes: number;
+  /** 1 to 100: the share of a limit at which `on_threshold` applies. */
+  warning_threshold_percent: number;
+  on_threshold: BudgetAction;
+}
+
+/** security.md#capability-areas: the network modes a policy can set. */
+export const POLICY_NETWORK_MODES = ['disabled', 'allowlist', 'restricted', 'unrestricted'] as const;
+export type PolicyNetworkMode = (typeof POLICY_NETWORK_MODES)[number];
+export const ESCALATIONS = ['auto_deny', 'auto_allow', 'human_approval'] as const;
+export type Escalation = (typeof ESCALATIONS)[number];
+
+/** The organization ceiling. Project policy narrows it, and hard system policy is not configurable. */
+export interface ToolPolicy {
+  network_mode: PolicyNetworkMode;
+  allowlist: string[];
+  denied_paths: string[];
+  denied_commands: string[];
+  escalation_default: Escalation;
+}
+
+export interface PlatformSettings {
+  budget: PlatformBudget;
+  tool_policy: ToolPolicy;
+}
+
+export type PlatformSettingsPatch = Partial<PlatformSettings>;
+
+export type SecretScope = 'organization' | 'project';
+export type SecretResolveStatus = 'resolved' | 'unresolved' | 'misconfigured';
+
+/** A `secret://` reference. The value never leaves the secret store, so there is no field for it. */
+export interface SecretReference {
+  id: string;
+  reference: string;
+  scope: SecretScope;
+  /** Names of the providers that point at this reference. */
+  used_by: string[];
+  resolve_status: SecretResolveStatus;
+  updated_at: Iso8601;
+}
+
+export interface SecretReferenceInput {
+  reference: string;
+  scope: SecretScope;
+}
+
+/** The extension points in architecture.md#extensibility. */
+export const EXTENSION_POINTS = [
+  'ProviderAdapter',
+  'NativeClientAdapter',
+  'TaskSource',
+  'SourceControlProvider',
+  'ArtifactStorage',
+  'SandboxProvider',
+  'ToolProvider',
+  'NotificationProvider',
+  'KnowledgeProvider',
+  'WorkflowNodeType',
+] as const;
+export type ExtensionPoint = (typeof EXTENSION_POINTS)[number];
+
+export interface Plugin {
+  id: string;
+  name: string;
+  extension_point: ExtensionPoint;
+  version: string;
+  description: string;
+  /** What it declared it needs. Installing a plugin grants nothing beyond this. */
+  capabilities: string[];
+  enabled: boolean;
+  /** `false` while the adapter does not exist yet, so the plugin cannot be switched on. */
+  has_adapter: boolean;
+}
+
+export type HealthStatus = 'healthy' | 'degraded' | 'unavailable' | 'unknown';
+export const HEALTH_STATUSES: readonly HealthStatus[] = ['healthy', 'degraded', 'unavailable', 'unknown'];
+
+/** One component from architecture.md#health. `checked_at` is `null` until a check has run. */
+export interface HealthCheck {
+  id: string;
+  status: HealthStatus;
+  checked_at: Iso8601 | null;
+  detail: string;
+}
+
 /** Failure categories from architecture.md#failure-and-recovery plus API-level codes. */
 export type ApiErrorCode =
   | 'PERMISSION_DENIED'

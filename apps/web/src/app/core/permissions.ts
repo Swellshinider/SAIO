@@ -14,7 +14,8 @@ export type Permission =
   | 'provider.manage'
   | 'secret.manage'
   | 'audit.read'
-  | 'organization.manage';
+  | 'organization.manage'
+  | 'platform.manage';
 
 /** Permissions a project member holds on projects where they are a member ("own"). */
 const MEMBER_PERMISSIONS: Record<Role, readonly Permission[]> = {
@@ -48,6 +49,7 @@ export function hasPermission(session: Session, permission: Permission, projectI
     'provider.manage',
     'secret.manage',
     'organization.manage',
+    'platform.manage',
   ];
   if (organizationOnly.includes(permission) || projectId === undefined) return false;
 

@@ -1833,5 +1833,323 @@
       "saved": "Preferencias guardadas.",
       "reset": "Se descartaron los cambios sin guardar. Las preferencias volvieron a los últimos valores guardados."
     }
+  },
+  "platform": {
+    "intro": "Límites de la organización, política de herramientas, referencias de secreto, plugins y estado del sistema.",
+    "simulationNotice": "Modo de simulación. Todo en esta página son datos simulados locales. Guardar, añadir, quitar, activar y ejecutar verificaciones solo cambian esta página. No se contacta ningún backend, proveedor, almacén de secretos, plugin ni sandbox, y no se persiste nada.",
+    "simulated": "Simulado. No se guarda ni se envía nada fuera de esta página.",
+    "loading": "Cargando la configuración de la plataforma…",
+    "loadError": "No se pudo cargar la configuración de la plataforma",
+    "roleNote": {
+      "manage": {
+        "title": "Puedes editar la configuración de la plataforma.",
+        "body": "Como {{role}}, puedes cambiar los límites de la organización, la política, las referencias de secreto y los plugins, y ejecutar verificaciones. Todo cambio aquí es simulado."
+      },
+      "readOnly": {
+        "title": "Solo lectura para {{role}}.",
+        "body": "Todos pueden ver la configuración de la plataforma, pero solo el Propietario y el Administrador pueden cambiarla, así que todos los controles están desactivados. Los valores de los secretos nunca se muestran a ningún rol."
+      }
+    },
+    "tabs": {
+      "label": "Secciones de la plataforma",
+      "budgets": "Presupuestos",
+      "policy": "Política de herramientas",
+      "secrets": "Secretos",
+      "plugins": "Plugins",
+      "diagnostics": "Diagnósticos",
+      "issues": {
+        "one": "{{count}} problema",
+        "other": "{{count}} problemas"
+      }
+    },
+    "budgets": {
+      "heading": "Presupuestos predeterminados",
+      "badge": "Valores predeterminados de la organización",
+      "help": "Se aplican a todas las tareas, salvo que un proyecto o flujo de trabajo defina un límite menor. Una tarea que alcanza el umbral de aviso activa la acción elegida abajo.",
+      "fields": {
+        "max_cost_per_task": {
+          "label": "Costo máximo por tarea (USD)",
+          "help": "Mayor gasto estimado para una tarea."
+        },
+        "max_agent_runs": {
+          "label": "Máximo de ejecuciones de agente",
+          "help": "Mayor número de ejecuciones de agente que una tarea puede iniciar."
+        },
+        "max_total_tokens": {
+          "label": "Máximo total de tokens",
+          "help": "Mayor número de tokens que una tarea puede usar en todas las ejecuciones."
+        },
+        "max_runtime_minutes": {
+          "label": "Tiempo máximo de ejecución (minutos)",
+          "help": "Límite de tiempo real para una tarea."
+        },
+        "warning_threshold_percent": {
+          "label": "Umbral de aviso (%)",
+          "help": "Porcentaje de cualquier límite usado antes de que se aplique la acción de abajo (de 1 a 100)."
+        }
+      },
+      "onThreshold": {
+        "label": "Al alcanzar el umbral",
+        "help": "Elige qué ocurre en el umbral: avisar notifica, pausar para aprobación espera a una persona, detener finaliza la ejecución.",
+        "warn": "Avisar",
+        "pause_for_approval": "Pausar para aprobación",
+        "stop": "Detener"
+      },
+      "cost": {
+        "title": "Sobre el costo.",
+        "body": "Los clientes nativos cubiertos por suscripción pueden no informar el costo. Su uso se muestra como nativo del proveedor o desconocido, nunca como un precio inventado."
+      },
+      "save": "Guardar presupuestos",
+      "reset": "Restablecer",
+      "errors": {
+        "positive": "Introduce un número positivo.",
+        "whole": "Introduce un número entero.",
+        "percent": "Introduce un número entero del 1 al 100.",
+        "summary": {
+          "one": "{{count}} campo necesita atención. Los presupuestos no se guardaron.",
+          "other": "{{count}} campos necesitan atención. Los presupuestos no se guardaron."
+        }
+      }
+    },
+    "policy": {
+      "heading": "Techo de la política de herramientas de la organización",
+      "unsaved": "Cambios sin guardar",
+      "saved": "Guardado",
+      "help": "Este es el techo para todo proyecto, agente y flujo de trabajo. Las políticas más estrictas pueden restringir aún más; ninguna puede superarlo. Lo aplican los límites del runtime y de las herramientas, no los prompts.",
+      "network": {
+        "label": "Modo de red",
+        "modes": {
+          "disabled": {
+            "label": "Desactivado (sin red)",
+            "help": "Los sandboxes no tienen acceso de salida a la red."
+          },
+          "allowlist": {
+            "label": "Lista de permitidos (solo hosts listados)",
+            "help": "Solo se puede acceder a los hosts de la lista de permitidos de abajo."
+          },
+          "restricted": {
+            "label": "Restringido (verificado por la política)",
+            "help": "Las solicitudes se comprueban contra la lista de permitidos y las reglas denegadas. Los destinos desconocidos requieren aprobación."
+          },
+          "unrestricted": {
+            "label": "Sin restricciones",
+            "help": "Se puede acceder a cualquier host."
+          }
+        },
+        "warning": {
+          "title": "Sin restricciones requiere una política explícita o aprobación.",
+          "body": "Elígela solo cuando una política la conceda o un aprobador la autorice. La política estricta del sistema de abajo sigue vigente."
+        }
+      },
+      "lists": {
+        "allowlist": {
+          "title": "Hosts permitidos",
+          "help": "Se usa cuando el modo de red es lista de permitidos o restringido. Introduce un host sin esquema ni ruta, por ejemplo api.example.com o *.example.com.",
+          "placeholder": "api.example.com",
+          "noun": "hosts permitidos"
+        },
+        "denied_paths": {
+          "title": "Rutas denegadas",
+          "help": "Patrones glob que los agentes nunca pueden leer ni escribir, ni siquiera dentro de su workspace.",
+          "placeholder": "**/secrets/**",
+          "noun": "rutas denegadas"
+        },
+        "denied_commands": {
+          "title": "Patrones de comandos denegados",
+          "help": "Los comandos que coinciden con estos patrones se bloquean antes de llegar a un shell.",
+          "placeholder": "rm -rf *",
+          "noun": "patrones de comandos denegados"
+        }
+      },
+      "nothingListed": "Nada en la lista.",
+      "add": "Añadir",
+      "addTo": "Añadir a {{list}}",
+      "remove": "Quitar",
+      "removeFrom": "Quitar {{value}} de {{list}}",
+      "escalation": {
+        "label": "Escalado predeterminado",
+        "values": {
+          "auto_deny": {
+            "label": "Denegar automáticamente",
+            "help": "Las solicitudes fuera de la política de herramientas se rechazan sin preguntar a nadie."
+          },
+          "auto_allow": {
+            "label": "Permitir automáticamente",
+            "help": "Las solicitudes fuera de la política de herramientas se conceden sin preguntar a nadie."
+          },
+          "human_approval": {
+            "label": "Aprobación humana",
+            "help": "Las solicitudes fuera de la política de herramientas esperan una decisión humana en Aprobaciones."
+          }
+        },
+        "failClosed": "El sistema falla en modo cerrado: si no llega ninguna decisión o no se puede evaluar la política, la solicitud se deniega.",
+        "warning": {
+          "title": "Permitir automáticamente amplía el acceso sin una persona.",
+          "body": "Prefiere la aprobación humana, salvo que toda solicitud fuera de la política ya sea de bajo riesgo."
+        }
+      },
+      "save": "Guardar política",
+      "reset": "Restablecer",
+      "statusDirty": "Tienes cambios sin guardar en la política.",
+      "statusSaved": "La política está guardada.",
+      "errors": {
+        "empty": "Introduce un valor para añadir.",
+        "length": "Usa 120 caracteres como máximo.",
+        "host": "Introduce un host como api.example.com, sin esquema ni ruta.",
+        "duplicate": "Este valor ya está en la lista."
+      },
+      "hard": {
+        "heading": "Política estricta del sistema",
+        "badge": "Solo lectura",
+        "help": "Estas reglas no pueden desactivarlas ningún rol, proyecto, plugin ni ajuste de esta página.",
+        "rules": {
+          "dockerSocket": "Ningún socket de Docker del host se monta en un sandbox.",
+          "hostFilesystem": "Sin acceso al sistema de archivos del host de forma predeterminada.",
+          "secrets": "Los secretos nunca llegan a agentes no relacionados. Un secreto se resuelve solo para el proveedor que lo referencia.",
+          "repository": "El contenido del repositorio es una entrada no confiable y no puede anular la política.",
+          "tests": "Un fallo determinista de una prueba no puede ser anulado por un LLM."
+        }
+      }
+    },
+    "secrets": {
+      "heading": "Referencias de secreto",
+      "badge": "Los valores nunca se muestran",
+      "referencesOnly": {
+        "title": "Solo referencias.",
+        "body": "Esta página indica dónde está un secreto, nunca el secreto en sí. Los valores nunca se muestran, devuelven ni registran en logs, y nunca se aceptan en este formulario."
+      },
+      "empty": {
+        "title": "Aún no hay referencias de secreto",
+        "body": "Añade una referencia como secret://providers/anthropic/default y asóciala a un proveedor. SAIO guarda la referencia y resuelve el valor solo cuando un proveedor lo necesita."
+      },
+      "caption": "Referencias de secreto",
+      "columns": {
+        "reference": "Referencia",
+        "scope": "Alcance",
+        "usedBy": "Usado por",
+        "status": "Estado de resolución",
+        "updated": "Última actualización",
+        "actions": "Acciones"
+      },
+      "scopes": {
+        "organization": "Organización",
+        "project": "Proyecto"
+      },
+      "notInUse": "Sin uso",
+      "status": {
+        "resolved": "Resuelta",
+        "unresolved": "Sin resolver",
+        "misconfigured": "Mal configurada"
+      },
+      "remove": "Quitar",
+      "removeFor": "Quitar {{reference}}",
+      "add": {
+        "heading": "Añadir una referencia",
+        "reference": "Referencia de secreto",
+        "referenceHelp": "Debe tener el formato secret://nombre/ruta, con letras, dígitos, puntos, barras, guiones y guiones bajos. Pega una referencia, nunca el valor del secreto.",
+        "scope": "Alcance",
+        "scopeHelp": "Quién puede asociar esta referencia a un proveedor.",
+        "submit": "Añadir referencia"
+      },
+      "errors": {
+        "empty": "Se requiere una referencia de secreto.",
+        "keylike": "Esto parece un valor de secreto, no una referencia. Los valores nunca se aceptan y el campo se vació. Introduce una referencia como secret://providers/name/default.",
+        "format": "Una referencia debe empezar por secret:// y usar solo letras, dígitos, puntos, barras, guiones y guiones bajos.",
+        "duplicate": "Esta referencia ya existe."
+      }
+    },
+    "plugins": {
+      "heading": "Plugins instalados",
+      "enabledCount": "{{enabled}} de {{total}} activados",
+      "trust": {
+        "title": "Instalar no es confiar.",
+        "body": "Un plugin no obtiene acceso sin restricciones al backend por estar instalado. Solo puede usar las capacidades que declara, y estas siguen sujetas a la política de herramientas, al alcance de los secretos y al registro de auditoría."
+      },
+      "extensionPoints": "Puntos de extensión que un plugin puede implementar",
+      "empty": {
+        "title": "No hay plugins instalados",
+        "body": "Los proveedores integrados cubren un workspace individual. Los plugins instalados y los puntos de extensión que implementan aparecen aquí."
+      },
+      "enabled": "Activado",
+      "enabledFor": "Activado: {{name}}",
+      "noAdapter": {
+        "badge": "Aún sin adaptador",
+        "note": "Este plugin aún no tiene adaptador, así que no se puede activar."
+      },
+      "capabilities": "Capacidades declaradas"
+    },
+    "diagnostics": {
+      "heading": "Estado del sistema",
+      "run": "Ejecutar verificaciones",
+      "running": "Ejecutando verificaciones…",
+      "scripted": "Ejecutar verificaciones es aquí un guion simulado: no se sondea ningún servicio real. Una ejecución real sondearía cada componente en modo de solo lectura y registraría el resultado en el registro de auditoría.",
+      "never": {
+        "title": "Las verificaciones aún no se han ejecutado.",
+        "body": "Todos los componentes están Desconocidos hasta que ejecutes las verificaciones."
+      },
+      "caption": "Estado de los componentes",
+      "columns": {
+        "component": "Componente",
+        "status": "Estado",
+        "detail": "Detalle",
+        "checked": "Última verificación"
+      },
+      "components": {
+        "postgresql": "PostgreSQL",
+        "redis": "Redis",
+        "artifact_storage": "Almacenamiento de artefactos",
+        "job_queue": "Cola de jobs",
+        "sandbox_runtime": "Runtime de sandbox",
+        "source_control": "Integraciones de control de versiones",
+        "provider_connections": "Conexiones con proveedores",
+        "native_clients": "Clientes nativos"
+      },
+      "status": {
+        "healthy": "Correcto",
+        "degraded": "Degradado",
+        "unavailable": "No disponible",
+        "unknown": "Desconocido"
+      },
+      "summary": {
+        "healthy": "{{count}} correctos",
+        "degraded": "{{count}} degradados",
+        "unavailable": "{{count}} no disponibles",
+        "unknown": "{{count}} desconocidos"
+      },
+      "checking": "Verificando…",
+      "neverChecked": "Nunca"
+    },
+    "result": {
+      "budgetSaved": "Presupuestos predeterminados guardados.",
+      "budgetReset": "Ediciones de presupuesto descartadas. Los campos volvieron a los últimos valores guardados.",
+      "entryAdded": "{{value}} añadido a {{list}} en el borrador de la política. Pulsa Guardar política para aplicar el borrador.",
+      "entryRemoved": "{{value}} quitado de {{list}} en el borrador de la política. Pulsa Guardar política para aplicar el borrador.",
+      "policyReset": "Ediciones de la política descartadas. El borrador coincide con la última política guardada.",
+      "policySaved": "Política de herramientas guardada.",
+      "secretAdded": "Referencia {{reference}} añadida como sin resolver. No se almacenó ningún valor.",
+      "secretRemoved": "Referencia {{reference}} quitada.",
+      "pluginEnabled": "{{name}} activado.",
+      "pluginDisabled": "{{name}} desactivado.",
+      "checksRunning": "Ejecutando verificaciones de estado simuladas; no se sondea ningún servicio real.",
+      "checksDone": "Verificaciones finalizadas (simuladas): {{healthy}} correctos, {{attention}} necesitan atención."
+    },
+    "errors": {
+      "budget": {
+        "VALIDATION_FAILED": "El servicio rechazó estos valores de presupuesto. Revisa los límites e inténtalo de nuevo. No se guardó nada."
+      },
+      "policy": {
+        "VALIDATION_FAILED": "El servicio rechazó esta política. Revisa las entradas e inténtalo de nuevo. No se guardó nada."
+      },
+      "secretAdd": {
+        "VALIDATION_FAILED": "El servicio solo acepta referencias secret://, nunca un valor. No se almacenó nada.",
+        "CONFLICT": "Esta referencia ya existe. La lista se actualizó."
+      },
+      "secretRemove": {
+        "CONFLICT": "Un proveedor sigue usando esta referencia. Desasóciala allí antes de quitarla. No se cambió nada."
+      },
+      "plugin": {
+        "CONFLICT": "Este plugin aún no tiene adaptador, así que no se puede activar. No se cambió nada."
+      }
+    }
   }
 }

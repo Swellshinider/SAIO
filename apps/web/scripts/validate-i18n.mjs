@@ -44,6 +44,13 @@ export const ALLOWED_IDENTICAL = new Set([
   'notifications.channels.discord',
   'notifications.channels.webhook',
   'notifications.channels.desktop',
+  'platform.tabs.plugins',
+  'platform.policy.lists.allowlist.placeholder',
+  'platform.policy.lists.denied_paths.placeholder',
+  'platform.policy.lists.denied_commands.placeholder',
+  'platform.diagnostics.columns.status',
+  'platform.diagnostics.components.postgresql',
+  'platform.diagnostics.components.redis',
 ]);
 
 function flatten(obj, prefix = '', out = {}) {
