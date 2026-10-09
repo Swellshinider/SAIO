@@ -10,9 +10,13 @@ import {
   Invitation,
   InvitationInput,
   Model,
+  HealthCheck,
   Notification,
   NotificationPreference,
   OrganizationMember,
+  PlatformSettings,
+  PlatformSettingsPatch,
+  Plugin,
   Project,
   Provider,
   ProviderPatch,
@@ -20,6 +24,8 @@ import {
   ProjectMemberDetail,
   Repository,
   Role,
+  SecretReference,
+  SecretReferenceInput,
   Session,
   Task,
   TaskInput,
@@ -169,6 +175,31 @@ export abstract class SaioApi {
    * It is audited as `account.notification_preferences_updated`.
    */
   abstract updateNotificationPreferences(preferences: NotificationPreference[]): Promise<NotificationPreference[]>;
+  /** GET /platform/settings: organization budget defaults and tool policy. Visible to every member. */
+  abstract getPlatformSettings(): Promise<PlatformSettings>;
+  /**
+   * PATCH /platform/settings with `budget` and/or `tool_policy`. Needs `platform.manage`. A non-positive limit, a
+   * threshold outside 1 to 100, or a malformed host answers VALIDATION_FAILED.
+   * Audited as `platform.settings_updated`. Hard system policy has no field here, so it cannot be changed.
+   */
+  abstract updatePlatformSettings(patch: PlatformSettingsPatch): Promise<PlatformSettings>;
+  /** GET /secret-references. References only: a secret value is never part of any response. */
+  abstract listSecretReferences(): Promise<SecretReference[]>;
+  /**
+   * POST /secret-references. Needs `secret.manage`. Anything that is not a `secret://` reference, including a pasted
+   * key, answers VALIDATION_FAILED and is not stored; a reference that already exists answers CONFLICT.
+   */
+  abstract createSecretReference(input: SecretReferenceInput): Promise<SecretReference>;
+  /** DELETE /secret-references/{id}. Needs `secret.manage`. A reference a provider still uses answers CONFLICT. */
+  abstract deleteSecretReference(id: string): Promise<void>;
+  /** GET /plugins. Visible to every member. */
+  abstract listPlugins(): Promise<Plugin[]>;
+  /** PATCH /plugins/{id} with `{ enabled }`. Needs `platform.manage`. A plugin without an adapter answers CONFLICT. */
+  abstract setPluginEnabled(id: string, enabled: boolean): Promise<Plugin>;
+  /** GET /platform/health: the last result per component. Visible to every member. */
+  abstract listHealthChecks(): Promise<HealthCheck[]>;
+  /** POST /platform/health/checks. Needs `platform.manage`. Scripted in the simulation: no service is probed. */
+  abstract runHealthChecks(): Promise<HealthCheck[]>;
   /** POST /workflow-runs/{id}/pause|resume|cancel. */
   abstract controlWorkflowRun(id: string, command: WorkflowRunCommand): Promise<WorkflowRunDetail>;
 }

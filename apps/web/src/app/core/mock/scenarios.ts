@@ -46,6 +46,7 @@ import { ScenarioId } from '../saio-api';
 import { artifactsFor } from './artifacts';
 import { auditFor } from './audit';
 import { defaultPreferences, notificationsFor } from './notifications';
+import { PlatformData, platformFor } from './platform';
 
 // Fixtures for the simulated backend. Text inside records (project names, rationales)
 // stands in for backend data and is intentionally not translated.
@@ -81,6 +82,8 @@ export interface ScenarioData {
   /** The actor's own notifications, newest first. */
   notifications: Notification[];
   notificationPreferences: NotificationPreference[];
+  /** Budget defaults, tool policy, secret references, plugins and health. */
+  platform: PlatformData;
 }
 
 const TEAM_ORG: Organization = { id: 'org-acme', name: 'Acme Engineering' };
@@ -1165,6 +1168,7 @@ function team(actor: User): ScenarioData {
     }),
     notifications: notificationsFor({ organizationId: TEAM_ORG.id, runs, approvals, providers: allProviders }),
     notificationPreferences: defaultPreferences(),
+    platform: platformFor(allProviders, true),
   };
 }
 
@@ -1200,6 +1204,7 @@ function solo(withData: boolean): ScenarioData {
     }),
     notifications: notificationsFor({ organizationId: SOLO_ORG.id, runs, approvals, providers: soloProviders }),
     notificationPreferences: defaultPreferences(),
+    platform: platformFor(soloProviders, withData),
   };
 }
 

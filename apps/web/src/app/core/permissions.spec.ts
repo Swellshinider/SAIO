@@ -46,6 +46,9 @@ describe('hasPermission (UI gating only)', () => {
     const dev = session('team-developer-approver');
     expect(hasPermission(dev, 'provider.manage', 'p-atlas')).toBe(false);
     expect(hasPermission(dev, 'project.manage', 'p-atlas')).toBe(false);
+    expect(hasPermission(dev, 'platform.manage', 'p-atlas')).toBe(false);
+    expect(hasPermission(dev, 'platform.manage')).toBe(false);
+    expect(hasPermission(session('team-admin'), 'platform.manage')).toBe(true);
   });
 
   it('reports the effective role per project', () => {

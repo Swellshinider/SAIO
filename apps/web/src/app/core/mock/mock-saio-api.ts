@@ -10,6 +10,9 @@ import {
   ApiError,
   AuditEvent,
   ApiErrorCode,
+  BUDGET_ACTIONS,
+  ESCALATIONS,
+  HealthCheck,
   Invitation,
   InvitationInput,
   Model,
@@ -18,6 +21,10 @@ import {
   NOTIFICATION_KINDS,
   NotificationPreference,
   OrganizationMember,
+  PlatformSettings,
+  PlatformSettingsPatch,
+  Plugin,
+  POLICY_NETWORK_MODES,
   Project,
   ProjectInput,
   ProjectMemberDetail,
@@ -26,6 +33,8 @@ import {
   Repository,
   Role,
   SAIO_SOURCE,
+  SecretReference,
+  SecretReferenceInput,
   Session,
   Task,
   TaskInput,
@@ -43,12 +52,17 @@ import { hasErrors, validateFlow } from '../flow/flow-validation';
 import { hasPermission } from '../permissions';
 import { SaioApi, ScenarioId, SimulationInfo } from '../saio-api';
 import { approvalDecided, grantChanged } from './audit';
+import { SCRIPTED_HEALTH } from './platform';
 import { buildScenario, eventType, OrganizationMemberRecord, run as buildRun, ScenarioData } from './scenarios';
 
 const STORAGE_KEY = 'saio.mock.scenario';
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const INVITATION_DAYS = 7;
+const SECRET_REFERENCE = /^secret:\/\/[\w./-]+$/;
+/** A host such as `api.example.com` or `*.example.com`, without scheme or path. */
+const HOST = /^(\*\.)?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+(:\d{1,5})?$/i;
+const MAX_POLICY_ENTRY = 120;
 
 /** States in which the run is idle on purpose, so its nodes stay `waiting` rather than `running`. */
 const WAITING_STATES: readonly WorkflowState[] = ['AWAITING_APPROVAL', 'BLOCKED', 'AWAITING_USER_DECISION'];
@@ -77,6 +91,36 @@ function storedScenario(): ScenarioId {
 
 function apiError(code: ApiErrorCode, retryable = false): ApiError {
   return { code, retryable, correlation_id: `sim-${crypto.randomUUID().slice(0, 8)}` };
+}
+
+const positive = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value > 0;
+const whole = (value: unknown): value is number => positive(value) && Number.isInteger(value);
+const validList = (list: unknown, entry: (value: string) => boolean): boolean =>
+  Array.isArray(list) &&
+  new Set(list).size === list.length &&
+  list.every((v) => typeof v === 'string' && v.trim() === v && v.length > 0 && v.length <= MAX_POLICY_ENTRY && entry(v));
+
+/** The checks the backend must make before it accepts new organization defaults. */
+function validSettings(patch: PlatformSettingsPatch): boolean {
+  const { budget: b, tool_policy: t } = patch;
+  const budget =
+    b === undefined ||
+    (positive(b.max_cost_per_task) &&
+      whole(b.max_agent_runs) &&
+      whole(b.max_total_tokens) &&
+      whole(b.max_runtime_minutes) &&
+      Number.isInteger(b.warning_threshold_percent) &&
+      b.warning_threshold_percent >= 1 &&
+      b.warning_threshold_percent <= 100 &&
+      BUDGET_ACTIONS.includes(b.on_threshold));
+  const policy =
+    t === undefined ||
+    (POLICY_NETWORK_MODES.includes(t.network_mode) &&
+      ESCALATIONS.includes(t.escalation_default) &&
+      validList(t.allowlist, (v) => HOST.test(v)) &&
+      validList(t.denied_paths, () => true) &&
+      validList(t.denied_commands, () => true));
+  return budget && policy;
 }
 
 function toSummary(r: WorkflowRunDetail): WorkflowRun {
@@ -274,7 +318,7 @@ export class MockSaioApi extends SaioApi {
         // A native client signs in on its own, so it has no secret to reference.
         if (provider.kind !== 'api') throw apiError('CONFLICT');
         // Only a reference is accepted, so a pasted key is refused instead of stored.
-        if (!/^secret:\/\/[\w./-]+$/.test(patch.secret_ref)) throw apiError('VALIDATION_FAILED');
+        if (!SECRET_REFERENCE.test(patch.secret_ref)) throw apiError('VALIDATION_FAILED');
         provider.secret_ref = patch.secret_ref;
       }
       if (patch.enabled !== undefined) provider.enabled = patch.enabled;
@@ -487,6 +531,118 @@ export class MockSaioApi extends SaioApi {
         null,
       );
       return structuredClone(this.data.notificationPreferences);
+    });
+  }
+
+  getPlatformSettings(): Promise<PlatformSettings> {
+    return this.respond(() => structuredClone(this.data.platform.settings));
+  }
+
+  updatePlatformSettings(patch: PlatformSettingsPatch): Promise<PlatformSettings> {
+    return this.respond(() => {
+      if (!hasPermission(this.data.session, 'platform.manage')) throw apiError('PERMISSION_DENIED');
+      if (!validSettings(patch)) throw apiError('VALIDATION_FAILED');
+
+      const { settings } = this.data.platform;
+      if (patch.budget) settings.budget = structuredClone(patch.budget);
+      if (patch.tool_policy) settings.tool_policy = structuredClone(patch.tool_policy);
+      const { organization } = this.data.session;
+      this.recordOrganization(
+        'platform.settings_updated',
+        { kind: 'organization', id: organization.id, label: organization.name },
+        Object.keys(patch).map((section) => ({ key: 'section', value: section })),
+        'platform.manage',
+      );
+      return structuredClone(settings);
+    });
+  }
+
+  listSecretReferences(): Promise<SecretReference[]> {
+    return this.respond(() => this.data.platform.secrets.map((s) => this.secretView(s)));
+  }
+
+  createSecretReference(input: SecretReferenceInput): Promise<SecretReference> {
+    return this.respond(() => {
+      if (!hasPermission(this.data.session, 'secret.manage')) throw apiError('PERMISSION_DENIED');
+      // Only a reference is accepted, so a pasted key is refused instead of stored.
+      if (!SECRET_REFERENCE.test(input.reference) || !['organization', 'project'].includes(input.scope)) {
+        throw apiError('VALIDATION_FAILED');
+      }
+      const { secrets } = this.data.platform;
+      if (secrets.some((s) => s.reference === input.reference)) throw apiError('CONFLICT');
+
+      const created: SecretReference = {
+        id: `s-${crypto.randomUUID().slice(0, 8)}`,
+        reference: input.reference,
+        scope: input.scope,
+        used_by: [],
+        // Nothing resolves it until a value is stored in the secret store, which this UI never does.
+        resolve_status: 'unresolved',
+        updated_at: new Date().toISOString(),
+      };
+      secrets.push(created);
+      this.recordOrganization('secret_reference.created', this.secretTarget(created), [{ key: 'scope', value: created.scope }], 'secret.manage');
+      return structuredClone(created);
+    });
+  }
+
+  deleteSecretReference(id: string): Promise<void> {
+    return this.respond(() => {
+      if (!hasPermission(this.data.session, 'secret.manage')) throw apiError('PERMISSION_DENIED');
+      const { secrets } = this.data.platform;
+      const target = secrets.find((s) => s.id === id);
+      if (!target) throw apiError('NOT_FOUND');
+      if (this.secretView(target).used_by.length > 0) throw apiError('CONFLICT');
+
+      secrets.splice(secrets.indexOf(target), 1);
+      this.recordOrganization('secret_reference.deleted', this.secretTarget(target), [], 'secret.manage');
+    });
+  }
+
+  listPlugins(): Promise<Plugin[]> {
+    return this.respond(() => structuredClone(this.data.platform.plugins));
+  }
+
+  setPluginEnabled(id: string, enabled: boolean): Promise<Plugin> {
+    return this.respond(() => {
+      if (!hasPermission(this.data.session, 'platform.manage')) throw apiError('PERMISSION_DENIED');
+      const plugin = this.data.platform.plugins.find((p) => p.id === id);
+      if (!plugin) throw apiError('NOT_FOUND');
+      // A plugin whose adapter does not exist yet cannot run, so it cannot be switched on.
+      if (enabled && !plugin.has_adapter) throw apiError('CONFLICT');
+
+      plugin.enabled = enabled;
+      this.recordOrganization(
+        enabled ? 'plugin.enabled' : 'plugin.disabled',
+        { kind: 'plugin', id: plugin.id, label: plugin.name },
+        [{ key: 'extension_point', value: plugin.extension_point }],
+        'platform.manage',
+      );
+      return structuredClone(plugin);
+    });
+  }
+
+  listHealthChecks(): Promise<HealthCheck[]> {
+    return this.respond(() => structuredClone(this.data.platform.health));
+  }
+
+  runHealthChecks(): Promise<HealthCheck[]> {
+    return this.respond(() => {
+      if (!hasPermission(this.data.session, 'platform.manage')) throw apiError('PERMISSION_DENIED');
+
+      // Scripted: no service is probed. Components without a script keep their last result.
+      const at = new Date().toISOString();
+      this.data.platform.health = this.data.platform.health.map((h) =>
+        SCRIPTED_HEALTH[h.id] ? { ...h, ...SCRIPTED_HEALTH[h.id], checked_at: at } : h,
+      );
+      const { organization } = this.data.session;
+      this.recordOrganization(
+        'platform.health_checked',
+        { kind: 'organization', id: organization.id, label: organization.name },
+        [],
+        'platform.manage',
+      );
+      return structuredClone(this.data.platform.health);
     });
   }
 
@@ -815,6 +971,16 @@ export class MockSaioApi extends SaioApi {
 
   private userTarget(m: OrganizationMemberRecord): NonNullable<AuditEvent['target']> {
     return { kind: 'user', id: m.user_id, label: m.display_name };
+  }
+
+  /** A reference with the providers that point at it added to its own consumers. */
+  private secretView(record: SecretReference): SecretReference {
+    const providers = this.data.providers.filter((p) => p.secret_ref === record.reference).map((p) => p.name);
+    return { ...structuredClone(record), used_by: [...new Set([...record.used_by, ...providers])] };
+  }
+
+  private secretTarget(record: SecretReference): NonNullable<AuditEvent['target']> {
+    return { kind: 'secret_reference', id: record.id, label: record.reference };
   }
 
   /** An organization-level audit event by the actor, such as a member, invitation or account change. */

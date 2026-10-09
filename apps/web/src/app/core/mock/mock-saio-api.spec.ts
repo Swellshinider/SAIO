@@ -860,3 +860,141 @@ describe('MockSaioApi notifications', () => {
     expect(await api('empty').listNotifications()).toEqual([]);
   });
 });
+
+describe('MockSaioApi platform', () => {
+  it('lets everyone read the settings, references, plugins and health, and never exposes a secret value', async () => {
+    const viewer = api('team-viewer');
+    expect((await viewer.getPlatformSettings()).budget.max_cost_per_task).toBe(20);
+    expect((await viewer.listPlugins()).length).toBeGreaterThan(0);
+    expect((await viewer.listHealthChecks()).length).toBe(8);
+    const secrets = await viewer.listSecretReferences();
+    expect(secrets.every((s) => /^secret:\/\/[\w./-]+$/.test(s.reference))).toBe(true);
+    expect(JSON.stringify(secrets)).not.toMatch(/value|sk-/);
+  });
+
+  it('shows the providers that use a reference', async () => {
+    const secrets = await api('team-admin').listSecretReferences();
+    expect(secrets.find((s) => s.reference === 'secret://providers/openai/default')?.used_by.length).toBe(1);
+    expect(secrets.find((s) => s.reference === 'secret://notifications/slack/webhook')?.used_by).toEqual([]);
+  });
+
+  it('refuses every change to a role that cannot manage the platform, and changes nothing', async () => {
+    const mock = api('team-developer');
+    const audited = (await mock.listAuditEvents()).length;
+    const settings = await mock.getPlatformSettings();
+    const secrets = await mock.listSecretReferences();
+    const plugins = await mock.listPlugins();
+
+    expect((await rejection(mock.updatePlatformSettings({ budget: settings.budget }))).code).toBe('PERMISSION_DENIED');
+    expect((await rejection(mock.createSecretReference({ reference: 'secret://a/b', scope: 'organization' }))).code).toBe(
+      'PERMISSION_DENIED',
+    );
+    expect((await rejection(mock.deleteSecretReference(secrets.at(-1)!.id))).code).toBe('PERMISSION_DENIED');
+    expect((await rejection(mock.setPluginEnabled('linear', true))).code).toBe('PERMISSION_DENIED');
+    expect((await rejection(mock.runHealthChecks())).code).toBe('PERMISSION_DENIED');
+
+    expect(await mock.getPlatformSettings()).toEqual(settings);
+    expect(await mock.listSecretReferences()).toEqual(secrets);
+    expect(await mock.listPlugins()).toEqual(plugins);
+    expect((await mock.listAuditEvents()).length).toBe(audited);
+  });
+
+  it('saves valid settings and audits the change', async () => {
+    const mock = api('team-admin');
+    const { budget, tool_policy } = await mock.getPlatformSettings();
+
+    const saved = await mock.updatePlatformSettings({
+      budget: { ...budget, max_cost_per_task: 12.5, on_threshold: 'stop' },
+      tool_policy: { ...tool_policy, allowlist: [...tool_policy.allowlist, 'api.example.com'] },
+    });
+    expect(saved.budget).toMatchObject({ max_cost_per_task: 12.5, on_threshold: 'stop' });
+    expect((await mock.getPlatformSettings()).tool_policy.allowlist).toContain('api.example.com');
+    expect((await mock.listAuditEvents())[0]).toMatchObject({
+      action: 'platform.settings_updated',
+      actor: { id: 'u-admin' },
+      project_id: null,
+      permission: 'platform.manage',
+    });
+  });
+
+  it('rejects invalid limits, thresholds, hosts and repeated entries without changing or auditing anything', async () => {
+    const mock = api('team-admin');
+    const before = await mock.getPlatformSettings();
+    const audited = (await mock.listAuditEvents()).length;
+    const { budget, tool_policy } = before;
+    const invalid = [
+      { budget: { ...budget, max_cost_per_task: 0 } },
+      { budget: { ...budget, max_agent_runs: 2.5 } },
+      { budget: { ...budget, warning_threshold_percent: 101 } },
+      { budget: { ...budget, warning_threshold_percent: 0 } },
+      { tool_policy: { ...tool_policy, allowlist: ['https://example.com/path'] } },
+      { tool_policy: { ...tool_policy, denied_paths: ['/a', '/a'] } },
+      { tool_policy: { ...tool_policy, denied_commands: [''] } },
+    ];
+    for (const patch of invalid) expect((await rejection(mock.updatePlatformSettings(patch))).code).toBe('VALIDATION_FAILED');
+
+    expect(await mock.getPlatformSettings()).toEqual(before);
+    expect((await mock.listAuditEvents()).length).toBe(audited);
+  });
+
+  it('adds a reference as unresolved, and refuses a pasted key, a malformed reference and a duplicate', async () => {
+    const mock = api('team-admin');
+    const created = await mock.createSecretReference({ reference: 'secret://providers/mistral/default', scope: 'organization' });
+    expect(created).toMatchObject({ resolve_status: 'unresolved', used_by: [] });
+    expect((await mock.listAuditEvents())[0]).toMatchObject({ action: 'secret_reference.created', permission: 'secret.manage' });
+
+    const count = (await mock.listSecretReferences()).length;
+    for (const reference of ['sk-live-abcdefghijklmnopqrstuvwxyz', 'secret://', 'providers/openai/default']) {
+      expect((await rejection(mock.createSecretReference({ reference, scope: 'organization' }))).code).toBe('VALIDATION_FAILED');
+    }
+    expect((await rejection(mock.createSecretReference({ reference: created.reference, scope: 'project' }))).code).toBe('CONFLICT');
+    expect((await mock.listSecretReferences()).length).toBe(count);
+  });
+
+  it('removes an unused reference but refuses one a provider still uses', async () => {
+    const mock = api('team-admin');
+    const secrets = await mock.listSecretReferences();
+    const inUse = secrets.find((s) => s.used_by.length > 0)!;
+    const unused = secrets.find((s) => s.used_by.length === 0)!;
+
+    expect((await rejection(mock.deleteSecretReference(inUse.id))).code).toBe('CONFLICT');
+    expect((await rejection(mock.deleteSecretReference('s-ghost'))).code).toBe('NOT_FOUND');
+    await mock.deleteSecretReference(unused.id);
+
+    const after = await mock.listSecretReferences();
+    expect(after.some((s) => s.id === unused.id)).toBe(false);
+    expect(after.some((s) => s.id === inUse.id)).toBe(true);
+    expect((await mock.listAuditEvents())[0]).toMatchObject({ action: 'secret_reference.deleted', target: { label: unused.reference } });
+  });
+
+  it('switches a plugin on and off with an audit event, and refuses one without an adapter', async () => {
+    const mock = api('team-admin');
+    expect((await mock.setPluginEnabled('linear', true)).enabled).toBe(true);
+    expect((await mock.listAuditEvents())[0]).toMatchObject({ action: 'plugin.enabled', target: { id: 'linear' } });
+    expect((await mock.setPluginEnabled('linear', false)).enabled).toBe(false);
+    expect((await mock.listAuditEvents())[0].action).toBe('plugin.disabled');
+
+    expect((await rejection(mock.setPluginEnabled('slack', true))).code).toBe('CONFLICT');
+    expect((await rejection(mock.setPluginEnabled('ghost', true))).code).toBe('NOT_FOUND');
+    expect((await mock.setPluginEnabled('slack', false)).enabled).toBe(false);
+  });
+
+  it('runs scripted health checks and stamps the time', async () => {
+    const mock = api('team-admin');
+    const before = await mock.listHealthChecks();
+    expect(before.find((h) => h.id === 'redis')?.status).toBe('degraded');
+
+    const after = await mock.runHealthChecks();
+    expect(after.find((h) => h.id === 'redis')?.status).toBe('healthy');
+    expect(after.every((h) => h.checked_at !== null && h.checked_at > '2026-10-09T09:00:00Z')).toBe(true);
+    expect(await mock.listHealthChecks()).toEqual(after);
+  });
+
+  it('starts a fresh workspace with defaults, no references or plugins, and checks that never ran', async () => {
+    const mock = api('empty');
+    expect((await mock.getPlatformSettings()).tool_policy.network_mode).toBe('disabled');
+    expect(await mock.listSecretReferences()).toEqual([]);
+    expect(await mock.listPlugins()).toEqual([]);
+    expect((await mock.listHealthChecks()).every((h) => h.status === 'unknown' && h.checked_at === null)).toBe(true);
+  });
+});
