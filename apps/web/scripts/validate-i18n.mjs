@@ -20,6 +20,7 @@ export const ALLOWED_IDENTICAL = new Set([
   'workflows.diagram.nodeState',
   'workflows.diagram.columns.status',
   'workflows.diagram.legendStatus',
+  'team.account.memberships.no',
   'tasks.sources.saio',
   'tasks.sources.github',
   'tasks.sources.gitlab',

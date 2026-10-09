@@ -15,8 +15,11 @@ import {
   ContextBreakdown,
   FlowNode,
   FlowSettings,
+  Invitation,
+  Iso8601,
   Model,
   Organization,
+  OrganizationMember,
   Project,
   Provider,
   ProjectMember,
@@ -44,8 +47,14 @@ import { auditFor } from './audit';
 // Fixtures for the simulated backend. Text inside records (project names, rationales)
 // stands in for backend data and is intentionally not translated.
 
+/** An organization member as stored: the address is masked and the project count derived when listed. */
+export type OrganizationMemberRecord = Omit<OrganizationMember, 'email' | 'project_count'> & { email: string };
+
 export interface ScenarioData {
   session: Session;
+  /** Everyone in the organization. Project memberships are in `members`. */
+  organizationMembers: OrganizationMemberRecord[];
+  invitations: Invitation[];
   projects: Project[];
   /** Every member of every project, not only the actor's own memberships. */
   members: ProjectMemberDetail[];
@@ -152,6 +161,42 @@ const TEAM_MEMBERS: ProjectMemberDetail[] = [
   ...Object.values(MEMBERSHIPS).flat().map(detail),
 ];
 const SOLO_MEMBERS: ProjectMemberDetail[] = [detail(member(USERS.solo.id, 'p-solo', 'owner'))];
+
+function orgMember(u: User, joined_at: Iso8601): OrganizationMemberRecord {
+  return { user_id: u.id, display_name: u.display_name, email: u.email, role: u.role, joined_at };
+}
+
+const TEAM_ORG_MEMBERS: OrganizationMemberRecord[] = [
+  orgMember(USERS.owner, '2025-01-14T10:00:00Z'),
+  orgMember(USERS.admin, '2025-02-03T09:30:00Z'),
+  orgMember(USERS.seniorDev, '2025-03-18T14:10:00Z'),
+  orgMember(USERS.juniorDev, '2025-06-09T08:45:00Z'),
+  orgMember(USERS.reviewer, '2025-09-22T11:20:00Z'),
+  orgMember(USERS.viewer, '2026-02-11T16:05:00Z'),
+];
+const SOLO_ORG_MEMBERS: OrganizationMemberRecord[] = [orgMember(USERS.solo, '2026-09-01T09:00:00Z')];
+
+/** Invitations are relative to now, so a seed never turns into an expired one while the app is open. */
+function invitation(email: string, role: Role, invited_by: User, ageDays: number): Invitation {
+  const day = 86_400_000;
+  const created = Date.now() - ageDays * day;
+  return {
+    id: `inv-${email.split('@')[0]}`,
+    email,
+    role,
+    invited_by: invited_by.display_name,
+    created_at: new Date(created).toISOString(),
+    expires_at: new Date(created + 7 * day).toISOString(),
+  };
+}
+
+function teamInvitations(): Invitation[] {
+  return [
+    invitation('grace@example.test', 'developer', USERS.owner, 1),
+    invitation('sam.ops@example.test', 'reviewer', USERS.admin, 4),
+    invitation('lee@partner.example', 'viewer', USERS.admin, 5),
+  ];
+}
 
 type ApprovalSeed = Pick<
   Approval,
@@ -1089,6 +1134,8 @@ function team(actor: User): ScenarioData {
   const members = structuredClone(TEAM_MEMBERS);
   return {
     session: { user: actor, organization: TEAM_ORG, memberships: MEMBERSHIPS[actor.id] ?? [] },
+    organizationMembers: structuredClone(TEAM_ORG_MEMBERS),
+    invitations: teamInvitations(),
     projects: structuredClone(TEAM_PROJECTS),
     members,
     repositories: structuredClone(TEAM_REPOSITORIES),
@@ -1119,6 +1166,8 @@ function solo(withData: boolean): ScenarioData {
   const members = structuredClone(SOLO_MEMBERS);
   return {
     session: { user: USERS.solo, organization: SOLO_ORG, memberships: [] },
+    organizationMembers: structuredClone(SOLO_ORG_MEMBERS),
+    invitations: [],
     projects: structuredClone(SOLO_PROJECTS),
     members,
     repositories: structuredClone(SOLO_REPOSITORIES),

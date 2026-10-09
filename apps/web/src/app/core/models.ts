@@ -3,6 +3,7 @@
 // without a mapping layer. Dates are ISO-8601 strings, as they arrive over JSON.
 
 export type Role = 'owner' | 'admin' | 'developer' | 'reviewer' | 'viewer';
+export const ROLES: readonly Role[] = ['owner', 'admin', 'developer', 'reviewer', 'viewer'];
 export type Iso8601 = string;
 
 export interface Organization {
@@ -25,6 +26,39 @@ export interface Session {
   organization: Organization;
   /** Project-scoped memberships. Owners and Admins reach every project. */
   memberships: ProjectMember[];
+}
+
+/** A person in the organization, as listed by GET /organization/members. */
+export interface OrganizationMember {
+  user_id: string;
+  display_name: string;
+  /** Only Owners and Admins (`organization.manage`) receive addresses; everyone else gets `null`. */
+  email: string | null;
+  /** Organization-scoped role. */
+  role: Role;
+  project_count: number;
+  joined_at: Iso8601;
+}
+
+/** A pending invitation. Accounts are invitation-only (security.md#authentication-and-authorization). */
+export interface Invitation {
+  id: string;
+  email: string;
+  role: Role;
+  /** Name of the person who invited, recorded at the time. */
+  invited_by: string;
+  created_at: Iso8601;
+  expires_at: Iso8601;
+}
+
+export interface InvitationInput {
+  email: string;
+  role: Role;
+}
+
+/** The only account field a person edits: the email comes from the sign-in and the role from an Owner or Admin. */
+export interface AccountPatch {
+  display_name: string;
 }
 
 export interface Project {

@@ -1,0 +1,561 @@
+<section class="team">
+  <header class="team__header">
+    <h1>{{ 'nav.team' | transloco }}</h1>
+    <p>{{ 'team.intro' | transloco: { organization: organizationName() } }}</p>
+  </header>
+
+  @if (simulated) {
+    <p class="notice">{{ 'team.simulationNotice' | transloco }}</p>
+  }
+
+  @switch (state()) {
+    @case ('loading') {
+      <p class="state" role="status">{{ 'common.loading' | transloco }}</p>
+      <div class="skeletons" aria-hidden="true">
+        <div class="skeleton"></div>
+        <div class="skeleton"></div>
+        <div class="skeleton"></div>
+        <div class="skeleton"></div>
+      </div>
+    }
+    @case ('error') {
+      <div class="state state--error" role="alert">
+        <h2>{{ 'team.loadError' | transloco }}</h2>
+        <p>
+          {{ 'errors.' + (loadError()?.code ?? 'INTERNAL_ERROR') | transloco }}
+          @if (loadError(); as error) {
+            <span class="state__reference">
+              {{ 'errors.reference' | transloco: { id: error.correlation_id } }}
+            </span>
+          }
+        </p>
+        <button type="button" class="saio-button" (click)="retry()">
+          {{ 'common.retry' | transloco }}
+        </button>
+      </div>
+    }
+    @case ('ready') {
+      <div class="result" role="status">
+        @if (result(); as text) {
+          <p class="info">
+            {{ text }}
+            @if (simulated) {
+              <span>{{ 'team.simulated' | transloco }}</span>
+            }
+          </p>
+        }
+      </div>
+      @if (actionError(); as error) {
+        @if (!dialog()) {
+          <p class="state state--error" role="alert">
+            {{ 'errors.' + error.code | transloco }}
+            <span class="state__reference">{{ 'errors.reference' | transloco: { id: error.correlation_id } }}</span>
+          </p>
+        }
+      }
+
+      <div class="tabs" role="tablist" [attr.aria-label]="'team.tabs.label' | transloco">
+        @for (t of tabs(); track t) {
+          <button
+            type="button"
+            role="tab"
+            class="tab"
+            [id]="'team-tab-' + t"
+            [attr.aria-selected]="selectedTab() === t"
+            [attr.aria-controls]="'team-panel-' + t"
+            [attr.tabindex]="selectedTab() === t ? 0 : -1"
+            (click)="selectTab(t)"
+            (keydown)="moveTab($event)"
+          >
+            {{ 'team.tabs.' + t | transloco }}
+            @if (t === 'members') {
+              <span class="badge badge--neutral">{{ memberList().length }}</span>
+            } @else if (t === 'invitations') {
+              <span class="badge badge--neutral">{{ invitationList().length }}</span>
+            }
+          </button>
+        }
+      </div>
+
+      @switch (selectedTab()) {
+        @case ('members') {
+          <div role="tabpanel" id="team-panel-members" aria-labelledby="team-tab-members" class="panel" tabindex="-1">
+            @if (!canManage()) {
+              <p class="info" role="note">
+                <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path [attr.d]="icons.lock" /></svg>
+                {{ 'team.readOnly' | transloco }}
+              </p>
+            }
+            <section class="card" aria-labelledby="team-members-heading">
+              <div class="card__head">
+                <h2 id="team-members-heading">{{ 'team.members.heading' | transloco }}</h2>
+                @if (canManage()) {
+                  <button type="button" class="saio-button" (click)="openInvite()">
+                    <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path [attr.d]="icons.plus" /></svg>
+                    {{ 'team.invite.button' | transloco }}
+                  </button>
+                }
+              </div>
+
+              <div class="toolbar" role="search" [attr.aria-label]="'team.members.filters' | transloco">
+                <label class="field">
+                  <span>{{ 'team.members.search' | transloco }}</span>
+                  <input
+                    #search
+                    id="team-search"
+                    type="search"
+                    class="control"
+                    autocomplete="off"
+                    [placeholder]="(canManage() ? 'team.members.searchWithEmail' : 'team.members.searchName') | transloco"
+                    [value]="query()"
+                    (input)="query.set(search.value)"
+                  />
+                </label>
+                <label class="field">
+                  <span>{{ 'team.members.role' | transloco }}</span>
+                  <select #roleSelect class="control" (change)="roleFilter.set($any(roleSelect.value))">
+                    <option value="" [selected]="!roleFilter()">{{ 'team.members.allRoles' | transloco }}</option>
+                    @for (r of roles; track r) {
+                      <option [value]="r" [selected]="roleFilter() === r">{{ 'roles.' + r | transloco }}</option>
+                    }
+                  </select>
+                </label>
+                <p class="count" role="status">
+                  @if (rows().length === memberList().length) {
+                    {{ 'team.members.count.' + (memberList().length === 1 ? 'one' : 'other') | transloco: { count: memberList().length } }}
+                  } @else {
+                    {{ 'team.members.filtered' | transloco: { shown: rows().length, total: memberList().length } }}
+                  }
+                </p>
+              </div>
+
+              @if (canManage() && memberList().length === 1) {
+                <div class="hint-card">
+                  <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path [attr.d]="icons.mail" /></svg>
+                  <strong>{{ 'team.solo.title' | transloco }}</strong>
+                  <span class="help">{{ 'team.solo.body' | transloco }}</span>
+                </div>
+              }
+
+              @if (rows().length > 0) {
+                <table class="table">
+                  <caption class="visually-hidden">{{ 'team.members.caption' | transloco }}</caption>
+                  <thead>
+                    <tr>
+                      <th scope="col">{{ 'team.members.columns.member' | transloco }}</th>
+                      @if (canManage()) {
+                        <th scope="col">{{ 'team.members.columns.email' | transloco }}</th>
+                      }
+                      <th scope="col">{{ 'team.members.columns.role' | transloco }}</th>
+                      <th scope="col">{{ 'team.members.columns.projects' | transloco }}</th>
+                      <th scope="col">{{ 'team.members.columns.joined' | transloco }}</th>
+                      @if (canManage()) {
+                        <th scope="col">{{ 'team.members.columns.actions' | transloco }}</th>
+                      }
+                    </tr>
+                  </thead>
+                  <tbody>
+                    @for (m of rows(); track m.user_id) {
+                      <tr>
+                        <th scope="row" [attr.data-label]="'team.members.columns.member' | transloco">
+                          <span class="who">
+                            <span class="avatar" aria-hidden="true">{{ initials(m.display_name) }}</span>
+                            <span class="who__name">
+                              {{ m.display_name }}
+                              @if (m.user_id === me()?.id) {
+                                <span class="badge badge--neutral">{{ 'team.you' | transloco }}</span>
+                              }
+                            </span>
+                          </span>
+                        </th>
+                        @if (canManage()) {
+                          <td [attr.data-label]="'team.members.columns.email' | transloco">{{ m.email }}</td>
+                        }
+                        <td [attr.data-label]="'team.members.columns.role' | transloco">
+                          <span [class]="'badge badge--' + roleTone[m.role]">
+                            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path [attr.d]="roleIcon[m.role]" /></svg>
+                            {{ 'roles.' + m.role | transloco }}
+                          </span>
+                        </td>
+                        <td [attr.data-label]="'team.members.columns.projects' | transloco">{{ m.project_count }}</td>
+                        <td [attr.data-label]="'team.members.columns.joined' | transloco">
+                          <time [attr.datetime]="m.joined_at">{{ date(m.joined_at) }}</time>
+                        </td>
+                        @if (canManage()) {
+                          <td [attr.data-label]="'team.members.columns.actions' | transloco">
+                            @if (lock(m); as reason) {
+                              <span class="lock">
+                                <button
+                                  type="button"
+                                  class="saio-button"
+                                  aria-disabled="true"
+                                  [attr.aria-label]="'team.members.actionsFor' | transloco: { name: m.display_name }"
+                                  [attr.aria-describedby]="'team-lock-' + m.user_id"
+                                >
+                                  <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path [attr.d]="icons.lock" /></svg>
+                                  {{ 'team.members.locked' | transloco }}
+                                </button>
+                                <span class="tip" role="tooltip" [id]="'team-lock-' + m.user_id">
+                                  {{ 'team.locks.' + reason | transloco }}
+                                </span>
+                              </span>
+                            } @else {
+                              <div class="menu-wrap">
+                                <button
+                                  type="button"
+                                  class="saio-button"
+                                  [id]="'team-actions-' + m.user_id"
+                                  aria-haspopup="menu"
+                                  [attr.aria-expanded]="menuFor() === m.user_id"
+                                  [attr.aria-controls]="'team-menu-' + m.user_id"
+                                  [attr.aria-label]="'team.members.actionsFor' | transloco: { name: m.display_name }"
+                                  (click)="toggleMenu(m.user_id)"
+                                  (keydown.escape)="closeMenu(true)"
+                                >
+                                  <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path [attr.d]="icons.more" /></svg>
+                                  {{ 'team.members.actions' | transloco }}
+                                </button>
+                                @if (menuFor() === m.user_id) {
+                                  <div
+                                    class="menu"
+                                    role="menu"
+                                    tabindex="-1"
+                                    [id]="'team-menu-' + m.user_id"
+                                    (keydown)="menuKeys($event)"
+                                    (keydown.escape)="closeMenu(true)"
+                                    (focusout)="menuFocusOut($event)"
+                                  >
+                                    <button type="button" role="menuitem" (click)="openRole(m)">
+                                      {{ 'team.members.changeRole' | transloco }}
+                                    </button>
+                                    <button type="button" role="menuitem" class="menu__danger" (click)="openRemove(m)">
+                                      {{ 'team.members.remove' | transloco }}
+                                    </button>
+                                  </div>
+                                }
+                              </div>
+                            }
+                          </td>
+                        }
+                      </tr>
+                    }
+                  </tbody>
+                </table>
+              } @else {
+                <div class="state state--dashed">{{ 'team.members.noMatch' | transloco }}</div>
+              }
+            </section>
+          </div>
+        }
+
+        @case ('invitations') {
+          <div role="tabpanel" id="team-panel-invitations" aria-labelledby="team-tab-invitations" class="panel" tabindex="-1">
+            <section class="card" aria-labelledby="team-invitations-heading">
+              <div class="card__head">
+                <h2 id="team-invitations-heading">{{ 'team.invitations.heading' | transloco }}</h2>
+                <button type="button" id="team-invite-button" class="saio-button saio-button--primary" (click)="openInvite()">
+                  <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path [attr.d]="icons.plus" /></svg>
+                  {{ 'team.invite.button' | transloco }}
+                </button>
+              </div>
+
+              @if (invitationList().length > 0) {
+                <table class="table">
+                  <caption class="visually-hidden">{{ 'team.invitations.caption' | transloco }}</caption>
+                  <thead>
+                    <tr>
+                      <th scope="col">{{ 'team.invitations.columns.email' | transloco }}</th>
+                      <th scope="col">{{ 'team.invitations.columns.role' | transloco }}</th>
+                      <th scope="col">{{ 'team.invitations.columns.invitedBy' | transloco }}</th>
+                      <th scope="col">{{ 'team.invitations.columns.created' | transloco }}</th>
+                      <th scope="col">{{ 'team.invitations.columns.expires' | transloco }}</th>
+                      <th scope="col">{{ 'team.invitations.columns.actions' | transloco }}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    @for (i of invitationList(); track i.id) {
+                      <tr>
+                        <th scope="row" [attr.data-label]="'team.invitations.columns.email' | transloco">
+                          <span class="who">
+                            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path [attr.d]="icons.mail" /></svg>
+                            <span class="who__name">{{ i.email }}</span>
+                          </span>
+                        </th>
+                        <td [attr.data-label]="'team.invitations.columns.role' | transloco">
+                          <span [class]="'badge badge--' + roleTone[i.role]">
+                            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path [attr.d]="roleIcon[i.role]" /></svg>
+                            {{ 'roles.' + i.role | transloco }}
+                          </span>
+                        </td>
+                        <td [attr.data-label]="'team.invitations.columns.invitedBy' | transloco">{{ i.invited_by }}</td>
+                        <td [attr.data-label]="'team.invitations.columns.created' | transloco">
+                          <time [attr.datetime]="i.created_at">{{ date(i.created_at) }}</time>
+                        </td>
+                        <td [attr.data-label]="'team.invitations.columns.expires' | transloco">
+                          <span class="tags">
+                            <time [attr.datetime]="i.expires_at">
+                              {{ 'team.invitations.expires.' + (daysLeft(i.expires_at) === 1 ? 'one' : 'other') | transloco: { count: daysLeft(i.expires_at) } }}
+                            </time>
+                            @if (daysLeft(i.expires_at) <= expiresSoonDays) {
+                              <span class="badge badge--warning">
+                                <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path [attr.d]="icons.clock" /></svg>
+                                {{ 'team.invitations.soon' | transloco }}
+                              </span>
+                            }
+                          </span>
+                        </td>
+                        <td [attr.data-label]="'team.invitations.columns.actions' | transloco">
+                          <button
+                            type="button"
+                            class="saio-button"
+                            [disabled]="busy()"
+                            [attr.aria-label]="'team.invitations.revokeFor' | transloco: { email: i.email }"
+                            (click)="revoke(i)"
+                          >
+                            {{ 'team.invitations.revoke' | transloco }}
+                          </button>
+                        </td>
+                      </tr>
+                    }
+                  </tbody>
+                </table>
+              } @else {
+                <div class="hint-card">
+                  <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path [attr.d]="icons.mail" /></svg>
+                  <strong>{{ 'team.invitations.empty.title' | transloco }}</strong>
+                  <span class="help">{{ 'team.invitations.empty.body' | transloco }}</span>
+                </div>
+              }
+            </section>
+          </div>
+        }
+
+        @case ('account') {
+          <div role="tabpanel" id="team-panel-account" aria-labelledby="team-tab-account" class="panel" tabindex="-1">
+            <section class="card" aria-labelledby="team-profile-heading">
+              <h2 id="team-profile-heading">{{ 'team.account.heading' | transloco }}</h2>
+              <div class="profile">
+                <span class="avatar avatar--large" aria-hidden="true">{{ initials(name()) }}</span>
+                <form class="form" novalidate (submit)="saveName($event)">
+                  <div class="field">
+                    <label for="team-name">{{ 'team.account.displayName' | transloco }}</label>
+                    <input
+                      #nameInput
+                      id="team-name"
+                      class="control"
+                      autocomplete="name"
+                      [value]="name()"
+                      [attr.aria-invalid]="fieldError() ? 'true' : null"
+                      aria-describedby="team-name-help team-name-error"
+                      (input)="setName(nameInput.value)"
+                    />
+                    <p id="team-name-help" class="help">{{ 'team.account.displayNameHelp' | transloco }}</p>
+                    <p id="team-name-error" class="error" role="alert">
+                      @if (fieldError(); as key) {
+                        <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path [attr.d]="icons.warn" /></svg>
+                        {{ key | transloco }}
+                      }
+                    </p>
+                  </div>
+                  <div class="field">
+                    <label for="team-email">{{ 'team.account.email' | transloco }}</label>
+                    <input id="team-email" class="control" readonly [value]="me()?.email ?? ''" aria-describedby="team-email-help" />
+                    <p id="team-email-help" class="help">{{ 'team.account.emailHelp' | transloco }}</p>
+                  </div>
+                  @if (me(); as user) {
+                    <div class="field">
+                      <span class="label" id="team-role-label">{{ 'team.account.role' | transloco }}</span>
+                      <div class="tags" aria-labelledby="team-role-label">
+                        <span [class]="'badge badge--' + roleTone[user.role]">
+                          <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path [attr.d]="roleIcon[user.role]" /></svg>
+                          {{ 'roles.' + user.role | transloco }}
+                        </span>
+                        <span class="help">{{ 'team.account.roleHelp' | transloco }} {{ 'team.roleHelp.' + user.role | transloco }}</span>
+                      </div>
+                    </div>
+                  }
+                  <div>
+                    <button type="submit" class="saio-button saio-button--primary" [disabled]="busy()">
+                      {{ 'team.account.save' | transloco }}
+                    </button>
+                  </div>
+                </form>
+              </div>
+            </section>
+
+            <section class="card" aria-labelledby="team-memberships-heading">
+              <div class="card__head">
+                <h2 id="team-memberships-heading">{{ 'team.account.memberships.heading' | transloco }}</h2>
+                <span class="help">
+                  {{ 'team.account.memberships.count.' + (memberships().length === 1 ? 'one' : 'other') | transloco: { count: memberships().length } }}
+                </span>
+              </div>
+              @if (me(); as user) {
+                <p class="help">{{ 'team.account.memberships.help' | transloco: { role: ('roles.' + user.role | transloco) } }}</p>
+              }
+              @if (memberships().length > 0) {
+                <table class="table">
+                  <caption class="visually-hidden">{{ 'team.account.memberships.caption' | transloco }}</caption>
+                  <thead>
+                    <tr>
+                      <th scope="col">{{ 'team.account.memberships.columns.project' | transloco }}</th>
+                      <th scope="col">{{ 'team.account.memberships.columns.role' | transloco }}</th>
+                      <th scope="col">{{ 'team.account.memberships.columns.approve' | transloco }}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    @for (m of memberships(); track m.project.id) {
+                      <tr>
+                        <th scope="row" [attr.data-label]="'team.account.memberships.columns.project' | transloco">
+                          <a [routerLink]="['/projects', m.project.id]">{{ m.project.name }}</a>
+                        </th>
+                        <td [attr.data-label]="'team.account.memberships.columns.role' | transloco">
+                          <span [class]="'badge badge--' + roleTone[m.role]">
+                            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path [attr.d]="roleIcon[m.role]" /></svg>
+                            {{ 'roles.' + m.role | transloco }}
+                          </span>
+                        </td>
+                        <td [attr.data-label]="'team.account.memberships.columns.approve' | transloco">
+                          <span [class]="'badge badge--' + (m.canApprove ? 'success' : 'neutral')">
+                            {{ (m.canApprove ? 'team.account.memberships.yes' : 'team.account.memberships.no') | transloco }}
+                          </span>
+                        </td>
+                      </tr>
+                    }
+                  </tbody>
+                </table>
+                @if (me()?.role === 'developer') {
+                  <p class="help">{{ 'team.account.memberships.developerNote' | transloco }}</p>
+                }
+              } @else {
+                <div class="state state--dashed">{{ 'team.account.memberships.empty' | transloco }}</div>
+              }
+            </section>
+          </div>
+        }
+      }
+    }
+  }
+</section>
+
+@if (dialog(); as d) {
+  <div class="modal">
+    <button
+      type="button"
+      class="modal__scrim"
+      tabindex="-1"
+      [attr.aria-label]="'common.cancel' | transloco"
+      (click)="closeDialog()"
+    ></button>
+    <div
+      class="modal__panel"
+      role="dialog"
+      aria-modal="true"
+      cdkTrapFocus
+      [cdkTrapFocusAutoCapture]="true"
+      aria-labelledby="team-dialog-title"
+      (keydown.escape)="closeDialog()"
+    >
+      @switch (d.kind) {
+        @case ('invite') {
+          <form class="form" novalidate (submit)="submitInvite($event)">
+            <h2 id="team-dialog-title">{{ 'team.invite.title' | transloco }}</h2>
+            @if (simulated) {
+              <p class="notice">{{ 'team.invite.notice' | transloco }}</p>
+            }
+            <div class="field">
+              <label for="team-invite-email">{{ 'team.invite.email' | transloco }}</label>
+              <input
+                #inviteInput
+                id="team-invite-email"
+                type="email"
+                class="control"
+                autocomplete="off"
+                placeholder="name@company.example"
+                [value]="inviteEmail()"
+                [attr.aria-invalid]="fieldError() ? 'true' : null"
+                aria-describedby="team-invite-email-help team-invite-email-error"
+                (input)="inviteEmail.set(inviteInput.value); fieldError.set(null)"
+              />
+              <p id="team-invite-email-help" class="help">{{ 'team.invite.emailHelp' | transloco }}</p>
+              <p id="team-invite-email-error" class="error" role="alert">
+                @if (fieldError(); as key) {
+                  <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path [attr.d]="icons.warn" /></svg>
+                  {{ key | transloco }}
+                }
+              </p>
+            </div>
+            <div class="field">
+              <label for="team-invite-role">{{ 'team.invite.role' | transloco }}</label>
+              <select #inviteSelect id="team-invite-role" class="control" aria-describedby="team-invite-role-help" (change)="inviteRole.set($any(inviteSelect.value))">
+                @for (r of assignableRoles(); track r) {
+                  <option [value]="r" [selected]="inviteRole() === r">{{ 'roles.' + r | transloco }}</option>
+                }
+              </select>
+              <p id="team-invite-role-help" class="help">
+                {{ (me()?.role === 'owner' ? 'team.invite.ownerOffered' : 'team.invite.ownerNotOffered') | transloco }}
+                {{ 'team.roleHelp.' + inviteRole() | transloco }}
+              </p>
+            </div>
+            @if (actionError(); as error) {
+              <p class="error" role="alert">{{ 'errors.' + error.code | transloco }}</p>
+            }
+            <div class="form__actions">
+              <button type="button" class="saio-button" (click)="closeDialog()">{{ 'common.cancel' | transloco }}</button>
+              <button type="submit" class="saio-button saio-button--primary" [disabled]="busy()">
+                {{ 'team.invite.submit' | transloco }}
+              </button>
+            </div>
+          </form>
+        }
+        @case ('role') {
+          <form class="form" novalidate (submit)="submitRole($event, d.member)">
+            <h2 id="team-dialog-title">{{ 'team.roleDialog.title' | transloco }}</h2>
+            <p class="help">{{ 'team.roleDialog.current' | transloco: { name: d.member.display_name, role: ('roles.' + d.member.role | transloco) } }}</p>
+            <div class="field">
+              <label for="team-new-role">{{ 'team.roleDialog.newRole' | transloco }}</label>
+              <select #roleInput id="team-new-role" class="control" aria-describedby="team-new-role-help" (change)="newRole.set($any(roleInput.value))">
+                @for (r of assignableRoles(); track r) {
+                  <option [value]="r" [selected]="newRole() === r">{{ 'roles.' + r | transloco }}</option>
+                }
+              </select>
+              <p id="team-new-role-help" class="help">{{ 'team.roleHelp.' + newRole() | transloco }}</p>
+            </div>
+            @if (actionError(); as error) {
+              <p class="error" role="alert">{{ 'errors.' + error.code | transloco }}</p>
+            }
+            <div class="form__actions">
+              <button type="button" class="saio-button" (click)="closeDialog()">{{ 'common.cancel' | transloco }}</button>
+              <button type="submit" class="saio-button saio-button--primary" [disabled]="busy()">
+                {{ 'team.roleDialog.submit' | transloco }}
+              </button>
+            </div>
+          </form>
+        }
+        @case ('remove') {
+          <form class="form" novalidate (submit)="submitRemove($event, d.member)">
+            <h2 id="team-dialog-title">{{ 'team.removeDialog.title' | transloco }}</h2>
+            <p>
+              {{
+                'team.removeDialog.body.' + (d.member.project_count === 1 ? 'one' : 'other')
+                  | transloco: { name: d.member.display_name, email: d.member.email, count: d.member.project_count, organization: organizationName() }
+              }}
+            </p>
+            @if (simulated) {
+              <p class="notice">{{ 'team.removeDialog.notice' | transloco }}</p>
+            }
+            @if (actionError(); as error) {
+              <p class="error" role="alert">{{ 'errors.' + error.code | transloco }}</p>
+            }
+            <div class="form__actions">
+              <button type="button" class="saio-button" (click)="closeDialog()">{{ 'common.cancel' | transloco }}</button>
+              <button type="submit" class="saio-button saio-button--danger" [disabled]="busy()">
+                {{ 'team.removeDialog.submit' | transloco }}
+              </button>
+            </div>
+          </form>
+        }
+      }
+    </div>
+  </div>
+}

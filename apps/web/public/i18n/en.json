@@ -1542,5 +1542,157 @@
       "redacted": "[redacted]",
       "redactedLabel": "Value redacted"
     }
+  },
+  "team": {
+    "intro": "Members of {{organization}}, pending invitations and your account.",
+    "simulationNotice": "Everything on this page is simulated local mock data. Inviting people, changing roles and removing members change local mock data only and send no email.",
+    "simulated": "Simulated. Only local mock data changed; no backend operation ran.",
+    "loadError": "The team could not be loaded",
+    "readOnly": "Read-only view. You can see who belongs to the organization. Only Owners and Admins can see email addresses, invite people and manage members.",
+    "you": "you",
+    "tabs": {
+      "label": "Team sections",
+      "members": "Members",
+      "invitations": "Invitations",
+      "account": "Account"
+    },
+    "roleHelp": {
+      "owner": "Full control, including other Owners.",
+      "admin": "Manages members, projects and providers. Cannot change an Owner.",
+      "developer": "Creates tasks and starts workflows in the projects they belong to.",
+      "reviewer": "Reviews work and approves in the projects they belong to. Cannot start workflows.",
+      "viewer": "Read-only access to the projects they belong to."
+    },
+    "locks": {
+      "ownerOnly": "Only an Owner can change an Owner.",
+      "lastOwner": "The last Owner cannot be demoted or removed.",
+      "self": "You cannot change your own role or remove yourself."
+    },
+    "members": {
+      "heading": "Members",
+      "caption": "Organization members",
+      "filters": "Filter members",
+      "search": "Search members",
+      "searchName": "Name",
+      "searchWithEmail": "Name or email",
+      "role": "Role",
+      "allRoles": "All roles",
+      "count": {
+        "one": "{{count}} member",
+        "other": "{{count}} members"
+      },
+      "filtered": "{{shown}} of {{total}} members",
+      "noMatch": "No members match these filters.",
+      "columns": {
+        "member": "Member",
+        "email": "Email",
+        "role": "Role",
+        "projects": "Projects",
+        "joined": "Joined",
+        "actions": "Actions"
+      },
+      "actions": "Actions",
+      "actionsFor": "Actions for {{name}}",
+      "locked": "Locked",
+      "changeRole": "Change role",
+      "remove": "Remove from organization"
+    },
+    "solo": {
+      "title": "Invite teammates when you are ready.",
+      "body": "You are the only member of this organization. Invited people appear here once they join."
+    },
+    "invite": {
+      "button": "Invite member",
+      "title": "Invite member",
+      "notice": "Simulation. No email is sent and nothing is saved. The invitation only appears in this session.",
+      "email": "Email address",
+      "emailHelp": "They would receive a link that expires in 7 days.",
+      "role": "Organization role",
+      "ownerOffered": "Owner is available because you are an Owner.",
+      "ownerNotOffered": "Owner is not offered because only an Owner can grant it.",
+      "submit": "Create invitation",
+      "errors": {
+        "required": "Enter an email address.",
+        "invalid": "Enter a valid email address, for example name@company.example.",
+        "member": "This person is already a member of the organization.",
+        "invited": "This email already has a pending invitation."
+      }
+    },
+    "invitations": {
+      "heading": "Pending invitations",
+      "caption": "Pending invitations",
+      "columns": {
+        "email": "Email",
+        "role": "Role",
+        "invitedBy": "Invited by",
+        "created": "Created",
+        "expires": "Expires",
+        "actions": "Actions"
+      },
+      "expires": {
+        "one": "in {{count}} day",
+        "other": "in {{count}} days"
+      },
+      "soon": "Expires soon",
+      "revoke": "Revoke",
+      "revokeFor": "Revoke the invitation for {{email}}",
+      "empty": {
+        "title": "No pending invitations",
+        "body": "Invitations you create are listed here until they are accepted, revoked or expire."
+      }
+    },
+    "roleDialog": {
+      "title": "Change role",
+      "current": "{{name}} is currently {{role}}.",
+      "newRole": "New organization role",
+      "submit": "Save role"
+    },
+    "removeDialog": {
+      "title": "Remove member?",
+      "body": {
+        "one": "{{name}} ({{email}}) would lose access to {{count}} project in {{organization}}. Their past activity stays in the audit log.",
+        "other": "{{name}} ({{email}}) would lose access to {{count}} projects in {{organization}}. Their past activity stays in the audit log."
+      },
+      "notice": "Simulation. Nothing is removed and nobody is notified.",
+      "submit": "Remove from organization"
+    },
+    "account": {
+      "heading": "Profile",
+      "displayName": "Display name",
+      "displayNameHelp": "Shown to other members, in audit entries and on tasks.",
+      "email": "Email",
+      "emailHelp": "Read-only. Your email comes from your sign-in and cannot be changed here.",
+      "role": "Organization role",
+      "roleHelp": "Read-only.",
+      "save": "Save display name",
+      "errors": {
+        "required": "Enter a display name."
+      },
+      "memberships": {
+        "heading": "Project memberships",
+        "caption": "Your project memberships",
+        "count": {
+          "one": "{{count}} project",
+          "other": "{{count}} projects"
+        },
+        "help": "Project roles apply inside one project. Your organization role is {{role}}.",
+        "columns": {
+          "project": "Project",
+          "role": "Project role",
+          "approve": "Can approve"
+        },
+        "yes": "Yes",
+        "no": "No",
+        "developerNote": "An Owner or Admin changes your approval switch from the project page.",
+        "empty": "You are not a member of any project yet."
+      }
+    },
+    "result": {
+      "invited": "Invitation created for {{email}} as {{role}}. No email was sent.",
+      "role": "{{name}} is now {{role}}.",
+      "removed": "{{name}} was removed from the organization.",
+      "revoked": "The invitation for {{email}} was revoked.",
+      "name": "Your display name is now “{{name}}”."
+    }
   }
 }

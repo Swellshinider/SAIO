@@ -1,5 +1,6 @@
 import { Injectable } from '@angular/core';
 import {
+  AccountPatch,
   AgentProfile,
   AgentProfileInput,
   AgentProfilePatch,
@@ -9,19 +10,24 @@ import {
   ApiError,
   AuditEvent,
   ApiErrorCode,
+  Invitation,
+  InvitationInput,
   Model,
+  OrganizationMember,
   Project,
   ProjectInput,
   ProjectMemberDetail,
   Provider,
   ProviderPatch,
   Repository,
+  Role,
   SAIO_SOURCE,
   Session,
   Task,
   TaskInput,
   TaskPatch,
   TERMINAL_STATES,
+  User,
   WorkflowDefinition,
   WorkflowDefinitionInput,
   WorkflowRun,
@@ -33,9 +39,12 @@ import { hasErrors, validateFlow } from '../flow/flow-validation';
 import { hasPermission } from '../permissions';
 import { SaioApi, ScenarioId, SimulationInfo } from '../saio-api';
 import { approvalDecided, grantChanged } from './audit';
-import { buildScenario, eventType, run as buildRun, ScenarioData } from './scenarios';
+import { buildScenario, eventType, OrganizationMemberRecord, run as buildRun, ScenarioData } from './scenarios';
 
 const STORAGE_KEY = 'saio.mock.scenario';
+
+const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const INVITATION_DAYS = 7;
 
 /** States in which the run is idle on purpose, so its nodes stay `waiting` rather than `running`. */
 const WAITING_STATES: readonly WorkflowState[] = ['AWAITING_APPROVAL', 'BLOCKED', 'AWAITING_USER_DECISION'];
@@ -337,6 +346,106 @@ export class MockSaioApi extends SaioApi {
     });
   }
 
+  listOrganizationMembers(): Promise<OrganizationMember[]> {
+    return this.respond(() => this.data.organizationMembers.map((m) => this.memberView(m)));
+  }
+
+  updateOrganizationMember(userId: string, role: Role): Promise<OrganizationMember> {
+    return this.respond(() => {
+      const target = this.manageableMember(userId);
+      // Only an Owner grants Owner.
+      if (role === 'owner' && this.data.session.user.role !== 'owner') throw apiError('PERMISSION_DENIED');
+
+      if (target.role !== role) {
+        const previous = target.role;
+        target.role = role;
+        // ponytail: project roles stay as they are; step 2 decides whether an organization role change cascades.
+        this.recordOrganization('organization_member.role_changed', this.userTarget(target), [
+          { key: 'previous_role', value: previous },
+          { key: 'role', value: role },
+        ]);
+      }
+      return this.memberView(target);
+    });
+  }
+
+  removeOrganizationMember(userId: string): Promise<void> {
+    return this.respond(() => {
+      const target = this.manageableMember(userId);
+      this.data.organizationMembers = this.data.organizationMembers.filter((m) => m !== target);
+      this.data.members = this.data.members.filter((m) => m.user_id !== userId);
+      this.recordOrganization('organization_member.removed', this.userTarget(target), [{ key: 'role', value: target.role }]);
+    });
+  }
+
+  listInvitations(): Promise<Invitation[]> {
+    return this.respond(() => {
+      if (!hasPermission(this.data.session, 'organization.manage')) throw apiError('PERMISSION_DENIED');
+      return structuredClone(this.data.invitations);
+    });
+  }
+
+  createInvitation(input: InvitationInput): Promise<Invitation> {
+    return this.respond(() => {
+      const { session, organizationMembers, invitations } = this.data;
+      if (!hasPermission(session, 'organization.manage')) throw apiError('PERMISSION_DENIED');
+
+      const email = input.email.trim().toLowerCase();
+      if (!EMAIL.test(email)) throw apiError('VALIDATION_FAILED');
+      if (input.role === 'owner' && session.user.role !== 'owner') throw apiError('PERMISSION_DENIED');
+      if (organizationMembers.some((m) => m.email.toLowerCase() === email) || invitations.some((i) => i.email === email)) {
+        throw apiError('CONFLICT');
+      }
+
+      const now = Date.now();
+      const created: Invitation = {
+        id: `inv-${crypto.randomUUID().slice(0, 6)}`,
+        email,
+        role: input.role,
+        invited_by: session.user.display_name,
+        created_at: new Date(now).toISOString(),
+        expires_at: new Date(now + INVITATION_DAYS * 86_400_000).toISOString(),
+      };
+      invitations.unshift(created);
+      this.recordOrganization('invitation.created', { kind: 'invitation', id: created.id, label: email }, [
+        { key: 'role', value: created.role },
+      ]);
+      return structuredClone(created);
+    });
+  }
+
+  revokeInvitation(id: string): Promise<void> {
+    return this.respond(() => {
+      const { session, invitations } = this.data;
+      if (!hasPermission(session, 'organization.manage')) throw apiError('PERMISSION_DENIED');
+      const target = invitations.find((i) => i.id === id);
+      if (!target) throw apiError('NOT_FOUND');
+      // An Admin never acts on an Owner, and that includes an invitation that would make one.
+      if (target.role === 'owner' && session.user.role !== 'owner') throw apiError('PERMISSION_DENIED');
+
+      this.data.invitations = invitations.filter((i) => i !== target);
+      this.recordOrganization('invitation.revoked', { kind: 'invitation', id, label: target.email }, [
+        { key: 'role', value: target.role },
+      ]);
+    });
+  }
+
+  updateAccount(patch: AccountPatch): Promise<User> {
+    return this.respond(() => {
+      const { session } = this.data;
+      const display_name = patch.display_name.trim();
+      if (!display_name) throw apiError('VALIDATION_FAILED');
+
+      // The fixture user objects are shared, so replace rather than mutate.
+      session.user = { ...session.user, display_name };
+      const self = this.data.organizationMembers.find((m) => m.user_id === session.user.id);
+      if (self) self.display_name = display_name;
+      for (const m of this.data.members) if (m.user_id === session.user.id) m.display_name = display_name;
+      this.recordOrganization('account.updated', { kind: 'user', id: session.user.id, label: display_name }, [], null);
+      return structuredClone(session.user);
+    });
+  }
+
   listRepositories(projectId: string): Promise<Repository[]> {
     return this.respond(() => {
       this.findProject(projectId);
@@ -635,6 +744,59 @@ export class MockSaioApi extends SaioApi {
       const run = this.data.runs.find((r) => r.id === approval.workflow_run_id);
       this.record({ ...approvalDecided(approval, session.user.display_name), task_id: run?.task_id ?? null });
       return structuredClone(approval);
+    });
+  }
+
+  /** What the actor may do to a member: needs `organization.manage`, never an Owner for an Admin, never themselves. */
+  private manageableMember(userId: string): OrganizationMemberRecord {
+    const { session, organizationMembers } = this.data;
+    if (!hasPermission(session, 'organization.manage')) throw apiError('PERMISSION_DENIED');
+    const target = organizationMembers.find((m) => m.user_id === userId);
+    if (!target) throw apiError('NOT_FOUND');
+    if (target.role === 'owner' && session.user.role !== 'owner') throw apiError('PERMISSION_DENIED');
+    // Nobody demotes or removes themselves, so the last Owner always stays.
+    if (target.user_id === session.user.id) throw apiError('CONFLICT');
+    return target;
+  }
+
+  /** The member as the actor may see them: addresses need `organization.manage`. */
+  private memberView(m: OrganizationMemberRecord): OrganizationMember {
+    const { session, members } = this.data;
+    return {
+      ...m,
+      email: hasPermission(session, 'organization.manage') ? m.email : null,
+      project_count: new Set(members.filter((x) => x.user_id === m.user_id).map((x) => x.project_id)).size,
+    };
+  }
+
+  private userTarget(m: OrganizationMemberRecord): NonNullable<AuditEvent['target']> {
+    return { kind: 'user', id: m.user_id, label: m.display_name };
+  }
+
+  /** An organization-level audit event by the actor, such as a member, invitation or account change. */
+  private recordOrganization(
+    action: string,
+    target: NonNullable<AuditEvent['target']>,
+    details: { key: string; value: string }[],
+    permission: string | null = 'organization.manage',
+  ): void {
+    const { session } = this.data;
+    this.record({
+      organization_id: session.organization.id,
+      project_id: null,
+      actor: { kind: 'user', id: session.user.id, label: session.user.display_name },
+      action,
+      result: 'success',
+      occurred_at: new Date().toISOString(),
+      target,
+      permission,
+      reason: null,
+      task_id: null,
+      workflow_run_id: null,
+      agent_run_id: null,
+      model: null,
+      correlation_id: `sim-${crypto.randomUUID().slice(0, 8)}`,
+      details: details.map((d) => ({ ...d, redacted: false })),
     });
   }
 

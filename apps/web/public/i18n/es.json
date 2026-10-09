@@ -1542,5 +1542,157 @@
       "redacted": "[ocultado]",
       "redactedLabel": "Valor ocultado"
     }
+  },
+  "team": {
+    "intro": "Miembros de {{organization}}, invitaciones pendientes y tu cuenta.",
+    "simulationNotice": "Todo lo de esta página son datos simulados locales. Invitar personas, cambiar roles y quitar miembros solo modifican datos simulados locales y no envían ningún correo.",
+    "simulated": "Simulado. Solo se modificaron datos simulados locales; no se ejecutó ninguna operación de backend.",
+    "loadError": "No se pudo cargar el equipo",
+    "readOnly": "Vista de solo lectura. Puedes ver quién pertenece a la organización. Solo los Propietarios y los Administradores pueden ver las direcciones de correo, invitar personas y gestionar miembros.",
+    "you": "tú",
+    "tabs": {
+      "label": "Secciones del equipo",
+      "members": "Miembros",
+      "invitations": "Invitaciones",
+      "account": "Cuenta"
+    },
+    "roleHelp": {
+      "owner": "Control total, incluidos otros Propietarios.",
+      "admin": "Gestiona miembros, proyectos y proveedores. No puede cambiar a un Propietario.",
+      "developer": "Crea tareas e inicia flujos de trabajo en los proyectos a los que pertenece.",
+      "reviewer": "Revisa el trabajo y aprueba en los proyectos a los que pertenece. No puede iniciar flujos de trabajo.",
+      "viewer": "Acceso de solo lectura a los proyectos a los que pertenece."
+    },
+    "locks": {
+      "ownerOnly": "Solo un Propietario puede cambiar a un Propietario.",
+      "lastOwner": "El último Propietario no puede ser degradado ni eliminado.",
+      "self": "No puedes cambiar tu propio rol ni quitarte a ti mismo."
+    },
+    "members": {
+      "heading": "Miembros",
+      "caption": "Miembros de la organización",
+      "filters": "Filtrar miembros",
+      "search": "Buscar miembros",
+      "searchName": "Nombre",
+      "searchWithEmail": "Nombre o correo",
+      "role": "Rol",
+      "allRoles": "Todos los roles",
+      "count": {
+        "one": "{{count}} miembro",
+        "other": "{{count}} miembros"
+      },
+      "filtered": "{{shown}} de {{total}} miembros",
+      "noMatch": "Ningún miembro coincide con estos filtros.",
+      "columns": {
+        "member": "Miembro",
+        "email": "Correo",
+        "role": "Rol",
+        "projects": "Proyectos",
+        "joined": "Se unió",
+        "actions": "Acciones"
+      },
+      "actions": "Acciones",
+      "actionsFor": "Acciones para {{name}}",
+      "locked": "Bloqueado",
+      "changeRole": "Cambiar rol",
+      "remove": "Quitar de la organización"
+    },
+    "solo": {
+      "title": "Invita a tu equipo cuando estés listo.",
+      "body": "Eres el único miembro de esta organización. Las personas invitadas aparecen aquí cuando se unen."
+    },
+    "invite": {
+      "button": "Invitar miembro",
+      "title": "Invitar miembro",
+      "notice": "Simulación. No se envía ningún correo y no se guarda nada. La invitación solo aparece en esta sesión.",
+      "email": "Dirección de correo",
+      "emailHelp": "Recibiría un enlace que caduca en 7 días.",
+      "role": "Rol en la organización",
+      "ownerOffered": "Propietario está disponible porque eres Propietario.",
+      "ownerNotOffered": "Propietario no se ofrece porque solo un Propietario puede concederlo.",
+      "submit": "Crear invitación",
+      "errors": {
+        "required": "Introduce una dirección de correo.",
+        "invalid": "Introduce una dirección de correo válida, por ejemplo name@company.example.",
+        "member": "Esta persona ya es miembro de la organización.",
+        "invited": "Este correo ya tiene una invitación pendiente."
+      }
+    },
+    "invitations": {
+      "heading": "Invitaciones pendientes",
+      "caption": "Invitaciones pendientes",
+      "columns": {
+        "email": "Correo",
+        "role": "Rol",
+        "invitedBy": "Invitado por",
+        "created": "Creada",
+        "expires": "Caduca",
+        "actions": "Acciones"
+      },
+      "expires": {
+        "one": "en {{count}} día",
+        "other": "en {{count}} días"
+      },
+      "soon": "Caduca pronto",
+      "revoke": "Revocar",
+      "revokeFor": "Revocar la invitación para {{email}}",
+      "empty": {
+        "title": "No hay invitaciones pendientes",
+        "body": "Las invitaciones que crees aparecen aquí hasta que se acepten, se revoquen o caduquen."
+      }
+    },
+    "roleDialog": {
+      "title": "Cambiar rol",
+      "current": "{{name}} es actualmente {{role}}.",
+      "newRole": "Nuevo rol en la organización",
+      "submit": "Guardar rol"
+    },
+    "removeDialog": {
+      "title": "¿Quitar miembro?",
+      "body": {
+        "one": "{{name}} ({{email}}) perdería el acceso a {{count}} proyecto en {{organization}}. Su actividad anterior permanece en el registro de auditoría.",
+        "other": "{{name}} ({{email}}) perdería el acceso a {{count}} proyectos en {{organization}}. Su actividad anterior permanece en el registro de auditoría."
+      },
+      "notice": "Simulación. No se quita nada y no se notifica a nadie.",
+      "submit": "Quitar de la organización"
+    },
+    "account": {
+      "heading": "Perfil",
+      "displayName": "Nombre visible",
+      "displayNameHelp": "Se muestra a otros miembros, en las entradas de auditoría y en las tareas.",
+      "email": "Correo",
+      "emailHelp": "Solo lectura. Tu correo proviene de tu inicio de sesión y no se puede cambiar aquí.",
+      "role": "Rol en la organización",
+      "roleHelp": "Solo lectura.",
+      "save": "Guardar nombre visible",
+      "errors": {
+        "required": "Introduce un nombre visible."
+      },
+      "memberships": {
+        "heading": "Pertenencia a proyectos",
+        "caption": "Tus pertenencias a proyectos",
+        "count": {
+          "one": "{{count}} proyecto",
+          "other": "{{count}} proyectos"
+        },
+        "help": "Los roles de proyecto se aplican dentro de un solo proyecto. Tu rol en la organización es {{role}}.",
+        "columns": {
+          "project": "Proyecto",
+          "role": "Rol en el proyecto",
+          "approve": "Puede aprobar"
+        },
+        "yes": "Sí",
+        "no": "No",
+        "developerNote": "Un Propietario o Administrador cambia tu permiso de aprobación desde la página del proyecto.",
+        "empty": "Todavía no eres miembro de ningún proyecto."
+      }
+    },
+    "result": {
+      "invited": "Invitación creada para {{email}} como {{role}}. No se envió ningún correo.",
+      "role": "{{name}} ahora es {{role}}.",
+      "removed": "{{name}} fue quitado de la organización.",
+      "revoked": "Se revocó la invitación para {{email}}.",
+      "name": "Tu nombre visible ahora es “{{name}}”."
+    }
   }
 }
