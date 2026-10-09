@@ -21,7 +21,8 @@
   "sidebar": {
     "collapse": "Collapse sidebar",
     "expand": "Expand sidebar",
-    "resize": "Resize sidebar"
+    "resize": "Resize sidebar",
+    "unread": "Unread: {{count}}"
   },
   "simulation": {
     "title": "Simulation mode.",
@@ -1693,6 +1694,144 @@
       "removed": "{{name}} was removed from the organization.",
       "revoked": "The invitation for {{email}} was revoked.",
       "name": "Your display name is now “{{name}}”."
+    }
+  },
+  "notifications": {
+    "intro": "Approvals, workflow events, budget alerts and provider issues that need your attention.",
+    "simulationNotice": "Simulation mode. Everything on this page is simulated local mock data. Marking notifications read and saving preferences change only this page, and no email, Slack, Discord, webhook or desktop message is ever sent.",
+    "simulated": "Simulated. Only local mock data changed; no backend operation ran.",
+    "loading": "Loading notifications…",
+    "loadError": "Notifications could not be loaded",
+    "organization": "Organization",
+    "markAllRead": "Mark all read",
+    "roleNote": {
+      "title": "Your notifications only.",
+      "body": "All roles see their own notifications, limited to the projects they can read.",
+      "canRead": "As {{role}} you can read {{readable}}.",
+      "canReadNone": "As {{role}} you cannot read any project yet.",
+      "organizationAlerts": "organization-level alerts"
+    },
+    "tabs": {
+      "label": "Notifications sections",
+      "inbox": "Inbox",
+      "preferences": "Preferences",
+      "unread": "{{count}} unread"
+    },
+    "filters": {
+      "label": "Filter notifications",
+      "kind": "Kind",
+      "allKinds": "All kinds",
+      "project": "Project",
+      "allProjects": "All projects",
+      "organization": "Organization-level",
+      "unreadOnly": "Unread only"
+    },
+    "count": {
+      "all": {
+        "one": "{{unread}} unread of {{total}} notification",
+        "other": "{{unread}} unread of {{total}} notifications"
+      },
+      "shown": {
+        "one": "{{shown}} of {{total}} notification shown",
+        "other": "{{shown}} of {{total}} notifications shown"
+      }
+    },
+    "kinds": {
+      "approval_required": {
+        "name": "Approval required",
+        "description": "A workflow is waiting for a human decision."
+      },
+      "workflow_blocked": {
+        "name": "Workflow blocked",
+        "description": "A run cannot continue until something changes."
+      },
+      "workflow_failed": {
+        "name": "Workflow failed",
+        "description": "A run ended with an error."
+      },
+      "workflow_completed": {
+        "name": "Workflow completed",
+        "description": "A run finished successfully."
+      },
+      "budget_threshold": {
+        "name": "Budget threshold reached",
+        "description": "A run or the organization used most of its budget."
+      },
+      "provider_auth_required": {
+        "name": "Provider authentication required",
+        "description": "A provider connection needs to be signed in again."
+      },
+      "merge_conflict": {
+        "name": "Merge conflict",
+        "description": "Branches could not be merged automatically."
+      },
+      "pull_request_created": {
+        "name": "Pull request created",
+        "description": "A pull request was opened for a finished task."
+      }
+    },
+    "days": {
+      "today": "Today",
+      "yesterday": "Yesterday",
+      "count": {
+        "one": "{{count}} notification",
+        "other": "{{count}} notifications"
+      }
+    },
+    "row": {
+      "opens": "(opens {{target}})",
+      "unread": "Unread",
+      "markRead": "Mark read",
+      "markUnread": "Mark unread",
+      "markReadFor": "Mark read: {{title}}",
+      "markUnreadFor": "Mark unread: {{title}}"
+    },
+    "empty": {
+      "title": "You're all caught up",
+      "body": "New approvals, workflow events and alerts for the projects you can read appear here."
+    },
+    "caughtUp": {
+      "body": "There are no unread notifications. Turn off “Unread only” to see earlier ones.",
+      "showAll": "Show all notifications"
+    },
+    "noMatch": {
+      "title": "No notifications match these filters",
+      "body": "Try a different kind or project, or clear the filters.",
+      "clear": "Clear filters"
+    },
+    "preferences": {
+      "heading": "Delivery preferences",
+      "help": "Choose where each kind of notification is delivered. Only In-app delivery is available now.",
+      "laterHelp": "Other channels are available later and cannot be turned on yet.",
+      "inAppOffHelp": "Turning off In-app hides that kind from your inbox.",
+      "caption": "Notification delivery by kind and channel",
+      "kind": "Kind",
+      "later": "Available later",
+      "inAppFor": "In-app notifications for {{kind}}",
+      "laterFor": "{{channel}} notifications for {{kind}}: available later",
+      "unsaved": "Unsaved changes",
+      "save": "Save preferences",
+      "reset": "Reset",
+      "statusDirty": "You have unsaved changes.",
+      "statusSaved": "Preferences are saved."
+    },
+    "channels": {
+      "in_app": "In-app",
+      "email": "Email",
+      "slack": "Slack",
+      "discord": "Discord",
+      "webhook": "Webhook",
+      "desktop": "Desktop"
+    },
+    "result": {
+      "read": "“{{title}}” marked as read.",
+      "unread": "“{{title}}” marked as unread.",
+      "allRead": {
+        "one": "{{count}} notification marked read.",
+        "other": "{{count}} notifications marked read."
+      },
+      "saved": "Preferences saved.",
+      "reset": "Unsaved changes discarded. Preferences are back to the last saved values."
     }
   }
 }

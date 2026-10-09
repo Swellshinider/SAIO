@@ -13,6 +13,10 @@ import {
   Invitation,
   InvitationInput,
   Model,
+  Notification,
+  NOTIFICATION_CHANNELS,
+  NOTIFICATION_KINDS,
+  NotificationPreference,
   OrganizationMember,
   Project,
   ProjectInput,
@@ -446,6 +450,46 @@ export class MockSaioApi extends SaioApi {
     });
   }
 
+  listNotifications(): Promise<Notification[]> {
+    return this.respond(() => structuredClone(this.ownNotifications()));
+  }
+
+  markNotifications(ids: string[], read: boolean): Promise<Notification[]> {
+    return this.respond(() => {
+      const own = this.ownNotifications();
+      const targets = ids.map((id) => own.find((n) => n.id === id));
+      if (targets.some((n) => !n)) throw apiError('NOT_FOUND');
+
+      const at = new Date().toISOString();
+      for (const n of targets as Notification[]) n.read_at = read ? (n.read_at ?? at) : null;
+      return structuredClone(targets as Notification[]);
+    });
+  }
+
+  getNotificationPreferences(): Promise<NotificationPreference[]> {
+    return this.respond(() => structuredClone(this.data.notificationPreferences));
+  }
+
+  updateNotificationPreferences(preferences: NotificationPreference[]): Promise<NotificationPreference[]> {
+    return this.respond(() => {
+      const kinds = preferences.map((p) => p.kind);
+      const complete = NOTIFICATION_KINDS.every((k) => kinds.includes(k)) && new Set(kinds).size === NOTIFICATION_KINDS.length;
+      // Only in-app has an adapter: turning any other channel on is refused, as the backend must.
+      const unavailable = preferences.some((p) => NOTIFICATION_CHANNELS.some((c) => c !== 'in_app' && p.channels[c]));
+      if (!complete || unavailable) throw apiError('VALIDATION_FAILED');
+
+      const { session } = this.data;
+      this.data.notificationPreferences = structuredClone(preferences);
+      this.recordOrganization(
+        'account.notification_preferences_updated',
+        { kind: 'user', id: session.user.id, label: session.user.display_name },
+        [],
+        null,
+      );
+      return structuredClone(this.data.notificationPreferences);
+    });
+  }
+
   listRepositories(projectId: string): Promise<Repository[]> {
     return this.respond(() => {
       this.findProject(projectId);
@@ -804,6 +848,19 @@ export class MockSaioApi extends SaioApi {
   private record(draft: Omit<AuditEvent, 'id'>): void {
     const id = `evt-${String(this.data.audit.length + 1).padStart(4, '0')}`;
     this.data.audit.unshift({ ...draft, id });
+  }
+
+  /** The actor's deliverable notifications (live records, not copies): readable projects, and in-app kinds still on. */
+  private ownNotifications(): Notification[] {
+    const { session, notifications, notificationPreferences } = this.data;
+    const inApp = new Set(notificationPreferences.filter((p) => p.channels.in_app).map((p) => p.kind));
+    return notifications.filter(
+      (n) =>
+        inApp.has(n.kind) &&
+        (n.project_id === null
+          ? hasPermission(session, 'organization.manage')
+          : hasPermission(session, 'project.read', n.project_id)),
+    );
   }
 
   /** Records visible to the session: the mock's stand-in for backend tenancy checks. */

@@ -21,7 +21,8 @@
   "sidebar": {
     "collapse": "Recolher menu lateral",
     "expand": "Expandir menu lateral",
-    "resize": "Redimensionar menu lateral"
+    "resize": "Redimensionar menu lateral",
+    "unread": "Não lidas: {{count}}"
   },
   "simulation": {
     "title": "Modo de simulação.",
@@ -1693,6 +1694,144 @@
       "removed": "{{name}} foi removido da organização.",
       "revoked": "O convite para {{email}} foi revogado.",
       "name": "Seu nome de exibição agora é “{{name}}”."
+    }
+  },
+  "notifications": {
+    "intro": "Aprovações, eventos de fluxos de trabalho, alertas de orçamento e problemas de provedores que precisam da sua atenção.",
+    "simulationNotice": "Modo de simulação. Tudo nesta página são dados fictícios locais simulados. Marcar notificações como lidas e salvar preferências alteram apenas esta página, e nenhuma mensagem de e-mail, Slack, Discord, webhook ou desktop é enviada.",
+    "simulated": "Simulado. Apenas dados fictícios locais mudaram; nenhuma operação do backend foi executada.",
+    "loading": "Carregando notificações…",
+    "loadError": "Não foi possível carregar as notificações",
+    "organization": "Organização",
+    "markAllRead": "Marcar todas como lidas",
+    "roleNote": {
+      "title": "Somente as suas notificações.",
+      "body": "Todas as funções veem as próprias notificações, limitadas aos projetos que podem ler.",
+      "canRead": "Como {{role}}, você pode ler {{readable}}.",
+      "canReadNone": "Como {{role}}, você ainda não pode ler nenhum projeto.",
+      "organizationAlerts": "alertas no nível da organização"
+    },
+    "tabs": {
+      "label": "Seções de notificações",
+      "inbox": "Caixa de entrada",
+      "preferences": "Preferências",
+      "unread": "{{count}} não lidas"
+    },
+    "filters": {
+      "label": "Filtrar notificações",
+      "kind": "Tipo",
+      "allKinds": "Todos os tipos",
+      "project": "Projeto",
+      "allProjects": "Todos os projetos",
+      "organization": "Nível da organização",
+      "unreadOnly": "Somente não lidas"
+    },
+    "count": {
+      "all": {
+        "one": "{{unread}} não lida de {{total}} notificação",
+        "other": "{{unread}} não lidas de {{total}} notificações"
+      },
+      "shown": {
+        "one": "{{shown}} de {{total}} notificação exibida",
+        "other": "{{shown}} de {{total}} notificações exibidas"
+      }
+    },
+    "kinds": {
+      "approval_required": {
+        "name": "Aprovação necessária",
+        "description": "Um fluxo de trabalho está aguardando uma decisão humana."
+      },
+      "workflow_blocked": {
+        "name": "Fluxo de trabalho bloqueado",
+        "description": "Uma execução não pode continuar até que algo mude."
+      },
+      "workflow_failed": {
+        "name": "Fluxo de trabalho com falha",
+        "description": "Uma execução terminou com erro."
+      },
+      "workflow_completed": {
+        "name": "Fluxo de trabalho concluído",
+        "description": "Uma execução terminou com sucesso."
+      },
+      "budget_threshold": {
+        "name": "Limite de orçamento atingido",
+        "description": "Uma execução ou a organização usou a maior parte do orçamento."
+      },
+      "provider_auth_required": {
+        "name": "Autenticação do provedor necessária",
+        "description": "Uma conexão com um provedor precisa ser autenticada novamente."
+      },
+      "merge_conflict": {
+        "name": "Conflito de merge",
+        "description": "Não foi possível fazer o merge das branches automaticamente."
+      },
+      "pull_request_created": {
+        "name": "Pull request criado",
+        "description": "Um pull request foi aberto para uma tarefa concluída."
+      }
+    },
+    "days": {
+      "today": "Hoje",
+      "yesterday": "Ontem",
+      "count": {
+        "one": "{{count}} notificação",
+        "other": "{{count}} notificações"
+      }
+    },
+    "row": {
+      "opens": "(abre {{target}})",
+      "unread": "Não lida",
+      "markRead": "Marcar como lida",
+      "markUnread": "Marcar como não lida",
+      "markReadFor": "Marcar como lida: {{title}}",
+      "markUnreadFor": "Marcar como não lida: {{title}}"
+    },
+    "empty": {
+      "title": "Você está em dia",
+      "body": "Novas aprovações, eventos de fluxos de trabalho e alertas dos projetos que você pode ler aparecem aqui."
+    },
+    "caughtUp": {
+      "body": "Não há notificações não lidas. Desative “Somente não lidas” para ver as anteriores.",
+      "showAll": "Mostrar todas as notificações"
+    },
+    "noMatch": {
+      "title": "Nenhuma notificação corresponde a estes filtros",
+      "body": "Tente outro tipo ou projeto, ou limpe os filtros.",
+      "clear": "Limpar filtros"
+    },
+    "preferences": {
+      "heading": "Preferências de entrega",
+      "help": "Escolha onde cada tipo de notificação é entregue. Por enquanto, apenas a entrega no app está disponível.",
+      "laterHelp": "Os outros canais estarão disponíveis mais tarde e ainda não podem ser ativados.",
+      "inAppOffHelp": "Desativar “No app” oculta esse tipo da sua caixa de entrada.",
+      "caption": "Entrega de notificações por tipo e canal",
+      "kind": "Tipo",
+      "later": "Disponível em breve",
+      "inAppFor": "Notificações no app para {{kind}}",
+      "laterFor": "Notificações de {{channel}} para {{kind}}: disponível em breve",
+      "unsaved": "Alterações não salvas",
+      "save": "Salvar preferências",
+      "reset": "Redefinir",
+      "statusDirty": "Você tem alterações não salvas.",
+      "statusSaved": "As preferências estão salvas."
+    },
+    "channels": {
+      "in_app": "No app",
+      "email": "E-mail",
+      "slack": "Slack",
+      "discord": "Discord",
+      "webhook": "Webhook",
+      "desktop": "Desktop"
+    },
+    "result": {
+      "read": "“{{title}}” marcada como lida.",
+      "unread": "“{{title}}” marcada como não lida.",
+      "allRead": {
+        "one": "{{count}} notificação marcada como lida.",
+        "other": "{{count}} notificações marcadas como lidas."
+      },
+      "saved": "Preferências salvas.",
+      "reset": "Alterações não salvas descartadas. As preferências voltaram aos últimos valores salvos."
     }
   }
 }

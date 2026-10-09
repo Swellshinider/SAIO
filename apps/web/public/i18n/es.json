@@ -21,7 +21,8 @@
   "sidebar": {
     "collapse": "Contraer barra lateral",
     "expand": "Expandir barra lateral",
-    "resize": "Cambiar tamaño de la barra lateral"
+    "resize": "Cambiar tamaño de la barra lateral",
+    "unread": "Sin leer: {{count}}"
   },
   "simulation": {
     "title": "Modo de simulación.",
@@ -1693,6 +1694,144 @@
       "removed": "{{name}} fue quitado de la organización.",
       "revoked": "Se revocó la invitación para {{email}}.",
       "name": "Tu nombre visible ahora es “{{name}}”."
+    }
+  },
+  "notifications": {
+    "intro": "Aprobaciones, eventos de flujos de trabajo, alertas de presupuesto y problemas de proveedores que requieren tu atención.",
+    "simulationNotice": "Modo de simulación. Todo lo de esta página son datos simulados locales. Marcar notificaciones como leídas y guardar preferencias solo modifican esta página, y no se envía ningún mensaje de correo, Slack, Discord, webhook ni escritorio.",
+    "simulated": "Simulado. Solo cambiaron datos simulados locales; no se ejecutó ninguna operación del backend.",
+    "loading": "Cargando notificaciones…",
+    "loadError": "No se pudieron cargar las notificaciones",
+    "organization": "Organización",
+    "markAllRead": "Marcar todas como leídas",
+    "roleNote": {
+      "title": "Solo tus notificaciones.",
+      "body": "Todos los roles ven sus propias notificaciones, limitadas a los proyectos que pueden leer.",
+      "canRead": "Como {{role}} puedes leer {{readable}}.",
+      "canReadNone": "Como {{role}} todavía no puedes leer ningún proyecto.",
+      "organizationAlerts": "alertas de nivel de organización"
+    },
+    "tabs": {
+      "label": "Secciones de notificaciones",
+      "inbox": "Bandeja de entrada",
+      "preferences": "Preferencias",
+      "unread": "{{count}} sin leer"
+    },
+    "filters": {
+      "label": "Filtrar notificaciones",
+      "kind": "Tipo",
+      "allKinds": "Todos los tipos",
+      "project": "Proyecto",
+      "allProjects": "Todos los proyectos",
+      "organization": "Nivel de organización",
+      "unreadOnly": "Solo sin leer"
+    },
+    "count": {
+      "all": {
+        "one": "{{unread}} sin leer de {{total}} notificación",
+        "other": "{{unread}} sin leer de {{total}} notificaciones"
+      },
+      "shown": {
+        "one": "{{shown}} de {{total}} notificación mostrada",
+        "other": "{{shown}} de {{total}} notificaciones mostradas"
+      }
+    },
+    "kinds": {
+      "approval_required": {
+        "name": "Aprobación requerida",
+        "description": "Un flujo de trabajo espera una decisión humana."
+      },
+      "workflow_blocked": {
+        "name": "Flujo de trabajo bloqueado",
+        "description": "Una ejecución no puede continuar hasta que algo cambie."
+      },
+      "workflow_failed": {
+        "name": "Flujo de trabajo fallido",
+        "description": "Una ejecución terminó con un error."
+      },
+      "workflow_completed": {
+        "name": "Flujo de trabajo completado",
+        "description": "Una ejecución terminó correctamente."
+      },
+      "budget_threshold": {
+        "name": "Umbral de presupuesto alcanzado",
+        "description": "Una ejecución o la organización usó la mayor parte de su presupuesto."
+      },
+      "provider_auth_required": {
+        "name": "Autenticación del proveedor requerida",
+        "description": "Una conexión con un proveedor necesita iniciar sesión de nuevo."
+      },
+      "merge_conflict": {
+        "name": "Conflicto de fusión",
+        "description": "No se pudieron fusionar las ramas automáticamente."
+      },
+      "pull_request_created": {
+        "name": "Pull request creado",
+        "description": "Se abrió un pull request para una tarea terminada."
+      }
+    },
+    "days": {
+      "today": "Hoy",
+      "yesterday": "Ayer",
+      "count": {
+        "one": "{{count}} notificación",
+        "other": "{{count}} notificaciones"
+      }
+    },
+    "row": {
+      "opens": "(abre {{target}})",
+      "unread": "Sin leer",
+      "markRead": "Marcar como leída",
+      "markUnread": "Marcar como no leída",
+      "markReadFor": "Marcar como leída: {{title}}",
+      "markUnreadFor": "Marcar como no leída: {{title}}"
+    },
+    "empty": {
+      "title": "Estás al día",
+      "body": "Las nuevas aprobaciones, eventos de flujos de trabajo y alertas de los proyectos que puedes leer aparecen aquí."
+    },
+    "caughtUp": {
+      "body": "No hay notificaciones sin leer. Desactiva “Solo sin leer” para ver las anteriores.",
+      "showAll": "Mostrar todas las notificaciones"
+    },
+    "noMatch": {
+      "title": "Ninguna notificación coincide con estos filtros",
+      "body": "Prueba con otro tipo o proyecto, o borra los filtros.",
+      "clear": "Borrar filtros"
+    },
+    "preferences": {
+      "heading": "Preferencias de entrega",
+      "help": "Elige dónde se entrega cada tipo de notificación. Por ahora, solo está disponible la entrega en la app.",
+      "laterHelp": "Los demás canales estarán disponibles más adelante y todavía no se pueden activar.",
+      "inAppOffHelp": "Desactivar “En la app” oculta ese tipo de tu bandeja de entrada.",
+      "caption": "Entrega de notificaciones por tipo y canal",
+      "kind": "Tipo",
+      "later": "Disponible más adelante",
+      "inAppFor": "Notificaciones en la app para {{kind}}",
+      "laterFor": "Notificaciones de {{channel}} para {{kind}}: disponible más adelante",
+      "unsaved": "Cambios sin guardar",
+      "save": "Guardar preferencias",
+      "reset": "Restablecer",
+      "statusDirty": "Tienes cambios sin guardar.",
+      "statusSaved": "Las preferencias están guardadas."
+    },
+    "channels": {
+      "in_app": "En la app",
+      "email": "Correo",
+      "slack": "Slack",
+      "discord": "Discord",
+      "webhook": "Webhook",
+      "desktop": "Escritorio"
+    },
+    "result": {
+      "read": "“{{title}}” marcada como leída.",
+      "unread": "“{{title}}” marcada como no leída.",
+      "allRead": {
+        "one": "{{count}} notificación marcada como leída.",
+        "other": "{{count}} notificaciones marcadas como leídas."
+      },
+      "saved": "Preferencias guardadas.",
+      "reset": "Se descartaron los cambios sin guardar. Las preferencias volvieron a los últimos valores guardados."
     }
   }
 }

@@ -649,6 +649,45 @@ export interface AuditEvent {
   details: { key: string; value: string | null; redacted: boolean }[];
 }
 
+/** The triggers listed in architecture.md#notifications. */
+export const NOTIFICATION_KINDS = [
+  'approval_required',
+  'workflow_blocked',
+  'workflow_failed',
+  'workflow_completed',
+  'budget_threshold',
+  'provider_auth_required',
+  'merge_conflict',
+  'pull_request_created',
+] as const;
+export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
+
+/** `NotificationProvider` adapters. Only `in_app` exists in this phase; the rest arrive with their adapters. */
+export const NOTIFICATION_CHANNELS = ['in_app', 'email', 'slack', 'discord', 'webhook', 'desktop'] as const;
+export type NotificationChannel = (typeof NOTIFICATION_CHANNELS)[number];
+
+/** A person's own notification. Never shared: each recipient has their own read state. */
+export interface Notification {
+  id: string;
+  organization_id: string;
+  /** `null` for an organization-level alert: only Owners and Admins receive those. */
+  project_id: string | null;
+  kind: NotificationKind;
+  created_at: Iso8601;
+  /** `null` while unread. */
+  read_at: Iso8601 | null;
+  title: string;
+  description: string;
+  /** What the notification is about, and where the UI sends the person who opens it. */
+  target: { kind: 'approval' | 'workflow_run' | 'provider' | 'organization'; id: string; label: string };
+}
+
+/** Where one kind of notification is delivered. */
+export interface NotificationPreference {
+  kind: NotificationKind;
+  channels: Record<NotificationChannel, boolean>;
+}
+
 /** Failure categories from architecture.md#failure-and-recovery plus API-level codes. */
 export type ApiErrorCode =
   | 'PERMISSION_DENIED'
