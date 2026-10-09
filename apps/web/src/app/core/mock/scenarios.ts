@@ -18,6 +18,8 @@ import {
   Invitation,
   Iso8601,
   Model,
+  Notification,
+  NotificationPreference,
   Organization,
   OrganizationMember,
   Project,
@@ -43,6 +45,7 @@ import {
 import { ScenarioId } from '../saio-api';
 import { artifactsFor } from './artifacts';
 import { auditFor } from './audit';
+import { defaultPreferences, notificationsFor } from './notifications';
 
 // Fixtures for the simulated backend. Text inside records (project names, rationales)
 // stands in for backend data and is intentionally not translated.
@@ -75,6 +78,9 @@ export interface ScenarioData {
   artifacts: ArtifactDetail[];
   /** The append-only audit log, newest first. */
   audit: AuditEvent[];
+  /** The actor's own notifications, newest first. */
+  notifications: Notification[];
+  notificationPreferences: NotificationPreference[];
 }
 
 const TEAM_ORG: Organization = { id: 'org-acme', name: 'Acme Engineering' };
@@ -1132,6 +1138,7 @@ function team(actor: User): ScenarioData {
   const approvals = structuredClone(TEAM_APPROVALS);
   const agents = agentProfiles('p-beacon', USERS.admin.display_name);
   const members = structuredClone(TEAM_MEMBERS);
+  const allProviders = providers();
   return {
     session: { user: actor, organization: TEAM_ORG, memberships: MEMBERSHIPS[actor.id] ?? [] },
     organizationMembers: structuredClone(TEAM_ORG_MEMBERS),
@@ -1144,7 +1151,7 @@ function team(actor: User): ScenarioData {
     runs,
     agents,
     flows: workflowDefinitions(USERS.admin.display_name),
-    providers: providers(),
+    providers: allProviders,
     models: models(),
     artifacts: artifactsFor(runs),
     audit: auditFor({
@@ -1156,6 +1163,8 @@ function team(actor: User): ScenarioData {
       names: userNames(),
       admin: { id: USERS.admin.id, label: USERS.admin.display_name },
     }),
+    notifications: notificationsFor({ organizationId: TEAM_ORG.id, runs, approvals, providers: allProviders }),
+    notificationPreferences: defaultPreferences(),
   };
 }
 
@@ -1164,6 +1173,7 @@ function solo(withData: boolean): ScenarioData {
   const approvals = withData ? structuredClone(SOLO_APPROVALS) : [];
   const agents = withData ? agentProfiles('p-solo', USERS.solo.display_name) : [];
   const members = structuredClone(SOLO_MEMBERS);
+  const soloProviders = withData ? providers() : [];
   return {
     session: { user: USERS.solo, organization: SOLO_ORG, memberships: [] },
     organizationMembers: structuredClone(SOLO_ORG_MEMBERS),
@@ -1176,7 +1186,7 @@ function solo(withData: boolean): ScenarioData {
     runs,
     agents,
     flows: workflowDefinitions(USERS.solo.display_name, withData),
-    providers: withData ? providers() : [],
+    providers: soloProviders,
     models: withData ? models() : [],
     artifacts: artifactsFor(runs),
     audit: auditFor({
@@ -1188,6 +1198,8 @@ function solo(withData: boolean): ScenarioData {
       names: userNames(),
       admin: { id: USERS.solo.id, label: USERS.solo.display_name },
     }),
+    notifications: notificationsFor({ organizationId: SOLO_ORG.id, runs, approvals, providers: soloProviders }),
+    notificationPreferences: defaultPreferences(),
   };
 }
 

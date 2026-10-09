@@ -780,3 +780,83 @@ describe('MockSaioApi organization and account', () => {
     expect((await api('team-viewer').getSession()).user.display_name).toBe('Victor Viewer');
   });
 });
+
+describe('MockSaioApi notifications', () => {
+  it('delivers only what the actor may read, with organization-level alerts for Owners and Admins', async () => {
+    const admin = await api('team-admin').listNotifications();
+    expect(admin.some((n) => n.project_id === null)).toBe(true);
+    expect(admin.map((n) => n.created_at)).toEqual([...admin.map((n) => n.created_at)].sort().reverse());
+
+    const viewerApi = api('team-viewer');
+    const viewer = await viewerApi.listNotifications();
+    const projects = (await viewerApi.getSession()).memberships.map((m) => m.project_id);
+    expect(viewer.length).toBeGreaterThan(0);
+    expect(viewer.length).toBeLessThan(admin.length);
+    expect(viewer.every((n) => n.project_id !== null && projects.includes(n.project_id))).toBe(true);
+  });
+
+  it('marks notifications read and unread, and refuses an unknown id without changing anything', async () => {
+    const mock = api('team-admin');
+    const [first] = (await mock.listNotifications()).filter((n) => !n.read_at);
+
+    expect((await mock.markNotifications([first.id], true))[0].read_at).not.toBeNull();
+    expect((await mock.listNotifications()).find((n) => n.id === first.id)?.read_at).not.toBeNull();
+    expect((await mock.markNotifications([first.id], false))[0].read_at).toBeNull();
+
+    const unread = (await mock.listNotifications()).filter((n) => !n.read_at).length;
+    expect((await rejection(mock.markNotifications([first.id, 'n-ghost'], true))).code).toBe('NOT_FOUND');
+    expect((await mock.listNotifications()).filter((n) => !n.read_at).length).toBe(unread);
+  });
+
+  it('cannot mark a notification of a project the actor cannot read', async () => {
+    const organizationLevel = (await api('team-admin').listNotifications()).find((n) => n.project_id === null);
+    expect(organizationLevel).toBeDefined();
+    const viewer = api('team-viewer');
+    expect((await rejection(viewer.markNotifications([organizationLevel!.id], true))).code).toBe('NOT_FOUND');
+  });
+
+  it('starts with in-app on for every kind and no other channel', async () => {
+    const prefs = await api('team-developer').getNotificationPreferences();
+    expect(prefs.length).toBe(8);
+    for (const p of prefs) {
+      expect(p.channels).toEqual({ in_app: true, email: false, slack: false, discord: false, webhook: false, desktop: false });
+    }
+  });
+
+  it('stops delivering a kind switched off in-app, and audits the change', async () => {
+    const mock = api('team-admin');
+    const before = await mock.listNotifications();
+    const kind = before[0].kind;
+    const prefs = await mock.getNotificationPreferences();
+    const next = prefs.map((p) => (p.kind === kind ? { ...p, channels: { ...p.channels, in_app: false } } : p));
+
+    await mock.updateNotificationPreferences(next);
+    const after = await mock.listNotifications();
+    expect(after.some((n) => n.kind === kind)).toBe(false);
+    expect(after.length).toBe(before.filter((n) => n.kind !== kind).length);
+    expect((await mock.listAuditEvents())[0]).toMatchObject({
+      action: 'account.notification_preferences_updated',
+      actor: { id: 'u-admin' },
+      project_id: null,
+      permission: null,
+    });
+  });
+
+  it('refuses channels without an adapter and incomplete or repeated kinds', async () => {
+    const mock = api('team-admin');
+    const prefs = await mock.getNotificationPreferences();
+    const audited = (await mock.listAuditEvents()).length;
+
+    const email = prefs.map((p, i) => (i === 0 ? { ...p, channels: { ...p.channels, email: true } } : p));
+    expect((await rejection(mock.updateNotificationPreferences(email))).code).toBe('VALIDATION_FAILED');
+    expect((await rejection(mock.updateNotificationPreferences(prefs.slice(1)))).code).toBe('VALIDATION_FAILED');
+    expect((await rejection(mock.updateNotificationPreferences([...prefs.slice(1), prefs[1]]))).code).toBe('VALIDATION_FAILED');
+
+    expect((await mock.getNotificationPreferences())).toEqual(prefs);
+    expect((await mock.listAuditEvents()).length).toBe(audited);
+  });
+
+  it('has nothing to deliver in the empty scenario', async () => {
+    expect(await api('empty').listNotifications()).toEqual([]);
+  });
+});

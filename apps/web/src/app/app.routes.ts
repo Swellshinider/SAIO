@@ -12,6 +12,7 @@ const BUILT: Partial<Record<string, Loader>> = {
   artifacts: () => import('./pages/artifacts/artifacts').then((m) => m.Artifacts),
   audit: () => import('./pages/audit/audit').then((m) => m.Audit),
   dashboard: () => import('./pages/dashboard/dashboard').then((m) => m.Dashboard),
+  notifications: () => import('./pages/notifications/notifications').then((m) => m.Notifications),
   projects: () => import('./pages/projects/projects').then((m) => m.Projects),
   providers: () => import('./pages/providers/providers').then((m) => m.Providers),
   tasks: () => import('./pages/tasks/tasks').then((m) => m.Tasks),

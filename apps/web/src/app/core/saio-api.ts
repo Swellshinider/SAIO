@@ -10,6 +10,8 @@ import {
   Invitation,
   InvitationInput,
   Model,
+  Notification,
+  NotificationPreference,
   OrganizationMember,
   Project,
   Provider,
@@ -152,6 +154,21 @@ export abstract class SaioApi {
    * ponytail: no paging or server-side filters; step 2 decides the cursor and filter contract.
    */
   abstract listAuditEvents(): Promise<AuditEvent[]>;
+  /**
+   * GET /notifications, newest first. Always the actor's own: limited to projects they can read, and organization-level
+   * alerts only for Owners and Admins. Kinds switched off in-app in the preferences are not delivered.
+   * ponytail: no paging or server-side filters; step 2 decides the cursor and filter contract.
+   */
+  abstract listNotifications(): Promise<Notification[]>;
+  /** POST /notifications/read with `{ ids, read }`. Marks the actor's own notifications; an unknown id answers NOT_FOUND. */
+  abstract markNotifications(ids: string[], read: boolean): Promise<Notification[]>;
+  /** GET /account/notification-preferences: one entry per kind. */
+  abstract getNotificationPreferences(): Promise<NotificationPreference[]>;
+  /**
+   * PUT /account/notification-preferences. A channel without an adapter set to true answers VALIDATION_FAILED.
+   * It is audited as `account.notification_preferences_updated`.
+   */
+  abstract updateNotificationPreferences(preferences: NotificationPreference[]): Promise<NotificationPreference[]>;
   /** POST /workflow-runs/{id}/pause|resume|cancel. */
   abstract controlWorkflowRun(id: string, command: WorkflowRunCommand): Promise<WorkflowRunDetail>;
 }

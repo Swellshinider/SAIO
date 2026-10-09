@@ -40,6 +40,10 @@ export const ALLOWED_IDENTICAL = new Set([
   'agents.detail.permissions.git',
   'agents.detail.permissions.commit',
   'agents.detail.permissions.push',
+  'notifications.channels.slack',
+  'notifications.channels.discord',
+  'notifications.channels.webhook',
+  'notifications.channels.desktop',
 ]);
 
 function flatten(obj, prefix = '', out = {}) {

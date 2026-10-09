@@ -555,6 +555,16 @@ lets a person change only their own display name; the address comes from their s
 Owner or Admin. Every successful change adds an organization-level audit event. In Step 1 no email is sent,
 and a role change does not cascade to project roles; step 2 decides that.
 
+It also uses `/notifications` and `/account/notification-preferences` for the Notifications area.
+`GET /notifications` lists the actor's own notifications, newest first: only projects they can read, and
+organization-level alerts (no project) only for Owners and Admins. `POST /notifications/read` with
+`{ ids, read }` marks them read or unread for that person only; an id that is not theirs answers `NOT_FOUND`
+and nothing changes. `GET` and `PUT /account/notification-preferences` hold one entry per kind with a switch
+per channel. Only the in-app channel has an adapter, so turning any other channel on answers
+`VALIDATION_FAILED`; a kind switched off in-app is no longer delivered. Saving preferences adds an
+organization-level audit event; reading state is not audited. The shell shows the unread count from the same list.
+Paging, push delivery and the read-state contract are decided with the contracts at step 2.
+
 ## Frontend
 
 Angular and TypeScript. The UI is a control and observability surface and holds no

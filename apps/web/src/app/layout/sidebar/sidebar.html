@@ -25,6 +25,10 @@
     >
       <svg viewBox="0 0 24 24" aria-hidden="true"><path [attr.d]="area.icon" /></svg>
       <span class="sidebar__label">{{ 'nav.' + area.key | transloco }}</span>
+      @if (area.key === 'notifications' && unread() > 0) {
+        <span class="sidebar__badge" aria-hidden="true">{{ unreadLabel() }}</span>
+        <span class="cdk-visually-hidden">{{ 'sidebar.unread' | transloco: { count: unread() } }}</span>
+      }
     </a>
   }
 </nav>

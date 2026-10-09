@@ -4,6 +4,7 @@ import { RouterLink, RouterLinkActive } from '@angular/router';
 import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
 import { AREAS } from '../../core/areas';
 import { LANGUAGES, LanguageCode, LanguageService } from '../../core/language';
+import { UnreadNotifications } from '../../core/unread-notifications';
 
 export const SIDEBAR_MIN = 200;
 export const SIDEBAR_MAX = 420;
@@ -59,6 +60,7 @@ function load(): SidebarState {
 export class Sidebar {
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly language = inject(LanguageService);
+  private readonly notifications = inject(UnreadNotifications);
 
   protected readonly areas = AREAS;
   protected readonly languages = LANGUAGES;
@@ -70,6 +72,8 @@ export class Sidebar {
   protected readonly width = signal(this.saved.width);
   protected readonly collapsed = signal(this.saved.collapsed);
   protected readonly dragging = signal(false);
+  protected readonly unread = this.notifications.count;
+  protected readonly unreadLabel = computed(() => (this.unread() > 99 ? '99+' : String(this.unread())));
   protected readonly currentWidth = computed(() => (this.collapsed() ? SIDEBAR_RAIL : this.width()));
 
   protected toggle(): void {
