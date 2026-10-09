@@ -672,3 +672,111 @@ describe('MockSaioApi', () => {
     expect(outcome).toBe('pending');
   });
 });
+
+describe('MockSaioApi organization and account', () => {
+  it('shows every member their colleagues, but addresses only to Owners and Admins', async () => {
+    const admin = await api('team-admin').listOrganizationMembers();
+    expect(admin.map((m) => m.display_name)).toContain('Olivia Owner');
+    expect(admin.every((m) => m.email !== null)).toBe(true);
+    // Owners and Admins reach every project; a Developer counts only their own.
+    expect(admin.find((m) => m.user_id === 'u-owner')?.project_count).toBe(3);
+    expect(admin.find((m) => m.user_id === 'u-senior')?.project_count).toBe(2);
+
+    const viewer = await api('team-viewer').listOrganizationMembers();
+    expect(viewer.length).toBe(admin.length);
+    expect(viewer.every((m) => m.email === null)).toBe(true);
+  });
+
+  it('keeps invitations and every member change away from roles without organization.manage', async () => {
+    const mock = api('team-developer');
+    const audited = (await mock.listAuditEvents()).length;
+    expect((await rejection(mock.listInvitations())).code).toBe('PERMISSION_DENIED');
+    expect((await rejection(mock.createInvitation({ email: 'new@example.test', role: 'viewer' }))).code).toBe('PERMISSION_DENIED');
+    expect((await rejection(mock.revokeInvitation('inv-grace'))).code).toBe('PERMISSION_DENIED');
+    expect((await rejection(mock.updateOrganizationMember('u-viewer', 'reviewer'))).code).toBe('PERMISSION_DENIED');
+    expect((await rejection(mock.removeOrganizationMember('u-viewer'))).code).toBe('PERMISSION_DENIED');
+    expect((await mock.listAuditEvents()).length).toBe(audited);
+  });
+
+  it('changes a role and records who did it', async () => {
+    const mock = api('team-admin');
+    const changed = await mock.updateOrganizationMember('u-viewer', 'reviewer');
+    expect(changed.role).toBe('reviewer');
+    expect((await mock.listOrganizationMembers()).find((m) => m.user_id === 'u-viewer')?.role).toBe('reviewer');
+
+    const [event] = await mock.listAuditEvents();
+    expect(event).toMatchObject({
+      action: 'organization_member.role_changed',
+      actor: { id: 'u-admin', label: 'Adam Admin' },
+      project_id: null,
+      permission: 'organization.manage',
+      target: { id: 'u-viewer' },
+    });
+    expect(event.details).toEqual([
+      { key: 'previous_role', value: 'viewer', redacted: false },
+      { key: 'role', value: 'reviewer', redacted: false },
+    ]);
+  });
+
+  it('records nothing when the role stays the same', async () => {
+    const mock = api('team-admin');
+    const before = (await mock.listAuditEvents()).length;
+    await mock.updateOrganizationMember('u-viewer', 'viewer');
+    expect((await mock.listAuditEvents()).length).toBe(before);
+  });
+
+  it('never lets an Admin act on an Owner or grant Owner, and nobody act on themselves', async () => {
+    const mock = api('team-admin');
+    expect((await rejection(mock.updateOrganizationMember('u-owner', 'viewer'))).code).toBe('PERMISSION_DENIED');
+    expect((await rejection(mock.removeOrganizationMember('u-owner'))).code).toBe('PERMISSION_DENIED');
+    expect((await rejection(mock.updateOrganizationMember('u-viewer', 'owner'))).code).toBe('PERMISSION_DENIED');
+    expect((await rejection(mock.createInvitation({ email: 'boss@example.test', role: 'owner' }))).code).toBe('PERMISSION_DENIED');
+    expect((await rejection(mock.updateOrganizationMember('u-admin', 'viewer'))).code).toBe('CONFLICT');
+    expect((await rejection(mock.removeOrganizationMember('u-admin'))).code).toBe('CONFLICT');
+    expect((await rejection(mock.removeOrganizationMember('u-ghost'))).code).toBe('NOT_FOUND');
+
+    // The only Owner of a solo workspace cannot leave it either.
+    expect((await rejection(api('solo').removeOrganizationMember('u-solo'))).code).toBe('CONFLICT');
+  });
+
+  it('removes a member together with their project memberships', async () => {
+    const mock = api('team-admin');
+    await mock.removeOrganizationMember('u-junior');
+    expect((await mock.listOrganizationMembers()).some((m) => m.user_id === 'u-junior')).toBe(false);
+    expect((await mock.listProjectMembers('p-atlas')).some((m) => m.user_id === 'u-junior')).toBe(false);
+    expect((await mock.listAuditEvents())[0]).toMatchObject({ action: 'organization_member.removed', target: { id: 'u-junior' } });
+  });
+
+  it('creates, rejects and revokes invitations', async () => {
+    const mock = api('team-admin');
+    const before = await mock.listInvitations();
+    expect(before.length).toBeGreaterThan(0);
+
+    const created = await mock.createInvitation({ email: '  New.Person@Example.test ', role: 'developer' });
+    expect(created).toMatchObject({ email: 'new.person@example.test', role: 'developer', invited_by: 'Adam Admin' });
+    expect(Date.parse(created.expires_at) - Date.parse(created.created_at)).toBe(7 * 86_400_000);
+    expect((await mock.listInvitations())[0].id).toBe(created.id);
+
+    expect((await rejection(mock.createInvitation({ email: 'not-an-email', role: 'viewer' }))).code).toBe('VALIDATION_FAILED');
+    expect((await rejection(mock.createInvitation({ email: 'NEW.person@example.test', role: 'viewer' }))).code).toBe('CONFLICT');
+    expect((await rejection(mock.createInvitation({ email: 'u-viewer@example.test', role: 'viewer' }))).code).toBe('CONFLICT');
+
+    await mock.revokeInvitation(created.id);
+    expect((await mock.listInvitations()).length).toBe(before.length);
+    expect((await rejection(mock.revokeInvitation(created.id))).code).toBe('NOT_FOUND');
+    expect((await mock.listAuditEvents()).slice(0, 2).map((e) => e.action)).toEqual(['invitation.revoked', 'invitation.created']);
+  });
+
+  it('lets anyone rename themselves, everywhere, and refuses a blank name', async () => {
+    const mock = api('team-viewer');
+    const user = await mock.updateAccount({ display_name: '  Vic V.  ' });
+    expect(user.display_name).toBe('Vic V.');
+    expect((await mock.getSession()).user.display_name).toBe('Vic V.');
+    expect((await mock.listOrganizationMembers()).find((m) => m.user_id === 'u-viewer')?.display_name).toBe('Vic V.');
+    expect((await mock.listProjectMembers('p-atlas')).find((m) => m.user_id === 'u-viewer')?.display_name).toBe('Vic V.');
+    expect((await rejection(mock.updateAccount({ display_name: '   ' }))).code).toBe('VALIDATION_FAILED');
+
+    // The shared fixtures stay untouched for the next scenario.
+    expect((await api('team-viewer').getSession()).user.display_name).toBe('Victor Viewer');
+  });
+});

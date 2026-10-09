@@ -15,6 +15,7 @@ const BUILT: Partial<Record<string, Loader>> = {
   projects: () => import('./pages/projects/projects').then((m) => m.Projects),
   providers: () => import('./pages/providers/providers').then((m) => m.Providers),
   tasks: () => import('./pages/tasks/tasks').then((m) => m.Tasks),
+  team: () => import('./pages/team/team').then((m) => m.Team),
   workflows: () => import('./pages/workflows/workflows').then((m) => m.Workflows),
 };
 

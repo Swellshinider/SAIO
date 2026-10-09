@@ -1542,5 +1542,157 @@
       "redacted": "[ocultado]",
       "redactedLabel": "Valor ocultado"
     }
+  },
+  "team": {
+    "intro": "Membros de {{organization}}, convites pendentes e a sua conta.",
+    "simulationNotice": "Tudo nesta página são dados fictícios locais simulados. Convidar pessoas, alterar funções e remover membros alteram apenas dados fictícios locais e não enviam nenhum e-mail.",
+    "simulated": "Simulado. Apenas dados fictícios locais foram alterados; nenhuma operação de backend foi executada.",
+    "loadError": "Não foi possível carregar a equipe",
+    "readOnly": "Visualização somente leitura. Você pode ver quem faz parte da organização. Somente Proprietários e Administradores podem ver endereços de e-mail, convidar pessoas e gerenciar membros.",
+    "you": "você",
+    "tabs": {
+      "label": "Seções da equipe",
+      "members": "Membros",
+      "invitations": "Convites",
+      "account": "Conta"
+    },
+    "roleHelp": {
+      "owner": "Controle total, incluindo outros Proprietários.",
+      "admin": "Gerencia membros, projetos e provedores. Não pode alterar um Proprietário.",
+      "developer": "Cria tarefas e inicia fluxos de trabalho nos projetos dos quais participa.",
+      "reviewer": "Revisa o trabalho e aprova nos projetos dos quais participa. Não pode iniciar fluxos de trabalho.",
+      "viewer": "Acesso somente leitura aos projetos dos quais participa."
+    },
+    "locks": {
+      "ownerOnly": "Somente um Proprietário pode alterar um Proprietário.",
+      "lastOwner": "O último Proprietário não pode ser rebaixado nem removido.",
+      "self": "Você não pode alterar a sua própria função nem se remover."
+    },
+    "members": {
+      "heading": "Membros",
+      "caption": "Membros da organização",
+      "filters": "Filtrar membros",
+      "search": "Buscar membros",
+      "searchName": "Nome",
+      "searchWithEmail": "Nome ou e-mail",
+      "role": "Função",
+      "allRoles": "Todas as funções",
+      "count": {
+        "one": "{{count}} membro",
+        "other": "{{count}} membros"
+      },
+      "filtered": "{{shown}} de {{total}} membros",
+      "noMatch": "Nenhum membro corresponde a esses filtros.",
+      "columns": {
+        "member": "Membro",
+        "email": "E-mail",
+        "role": "Função",
+        "projects": "Projetos",
+        "joined": "Entrou em",
+        "actions": "Ações"
+      },
+      "actions": "Ações",
+      "actionsFor": "Ações para {{name}}",
+      "locked": "Bloqueado",
+      "changeRole": "Alterar função",
+      "remove": "Remover da organização"
+    },
+    "solo": {
+      "title": "Convide colegas quando estiver pronto.",
+      "body": "Você é o único membro desta organização. As pessoas convidadas aparecem aqui assim que entrarem."
+    },
+    "invite": {
+      "button": "Convidar membro",
+      "title": "Convidar membro",
+      "notice": "Simulação. Nenhum e-mail é enviado e nada é salvo. O convite aparece apenas nesta sessão.",
+      "email": "Endereço de e-mail",
+      "emailHelp": "A pessoa receberia um link que expira em 7 dias.",
+      "role": "Função na organização",
+      "ownerOffered": "Proprietário está disponível porque você é um Proprietário.",
+      "ownerNotOffered": "Proprietário não é oferecido porque somente um Proprietário pode concedê-lo.",
+      "submit": "Criar convite",
+      "errors": {
+        "required": "Informe um endereço de e-mail.",
+        "invalid": "Informe um endereço de e-mail válido, por exemplo name@company.example.",
+        "member": "Esta pessoa já é membro da organização.",
+        "invited": "Este e-mail já tem um convite pendente."
+      }
+    },
+    "invitations": {
+      "heading": "Convites pendentes",
+      "caption": "Convites pendentes",
+      "columns": {
+        "email": "E-mail",
+        "role": "Função",
+        "invitedBy": "Convidado por",
+        "created": "Criado em",
+        "expires": "Expira",
+        "actions": "Ações"
+      },
+      "expires": {
+        "one": "em {{count}} dia",
+        "other": "em {{count}} dias"
+      },
+      "soon": "Expira em breve",
+      "revoke": "Revogar",
+      "revokeFor": "Revogar o convite para {{email}}",
+      "empty": {
+        "title": "Nenhum convite pendente",
+        "body": "Os convites que você criar aparecem aqui até serem aceitos, revogados ou expirarem."
+      }
+    },
+    "roleDialog": {
+      "title": "Alterar função",
+      "current": "{{name}} é atualmente {{role}}.",
+      "newRole": "Nova função na organização",
+      "submit": "Salvar função"
+    },
+    "removeDialog": {
+      "title": "Remover membro?",
+      "body": {
+        "one": "{{name}} ({{email}}) perderia o acesso a {{count}} projeto em {{organization}}. A atividade anterior continua no registro de auditoria.",
+        "other": "{{name}} ({{email}}) perderia o acesso a {{count}} projetos em {{organization}}. A atividade anterior continua no registro de auditoria."
+      },
+      "notice": "Simulação. Nada é removido e ninguém é notificado.",
+      "submit": "Remover da organização"
+    },
+    "account": {
+      "heading": "Perfil",
+      "displayName": "Nome de exibição",
+      "displayNameHelp": "Mostrado aos outros membros, nas entradas de auditoria e nas tarefas.",
+      "email": "E-mail",
+      "emailHelp": "Somente leitura. Seu e-mail vem do seu login e não pode ser alterado aqui.",
+      "role": "Função na organização",
+      "roleHelp": "Somente leitura.",
+      "save": "Salvar nome de exibição",
+      "errors": {
+        "required": "Informe um nome de exibição."
+      },
+      "memberships": {
+        "heading": "Participação em projetos",
+        "caption": "Suas participações em projetos",
+        "count": {
+          "one": "{{count}} projeto",
+          "other": "{{count}} projetos"
+        },
+        "help": "As funções de projeto valem dentro de um único projeto. Sua função na organização é {{role}}.",
+        "columns": {
+          "project": "Projeto",
+          "role": "Função no projeto",
+          "approve": "Pode aprovar"
+        },
+        "yes": "Sim",
+        "no": "Não",
+        "developerNote": "Um Proprietário ou Administrador altera sua permissão de aprovação na página do projeto.",
+        "empty": "Você ainda não é membro de nenhum projeto."
+      }
+    },
+    "result": {
+      "invited": "Convite criado para {{email}} como {{role}}. Nenhum e-mail foi enviado.",
+      "role": "{{name}} agora é {{role}}.",
+      "removed": "{{name}} foi removido da organização.",
+      "revoked": "O convite para {{email}} foi revogado.",
+      "name": "Seu nome de exibição agora é “{{name}}”."
+    }
   }
 }

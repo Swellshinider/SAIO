@@ -1,4 +1,5 @@
 import {
+  AccountPatch,
   AgentProfile,
   AgentProfileInput,
   AgentProfilePatch,
@@ -6,17 +7,22 @@ import {
   Artifact,
   ArtifactDetail,
   AuditEvent,
+  Invitation,
+  InvitationInput,
   Model,
+  OrganizationMember,
   Project,
   Provider,
   ProviderPatch,
   ProjectInput,
   ProjectMemberDetail,
   Repository,
+  Role,
   Session,
   Task,
   TaskInput,
   TaskPatch,
+  User,
   WorkflowDefinition,
   WorkflowDefinitionInput,
   WorkflowRun,
@@ -56,6 +62,26 @@ export abstract class SaioApi {
 
   /** GET session (actor, organization and project memberships). */
   abstract getSession(): Promise<Session>;
+  /** GET /organization/members. Everyone sees names and roles; addresses need `organization.manage`. */
+  abstract listOrganizationMembers(): Promise<OrganizationMember[]>;
+  /**
+   * PATCH /organization/members/{user_id} with `{ role }`. Needs `organization.manage`. An Admin never acts on
+   * an Owner or grants Owner (PERMISSION_DENIED); nobody changes their own role (CONFLICT).
+   */
+  abstract updateOrganizationMember(userId: string, role: Role): Promise<OrganizationMember>;
+  /** DELETE /organization/members/{user_id}. Same rules as the role change; it also ends their project memberships. */
+  abstract removeOrganizationMember(userId: string): Promise<void>;
+  /** GET /organization/invitations. Needs `organization.manage`. */
+  abstract listInvitations(): Promise<Invitation[]>;
+  /**
+   * POST /organization/invitations. Needs `organization.manage`. An invalid address answers VALIDATION_FAILED, a person
+   * who is already a member or already invited answers CONFLICT, and only an Owner may invite an Owner.
+   */
+  abstract createInvitation(input: InvitationInput): Promise<Invitation>;
+  /** DELETE /organization/invitations/{id}. Needs `organization.manage`. */
+  abstract revokeInvitation(id: string): Promise<void>;
+  /** PATCH /account. A person edits their own display name; a blank one answers VALIDATION_FAILED. */
+  abstract updateAccount(patch: AccountPatch): Promise<User>;
   /** GET /agent-profiles. Visible to every member of the organization. */
   abstract listAgentProfiles(): Promise<AgentProfile[]>;
   /** GET /agent-profiles/{id}. */

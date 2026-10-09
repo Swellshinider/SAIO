@@ -542,6 +542,19 @@ Developers and Reviewers read the events of their own projects; a Viewer answers
 simulated approval decision, approval-grant change or run command succeeds; paging and
 server-side filters are decided with the contracts at step 2.
 
+It also uses `/organization` and `/account` for the Team area. `GET /organization/members` lists everyone
+in the organization with their role, project count and join date; addresses come only with
+`organization.manage`, so every other role gets `email: null`. `PATCH /organization/members/{user_id}`
+changes the organization role and `DELETE /organization/members/{user_id}` removes the member together
+with their project memberships. Both, and the invitation calls, need `organization.manage`. An Admin never
+acts on an Owner or grants Owner (`PERMISSION_DENIED`), and nobody changes or removes themselves
+(`CONFLICT`), so the last Owner always stays. `GET`, `POST` and `DELETE /organization/invitations` list,
+create and revoke pending invitations: an invalid address answers `VALIDATION_FAILED`, an address that
+is already a member or already invited answers `CONFLICT`, and an invitation lasts 7 days. `PATCH /account`
+lets a person change only their own display name; the address comes from their sign-in and the role from an
+Owner or Admin. Every successful change adds an organization-level audit event. In Step 1 no email is sent,
+and a role change does not cascade to project roles; step 2 decides that.
+
 ## Frontend
 
 Angular and TypeScript. The UI is a control and observability surface and holds no
