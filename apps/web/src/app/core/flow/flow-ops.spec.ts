@@ -49,7 +49,7 @@ const profile: AgentProfile = {
     filesystem: { read: true, write: true, delete: false, allowed_paths: [] },
     shell: { execute: true },
     git: { read: true, commit: false, push: false },
-    network: { mode: 'none' },
+    network: { mode: 'disabled' },
     secrets: { mode: 'none' },
   },
   limits: { max_turns: 10, max_runtime_seconds: 1800, max_tool_calls: 50, max_instances: 3 },
@@ -70,7 +70,7 @@ describe('flow operations', () => {
     expect(worker.timeout_seconds).toBe(1800);
     expect(worker.on_failure).toEqual({ action: 'block', max_retries: 0 });
     expect(newNode('human_approval', null, Object.freeze([])).config).toEqual({ approvers: ['owner', 'admin'], expiry_hours: 24 });
-    expect(newNode('test_runner', null, Object.freeze([])).config.commands).toHaveLength(1);
+    expect(newNode('test_pipeline', null, Object.freeze([])).config.commands).toHaveLength(1);
     expect(newNode('orchestrator_decision', null, Object.freeze([])).config.options).toHaveLength(2);
     expect(newNode('integration', null, Object.freeze([])).profile_id).toBeNull();
   });

@@ -150,6 +150,32 @@ describe('MockSaioApi', () => {
     expect((await rejection(admin.approve('ap-7'))).code).toBe('CONFLICT');
   });
 
+  it('records what a decision granted: once by default, a scope when asked, nothing when denied', async () => {
+    const admin = api('team-admin');
+    expect((await admin.approve('ap-1')).granted_persistence).toBe('one_time');
+    expect((await admin.approve('ap-3', 'persistent')).granted_persistence).toBe('persistent');
+    expect((await admin.reject('ap-2', null)).granted_persistence).toBeNull();
+    expect((await admin.listApprovals()).find((a) => a.id === 'ap-5')?.granted_persistence).toBeNull();
+    const decision = async (id: string, action: string) =>
+      (await admin.listAuditEvents()).find((e) => e.target?.id === id && e.action === action)?.details;
+    expect(await decision('ap-1', 'approval.approved')).toEqual([{ key: 'persistence', value: 'one_time', redacted: false }]);
+    expect(await decision('ap-3', 'approval.approved')).toEqual([{ key: 'persistence', value: 'persistent', redacted: false }]);
+    expect(await decision('ap-2', 'approval.rejected')).toEqual([]);
+  });
+
+  it('grants a persistent scope only for a request that asked for one, to someone who can manage the project', async () => {
+    const admin = api('team-admin');
+    // ap-1 asked for a one-time approval.
+    expect((await rejection(admin.approve('ap-1', 'persistent'))).code).toBe('PERMISSION_DENIED');
+    expect((await admin.listApprovals()).find((a) => a.id === 'ap-1')?.status).toBe('pending');
+    // A Reviewer holds approval.grant but not project.manage; the request stays pending.
+    const reviewer = api('team-reviewer');
+    expect((await reviewer.approve('ap-3')).granted_persistence).toBe('one_time');
+    const developer = api('team-developer-approver');
+    expect((await rejection(developer.approve('ap-3', 'persistent'))).code).toBe('PERMISSION_DENIED');
+    expect((await developer.listApprovals()).find((a) => a.id === 'ap-3')?.status).toBe('pending');
+  });
+
   it('only lists tasks from projects the actor can read', async () => {
     const tasks = await api('team-reviewer').listTasks();
     expect(tasks.length).toBeGreaterThan(0);
@@ -996,5 +1022,84 @@ describe('MockSaioApi platform', () => {
     expect(await mock.listSecretReferences()).toEqual([]);
     expect(await mock.listPlugins()).toEqual([]);
     expect((await mock.listHealthChecks()).every((h) => h.status === 'unknown' && h.checked_at === null)).toBe(true);
+  });
+});
+
+describe('MockSaioApi audit of changes', () => {
+  const latest = async (mock: MockSaioApi) => (await mock.listAuditEvents())[0];
+
+  it('records a project and its tasks', async () => {
+    const admin = api('team-admin');
+    const project = await admin.createProject({ name: 'Delta', description: '' });
+    expect(await latest(admin)).toMatchObject({
+      action: 'project.created',
+      project_id: project.id,
+      target: { kind: 'project', id: project.id, label: 'Delta' },
+      permission: 'project.manage',
+      actor: { kind: 'user', id: 'u-admin' },
+    });
+
+    const developer = api('team-developer');
+    const task = await developer.createTask({
+      project_id: 'p-atlas', title: 'New thing', description: '', acceptance_criteria: [], priority: 'low', labels: [],
+    });
+    expect(await latest(developer)).toMatchObject({ action: 'task.created', project_id: 'p-atlas', task_id: task.id });
+    await developer.updateTask(task.id, { title: 'Renamed', priority: 'high' });
+    expect(await latest(developer)).toMatchObject({
+      action: 'task.updated',
+      task_id: task.id,
+      permission: 'task.manage',
+      details: [{ key: 'changed_fields', value: 'title, priority', redacted: false }],
+    });
+  });
+
+  it('records agent profile and flow saves, one event per version', async () => {
+    const admin = api('team-admin');
+    const { description, role, model_policy, instructions, permissions, limits, output_schema } =
+      await admin.getAgentProfile('worker-impl');
+    const created = await admin.createAgentProfile({
+      name: 'Copy', description, role, model_policy, instructions, permissions, limits, output_schema,
+    });
+    expect(await latest(admin)).toMatchObject({ action: 'agent_profile.created', target: { id: created.id, label: 'Copy' } });
+    await admin.updateAgentProfile(created.id, { description: 'changed' });
+    expect(await latest(admin)).toMatchObject({
+      action: 'agent_profile.edited',
+      details: [{ key: 'version', value: '2', redacted: false }],
+    });
+    const count = (await admin.listAuditEvents()).length;
+    await admin.updateAgentProfile(created.id, { description: 'changed' });
+    expect((await admin.listAuditEvents()).length).toBe(count);
+
+    const { nodes, rework_edges, settings } = await admin.getWorkflowDefinition('wf-hotfix');
+    const flow = await admin.createWorkflowDefinition({ name: 'Mine', description: '', nodes, rework_edges, settings });
+    expect(await latest(admin)).toMatchObject({ action: 'workflow_definition.created', target: { id: flow.id } });
+    await admin.saveWorkflowDefinition(flow.id, { name: 'Mine 2', description: '', nodes, rework_edges, settings });
+    expect(await latest(admin)).toMatchObject({
+      action: 'workflow_definition.updated',
+      details: [{ key: 'version', value: '2', redacted: false }],
+    });
+  });
+
+  it('records a provider test and update without echoing a reference, and nothing when refused or unchanged', async () => {
+    const admin = api('team-admin');
+    await admin.testProvider('claude-code');
+    expect(await latest(admin)).toMatchObject({
+      action: 'provider.tested',
+      target: { kind: 'provider', id: 'claude-code' },
+      permission: 'provider.manage',
+    });
+    await admin.updateProvider('openai', { secret_ref: 'secret://openai/rotated' });
+    const updated = await latest(admin);
+    expect(updated).toMatchObject({ action: 'provider.updated', details: [{ key: 'secret_ref_changed', value: 'true' }] });
+    expect(JSON.stringify(updated)).not.toContain('rotated');
+
+    const count = (await admin.listAuditEvents()).length;
+    await admin.updateProvider('openai', { secret_ref: 'secret://openai/rotated' });
+    await rejection(admin.updateProvider('openai', { secret_ref: 'sk-live-123' }));
+    expect((await admin.listAuditEvents()).length).toBe(count);
+    const developer = api('team-developer');
+    const before = (await developer.listAuditEvents()).length;
+    await rejection(developer.testProvider('openai'));
+    expect((await developer.listAuditEvents()).length).toBe(before);
   });
 });

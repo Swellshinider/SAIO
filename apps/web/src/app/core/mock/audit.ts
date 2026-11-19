@@ -34,6 +34,7 @@ export function approvalDecided(a: Approval, actorLabel: string): Draft {
     reason: a.decision_reason,
     workflow_run_id: a.workflow_run_id,
     correlation_id: `corr-${a.id}-decided`,
+    details: a.granted_persistence ? [{ key: 'persistence', value: a.granted_persistence, redacted: false }] : [],
   };
 }
 

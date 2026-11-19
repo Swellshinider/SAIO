@@ -8,8 +8,8 @@ import {
   AgentProfile,
   AgentProfileInput,
   ApiError,
-  NETWORK_MODES,
-  NetworkMode,
+  POLICY_NETWORK_MODES,
+  PolicyNetworkMode,
   READ_ONLY_ROLES,
   SECRETS_MODES,
   STANDARD_AGENT_ROLES,
@@ -61,8 +61,8 @@ export class AgentForm {
 
   protected readonly roles = [...STANDARD_AGENT_ROLES, CUSTOM];
   protected readonly custom = CUSTOM;
-  protected readonly networkModes: readonly NetworkMode[] = NETWORK_MODES;
-  protected readonly secretsModes: readonly SecretsMode[] = SECRETS_MODES;
+  protected readonly networkModes = POLICY_NETWORK_MODES;
+  protected readonly secretsModes = SECRETS_MODES;
 
   private readonly session = resource({ loader: () => this.api.getSession() });
   private readonly source = resource({
@@ -112,7 +112,7 @@ export class AgentForm {
     gitRead: new FormControl(true, { nonNullable: true }),
     gitCommit: new FormControl(false, { nonNullable: true }),
     gitPush: new FormControl(false, { nonNullable: true }),
-    network: new FormControl<NetworkMode>('none', { nonNullable: true }),
+    network: new FormControl<PolicyNetworkMode>('disabled', { nonNullable: true }),
     secrets: new FormControl<SecretsMode>('none', { nonNullable: true }),
     maxTurns: new FormControl(50, { nonNullable: true, validators: [positiveInteger] }),
     maxRuntime: new FormControl(1800, { nonNullable: true, validators: [positiveInteger] }),

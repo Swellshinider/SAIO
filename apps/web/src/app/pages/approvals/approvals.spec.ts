@@ -115,6 +115,34 @@ describe('Approvals page', () => {
     expect(state('Beacon Web').every((disabled) => disabled)).toBe(true);
   });
 
+  it('offers "Approve for scope" only on pending persistent requests, enabled for someone who can manage the project', async () => {
+    const fixture = await setup('team-admin');
+    await until(fixture, () => expect(root(fixture).querySelector('article')).not.toBeNull());
+    const cards = [...root(fixture).querySelectorAll('article')];
+    const scopeButtons = (card: Element) => [...card.querySelectorAll('button')].filter((b) => b.textContent?.includes('Approve for scope'));
+    for (const card of cards) {
+      const persistent = card.textContent?.includes('(persistent)') && card.querySelector('.badge--pending') !== null;
+      expect(scopeButtons(card).length, card.textContent ?? '').toBe(persistent ? 1 : 0);
+    }
+    expect(cards.filter((c) => scopeButtons(c).length > 0).length).toBeGreaterThan(0);
+    expect(button(fixture, 'Approve for scope').disabled).toBe(false);
+
+    button(fixture, 'Approve for scope').click();
+    await until(fixture, () => expect(text(fixture)).toContain('Simulated approval'));
+    const api = TestBed.inject(SaioApi);
+    expect((await api.listApprovals()).filter((a) => a.granted_persistence === 'persistent').length).toBe(1);
+  });
+
+  it('disables "Approve for scope" without project.manage, even for a Reviewer or approving Developer', async () => {
+    for (const scenario of ['team-reviewer', 'team-developer-approver'] as const) {
+      const fixture = await setup(scenario);
+      await until(fixture, () => expect(button(fixture, 'Approve for scope')).toBeTruthy());
+      expect(button(fixture, 'Approve for scope').disabled, scenario).toBe(true);
+      expect(button(fixture, 'Approve once').disabled, scenario).toBe(false);
+      TestBed.resetTestingModule();
+    }
+  });
+
   it('shows the backend error when a decision is refused', async () => {
     const fixture = await setup('team-admin');
     await until(fixture, () => expect(button(fixture, 'Approve once')).toBeTruthy());

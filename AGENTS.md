@@ -5,7 +5,8 @@ This document is intended for LLMs and AI-powered coding assistants that are con
 This document should be updated whenever there are changes to the architecture, coding standards, or contribution guidelines. It is critical that all AI coding assistants read and understand this document before contributing to the project.
 
 Read the docs before changing code: [`docs/architecture.md`](docs/architecture.md),
-[`docs/security.md`](docs/security.md), [`docs/development.md`](docs/development.md)
+[`docs/security.md`](docs/security.md), [`docs/development.md`](docs/development.md),
+the feature specifications in [`docs/agents/specification.md`](docs/agents/specification.md)
 and the decisions in [`docs/adr/`](docs/adr/README.md).
 
 ## What SAIO is
@@ -17,10 +18,12 @@ not a chain of hardcoded LLM calls.
 
 ## Current phase
 
-**Step 1: Angular UI with typed local mock data.** No backend exists yet. The
-order of work is in [ADR-0003](docs/adr/0003-mock-first-implementation-order.md).
-Do not add backend code, live provider calls, or Docker requirements to the UI
-phase. Mocked actions must be identifiable as simulations.
+**Step 1, closing: Angular UI with typed local mock data.** All 12 areas are navigable
+and a final review precedes Step 2 (contracts). No backend exists yet. The order of
+work is in [ADR-0003](docs/adr/0003-mock-first-implementation-order.md) and the Step 1
+specification is [`docs/agents/mock-ui.md`](docs/agents/mock-ui.md). Do not add
+backend code, live provider calls, or Docker requirements to the UI phase. Mocked
+actions must be identifiable as simulations.
 
 ## Stack
 
@@ -37,18 +40,9 @@ The full list and the reasoning are in [ADR-0001](docs/adr/0001-technology-stack
 Task is the only command interface. Run `task --list` to discover commands.
 Commands arrive with the component they run, so some do not exist yet.
 
-| Command | Purpose | Arrives with |
-| --- | --- | --- |
-| `task web:dev` | Run the mocked Angular UI locally, no Docker. | Step 1 |
-| `task web:check` | UI tests, lint and build. | Step 1 |
-| `task i18n:validate` | Every key has a real value in `en`, `pt-BR` and `es`. | Step 1 |
-| `task infra:up` | Start PostgreSQL and Redis with Docker Compose. | Step 3 |
-| `task api:dev` | Run the backend against those services. | Step 3 |
-| `task db:migrate` | Apply database migrations. | Step 3 |
-| `task stack:up` | Start the full stack with Docker Compose. | Step 3 |
-| `task check` | All checks available in the current phase. | Step 1 |
-
-Available now: `web:dev`, `web:check`, `i18n:validate` and `check`.
+Available now: `web:dev`, `web:check`, `i18n:validate` and `check`. The full table,
+including the backend commands that arrive with Step 3, and the setup requirements are in
+[`docs/development.md`](docs/development.md#commands).
 
 Default tests must never need live provider credentials or paid provider calls.
 
@@ -67,14 +61,14 @@ Default tests must never need live provider credentials or paid provider calls.
 ```text
 apps/
   web/     Angular UI (control and observability surface)
-  api/     Python API and worker (control plane)
-  cli/     future command-line client
-docs/      architecture, security, development, ADRs
+  api/     Python API and worker (control plane); from step 3, not present yet
+  cli/     future command-line client; not present yet
+docs/      architecture, security, development, agent specifications, ADRs
 Taskfile.yml
 ```
 
 Inside `apps/web/src/app`: `core/` (models, the `SaioApi` boundary, permissions, `mock/`),
-`layout/` (shell parts such as the sidebar), `pages/<area>/` (one folder per area) and
+`layout/` (shell parts such as the sidebar), `pages/<area>/` (one folder per area, every area has a page) and
 `app.config.ts`, the only file that wires the mock. ESLint rejects mock imports elsewhere. Catalogs are in `apps/web/public/i18n`.
 
 Apps are independently deployable and share no source code. Shared contracts
@@ -124,18 +118,16 @@ These bind every contribution.
 16. Release boundaries such as MVP or V1 are planning decisions and never constrain
     the architecture.
 
-## Internationalization
+## Internationalization and localization
+
+We support 3 languages: English (`en`), Brazilian Portuguese (`pt-BR`) and Spanish (`es`).
 
 - Backend errors are machine-readable codes, never translated strings.
-- New user-facing text must use Transloco; run `task i18n:validate`.
+- The frontend uses Transloco. All user-facing text must be translatable, so new
+  user-facing text must use Transloco and new keys must be added to the translation
+  catalogs; run `task i18n:validate`.
 - A new key is not done until **every** catalog has a real translation
   for it.
-
-## SAIO Localization
-
-We currently support 3 languages: English (`en`), Brazilian Portuguese (`pt-BR`)
-and Spanish (`es`).
-The frontend uses Transloco for internationalization. All user-facing text must be translatable, and new keys must be added to the translation catalogs. The backend error codes are machine-readable and never translated strings.
 
 You MUST invoke a subagent for localization tasks. Use a single subagent for all
 target languages (`pt-BR` and `es`) in one run, never one subagent per language. This
@@ -147,4 +139,5 @@ the description must stay in all three files.
 
 ## After Implementations
 
-After implementing something, make sure to update the relevant documentation, including the README, architecture, and API docs. Also, ensure that all new features are covered by tests and that the translation keys are validated.
+After implementing something, make sure to update the relevant documentation, including the README, [`docs/architecture.md`](docs/architecture.md#api) (API) and
+[`docs/agents/mock-ui.md`](docs/agents/mock-ui.md) (the mock API). Also, ensure that all new features are covered by tests and that the translation keys are validated.

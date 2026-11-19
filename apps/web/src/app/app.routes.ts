@@ -1,12 +1,10 @@
 import { Route, Routes } from '@angular/router';
-import { AREAS } from './core/areas';
+import { AREAS, AreaKey } from './core/areas';
 
 type Loader = NonNullable<Route['loadComponent']>;
 
-const placeholder: Loader = () => import('./pages/placeholder/placeholder').then((m) => m.Placeholder);
-
-/** Areas with a real page. The rest render the placeholder until their PR lands. */
-const BUILT: Partial<Record<string, Loader>> = {
+/** The page of every area. Typed on AreaKey so a new area cannot be added without one. */
+const BUILT: Record<AreaKey, Loader> = {
   agents: () => import('./pages/agents/agents').then((m) => m.Agents),
   approvals: () => import('./pages/approvals/approvals').then((m) => m.Approvals),
   artifacts: () => import('./pages/artifacts/artifacts').then((m) => m.Artifacts),
@@ -26,11 +24,9 @@ export const routes: Routes = [
   ...AREAS.map(({ path, key }) => ({
     path,
     data: { area: key },
-    loadComponent: BUILT[path] ?? placeholder,
+    loadComponent: BUILT[key],
   })),
-  // `new` is declared before `:id/edit` so it is never read as a task id.
-  // `new` is declared before `:id` so it is never read as a project id.
-  // `new` is declared before `:id` so it is never read as an agent id.
+  // `new` is declared before `:id` and `:id/edit` so it is never read as an agent, project or task id.
   {
     path: 'agents/new',
     data: { area: 'agents' },

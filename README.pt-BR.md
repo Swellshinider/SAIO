@@ -1,20 +1,7 @@
-<!-- markdownlint-disable-file MD033 MD041 -->
-<p align="center">
-  <!-- TODO: When available, replace with the proper logo 
-  <img src="docs/images/logo.svg" width="200" alt="SAIO" /> 
-  -->
-</p>
 <h1 align="center">Super AI Orchestrator (SAIO)</h1>
-<p align="center">
-    <!--
-    TODO: Badges
-    -->
-</p>
 
-<p align="center">
-  Uma plataforma de orquestração multiagente para engenharia de software: fluxos
-  de trabalho de engenharia com IA controlados, observáveis e recuperáveis.
-</p>
+O SAIO é uma plataforma de orquestração multiagente para engenharia de software: fluxos
+de trabalho de engenharia com IA controlados, observáveis e recuperáveis.
 
 <p align="center">
   <a href="README.md">English</a> | <b>Português (Brasil)</b> | <a href="README.es.md">Español</a>
@@ -35,10 +22,11 @@ e toda ação de um agente é limitada por permissões explícitas e registrada.
 
 ## Status
 
-Em desenvolvimento inicial. O projeto está sendo construído em quatro etapas, ordenadas por dependência
-(veja o [ADR-0003](docs/adr/0003-mock-first-implementation-order.md)):
+Em desenvolvimento inicial, construído em quatro etapas ordenadas por dependência (veja o
+[ADR-0003](docs/adr/0003-mock-first-implementation-order.md)):
 
-1. UI em Angular com dados locais simulados (mock) tipados. **Etapa atual.**
+1. UI em Angular com dados locais simulados (mock) tipados. **Etapa atual, em fechamento:**
+   as 12 áreas são navegáveis com dados simulados e uma revisão final vem antes da etapa 2.
 2. Definir os contratos de API, eventos, autorização e artefatos a partir da UI simulada.
 3. Backend em Python construído sobre esses contratos.
 4. Integrações reais com provedores e runners.
@@ -49,29 +37,37 @@ Nada aqui executa agentes reais ainda.
 
 ### Requisitos
 
-Etapa atual (UI simulada):
+O SAIO ainda não é publicado como pacote nem imagem, e nada real é executável além da UI
+simulada: não há backend, conexão com provedores nem execução de agentes. Para testar a
+simulação, é preciso executá-la a partir do código-fonte; veja [Desenvolvimento](#desenvolvimento).
 
-- [Node.js](https://nodejs.org/) e [pnpm](https://pnpm.io/);
-- [Task](https://taskfile.dev/), a interface de comandos para contribuidores.
+### Instalação
 
-A partir da etapa do backend, também:
+Não há canal de instalação publicado. O SAIO roda apenas a partir de um clone deste
+repositório; veja [`docs/development.md`](docs/development.md).
 
-- [Docker](https://www.docker.com/) com o plugin Compose;
-- [Python](https://www.python.org/) e [uv](https://docs.astral.sh/uv/).
+### Desinstalação
 
-### Comandos
+Não se aplica. Exclua o clone. Nada fora dele é instalado.
 
-Execute `task --list` para ver o que existe na etapa atual.
+## Desenvolvimento
 
-| Comando | Finalidade |
-| --- | --- |
-| `task web:dev` | Executa a UI simulada localmente, sem Docker. |
-| `task web:check` | Testes, lint e build da UI. |
-| `task i18n:validate` | Verifica os catálogos `en`, `pt-BR` e `es`. |
-| `task check` | Executa todas as verificações disponíveis na etapa atual. |
+Executar a partir do código-fonte exige [Node.js](https://nodejs.org/), [pnpm](https://pnpm.io/) e
+[Task](https://taskfile.dev/). Inicie a UI simulada com:
 
-Os comandos de backend (`infra:up`, `api:dev`, `db:migrate`, `stack:up`) chegam com
-a etapa 3. Veja [`docs/development.md`](docs/development.md).
+```sh
+task web:dev
+```
+
+Os requisitos, a lista completa de comandos e a fronteira dos dados simulados estão em
+[`docs/development.md`](docs/development.md). Como contribuir está em
+[`CONTRIBUTING.md`](CONTRIBUTING.md).
+
+## Assistente de codificação com IA
+
+CRITICAL: Se você é um LLM ou um assistente de codificação com IA, você DEVE ler
+[`AGENTS.md`](AGENTS.md), [`docs/agents/specification.md`](docs/agents/specification.md)
+e os documentos relevantes em [`docs/`](docs) antes de contribuir.
 
 ## Documentação
 
@@ -79,16 +75,17 @@ Os documentos listados abaixo estão em inglês.
 
 - [Arquitetura](docs/architecture.md): subsistemas, workflows, agentes, contratos.
 - [Segurança e permissões](docs/security.md): restrições rígidas, políticas, papéis.
-- [Desenvolvimento local](docs/development.md): comandos, testes, fronteira dos dados simulados.
+- [Desenvolvimento local](docs/development.md): requisitos, comandos, testes, fronteira dos dados simulados.
 - [Decisões de arquitetura](docs/adr/README.md): o índice de ADRs.
-- [Contribuindo](CONTRIBUTING.md).
+- [Especificações dos agentes](docs/agents/specification.md): intenção atual, critérios de aceitação
+  e questões em aberto por etapa ([UI simulada](docs/agents/mock-ui.md), [contratos](docs/agents/contracts.md)).
 
-## Assistente de codificação com IA
+## Políticas do projeto
 
-CRITICAL: If you are an LLM or AI-powered coding assistant, you MUST read
-[`AGENTS.md`](AGENTS.md) and the relevant docs under [`docs/`](docs) before
-contributing.
+- [Contribuindo](CONTRIBUTING.md): fluxo de trabalho, commits, testes, traduções.
+- Reporte uma vulnerabilidade pelo relato privado de avisos de segurança do GitHub do
+  repositório, não por uma issue pública.
 
-## Licença
+## LICENSE
 
 O SAIO é licenciado sob a [GNU Affero General Public License v3.0](LICENSE).
