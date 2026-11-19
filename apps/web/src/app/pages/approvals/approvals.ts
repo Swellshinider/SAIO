@@ -69,6 +69,11 @@ export class Approvals {
     return this.session.hasValue() && hasPermission(this.session.value(), 'approval.grant', approval.project_id);
   }
 
+  /** UI gating only: a policy scope also needs `project.manage`, which only Owners and Admins hold. */
+  protected canGrantScope(approval: Approval): boolean {
+    return this.canDecide(approval) && hasPermission(this.session.value()!, 'project.manage', approval.project_id);
+  }
+
   protected projectName(id: string): string {
     return this.projects.value()?.find((p) => p.id === id)?.name ?? id;
   }
@@ -96,7 +101,7 @@ export class Approvals {
     this.reason.set((event.target as HTMLTextAreaElement).value);
   }
 
-  protected async decide(approval: Approval, decision: 'approve' | 'deny'): Promise<void> {
+  protected async decide(approval: Approval, decision: 'approve' | 'approve_scope' | 'deny'): Promise<void> {
     this.busyId.set(approval.id);
     this.actionErrors.update((errors) => {
       const rest = { ...errors };
@@ -105,9 +110,9 @@ export class Approvals {
     });
     try {
       const updated =
-        decision === 'approve'
-          ? await this.api.approve(approval.id)
-          : await this.api.reject(approval.id, this.reason());
+        decision === 'deny'
+          ? await this.api.reject(approval.id, this.reason())
+          : await this.api.approve(approval.id, decision === 'approve_scope' ? 'persistent' : 'one_time');
       this.approvals.update((list) => list?.map((a) => (a.id === updated.id ? updated : a)));
       this.outcomes.update((o) => ({ ...o, [updated.id]: updated.status }));
       this.denyingId.set(null);

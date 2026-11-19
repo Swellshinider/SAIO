@@ -191,7 +191,7 @@
       </div>
       @if (actionError(); as error) {
         <p class="alert" role="alert">
-          {{ 'errors.' + error.code | transloco }}
+          {{ (error.code === 'VALIDATION_FAILED' ? 'agents.flow.errors.invalid' : 'errors.' + error.code) | transloco }}
           {{ 'errors.reference' | transloco: { id: error.correlation_id } }}
         </p>
       }

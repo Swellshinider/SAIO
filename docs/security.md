@@ -52,6 +52,8 @@ execution layer, not by asking the model to behave.
 | Database | schema read, data read, migration generation, migration execution, write, destructive. |
 | Docker | build, run, compose, inspect, exec, image pull, network create. |
 
+Agent profiles use these same sets for their network and secrets modes; there is no second vocabulary.
+
 ### Escalation
 
 An agent may request more permission. It cannot grant it to itself.
@@ -133,10 +135,10 @@ Agents with tool access run in controlled environments, with Docker as the defau
 
 SAIO user authentication is separate from AI provider authentication.
 
-- Secure local accounts with invitation-only access. The first owner is created at
-  installation. There is no open public registration.
-- One organization per installation initially. The membership model allows several
-  organizations and external identity providers later without a redesign.
+- Local accounts, invitation-only: the first Owner is created at installation and there
+  is no open public registration. One organization per installation initially, with a
+  membership model that allows several organizations and external identity providers
+  later. See [ADR-0005](adr/0005-identity-tenancy-roles.md).
 - Sessions are server-side in httpOnly cookies, with a CSRF token and strong password
   hashing ([ADR-0001](adr/0001-technology-stack.md)).
 - Every protected backend action checks the authenticated user's effective authority
@@ -171,11 +173,13 @@ is a member):
 | `secret.manage` | ✓ | ✓ | – | – | – |
 | `platform.manage` | ✓ | ✓ | – | – | – |
 | `audit.read` | ✓ | ✓ | own | own | – |
-| Manage organization, members and invitations | ✓ | ✓ (not Owners) | – | – | – |
+| `organization.manage` | ✓ | ✓ (not Owners) | – | – | – |
 
+`organization.manage` covers the organization, its members and invitations; an Admin never acts on an Owner.
 `agent.manage` lets Owners and Admins manage agent profiles and workflow definitions.
 `platform.manage` lets them edit organization budget defaults and the tool policy ceiling, switch plugins on
-or off and run diagnostics; everyone can read that configuration. It never reaches hard system policy, which no
+or off and run diagnostics. Read access is not a matrix permission: the Proposed default is
+that everyone reads that configuration. `platform.manage` never reaches hard system policy, which no
 setting disables.
 In the Step 1 mock, Owners, Admins and Developers with `workflow.execute` may run the
 flow simulation; Reviewers and Viewers may not. The simulation does not execute agents.
@@ -196,6 +200,11 @@ and project authority, the decision and the time. The backend checks that author
 when the decision is made. A visible Approve button grants nothing. Requests show the
 operation, requester, rationale, affected resources, scope, risk level and whether
 approval is one-time or persistent.
+
+**Proposed:** an approval may be one-time or persistent. A persistent decision (a policy
+scope) is allowed only for a request whose persistence is persistent, and only to a
+person who holds both `approval.grant` and `project.manage`. The decision records the
+persistence it granted.
 
 Approval modes (supervised, balanced, autonomous) change how often a gate appears,
 never the hard policy.

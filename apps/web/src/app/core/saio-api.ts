@@ -142,8 +142,11 @@ export abstract class SaioApi {
   abstract startWorkflowRun(taskId: string): Promise<WorkflowRun>;
   /** GET /approvals, limited to projects the actor can see. */
   abstract listApprovals(): Promise<Approval[]>;
-  /** POST /approvals/{id}/approve (one-time). */
-  abstract approve(id: string): Promise<Approval>;
+  /**
+   * POST /approvals/{id}/approve with `{ persistence }`. `persistent` grants the permission scope and needs a request that
+   * asked for it plus `approval.grant` and `project.manage`; otherwise it answers PERMISSION_DENIED.
+   */
+  abstract approve(id: string, persistence?: 'one_time' | 'persistent'): Promise<Approval>;
   /** POST /approvals/{id}/reject. */
   abstract reject(id: string, reason: string | null): Promise<Approval>;
   /** GET /workflow-runs, limited to projects the actor can see. */

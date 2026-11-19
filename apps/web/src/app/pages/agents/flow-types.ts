@@ -19,21 +19,21 @@ export interface EdgeRef {
 /** The kinds that are not agents, in palette order. */
 export const CONTROL_KINDS: readonly FlowNodeKind[] = [
   'human_approval',
-  'test_runner',
+  'test_pipeline',
   'orchestrator_decision',
   'integration',
-  'pull_request',
-  'fan_out',
+  'source_control',
+  'dynamic_fanout',
   'join',
 ];
 
 export const KIND_ICONS: Record<FlowNodeKind, string> = {
   agent: 'agent',
   human_approval: 'person',
-  test_runner: 'test',
+  test_pipeline: 'test',
   orchestrator_decision: 'decision',
   integration: 'merge',
-  pull_request: 'pr',
-  fan_out: 'fanout',
+  source_control: 'pr',
+  dynamic_fanout: 'fanout',
   join: 'join',
 };

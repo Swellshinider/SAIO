@@ -27,7 +27,7 @@ export function newNode(kind: FlowNodeKind, profile: AgentProfile | null, existi
   const config: FlowNode['config'] =
     kind === 'human_approval'
       ? { approvers: ['owner', 'admin'], expiry_hours: 24 }
-      : kind === 'test_runner'
+      : kind === 'test_pipeline'
         ? { commands: ['pnpm test'] }
         : kind === 'orchestrator_decision'
           ? { options: ['continue', 'rework'] }

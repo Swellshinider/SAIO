@@ -77,7 +77,7 @@ describe('flow simulation', () => {
   it('completes a linear flow through repeated immutable ticks', () => {
     const definition = deepFreeze(flow([
       node('a'),
-      node('b', { kind: 'test_runner', depends_on: ['a'] }),
+      node('b', { kind: 'test_pipeline', depends_on: ['a'] }),
       node('c', { depends_on: ['b'] }),
     ]));
     let run = deepFreeze(startRun(definition, 0));
@@ -92,7 +92,7 @@ describe('flow simulation', () => {
   });
 
   it('spawns at spawn_ms intervals when slots are free and keeps run-wide concurrency bounded', () => {
-    const definition = deepFreeze(flow([node('worker', { max: 3 }), node('runner', { kind: 'test_runner' })], 2));
+    const definition = deepFreeze(flow([node('worker', { max: 3 }), node('runner', { kind: 'test_pipeline' })], 2));
     let run = deepFreeze(startRun(definition, 0));
     run = deepFreeze(tick(run, definition, 0));
     let peak = run.nodes.reduce((count, item) => count + item.instances.filter(({ status }) => status === 'running').length, 0);

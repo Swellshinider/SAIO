@@ -62,7 +62,7 @@ const permissions = (
   filesystem: { read: true, write: false, delete: false, allowed_paths: [], ...filesystem },
   shell: { execute: false },
   git: { read: true, commit: false, push: false, ...git },
-  network: { mode: 'none' },
+  network: { mode: 'disabled' },
   secrets: { mode: 'none' },
 });
 

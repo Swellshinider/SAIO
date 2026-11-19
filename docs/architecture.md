@@ -4,6 +4,10 @@ SAIO is a set of cooperating subsystems. This document describes them and the
 rules that hold the design together. Security and permissions are in
 [security.md](security.md). Decisions and their reasoning are in [adr/](adr/README.md).
 
+This is the target design. Only `apps/web` (mocked UI, step 1) exists today; backend
+sections describe the plan. Feature specifications are in
+[agents/specification.md](agents/specification.md).
+
 Items marked **Proposed** are defaults awaiting review.
 
 ## Principles
@@ -67,7 +71,8 @@ state and policy. Agents reason about the next action but never own workflow sta
 
 ### Backend modules
 
-Under `apps/api`, one module per concern:
+`apps/api` arrives with step 3 and is not present yet. It will have one module per
+concern:
 
 ```text
 api  auth  projects  tasks  agents  providers  workflows  policies
@@ -101,9 +106,8 @@ allowed providers, agent profiles, workflow policies, task sources, secret
 references, environment definitions, build and test commands, knowledge, and the
 default approval policy.
 
-Records are scoped by `organization_id` and `project_id`. Every project read or
-action checks the caller's membership and role, including live updates, artifacts
-and audit events. Cross-project access through unvalidated ids must not happen.
+Records are scoped by `organization_id` and `project_id`; see
+[security.md](security.md#tenancy) for the access rules.
 
 ### Tasks and task sources
 
@@ -143,9 +147,14 @@ agent_profile:
   output_schema: WorkerReport.v1
 ```
 
+A profile's `network.mode` and `secrets.mode` use the sets in
+[security.md](security.md#capability-areas): `disabled`, `allowlist`, `restricted`,
+`unrestricted` and `none`, `selected`, `runtime_injected`.
+
 The Agents area lays out the execution flow from left to right: Manager, Orchestrator,
-Explorer, Context Synthesizer, Planner, Human Approval, Worker, Integrator, Tests,
-Reviewer, Review Synthesizer and Pull Request. Selecting a profile opens its
+Explorer, Context Synthesizer, Planner, Human Approval, Worker, Integrator, Tests and
+Test Agent (in parallel, as in the default template `wf-software-change`), Reviewer,
+Review Synthesizer and Pull Request. Selecting a profile opens its
 configuration at `/agents/:id` for its model policy, instructions, permissions
 matrix, limits, version history and read-only per-project overrides. A profile with
 `limits.max_instances > 1` appears as a stacked card with an `xN parallel` badge and
@@ -187,7 +196,10 @@ pause and cancel, coordinates rework, publishes events and computes final status
 
 Definitions are versioned DAGs. Node types include `agent`, `orchestrator_decision`,
 `dynamic_fanout`, `human_approval`, `dynamic_dag`, `integration`, `test_pipeline`,
-`review_pipeline` and `source_control`. A running workflow keeps the versions it
+`review_pipeline`, `source_control` and `join`. The editor authors a subset: `agent`,
+`human_approval`, `test_pipeline`, `orchestrator_decision`, `integration`,
+`source_control`, `dynamic_fanout` and `join`. `dynamic_dag` and `review_pipeline` are
+engine-only and not authorable in the editor. A running workflow keeps the versions it
 started with unless explicitly migrated or restarted. Forward-edge cycles are
 rejected; loops use separate bounded rework edges.
 
@@ -201,7 +213,8 @@ changes. Definitions contain nodes, forward `depends_on` edges and separate boun
 `per_plan_item` or `conditional`), minimum and maximum instances, a concurrency cap,
 timeout, `on_failure` behavior and an optional approval gate. Flow settings set maximum
 concurrency, budget, bounded rework loops, and manual, recommended or automatic mode.
-Saving creates a new definition version, and the definition can be viewed as YAML.
+Saving (`PUT`) creates a new definition version, and the definition can be viewed as
+YAML. A template cannot be saved over and answers `CONFLICT`.
 
 Live validation is shared between the UI and mock. It checks forward cycles,
 unbounded rework edges, per-stage concurrency above the flow or organization limit,
@@ -262,6 +275,10 @@ At a limit the workflow moves to `BLOCKED` or `AWAITING_USER_DECISION` and shows
 the reason, failing checks, prior attempts, relevant artifacts and recommended
 actions. Rework targets the smallest responsible node, not the whole workflow.
 
+The four limits above are the engine design. Step 1 workflow definitions use one
+flow-level `settings.max_rework_loops` (1 to 10) plus a per-edge `max_loops` on each
+rework edge.
+
 ### Approvals
 
 Approval is a workflow primitive. Gate points include: before implementation,
@@ -276,6 +293,11 @@ A request shows the operation, requesting agent, rationale, affected resources,
 permission scope, risk level, and whether approval is one-time or persistent. A
 decision records the authenticated person, their effective authority, the decision
 and the time. See [security.md](security.md#approvals).
+
+**Proposed:** `approve(id, persistence = 'one_time')` in the Step 1 `SaioApi`. A
+`persistent` decision is allowed only when the request's persistence is `persistent`
+and the person holds both `approval.grant` and `project.manage`; the decision records
+`granted_persistence`.
 
 ### Execution plan DAG
 
@@ -392,7 +414,7 @@ every authentication method is allowed under every provider's policy.
   unavailable, misconfigured.
 
 The Providers area lists one connection per adapter with its diagnostic status, the
-checks behind it (installed, authenticated, reachable, quota), subscription versus
+checks behind it (`installed`, `authenticated`, `reachable`, `quota_ok`), subscription versus
 API-billed execution, the data boundary and the agent profiles that use it, plus the
 model registry. Agent profiles pick their provider from the enabled connections.
 
@@ -439,8 +461,8 @@ costs, usage, knowledge metadata and source control metadata.
 
 Redis handles distributed locks, short-lived coordination state, rate-limit state,
 cached provider metadata and WebSocket fan-out. It is never the only source of
-truth. Jobs are claimed from PostgreSQL rather than a Redis queue, a deliberate
-choice. See [ADR-0004](adr/0004-postgres-authority-and-job-dispatch.md).
+truth, and jobs are claimed from PostgreSQL rather than a Redis queue. The reasoning
+is in [ADR-0004](adr/0004-postgres-authority-and-job-dispatch.md).
 
 Major state changes emit domain events (for example `WorkflowCreated`,
 `ApprovalRequested`, `WorkerCompleted`, `TestsFailed`, `ReworkRequested`,
@@ -448,7 +470,7 @@ Major state changes emit domain events (for example `WorkflowCreated`,
 background processing, integrations, recovery and metrics. A transactional outbox
 prevents losing events between a database commit and publication.
 
-Live updates use WebSocket ([ADR-0001](adr/0001-technology-stack.md)). They are a
+Live updates will use WebSocket ([ADR-0001](adr/0001-technology-stack.md)). They are a
 convenience: after reconnecting, the UI requests authoritative state from the backend.
 
 ### Failure and recovery
@@ -495,91 +517,41 @@ exposing prompt or repository content by default.
 
 ## API
 
-Versioned REST under `/api/v1`: `projects`, `organization`, `projects/{id}/members`,
-`projects/{id}/repositories`, `tasks`, `agents`, `providers`, `workflows`, `workflow-runs`, `approvals`,
-`artifacts`, `audit`. State-changing commands that CRUD cannot express use explicit
-endpoints, for example `POST /workflow-runs/{id}/pause|resume|cancel`,
-`POST /approvals/{id}/approve|reject`, `POST /tasks/{id}/sync` (refresh an external
-task from its source) and `POST /workflow-runs` with a `task_id` (start a run). An
-external task accepts only a `status` change through `PATCH /tasks/{id}`; the rest of
-its fields belong to its source. A Developer's `approval.grant` switch changes through
-`PATCH /projects/{id}/members/{user_id}`, allowed to Owners and Admins only; an Admin
-never changes an Owner. Team-scoped requests derive the actor and
-access from the backend session, never from client-submitted role claims.
+Versioned REST under `/api/v1`: `projects`, `projects/{id}/members`,
+`projects/{id}/repositories`, `tasks`, `agent-profiles`, `workflow-definitions`,
+`workflow-runs`, `providers`, `models`, `approvals`, `artifacts`, `audit`,
+`organization` (members and invitations), `account` (including
+`account/notification-preferences`), `notifications`, `platform/settings`,
+`platform/health`, `secret-references` and `plugins`. The path of the session endpoint
+is not decided; see [agents/contracts.md](agents/contracts.md).
 
-The Step 1 `SaioApi` mock uses `/agent-profiles` for `listAgentProfiles`,
-`getAgentProfile`, `createAgentProfile` and `updateAgentProfile`, and
-`/workflow-definitions` for `listWorkflowDefinitions`, `getWorkflowDefinition`,
-`createWorkflowDefinition` and `saveWorkflowDefinition`. Blocking validation errors
-from `createWorkflowDefinition` use the `VALIDATION_FAILED` API error code.
+State-changing commands that CRUD cannot express use explicit endpoints, for example
+`POST /workflow-runs/{id}/pause|resume|cancel`, `POST /approvals/{id}/approve|reject`,
+`POST /providers/{id}/test`, `POST /tasks/{id}/sync` (refresh an external task from its
+source) and `POST /workflow-runs` with a `task_id` (start a run). Saving a workflow
+definition is `PUT /workflow-definitions/{id}`. An external task accepts only a `status`
+change through `PATCH /tasks/{id}`; the rest of its fields belong to its source. A
+Developer's `approval.grant` switch changes through `PATCH /projects/{id}/members/{user_id}`,
+allowed to Owners and Admins only; an Admin never changes an Owner. Team-scoped requests
+derive the actor and access from the backend session, never from client-submitted role
+claims.
 
-It also uses `/providers` for `listProviders`, `getProvider`, `testProvider`
-(`POST /providers/{id}/test`) and `updateProvider` (`PATCH /providers/{id}`), and
-`/models` for `listModels`. Only Owners and Admins (`provider.manage`) may test or
-update a connection. `updateProvider` accepts `enabled` and a `secret_ref` that must be
-a `secret://` reference; a pasted key answers `VALIDATION_FAILED`, and a secret on a
-native client answers `CONFLICT`. Secret values are never part of any response. In Step 1
-`testProvider` is scripted: no provider is called, a connection with a failing check keeps
-its status and any other becomes `available`.
+Secret values are never part of any response; only `secret://` references are. The audit
+log is append-only, so there is no endpoint to change or delete an event.
 
-It also uses `/artifacts` for `listArtifacts` and `getArtifact` (`GET /artifacts/{id}`).
-The list returns every version without content; the detail adds the structured `content`
-and the `markdown` view of one version. Versions of the same artifact share a
-`lineage_id`, and finalized versions are never edited: a correction is a new version.
-Both calls are limited to projects the actor can read, and an artifact elsewhere answers
-`NOT_FOUND`. The Artifacts area derives a version diff and the JSON and Markdown exports
-from the detail, so those need no endpoint of their own.
+Everyone in the organization can read platform configuration. The `platform.manage` row
+of the role matrix is **Proposed** ([security.md](security.md#roles-and-permissions)), and
+read access is not a matrix permission; the UI assumes everyone reads and Owners and
+Admins edit, and step 2 confirms it.
 
-It also uses `/audit` for `listAuditEvents` (`GET /audit`), newest first. An event names the
-actor (person, agent or system, with the name recorded at the time), the action, the target,
-the result (`success`, `denied` or `failure`), the permission that was checked, the reason,
-and the task, workflow run, agent run, model and correlation id it belongs to. Sensitive
-details are redacted by the backend: the value is absent and `redacted` is true. The log is
-append-only, so there is no endpoint to change or delete an event. Reading needs
-`audit.read`: Owners and Admins read the whole log, including events with no project;
-Developers and Reviewers read the events of their own projects; a Viewer answers
-`PERMISSION_DENIED`. The Step 1 mock filters in the browser and records an event when a
-simulated approval decision, approval-grant change or run command succeeds; paging and
-server-side filters are decided with the contracts at step 2.
-
-It also uses `/organization` and `/account` for the Team area. `GET /organization/members` lists everyone
-in the organization with their role, project count and join date; addresses come only with
-`organization.manage`, so every other role gets `email: null`. `PATCH /organization/members/{user_id}`
-changes the organization role and `DELETE /organization/members/{user_id}` removes the member together
-with their project memberships. Both, and the invitation calls, need `organization.manage`. An Admin never
-acts on an Owner or grants Owner (`PERMISSION_DENIED`), and nobody changes or removes themselves
-(`CONFLICT`), so the last Owner always stays. `GET`, `POST` and `DELETE /organization/invitations` list,
-create and revoke pending invitations: an invalid address answers `VALIDATION_FAILED`, an address that
-is already a member or already invited answers `CONFLICT`, and an invitation lasts 7 days. `PATCH /account`
-lets a person change only their own display name; the address comes from their sign-in and the role from an
-Owner or Admin. Every successful change adds an organization-level audit event. In Step 1 no email is sent,
-and a role change does not cascade to project roles; step 2 decides that.
-
-It also uses `/notifications` and `/account/notification-preferences` for the Notifications area.
-`GET /notifications` lists the actor's own notifications, newest first: only projects they can read, and
-organization-level alerts (no project) only for Owners and Admins. `POST /notifications/read` with
-`{ ids, read }` marks them read or unread for that person only; an id that is not theirs answers `NOT_FOUND`
-and nothing changes. `GET` and `PUT /account/notification-preferences` hold one entry per kind with a switch
-per channel. Only the in-app channel has an adapter, so turning any other channel on answers
-`VALIDATION_FAILED`; a kind switched off in-app is no longer delivered. Saving preferences adds an
-organization-level audit event; reading state is not audited. The shell shows the unread count from the same list.
-Paging, push delivery and the read-state contract are decided with the contracts at step 2.
-
-It also uses `/platform/settings`, `/secret-references`, `/plugins` and `/platform/health` for the Platform
-area. Everyone in the organization can read them. `PATCH /platform/settings` with `budget` and/or
-`tool_policy` needs `platform.manage` (Owners and Admins) and answers `VALIDATION_FAILED` for a non-positive
-limit, a threshold outside 1 to 100, a malformed host or a repeated entry; hard system policy has no field there,
-so it cannot be changed. `GET /secret-references` returns references only (`secret://...`, scope, the providers
-that use it and whether it resolves): a secret value is never part of any response. `POST /secret-references`
-needs `secret.manage`, refuses anything that is not a reference, including a pasted key, with
-`VALIDATION_FAILED`, and answers `CONFLICT` for a duplicate; `DELETE` answers `CONFLICT` while a provider still
-uses it. `PATCH /plugins/{id}` with `{ enabled }` needs `platform.manage` and answers `CONFLICT` for a plugin
-whose adapter does not exist yet. `POST /platform/health/checks` needs `platform.manage`; the simulation scripts
-its result and probes nothing. Each change adds an organization-level audit event
-(`platform.settings_updated`, `secret_reference.created`, `secret_reference.deleted`, `plugin.enabled`,
-`plugin.disabled`, `platform.health_checked`); reading is not audited. Who may read or edit platform
-configuration is not fixed by the role matrix yet: the UI assumes everyone reads and Owners and Admins edit,
-like providers and agents. Step 2 confirms it with the contracts.
+The Step 1 `SaioApi` mock implements these resources and records audit events for
+successful changes: team, account and notification-preference changes, platform
+settings, secret references, plugins, health checks, approval decisions, approval-grant
+changes and run commands, as well as project and task creation and edits, agent profile
+and workflow definition saves, and provider tests and updates. The verb, path,
+permission, error codes and audit event of each call are in
+[agents/mock-ui.md](agents/mock-ui.md#mock-api). Paging and server-side filters are
+decided with the contracts at step 2.
 
 ## Frontend
 
@@ -587,15 +559,17 @@ Angular and TypeScript. The UI is a control and observability surface and holds 
 authoritative security logic. Areas: dashboard, projects, tasks, workflow view
 (graph, timeline, events, costs, errors), agents (profiles, workflow definitions and
 simulated runs), providers, approvals (approve
-once, deny, and approve a policy scope where the role permits), artifacts
+once, deny, and, **Proposed**, approve a persistent policy scope only for a persistent
+request when the role holds both `approval.grant` and `project.manage`), artifacts
 (structured view, Markdown view, version diff, export), audit, team and account,
 notifications and settings, and platform configuration (cost limits, tool permissions,
 secret references, plugins, diagnostics).
 
-Step 1 builds all of it against typed local mocks. Mock scenarios cover solo and
-team use, role-restricted actions, pending approvals, concurrent runs, and empty,
-loading, success and error states. The data-access boundary is an interface the real
-API later replaces without rewriting screens. See [development.md](development.md).
+Step 1 builds all of it against typed local mocks, and every area has a page. Mock
+scenarios cover solo and team use, role-restricted actions, pending approvals,
+concurrent runs, and empty, loading, success and error states. The data-access boundary
+is an interface the real API later replaces without rewriting screens. See
+[development.md](development.md) and [agents/mock-ui.md](agents/mock-ui.md).
 
 ## Extensibility
 
@@ -645,27 +619,13 @@ history, artifacts, provider references and agent profiles.
 
 ## Implementation order
 
-1. Angular UI with typed mock data covering every area.
-2. Agree API, event, authorization and artifact contracts from the mocked UI.
-3. Python backend, workstreams in parallel behind those contracts, then an end-to-end
-   simulated workflow without paid provider calls.
-4. Real provider and runner integrations. Runtime parallelism is a product
-   requirement.
-
-This is a dependency order, not a release taxonomy. See
+Four dependency-ordered steps: the mocked UI, then API, event, authorization and artifact
+contracts, then the Python backend, then real provider and runner integrations. This is
+a dependency order, not a release taxonomy, and runtime parallelism is a product
+requirement. See
 [ADR-0003](adr/0003-mock-first-implementation-order.md).
 
 ## Open questions and proposed defaults
 
-| # | Item | Status |
-| --- | --- | --- |
-| 1 | `AWAITING_USER_DECISION` added to the state list. | Proposed |
-| 2 | Role-to-permission matrix ([security.md](security.md#roles-and-permissions)). | Proposed |
-| 3 | Instruction hierarchy: the nine-level list is canonical. | Proposed |
-| 4 | Where shared contracts live (OpenAPI, JSON Schema, generated types). | Open, decided at step 2 |
-| 5 | Artifact storage default (local filesystem vs MinIO) for single-server deployment. | Open |
-| 6 | Secret store implementation for the first backend (encrypted application storage assumed). | Open |
-| 7 | Platform configuration (budget defaults, tool policy ceiling, plugins, diagnostics): everyone reads, Owners and Admins edit (`platform.manage`). | Proposed |
-
-Docs added with the code: provider adapter, agent profile and workflow development
-guides, artifact schemas, production deployment, backup and restore, troubleshooting.
+The table of open questions and proposed defaults is in
+[agents/specification.md](agents/specification.md#open-questions-and-proposed-defaults).

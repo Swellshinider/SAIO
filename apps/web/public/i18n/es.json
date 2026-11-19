@@ -47,9 +47,6 @@
     "reviewer": "Revisor",
     "viewer": "Lector"
   },
-  "placeholder": {
-    "body": "Esta área aún no está construida. Llegará en un paso posterior de la fase de interfaz."
-  },
   "common": {
     "loading": "Cargando…",
     "retry": "Reintentar",
@@ -61,7 +58,7 @@
     "CONFLICT": "Este elemento cambió entretanto. Se actualizó la lista.",
     "INTERNAL_ERROR": "Algo salió mal. Inténtalo de nuevo.",
     "reference": "Referencia: {{id}}",
-    "VALIDATION_FAILED": "El flujo tiene errores y no se puede guardar. Corrígelos y vuelve a intentarlo."
+    "VALIDATION_FAILED": "Algunos de los datos no son válidos. Revísalos e inténtalo de nuevo."
   },
   "dashboard": {
     "intro": "Lo que necesita tu atención ahora en tus proyectos: aprobaciones, ejecuciones de flujos de trabajo y tareas.",
@@ -147,6 +144,7 @@
     },
     "actions": {
       "approve": "Aprobar una vez",
+      "approveScope": "Aprobar para el alcance",
       "deny": "Denegar",
       "confirmDeny": "Confirmar denegación"
     },
@@ -737,21 +735,21 @@
     "kinds": {
       "agent": "Agente",
       "human_approval": "Aprobación humana",
-      "test_runner": "Ejecutor determinista de pruebas",
+      "test_pipeline": "Pipeline de pruebas determinista",
       "orchestrator_decision": "Decisión del orquestador",
       "integration": "Integración",
-      "pull_request": "Solicitud de extracción",
-      "fan_out": "Fan-out",
+      "source_control": "Control de código fuente",
+      "dynamic_fanout": "Fan-out dinámico",
       "join": "Unión"
     },
     "kindsHint": {
       "agent": "Ejecuta un perfil de agente",
       "human_approval": "Decide una persona",
-      "test_runner": "Código, no un agente",
+      "test_pipeline": "Código, no un agente",
       "orchestrator_decision": "Elige el siguiente paso",
       "integration": "Integra el resultado del worker",
-      "pull_request": "Termina el flujo",
-      "fan_out": "Se divide en ramas paralelas",
+      "source_control": "Termina el flujo",
+      "dynamic_fanout": "Se divide en ramas paralelas",
       "join": "Espera a las ramas paralelas"
     },
     "canvas": {
@@ -858,6 +856,9 @@
       "discard": "Descartar cambios",
       "save": "Guardar como v{{version}}",
       "saveBlocked": "Corrige los errores siguientes para guardar.",
+      "errors": {
+        "invalid": "El flujo tiene errores y no se puede guardar. Corrígelos y vuelve a intentarlo."
+      },
       "saved": "{{name}} guardado como v{{version}}.",
       "added": "Paso {{id}} añadido",
       "removed": "Paso {{id}} eliminado",
@@ -1128,9 +1129,12 @@
         "paths": "Rutas permitidas:",
         "modes": {
           "none": "Ninguno",
+          "disabled": "Desactivado",
+          "allowlist": "Solo lista de permitidos",
           "restricted": "Restringido",
-          "open": "Abierto",
-          "referenced": "Solo por referencia"
+          "unrestricted": "Sin restricciones",
+          "selected": "Solo secretos seleccionados",
+          "runtime_injected": "Inyectado en tiempo de ejecución"
         }
       },
       "limits": {

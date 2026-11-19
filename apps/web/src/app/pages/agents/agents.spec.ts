@@ -215,10 +215,21 @@ describe('Agents flow editor', () => {
     expect(text(fixture)).toContain('Simulated. Only local mock data changed');
   });
 
+  it('explains a rejected flow save in flow words, not the generic validation message', async () => {
+    const failure: ApiError = { code: 'VALIDATION_FAILED', correlation_id: 'sim-save', retryable: false };
+    const fixture = setup('team-admin', (api) => vi.spyOn(api, 'saveWorkflowDefinition').mockRejectedValue(failure));
+    await editHotfix(fixture);
+    all<HTMLButtonElement>(fixture, 'saio-flow-palette .item').find((b) => b.textContent?.includes('Source control'))!.click();
+    await until(fixture, () => expect(all(fixture, '.node')).toHaveLength(6));
+    button(fixture, 'Save as v4').click();
+    await until(fixture, () => expect(text(fixture)).toContain('The flow has errors and cannot be saved.'));
+    expect(text(fixture)).toContain('Reference: sim-save');
+  });
+
   it('undoes and redoes a change', async () => {
     const fixture = setup('team-admin');
     await editHotfix(fixture);
-    all<HTMLButtonElement>(fixture, 'saio-flow-palette .item').find((b) => b.textContent?.includes('Pull request'))!.click();
+    all<HTMLButtonElement>(fixture, 'saio-flow-palette .item').find((b) => b.textContent?.includes('Source control'))!.click();
     await until(fixture, () => expect(all(fixture, '.node')).toHaveLength(6));
     button(fixture, 'Undo').click();
     await until(fixture, () => expect(all(fixture, '.node')).toHaveLength(5));
@@ -293,7 +304,7 @@ describe('Agents flow editor', () => {
     await until(fixture, () => expect(text(fixture)).toContain('The flow has no steps yet. Add a step to save it.'));
     expect(all(fixture, '.node')).toHaveLength(0);
     expect(button(fixture, 'Save as v1').disabled).toBe(true);
-    all<HTMLButtonElement>(fixture, 'saio-flow-palette .item').find((b) => b.textContent?.includes('Pull request'))!.click();
+    all<HTMLButtonElement>(fixture, 'saio-flow-palette .item').find((b) => b.textContent?.includes('Source control'))!.click();
     await until(fixture, () => expect(button(fixture, 'Save as v1').disabled).toBe(false));
   });
 

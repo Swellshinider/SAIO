@@ -155,16 +155,14 @@ export const STANDARD_AGENT_ROLES: readonly string[] = [
   'review_synthesizer',
 ];
 
-export type NetworkMode = 'none' | 'restricted' | 'open';
-export const NETWORK_MODES: readonly NetworkMode[] = ['none', 'restricted', 'open'];
-export type SecretsMode = 'none' | 'referenced';
-export const SECRETS_MODES: readonly SecretsMode[] = ['none', 'referenced'];
+export const SECRETS_MODES = ['none', 'selected', 'runtime_injected'] as const;
+export type SecretsMode = (typeof SECRETS_MODES)[number];
 
 export interface AgentPermissions {
   filesystem: { read: boolean; write: boolean; delete: boolean; allowed_paths: string[] };
   shell: { execute: boolean };
   git: { read: boolean; commit: boolean; push: boolean };
-  network: { mode: NetworkMode };
+  network: { mode: PolicyNetworkMode };
   secrets: { mode: SecretsMode };
 }
 
@@ -279,20 +277,20 @@ export interface Model {
 export type FlowNodeKind =
   | 'agent'
   | 'human_approval'
-  | 'test_runner'
+  | 'test_pipeline'
   | 'orchestrator_decision'
   | 'integration'
-  | 'pull_request'
-  | 'fan_out'
+  | 'source_control'
+  | 'dynamic_fanout'
   | 'join';
 export const FLOW_NODE_KINDS: readonly FlowNodeKind[] = [
   'agent',
   'human_approval',
-  'test_runner',
+  'test_pipeline',
   'orchestrator_decision',
   'integration',
-  'pull_request',
-  'fan_out',
+  'source_control',
+  'dynamic_fanout',
   'join',
 ];
 
@@ -589,6 +587,8 @@ export interface Approval {
   decided_by_user_id: string | null;
   decided_at: Iso8601 | null;
   decision_reason: string | null;
+  /** What an approval granted: once, or as a policy scope. `null` until decided, and when rejected. */
+  granted_persistence: 'one_time' | 'persistent' | null;
 }
 
 /** architecture.md#artifacts-and-contracts. Immutable once finalized: a correction is a new version in the same lineage. */

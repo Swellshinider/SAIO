@@ -231,6 +231,7 @@ function approval(org: Organization, seed: ApprovalSeed, minute: number): Approv
     decided_by_user_id: null,
     decided_at: null,
     decision_reason: null,
+    granted_persistence: null,
     ...seed,
   };
 }
@@ -637,7 +638,7 @@ const TEAM_APPROVALS: Approval[] = [
     affected_resources: ['branch: task/t-r-5'],
     permission_scope: 'git.commit on task/*', risk_level: 'low', persistence: 'one_time',
     status: 'approved', decided_by_user_id: USERS.admin.id,
-    decided_at: '2026-10-05T09:05:00Z', decision_reason: null,
+    decided_at: '2026-10-05T09:05:00Z', decision_reason: null, granted_persistence: 'one_time',
   }, 2),
 ];
 
@@ -855,14 +856,14 @@ const READ_ONLY: AgentPermissions = {
   filesystem: { read: true, write: false, delete: false, allowed_paths: ['**'] },
   shell: { execute: false },
   git: { read: true, commit: false, push: false },
-  network: { mode: 'none' },
+  network: { mode: 'disabled' },
   secrets: { mode: 'none' },
 };
 const NO_ACCESS: AgentPermissions = {
   filesystem: { read: false, write: false, delete: false, allowed_paths: [] },
   shell: { execute: false },
   git: { read: false, commit: false, push: false },
-  network: { mode: 'none' },
+  network: { mode: 'disabled' },
   secrets: { mode: 'none' },
 };
 const WORKER_ACCESS: AgentPermissions = {
@@ -1040,13 +1041,13 @@ function workflowDefinitions(actor: string, withData = true): WorkflowDefinition
           spawn: { policy: 'per_plan_item', min_instances: 1, max_instances: 4, concurrency_cap: 4 },
         }),
         flowNode('integrator', 'agent', 'integrator-merge', ['worker']),
-        flowNode('tests', 'test_runner', null, ['integrator'], { config: { commands: ['pnpm test', 'pnpm lint'] } }),
+        flowNode('tests', 'test_pipeline', null, ['integrator'], { config: { commands: ['pnpm test', 'pnpm lint'] } }),
         flowNode('test_agent', 'agent', 'test-analyst', ['integrator']),
         flowNode('reviewer', 'agent', 'reviewer-security', ['tests', 'test_agent'], {
           spawn: { policy: 'orchestrator', min_instances: 1, max_instances: 2, concurrency_cap: 2 },
         }),
         flowNode('review_synthesizer', 'agent', 'review-synthesizer', ['reviewer']),
-        flowNode('pull_request', 'pull_request', null, ['review_synthesizer']),
+        flowNode('pull_request', 'source_control', null, ['review_synthesizer']),
       ],
       rework_edges: [{ from: 'reviewer', to: 'worker', max_loops: 2 }],
     }),
@@ -1062,7 +1063,7 @@ function workflowDefinitions(actor: string, withData = true): WorkflowDefinition
           spawn: { policy: 'fixed', min_instances: 1, max_instances: 2, concurrency_cap: 2 },
         }),
         flowNode('integrator', 'agent', 'integrator-merge', ['worker']),
-        flowNode('tests', 'test_runner', null, ['integrator'], { config: { commands: ['pnpm test'] } }),
+        flowNode('tests', 'test_pipeline', null, ['integrator'], { config: { commands: ['pnpm test'] } }),
         flowNode('reviewer', 'agent', 'reviewer-security', ['tests']),
       ],
       rework_edges: [{ from: 'reviewer', to: 'worker', max_loops: 2 }],

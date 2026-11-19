@@ -47,9 +47,6 @@
     "reviewer": "Revisor",
     "viewer": "Visualizador"
   },
-  "placeholder": {
-    "body": "Esta área ainda não foi construída. Ela chega em uma etapa posterior da fase de UI."
-  },
   "common": {
     "loading": "Carregando…",
     "retry": "Tentar novamente",
@@ -61,7 +58,7 @@
     "CONFLICT": "Este item mudou nesse meio tempo. A lista foi atualizada.",
     "INTERNAL_ERROR": "Algo deu errado. Tente novamente.",
     "reference": "Referência: {{id}}",
-    "VALIDATION_FAILED": "O fluxo tem erros e não pode ser salvo. Corrija-os e tente novamente."
+    "VALIDATION_FAILED": "Alguns dos dados não são válidos. Verifique-os e tente novamente."
   },
   "dashboard": {
     "intro": "O que precisa de você agora nos seus projetos: aprovações, execuções de fluxos de trabalho e tarefas.",
@@ -147,6 +144,7 @@
     },
     "actions": {
       "approve": "Aprovar uma vez",
+      "approveScope": "Aprovar para o escopo",
       "deny": "Negar",
       "confirmDeny": "Confirmar negação"
     },
@@ -737,21 +735,21 @@
     "kinds": {
       "agent": "Agente",
       "human_approval": "Aprovação humana",
-      "test_runner": "Executor determinístico de testes",
+      "test_pipeline": "Pipeline de testes determinístico",
       "orchestrator_decision": "Decisão do orquestrador",
       "integration": "Integração",
-      "pull_request": "Pull request",
-      "fan_out": "Fan-out",
+      "source_control": "Controle de versão",
+      "dynamic_fanout": "Fan-out dinâmico",
       "join": "Junção"
     },
     "kindsHint": {
       "agent": "Executa um perfil de agente",
       "human_approval": "Uma pessoa decide",
-      "test_runner": "Código, não um agente",
+      "test_pipeline": "Código, não um agente",
       "orchestrator_decision": "Escolhe a próxima etapa",
       "integration": "Integra a saída do worker",
-      "pull_request": "Encerra o fluxo",
-      "fan_out": "Divide em ramificações paralelas",
+      "source_control": "Encerra o fluxo",
+      "dynamic_fanout": "Divide em ramificações paralelas",
       "join": "Aguarda as ramificações paralelas"
     },
     "canvas": {
@@ -858,6 +856,9 @@
       "discard": "Descartar alterações",
       "save": "Salvar como v{{version}}",
       "saveBlocked": "Corrija os erros abaixo para salvar.",
+      "errors": {
+        "invalid": "O fluxo tem erros e não pode ser salvo. Corrija-os e tente novamente."
+      },
       "saved": "{{name}} salvo como v{{version}}.",
       "added": "Etapa {{id}} adicionada",
       "removed": "Etapa {{id}} removida",
@@ -1128,9 +1129,12 @@
         "paths": "Caminhos permitidos:",
         "modes": {
           "none": "Nenhum",
+          "disabled": "Desativado",
+          "allowlist": "Somente lista de permissões",
           "restricted": "Restrito",
-          "open": "Aberto",
-          "referenced": "Somente por referência"
+          "unrestricted": "Sem restrições",
+          "selected": "Somente segredos selecionados",
+          "runtime_injected": "Injetado em tempo de execução"
         }
       },
       "limits": {

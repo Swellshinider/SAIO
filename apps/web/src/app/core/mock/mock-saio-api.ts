@@ -198,6 +198,7 @@ export class MockSaioApi extends SaioApi {
         project_overrides: [],
       };
       this.data.agents.push(created);
+      this.recordAgentProfile('created', created);
       return structuredClone(created);
     });
   }
@@ -224,6 +225,7 @@ export class MockSaioApi extends SaioApi {
           actor: this.data.session.user.display_name,
           change: edited ? 'edited' : agent.enabled ? 'enabled' : 'disabled',
         });
+        this.recordAgentProfile(agent.versions[agent.versions.length - 1].change, agent);
       }
       return structuredClone(agent);
     });
@@ -256,6 +258,7 @@ export class MockSaioApi extends SaioApi {
         versions: [{ version: 1, created_at: now, actor: this.data.session.user.display_name }],
       };
       this.data.flows.push(created);
+      this.recordWorkflowDefinition('created', created);
       return structuredClone(created);
     });
   }
@@ -284,6 +287,7 @@ export class MockSaioApi extends SaioApi {
         created_at: flow.updated_at,
         actor: this.data.session.user.display_name,
       });
+      this.recordWorkflowDefinition('updated', flow);
       return structuredClone(flow);
     });
   }
@@ -305,6 +309,7 @@ export class MockSaioApi extends SaioApi {
       const failing = Object.values(provider.diagnostics).includes('fail');
       if (!failing) provider.status = 'available';
       provider.last_checked_at = new Date().toISOString();
+      this.recordOrganization('provider.tested', this.providerTarget(provider), [{ key: 'status', value: provider.status }], 'provider.manage');
       return structuredClone(provider);
     });
   }
@@ -314,14 +319,21 @@ export class MockSaioApi extends SaioApi {
       const provider = this.findProvider(id);
       if (!hasPermission(this.data.session, 'provider.manage')) throw apiError('PERMISSION_DENIED');
 
+      const changed: { key: string; value: string }[] = [];
       if (patch.secret_ref !== undefined) {
         // A native client signs in on its own, so it has no secret to reference.
         if (provider.kind !== 'api') throw apiError('CONFLICT');
         // Only a reference is accepted, so a pasted key is refused instead of stored.
         if (!SECRET_REFERENCE.test(patch.secret_ref)) throw apiError('VALIDATION_FAILED');
+        // The reference is not echoed: the log says that it changed, never what it points at.
+        if (provider.secret_ref !== patch.secret_ref) changed.push({ key: 'secret_ref_changed', value: 'true' });
         provider.secret_ref = patch.secret_ref;
       }
-      if (patch.enabled !== undefined) provider.enabled = patch.enabled;
+      if (patch.enabled !== undefined) {
+        if (provider.enabled !== patch.enabled) changed.push({ key: 'enabled', value: String(patch.enabled) });
+        provider.enabled = patch.enabled;
+      }
+      if (changed.length > 0) this.recordOrganization('provider.updated', this.providerTarget(provider), changed, 'provider.manage');
       return structuredClone(provider);
     });
   }
@@ -359,6 +371,7 @@ export class MockSaioApi extends SaioApi {
         approval_grant_enabled: false,
         display_name: session.user.display_name,
       });
+      this.recordProject('project.created', created.id, null, { kind: 'project', id: created.id, label: created.name }, [], 'project.manage');
       return structuredClone(created);
     });
   }
@@ -691,6 +704,7 @@ export class MockSaioApi extends SaioApi {
         updated_at: now,
       };
       this.data.tasks.push(created);
+      this.recordProject('task.created', created.project_id, created.id, this.taskTarget(created), [], 'task.manage');
       return structuredClone(created);
     });
   }
@@ -708,6 +722,14 @@ export class MockSaioApi extends SaioApi {
         task.status = status;
       }
       Object.assign(task, content, { updated_at: new Date().toISOString() });
+      this.recordProject(
+        'task.updated',
+        task.project_id,
+        task.id,
+        this.taskTarget(task),
+        [{ key: 'changed_fields', value: Object.keys(patch).join(', ') }],
+        'task.manage',
+      );
       return structuredClone(task);
     });
   }
@@ -916,15 +938,15 @@ export class MockSaioApi extends SaioApi {
     return run;
   }
 
-  approve(id: string): Promise<Approval> {
-    return this.decide(id, 'approved', null);
+  approve(id: string, persistence: 'one_time' | 'persistent' = 'one_time'): Promise<Approval> {
+    return this.decide(id, 'approved', null, persistence);
   }
 
   reject(id: string, reason: string | null): Promise<Approval> {
-    return this.decide(id, 'rejected', reason?.trim() || null);
+    return this.decide(id, 'rejected', reason?.trim() || null, null);
   }
 
-  private decide(id: string, status: 'approved' | 'rejected', reason: string | null) {
+  private decide(id: string, status: 'approved' | 'rejected', reason: string | null, granted: Approval['granted_persistence']) {
     return this.respond(() => {
       const approval = this.data.approvals.find((a) => a.id === id);
       const { session } = this.data;
@@ -935,9 +957,17 @@ export class MockSaioApi extends SaioApi {
       if (!hasPermission(session, 'approval.grant', approval.project_id)) {
         throw apiError('PERMISSION_DENIED');
       }
+      // A policy scope needs a request that asked for one, and an Owner or Admin: `project.manage` is not a member permission.
+      if (
+        granted === 'persistent' &&
+        (approval.persistence !== 'persistent' || !hasPermission(session, 'project.manage', approval.project_id))
+      ) {
+        throw apiError('PERMISSION_DENIED');
+      }
       if (approval.status !== 'pending') throw apiError('CONFLICT');
 
       approval.status = status;
+      approval.granted_persistence = granted;
       approval.decided_by_user_id = session.user.id;
       approval.decided_at = new Date().toISOString();
       approval.decision_reason = reason;
@@ -983,6 +1013,33 @@ export class MockSaioApi extends SaioApi {
     return { kind: 'secret_reference', id: record.id, label: record.reference };
   }
 
+  private providerTarget(provider: Provider): NonNullable<AuditEvent['target']> {
+    return { kind: 'provider', id: provider.id, label: provider.name };
+  }
+
+  private taskTarget(task: Task): NonNullable<AuditEvent['target']> {
+    return { kind: 'task', id: task.id, label: task.title };
+  }
+
+  /** `change` is the version's own word: created, edited, enabled or disabled, as in the fixtures. */
+  private recordAgentProfile(change: string, agent: AgentProfile): void {
+    this.recordOrganization(
+      `agent_profile.${change}`,
+      { kind: 'agent_profile', id: agent.id, label: agent.name },
+      [{ key: 'version', value: String(agent.version) }],
+      'agent.manage',
+    );
+  }
+
+  private recordWorkflowDefinition(change: 'created' | 'updated', flow: WorkflowDefinition): void {
+    this.recordOrganization(
+      `workflow_definition.${change}`,
+      { kind: 'workflow_definition', id: flow.id, label: flow.name },
+      [{ key: 'version', value: String(flow.version) }],
+      'agent.manage',
+    );
+  }
+
   /** An organization-level audit event by the actor, such as a member, invitation or account change. */
   private recordOrganization(
     action: string,
@@ -990,10 +1047,22 @@ export class MockSaioApi extends SaioApi {
     details: { key: string; value: string }[],
     permission: string | null = 'organization.manage',
   ): void {
+    this.recordProject(action, null, null, target, details, permission);
+  }
+
+  /** An audit event by the actor, scoped to a project (and task) or, with `projectId` null, to the organization. */
+  private recordProject(
+    action: string,
+    projectId: string | null,
+    taskId: string | null,
+    target: NonNullable<AuditEvent['target']>,
+    details: { key: string; value: string }[],
+    permission: string | null,
+  ): void {
     const { session } = this.data;
     this.record({
       organization_id: session.organization.id,
-      project_id: null,
+      project_id: projectId,
       actor: { kind: 'user', id: session.user.id, label: session.user.display_name },
       action,
       result: 'success',
@@ -1001,7 +1070,7 @@ export class MockSaioApi extends SaioApi {
       target,
       permission,
       reason: null,
-      task_id: null,
+      task_id: taskId,
       workflow_run_id: null,
       agent_run_id: null,
       model: null,

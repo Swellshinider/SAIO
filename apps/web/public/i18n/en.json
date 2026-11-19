@@ -47,9 +47,6 @@
     "reviewer": "Reviewer",
     "viewer": "Viewer"
   },
-  "placeholder": {
-    "body": "This area is not built yet. It arrives in a later step of the UI phase."
-  },
   "common": {
     "loading": "Loading…",
     "retry": "Try again",
@@ -61,7 +58,7 @@
     "CONFLICT": "This item changed in the meantime. The list was refreshed.",
     "INTERNAL_ERROR": "Something went wrong. Try again.",
     "reference": "Reference: {{id}}",
-    "VALIDATION_FAILED": "The flow has errors and cannot be saved. Fix them and try again."
+    "VALIDATION_FAILED": "Some of the data is not valid. Check it and try again."
   },
   "dashboard": {
     "intro": "What needs you now across your projects: approvals, workflow runs and tasks.",
@@ -147,6 +144,7 @@
     },
     "actions": {
       "approve": "Approve once",
+      "approveScope": "Approve for scope",
       "deny": "Deny",
       "confirmDeny": "Confirm denial"
     },
@@ -737,21 +735,21 @@
     "kinds": {
       "agent": "Agent",
       "human_approval": "Human approval",
-      "test_runner": "Deterministic test runner",
+      "test_pipeline": "Deterministic test pipeline",
       "orchestrator_decision": "Orchestrator decision",
       "integration": "Integration",
-      "pull_request": "Pull request",
-      "fan_out": "Fan-out",
+      "source_control": "Source control",
+      "dynamic_fanout": "Dynamic fan-out",
       "join": "Join"
     },
     "kindsHint": {
       "agent": "Runs an agent profile",
       "human_approval": "A person decides",
-      "test_runner": "Code, not an agent",
+      "test_pipeline": "Code, not an agent",
       "orchestrator_decision": "Chooses the next step",
       "integration": "Merges worker output",
-      "pull_request": "Ends the flow",
-      "fan_out": "Splits into parallel branches",
+      "source_control": "Ends the flow",
+      "dynamic_fanout": "Splits into parallel branches",
       "join": "Waits for parallel branches"
     },
     "canvas": {
@@ -858,6 +856,9 @@
       "discard": "Discard changes",
       "save": "Save as v{{version}}",
       "saveBlocked": "Fix the errors below to save.",
+      "errors": {
+        "invalid": "The flow has errors and cannot be saved. Fix them and try again."
+      },
       "saved": "Saved {{name}} as v{{version}}.",
       "added": "Added step {{id}}",
       "removed": "Removed step {{id}}",
@@ -1128,9 +1129,12 @@
         "paths": "Allowed paths:",
         "modes": {
           "none": "None",
+          "disabled": "Disabled",
+          "allowlist": "Allowlist only",
           "restricted": "Restricted",
-          "open": "Open",
-          "referenced": "By reference only"
+          "unrestricted": "Unrestricted",
+          "selected": "Selected secrets only",
+          "runtime_injected": "Injected at runtime"
         }
       },
       "limits": {

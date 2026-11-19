@@ -146,6 +146,17 @@
           >
             {{ 'approvals.actions.approve' | transloco }}
           </button>
+          @if (approval.persistence === 'persistent') {
+            <button
+              type="button"
+              class="saio-button saio-button--primary"
+              [disabled]="!canGrantScope(approval) || busyId() !== null"
+              [attr.aria-describedby]="'title-' + approval.id"
+              (click)="decide(approval, 'approve_scope')"
+            >
+              {{ 'approvals.actions.approveScope' | transloco }}
+            </button>
+          }
           <button
             type="button"
             class="saio-button"

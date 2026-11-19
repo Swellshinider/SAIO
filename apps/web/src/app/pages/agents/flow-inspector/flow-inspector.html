@@ -183,7 +183,7 @@
             </div>
           </fieldset>
         }
-        @if (n.kind === 'test_runner') {
+        @if (n.kind === 'test_pipeline') {
           <div class="field">
             <label for="insp-commands">{{ 'agents.inspector.runner.commands' | transloco }}</label>
             <textarea id="insp-commands" class="control mono" rows="3" [value]="(n.config.commands ?? []).join('\n')" (change)="setCommands(n, text($event))"></textarea>

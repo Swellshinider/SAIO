@@ -1,17 +1,46 @@
 # Local development
 
 Task is the stable command interface. Behind it, `pnpm` runs the Angular app and
-`uv` runs the Python app, each respecting its lockfile. Run `task --list` to see what
-exists in the current step.
+`uv` will run the Python app, each respecting its lockfile. Run `task --list` to see
+what exists in the current step.
+
+## Requirements
+
+Current step (mocked UI):
+
+- [Node.js](https://nodejs.org/) and [pnpm](https://pnpm.io/) (the version is pinned by
+  `packageManager` in `apps/web/package.json`; dependency versions are in the lockfile);
+- [Task](https://taskfile.dev/).
+
+From the backend step (step 3), also:
+
+- [Docker](https://www.docker.com/) with the Compose plugin;
+- [Python](https://www.python.org/) and [uv](https://docs.astral.sh/uv/).
+
+## Run from source
+
+SAIO is not published as a package or image, so it runs from a clone.
+
+```sh
+git clone https://github.com/Swellshinider/SAIO.git
+cd SAIO
+task web:dev
+```
+
+`task web:dev` installs the web dependencies from the lockfile, then serves the mocked
+Angular UI with the Angular dev server (by default at `http://localhost:4200`). There
+is no backend and no Docker; every action is a simulation and no agent runs. Before
+pushing, run `task check` (see [CONTRIBUTING.md](../CONTRIBUTING.md)).
 
 ## Commands
 
-Commands are introduced as their component is built.
+Commands are introduced as their component is built. This table is the single list of
+them.
 
 | Command | Purpose | Arrives with |
 | --- | --- | --- |
 | `task web:dev` | Run the mocked Angular UI locally, no Docker. | Step 1 |
-| `task web:check` | UI tests, lint and build. | Step 1 |
+| `task web:check` | UI tests, i18n validator tests, lint and build. | Step 1 |
 | `task i18n:validate` | Every key has a real value in `en`, `pt-BR` and `es`. | Step 1 |
 | `task infra:up` | Start PostgreSQL and Redis with Docker Compose. | Step 3 |
 | `task api:dev` | Run the backend locally against those services. | Step 3 |
@@ -29,15 +58,16 @@ behind Task. Default workflows need no live provider credentials.
 
 ```text
 apps/web   Angular UI
-apps/api   Python API and worker
-apps/cli   future command-line client
+apps/api   Python API and worker (from step 3, not present yet)
+apps/cli   future command-line client (not present yet)
 docs/      documentation and ADRs
 Taskfile.yml
 ```
 
 ## The mock-data boundary
 
-Step 1 builds every user-facing area against local, typed mock data.
+Step 1 builds every user-facing area against local, typed mock data. The step's
+acceptance criteria and the mock API are in [agents/mock-ui.md](agents/mock-ui.md).
 
 - Components depend on a data-access interface, never on mock data directly. The real
   API replaces the mock implementation without screen rewrites.
@@ -59,7 +89,7 @@ src/app/core/flow/              pure flow layout, editing, validation, history, 
 src/app/core/mock/              MockSaioApi and scenario fixtures
 src/app/layout/sidebar/         main navigation: collapsible, resizable, state saved locally
 src/app/app.config.ts           the only place that wires MockSaioApi to SaioApi
-src/app/pages/<area>/           one folder per area; unbuilt areas use pages/placeholder
+src/app/pages/<area>/           one folder per area; every area has a page
 public/i18n/{en,pt-BR,es}.json  Transloco catalogs
 scripts/validate-i18n.mjs       catalog validator behind `task i18n:validate`
 ```
@@ -67,9 +97,11 @@ scripts/validate-i18n.mjs       catalog validator behind `task i18n:validate`
 - Model fields are snake_case to match the REST resources, so step 2 needs no mapping layer.
 - ESLint forbids importing `mock/` anywhere under `src/app` except `app.config.ts`, the
   mock itself and specs.
-- The mock enforces permissions and conflicts like the real backend must
-  (`PERMISSION_DENIED`, `NOT_FOUND`, `CONFLICT`), so UI gating is tested against real refusals.
-- Failures are `ApiError` objects with a machine-readable `code`; the UI translates the code.
+- The mock enforces permissions and conflicts like the real backend must, so UI gating
+  is tested against real refusals.
+- Failures are `ApiError` objects with a machine-readable `code`; the UI translates the
+  code. The codes (`ApiErrorCode` in `models.ts`) are `PERMISSION_DENIED`, `NOT_FOUND`,
+  `CONFLICT`, `VALIDATION_FAILED` and `INTERNAL_ERROR`.
 - A simulation banner is always visible while the mock is active. Its scenario selector
   switches between solo and team roles, `empty`, `loading` (never resolves) and `error`,
   then reloads the app. State is in memory and resets on reload.
