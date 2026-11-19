@@ -101,4 +101,9 @@ describe('Agent detail', () => {
     await until(fixture, () => expect(root(fixture).querySelector('[role="alert"].alert')).not.toBeNull());
     expect(text(fixture)).toContain('You are not allowed to do this.');
   });
+
+  it('shows the loading state while data is pending', async () => {
+    const fixture = setup('loading');
+    await until(fixture, () => expect(text(fixture)).toContain('Loading…'));
+  });
 });

@@ -268,8 +268,8 @@
         <div class="form__actions">
           <a class="saio-button" [routerLink]="editing() ? ['/agents', id()] : ['/agents']">{{ 'common.cancel' | transloco }}</a>
           @if (!restricted()) {
-            <button type="submit" class="saio-button saio-button--primary" [disabled]="saving()">
-              {{ (editing() ? 'agents.actions.save' : 'agents.actions.create') | transloco }}
+            <button type="submit" class="saio-button saio-button--primary" [disabled]="saving()" [attr.aria-busy]="saving()">
+              {{ (saving() ? 'common.saving' : editing() ? 'agents.actions.save' : 'agents.actions.create') | transloco }}
             </button>
           }
         </div>

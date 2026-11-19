@@ -50,7 +50,8 @@
   "common": {
     "loading": "Cargando…",
     "retry": "Reintentar",
-    "cancel": "Cancelar"
+    "cancel": "Cancelar",
+    "saving": "Guardando…"
   },
   "errors": {
     "PERMISSION_DENIED": "No tienes permiso para hacer esto.",
@@ -558,7 +559,6 @@
     },
     "graph": {
       "heading": "Grafo de ejecución",
-      "intro": "Los nodos se agrupan por etapa. Un nodo empieza después de los nodos de los que depende, y los nodos de la misma etapa pueden ejecutarse en paralelo.",
       "stage": "Etapa {{number}}",
       "role": "Rol de agente"
     },
@@ -635,7 +635,8 @@
       "heading": "Cronología",
       "transition": "{{from}} → {{to}}",
       "system": "Motor de flujo de trabajo",
-      "you": "tú"
+      "you": "tú",
+      "none": "Aún no hay transiciones."
     },
     "costs": {
       "heading": "Ejecuciones de agentes y costos",
@@ -670,7 +671,8 @@
       }
     },
     "events": {
-      "heading": "Eventos"
+      "heading": "Eventos",
+      "none": "Aún no hay eventos."
     },
     "errors": {
       "heading": "Errores",

@@ -716,20 +716,23 @@ export class MockSaioApi extends SaioApi {
       // An external source owns everything except the status SAIO tracks.
       const { status, ...content } = patch;
       if (task.source !== SAIO_SOURCE && Object.keys(content).length > 0) throw apiError('CONFLICT');
-      if (status && status !== task.status) {
+      const statusChanged = !!status && status !== task.status;
+      if (statusChanged) {
         if (status === 'done' && this.hasActiveRun(task.id)) throw apiError('CONFLICT');
         if (status === 'in_progress' && this.isBlocked(task)) throw apiError('CONFLICT');
         task.status = status;
       }
       Object.assign(task, content, { updated_at: new Date().toISOString() });
-      this.recordProject(
-        'task.updated',
-        task.project_id,
-        task.id,
-        this.taskTarget(task),
-        [{ key: 'changed_fields', value: Object.keys(patch).join(', ') }],
-        'task.manage',
-      );
+      if (statusChanged || Object.keys(content).length > 0) {
+        this.recordProject(
+          'task.updated',
+          task.project_id,
+          task.id,
+          this.taskTarget(task),
+          [{ key: 'changed_fields', value: Object.keys(patch).join(', ') }],
+          'task.manage',
+        );
+      }
       return structuredClone(task);
     });
   }
@@ -740,6 +743,7 @@ export class MockSaioApi extends SaioApi {
       if (!hasPermission(this.data.session, 'task.manage', task.project_id)) throw apiError('PERMISSION_DENIED');
       if (task.source === SAIO_SOURCE) throw apiError('CONFLICT');
       task.metadata = { ...task.metadata, synced_at: new Date().toISOString() };
+      this.recordProject('task.synced', task.project_id, task.id, this.taskTarget(task), [{ key: 'source', value: task.source }], 'task.manage');
       return structuredClone(task);
     });
   }
@@ -766,6 +770,14 @@ export class MockSaioApi extends SaioApi {
       this.data.runs.push(created);
       task.status = 'in_progress';
       task.updated_at = now;
+      this.recordProject(
+        'workflow_run.created',
+        created.project_id,
+        task.id,
+        { kind: 'workflow_run', id: created.id, label: created.id },
+        [],
+        'workflow.execute',
+      );
       return toSummary(created);
     });
   }

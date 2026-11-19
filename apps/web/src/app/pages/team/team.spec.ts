@@ -1,6 +1,7 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
-import { ScenarioId } from '../../core/saio-api';
+import { vi } from 'vitest';
+import { SaioApi, ScenarioId } from '../../core/saio-api';
 import { provideTestTransloco } from '../../../testing/transloco';
 import { button, provideMockApi, root, text, until } from '../../../testing/page';
 import { Team } from './team';
@@ -247,5 +248,22 @@ describe('Team page', () => {
     button(fixture, 'Save display name').click();
     await until(fixture, () => expect(text(fixture)).toContain('Your display name is now “Jun D.”.'));
     expect(root(fixture).querySelector<HTMLInputElement>('#team-name')!.value).toBe('Jun D.');
+  });
+
+  it('locks the revoke button of an Owner invitation for an Admin, as the backend refuses it', async () => {
+    TestBed.configureTestingModule({
+      imports: [Team],
+      providers: [provideRouter([{ path: '**', children: [] }]), provideTestTransloco(), provideMockApi('team-admin')],
+    });
+    const api = TestBed.inject(SaioApi);
+    const [first] = await api.listInvitations();
+    vi.spyOn(api, 'listInvitations').mockResolvedValue([{ ...first, role: 'owner' }]);
+    const fixture = TestBed.createComponent(Team);
+    fixture.componentRef.setInput('tab', 'invitations');
+    fixture.detectChanges();
+    await ready(fixture);
+    const revoke = byLabel(fixture, `Revoke the invitation for ${first.email}`);
+    expect(revoke.disabled).toBe(true);
+    expect(revoke.getAttribute('title')).toBe('Only an Owner can change an Owner.');
   });
 });

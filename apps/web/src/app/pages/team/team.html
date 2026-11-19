@@ -308,7 +308,8 @@
                           <button
                             type="button"
                             class="saio-button"
-                            [disabled]="busy()"
+                            [disabled]="busy() || (i.role === 'owner' && me()?.role !== 'owner')"
+                            [attr.title]="i.role === 'owner' && me()?.role !== 'owner' ? ('team.locks.ownerOnly' | transloco) : null"
                             [attr.aria-label]="'team.invitations.revokeFor' | transloco: { email: i.email }"
                             (click)="revoke(i)"
                           >

@@ -25,8 +25,8 @@ e toda ação de um agente é limitada por permissões explícitas e registrada.
 Em desenvolvimento inicial, construído em quatro etapas ordenadas por dependência (veja o
 [ADR-0003](docs/adr/0003-mock-first-implementation-order.md)):
 
-1. UI em Angular com dados locais simulados (mock) tipados. **Etapa atual, em fechamento:**
-   as 12 áreas são navegáveis com dados simulados e uma revisão final vem antes da etapa 2.
+1. UI em Angular com dados locais simulados (mock) tipados. **Revisada e fechada:**
+   as 12 áreas são navegáveis com dados simulados; a etapa 2 é a próxima.
 2. Definir os contratos de API, eventos, autorização e artefatos a partir da UI simulada.
 3. Backend em Python construído sobre esses contratos.
 4. Integrações reais com provedores e runners.

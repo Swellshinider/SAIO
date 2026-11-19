@@ -92,8 +92,8 @@
         <div class="form__actions">
           <a class="saio-button" routerLink="/projects">{{ 'common.cancel' | transloco }}</a>
           @if (!restricted()) {
-            <button type="submit" class="saio-button saio-button--primary" [disabled]="saving()">
-              {{ 'projects.actions.create' | transloco }}
+            <button type="submit" class="saio-button saio-button--primary" [disabled]="saving()" [attr.aria-busy]="saving()">
+              {{ (saving() ? 'common.saving' : 'projects.actions.create') | transloco }}
             </button>
           }
         </div>

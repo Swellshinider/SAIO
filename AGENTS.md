@@ -18,8 +18,8 @@ not a chain of hardcoded LLM calls.
 
 ## Current phase
 
-**Step 1, closing: Angular UI with typed local mock data.** All 12 areas are navigable
-and a final review precedes Step 2 (contracts). No backend exists yet. The order of
+**Step 1, closed: Angular UI with typed local mock data.** All 12 areas are navigable
+and the final review is done; Step 2 (contracts) is next. No backend exists yet. The order of
 work is in [ADR-0003](docs/adr/0003-mock-first-implementation-order.md) and the Step 1
 specification is [`docs/agents/mock-ui.md`](docs/agents/mock-ui.md). Do not add
 backend code, live provider calls, or Docker requirements to the UI phase. Mocked

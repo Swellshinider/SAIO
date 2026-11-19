@@ -50,7 +50,8 @@
   "common": {
     "loading": "Carregando…",
     "retry": "Tentar novamente",
-    "cancel": "Cancelar"
+    "cancel": "Cancelar",
+    "saving": "Salvando…"
   },
   "errors": {
     "PERMISSION_DENIED": "Você não tem permissão para fazer isso.",
@@ -558,7 +559,6 @@
     },
     "graph": {
       "heading": "Grafo de execução",
-      "intro": "Os nós são agrupados por etapa. Um nó começa depois dos nós de que depende, e os nós da mesma etapa podem rodar em paralelo.",
       "stage": "Etapa {{number}}",
       "role": "Função do agente"
     },
@@ -635,7 +635,8 @@
       "heading": "Linha do tempo",
       "transition": "{{from}} → {{to}}",
       "system": "Motor de fluxo de trabalho",
-      "you": "você"
+      "you": "você",
+      "none": "Nenhuma transição ainda."
     },
     "costs": {
       "heading": "Execuções de agentes e custos",
@@ -670,7 +671,8 @@
       }
     },
     "events": {
-      "heading": "Eventos"
+      "heading": "Eventos",
+      "none": "Nenhum evento ainda."
     },
     "errors": {
       "heading": "Erros",

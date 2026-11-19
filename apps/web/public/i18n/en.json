@@ -50,7 +50,8 @@
   "common": {
     "loading": "Loading…",
     "retry": "Try again",
-    "cancel": "Cancel"
+    "cancel": "Cancel",
+    "saving": "Saving…"
   },
   "errors": {
     "PERMISSION_DENIED": "You are not allowed to do this.",
@@ -558,7 +559,6 @@
     },
     "graph": {
       "heading": "Execution graph",
-      "intro": "Nodes are grouped by stage. A node starts after the nodes it depends on, and nodes in the same stage can run in parallel.",
       "stage": "Stage {{number}}",
       "role": "Agent role"
     },
@@ -635,7 +635,8 @@
       "heading": "Timeline",
       "transition": "{{from}} → {{to}}",
       "system": "Workflow engine",
-      "you": "you"
+      "you": "you",
+      "none": "No transitions yet."
     },
     "costs": {
       "heading": "Agent runs and costs",
@@ -670,7 +671,8 @@
       }
     },
     "events": {
-      "heading": "Events"
+      "heading": "Events",
+      "none": "No events yet."
     },
     "errors": {
       "heading": "Errors",

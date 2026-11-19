@@ -30,8 +30,8 @@ boundary in [development.md](../development.md#the-mock-data-boundary):
   notifications and platform.
 - Scenarios cover solo and team use and every role: `solo`, `team-admin`,
   `team-developer-approver`, `team-developer`, `team-reviewer`, `team-viewer`, plus
-  `empty`, `loading` (never resolves) and `error` (every call answers a retryable
-  `INTERNAL_ERROR`).
+  `empty`, `loading` (never resolves) and `error` (every call except `getSession` answers a
+  retryable `INTERNAL_ERROR`).
 - Role-restricted actions are hidden or disabled by the matrix in
   `core/permissions.ts` and refused by the mock with a real error code.
 - The simulation banner is always visible; no screen implies a backend operation happened.
@@ -78,10 +78,10 @@ not readable by the actor answers `NOT_FOUND`. The session call has no path yet 
 | Repositories | `GET /projects/{id}/repositories` | `project.read` | `NOT_FOUND` | - |
 | Tasks | `GET /tasks`, `GET /tasks/{id}` | `project.read` | `NOT_FOUND` | - |
 | | `POST /tasks` | `task.manage` | `PERMISSION_DENIED`, `NOT_FOUND` | `task.created` |
-| | `PATCH /tasks/{id}` | `task.manage` | `PERMISSION_DENIED`, `NOT_FOUND`, `CONFLICT` | `task.updated` |
-| | `POST /tasks/{id}/sync` | `task.manage` | `PERMISSION_DENIED`, `NOT_FOUND`, `CONFLICT` | - |
+| | `PATCH /tasks/{id}` | `task.manage` | `PERMISSION_DENIED`, `NOT_FOUND`, `CONFLICT` | `task.updated` (only when something changed) |
+| | `POST /tasks/{id}/sync` | `task.manage` | `PERMISSION_DENIED`, `NOT_FOUND`, `CONFLICT` | `task.synced` |
 | Workflow runs | `GET /workflow-runs`, `GET /workflow-runs/{id}` | `project.read` | `NOT_FOUND` | - |
-| | `POST /workflow-runs` with `{ task_id }` | `workflow.execute` | `PERMISSION_DENIED`, `NOT_FOUND`, `CONFLICT` | - |
+| | `POST /workflow-runs` with `{ task_id }` | `workflow.execute` | `PERMISSION_DENIED`, `NOT_FOUND`, `CONFLICT` | `workflow_run.created` |
 | | `POST /workflow-runs/{id}/pause\|resume\|cancel` | `workflow.execute` (`workflow.cancel` for cancel) | `PERMISSION_DENIED`, `NOT_FOUND`, `CONFLICT` | `workflow_run.<new state, lowercase>` |
 | Approvals | `GET /approvals` | `project.read` | - | - |
 | | `POST /approvals/{id}/approve` with `{ persistence }` | `approval.grant` (persistent scope also needs `project.manage`, Proposed) | `PERMISSION_DENIED`, `NOT_FOUND`, `CONFLICT` | `approval.approved` |
@@ -100,7 +100,8 @@ not readable by the actor answers `NOT_FOUND`. The session call has no path yet 
 
 Seeded history in `apps/web/src/app/core/mock/audit.ts` also carries `approval.requested`, agent
 profile version changes, `provider.credential.updated` and `tool.call` events. Action names
-are defined in `apps/web/src/app/core/mock/mock-saio-api.ts`.
+are defined in `apps/web/src/app/core/mock/mock-saio-api.ts`, and for approval decisions and
+grant changes (`approval.approved`, `approval.rejected`, `approval_grant.changed`) in `core/mock/audit.ts`.
 
 ### Rules the mock enforces
 
@@ -158,7 +159,6 @@ are defined in `apps/web/src/app/core/mock/mock-saio-api.ts`.
 
 Remaining closure items before Step 2; none is decided here.
 
-- Final review of every area against the acceptance criteria above.
 - Paging and server-side filters for audit and notifications (the mock filters in the browser).
 - Whether a role change cascades to project roles.
 - Whether a Developer with approval enabled may approve their own workflow's plan
