@@ -153,9 +153,14 @@ SAIO user authentication is separate from AI provider authentication.
 
 ### Roles and permissions
 
-Roles: Owner, Admin, Developer, Reviewer, Viewer. They apply at organization scope
-and, where relevant, project scope. A user can hold different roles in different
-projects.
+Roles: Owner, Admin, Developer, Reviewer, Viewer. Owner and Admin are organization
+roles and reach every project. Developer, Reviewer and Viewer also apply per project,
+and a user can hold different roles in different projects.
+
+Organization and project roles are independent: an organization role change never
+cascades to project memberships. Demoting an Owner or Admin removes their
+organization-wide reach at once and leaves their explicit project memberships as they
+are; removing a person from the organization ends all their project memberships.
 
 **Proposed** matrix (✓ allowed, – denied, "own" means on projects where the user
 is a member):
@@ -178,9 +183,10 @@ is a member):
 `organization.manage` covers the organization, its members and invitations; an Admin never acts on an Owner.
 `agent.manage` lets Owners and Admins manage agent profiles and workflow definitions.
 `platform.manage` lets them edit organization budget defaults and the tool policy ceiling, switch plugins on
-or off and run diagnostics. Read access is not a matrix permission: the Proposed default is
-that everyone reads that configuration. `platform.manage` never reaches hard system policy, which no
-setting disables.
+or off and run diagnostics. Read access is not a matrix permission. **Accepted:** every
+organization member reads platform settings, secret references (never values), plugins and
+health; editing needs `platform.manage` (`secret.manage` for references). `platform.manage`
+never reaches hard system policy, which no setting disables.
 In the Step 1 mock, Owners, Admins and Developers with `workflow.execute` may run the
 flow simulation; Reviewers and Viewers may not. The simulation does not execute agents.
 
@@ -190,21 +196,27 @@ per project, so senior developers can approve while junior ones cannot. The back
 checks the switch on every approval decision, and each change to it is audited with
 the actor who made it.
 
-Open point for review: whether a Developer with approval enabled may approve their
-own workflow's plan (separation of duties).
+**Accepted: no Developer self-approval.** A Developer with approval enabled cannot
+approve a gate in a workflow run they started; another approver must. They may reject it,
+which only stops work. Owners and Admins may approve their own runs, so a solo
+installation, a team of one Owner, keeps working. The backend checks the run's
+`started_by_user_id` on every decision.
 
 ## Approvals
 
 An approval decision records the authenticated person, their effective organization
-and project authority, the decision and the time. The backend checks that authority
+and project authority (the `decision_authority` snapshot in
+[agents/contracts.md](agents/contracts.md#resource-fields)), the decision and the time. The backend checks that authority
 when the decision is made. A visible Approve button grants nothing. Requests show the
 operation, requester, rationale, affected resources, scope, risk level and whether
 approval is one-time or persistent.
 
-**Proposed:** an approval may be one-time or persistent. A persistent decision (a policy
+**Accepted:** an approval may be one-time or persistent. A persistent decision (a policy
 scope) is allowed only for a request whose persistence is persistent, and only to a
-person who holds both `approval.grant` and `project.manage`. The decision records the
-persistence it granted.
+person who holds both `approval.grant` and `project.manage`. Approving a persistent
+request once needs only `approval.grant`. The decision records the persistence it granted.
+A Developer never approves a gate in a run they started (see
+[Roles and permissions](#roles-and-permissions)).
 
 Approval modes (supervised, balanced, autonomous) change how often a gate appears,
 never the hard policy.

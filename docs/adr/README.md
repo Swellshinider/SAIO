@@ -13,6 +13,7 @@ Do not edit an accepted ADR to change the decision; write a new one that superse
 | [0003](0003-mock-first-implementation-order.md) | Mock-first implementation order | Accepted |
 | [0004](0004-postgres-authority-and-job-dispatch.md) | PostgreSQL authority and job dispatch | Accepted |
 | [0005](0005-identity-tenancy-roles.md) | Identity, tenancy and roles | Accepted |
+| [0006](0006-contract-source-of-truth.md) | Contract source of truth | Accepted |
 
 ## Template
 

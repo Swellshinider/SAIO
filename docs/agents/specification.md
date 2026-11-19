@@ -37,9 +37,9 @@ specifications when they start.
 | 1 | `AWAITING_USER_DECISION` added to the state list. | Proposed |
 | 2 | Role-to-permission matrix ([security.md](../security.md#roles-and-permissions)). | Proposed |
 | 3 | Instruction hierarchy: the nine-level list is canonical. | Proposed |
-| 4 | Where shared contracts live (OpenAPI, JSON Schema, generated types). | Open, decided at step 2 |
+| 4 | Where shared contracts live: contract-first files in `contracts/` ([ADR-0006](../adr/0006-contract-source-of-truth.md)). | Accepted |
 | 5 | Artifact storage default (local filesystem vs MinIO) for single-server deployment. | Open |
 | 6 | Secret store implementation for the first backend (encrypted application storage assumed). | Open |
-| 7 | Platform configuration (budget defaults, tool policy ceiling, plugins, diagnostics): everyone reads, Owners and Admins edit (`platform.manage`). | Proposed |
+| 7 | Platform configuration (budget defaults, tool policy ceiling, plugins, diagnostics): everyone reads, Owners and Admins edit (`platform.manage`). | Accepted |
 
 Feature-specific open questions are listed in each specification.

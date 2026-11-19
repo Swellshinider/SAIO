@@ -72,8 +72,10 @@ Inside `apps/web/src/app`: `core/` (models, the `SaioApi` boundary, permissions,
 `app.config.ts`, the only file that wires the mock. ESLint rejects mock imports elsewhere. Catalogs are in `apps/web/public/i18n`.
 
 Apps are independently deployable and share no source code. Shared contracts
-(API, events, artifact schemas) are decided at step 2; until then each app owns
-its own types. Backend modules under `apps/api` follow
+(API, events, artifact schemas) live in a top-level `contracts/` directory as OpenAPI
+and JSON Schema files, and each app generates its own types from them
+([ADR-0006](docs/adr/0006-contract-source-of-truth.md)); until those files exist each app
+owns its own types. Backend modules under `apps/api` follow
 [`docs/architecture.md`](docs/architecture.md#backend-modules).
 
 ## Conventions
