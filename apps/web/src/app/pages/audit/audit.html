@@ -69,7 +69,7 @@
             @for (p of projectOptions(); track p.id) {
               <option [value]="p.id" [selected]="project() === p.id">{{ p.name }}</option>
             }
-            @if (hasOrganizationEvents()) {
+            @if (!scoped()) {
               <option [value]="organization" [selected]="project() === organization">
                 {{ 'audit.filters.organization' | transloco }}
               </option>
@@ -107,7 +107,10 @@
           {{ 'audit.filters.clear' | transloco }}
         </button>
         <p class="count" role="status">
-          {{ 'audit.count.' + (rows().length === 1 ? 'one' : 'other') | transloco: { count: rows().length } }}
+          {{
+            'audit.count.' + (hasMore() ? 'partial' : rows().length === 1 ? 'one' : 'other')
+              | transloco: { count: rows().length }
+          }}
         </p>
       </div>
 
@@ -175,6 +178,14 @@
             </tbody>
           </table>
         </div>
+        @if (moreError(); as error) {
+          <p class="state state--error" role="alert">{{ 'errors.' + error.code | transloco }}</p>
+        }
+        @if (hasMore()) {
+          <button type="button" class="saio-button" [disabled]="loadingMore()" (click)="loadMore()">
+            {{ (loadingMore() ? 'common.loading' : 'audit.loadMore') | transloco }}
+          </button>
+        }
       } @else {
         <div class="state">
           <h2>{{ 'audit.noResults.title' | transloco }}</h2>

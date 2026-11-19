@@ -1,4 +1,4 @@
-import { DiagnosticResult, Provider, ProviderStatus } from '../../core/models';
+import { DiagnosticResult, ModelAvailability, Provider, ProviderStatus } from '../../core/models';
 import { TaskTone } from '../tasks/task-tone';
 
 /** 16x16 stroke icon paths. Colour is never the only signal: every badge also carries a translated name. */
@@ -62,23 +62,12 @@ export const resultIcon = (result: DiagnosticResult): string => RESULT_ICONS[res
 export const billing = (provider: Provider): 'subscription' | 'api_billed' =>
   provider.auth_method === 'NATIVE_SUBSCRIPTION' ? 'subscription' : 'api_billed';
 
-export type Availability = 'disabled' | 'available' | 'rate_limited' | 'unverified' | 'unavailable';
-
-/** What a model can be used for right now, which follows its connection. */
-export function availability(provider: Provider): { key: Availability; tone: TaskTone; icon: string } {
-  if (!provider.enabled) return { key: 'disabled', tone: 'neutral', icon: ICONS.x };
-  switch (provider.status) {
-    case 'available':
-    case 'authenticated':
-      return { key: 'available', tone: 'success', icon: ICONS.check };
-    case 'rate_limited':
-      return { key: 'rate_limited', tone: 'warning', icon: ICONS.clock };
-    case 'configured':
-      return { key: 'unverified', tone: 'info', icon: ICONS.info };
-    default:
-      return { key: 'unavailable', tone: 'danger', icon: ICONS.x };
-  }
-}
+/** Whether routing may select a model. The backend decides it; `unknown` fails closed, like `unavailable`. */
+export const MODEL_AVAILABILITY: Record<ModelAvailability, { tone: TaskTone; icon: string }> = {
+  available: { tone: 'success', icon: ICONS.check },
+  unavailable: { tone: 'danger', icon: ICONS.x },
+  unknown: { tone: 'neutral', icon: ICONS.minus },
+};
 
 export const formatDateTime = (lang: string | undefined, iso: string): string =>
   new Intl.DateTimeFormat(lang, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(iso));

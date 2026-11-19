@@ -554,8 +554,8 @@ and workflow definition saves, and provider tests and updates. The verb, path,
 permission, error codes and audit event of each call are in
 [agents/mock-ui.md](agents/mock-ui.md#mock-api). Audit and notifications use keyset
 paging with an opaque cursor and server-side filters
-([agents/contracts.md](agents/contracts.md#paging-and-filters-audit-and-notifications));
-the Step 1 mock still filters in the browser.
+([agents/contracts.md](agents/contracts.md#paging-and-filters-audit-and-notifications)),
+and the mock does the same, so the UI never filters or counts those lists itself.
 
 ## Frontend
 

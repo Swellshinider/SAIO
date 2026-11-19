@@ -44,13 +44,14 @@ boundary in [development.md](../development.md#the-mock-data-boundary):
 Methods of `SaioApi` (`apps/web/src/app/core/saio-api.ts`) and the REST resource each
 one maps to. Permission is the one the mock checks. Audit event is the action the mock
 records on success; reads are never audited, and a dash means none. A resource that is
-not readable by the actor answers `NOT_FOUND`. Step 2 decisions that change this table or
-the rules below are in [contracts.md](contracts.md#accepted-decisions) and are not yet
-applied to the mock ([follow-ups](contracts.md#mock-follow-ups-for-step-2)).
+not readable by the actor answers `NOT_FOUND`. The Step 2 decisions in
+[contracts.md](contracts.md#accepted-decisions) are applied to the mock
+([follow-ups](contracts.md#mock-follow-ups-for-step-2)); lists that page take `limit` and
+`cursor` and answer `VALIDATION_FAILED` for a bad one.
 
 | Resource | Verb and path | Permission | Error codes | Audit event |
 | --- | --- | --- | --- | --- |
-| Session | `GET /session` | any signed-in person | - (`UNAUTHENTICATED` from Step 2) | - |
+| Session | `GET /session` | any signed-in person | - (`UNAUTHENTICATED` once there is a sign-in) | - |
 | Organization members | `GET /organization/members` | any (addresses need `organization.manage`) | - | - |
 | | `PATCH /organization/members/{user_id}` | `organization.manage` | `PERMISSION_DENIED`, `NOT_FOUND`, `CONFLICT` | `organization_member.role_changed` |
 | | `DELETE /organization/members/{user_id}` | `organization.manage` | `PERMISSION_DENIED`, `NOT_FOUND`, `CONFLICT` | `organization_member.removed` |
@@ -60,8 +61,8 @@ applied to the mock ([follow-ups](contracts.md#mock-follow-ups-for-step-2)).
 | Account | `PATCH /account` | own account | `VALIDATION_FAILED` | `account.updated` |
 | | `GET /account/notification-preferences` | own account | - | - |
 | | `PUT /account/notification-preferences` | own account | `VALIDATION_FAILED` | `account.notification_preferences_updated` |
-| Notifications | `GET /notifications` | own, readable projects | - | - |
-| | `POST /notifications/read` | own | `NOT_FOUND` | - |
+| Notifications | `GET /notifications` with `limit`, `cursor`, `unread`, `kind`, `project_id` | own, readable projects | `VALIDATION_FAILED` | - |
+| | `POST /notifications/read` with `{ ids, read }` or `{ all, up_to }` | own | `NOT_FOUND`, `VALIDATION_FAILED` | - |
 | Agent profiles | `GET /agent-profiles`, `GET /agent-profiles/{id}` | any | `NOT_FOUND` | - |
 | | `POST /agent-profiles` | `agent.manage` | `PERMISSION_DENIED` | `agent_profile.created` |
 | | `PATCH /agent-profiles/{id}` | `agent.manage` | `PERMISSION_DENIED`, `NOT_FOUND` | `agent_profile.edited`, `.enabled` or `.disabled` (the new version's change) |
@@ -71,10 +72,10 @@ applied to the mock ([follow-ups](contracts.md#mock-follow-ups-for-step-2)).
 | Providers | `GET /providers`, `GET /providers/{id}` | any | `NOT_FOUND` | - |
 | | `POST /providers/{id}/test` | `provider.manage` | `PERMISSION_DENIED`, `NOT_FOUND` | `provider.tested` |
 | | `PATCH /providers/{id}` | `provider.manage` | `PERMISSION_DENIED`, `NOT_FOUND`, `VALIDATION_FAILED`, `CONFLICT` | `provider.updated` (when a field changed) |
-| Models | `GET /models` | any | - | - |
+| Models | `GET /models` (with `availability`) | any | - | - |
 | Projects | `GET /projects`, `GET /projects/{id}` | `project.read` | `NOT_FOUND` | - |
 | | `POST /projects` | `project.manage` | `PERMISSION_DENIED` | `project.created` |
-| Project members | `GET /projects/{id}/members` | `project.read` | `NOT_FOUND` | - |
+| Project members | `GET /projects/{id}/members` (Owners and Admins with `role: null`) | `project.read` | `NOT_FOUND` | - |
 | | `PATCH /projects/{id}/members/{user_id}` | `project.manage` | `PERMISSION_DENIED`, `NOT_FOUND`, `CONFLICT` | `approval_grant.changed` |
 | Repositories | `GET /projects/{id}/repositories` | `project.read` | `NOT_FOUND` | - |
 | Tasks | `GET /tasks`, `GET /tasks/{id}` | `project.read` | `NOT_FOUND` | - |
@@ -85,10 +86,10 @@ applied to the mock ([follow-ups](contracts.md#mock-follow-ups-for-step-2)).
 | | `POST /workflow-runs` with `{ task_id }` | `workflow.execute` | `PERMISSION_DENIED`, `NOT_FOUND`, `CONFLICT` | `workflow_run.created` |
 | | `POST /workflow-runs/{id}/pause\|resume\|cancel` | `workflow.execute` (`workflow.cancel` for cancel) | `PERMISSION_DENIED`, `NOT_FOUND`, `CONFLICT` | `workflow_run.<new state, lowercase>` |
 | Approvals | `GET /approvals` | `project.read` | - | - |
-| | `POST /approvals/{id}/approve` with `{ persistence }` | `approval.grant` (persistent scope also needs `project.manage`) | `PERMISSION_DENIED`, `NOT_FOUND`, `CONFLICT` | `approval.approved` |
+| | `POST /approvals/{id}/approve` with `{ persistence }` | `approval.grant` (persistent scope also needs `project.manage`; not for a Developer's own run) | `PERMISSION_DENIED`, `NOT_FOUND`, `CONFLICT` | `approval.approved` |
 | | `POST /approvals/{id}/reject` | `approval.grant` | `PERMISSION_DENIED`, `NOT_FOUND`, `CONFLICT` | `approval.rejected` |
 | Artifacts | `GET /artifacts`, `GET /artifacts/{id}` | `project.read` | `NOT_FOUND` | - |
-| Audit | `GET /audit` | `audit.read` | `PERMISSION_DENIED` | - |
+| Audit | `GET /audit` with `limit`, `cursor`, `q` and the filters in [contracts.md](contracts.md#paging-and-filters-audit-and-notifications) | `audit.read` | `PERMISSION_DENIED`, `VALIDATION_FAILED` | - |
 | Platform settings | `GET /platform/settings` | any | - | - |
 | | `PATCH /platform/settings` | `platform.manage` | `PERMISSION_DENIED`, `VALIDATION_FAILED` | `platform.settings_updated` |
 | Secret references | `GET /secret-references` | any | - | - |
@@ -110,8 +111,11 @@ grant changes (`approval.approved`, `approval.rejected`, `approval_grant.changed
   allowed only when the request's own persistence is `persistent` and the person holds
   `approval.grant` and `project.manage`; the decision is stored as
   `granted_persistence`; otherwise a `persistent` decision answers `PERMISSION_DENIED`
-  ([security.md](../security.md#approvals)). A decided request answers `CONFLICT`. The
-  mock does not yet refuse Developer self-approval, decided at Step 2.
+  ([security.md](../security.md#approvals)). A decided request answers `CONFLICT`. A
+  Developer cannot approve a gate in a run they started (`WorkflowRun.started_by_user_id`;
+  `PERMISSION_DENIED`) but may reject it; Owners and Admins may approve their own. A
+  decision stores `decision_authority`: the organization and project role and the
+  permissions it relied on.
 - **Team.** Addresses come only with `organization.manage`, otherwise `email: null`. An
   Admin never acts on an Owner or grants Owner (`PERMISSION_DENIED`); nobody changes or
   removes themselves (`CONFLICT`), so the last Owner stays. Removing a member also ends
@@ -123,7 +127,14 @@ grant changes (`approval.approved`, `approval.rejected`, `approval_grant.changed
 - **Notifications.** Only the actor's own: readable projects, and organization-level
   alerts only for Owners and Admins. An id that is not theirs answers `NOT_FOUND` and
   nothing changes. Only the in-app channel has an adapter, so another channel set on
-  answers `VALIDATION_FAILED`; a kind switched off in-app is no longer delivered. The shell shows the unread count from the same list.
+  answers `VALIDATION_FAILED`; a kind switched off in-app is no longer delivered. The list is
+  keyset-paged, newest first, and `unread_count` ignores the filters; the shell badge reads it
+  with `limit: 1`. `{ all, up_to }` marks read only what arrived by `up_to`.
+- **Audit.** Keyset-paged newest first. Scoping runs before the filters, so a filter never
+  widens access. A cursor is bound to its filters; reusing it with others, or a malformed
+  one, answers `VALIDATION_FAILED`.
+- **Models.** `availability` is `unavailable` for a model of a disabled connection or past
+  `retires_at`, otherwise what the fixture says (`available`, `unavailable` or `unknown`).
 - **Providers.** `updateProvider` accepts `enabled` and a `secret_ref` that must be a
   `secret://` reference; a pasted key answers `VALIDATION_FAILED`, a secret on a native
   client `CONFLICT`. Secret values are never part of any response. `testProvider` is
@@ -143,7 +154,7 @@ grant changes (`approval.approved`, `approval.rejected`, `approval_grant.changed
   correlation id it belongs to. Sensitive details are absent and `redacted` is true. The
   log is append-only. Owners and Admins read everything, including events with no
   project; Developers and Reviewers their own projects; a Viewer gets
-  `PERMISSION_DENIED`. Filtering is in the browser, with no paging.
+  `PERMISSION_DENIED`. The server filters and pages; the browser only shows.
 - **Platform.** `PATCH /platform/settings` answers `VALIDATION_FAILED` for a
   non-positive limit, a threshold outside 1 to 100, a malformed host or a repeated entry.
   Hard system policy has no field there. `GET /secret-references` returns references
@@ -160,5 +171,5 @@ grant changes (`approval.approved`, `approval.rejected`, `approval_grant.changed
 
 None. Paging and server-side filters, role cascade, Developer self-approval, and the
 persistent-approval and platform rules are decided in
-[contracts.md](contracts.md#accepted-decisions); the changes they need in the mock are its
-[follow-ups](contracts.md#mock-follow-ups-for-step-2).
+[contracts.md](contracts.md#accepted-decisions), and the mock follows them
+([follow-ups](contracts.md#mock-follow-ups-for-step-2)).

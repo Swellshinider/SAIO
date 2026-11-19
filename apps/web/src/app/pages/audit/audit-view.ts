@@ -25,6 +25,3 @@ export const RESULT_TONE: Record<AuditResult, 'success' | 'warning' | 'danger'> 
   denied: 'warning',
   failure: 'danger',
 };
-
-/** The project filter value for events that belong to no project. */
-export const ORGANIZATION = 'org';

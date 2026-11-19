@@ -1,4 +1,4 @@
-import { Role, Session } from './models';
+import { ProjectRole, Role, Session, WorkflowRun } from './models';
 
 // UI-only gating. This mirrors the PROPOSED matrix in docs/security.md#roles-and-permissions
 // to decide what to show or disable. It is never authorization: the backend decides.
@@ -18,9 +18,7 @@ export type Permission =
   | 'platform.manage';
 
 /** Permissions a project member holds on projects where they are a member ("own"). */
-const MEMBER_PERMISSIONS: Record<Role, readonly Permission[]> = {
-  owner: [],
-  admin: [],
+const MEMBER_PERMISSIONS: Record<ProjectRole, readonly Permission[]> = {
   developer: ['project.read', 'task.manage', 'workflow.execute', 'workflow.cancel', 'audit.read'],
   reviewer: ['project.read', 'approval.grant', 'audit.read'],
   viewer: ['project.read'],
@@ -61,4 +59,12 @@ export function hasPermission(session: Session, permission: Permission, projectI
     return membership.approval_grant_enabled;
   }
   return MEMBER_PERMISSIONS[membership.role].includes(permission);
+}
+
+/**
+ * A Developer cannot approve a gate in a run they started (they may reject it). Owners and Admins may, so a team of
+ * one Owner still works. Runs the system started (`started_by_user_id` null) are nobody's own.
+ */
+export function isSelfApproval(session: Session, run: Pick<WorkflowRun, 'project_id' | 'started_by_user_id'>): boolean {
+  return effectiveRole(session, run.project_id) === 'developer' && run.started_by_user_id === session.user.id;
 }

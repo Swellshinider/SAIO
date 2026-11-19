@@ -10,7 +10,7 @@ import { SaioApi } from '../../core/saio-api';
 import { ProviderDetail } from './provider-detail/provider-detail';
 import {
   ICONS,
-  availability,
+  MODEL_AVAILABILITY,
   billing,
   formatDate,
   formatDateTime,
@@ -62,7 +62,7 @@ export class Providers {
   protected readonly statusIcon = statusIcon;
   protected readonly resultTone = resultTone;
   protected readonly resultIcon = resultIcon;
-  protected readonly availability = availability;
+  protected readonly modelAvailability = MODEL_AVAILABILITY;
   protected readonly billing = billing;
   protected readonly statuses = PROVIDER_STATUSES;
   protected readonly authMethods = PROVIDER_AUTH_METHODS;

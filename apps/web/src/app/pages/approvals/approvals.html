@@ -140,7 +140,7 @@
           <button
             type="button"
             class="saio-button saio-button--primary"
-            [disabled]="!canDecide(approval) || busyId() !== null"
+            [disabled]="!canApprove(approval) || busyId() !== null"
             [attr.aria-describedby]="'title-' + approval.id"
             (click)="decide(approval, 'approve')"
           >
@@ -170,6 +170,8 @@
       }
       @if (!canDecide(approval)) {
         <p class="card__restricted">{{ 'approvals.restricted' | transloco }}</p>
+      } @else if (isOwnRun(approval)) {
+        <p class="card__restricted">{{ 'approvals.ownRun' | transloco }}</p>
       }
     } @else {
       <p class="card__decision">

@@ -31,6 +31,17 @@ describe('Workflow run page', () => {
     expect(root(viewer).querySelector('a[href^="/audit"]')).toBeNull();
   });
 
+  it('links a timeline transition to the artifact it produced', async () => {
+    const fixture = setup('team-admin', 'r-1');
+    await until(fixture, () => expect(root(fixture).querySelector('.timeline')).not.toBeNull());
+    const links = [...root(fixture).querySelectorAll<HTMLAnchorElement>('.timeline a')];
+    expect(links.length).toBeGreaterThan(0);
+    expect(links.every((a) => a.getAttribute('href')?.startsWith('/artifacts/art-'))).toBe(true);
+    expect(links[0].textContent).toContain('View artifact');
+    // A transition that produced nothing has no link.
+    expect(root(fixture).querySelectorAll('.timeline li').length).toBeGreaterThan(links.length);
+  });
+
   it('shows the loading state while data is pending', async () => {
     const fixture = setup('loading', 'r-s3');
     await until(fixture, () => expect(text(fixture)).toContain('Loading…'));

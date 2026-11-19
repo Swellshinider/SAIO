@@ -48,7 +48,13 @@ artifact contracts from its domain models, before any backend is built
   records the same snapshot.
 - **`Model.availability: 'available' | 'unavailable' | 'unknown'`**: from the provider's
   model listing and connection status. Routing selects only `available` models (fail closed).
-  A model past `retires_at` is `unavailable`; deprecation stays in `retires_at`.
+  A model past `retires_at` is `unavailable`; deprecation stays in `retires_at`. A model of a
+  disabled connection is `unavailable` too; a rate-limited connection does not change it.
+- **`ProjectMember.role: 'developer' | 'reviewer' | 'viewer'`** (`ProjectRole`). Owner and
+  Admin are organization roles, never project roles. `GET /projects/{id}/members` also lists the
+  Owners and Admins who reach the project, as `{ role: null, organization_role: Role, ... }`;
+  every entry carries `organization_role`. The per-member approval switch exists only where
+  `role` is `developer`.
 
 ### Paging and filters (audit and notifications)
 
@@ -64,10 +70,14 @@ artifact contracts from its domain models, before any backend is built
   project the actor cannot read returns an empty page.
 - `GET /audit` filters: `project_id`, `actor_kind`, `actor_id`, `action`, `result`,
   `target_kind`, `target_id`, `task_id`, `workflow_run_id`, `correlation_id`,
-  `occurred_after`, `occurred_before`.
+  `occurred_after`, `occurred_before` (both inclusive), and `q`, a case-insensitive substring
+  match over `action`, the actor label, the target label and `id`.
 - `GET /notifications` filters: `unread` (boolean), `kind`, `project_id`. The response adds
   `unread_count`: every unread notification the actor can read, ignoring filters, so the
   shell badge needs no full list.
+- `project_id=organization` selects organization-level items (`project_id` null) in both
+  lists. It is a reserved value, never a project id. Owners and Admins get them; for everyone
+  else the page is empty, like any project the actor cannot read.
 
 ### Notification read state and delivery
 
@@ -124,22 +134,26 @@ artifact contracts from its domain models, before any backend is built
 
 ## Mock follow-ups for Step 2
 
-The decisions above change the Step 1 models and mock. None is applied yet.
+Applied to the Step 1 models and mock.
 
-- `getSession`: document `GET /session`; add `UNAUTHENTICATED` to `ApiErrorCode` with its
-  translation in every catalog.
-- `WorkflowTransition`: add `artifact_id` and seed it on transitions that have an artifact.
-- `Approval`: add `decision_authority`, filled by `approve` and `reject`.
-- `Model`: add `availability` and seed at least one `unavailable` and one `unknown` model.
+- `getSession`: documented as `GET /session`; `UNAUTHENTICATED` is in `ApiErrorCode` with its
+  translation in every catalog. The mock has no sign-in, so it never raises it.
+- `WorkflowTransition.artifact_id`: seeded on the transitions that produced an artifact the
+  run has, and shown as a link in the run timeline.
+- `Approval.decision_authority`: filled by `approve` and `reject`.
+- `Model.availability`: seeded with `available`, `unavailable` and `unknown` models; the
+  registry shows what the backend reports instead of deriving it from the connection.
 - `listAuditEvents` and `listNotifications`: take `limit`, `cursor` and the filters, return
-  `{ items, next_cursor }` (plus `unread_count` for notifications); the audit page and the
-  shell badge stop filtering and counting in the browser.
-- `markNotifications`: accept `{ all: true, up_to }` for "mark all as read".
-- `WorkflowRun`: add `started_by_user_id`; `approve` answers `PERMISSION_DENIED` when a
-  Developer approves a gate in a run they started, with a spec and a
-  `team-developer-approver` fixture that exercises it.
-- Project member roles: keep project roles to Developer, Reviewer and Viewer in fixtures and
-  any role picker (`permissions.ts` already gives project-scoped Owner and Admin nothing).
+  `{ items, next_cursor }` (plus `unread_count` for notifications). The audit page and the
+  shell badge no longer filter or count in the browser; both lists have "load older".
+- `markNotifications`: accepts `{ all: true, up_to }`; the Notifications page uses it with the
+  time the inbox was loaded.
+- `WorkflowRun.started_by_user_id`: `approve` answers `PERMISSION_DENIED` when a Developer
+  approves a gate in a run they started. The `team-developer-approver` scenario exercises it
+  (the Atlas dependency gate, run `r-2`); the Approvals page disables Approve and says why.
+  Run `r-9` is started by the system (`null`).
+- Project member roles: `ProjectRole` is Developer, Reviewer or Viewer, and the member list
+  shows Owners and Admins with `role: null` plus their `organization_role`.
 
 ## Unresolved questions
 

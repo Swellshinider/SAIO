@@ -111,8 +111,26 @@ describe('Approvals page', () => {
       cards
         .filter((c) => c.textContent?.includes(project) && c.querySelector('button'))
         .map((c) => (c.querySelector('button') as HTMLButtonElement).disabled);
-    expect(state('Atlas API').every((disabled) => !disabled)).toBe(true);
+    // In Atlas only the gate of the run this Developer started (the JWT library) stays disabled.
+    expect(state('Atlas API').filter((disabled) => disabled)).toHaveLength(1);
     expect(state('Beacon Web').every((disabled) => disabled)).toBe(true);
+  });
+
+  it('keeps a Developer from approving a gate in a run they started, but lets them deny it', async () => {
+    const fixture = await setup('team-developer-approver');
+    await until(fixture, () => expect(root(fixture).querySelector('article')).not.toBeNull());
+    const own = [...root(fixture).querySelectorAll('article')].find((c) => c.textContent?.includes('JWT library'))!;
+    const buttonOf = (label: string) => [...own.querySelectorAll('button')].find((b) => b.textContent?.includes(label))!;
+    expect(buttonOf('Approve once').disabled).toBe(true);
+    expect(buttonOf('Deny').disabled).toBe(false);
+    expect(own.textContent).toContain('You started this run');
+  });
+
+  it('lets an Owner or Admin approve a run they started', async () => {
+    const fixture = await setup('solo');
+    await until(fixture, () => expect(root(fixture).querySelector('article')).not.toBeNull());
+    expect(button(fixture, 'Approve once').disabled).toBe(false);
+    expect(text(fixture)).not.toContain('You started this run');
   });
 
   it('offers "Approve for scope" only on pending persistent requests, enabled for someone who can manage the project', async () => {

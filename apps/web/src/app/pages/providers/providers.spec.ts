@@ -124,7 +124,7 @@ describe('Providers page', () => {
       expect(legacy.textContent).toContain('Deprecated, retires');
     });
 
-    it('shows no price for a native client and ties availability to the connection', async () => {
+    it('shows no price for a native client and the availability the backend reports', async () => {
       const fixture = setup('team-admin', { tab: 'models' });
       await until(fixture, () => expect(rows(fixture).length).toBe(8));
       const cells = (r: HTMLElement) => r.textContent ?? '';
@@ -133,7 +133,10 @@ describe('Providers page', () => {
       expect(claude.textContent).toContain('Available');
 
       const sonnet = rows(fixture).find((r) => cells(r).includes('claude-sonnet-2026-07')) as HTMLElement;
-      expect(sonnet.textContent).toContain('Rate limited');
+      // The model listing decides, not the connection's rate limit.
+      expect(sonnet.textContent).toContain('Available');
+      const alias = rows(fixture).find((r) => cells(r).includes('sonnet (client alias)')) as HTMLElement;
+      expect(alias.textContent).toContain('Unknown');
       const codex = rows(fixture).find((r) => cells(r).includes('client default')) as HTMLElement;
       expect(codex.textContent).toContain('Unavailable');
     });

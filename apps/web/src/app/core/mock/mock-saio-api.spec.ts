@@ -1,6 +1,7 @@
-import { AgentProfileInput, ApiError, WorkflowDefinitionInput } from '../models';
+import { AgentProfileInput, ApiError, ORGANIZATION, WorkflowDefinitionInput } from '../models';
 import { validateFlow } from '../flow/flow-validation';
 import { ScenarioId } from '../saio-api';
+import { allAudit, allNotifications } from '../../../testing/page';
 import { MockSaioApi } from './mock-saio-api';
 
 function api(scenario: ScenarioId): MockSaioApi {
@@ -159,7 +160,7 @@ describe('MockSaioApi', () => {
     expect((await admin.reject('ap-2', null)).granted_persistence).toBeNull();
     expect((await admin.listApprovals()).find((a) => a.id === 'ap-5')?.granted_persistence).toBeNull();
     const decision = async (id: string, action: string) =>
-      (await admin.listAuditEvents()).find((e) => e.target?.id === id && e.action === action)?.details;
+      (await allAudit(admin)).find((e) => e.target?.id === id && e.action === action)?.details;
     expect(await decision('ap-1', 'approval.approved')).toEqual([{ key: 'persistence', value: 'one_time', redacted: false }]);
     expect(await decision('ap-3', 'approval.approved')).toEqual([{ key: 'persistence', value: 'persistent', redacted: false }]);
     expect(await decision('ap-2', 'approval.rejected')).toEqual([]);
@@ -234,7 +235,7 @@ describe('MockSaioApi', () => {
 
   it('audits a sync, a started run and a real task change, but not a no-op update', async () => {
     const admin = api('team-admin');
-    const actions = async () => (await admin.listAuditEvents()).map((e) => e.action);
+    const actions = async () => (await allAudit(admin)).map((e) => e.action);
     const count = async (action: string) => (await actions()).filter((a) => a === action).length;
     const [synced, created, updated] = [await count('task.synced'), await count('workflow_run.created'), await count('task.updated')];
     await admin.syncTask('t-b-2');
@@ -270,8 +271,11 @@ describe('MockSaioApi', () => {
     const mock = api('team-viewer');
     expect((await mock.getProject('p-atlas')).repository_ids).toHaveLength(2);
     expect((await mock.listRepositories('p-atlas')).map((r) => r.name)).toEqual(['atlas-api', 'atlas-sdk']);
-    const roles = (await mock.listProjectMembers('p-atlas')).map((m) => m.role);
-    expect(roles).toEqual(expect.arrayContaining(['owner', 'admin', 'developer', 'reviewer', 'viewer']));
+    const members = await mock.listProjectMembers('p-atlas');
+    expect(members.map((m) => m.role)).toEqual(expect.arrayContaining(['developer', 'reviewer', 'viewer']));
+    // Owners and Admins reach the project through the organization, so they hold no project role.
+    const orgWide = members.filter((m) => m.role === null);
+    expect(orgWide.map((m) => m.organization_role).sort()).toEqual(['admin', 'owner']);
   });
 
   it('treats a project the actor is not a member of like a missing one', async () => {
@@ -637,7 +641,7 @@ describe('MockSaioApi', () => {
 
   describe('audit', () => {
     it('lists events newest first, each with an actor and a correlation id', async () => {
-      const events = await api('team-admin').listAuditEvents();
+      const events = await allAudit(api('team-admin'));
       expect(events.length).toBeGreaterThan(0);
       const dates = events.map((e) => e.occurred_at);
       expect(dates).toEqual([...dates].sort().reverse());
@@ -648,17 +652,17 @@ describe('MockSaioApi', () => {
     });
 
     it('never carries a redacted value', async () => {
-      const events = await api('team-admin').listAuditEvents();
+      const events = await allAudit(api('team-admin'));
       const redacted = events.flatMap((e) => e.details).filter((d) => d.redacted);
       expect(redacted.length).toBeGreaterThan(0);
       expect(redacted.every((d) => d.value === null)).toBe(true);
     });
 
     it('shows a Developer only their own projects, and organization-level events only to Owners and Admins', async () => {
-      const all = await api('team-admin').listAuditEvents();
+      const all = await allAudit(api('team-admin'));
       expect(all.some((e) => e.project_id === null)).toBe(true);
 
-      const visible = await api('team-developer').listAuditEvents();
+      const visible = await allAudit(api('team-developer'));
       expect(visible.length).toBeGreaterThan(0);
       expect(visible.length).toBeLessThan(all.length);
       expect(visible.some((e) => e.project_id === null || e.project_id === 'p-cobalt')).toBe(false);
@@ -669,19 +673,19 @@ describe('MockSaioApi', () => {
     });
 
     it('is empty in the empty scenario', async () => {
-      expect(await api('empty').listAuditEvents()).toEqual([]);
+      expect(await allAudit(api('empty'))).toEqual([]);
     });
 
     it('records a decision, a grant change and a run command as new events at the top', async () => {
       const mock = api('team-admin');
-      const before = (await mock.listAuditEvents()).length;
+      const before = (await allAudit(mock)).length;
 
       const pending = (await mock.listApprovals()).find((a) => a.status === 'pending')!;
       await mock.approve(pending.id);
       await mock.setApprovalGrant('p-beacon', 'u-senior', true);
       await mock.controlWorkflowRun('r-6', 'pause');
 
-      const events = await mock.listAuditEvents();
+      const events = await allAudit(mock);
       expect(events.length).toBe(before + 3);
       expect(events.slice(0, 3).map((e) => e.action).sort()).toEqual([
         'approval.approved',
@@ -694,16 +698,16 @@ describe('MockSaioApi', () => {
 
     it('records nothing when a grant does not change or a call is refused', async () => {
       const mock = api('team-developer');
-      const before = (await mock.listAuditEvents()).length;
+      const before = (await allAudit(mock)).length;
       await rejection(mock.setApprovalGrant('p-atlas', 'u-junior', true));
       const pending = (await mock.listApprovals()).find((a) => a.status === 'pending')!;
       await rejection(mock.approve(pending.id));
-      expect((await mock.listAuditEvents()).length).toBe(before);
+      expect((await allAudit(mock)).length).toBe(before);
 
       const admin = api('team-admin');
-      const count = (await admin.listAuditEvents()).length;
+      const count = (await allAudit(admin)).length;
       await admin.setApprovalGrant('p-atlas', 'u-senior', true);
-      expect((await admin.listAuditEvents()).length).toBe(count);
+      expect((await allAudit(admin)).length).toBe(count);
     });
   });
 
@@ -733,13 +737,13 @@ describe('MockSaioApi organization and account', () => {
 
   it('keeps invitations and every member change away from roles without organization.manage', async () => {
     const mock = api('team-developer');
-    const audited = (await mock.listAuditEvents()).length;
+    const audited = (await allAudit(mock)).length;
     expect((await rejection(mock.listInvitations())).code).toBe('PERMISSION_DENIED');
     expect((await rejection(mock.createInvitation({ email: 'new@example.test', role: 'viewer' }))).code).toBe('PERMISSION_DENIED');
     expect((await rejection(mock.revokeInvitation('inv-grace'))).code).toBe('PERMISSION_DENIED');
     expect((await rejection(mock.updateOrganizationMember('u-viewer', 'reviewer'))).code).toBe('PERMISSION_DENIED');
     expect((await rejection(mock.removeOrganizationMember('u-viewer'))).code).toBe('PERMISSION_DENIED');
-    expect((await mock.listAuditEvents()).length).toBe(audited);
+    expect((await allAudit(mock)).length).toBe(audited);
   });
 
   it('changes a role and records who did it', async () => {
@@ -748,7 +752,7 @@ describe('MockSaioApi organization and account', () => {
     expect(changed.role).toBe('reviewer');
     expect((await mock.listOrganizationMembers()).find((m) => m.user_id === 'u-viewer')?.role).toBe('reviewer');
 
-    const [event] = await mock.listAuditEvents();
+    const [event] = await allAudit(mock);
     expect(event).toMatchObject({
       action: 'organization_member.role_changed',
       actor: { id: 'u-admin', label: 'Adam Admin' },
@@ -764,9 +768,9 @@ describe('MockSaioApi organization and account', () => {
 
   it('records nothing when the role stays the same', async () => {
     const mock = api('team-admin');
-    const before = (await mock.listAuditEvents()).length;
+    const before = (await allAudit(mock)).length;
     await mock.updateOrganizationMember('u-viewer', 'viewer');
-    expect((await mock.listAuditEvents()).length).toBe(before);
+    expect((await allAudit(mock)).length).toBe(before);
   });
 
   it('never lets an Admin act on an Owner or grant Owner, and nobody act on themselves', async () => {
@@ -788,7 +792,7 @@ describe('MockSaioApi organization and account', () => {
     await mock.removeOrganizationMember('u-junior');
     expect((await mock.listOrganizationMembers()).some((m) => m.user_id === 'u-junior')).toBe(false);
     expect((await mock.listProjectMembers('p-atlas')).some((m) => m.user_id === 'u-junior')).toBe(false);
-    expect((await mock.listAuditEvents())[0]).toMatchObject({ action: 'organization_member.removed', target: { id: 'u-junior' } });
+    expect((await allAudit(mock))[0]).toMatchObject({ action: 'organization_member.removed', target: { id: 'u-junior' } });
   });
 
   it('creates, rejects and revokes invitations', async () => {
@@ -808,7 +812,7 @@ describe('MockSaioApi organization and account', () => {
     await mock.revokeInvitation(created.id);
     expect((await mock.listInvitations()).length).toBe(before.length);
     expect((await rejection(mock.revokeInvitation(created.id))).code).toBe('NOT_FOUND');
-    expect((await mock.listAuditEvents()).slice(0, 2).map((e) => e.action)).toEqual(['invitation.revoked', 'invitation.created']);
+    expect((await allAudit(mock)).slice(0, 2).map((e) => e.action)).toEqual(['invitation.revoked', 'invitation.created']);
   });
 
   it('lets anyone rename themselves, everywhere, and refuses a blank name', async () => {
@@ -827,12 +831,12 @@ describe('MockSaioApi organization and account', () => {
 
 describe('MockSaioApi notifications', () => {
   it('delivers only what the actor may read, with organization-level alerts for Owners and Admins', async () => {
-    const admin = await api('team-admin').listNotifications();
+    const admin = await allNotifications(api('team-admin'));
     expect(admin.some((n) => n.project_id === null)).toBe(true);
     expect(admin.map((n) => n.created_at)).toEqual([...admin.map((n) => n.created_at)].sort().reverse());
 
     const viewerApi = api('team-viewer');
-    const viewer = await viewerApi.listNotifications();
+    const viewer = await allNotifications(viewerApi);
     const projects = (await viewerApi.getSession()).memberships.map((m) => m.project_id);
     expect(viewer.length).toBeGreaterThan(0);
     expect(viewer.length).toBeLessThan(admin.length);
@@ -841,22 +845,22 @@ describe('MockSaioApi notifications', () => {
 
   it('marks notifications read and unread, and refuses an unknown id without changing anything', async () => {
     const mock = api('team-admin');
-    const [first] = (await mock.listNotifications()).filter((n) => !n.read_at);
+    const [first] = (await allNotifications(mock)).filter((n) => !n.read_at);
 
-    expect((await mock.markNotifications([first.id], true))[0].read_at).not.toBeNull();
-    expect((await mock.listNotifications()).find((n) => n.id === first.id)?.read_at).not.toBeNull();
-    expect((await mock.markNotifications([first.id], false))[0].read_at).toBeNull();
+    expect((await mock.markNotifications({ ids: [first.id], read: true }))[0].read_at).not.toBeNull();
+    expect((await allNotifications(mock)).find((n) => n.id === first.id)?.read_at).not.toBeNull();
+    expect((await mock.markNotifications({ ids: [first.id], read: false }))[0].read_at).toBeNull();
 
-    const unread = (await mock.listNotifications()).filter((n) => !n.read_at).length;
-    expect((await rejection(mock.markNotifications([first.id, 'n-ghost'], true))).code).toBe('NOT_FOUND');
-    expect((await mock.listNotifications()).filter((n) => !n.read_at).length).toBe(unread);
+    const unread = (await allNotifications(mock)).filter((n) => !n.read_at).length;
+    expect((await rejection(mock.markNotifications({ ids: [first.id, 'n-ghost'], read: true }))).code).toBe('NOT_FOUND');
+    expect((await allNotifications(mock)).filter((n) => !n.read_at).length).toBe(unread);
   });
 
   it('cannot mark a notification of a project the actor cannot read', async () => {
-    const organizationLevel = (await api('team-admin').listNotifications()).find((n) => n.project_id === null);
+    const organizationLevel = (await allNotifications(api('team-admin'))).find((n) => n.project_id === null);
     expect(organizationLevel).toBeDefined();
     const viewer = api('team-viewer');
-    expect((await rejection(viewer.markNotifications([organizationLevel!.id], true))).code).toBe('NOT_FOUND');
+    expect((await rejection(viewer.markNotifications({ ids: [organizationLevel!.id], read: true }))).code).toBe('NOT_FOUND');
   });
 
   it('starts with in-app on for every kind and no other channel', async () => {
@@ -869,16 +873,16 @@ describe('MockSaioApi notifications', () => {
 
   it('stops delivering a kind switched off in-app, and audits the change', async () => {
     const mock = api('team-admin');
-    const before = await mock.listNotifications();
+    const before = await allNotifications(mock);
     const kind = before[0].kind;
     const prefs = await mock.getNotificationPreferences();
     const next = prefs.map((p) => (p.kind === kind ? { ...p, channels: { ...p.channels, in_app: false } } : p));
 
     await mock.updateNotificationPreferences(next);
-    const after = await mock.listNotifications();
+    const after = await allNotifications(mock);
     expect(after.some((n) => n.kind === kind)).toBe(false);
     expect(after.length).toBe(before.filter((n) => n.kind !== kind).length);
-    expect((await mock.listAuditEvents())[0]).toMatchObject({
+    expect((await allAudit(mock))[0]).toMatchObject({
       action: 'account.notification_preferences_updated',
       actor: { id: 'u-admin' },
       project_id: null,
@@ -889,7 +893,7 @@ describe('MockSaioApi notifications', () => {
   it('refuses channels without an adapter and incomplete or repeated kinds', async () => {
     const mock = api('team-admin');
     const prefs = await mock.getNotificationPreferences();
-    const audited = (await mock.listAuditEvents()).length;
+    const audited = (await allAudit(mock)).length;
 
     const email = prefs.map((p, i) => (i === 0 ? { ...p, channels: { ...p.channels, email: true } } : p));
     expect((await rejection(mock.updateNotificationPreferences(email))).code).toBe('VALIDATION_FAILED');
@@ -897,11 +901,11 @@ describe('MockSaioApi notifications', () => {
     expect((await rejection(mock.updateNotificationPreferences([...prefs.slice(1), prefs[1]]))).code).toBe('VALIDATION_FAILED');
 
     expect((await mock.getNotificationPreferences())).toEqual(prefs);
-    expect((await mock.listAuditEvents()).length).toBe(audited);
+    expect((await allAudit(mock)).length).toBe(audited);
   });
 
   it('has nothing to deliver in the empty scenario', async () => {
-    expect(await api('empty').listNotifications()).toEqual([]);
+    expect(await allNotifications(api('empty'))).toEqual([]);
   });
 });
 
@@ -924,7 +928,7 @@ describe('MockSaioApi platform', () => {
 
   it('refuses every change to a role that cannot manage the platform, and changes nothing', async () => {
     const mock = api('team-developer');
-    const audited = (await mock.listAuditEvents()).length;
+    const audited = (await allAudit(mock)).length;
     const settings = await mock.getPlatformSettings();
     const secrets = await mock.listSecretReferences();
     const plugins = await mock.listPlugins();
@@ -940,7 +944,7 @@ describe('MockSaioApi platform', () => {
     expect(await mock.getPlatformSettings()).toEqual(settings);
     expect(await mock.listSecretReferences()).toEqual(secrets);
     expect(await mock.listPlugins()).toEqual(plugins);
-    expect((await mock.listAuditEvents()).length).toBe(audited);
+    expect((await allAudit(mock)).length).toBe(audited);
   });
 
   it('saves valid settings and audits the change', async () => {
@@ -953,7 +957,7 @@ describe('MockSaioApi platform', () => {
     });
     expect(saved.budget).toMatchObject({ max_cost_per_task: 12.5, on_threshold: 'stop' });
     expect((await mock.getPlatformSettings()).tool_policy.allowlist).toContain('api.example.com');
-    expect((await mock.listAuditEvents())[0]).toMatchObject({
+    expect((await allAudit(mock))[0]).toMatchObject({
       action: 'platform.settings_updated',
       actor: { id: 'u-admin' },
       project_id: null,
@@ -964,7 +968,7 @@ describe('MockSaioApi platform', () => {
   it('rejects invalid limits, thresholds, hosts and repeated entries without changing or auditing anything', async () => {
     const mock = api('team-admin');
     const before = await mock.getPlatformSettings();
-    const audited = (await mock.listAuditEvents()).length;
+    const audited = (await allAudit(mock)).length;
     const { budget, tool_policy } = before;
     const invalid = [
       { budget: { ...budget, max_cost_per_task: 0 } },
@@ -978,14 +982,14 @@ describe('MockSaioApi platform', () => {
     for (const patch of invalid) expect((await rejection(mock.updatePlatformSettings(patch))).code).toBe('VALIDATION_FAILED');
 
     expect(await mock.getPlatformSettings()).toEqual(before);
-    expect((await mock.listAuditEvents()).length).toBe(audited);
+    expect((await allAudit(mock)).length).toBe(audited);
   });
 
   it('adds a reference as unresolved, and refuses a pasted key, a malformed reference and a duplicate', async () => {
     const mock = api('team-admin');
     const created = await mock.createSecretReference({ reference: 'secret://providers/mistral/default', scope: 'organization' });
     expect(created).toMatchObject({ resolve_status: 'unresolved', used_by: [] });
-    expect((await mock.listAuditEvents())[0]).toMatchObject({ action: 'secret_reference.created', permission: 'secret.manage' });
+    expect((await allAudit(mock))[0]).toMatchObject({ action: 'secret_reference.created', permission: 'secret.manage' });
 
     const count = (await mock.listSecretReferences()).length;
     for (const reference of ['sk-live-abcdefghijklmnopqrstuvwxyz', 'secret://', 'providers/openai/default']) {
@@ -1008,15 +1012,15 @@ describe('MockSaioApi platform', () => {
     const after = await mock.listSecretReferences();
     expect(after.some((s) => s.id === unused.id)).toBe(false);
     expect(after.some((s) => s.id === inUse.id)).toBe(true);
-    expect((await mock.listAuditEvents())[0]).toMatchObject({ action: 'secret_reference.deleted', target: { label: unused.reference } });
+    expect((await allAudit(mock))[0]).toMatchObject({ action: 'secret_reference.deleted', target: { label: unused.reference } });
   });
 
   it('switches a plugin on and off with an audit event, and refuses one without an adapter', async () => {
     const mock = api('team-admin');
     expect((await mock.setPluginEnabled('linear', true)).enabled).toBe(true);
-    expect((await mock.listAuditEvents())[0]).toMatchObject({ action: 'plugin.enabled', target: { id: 'linear' } });
+    expect((await allAudit(mock))[0]).toMatchObject({ action: 'plugin.enabled', target: { id: 'linear' } });
     expect((await mock.setPluginEnabled('linear', false)).enabled).toBe(false);
-    expect((await mock.listAuditEvents())[0].action).toBe('plugin.disabled');
+    expect((await allAudit(mock))[0].action).toBe('plugin.disabled');
 
     expect((await rejection(mock.setPluginEnabled('slack', true))).code).toBe('CONFLICT');
     expect((await rejection(mock.setPluginEnabled('ghost', true))).code).toBe('NOT_FOUND');
@@ -1044,7 +1048,7 @@ describe('MockSaioApi platform', () => {
 });
 
 describe('MockSaioApi audit of changes', () => {
-  const latest = async (mock: MockSaioApi) => (await mock.listAuditEvents())[0];
+  const latest = async (mock: MockSaioApi) => (await allAudit(mock))[0];
 
   it('records a project and its tasks', async () => {
     const admin = api('team-admin');
@@ -1084,9 +1088,9 @@ describe('MockSaioApi audit of changes', () => {
       action: 'agent_profile.edited',
       details: [{ key: 'version', value: '2', redacted: false }],
     });
-    const count = (await admin.listAuditEvents()).length;
+    const count = (await allAudit(admin)).length;
     await admin.updateAgentProfile(created.id, { description: 'changed' });
-    expect((await admin.listAuditEvents()).length).toBe(count);
+    expect((await allAudit(admin)).length).toBe(count);
 
     const { nodes, rework_edges, settings } = await admin.getWorkflowDefinition('wf-hotfix');
     const flow = await admin.createWorkflowDefinition({ name: 'Mine', description: '', nodes, rework_edges, settings });
@@ -1111,13 +1115,212 @@ describe('MockSaioApi audit of changes', () => {
     expect(updated).toMatchObject({ action: 'provider.updated', details: [{ key: 'secret_ref_changed', value: 'true' }] });
     expect(JSON.stringify(updated)).not.toContain('rotated');
 
-    const count = (await admin.listAuditEvents()).length;
+    const count = (await allAudit(admin)).length;
     await admin.updateProvider('openai', { secret_ref: 'secret://openai/rotated' });
     await rejection(admin.updateProvider('openai', { secret_ref: 'sk-live-123' }));
-    expect((await admin.listAuditEvents()).length).toBe(count);
+    expect((await allAudit(admin)).length).toBe(count);
     const developer = api('team-developer');
-    const before = (await developer.listAuditEvents()).length;
+    const before = (await allAudit(developer)).length;
     await rejection(developer.testProvider('openai'));
-    expect((await developer.listAuditEvents()).length).toBe(before);
+    expect((await allAudit(developer)).length).toBe(before);
+  });
+});
+
+describe('MockSaioApi step 2 contract decisions', () => {
+  describe('paging and filters', () => {
+    it('pages audit events newest first without repeating or skipping one', async () => {
+      const mock = api('team-admin');
+      const all = await allAudit(mock);
+
+      const first = await mock.listAuditEvents({ limit: 5 });
+      expect(first.items).toEqual(all.slice(0, 5));
+      expect(first.next_cursor).not.toBeNull();
+
+      const pages = [first];
+      while (pages[pages.length - 1].next_cursor) {
+        pages.push(await mock.listAuditEvents({ limit: 5, cursor: pages[pages.length - 1].next_cursor! }));
+      }
+      expect(pages.flatMap((p) => p.items)).toEqual(all);
+      expect(pages[pages.length - 1].next_cursor).toBeNull();
+    });
+
+    it('keeps a page stable when newer events arrive after it was read', async () => {
+      const mock = api('team-admin');
+      const first = await mock.listAuditEvents({ limit: 5 });
+      await mock.controlWorkflowRun('r-6', 'pause');
+      const second = await mock.listAuditEvents({ limit: 5, cursor: first.next_cursor! });
+      const all = await allAudit(mock);
+      // The new event sits before the first page; the second page continues exactly where the first stopped.
+      expect(second.items).toEqual(all.slice(6, 11));
+    });
+
+    it('refuses a bad limit, a malformed cursor and a cursor reused with other filters', async () => {
+      const mock = api('team-admin');
+      expect((await rejection(mock.listAuditEvents({ limit: 0 }))).code).toBe('VALIDATION_FAILED');
+      expect((await rejection(mock.listAuditEvents({ limit: 201 }))).code).toBe('VALIDATION_FAILED');
+      expect((await rejection(mock.listAuditEvents({ cursor: 'not-a-cursor' }))).code).toBe('VALIDATION_FAILED');
+
+      const { next_cursor } = await mock.listAuditEvents({ limit: 2, result: 'success' });
+      expect(next_cursor).not.toBeNull();
+      expect((await rejection(mock.listAuditEvents({ limit: 2, result: 'denied', cursor: next_cursor! }))).code).toBe(
+        'VALIDATION_FAILED',
+      );
+      expect((await mock.listAuditEvents({ limit: 2, result: 'success', cursor: next_cursor! })).items.length).toBe(2);
+    });
+
+    it('filters audit events on the server, including search and organization-level events', async () => {
+      const mock = api('team-admin');
+      const denied = await allAudit(mock, { result: 'denied', actor_kind: 'agent' });
+      expect(denied.length).toBeGreaterThan(0);
+      expect(denied.every((e) => e.result === 'denied' && e.actor.kind === 'agent')).toBe(true);
+
+      const organization = await allAudit(mock, { project_id: ORGANIZATION });
+      expect(organization.length).toBeGreaterThan(0);
+      expect(organization.every((e) => e.project_id === null)).toBe(true);
+
+      const found = await allAudit(mock, { q: 'CREDENTIAL' });
+      expect(found.length).toBeGreaterThan(0);
+      expect(found.every((e) => e.action.includes('credential'))).toBe(true);
+
+      const run = (await allAudit(mock)).find((e) => e.workflow_run_id)!.workflow_run_id!;
+      expect((await allAudit(mock, { workflow_run_id: run })).every((e) => e.workflow_run_id === run)).toBe(true);
+    });
+
+    it('applies filters after scoping, so a filter never widens access', async () => {
+      const developer = api('team-developer');
+      expect((await developer.listAuditEvents({ project_id: 'p-cobalt' })).items).toEqual([]);
+      expect((await developer.listAuditEvents({ project_id: ORGANIZATION })).items).toEqual([]);
+      expect((await allAudit(developer, { project_id: 'p-atlas' })).length).toBeGreaterThan(0);
+    });
+
+    it('filters and pages notifications, and counts unread ignoring the filters', async () => {
+      const mock = api('team-admin');
+      const all = await allNotifications(mock);
+      const unread = all.filter((n) => !n.read_at);
+      expect(unread.length).toBeGreaterThan(0);
+
+      const page = await mock.listNotifications({ limit: 1, kind: all[0].kind });
+      expect(page.items).toHaveLength(1);
+      expect(page.unread_count).toBe(unread.length);
+
+      const onlyUnread = await allNotifications(mock, { unread: true });
+      expect(onlyUnread.map((n) => n.id)).toEqual(unread.map((n) => n.id));
+      expect((await allNotifications(mock, { project_id: ORGANIZATION })).every((n) => n.project_id === null)).toBe(true);
+
+      const { next_cursor } = await mock.listNotifications({ limit: 2 });
+      expect((await rejection(mock.listNotifications({ limit: 2, unread: true, cursor: next_cursor! }))).code).toBe(
+        'VALIDATION_FAILED',
+      );
+    });
+
+    it('marks every own notification read up to a time, leaving later ones alone', async () => {
+      const mock = api('team-admin');
+      const all = await allNotifications(mock);
+      const cut = all[2].created_at;
+      const touched = await mock.markNotifications({ all: true, up_to: cut });
+
+      const after = await allNotifications(mock);
+      const upTo = Date.parse(cut);
+      for (const n of after) {
+        const before = all.find((b) => b.id === n.id)!;
+        if (Date.parse(n.created_at) <= upTo) expect(n.read_at).not.toBeNull();
+        else expect(n.read_at).toBe(before.read_at);
+      }
+      // Only what changed is returned, and doing it again changes nothing.
+      expect(touched.every((n) => !all.find((b) => b.id === n.id)!.read_at)).toBe(true);
+      expect(await mock.markNotifications({ all: true, up_to: cut })).toEqual([]);
+    });
+
+    it('keeps the first read time when marking read again, and refuses bad ids and times', async () => {
+      const mock = api('team-admin');
+      const [first] = (await allNotifications(mock)).filter((n) => !n.read_at);
+      const [read] = await mock.markNotifications({ ids: [first.id], read: true });
+      const [again] = await mock.markNotifications({ ids: [first.id], read: true });
+      expect(again.read_at).toBe(read.read_at);
+
+      expect((await rejection(mock.markNotifications({ ids: [], read: true }))).code).toBe('VALIDATION_FAILED');
+      const many = Array.from({ length: 201 }, (_, i) => `n-${i}`);
+      expect((await rejection(mock.markNotifications({ ids: many, read: true }))).code).toBe('VALIDATION_FAILED');
+      expect((await rejection(mock.markNotifications({ all: true, up_to: 'yesterday' }))).code).toBe('VALIDATION_FAILED');
+    });
+  });
+
+  describe('approval authority', () => {
+    it('refuses a Developer who approves a gate in a run they started, and leaves it pending', async () => {
+      const mock = api('team-developer-approver');
+      const run = (await mock.listWorkflowRuns()).find((r) => r.id === 'r-2')!;
+      expect(run.started_by_user_id).toBe('u-senior');
+
+      expect((await rejection(mock.approve('ap-2'))).code).toBe('PERMISSION_DENIED');
+      expect((await mock.listApprovals()).find((a) => a.id === 'ap-2')).toMatchObject({ status: 'pending', decision_authority: null });
+    });
+
+    it('lets that Developer reject it, and records the authority the decision relied on', async () => {
+      const mock = api('team-developer-approver');
+      const rejected = await mock.reject('ap-2', 'Wrong library');
+      expect(rejected.status).toBe('rejected');
+      expect(rejected.decision_authority).toEqual({
+        organization_role: 'developer',
+        project_role: 'developer',
+        permissions: ['approval.grant'],
+      });
+    });
+
+    it('lets the same Developer approve a gate in a run somebody else started', async () => {
+      const approved = await api('team-developer-approver').approve('ap-1');
+      expect(approved.status).toBe('approved');
+      expect(approved.decision_authority?.permissions).toEqual(['approval.grant']);
+    });
+
+    it('lets an Admin approve, adding project.manage to the snapshot for a persistent grant', async () => {
+      const mock = api('team-admin');
+      expect((await mock.approve('ap-2')).decision_authority).toEqual({
+        organization_role: 'admin',
+        project_role: null,
+        permissions: ['approval.grant'],
+      });
+      expect((await mock.approve('ap-3', 'persistent')).decision_authority?.permissions).toEqual([
+        'approval.grant',
+        'project.manage',
+      ]);
+    });
+
+    it('lets a solo Owner approve a run they started', async () => {
+      const mock = api('solo');
+      const run = (await mock.listWorkflowRuns()).find((r) => r.id === 'r-s1')!;
+      expect(run.started_by_user_id).toBe('u-solo');
+      expect((await mock.approve('ap-s1')).status).toBe('approved');
+    });
+
+    it('records who started a run, and seeds one the system started', async () => {
+      const developer = api('team-developer');
+      expect((await developer.startWorkflowRun('t-a-1')).started_by_user_id).toBe('u-junior');
+      expect((await api('team-admin').listWorkflowRuns()).find((r) => r.id === 'r-9')?.started_by_user_id).toBeNull();
+    });
+  });
+
+  describe('models and transitions', () => {
+    it('reports availability, with a disabled connection and unknown listings failing closed', async () => {
+      const admin = api('team-admin');
+      const models = await admin.listModels();
+      expect(new Set(models.map((m) => m.availability))).toEqual(new Set(['available', 'unavailable', 'unknown']));
+
+      expect(models.find((m) => m.id === 'gpt-mini')?.availability).toBe('available');
+      await admin.updateProvider('openai', { enabled: false });
+      const openai = (await admin.listModels()).filter((m) => m.provider_id === 'openai');
+      expect(openai.length).toBeGreaterThan(0);
+      expect(openai.every((m) => m.availability === 'unavailable')).toBe(true);
+    });
+
+    it('links a transition to the artifact it produced, and only to one that exists', async () => {
+      const mock = api('team-admin');
+      const artifacts = new Set((await mock.listArtifacts()).map((a) => a.id));
+      const run = await mock.getWorkflowRun('r-1');
+
+      const linked = run.transitions.filter((t) => t.artifact_id !== null);
+      expect(linked.map((t) => t.new_state)).toContain('AWAITING_APPROVAL');
+      expect(linked.every((t) => artifacts.has(t.artifact_id!))).toBe(true);
+      expect(run.transitions[0].artifact_id).toBeNull();
+    });
   });
 });
