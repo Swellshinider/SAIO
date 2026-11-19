@@ -54,6 +54,7 @@
     "saving": "Guardando…"
   },
   "errors": {
+    "UNAUTHENTICATED": "Tu sesión ha terminado. Inicia sesión de nuevo.",
     "PERMISSION_DENIED": "No tienes permiso para hacer esto.",
     "NOT_FOUND": "No se encontró este elemento o ya no está disponible para ti.",
     "CONFLICT": "Este elemento cambió entretanto. Se actualizó la lista.",
@@ -151,6 +152,7 @@
     },
     "reasonLabel": "Motivo (opcional)",
     "restricted": "Tu rol no puede decidir esta aprobación. El backend lo hace cumplir; los botones solo lo reflejan.",
+    "ownRun": "Iniciaste esta ejecución, así que no puedes aprobarla tú mismo. Pide a otra persona que la apruebe o recházala.",
     "decidedBy": "Decidida por {{user}} el {{date}}.",
     "you": "tú",
     "reason": "Motivo: {{reason}}",
@@ -636,7 +638,8 @@
       "transition": "{{from}} → {{to}}",
       "system": "Motor de flujo de trabajo",
       "you": "tú",
-      "none": "Aún no hay transiciones."
+      "none": "Aún no hay transiciones.",
+      "artifact": "Ver artefacto"
     },
     "costs": {
       "heading": "Ejecuciones de agentes y costos",
@@ -1326,11 +1329,9 @@
       "price": "${{input}} de entrada / ${{output}} de salida por 1M de tokens (ejemplo)",
       "priceUnknown": "Nativo del proveedor o desconocido",
       "availability": {
-        "disabled": "Desactivado",
         "available": "Disponible",
-        "rate_limited": "Límite de tasa alcanzado",
-        "unverified": "No verificado",
-        "unavailable": "No disponible"
+        "unavailable": "No disponible",
+        "unknown": "Desconocido"
       },
       "deprecated": "Obsoleto, se retira el {{date}}",
       "current": "Actual"
@@ -1483,8 +1484,10 @@
     "caption": "Eventos de auditoría, del más reciente al más antiguo",
     "count": {
       "one": "{{count}} evento",
-      "other": "{{count}} eventos"
+      "other": "{{count}} eventos",
+      "partial": "Se muestran los {{count}} eventos más recientes"
     },
+    "loadMore": "Cargar eventos más antiguos",
     "empty": {
       "title": "Aún no se ha auditado nada",
       "body": "Los eventos aparecen aquí a medida que actúan personas, agentes y el sistema: iniciar ejecuciones, decidir aprobaciones, cambiar ajustes."
@@ -1738,10 +1741,11 @@
         "other": "{{unread}} sin leer de {{total}} notificaciones"
       },
       "shown": {
-        "one": "{{shown}} de {{total}} notificación mostrada",
-        "other": "{{shown}} de {{total}} notificaciones mostradas"
+        "one": "{{shown}} notificación mostrada, {{unread}} sin leer en total",
+        "other": "{{shown}} notificaciones mostradas, {{unread}} sin leer en total"
       }
     },
+    "loadMore": "Cargar notificaciones más antiguas",
     "kinds": {
       "approval_required": {
         "name": "Aprobación requerida",

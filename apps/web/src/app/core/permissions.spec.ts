@@ -1,5 +1,5 @@
 import { buildScenario } from './mock/scenarios';
-import { effectiveRole, hasPermission } from './permissions';
+import { effectiveRole, hasPermission, isSelfApproval } from './permissions';
 import { ScenarioId } from './saio-api';
 
 const session = (id: ScenarioId) => buildScenario(id).session;
@@ -55,5 +55,23 @@ describe('hasPermission (UI gating only)', () => {
     expect(effectiveRole(session('team-reviewer'), 'p-atlas')).toBe('reviewer');
     expect(effectiveRole(session('team-reviewer'), 'p-beacon')).toBeNull();
     expect(effectiveRole(session('team-admin'), 'p-cobalt')).toBe('admin');
+  });
+});
+
+describe('isSelfApproval', () => {
+  const own = (s: ReturnType<typeof session>) => ({ project_id: 'p-atlas', started_by_user_id: s.user.id });
+
+  it('flags a Developer approving a run they started', () => {
+    const dev = session('team-developer-approver');
+    expect(isSelfApproval(dev, own(dev))).toBe(true);
+    expect(isSelfApproval(dev, { project_id: 'p-atlas', started_by_user_id: 'someone-else' })).toBe(false);
+    expect(isSelfApproval(dev, { project_id: 'p-atlas', started_by_user_id: null })).toBe(false);
+  });
+
+  it('lets Owners and Admins approve their own runs', () => {
+    for (const id of ['solo', 'team-admin'] as const) {
+      const s = session(id);
+      expect(isSelfApproval(s, { project_id: 'p-atlas', started_by_user_id: s.user.id })).toBe(false);
+    }
   });
 });

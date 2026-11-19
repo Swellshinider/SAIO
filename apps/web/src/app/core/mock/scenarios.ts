@@ -25,6 +25,7 @@ import {
   Project,
   Provider,
   ProjectMember,
+  ProjectRole,
   ProjectMemberDetail,
   ProviderAuthMethod,
   Repository,
@@ -136,7 +137,7 @@ const SOLO_PROJECTS: Project[] = [project('p-solo', 'Side project', 'My own repo
 function member(
   user_id: string,
   project_id: string,
-  role: Role,
+  role: ProjectRole,
   approval_grant_enabled = false,
 ): ProjectMember {
   return { user_id, project_id, role, approval_grant_enabled };
@@ -161,15 +162,27 @@ const MEMBERSHIPS: Record<string, ProjectMember[]> = {
 
 function detail(m: ProjectMember): ProjectMemberDetail {
   const known = Object.values(USERS).find((u) => u.id === m.user_id);
-  return { ...m, display_name: known?.display_name ?? m.user_id };
+  return { ...m, display_name: known?.display_name ?? m.user_id, organization_role: known?.role ?? m.role };
+}
+
+/** An Owner or Admin reaches the project through the organization, so they hold no project role. */
+function orgWide(u: User, project_id: string): ProjectMemberDetail {
+  return {
+    project_id,
+    user_id: u.id,
+    role: null,
+    approval_grant_enabled: false,
+    display_name: u.display_name,
+    organization_role: u.role,
+  };
 }
 
 // Owners and Admins reach every project, so they are listed on each one.
 const TEAM_MEMBERS: ProjectMemberDetail[] = [
-  ...TEAM_PROJECTS.flatMap((p) => [USERS.owner, USERS.admin].map((u) => detail(member(u.id, p.id, u.role)))),
+  ...TEAM_PROJECTS.flatMap((p) => [USERS.owner, USERS.admin].map((u) => orgWide(u, p.id))),
   ...Object.values(MEMBERSHIPS).flat().map(detail),
 ];
-const SOLO_MEMBERS: ProjectMemberDetail[] = [detail(member(USERS.solo.id, 'p-solo', 'owner'))];
+const SOLO_MEMBERS: ProjectMemberDetail[] = [orgWide(USERS.solo, 'p-solo')];
 
 function orgMember(u: User, joined_at: Iso8601): OrganizationMemberRecord {
   return { user_id: u.id, display_name: u.display_name, email: u.email, role: u.role, joined_at };
@@ -232,6 +245,7 @@ function approval(org: Organization, seed: ApprovalSeed, minute: number): Approv
     decided_at: null,
     decision_reason: null,
     granted_persistence: null,
+    decision_authority: null,
     ...seed,
   };
 }
@@ -472,7 +486,17 @@ interface RunOptions {
   from?: WorkflowState;
   reason?: string;
   failure?: Omit<WorkflowFailure, 'correlation_id'>;
+  /** Who started the run: a user id, or `null` when the system did. Defaults to the organization's owner. */
+  started_by?: string | null;
 }
+
+/** The artifact a transition into each state produced, when the run has it (architecture.md#states). */
+const TRANSITION_ARTIFACT: Partial<Record<WorkflowState, { node: string; schema: string }>> = {
+  TRIAGED: { node: 'triage', schema: 'triage_report.v1' },
+  EXPLORING: { node: 'orchestrate', schema: 'orchestrator_decision.v1' },
+  AWAITING_APPROVAL: { node: 'plan', schema: 'implementation_plan.v1' },
+  TESTING: { node: 'integrate', schema: 'integration_report.v1' },
+};
 
 export function run(
   org: Organization,
@@ -486,10 +510,11 @@ export function run(
   if (options.from) steps.push(state);
   const at = (i: number) =>
     new Date(Date.parse(STARTED) + i * 180_000).toISOString().replace('.000Z', 'Z');
-  const starter = org.id === SOLO_ORG.id ? USERS.solo.id : USERS.owner.id;
+  const owner = org.id === SOLO_ORG.id ? USERS.solo.id : USERS.owner.id;
+  const starter = options.started_by === undefined ? owner : options.started_by;
 
   const transitions: WorkflowTransition[] = steps.map((new_state, i) => {
-    const byUser = i === 0 || new_state === 'PAUSED';
+    const byUser = starter !== null && (i === 0 || new_state === 'PAUSED');
     return {
       previous_state: steps[i - 1] ?? null,
       new_state,
@@ -497,6 +522,7 @@ export function run(
       actor: byUser ? { kind: 'user', id: starter } : { kind: 'system', id: 'workflow-engine' },
       reason: i === steps.length - 1 ? (options.reason ?? null) : null,
       agent_run_id: null,
+      artifact_id: null,
       correlation_id: `corr-${id}-${i}`,
     };
   });
@@ -559,6 +585,13 @@ export function run(
     ];
   });
 
+  // Link a transition to its artifact only when the run really has it, so the id always resolves.
+  for (const t of transitions) {
+    const source = TRANSITION_ARTIFACT[t.new_state];
+    const produced = source && agent_runs.find((r) => r.node_id === source.node && r.artifacts.some((a) => a.schema === source.schema));
+    if (source && produced) t.artifact_id = `art-${produced.id}-${source.schema}-v${produced.attempt}`;
+  }
+
   return {
     id,
     organization_id: org.id,
@@ -566,6 +599,7 @@ export function run(
     task_id: `t-${id}`,
     workflow_definition_id: 'wf-software-change',
     workflow_definition_version: 3,
+    started_by_user_id: starter,
     state,
     started_at: STARTED,
     updated_at: at(steps.length - 1),
@@ -639,12 +673,14 @@ const TEAM_APPROVALS: Approval[] = [
     permission_scope: 'git.commit on task/*', risk_level: 'low', persistence: 'one_time',
     status: 'approved', decided_by_user_id: USERS.admin.id,
     decided_at: '2026-10-05T09:05:00Z', decision_reason: null, granted_persistence: 'one_time',
+    decision_authority: { organization_role: 'admin', project_role: null, permissions: ['approval.grant'] },
   }, 2),
 ];
 
 const TEAM_RUNS: WorkflowRunDetail[] = [
   run(TEAM_ORG, 'r-1', 'p-atlas', 'AWAITING_APPROVAL'),
-  run(TEAM_ORG, 'r-2', 'p-atlas', 'AWAITING_APPROVAL'),
+  // Started by the senior developer: with the approval switch on, they still cannot approve their own gate (ap-2).
+  run(TEAM_ORG, 'r-2', 'p-atlas', 'AWAITING_APPROVAL', { started_by: USERS.seniorDev.id }),
   run(TEAM_ORG, 'r-3', 'p-beacon', 'AWAITING_APPROVAL'),
   run(TEAM_ORG, 'r-4', 'p-cobalt', 'AWAITING_APPROVAL'),
   run(TEAM_ORG, 'r-5', 'p-atlas', 'AWAITING_APPROVAL'),
@@ -669,7 +705,8 @@ const TEAM_RUNS: WorkflowRunDetail[] = [
       node_id: 'tests',
     },
   }),
-  run(TEAM_ORG, 'r-9', 'p-cobalt', 'COMPLETED'),
+  // Started by the system (a scheduled run), so nobody is its starter.
+  run(TEAM_ORG, 'r-9', 'p-cobalt', 'COMPLETED', { started_by: null }),
   run(TEAM_ORG, 'r-10', 'p-beacon', 'FAILED', {
     from: 'INTEGRATING',
     reason: 'The worker branches do not merge cleanly.',
@@ -1114,8 +1151,10 @@ const CAPS = { tools: true, structured_output: true, images: true, reasoning: fa
 
 function models(): Model[] {
   const api = (id: string, provider_id: string, provider_model_id: string, context_limit: number, pricing: Model['pricing'],
-    capabilities: Partial<Model['capabilities']> = {}, retires_at: string | null = null): Model =>
-    ({ id, provider_id, provider_model_id, context_limit, capabilities: { ...CAPS, ...capabilities }, pricing, retires_at });
+    capabilities: Partial<Model['capabilities']> = {}, retires_at: string | null = null,
+    availability: Model['availability'] = 'available'): Model =>
+    ({ id, provider_id, provider_model_id, context_limit, capabilities: { ...CAPS, ...capabilities }, pricing, retires_at,
+      availability });
   const price = (input_per_mtok: number, output_per_mtok: number) => ({ input_per_mtok, output_per_mtok });
   return [
     api('gpt-mini', 'openai', 'gpt-mini-2026-08', 1_000_000, price(0.4, 1.6)),
@@ -1126,10 +1165,12 @@ function models(): Model[] {
     api('claude-sonnet', 'anthropic', 'claude-sonnet-2026-07', 200_000, price(3, 15), { reasoning: true }),
     // A native client reports no prices, so the UI shows usage as provider-native or unknown.
     api('claude-opus', 'claude-code', 'opus (client alias)', 200_000, null, { structured_output: false, reasoning: true }),
+    // The client's model list could not be read, so routing cannot rely on this alias (fails closed).
     api('claude-sonnet', 'claude-code', 'sonnet (client alias)', 200_000, null,
-      { structured_output: false, reasoning: true }, '2027-01-15T00:00:00Z'),
+      { structured_output: false, reasoning: true }, '2027-01-15T00:00:00Z', 'unknown'),
+    // The connection is misconfigured, so none of its models can be used.
     api('codex-default', 'codex', 'client default', 400_000, null,
-      { structured_output: false, images: false, reasoning: true }),
+      { structured_output: false, images: false, reasoning: true }, null, 'unavailable'),
   ];
 }
 

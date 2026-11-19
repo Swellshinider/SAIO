@@ -4,7 +4,7 @@ import { Component, ResourceStatus, computed, inject, resource, signal } from '@
 import { toSignal } from '@angular/core/rxjs-interop';
 import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
 import { ApiError, Approval, ApprovalStatus, asApiError } from '../../core/models';
-import { hasPermission } from '../../core/permissions';
+import { hasPermission, isSelfApproval } from '../../core/permissions';
 import { SaioApi } from '../../core/saio-api';
 
 type ViewState = 'loading' | 'error' | 'empty' | 'ready';
@@ -71,7 +71,17 @@ export class Approvals {
 
   /** UI gating only: a policy scope also needs `project.manage`, which only Owners and Admins hold. */
   protected canGrantScope(approval: Approval): boolean {
-    return this.canDecide(approval) && hasPermission(this.session.value()!, 'project.manage', approval.project_id);
+    return this.canApprove(approval) && hasPermission(this.session.value()!, 'project.manage', approval.project_id);
+  }
+
+  /** A Developer cannot approve a gate in a run they started. They may still reject it. UI gating only. */
+  protected isOwnRun(approval: Approval): boolean {
+    const run = this.runs.hasValue() ? this.runs.value().find((r) => r.id === approval.workflow_run_id) : undefined;
+    return this.session.hasValue() && !!run && isSelfApproval(this.session.value(), run);
+  }
+
+  protected canApprove(approval: Approval): boolean {
+    return this.canDecide(approval) && !this.isOwnRun(approval);
   }
 
   protected projectName(id: string): string {

@@ -207,7 +207,7 @@
               <tbody>
                 @for (row of modelRows(); track row.provider.id + row.model.id) {
                   @let m = row.model;
-                  @let a = availability(row.provider);
+                  @let a = modelAvailability[m.availability];
                   <tr>
                     <th scope="row" [attr.data-label]="'providers.models.columns.id' | transloco"><code>{{ m.id }}</code></th>
                     <td [attr.data-label]="'providers.models.columns.provider' | transloco">
@@ -247,7 +247,7 @@
                     <td [attr.data-label]="'providers.models.columns.availability' | transloco">
                       <span class="badge badge--{{ a.tone }}">
                         <svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path [attr.d]="a.icon" /></svg>
-                        {{ 'providers.models.availability.' + a.key | transloco }}
+                        {{ 'providers.models.availability.' + m.availability | transloco }}
                       </span>
                     </td>
                     <td [attr.data-label]="'providers.models.columns.lifecycle' | transloco">

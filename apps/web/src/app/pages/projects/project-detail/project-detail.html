@@ -157,8 +157,8 @@
                   <span class="who__id mono muted">{{ m.user_id }}</span>
                 </th>
                 <td role="cell" [attr.data-label]="'projects.detail.members.role' | transloco">
-                  <span class="badge" [class.badge--neutral]="m.role !== 'owner' && m.role !== 'admin'">
-                    {{ 'roles.' + m.role | transloco }}
+                  <span class="badge" [class.badge--neutral]="m.role !== null">
+                    {{ 'roles.' + (m.role ?? m.organization_role) | transloco }}
                   </span>
                 </td>
                 <td role="cell" [attr.data-label]="'projects.detail.members.canApprove' | transloco">
@@ -178,7 +178,7 @@
                         {{ (m.approval_grant_enabled ? 'projects.detail.members.on' : 'projects.detail.members.off') | transloco }}
                       </span>
                     </button>
-                  } @else if (m.role === 'owner' && myRole() === 'admin') {
+                  } @else if (m.organization_role === 'owner' && myRole() === 'admin') {
                     <div class="stack">
                       <button
                         type="button"
@@ -199,7 +199,7 @@
                         {{ 'projects.detail.members.ownerLocked' | transloco }}
                       </span>
                     </div>
-                  } @else if (m.role === 'owner' || m.role === 'admin') {
+                  } @else if (m.role === null) {
                     <span>{{ 'projects.detail.members.always' | transloco }}</span>
                   } @else {
                     <span class="muted">{{ 'projects.detail.members.no' | transloco }}</span>

@@ -54,6 +54,7 @@
     "saving": "Saving…"
   },
   "errors": {
+    "UNAUTHENTICATED": "Your session has ended. Sign in again.",
     "PERMISSION_DENIED": "You are not allowed to do this.",
     "NOT_FOUND": "This item was not found or is no longer available to you.",
     "CONFLICT": "This item changed in the meantime. The list was refreshed.",
@@ -151,6 +152,7 @@
     },
     "reasonLabel": "Reason (optional)",
     "restricted": "Your role cannot decide this approval. The backend enforces this; the buttons only reflect it.",
+    "ownRun": "You started this run, so you cannot approve it yourself. Ask someone else to approve it, or reject it.",
     "decidedBy": "Decided by {{user}} on {{date}}.",
     "you": "you",
     "reason": "Reason: {{reason}}",
@@ -636,7 +638,8 @@
       "transition": "{{from}} → {{to}}",
       "system": "Workflow engine",
       "you": "you",
-      "none": "No transitions yet."
+      "none": "No transitions yet.",
+      "artifact": "View artifact"
     },
     "costs": {
       "heading": "Agent runs and costs",
@@ -1326,11 +1329,9 @@
       "price": "${{input}} in / ${{output}} out per 1M tokens (sample)",
       "priceUnknown": "Provider-native or unknown",
       "availability": {
-        "disabled": "Disabled",
         "available": "Available",
-        "rate_limited": "Rate limited",
-        "unverified": "Not verified",
-        "unavailable": "Unavailable"
+        "unavailable": "Unavailable",
+        "unknown": "Unknown"
       },
       "deprecated": "Deprecated, retires {{date}}",
       "current": "Current"
@@ -1483,8 +1484,10 @@
     "caption": "Audit events, newest first",
     "count": {
       "one": "{{count}} event",
-      "other": "{{count}} events"
+      "other": "{{count}} events",
+      "partial": "Newest {{count}} events shown"
     },
+    "loadMore": "Load older events",
     "empty": {
       "title": "Nothing has been audited yet",
       "body": "Events appear here as people, agents and the system act: starting runs, deciding approvals, changing settings."
@@ -1738,10 +1741,11 @@
         "other": "{{unread}} unread of {{total}} notifications"
       },
       "shown": {
-        "one": "{{shown}} of {{total}} notification shown",
-        "other": "{{shown}} of {{total}} notifications shown"
+        "one": "{{shown}} notification shown, {{unread}} unread in total",
+        "other": "{{shown}} notifications shown, {{unread}} unread in total"
       }
     },
+    "loadMore": "Load older notifications",
     "kinds": {
       "approval_required": {
         "name": "Approval required",

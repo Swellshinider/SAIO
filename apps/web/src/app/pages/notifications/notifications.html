@@ -82,8 +82,8 @@
             (keydown)="moveTab($event)"
           >
             {{ 'notifications.tabs.' + t | transloco }}
-            @if (t === 'inbox' && unreadAll().length > 0) {
-              <span class="badge">{{ 'notifications.tabs.unread' | transloco: { count: unreadAll().length } }}</span>
+            @if (t === 'inbox' && unreadTotal() > 0) {
+              <span class="badge">{{ 'notifications.tabs.unread' | transloco: { count: unreadTotal() } }}</span>
             }
           </button>
         }
@@ -132,20 +132,20 @@
                 </button>
                 <div class="toolbar__end">
                   <p class="count" role="status">
-                    @if (rows().length === all().length) {
-                      {{ 'notifications.count.all.' + (all().length === 1 ? 'one' : 'other') | transloco: { unread: unreadAll().length, total: all().length } }}
+                    @if (!filtered() && !hasMore()) {
+                      {{ 'notifications.count.all.' + (rows().length === 1 ? 'one' : 'other') | transloco: { unread: unreadTotal(), total: rows().length } }}
                     } @else {
-                      {{ 'notifications.count.shown.' + (all().length === 1 ? 'one' : 'other') | transloco: { shown: rows().length, total: all().length } }}
+                      {{ 'notifications.count.shown.' + (rows().length === 1 ? 'one' : 'other') | transloco: { shown: rows().length, unread: unreadTotal() } }}
                     }
                   </p>
-                  <button type="button" class="saio-button" [disabled]="unreadAll().length === 0 || busy()" (click)="markAllRead()">
+                  <button type="button" class="saio-button" [disabled]="unreadTotal() === 0 || busy()" (click)="markAllRead()">
                     <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path [attr.d]="icons.check" /></svg>
                     {{ 'notifications.markAllRead' | transloco }}
                   </button>
                 </div>
               </div>
 
-              @if (all().length === 0) {
+              @if (rows().length === 0 && !filtered()) {
                 <div class="state">
                   <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path [attr.d]="icons.check" /></svg>
                   <h2>{{ 'notifications.empty.title' | transloco }}</h2>
@@ -223,6 +223,11 @@
                       }
                     </ul>
                   </section>
+                }
+                @if (hasMore()) {
+                  <button type="button" class="saio-button" [disabled]="loadingMore()" (click)="loadMore()">
+                    {{ (loadingMore() ? 'common.loading' : 'notifications.loadMore') | transloco }}
+                  </button>
                 }
               }
             </section>

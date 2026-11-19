@@ -4,7 +4,13 @@
 
 export type Role = 'owner' | 'admin' | 'developer' | 'reviewer' | 'viewer';
 export const ROLES: readonly Role[] = ['owner', 'admin', 'developer', 'reviewer', 'viewer'];
+/** Roles a project membership can hold. Owner and Admin are organization roles that reach every project. */
+export type ProjectRole = 'developer' | 'reviewer' | 'viewer';
+export const PROJECT_ROLES: readonly ProjectRole[] = ['developer', 'reviewer', 'viewer'];
 export type Iso8601 = string;
+
+/** The `project_id` filter value that selects organization-level items (`project_id` null). */
+export const ORGANIZATION = 'organization';
 
 export interface Organization {
   id: string;
@@ -74,14 +80,19 @@ export interface ProjectMember {
   project_id: string;
   user_id: string;
   /** Project-scoped role. */
-  role: Role;
+  role: ProjectRole;
   /** Per-member `approval.grant` switch for Developers (security.md#roles-and-permissions). */
   approval_grant_enabled: boolean;
 }
 
-/** A member as listed by GET /projects/{id}/members, with the name the UI shows. */
-export interface ProjectMemberDetail extends ProjectMember {
+/**
+ * A member as listed by GET /projects/{id}/members, with the name the UI shows. An Owner or Admin
+ * reaches the project through the organization and has no project role (`role` null).
+ */
+export interface ProjectMemberDetail extends Omit<ProjectMember, 'role'> {
   display_name: string;
+  role: ProjectRole | null;
+  organization_role: Role;
 }
 
 /** Fields a person sets when creating a project. */
@@ -272,7 +283,11 @@ export interface Model {
   pricing: { input_per_mtok: number; output_per_mtok: number } | null;
   /** Set when the provider has announced the model's retirement. */
   retires_at: Iso8601 | null;
+  /** From the provider's model listing and connection status. Routing selects only `available` models. */
+  availability: ModelAvailability;
 }
+
+export type ModelAvailability = 'available' | 'unavailable' | 'unknown';
 
 export type FlowNodeKind =
   | 'agent'
@@ -400,6 +415,8 @@ export interface WorkflowRun {
   task_id: string;
   workflow_definition_id: string;
   workflow_definition_version: number;
+  /** The person who started the run, `null` when the system did. Drives the no-self-approval rule. */
+  started_by_user_id: string | null;
   state: WorkflowState;
   started_at: Iso8601;
   updated_at: Iso8601;
@@ -500,6 +517,8 @@ export interface WorkflowTransition {
   actor: { kind: 'user' | 'agent' | 'system'; id: string };
   reason: string | null;
   agent_run_id: string | null;
+  /** The artifact version the transition produced or was decided on, `null` when none. */
+  artifact_id: string | null;
   correlation_id: string;
 }
 
@@ -589,6 +608,15 @@ export interface Approval {
   decision_reason: string | null;
   /** What an approval granted: once, or as a policy scope. `null` until decided, and when rejected. */
   granted_persistence: 'one_time' | 'persistent' | null;
+  /** Snapshot of the authority the decision relied on. `null` while pending; a later role change never rewrites it. */
+  decision_authority: DecisionAuthority | null;
+}
+
+export interface DecisionAuthority {
+  organization_role: Role;
+  project_role: ProjectRole | null;
+  /** `approval.grant`, plus `project.manage` for a persistent grant. */
+  permissions: string[];
 }
 
 /** architecture.md#artifacts-and-contracts. Immutable once finalized: a correction is a new version in the same lineage. */
@@ -784,8 +812,54 @@ export interface HealthCheck {
   detail: string;
 }
 
+/** Keyset page: `next_cursor` is `null` on the last page (contracts.md#paging-and-filters-audit-and-notifications). */
+export interface Page<T> {
+  items: T[];
+  next_cursor: string | null;
+}
+
+export interface PageQuery {
+  /** 1 to 200, default 50. */
+  limit?: number;
+  /** Opaque, bound to the filters it was issued with. */
+  cursor?: string;
+}
+
+/** `project_id` may be `ORGANIZATION`. `q` is a case-insensitive substring over action, actor, target and id. */
+export interface AuditQuery extends PageQuery {
+  project_id?: string;
+  actor_kind?: AuditActorKind;
+  actor_id?: string;
+  action?: string;
+  result?: AuditResult;
+  target_kind?: string;
+  target_id?: string;
+  task_id?: string;
+  workflow_run_id?: string;
+  correlation_id?: string;
+  occurred_after?: Iso8601;
+  occurred_before?: Iso8601;
+  q?: string;
+}
+
+/** `project_id` may be `ORGANIZATION`. */
+export interface NotificationQuery extends PageQuery {
+  unread?: boolean;
+  kind?: NotificationKind;
+  project_id?: string;
+}
+
+/** `unread_count` is every unread notification the actor can read, ignoring the filters. */
+export interface NotificationPage extends Page<Notification> {
+  unread_count: number;
+}
+
+/** Either explicit ids (1 to 200, all or nothing) or every own notification created at or before `up_to`. */
+export type NotificationReadChange = { ids: string[]; read: boolean } | { all: true; up_to: Iso8601 };
+
 /** Failure categories from architecture.md#failure-and-recovery plus API-level codes. */
 export type ApiErrorCode =
+  | 'UNAUTHENTICATED'
   | 'PERMISSION_DENIED'
   | 'NOT_FOUND'
   | 'CONFLICT'

@@ -5,7 +5,7 @@ import { Notification } from '../../core/models';
 import { SaioApi, ScenarioId } from '../../core/saio-api';
 import { UnreadNotifications } from '../../core/unread-notifications';
 import { provideTestTransloco } from '../../../testing/transloco';
-import { button, provideMockApi, root, text, until } from '../../../testing/page';
+import { allNotifications, button, provideMockApi, root, text, until } from '../../../testing/page';
 import { Notifications } from './notifications';
 import { groupByDay, relativeTime, targetLink } from './notifications-view';
 
@@ -16,13 +16,19 @@ interface Inputs {
   unread?: string;
 }
 
-function setup(scenario: ScenarioId, inputs: Inputs = {}): ComponentFixture<Notifications> {
+/** `pageSize` makes the server answer with small pages, so paging shows up without hundreds of fixtures. */
+function setup(scenario: ScenarioId, inputs: Inputs = {}, pageSize?: number): ComponentFixture<Notifications> {
   TestBed.configureTestingModule({
     imports: [Notifications],
     providers: [provideRouter([{ path: '**', children: [] }]), provideTestTransloco(), provideMockApi(scenario)],
   });
   const fixture = TestBed.createComponent(Notifications);
   for (const [name, value] of Object.entries(inputs)) fixture.componentRef.setInput(name, value);
+  if (pageSize) {
+    const api = TestBed.inject(SaioApi);
+    const real = api.listNotifications.bind(api);
+    vi.spyOn(api, 'listNotifications').mockImplementation((query) => real({ ...query, limit: pageSize }));
+  }
   fixture.detectChanges();
   return fixture;
 }
@@ -68,7 +74,7 @@ describe('Notifications page', () => {
     const fixture = setup('team-admin');
     await ready(fixture);
     const api = TestBed.inject(SaioApi);
-    const all = await api.listNotifications();
+    const all = await allNotifications(api);
 
     expect(rows(fixture).length).toBe(all.length);
     expect(groups(fixture).length).toBeGreaterThan(1);
@@ -91,7 +97,7 @@ describe('Notifications page', () => {
     const fixture = setup('team-admin', { kind: 'approval_required' });
     await ready(fixture);
     expect(rows(fixture).every((r) => r.querySelector('.badge')?.textContent?.includes('Approval required'))).toBe(true);
-    expect(text(fixture)).toMatch(/\d+ of \d+ notifications? shown/);
+    expect(text(fixture)).toMatch(/\d+ notifications? shown, \d+ unread in total/);
 
     fixture.componentRef.setInput('kind', undefined);
     fixture.componentRef.setInput('unread', 'true');
@@ -111,10 +117,10 @@ describe('Notifications page', () => {
   });
 
   it('filters by project and by organization-level alerts', async () => {
-    const fixture = setup('team-admin', { project: 'org' });
+    const fixture = setup('team-admin', { project: 'organization' });
     await ready(fixture);
     expect(rows(fixture).every((r) => r.querySelector('.nmeta')?.textContent?.includes('Organization'))).toBe(true);
-    const all = await TestBed.inject(SaioApi).listNotifications();
+    const all = await allNotifications(TestBed.inject(SaioApi));
     expect(rows(fixture).length).toBe(all.filter((n) => n.project_id === null).length);
   });
 
@@ -169,6 +175,49 @@ describe('Notifications page', () => {
     fixture.componentRef.setInput('unread', 'true');
     await until(fixture, () => expect(text(fixture)).toContain('There are no unread notifications'));
     expect(button(fixture, 'Show all notifications')).toBeTruthy();
+  });
+
+  it('marks all read as of the moment the inbox was loaded, not by listing ids', async () => {
+    const fixture = setup('team-admin');
+    await ready(fixture);
+    const mark = vi.spyOn(TestBed.inject(SaioApi), 'markNotifications');
+
+    button(fixture, 'Mark all read').click();
+    await until(fixture, () => expect(unreadRows(fixture).length).toBe(0));
+    expect(mark).toHaveBeenCalledTimes(1);
+    expect(mark.mock.calls[0][0]).toEqual({ all: true, up_to: expect.any(String) });
+  });
+
+  it('loads older notifications on demand and keeps them when one is marked', async () => {
+    const fixture = setup('team-admin', {}, 3);
+    await ready(fixture);
+    expect(rows(fixture).length).toBe(3);
+    expect(text(fixture)).toMatch(/3 notifications shown, \d+ unread in total/);
+
+    const total = (await allNotifications(TestBed.inject(SaioApi))).length;
+    expect(total).toBeGreaterThan(6);
+    button(fixture, 'Load older notifications').click();
+    await until(fixture, () => expect(rows(fixture).length).toBe(6));
+
+    // Marking one does not throw the loaded pages away.
+    toggleOf(rows(fixture)[0]).click();
+    await until(fixture, () => expect(text(fixture)).toContain('marked as'));
+    expect(rows(fixture).length).toBe(6);
+
+    while (rows(fixture).length < total) {
+      const shown = rows(fixture).length;
+      button(fixture, 'Load older notifications').click();
+      await until(fixture, () => expect(rows(fixture).length).toBeGreaterThan(shown));
+    }
+    expect(button(fixture, 'Load older notifications')).toBeUndefined();
+  });
+
+  it('takes the unread total from the server, whatever the filters show', async () => {
+    const fixture = setup('team-admin', { kind: 'merge_conflict' });
+    await ready(fixture);
+    const unread = (await allNotifications(TestBed.inject(SaioApi))).filter((n) => !n.read_at).length;
+    expect(text(fixture)).toContain(`${unread} unread in total`);
+    expect(root(fixture).querySelector('[role="tab"] .badge')?.textContent).toContain(String(unread));
   });
 
   it('opens the source of a notification and marks it read on the way', async () => {
@@ -241,7 +290,7 @@ describe('Notifications page', () => {
       await untilPreferences(fixture);
       const service = await unreadService(fixture);
       const api = TestBed.inject(SaioApi);
-      const all = await api.listNotifications();
+      const all = await allNotifications(api);
       const hidden = all.filter((n) => n.kind === 'approval_required');
       expect(hidden.length).toBeGreaterThan(0);
 
@@ -272,7 +321,7 @@ describe('Notifications page', () => {
       const viewer = setup('team-viewer');
       await until(viewer, () => expect(text(viewer)).toContain('As Viewer you can read'));
       const api = TestBed.inject(SaioApi);
-      const own: Notification[] = await api.listNotifications();
+      const own: Notification[] = await allNotifications(api);
       expect(own.every((n) => n.project_id !== null)).toBe(true);
       expect(rows(viewer).length).toBe(own.length);
       expect(rows(viewer).length).toBeLessThan(adminCount);

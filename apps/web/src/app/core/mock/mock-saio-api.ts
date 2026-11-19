@@ -9,6 +9,7 @@ import {
   ArtifactDetail,
   ApiError,
   AuditEvent,
+  AuditQuery,
   ApiErrorCode,
   BUDGET_ACTIONS,
   ESCALATIONS,
@@ -19,8 +20,14 @@ import {
   Notification,
   NOTIFICATION_CHANNELS,
   NOTIFICATION_KINDS,
+  NotificationPage,
   NotificationPreference,
+  NotificationQuery,
+  NotificationReadChange,
+  ORGANIZATION,
   OrganizationMember,
+  Page,
+  PageQuery,
   PlatformSettings,
   PlatformSettingsPatch,
   Plugin,
@@ -49,7 +56,7 @@ import {
   WorkflowState,
 } from '../models';
 import { hasErrors, validateFlow } from '../flow/flow-validation';
-import { hasPermission } from '../permissions';
+import { hasPermission, isSelfApproval } from '../permissions';
 import { SaioApi, ScenarioId, SimulationInfo } from '../saio-api';
 import { approvalDecided, grantChanged } from './audit';
 import { SCRIPTED_HEALTH } from './platform';
@@ -123,6 +130,48 @@ function validSettings(patch: PlatformSettingsPatch): boolean {
   return budget && policy;
 }
 
+const DEFAULT_PAGE_SIZE = 50;
+const MAX_PAGE_SIZE = 200;
+
+/**
+ * Keyset paging over a newest-first (time, id) order. `items` are already scoped and filtered. The cursor is opaque to
+ * callers: it carries the position and the filters it was issued with, so reusing it with other filters, or a malformed
+ * one, answers VALIDATION_FAILED.
+ */
+function paginate<T extends { id: string }>(
+  items: T[],
+  time: (item: T) => string,
+  { limit = DEFAULT_PAGE_SIZE, cursor, ...filters }: PageQuery & object,
+): Page<T> {
+  if (!Number.isInteger(limit) || limit < 1 || limit > MAX_PAGE_SIZE) throw apiError('VALIDATION_FAILED');
+
+  const key = JSON.stringify(Object.entries(filters).filter(([, v]) => v !== undefined).sort(([a], [b]) => a.localeCompare(b)));
+  let after: { t: string; i: string } | null = null;
+  if (cursor !== undefined) {
+    try {
+      const parsed = JSON.parse(atob(cursor)) as { f: string; t: string; i: string };
+      if (parsed.f !== key || typeof parsed.t !== 'string' || typeof parsed.i !== 'string') throw new Error('cursor');
+      after = parsed;
+    } catch {
+      throw apiError('VALIDATION_FAILED');
+    }
+  }
+
+  const newestFirst = (a: T, b: T) => time(b).localeCompare(time(a)) || b.id.localeCompare(a.id);
+  const older = (item: T) => !after || time(item) < after.t || (time(item) === after.t && item.id < after.i);
+  const rest = [...items].sort(newestFirst).filter(older);
+  const page = rest.slice(0, limit);
+  const last = page[page.length - 1];
+  return {
+    items: structuredClone(page),
+    next_cursor: rest.length > limit ? btoa(JSON.stringify({ f: key, t: time(last), i: last.id })) : null,
+  };
+}
+
+/** `project_id` filter: `ORGANIZATION` selects organization-level items. */
+const inProject = (itemProject: string | null, filter: string | undefined): boolean =>
+  filter === undefined || (filter === ORGANIZATION ? itemProject === null : itemProject === filter);
+
 function toSummary(r: WorkflowRunDetail): WorkflowRun {
   return {
     id: r.id,
@@ -131,6 +180,7 @@ function toSummary(r: WorkflowRunDetail): WorkflowRun {
     task_id: r.task_id,
     workflow_definition_id: r.workflow_definition_id,
     workflow_definition_version: r.workflow_definition_version,
+    started_by_user_id: r.started_by_user_id,
     state: r.state,
     started_at: r.started_at,
     updated_at: r.updated_at,
@@ -339,7 +389,15 @@ export class MockSaioApi extends SaioApi {
   }
 
   listModels(): Promise<Model[]> {
-    return this.respond(() => structuredClone(this.data.models));
+    return this.respond(() => {
+      const now = Date.now();
+      // Routing selects only `available` models, so a disabled connection or a retired model is never one.
+      return structuredClone(this.data.models).map((m): Model => {
+        const disabled = this.data.providers.some((p) => p.id === m.provider_id && !p.enabled);
+        const retired = m.retires_at !== null && Date.parse(m.retires_at) <= now;
+        return disabled || retired ? { ...m, availability: 'unavailable' } : m;
+      });
+    });
   }
 
   listProjects(): Promise<Project[]> {
@@ -367,7 +425,9 @@ export class MockSaioApi extends SaioApi {
       this.data.members.push({
         project_id: created.id,
         user_id: session.user.id,
-        role: session.user.role,
+        // Owners and Admins (the only ones who create projects) reach it through the organization.
+        role: null,
+        organization_role: session.user.role,
         approval_grant_enabled: false,
         display_name: session.user.display_name,
       });
@@ -392,7 +452,7 @@ export class MockSaioApi extends SaioApi {
       const target = members.find((m) => m.project_id === projectId && m.user_id === userId);
       if (!target) throw apiError('NOT_FOUND');
       // An Admin never manages an Owner.
-      if (target.role === 'owner' && session.user.role !== 'owner') throw apiError('PERMISSION_DENIED');
+      if (target.organization_role === 'owner' && session.user.role !== 'owner') throw apiError('PERMISSION_DENIED');
       // The switch exists only for Developers; every other role has its fixed permissions.
       if (target.role !== 'developer') throw apiError('CONFLICT');
 
@@ -507,17 +567,39 @@ export class MockSaioApi extends SaioApi {
     });
   }
 
-  listNotifications(): Promise<Notification[]> {
-    return this.respond(() => structuredClone(this.ownNotifications()));
-  }
-
-  markNotifications(ids: string[], read: boolean): Promise<Notification[]> {
+  listNotifications(query: NotificationQuery = {}): Promise<NotificationPage> {
     return this.respond(() => {
       const own = this.ownNotifications();
+      const matching = own.filter(
+        (n) =>
+          (query.unread === undefined || !n.read_at === query.unread) &&
+          (query.kind === undefined || n.kind === query.kind) &&
+          inProject(n.project_id, query.project_id),
+      );
+      // The badge count ignores the filters.
+      return { ...paginate(matching, (n) => n.created_at, query), unread_count: own.filter((n) => !n.read_at).length };
+    });
+  }
+
+  markNotifications(change: NotificationReadChange): Promise<Notification[]> {
+    return this.respond(() => {
+      const own = this.ownNotifications();
+      const at = new Date().toISOString();
+
+      if ('all' in change) {
+        const upTo = Date.parse(change.up_to);
+        if (change.all !== true || Number.isNaN(upTo)) throw apiError('VALIDATION_FAILED');
+        // Only what arrived by `up_to`: a notification that came after the person looked stays unread.
+        const targets = own.filter((n) => !n.read_at && Date.parse(n.created_at) <= upTo);
+        for (const n of targets) n.read_at = at;
+        return structuredClone(targets);
+      }
+
+      const { ids, read } = change;
+      if (!Array.isArray(ids) || ids.length < 1 || ids.length > MAX_PAGE_SIZE) throw apiError('VALIDATION_FAILED');
       const targets = ids.map((id) => own.find((n) => n.id === id));
       if (targets.some((n) => !n)) throw apiError('NOT_FOUND');
 
-      const at = new Date().toISOString();
       for (const n of targets as Notification[]) n.read_at = read ? (n.read_at ?? at) : null;
       return structuredClone(targets as Notification[]);
     });
@@ -760,7 +842,9 @@ export class MockSaioApi extends SaioApi {
 
       const now = new Date().toISOString();
       const created = {
-        ...buildRun(this.data.session.organization, `r-${crypto.randomUUID().slice(0, 6)}`, task.project_id, 'CREATED'),
+        ...buildRun(this.data.session.organization, `r-${crypto.randomUUID().slice(0, 6)}`, task.project_id, 'CREATED', {
+          started_by: this.data.session.user.id,
+        }),
         task_id: task.id,
         started_at: now,
         updated_at: now,
@@ -833,6 +917,7 @@ export class MockSaioApi extends SaioApi {
         actor: { kind: 'user', id: this.data.session.user.id },
         reason: null,
         agent_run_id: null,
+        artifact_id: null,
         correlation_id,
       });
       run.events.push({ id: `ev-${run.id}-${run.events.length}`, type: eventType(next), occurred_at, agent_run_id: null });
@@ -873,7 +958,7 @@ export class MockSaioApi extends SaioApi {
     );
   }
 
-  listAuditEvents(): Promise<AuditEvent[]> {
+  listAuditEvents(query: AuditQuery = {}): Promise<Page<AuditEvent>> {
     return this.respond(() => {
       const { session, projects } = this.data;
       // Without a project id, `audit.read` holds only for Owners and Admins: they alone read organization-level events.
@@ -881,9 +966,28 @@ export class MockSaioApi extends SaioApi {
       if (!orgWide && !projects.some((p) => hasPermission(session, 'audit.read', p.id))) {
         throw apiError('PERMISSION_DENIED');
       }
-      return structuredClone(
-        this.data.audit.filter((e) => (e.project_id === null ? orgWide : hasPermission(session, 'audit.read', e.project_id))),
-      );
+      const q = query.q?.trim().toLowerCase();
+      const at = (iso: string | undefined) => (iso === undefined ? NaN : Date.parse(iso));
+      // Scoping first, then the filters, so a filter never widens access.
+      const matching = this.data.audit
+        .filter((e) => (e.project_id === null ? orgWide : hasPermission(session, 'audit.read', e.project_id)))
+        .filter(
+          (e) =>
+            inProject(e.project_id, query.project_id) &&
+            (query.actor_kind === undefined || e.actor.kind === query.actor_kind) &&
+            (query.actor_id === undefined || e.actor.id === query.actor_id) &&
+            (query.action === undefined || e.action === query.action) &&
+            (query.result === undefined || e.result === query.result) &&
+            (query.target_kind === undefined || e.target?.kind === query.target_kind) &&
+            (query.target_id === undefined || e.target?.id === query.target_id) &&
+            (query.task_id === undefined || e.task_id === query.task_id) &&
+            (query.workflow_run_id === undefined || e.workflow_run_id === query.workflow_run_id) &&
+            (query.correlation_id === undefined || e.correlation_id === query.correlation_id) &&
+            (query.occurred_after === undefined || Date.parse(e.occurred_at) >= at(query.occurred_after)) &&
+            (query.occurred_before === undefined || Date.parse(e.occurred_at) <= at(query.occurred_before)) &&
+            (!q || [e.action, e.actor.label, e.target?.label ?? '', e.id].some((v) => v.toLowerCase().includes(q))),
+        );
+      return paginate(matching, (e) => e.occurred_at, query);
     });
   }
 
@@ -969,6 +1073,9 @@ export class MockSaioApi extends SaioApi {
       if (!hasPermission(session, 'approval.grant', approval.project_id)) {
         throw apiError('PERMISSION_DENIED');
       }
+      const run = this.data.runs.find((r) => r.id === approval.workflow_run_id);
+      // No Developer self-approval: they may reject a gate in a run they started, never approve it.
+      if (status === 'approved' && run && isSelfApproval(session, run)) throw apiError('PERMISSION_DENIED');
       // A policy scope needs a request that asked for one, and an Owner or Admin: `project.manage` is not a member permission.
       if (
         granted === 'persistent' &&
@@ -983,7 +1090,12 @@ export class MockSaioApi extends SaioApi {
       approval.decided_by_user_id = session.user.id;
       approval.decided_at = new Date().toISOString();
       approval.decision_reason = reason;
-      const run = this.data.runs.find((r) => r.id === approval.workflow_run_id);
+      // A snapshot: a later role change never rewrites it.
+      approval.decision_authority = {
+        organization_role: session.user.role,
+        project_role: session.memberships.find((m) => m.project_id === approval.project_id)?.role ?? null,
+        permissions: granted === 'persistent' ? ['approval.grant', 'project.manage'] : ['approval.grant'],
+      };
       this.record({ ...approvalDecided(approval, session.user.display_name), task_id: run?.task_id ?? null });
       return structuredClone(approval);
     });

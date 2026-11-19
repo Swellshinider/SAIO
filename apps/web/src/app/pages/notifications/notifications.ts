@@ -1,5 +1,17 @@
 import { LiveAnnouncer } from '@angular/cdk/a11y';
-import { Component, DestroyRef, Injector, ResourceStatus, afterNextRender, computed, inject, input, resource, signal } from '@angular/core';
+import {
+  Component,
+  DestroyRef,
+  Injector,
+  ResourceStatus,
+  afterNextRender,
+  computed,
+  inject,
+  input,
+  linkedSignal,
+  resource,
+  signal,
+} from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { Router, RouterLink } from '@angular/router';
 import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
@@ -9,14 +21,16 @@ import {
   NOTIFICATION_KINDS,
   Notification,
   NotificationKind,
+  NotificationPage,
   NotificationPreference,
+  NotificationQuery,
+  ORGANIZATION,
   Project,
   asApiError,
 } from '../../core/models';
 import { hasPermission } from '../../core/permissions';
 import { SaioApi } from '../../core/saio-api';
 import { UnreadNotifications } from '../../core/unread-notifications';
-import { ORGANIZATION } from '../audit/audit-view';
 import { formatDate, formatDateTime } from '../providers/provider-view';
 import { ICONS, KIND_ICON, KIND_TONE, groupByDay, relativeTime, targetLink } from './notifications-view';
 
@@ -30,6 +44,14 @@ const TABS: readonly Tab[] = ['inbox', 'preferences'];
 const LOADED: readonly ResourceStatus[] = ['resolved', 'reloading', 'local'];
 
 const INTERNAL_ERROR: ApiError = { code: 'INTERNAL_ERROR', correlation_id: '-', retryable: false };
+
+const PAGE_SIZE = 50;
+
+interface Loaded {
+  items: Notification[];
+  /** Where the next older page starts; `null` on the last page. */
+  cursor: string | null;
+}
 
 @Component({
   selector: 'saio-notifications',
@@ -64,14 +86,37 @@ export class Notifications {
   protected readonly targetLink = targetLink;
 
   private readonly session = resource({ loader: () => this.api.getSession() });
-  private readonly notifications = resource({ loader: () => this.api.listNotifications() });
+  /** The filters, as the server takes them: it filters, orders and pages, the browser only shows. */
+  private readonly query = computed<NotificationQuery>(() => ({
+    kind: this.kindFilter() || undefined,
+    project_id: this.project() || undefined,
+    unread: this.unreadOnly() || undefined,
+  }));
+  private readonly notifications = resource({
+    params: () => this.query(),
+    loader: async ({ params }): Promise<NotificationPage> => {
+      const page = await this.api.listNotifications({ ...params, limit: PAGE_SIZE });
+      this.loadedAt = new Date().toISOString();
+      return page;
+    },
+  });
   private readonly projects = resource({ loader: () => this.api.listProjects() });
   private readonly preferences = resource({ loader: () => this.api.getNotificationPreferences() });
   private readonly sources = [this.session, this.notifications, this.projects, this.preferences];
 
+  /**
+   * What is on screen: the newest page for the current filters, plus the older pages asked for. A filter change keeps
+   * the old list until the new first page arrives, then starts over.
+   */
+  private readonly list = linkedSignal<NotificationPage | undefined, Loaded | undefined>({
+    source: () => (this.notifications.hasValue() ? this.notifications.value() : undefined),
+    computation: (page, previous) => (page ? { items: page.items, cursor: page.next_cursor } : previous?.value),
+  });
+
   protected readonly state = computed<ViewState>(() => {
     if (this.sources.some((s) => s.status() === 'error')) return 'error';
-    return this.sources.every((s) => LOADED.includes(s.status())) ? 'ready' : 'loading';
+    const settled = this.sources.every((s) => s === this.notifications || LOADED.includes(s.status()));
+    return settled && this.list() ? 'ready' : 'loading';
   });
 
   protected readonly loadError = computed(() => {
@@ -94,30 +139,25 @@ export class Notifications {
   });
 
   // Inbox
-  protected readonly all = computed<Notification[]>(() => (this.notifications.hasValue() ? this.notifications.value() : []));
-  protected readonly unreadAll = computed(() => this.all().filter((n) => !n.read_at));
+  protected readonly rows = computed<Notification[]>(() => this.list()?.items ?? []);
+  protected readonly hasMore = computed(() => !!this.list()?.cursor);
+  /** Every unread notification the actor can read, whatever the filters: the server counts it. */
+  protected readonly unreadTotal = this.unreadCount.count;
 
   protected readonly selectedTab = computed<Tab>(() => TABS.find((t) => t === this.tab()) ?? 'inbox');
   protected readonly kindFilter = computed(() => NOTIFICATION_KINDS.find((k) => k === this.kind()) ?? '');
   protected readonly unreadOnly = computed(() => this.unread() === 'true');
   protected readonly filtered = computed(() => !!(this.kindFilter() || this.project() || this.unreadOnly()));
 
-  protected readonly rows = computed(() => {
-    const project = this.project();
-    return this.all().filter(
-      (n) =>
-        (!this.kindFilter() || n.kind === this.kindFilter()) &&
-        (!project || (project === ORGANIZATION ? n.project_id === null : n.project_id === project)) &&
-        (!this.unreadOnly() || !n.read_at),
-    );
-  });
-
   protected readonly days = computed(() => groupByDay(this.rows()));
 
   // Feedback
   protected readonly busy = signal(false);
+  protected readonly loadingMore = signal(false);
   protected readonly result = signal<string | null>(null);
   protected readonly actionError = signal<ApiError | null>(null);
+  /** When the inbox was loaded: "mark all as read" covers what the person saw, not what arrived since. */
+  private loadedAt = new Date().toISOString();
 
   // Preferences: only in-app has an adapter, so only it is editable. `overrides` holds the unsaved edits.
   private readonly overrides = signal<Partial<Record<NotificationKind, boolean>>>({});
@@ -177,7 +217,7 @@ export class Notifications {
   // Marking
   protected async toggle(n: Notification): Promise<void> {
     const read = !n.read_at;
-    const updated = await this.commit(() => this.api.markNotifications([n.id], read));
+    const updated = await this.commit(() => this.api.markNotifications({ ids: [n.id], read }));
     if (!updated) return;
     this.apply(updated);
     this.say(this.transloco.translate(read ? 'notifications.result.read' : 'notifications.result.unread', { title: n.title }));
@@ -186,8 +226,7 @@ export class Notifications {
   }
 
   protected async markAllRead(): Promise<void> {
-    const ids = this.unreadAll().map((n) => n.id);
-    const updated = ids.length ? await this.commit(() => this.api.markNotifications(ids, true)) : null;
+    const updated = await this.commit(() => this.api.markNotifications({ all: true, up_to: this.loadedAt }));
     if (!updated) return;
     this.apply(updated);
     this.say(this.transloco.translate(`notifications.result.allRead.${updated.length === 1 ? 'one' : 'other'}`, { count: updated.length }));
@@ -197,7 +236,7 @@ export class Notifications {
   /** Opening a notification reads it. The link navigates regardless: a failed mark is not worth blocking on. */
   protected opened(n: Notification): void {
     if (n.read_at) return;
-    this.api.markNotifications([n.id], true).then(
+    this.api.markNotifications({ ids: [n.id], read: true }).then(
       (updated) => this.apply(updated),
       () => undefined,
     );
@@ -238,7 +277,29 @@ export class Notifications {
   private apply(updated: Notification[]): void {
     this.unreadCount.reload();
     if (!this.alive) return;
-    this.notifications.update((list) => list?.map((n) => updated.find((u) => u.id === n.id) ?? n));
+    // In an "unread only" view a notification that was just read leaves the list.
+    const keep = (n: Notification) => !this.unreadOnly() || !n.read_at;
+    this.list.update(
+      (l) => l && { ...l, items: l.items.map((n) => updated.find((u) => u.id === n.id) ?? n).filter(keep) },
+    );
+  }
+
+  protected async loadMore(): Promise<void> {
+    const cursor = this.list()?.cursor;
+    const first = this.notifications.hasValue() ? this.notifications.value() : undefined;
+    if (!cursor || this.loadingMore()) return;
+    this.loadingMore.set(true);
+    this.actionError.set(null);
+    try {
+      const next = await this.api.listNotifications({ ...this.query(), limit: PAGE_SIZE, cursor });
+      // The filters changed while this was in flight: its page belongs to a list that is gone.
+      if ((this.notifications.hasValue() ? this.notifications.value() : undefined) !== first) return;
+      this.list.update((l) => l && { items: [...l.items, ...next.items], cursor: next.next_cursor });
+    } catch (error) {
+      this.actionError.set(asApiError(error) ?? INTERNAL_ERROR);
+    } finally {
+      this.loadingMore.set(false);
+    }
   }
 
   /** Runs a change and returns its result, or `null` after recording why it failed. */

@@ -254,6 +254,9 @@
               @if (t.reason) {
                 <span>{{ 'workflows.reason' | transloco: { reason: t.reason } }}</span>
               }
+              @if (t.artifact_id) {
+                <a [routerLink]="['/artifacts', t.artifact_id]">{{ 'workflows.timeline.artifact' | transloco }}</a>
+              }
             </li>
           } @empty {
             <li class="muted">{{ 'workflows.timeline.none' | transloco }}</li>

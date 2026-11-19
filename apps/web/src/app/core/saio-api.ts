@@ -7,13 +7,18 @@ import {
   Artifact,
   ArtifactDetail,
   AuditEvent,
+  AuditQuery,
   Invitation,
   InvitationInput,
   Model,
   HealthCheck,
   Notification,
+  NotificationPage,
   NotificationPreference,
+  NotificationQuery,
+  NotificationReadChange,
   OrganizationMember,
+  Page,
   PlatformSettings,
   PlatformSettingsPatch,
   Plugin,
@@ -68,7 +73,10 @@ export abstract class SaioApi {
   /** `null` for a real backend; set for any simulated implementation. */
   abstract readonly simulation: SimulationInfo | null;
 
-  /** GET session (actor, organization and project memberships). */
+  /**
+   * GET /session (actor, organization and project memberships). Read-only: it describes the actor for the UI and grants
+   * nothing. Without a valid session every endpoint, this one included, answers UNAUTHENTICATED.
+   */
   abstract getSession(): Promise<Session>;
   /** GET /organization/members. Everyone sees names and roles; addresses need `organization.manage`. */
   abstract listOrganizationMembers(): Promise<OrganizationMember[]>;
@@ -158,19 +166,24 @@ export abstract class SaioApi {
   /** GET /artifacts/{id}: one version with its structured content and Markdown view. */
   abstract getArtifact(id: string): Promise<ArtifactDetail>;
   /**
-   * GET /audit, newest first, limited to what the actor may read. Needs `audit.read`: Owners and Admins
-   * read everything, Developers and Reviewers only their own projects, Viewers get PERMISSION_DENIED.
-   * ponytail: no paging or server-side filters; step 2 decides the cursor and filter contract.
+   * GET /audit, newest first by (`occurred_at`, `id`), keyset-paged, limited to what the actor may read. Needs
+   * `audit.read`: Owners and Admins read everything, Developers and Reviewers only their own projects, Viewers get
+   * PERMISSION_DENIED. Filters apply after that scoping, so a project the actor cannot read gives an empty page.
+   * A malformed cursor, or one reused with other filters, answers VALIDATION_FAILED.
    */
-  abstract listAuditEvents(): Promise<AuditEvent[]>;
+  abstract listAuditEvents(query?: AuditQuery): Promise<Page<AuditEvent>>;
   /**
-   * GET /notifications, newest first. Always the actor's own: limited to projects they can read, and organization-level
-   * alerts only for Owners and Admins. Kinds switched off in-app in the preferences are not delivered.
-   * ponytail: no paging or server-side filters; step 2 decides the cursor and filter contract.
+   * GET /notifications, newest first by (`created_at`, `id`), keyset-paged. Always the actor's own: limited to projects
+   * they can read, and organization-level alerts only for Owners and Admins. Kinds switched off in-app in the
+   * preferences are not delivered. `unread_count` ignores the filters, so the shell badge needs no full list.
    */
-  abstract listNotifications(): Promise<Notification[]>;
-  /** POST /notifications/read with `{ ids, read }`. Marks the actor's own notifications; an unknown id answers NOT_FOUND. */
-  abstract markNotifications(ids: string[], read: boolean): Promise<Notification[]>;
+  abstract listNotifications(query?: NotificationQuery): Promise<NotificationPage>;
+  /**
+   * POST /notifications/read with `{ ids, read }` (1 to 200 ids, all or nothing: an id that is not the actor's answers
+   * NOT_FOUND) or `{ all: true, up_to }`, which marks read every own notification created at or before `up_to`.
+   * Idempotent: marking read keeps the first `read_at`. Returns the notifications it touched.
+   */
+  abstract markNotifications(change: NotificationReadChange): Promise<Notification[]>;
   /** GET /account/notification-preferences: one entry per kind. */
   abstract getNotificationPreferences(): Promise<NotificationPreference[]>;
   /**

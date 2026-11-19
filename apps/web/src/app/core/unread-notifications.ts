@@ -5,12 +5,11 @@ import { SaioApi } from './saio-api';
 @Injectable({ providedIn: 'root' })
 export class UnreadNotifications {
   private readonly api = inject(SaioApi);
-  private readonly notifications = resource({ loader: () => this.api.listNotifications() });
+  // One item is enough: the server counts every unread notification the actor can read.
+  private readonly notifications = resource({ loader: () => this.api.listNotifications({ limit: 1 }) });
 
   /** `0` while loading or after a failure: the badge only shows what is known. */
-  readonly count = computed(() =>
-    this.notifications.hasValue() ? this.notifications.value().filter((n) => !n.read_at).length : 0,
-  );
+  readonly count = computed(() => (this.notifications.hasValue() ? this.notifications.value().unread_count : 0));
 
   reload(): void {
     this.notifications.reload();

@@ -2,7 +2,7 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Router, provideRouter } from '@angular/router';
 import { SaioApi, ScenarioId } from '../../core/saio-api';
 import { provideTestTransloco } from '../../../testing/transloco';
-import { button, provideMockApi, root, text, until } from '../../../testing/page';
+import { allAudit, button, provideMockApi, root, text, until } from '../../../testing/page';
 import { Audit } from './audit';
 
 interface Inputs {
@@ -14,15 +14,28 @@ interface Inputs {
   event?: string;
 }
 
-function setup(scenario: ScenarioId, inputs: Inputs = {}): ComponentFixture<Audit> {
+/** `prepare` runs before the first render, so a spy sees the first request. */
+function setup(scenario: ScenarioId, inputs: Inputs = {}, prepare?: (api: SaioApi) => void): ComponentFixture<Audit> {
   TestBed.configureTestingModule({
     imports: [Audit],
     providers: [provideRouter([{ path: '**', children: [] }]), provideTestTransloco(), provideMockApi(scenario)],
   });
   const fixture = TestBed.createComponent(Audit);
   for (const [name, value] of Object.entries(inputs)) fixture.componentRef.setInput(name, value);
+  prepare?.(TestBed.inject(SaioApi));
   fixture.detectChanges();
   return fixture;
+}
+
+/** Makes the server answer with small pages, so paging shows up without hundreds of fixtures. */
+function smallPages(size: number, calls: unknown[] = []): (api: SaioApi) => void {
+  return (api) => {
+    const real = api.listAuditEvents.bind(api);
+    vi.spyOn(api, 'listAuditEvents').mockImplementation((query) => {
+      calls.push(query);
+      return real({ ...query, limit: size });
+    });
+  };
 }
 
 const rows = (f: ComponentFixture<unknown>) => [...root(f).querySelectorAll<HTMLElement>('tbody tr')];
@@ -106,7 +119,7 @@ describe('Audit page', () => {
   });
 
   it('searches by action and shows events of the organization with no project', async () => {
-    const fixture = setup('team-admin', { q: 'credential', project: 'org' });
+    const fixture = setup('team-admin', { q: 'credential', project: 'organization' });
     await until(fixture, () => expect(rows(fixture).length).toBe(1));
     expect(rows(fixture)[0].textContent).toContain('provider.credential.updated');
     expect(rows(fixture)[0].textContent).toContain('Organization');
@@ -139,7 +152,7 @@ describe('Audit page', () => {
 
   it('shows redacted values in the drawer without their content, and closes it with Escape', async () => {
     const fixture = setup('team-admin');
-    const events = await TestBed.inject(SaioApi).listAuditEvents();
+    const events = await allAudit(TestBed.inject(SaioApi));
     const event = events.find((e) => e.action === 'provider.credential.updated')!;
     fixture.componentRef.setInput('event', event.id);
     await until(fixture, () => expect(drawer(fixture)).not.toBeNull());
@@ -159,7 +172,7 @@ describe('Audit page', () => {
 
   it('links the task and the run of an event from its drawer', async () => {
     const fixture = setup('team-admin');
-    const events = await TestBed.inject(SaioApi).listAuditEvents();
+    const events = await allAudit(TestBed.inject(SaioApi));
     const event = events.find((e) => e.action === 'approval.requested')!;
     fixture.componentRef.setInput('event', event.id);
     await until(fixture, () => expect(drawer(fixture)).not.toBeNull());
@@ -173,6 +186,70 @@ describe('Audit page', () => {
     const fixture = setup('team-admin', { event: 'evt-9999' });
     await until(fixture, () => expect(rows(fixture).length).toBeGreaterThan(0));
     expect(drawer(fixture)).toBeNull();
+  });
+
+  it('asks the server to filter and page, and never filters in the browser', async () => {
+    const calls: unknown[] = [];
+    const fixture = setup(
+      'team-admin',
+      { q: ' tool ', project: 'organization', actor: 'agent', result: 'denied', run: 'r-1' },
+      smallPages(50, calls),
+    );
+    await until(fixture, () => expect(calls.length).toBeGreaterThan(0));
+    expect(calls[0]).toEqual({
+      q: 'tool',
+      project_id: 'organization',
+      actor_kind: 'agent',
+      result: 'denied',
+      workflow_run_id: 'r-1',
+      limit: 50,
+    });
+
+    // A value that is not a known actor kind or result is not sent.
+    fixture.componentRef.setInput('actor', 'robot');
+    fixture.componentRef.setInput('result', 'maybe');
+    await until(fixture, () => expect(calls.length).toBeGreaterThan(1));
+    expect(calls[calls.length - 1]).toEqual({ q: 'tool', project_id: 'organization', workflow_run_id: 'r-1', limit: 50 });
+  });
+
+  it('loads older events on demand until the log ends', async () => {
+    const fixture = setup('team-admin', {}, smallPages(3));
+    await until(fixture, () => expect(rows(fixture).length).toBe(3));
+    expect(text(fixture)).toContain('Newest 3 events shown');
+
+    const total = (await allAudit(TestBed.inject(SaioApi))).length;
+    expect(total).toBeGreaterThan(3);
+    while (rows(fixture).length < total) {
+      const shown = rows(fixture).length;
+      button(fixture, 'Load older events').click();
+      await until(fixture, () => expect(rows(fixture).length).toBeGreaterThan(shown));
+    }
+    expect(button(fixture, 'Load older events')).toBeUndefined();
+    expect(text(fixture)).toMatch(new RegExp(`${total} events`));
+
+    const ids = rows(fixture).map((r) => r.querySelector('a')!.getAttribute('href'));
+    expect(new Set(ids).size).toBe(total);
+  });
+
+  it('starts over from the newest page when a filter changes', async () => {
+    const fixture = setup('team-admin', {}, smallPages(3));
+    await until(fixture, () => expect(rows(fixture).length).toBe(3));
+    button(fixture, 'Load older events').click();
+    await until(fixture, () => expect(rows(fixture).length).toBe(6));
+
+    fixture.componentRef.setInput('result', 'denied');
+    await until(fixture, () => expect(rows(fixture).length).toBeLessThanOrEqual(3));
+    expect(rows(fixture).every((r) => r.textContent?.includes('Denied'))).toBe(true);
+  });
+
+  it('opens an event that is on an older page than the ones loaded', async () => {
+    const fixture = setup('team-admin', {}, smallPages(3));
+    await until(fixture, () => expect(rows(fixture).length).toBe(3));
+    const oldest = (await allAudit(TestBed.inject(SaioApi))).at(-1)!;
+
+    fixture.componentRef.setInput('event', oldest.id);
+    await until(fixture, () => expect(drawer(fixture)).not.toBeNull());
+    expect(drawer(fixture)!.textContent).toContain(oldest.id);
   });
 
   it('keeps the api boundary as the only data source', () => {
