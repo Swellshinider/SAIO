@@ -135,6 +135,7 @@ describe('MockSaioApi', () => {
   it('enforces permissions like the backend, whatever the UI shows', async () => {
     const viewer = api('team-viewer');
     expect((await rejection(viewer.approve('ap-1'))).code).toBe('PERMISSION_DENIED');
+    expect((await rejection(viewer.reject('ap-1', null))).code).toBe('PERMISSION_DENIED');
     const developer = api('team-developer-approver');
     expect((await rejection(developer.approve('ap-4'))).code).toBe('PERMISSION_DENIED');
     expect((await developer.approve('ap-1')).status).toBe('approved');
@@ -143,6 +144,7 @@ describe('MockSaioApi', () => {
   it('hides approvals from projects the actor cannot read', async () => {
     const reviewer = api('team-reviewer');
     expect((await rejection(reviewer.approve('ap-4'))).code).toBe('NOT_FOUND');
+    expect((await rejection(reviewer.reject('ap-4', null))).code).toBe('NOT_FOUND');
   });
 
   it('reports a conflict for an already decided approval', async () => {
@@ -227,6 +229,22 @@ describe('MockSaioApi', () => {
     expect(synced.metadata['url']).toBeDefined();
     expect((await rejection(admin.syncTask('t-a-1'))).code).toBe('CONFLICT');
     expect((await rejection(api('team-reviewer').syncTask('t-b-2'))).code).toBe('NOT_FOUND');
+    expect((await rejection(api('team-viewer').syncTask('t-b-2'))).code).toBe('PERMISSION_DENIED');
+  });
+
+  it('audits a sync, a started run and a real task change, but not a no-op update', async () => {
+    const admin = api('team-admin');
+    const actions = async () => (await admin.listAuditEvents()).map((e) => e.action);
+    const count = async (action: string) => (await actions()).filter((a) => a === action).length;
+    const [synced, created, updated] = [await count('task.synced'), await count('workflow_run.created'), await count('task.updated')];
+    await admin.syncTask('t-b-2');
+    await admin.startWorkflowRun('t-a-1');
+    expect([await count('task.synced'), await count('workflow_run.created')]).toEqual([synced + 1, created + 1]);
+    await admin.updateTask('t-a-1', {});
+    await admin.updateTask('t-a-1', { status: 'in_progress' });
+    expect(await count('task.updated')).toBe(updated);
+    await admin.updateTask('t-a-1', { title: 'Renamed' });
+    expect(await count('task.updated')).toBe(updated + 1);
   });
 
   it('starts a workflow run for a task and moves it to in progress', async () => {

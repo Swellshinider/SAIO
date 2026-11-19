@@ -106,4 +106,15 @@ describe('Project form', () => {
     expect(text(fixture)).toContain('Reference: sim-denied');
     expect(TestBed.inject(Router).url).toBe('/');
   });
+
+  it('shows progress while saving, so a pending save is not mistaken for a frozen form', async () => {
+    const fixture = setup('team-admin');
+    vi.spyOn(TestBed.inject(SaioApi), 'createProject').mockReturnValue(new Promise(() => undefined));
+    await until(fixture, () => expect(button(fixture, 'Create project')).toBeTruthy());
+    type(field(fixture, 'name'), 'Delta');
+    button(fixture, 'Create project').click();
+    await until(fixture, () => expect(button(fixture, 'Saving…')).toBeTruthy());
+    expect(button(fixture, 'Saving…').disabled).toBe(true);
+    expect(button(fixture, 'Saving…').getAttribute('aria-busy')).toBe('true');
+  });
 });

@@ -27,8 +27,8 @@ explícitos y queda registrada.
 Desarrollo temprano, construido en cuatro pasos ordenados por dependencias (consulta
 [ADR-0003](docs/adr/0003-mock-first-implementation-order.md)):
 
-1. Interfaz Angular con datos simulados locales tipados. **Paso actual, en cierre:**
-   las 12 áreas son navegables con datos simulados y una revisión final precede al paso 2.
+1. Interfaz Angular con datos simulados locales tipados. **Revisado y cerrado:**
+   las 12 áreas son navegables con datos simulados; el paso 2 es el siguiente.
 2. Acordar los contratos de API, eventos, autorización y artefactos a partir de la interfaz simulada.
 3. Backend en Python construido sobre esos contratos.
 4. Integraciones reales con proveedores y ejecutores.

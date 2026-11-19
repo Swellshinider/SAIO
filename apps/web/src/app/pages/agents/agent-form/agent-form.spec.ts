@@ -141,4 +141,17 @@ describe('Agent form', () => {
     const fixture = setup('team-admin', { id: 'nope' });
     await until(fixture, () => expect(text(fixture)).toContain('This agent was not found'));
   });
+
+  it('shows the loading state while data is pending', async () => {
+    const fixture = setup('loading');
+    await until(fixture, () => expect(text(fixture)).toContain('Loading…'));
+    expect(button(fixture, 'Create agent')).toBeUndefined();
+  });
+
+  it('shows a coded error with a way to retry', async () => {
+    const fixture = setup('error');
+    await until(fixture, () => expect(root(fixture).querySelector('[role="alert"]')).not.toBeNull());
+    expect(text(fixture)).toContain('Reference: sim-');
+    expect(button(fixture, 'Try again')).toBeTruthy();
+  });
 });

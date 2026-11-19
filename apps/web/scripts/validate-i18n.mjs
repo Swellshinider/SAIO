@@ -30,8 +30,6 @@ export const ALLOWED_IDENTICAL = new Set([
   'projects.detail.repositories.url',
   'projects.detail.members.no',
   'agents.version',
-  'agents.kinds.pull_request',
-  'agents.kinds.fan_out',
   'agents.canvas.severity.error',
   'agents.inspector.heading',
   'agents.inspector.flow.modes.manual',

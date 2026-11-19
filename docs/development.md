@@ -60,6 +60,7 @@ behind Task. Default workflows need no live provider credentials.
 apps/web   Angular UI
 apps/api   Python API and worker (from step 3, not present yet)
 apps/cli   future command-line client (not present yet)
+contracts/ OpenAPI and JSON Schema contracts (from step 2, ADR-0006)
 docs/      documentation and ADRs
 Taskfile.yml
 ```

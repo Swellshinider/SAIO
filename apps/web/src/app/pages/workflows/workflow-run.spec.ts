@@ -1,5 +1,6 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
+import { vi } from 'vitest';
 import { SaioApi, ScenarioId } from '../../core/saio-api';
 import { provideTestTransloco } from '../../../testing/transloco';
 import { button, provideMockApi, root, text, until } from '../../../testing/page';
@@ -155,5 +156,21 @@ describe('Workflow run page', () => {
     await until(fixture, () => expect(root(fixture).querySelector('.error')).not.toBeNull());
     expect(text(fixture)).toContain('This item changed in the meantime');
     await until(fixture, () => expect(button(fixture, 'Resume run')).toBeTruthy());
+  });
+
+  it('says so when a run has no transitions, events or agent runs yet', async () => {
+    TestBed.configureTestingModule({
+      imports: [WorkflowRunPage],
+      providers: [provideRouter([]), provideTestTransloco(), provideMockApi('team-admin')],
+    });
+    const api = TestBed.inject(SaioApi);
+    const run = await api.getWorkflowRun('r-1');
+    vi.spyOn(api, 'getWorkflowRun').mockResolvedValue({ ...run, transitions: [], events: [], agent_runs: [] });
+    const fixture = TestBed.createComponent(WorkflowRunPage);
+    fixture.componentRef.setInput('id', 'r-1');
+    fixture.detectChanges();
+    await until(fixture, () => expect(text(fixture)).toContain('No transitions yet.'));
+    expect(text(fixture)).toContain('No events yet.');
+    expect(text(fixture)).toContain('No agent has run yet.');
   });
 });

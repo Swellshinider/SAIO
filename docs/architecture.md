@@ -258,8 +258,8 @@ user can choose how to continue (raise the limit, change the plan, accept, abort
 task, a provider authentication problem or a missing resource.
 
 Every transition records previous state, new state, timestamp, actor, reason,
-related artifact, related agent run (if any) and correlation id. The backend
-rejects invalid transitions.
+related artifact (`artifact_id`, if any), related agent run (if any) and correlation id.
+The backend rejects invalid transitions.
 
 ### Bounded rework
 
@@ -291,13 +291,13 @@ and every mode stays under hard security policy.
 
 A request shows the operation, requesting agent, rationale, affected resources,
 permission scope, risk level, and whether approval is one-time or persistent. A
-decision records the authenticated person, their effective authority, the decision
-and the time. See [security.md](security.md#approvals).
+decision records the authenticated person, their effective authority
+(`decision_authority`), the decision and the time. See [security.md](security.md#approvals).
 
-**Proposed:** `approve(id, persistence = 'one_time')` in the Step 1 `SaioApi`. A
+`POST /approvals/{id}/approve` takes `{ persistence }`, `one_time` by default. A
 `persistent` decision is allowed only when the request's persistence is `persistent`
 and the person holds both `approval.grant` and `project.manage`; the decision records
-`granted_persistence`.
+`granted_persistence`. A Developer cannot approve a gate in a run they started.
 
 ### Execution plan DAG
 
@@ -406,7 +406,8 @@ every authentication method is allowed under every provider's policy.
   must not silently change the billing method.
 - **Model registry** holds id, provider, provider model id, capabilities, context
   limit, tool, structured-output, image and reasoning support, pricing,
-  availability and deprecation.
+  availability (`available`, `unavailable`, `unknown`; routing selects only
+  `available`) and deprecation.
 - **Routing strategies:** `user_fixed`, `preferred_with_fallback`,
   `strongest_available`, `cheapest_capable`, `lowest_latency`, `policy_selected`.
   Any fallback is recorded on the Agent Run.
@@ -517,13 +518,16 @@ exposing prompt or repository content by default.
 
 ## API
 
-Versioned REST under `/api/v1`: `projects`, `projects/{id}/members`,
+Versioned REST under `/api/v1`: `session`, `projects`, `projects/{id}/members`,
 `projects/{id}/repositories`, `tasks`, `agent-profiles`, `workflow-definitions`,
 `workflow-runs`, `providers`, `models`, `approvals`, `artifacts`, `audit`,
 `organization` (members and invitations), `account` (including
 `account/notification-preferences`), `notifications`, `platform/settings`,
-`platform/health`, `secret-references` and `plugins`. The path of the session endpoint
-is not decided; see [agents/contracts.md](agents/contracts.md).
+`platform/health`, `secret-references` and `plugins`. `GET /session` describes the
+signed-in actor, organization and project memberships for the UI; it grants nothing.
+Without a valid session every endpoint answers `UNAUTHENTICATED`. The contract files are
+the source of truth ([ADR-0006](adr/0006-contract-source-of-truth.md)); field-level
+decisions are in [agents/contracts.md](agents/contracts.md#accepted-decisions).
 
 State-changing commands that CRUD cannot express use explicit endpoints, for example
 `POST /workflow-runs/{id}/pause|resume|cancel`, `POST /approvals/{id}/approve|reject`,
@@ -539,10 +543,8 @@ claims.
 Secret values are never part of any response; only `secret://` references are. The audit
 log is append-only, so there is no endpoint to change or delete an event.
 
-Everyone in the organization can read platform configuration. The `platform.manage` row
-of the role matrix is **Proposed** ([security.md](security.md#roles-and-permissions)), and
-read access is not a matrix permission; the UI assumes everyone reads and Owners and
-Admins edit, and step 2 confirms it.
+Everyone in the organization can read platform configuration; editing needs
+`platform.manage` ([security.md](security.md#roles-and-permissions)).
 
 The Step 1 `SaioApi` mock implements these resources and records audit events for
 successful changes: team, account and notification-preference changes, platform
@@ -550,8 +552,10 @@ settings, secret references, plugins, health checks, approval decisions, approva
 changes and run commands, as well as project and task creation and edits, agent profile
 and workflow definition saves, and provider tests and updates. The verb, path,
 permission, error codes and audit event of each call are in
-[agents/mock-ui.md](agents/mock-ui.md#mock-api). Paging and server-side filters are
-decided with the contracts at step 2.
+[agents/mock-ui.md](agents/mock-ui.md#mock-api). Audit and notifications use keyset
+paging with an opaque cursor and server-side filters
+([agents/contracts.md](agents/contracts.md#paging-and-filters-audit-and-notifications));
+the Step 1 mock still filters in the browser.
 
 ## Frontend
 
@@ -559,8 +563,8 @@ Angular and TypeScript. The UI is a control and observability surface and holds 
 authoritative security logic. Areas: dashboard, projects, tasks, workflow view
 (graph, timeline, events, costs, errors), agents (profiles, workflow definitions and
 simulated runs), providers, approvals (approve
-once, deny, and, **Proposed**, approve a persistent policy scope only for a persistent
-request when the role holds both `approval.grant` and `project.manage`), artifacts
+once, deny, and approve a persistent policy scope only for a persistent request when
+the role holds both `approval.grant` and `project.manage`), artifacts
 (structured view, Markdown view, version diff, export), audit, team and account,
 notifications and settings, and platform configuration (cost limits, tool permissions,
 secret references, plugins, diagnostics).
@@ -598,6 +602,11 @@ Internal notifications cover: approval required, workflow blocked, failed or
 completed, budget threshold reached, provider authentication required, merge
 conflict and pull request created. `NotificationProvider` allows later adapters
 (email, Slack, Discord, webhook, desktop).
+
+The backend creates notifications from outbox events, at most one per recipient, source
+event and kind. The stored notification is the in-app channel, with per-recipient read
+state, and is pushed over WebSocket; other channels are idempotent adapter jobs. The
+contract is in [agents/contracts.md](agents/contracts.md#notification-read-state-and-delivery).
 
 ## Health
 

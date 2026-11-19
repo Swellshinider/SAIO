@@ -119,8 +119,8 @@
         <div class="form__actions">
           <a class="saio-button" routerLink="/tasks">{{ 'common.cancel' | transloco }}</a>
           @if (lockedBy() === null) {
-            <button type="submit" class="saio-button saio-button--primary" [disabled]="saving()">
-              {{ 'tasks.actions.save' | transloco }}
+            <button type="submit" class="saio-button saio-button--primary" [disabled]="saving()" [attr.aria-busy]="saving()">
+              {{ (saving() ? 'common.saving' : 'tasks.actions.save') | transloco }}
             </button>
           }
         </div>

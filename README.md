@@ -25,8 +25,8 @@ action is bounded by explicit permissions and recorded.
 Early development, built in four dependency-ordered steps (see
 [ADR-0003](docs/adr/0003-mock-first-implementation-order.md)):
 
-1. Angular UI with typed local mock data. **Current step, closing:** all 12 areas are
-   navigable on mock data and a final review comes before step 2.
+1. Angular UI with typed local mock data. **Reviewed and closed:** all 12 areas are
+   navigable on mock data; step 2 is next.
 2. Agree API, event, authorization and artifact contracts from the mocked UI.
 3. Python backend built against those contracts.
 4. Real provider and runner integrations.

@@ -30,8 +30,8 @@ boundary in [development.md](../development.md#the-mock-data-boundary):
   notifications and platform.
 - Scenarios cover solo and team use and every role: `solo`, `team-admin`,
   `team-developer-approver`, `team-developer`, `team-reviewer`, `team-viewer`, plus
-  `empty`, `loading` (never resolves) and `error` (every call answers a retryable
-  `INTERNAL_ERROR`).
+  `empty`, `loading` (never resolves) and `error` (every call except `getSession` answers a
+  retryable `INTERNAL_ERROR`).
 - Role-restricted actions are hidden or disabled by the matrix in
   `core/permissions.ts` and refused by the mock with a real error code.
 - The simulation banner is always visible; no screen implies a backend operation happened.
@@ -44,12 +44,13 @@ boundary in [development.md](../development.md#the-mock-data-boundary):
 Methods of `SaioApi` (`apps/web/src/app/core/saio-api.ts`) and the REST resource each
 one maps to. Permission is the one the mock checks. Audit event is the action the mock
 records on success; reads are never audited, and a dash means none. A resource that is
-not readable by the actor answers `NOT_FOUND`. The session call has no path yet (see
-[contracts.md](contracts.md#unresolved-questions)).
+not readable by the actor answers `NOT_FOUND`. Step 2 decisions that change this table or
+the rules below are in [contracts.md](contracts.md#accepted-decisions) and are not yet
+applied to the mock ([follow-ups](contracts.md#mock-follow-ups-for-step-2)).
 
 | Resource | Verb and path | Permission | Error codes | Audit event |
 | --- | --- | --- | --- | --- |
-| Session | `getSession` | any | - | - |
+| Session | `GET /session` | any signed-in person | - (`UNAUTHENTICATED` from Step 2) | - |
 | Organization members | `GET /organization/members` | any (addresses need `organization.manage`) | - | - |
 | | `PATCH /organization/members/{user_id}` | `organization.manage` | `PERMISSION_DENIED`, `NOT_FOUND`, `CONFLICT` | `organization_member.role_changed` |
 | | `DELETE /organization/members/{user_id}` | `organization.manage` | `PERMISSION_DENIED`, `NOT_FOUND`, `CONFLICT` | `organization_member.removed` |
@@ -78,13 +79,13 @@ not readable by the actor answers `NOT_FOUND`. The session call has no path yet 
 | Repositories | `GET /projects/{id}/repositories` | `project.read` | `NOT_FOUND` | - |
 | Tasks | `GET /tasks`, `GET /tasks/{id}` | `project.read` | `NOT_FOUND` | - |
 | | `POST /tasks` | `task.manage` | `PERMISSION_DENIED`, `NOT_FOUND` | `task.created` |
-| | `PATCH /tasks/{id}` | `task.manage` | `PERMISSION_DENIED`, `NOT_FOUND`, `CONFLICT` | `task.updated` |
-| | `POST /tasks/{id}/sync` | `task.manage` | `PERMISSION_DENIED`, `NOT_FOUND`, `CONFLICT` | - |
+| | `PATCH /tasks/{id}` | `task.manage` | `PERMISSION_DENIED`, `NOT_FOUND`, `CONFLICT` | `task.updated` (only when something changed) |
+| | `POST /tasks/{id}/sync` | `task.manage` | `PERMISSION_DENIED`, `NOT_FOUND`, `CONFLICT` | `task.synced` |
 | Workflow runs | `GET /workflow-runs`, `GET /workflow-runs/{id}` | `project.read` | `NOT_FOUND` | - |
-| | `POST /workflow-runs` with `{ task_id }` | `workflow.execute` | `PERMISSION_DENIED`, `NOT_FOUND`, `CONFLICT` | - |
+| | `POST /workflow-runs` with `{ task_id }` | `workflow.execute` | `PERMISSION_DENIED`, `NOT_FOUND`, `CONFLICT` | `workflow_run.created` |
 | | `POST /workflow-runs/{id}/pause\|resume\|cancel` | `workflow.execute` (`workflow.cancel` for cancel) | `PERMISSION_DENIED`, `NOT_FOUND`, `CONFLICT` | `workflow_run.<new state, lowercase>` |
 | Approvals | `GET /approvals` | `project.read` | - | - |
-| | `POST /approvals/{id}/approve` with `{ persistence }` | `approval.grant` (persistent scope also needs `project.manage`, Proposed) | `PERMISSION_DENIED`, `NOT_FOUND`, `CONFLICT` | `approval.approved` |
+| | `POST /approvals/{id}/approve` with `{ persistence }` | `approval.grant` (persistent scope also needs `project.manage`) | `PERMISSION_DENIED`, `NOT_FOUND`, `CONFLICT` | `approval.approved` |
 | | `POST /approvals/{id}/reject` | `approval.grant` | `PERMISSION_DENIED`, `NOT_FOUND`, `CONFLICT` | `approval.rejected` |
 | Artifacts | `GET /artifacts`, `GET /artifacts/{id}` | `project.read` | `NOT_FOUND` | - |
 | Audit | `GET /audit` | `audit.read` | `PERMISSION_DENIED` | - |
@@ -100,16 +101,17 @@ not readable by the actor answers `NOT_FOUND`. The session call has no path yet 
 
 Seeded history in `apps/web/src/app/core/mock/audit.ts` also carries `approval.requested`, agent
 profile version changes, `provider.credential.updated` and `tool.call` events. Action names
-are defined in `apps/web/src/app/core/mock/mock-saio-api.ts`.
+are defined in `apps/web/src/app/core/mock/mock-saio-api.ts`, and for approval decisions and
+grant changes (`approval.approved`, `approval.rejected`, `approval_grant.changed`) in `core/mock/audit.ts`.
 
 ### Rules the mock enforces
 
 - **Approvals.** `approve(id, persistence = 'one_time')`. A `persistent` decision is
   allowed only when the request's own persistence is `persistent` and the person holds
   `approval.grant` and `project.manage`; the decision is stored as
-  `granted_persistence`; otherwise a `persistent` decision answers `PERMISSION_DENIED`.
-  This rule is **Proposed** ([security.md](../security.md#approvals)). A decided request
-  answers `CONFLICT`.
+  `granted_persistence`; otherwise a `persistent` decision answers `PERMISSION_DENIED`
+  ([security.md](../security.md#approvals)). A decided request answers `CONFLICT`. The
+  mock does not yet refuse Developer self-approval, decided at Step 2.
 - **Team.** Addresses come only with `organization.manage`, otherwise `email: null`. An
   Admin never acts on an Owner or grants Owner (`PERMISSION_DENIED`); nobody changes or
   removes themselves (`CONFLICT`), so the last Owner stays. Removing a member also ends
@@ -156,13 +158,7 @@ are defined in `apps/web/src/app/core/mock/mock-saio-api.ts`.
 
 ## Unresolved questions
 
-Remaining closure items before Step 2; none is decided here.
-
-- Final review of every area against the acceptance criteria above.
-- Paging and server-side filters for audit and notifications (the mock filters in the browser).
-- Whether a role change cascades to project roles.
-- Whether a Developer with approval enabled may approve their own workflow's plan
-  ([security.md](../security.md#roles-and-permissions)).
-- The persistent-approval rule and the platform read and edit rule stay **Proposed**
-  until reviewed.
-- Contract-level questions are in [contracts.md](contracts.md).
+None. Paging and server-side filters, role cascade, Developer self-approval, and the
+persistent-approval and platform rules are decided in
+[contracts.md](contracts.md#accepted-decisions); the changes they need in the mock are its
+[follow-ups](contracts.md#mock-follow-ups-for-step-2).
