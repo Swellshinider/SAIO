@@ -3,7 +3,7 @@
 </ng-template>
 
 <section class="detail">
-  <a class="back" routerLink="/artifacts">
+  <a class="back" [routerLink]="runPath()">
     <svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path [attr.d]="icons.back" /></svg>
     {{ 'artifacts.detail.back' | transloco }}
   </a>
@@ -22,7 +22,7 @@
             <span class="state__reference">{{ 'errors.reference' | transloco: { id: error.correlation_id } }}</span>
           }
         </p>
-        <a class="saio-button" routerLink="/artifacts">{{ 'artifacts.detail.back' | transloco }}</a>
+        <a class="saio-button" [routerLink]="runPath()">{{ 'artifacts.detail.back' | transloco }}</a>
       </div>
     }
     @case ('error') {
@@ -197,19 +197,16 @@
           <dl class="kv">
             <dt>{{ 'artifacts.detail.provenance.agentRun' | transloco }}</dt>
             <dd>
-              <a [routerLink]="['/workflows', a.workflow_run_id]">{{ a.agent_run_id }}</a>
+              <code>{{ a.agent_run_id }}</code>
               <span class="help role">({{ a.agent_role }})</span>
             </dd>
             <dt>{{ 'artifacts.detail.provenance.run' | transloco }}</dt>
             <dd>
-              <a [routerLink]="['/workflows', a.workflow_run_id]">{{ a.workflow_run_id }}</a>
-              @if (project(); as p) {
-                <span class="help">{{ p.name }}</span>
-              }
+              <a [routerLink]="runPath()">{{ a.workflow_run_id }}</a>
             </dd>
             <dt>{{ 'artifacts.detail.provenance.task' | transloco }}</dt>
             <dd>
-              <a [routerLink]="['/tasks']" [queryParams]="{ task: a.task_id }">{{ a.task_id }}</a>
+              <a [routerLink]="['/projects', projectId(), 'tasks']" [queryParams]="{ task: a.task_id }">{{ a.task_id }}</a>
               @if (task(); as t) {
                 <span class="help">{{ t.title }}</span>
               }
@@ -219,7 +216,7 @@
               @if (sourceArtifacts().length > 0) {
                 <ul class="chips">
                   @for (s of sourceArtifacts(); track s.id) {
-                    <li><a class="chip" [routerLink]="['/artifacts', s.id]">{{ s.schema }} v{{ s.version }}</a></li>
+                    <li><a class="chip" [routerLink]="[...artifactPath(), s.id]">{{ s.schema }} v{{ s.version }}</a></li>
                   }
                 </ul>
               } @else {

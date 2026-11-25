@@ -1,20 +1,12 @@
 import { LiveAnnouncer } from '@angular/cdk/a11y';
-import { Component, ElementRef, ResourceStatus, computed, effect, inject, resource, signal, untracked } from '@angular/core';
-import { toSignal } from '@angular/core/rxjs-interop';
+import { Component, DestroyRef, ElementRef, computed, effect, inject, input, resource, signal } from '@angular/core';
 import { AbstractControl, FormControl, FormGroup, ReactiveFormsModule } from '@angular/forms';
 import { Router, RouterLink } from '@angular/router';
 import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
-import { ApiError, asApiError } from '../../../core/models';
-import { hasPermission } from '../../../core/permissions';
+import { ApiError, PROJECT_IMPORT_SECTIONS, ProjectImportSection, asApiError } from '../../../core/models';
 import { SaioApi } from '../../../core/saio-api';
 
-type ViewState = 'loading' | 'error' | 'ready';
-
-/** Resource statuses that hold a value (a reload keeps showing the previous one). */
-const LOADED: readonly ResourceStatus[] = ['resolved', 'reloading', 'local'];
-
-/** A name of only spaces is no name. */
-const nameRequired = (control: AbstractControl) => (String(control.value).trim() ? null : { required: true });
+const required = (control: AbstractControl) => (String(control.value).trim() ? null : { required: true });
 
 @Component({
   selector: 'saio-project-form',
@@ -23,70 +15,68 @@ const nameRequired = (control: AbstractControl) => (String(control.value).trim()
   styleUrl: './project-form.scss',
 })
 export class ProjectForm {
+  readonly from = input<string>();
+  private readonly destroyRef = inject(DestroyRef);
   private readonly api = inject(SaioApi);
-  private readonly announcer = inject(LiveAnnouncer);
-  private readonly transloco = inject(TranslocoService);
   private readonly router = inject(Router);
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
+  private readonly announcer = inject(LiveAnnouncer);
+  private readonly transloco = inject(TranslocoService);
 
-  protected readonly simulated = this.api.simulation !== null;
-
-  private readonly session = resource({ loader: () => this.api.getSession() });
-
-  protected readonly state = computed<ViewState>(() => {
-    const status = this.session.status();
-    if (status === 'error') return 'error';
-    return LOADED.includes(status) ? 'ready' : 'loading';
+  protected readonly sections = PROJECT_IMPORT_SECTIONS;
+  protected readonly selected = signal<ProjectImportSection[]>([]);
+  protected readonly source = resource({
+    params: () => this.from() || undefined,
+    loader: ({ params }) => this.api.getProject(params),
   });
-
-  protected readonly loadError = computed(() => (this.session.status() === 'error' ? asApiError(this.session.error()) : null));
-
-  // UI gating only. The backend checks authority again on save.
-  protected readonly restricted = computed(
-    () => this.session.hasValue() && !hasPermission(this.session.value(), 'project.manage'),
-  );
-
   protected readonly form = new FormGroup({
-    name: new FormControl('', { nonNullable: true, validators: [nameRequired] }),
+    name: new FormControl('', { nonNullable: true, validators: [required] }),
+    repository_path: new FormControl('', { nonNullable: true, validators: [required] }),
     description: new FormControl('', { nonNullable: true }),
   });
-
-  protected readonly submitted = signal(false);
   protected readonly saving = signal(false);
   protected readonly actionError = signal<ApiError | null>(null);
-
-  // `touched` is not a signal; listening to the control's events keeps the error in step.
-  private readonly nameEvents = toSignal(this.form.controls.name.events);
-  protected readonly nameInvalid = computed(() => {
-    this.nameEvents();
-    const name = this.form.controls.name;
-    return name.invalid && (name.touched || this.submitted());
-  });
+  protected readonly canSubmit = computed(() => !this.saving() && (
+    !this.from() || (this.source.hasValue() && this.selected().length > 0)
+  ));
 
   constructor() {
     effect(() => {
-      const locked = this.restricted();
-      untracked(() => (locked ? this.form.disable() : this.form.enable()));
+      this.from();
+      this.selected.set([]);
+      this.actionError.set(null);
     });
   }
 
-  protected retry(): void {
-    this.session.reload();
+  protected choose(section: ProjectImportSection, checked: boolean): void {
+    this.selected.update((current) => {
+      const next = new Set(current);
+      if (checked) next.add(section);
+      else next.delete(section);
+      if (next.has('flows')) next.add('agents');
+      return [...next];
+    });
   }
 
   protected async save(): Promise<void> {
-    this.submitted.set(true);
+    if (!this.canSubmit()) return;
+    this.form.markAllAsTouched();
     if (this.form.invalid) {
-      this.host.nativeElement.querySelector<HTMLElement>('#project-name')?.focus();
+      this.host.nativeElement.querySelector<HTMLElement>('input.ng-invalid')?.focus();
       return;
     }
+    const from = this.from();
     const value = this.form.getRawValue();
     this.saving.set(true);
     this.actionError.set(null);
     try {
-      const created = await this.api.createProject({ name: value.name.trim(), description: value.description.trim() });
-      if (this.simulated) this.announcer.announce(this.transloco.translate('projects.simulated.create'));
-      await this.router.navigate(['/projects', created.id]);
+      const created = await this.api.createProject({
+        ...value,
+        import_from: from ? { project_id: from, sections: this.selected() } : undefined,
+      });
+      if (this.destroyRef.destroyed) return;
+      this.announcer.announce(this.transloco.translate('projects.simulated.create'));
+      await this.router.navigate(['/projects', created.id, 'tasks']);
     } catch (error) {
       this.actionError.set(asApiError(error) ?? { code: 'INTERNAL_ERROR', correlation_id: '-', retryable: false });
     } finally {

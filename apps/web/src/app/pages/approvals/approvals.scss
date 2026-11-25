@@ -2,33 +2,9 @@
   display: grid;
   gap: var(--saio-space-4);
 
-  &__header {
-    display: grid;
-    gap: var(--saio-space-2);
-
-    p {
-      margin: 0;
-      color: var(--saio-text-muted);
-    }
-  }
-
-  &__header &__simulated {
-    padding: var(--saio-space-2) var(--saio-space-3);
-    border-inline-start: 4px solid var(--saio-sim-border);
-    background: var(--saio-sim-bg);
-    color: var(--saio-sim-text);
-    font-size: var(--saio-text-sm);
-  }
-
-  &__summary,
   &__none {
     margin: 0;
     color: var(--saio-text-muted);
-  }
-
-  section {
-    display: grid;
-    gap: var(--saio-space-3);
   }
 }
 
@@ -52,10 +28,6 @@
     color: var(--saio-danger);
   }
 
-  &__reference {
-    display: block;
-    font-size: var(--saio-text-sm);
-  }
 }
 
 .card {
@@ -128,7 +100,6 @@
     }
   }
 
-  &__restricted,
   &__decision,
   &__simulated,
   &__error {
@@ -136,7 +107,6 @@
     font-size: var(--saio-text-sm);
   }
 
-  &__restricted,
   &__decision {
     color: var(--saio-text-muted);
   }

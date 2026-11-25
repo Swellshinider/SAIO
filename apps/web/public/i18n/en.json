@@ -1,51 +1,33 @@
 {
   "nav": {
-    "dashboard": "Dashboard",
     "projects": "Projects",
     "tasks": "Tasks",
-    "workflows": "Workflows",
+    "workflows": "Runs",
     "agents": "Agents",
     "providers": "Providers",
     "approvals": "Approvals",
     "artifacts": "Artifacts",
-    "audit": "Audit",
-    "team": "Team and account",
-    "notifications": "Notifications",
-    "platform": "Platform"
+    "settings": "Settings"
   },
   "shell": {
     "navigation": "Main navigation",
-    "language": "Language",
-    "signedInAs": "Signed in as {{name}} ({{role}})"
+    "language": "Language"
   },
   "sidebar": {
     "collapse": "Collapse sidebar",
     "expand": "Expand sidebar",
-    "resize": "Resize sidebar",
-    "unread": "Unread: {{count}}"
+    "resize": "Resize sidebar"
   },
   "simulation": {
     "title": "Simulation mode.",
-    "description": "This is local mock data. Nothing here calls a backend, a provider or a runner.",
+    "description": "Changes are simulated in memory and reset on reload.",
     "scenario": "Scenario"
   },
   "scenarios": {
     "solo": "Solo developer",
-    "team-admin": "Team: Admin",
-    "team-developer-approver": "Team: Developer who can approve",
-    "team-developer": "Team: Developer",
-    "team-reviewer": "Team: Reviewer",
-    "team-viewer": "Team: Viewer",
     "empty": "Empty workspace",
     "loading": "Loading never finishes",
     "error": "Backend errors"
-  },
-  "roles": {
-    "owner": "Owner",
-    "admin": "Admin",
-    "developer": "Developer",
-    "reviewer": "Reviewer",
-    "viewer": "Viewer"
   },
   "common": {
     "loading": "Loading…",
@@ -61,40 +43,6 @@
     "INTERNAL_ERROR": "Something went wrong. Try again.",
     "reference": "Reference: {{id}}",
     "VALIDATION_FAILED": "Some of the data is not valid. Check it and try again."
-  },
-  "dashboard": {
-    "intro": "What needs you now across your projects: approvals, workflow runs and tasks.",
-    "simulationNotice": "Everything on this page is simulated local mock data. Nothing here runs a real operation.",
-    "summary": "Summary",
-    "tiles": {
-      "pending": "Pending approvals",
-      "active": "Active runs",
-      "attention": "Runs needing attention",
-      "openTasks": "Open tasks"
-    },
-    "empty": {
-      "title": "Nothing to show yet",
-      "body": "Create a task or start a workflow run and a summary of your work appears here.",
-      "create": "New task"
-    },
-    "attention": {
-      "heading": "Needs attention",
-      "all": "All approvals",
-      "review": "Review",
-      "none": "Nothing needs you right now."
-    },
-    "active": {
-      "heading": "Active runs",
-      "all": "All workflows",
-      "none": "No runs are active."
-    },
-    "byStatus": {
-      "heading": "Tasks by status",
-      "all": "All tasks"
-    },
-    "viewOnly": "View only",
-    "restrictedApprovals": "Your role cannot decide some of these approvals. You can follow their progress; the backend enforces this.",
-    "restrictedTasks": "Your role cannot manage tasks. The backend enforces this; the page only reflects it."
   },
   "approvals": {
     "intro": "Human decisions that workflow runs are waiting for.",
@@ -146,7 +94,6 @@
     },
     "actions": {
       "approve": "Approve once",
-      "approveScope": "Approve for scope",
       "deny": "Deny",
       "confirmDeny": "Confirm denial"
     },
@@ -162,37 +109,25 @@
     }
   },
   "projects": {
-    "intro": "Projects group repositories, tasks and members.",
-    "simulationNotice": "Everything on this page is local mock data. Creating projects and changing approval grants is simulated: it changes local mock data only and does not run any real operation.",
+    "intro": "Open a project or set up a local Git repository.",
+    "simulationNotice": "Project changes are simulated and reset on reload.",
     "back": "All projects",
-    "restricted": "Restricted: Only Owners and Admins can create projects.",
     "loadError": "Projects could not be loaded",
-    "myRole": "My role: {{role}}",
-    "viewTasks": "View tasks",
     "viewAudit": "View audit",
-    "viewTasksFor": "View tasks for {{name}}",
     "actions": {
       "new": "New project",
-      "create": "Create project"
+      "create": "Create project",
+      "copy": "Copy configuration"
     },
     "counts": {
       "projects": {
         "one": "{{count}} project",
         "other": "{{count}} projects"
-      },
-      "repositories": {
-        "one": "{{count}} repository",
-        "other": "{{count}} repositories"
-      },
-      "members": {
-        "one": "{{count}} member",
-        "other": "{{count}} members"
       }
     },
     "empty": {
       "title": "No projects yet",
-      "bodyManage": "Projects group repositories, tasks and members. Create your first project to get started.",
-      "bodyMember": "Projects group repositories, tasks and members. You are not a member of any project yet."
+      "bodyManage": "Projects group repositories, tasks and members. Create your first project to get started."
     },
     "search": {
       "label": "Search projects",
@@ -206,62 +141,38 @@
     },
     "form": {
       "title": "New project",
-      "intro": "Create a project to group repositories, tasks and members.",
       "name": "Name",
-      "required": "(required)",
       "optional": "(optional)",
-      "nameHelp": "Up to 80 characters.",
       "nameRequired": "Enter a project name.",
       "description": "Description",
-      "descriptionHelp": "Up to 280 characters."
-    },
-    "detail": {
-      "created": "Created {{date}} UTC",
-      "notFound": {
-        "title": "Project not found",
-        "heading": "This project could not be found",
-        "body": "The project does not exist or you are not a member of it.",
-        "back": "Back to projects"
-      },
-      "repositories": {
-        "heading": "Repositories",
-        "caption": "Repositories linked to {{name}}",
-        "name": "Name",
-        "url": "URL",
-        "branch": "Default branch",
-        "none": "No repositories are linked to this project yet."
-      },
-      "members": {
-        "heading": "Members",
-        "caption": "Members of {{name}} with their roles and approval grants",
-        "help": "Owners and Admins can always approve. Developers can approve only when the grant is on. Reviewers and Viewers cannot approve.",
-        "restricted": "Restricted: Only Owners and Admins can change who can approve.",
-        "member": "Member",
-        "role": "Role",
-        "canApprove": "Can approve",
-        "approveFor": "Can approve: {{name}}",
-        "you": "(you)",
-        "on": "On",
-        "off": "Off",
-        "always": "Always",
-        "no": "No",
-        "ownerLocked": "Admins cannot change Owners."
-      },
-      "grant": {
-        "on": "Approval grant for {{name}} turned on.",
-        "off": "Approval grant for {{name}} turned off."
-      }
+      "path": "Local Git directory",
+      "pathHelp": "Enter the path of the Git repository you want to use.",
+      "pathConflict": "This directory already belongs to a project.",
+      "pathRequired": "Enter a Git directory."
     },
     "simulated": {
-      "create": "Simulated project creation. Only local mock data changed; no backend operation ran.",
-      "grant": "Simulated approval grant change. Only local mock data changed; no backend operation ran."
+      "create": "Simulated project creation. Only local mock data changed; no backend operation ran."
+    },
+    "workspaceError": "Could not open this project.",
+    "copyFor": "Copy configuration from {{name}}",
+    "clone": {
+      "title": "Create from another project",
+      "sourceError": "Could not load the source project.",
+      "sections": "Import from {{name}}",
+      "dependency": "Importing flows also imports the agent profiles they use.",
+      "section": {
+        "agents": "Agent profiles",
+        "flows": "Saved flows",
+        "providers": "Enabled providers",
+        "budget": "Budget limits",
+        "tool_policy": "Tool policy"
+      }
     }
   },
   "tasks": {
     "intro": "Track work across your projects and start a workflow from any task.",
     "simulationNotice": "Task changes are simulated. They change local mock data only and do not run any real operation.",
     "back": "All tasks",
-    "restricted": "Your role cannot manage tasks or start workflows here. The backend enforces this; the controls only reflect it.",
     "empty": {
       "title": "No tasks yet",
       "body": "Tasks created in SAIO, or synced from GitHub, GitLab, Jira, Linear and Markdown, appear here."
@@ -274,7 +185,6 @@
       "heading": "Filter tasks",
       "search": "Search",
       "searchPlaceholder": "Title, id or label",
-      "project": "Project",
       "source": "Source",
       "priority": "Priority",
       "label": "Label",
@@ -375,9 +285,6 @@
     "form": {
       "newTitle": "New task",
       "editTitle": "Edit task",
-      "project": "Project",
-      "projectHelp": "Only projects you can manage are listed.",
-      "projectLocked": "A task cannot move to another project.",
       "title": "Title (required)",
       "titleRequired": "Title is required",
       "acceptanceHelp": "One criterion per line.",
@@ -499,7 +406,6 @@
     "simulationNotice": "Commands on this page are simulated. They change local mock data only and do not run any real operation.",
     "back": "All workflow runs",
     "runTitle": "Workflow run {{id}}",
-    "viewAudit": "View audit",
     "empty": {
       "title": "No workflow runs",
       "body": "No workflow run exists in the projects you can see."
@@ -510,7 +416,6 @@
     "finishedHeading": "Finished",
     "definitionValue": "{{id}} v{{version}}",
     "fields": {
-      "project": "Project",
       "task": "Task",
       "definition": "Workflow definition",
       "started": "Started",
@@ -538,14 +443,11 @@
       "CANCELLED": "Cancelled",
       "ABORTED": "Aborted"
     },
-    "awaitingApproval": "This run is waiting for a human decision.",
-    "openApprovals": "Open approvals",
     "reason": "Reason: {{reason}}",
     "controls": {
       "heading": "Controls",
       "finished": "This run has finished, so it can no longer be controlled.",
-      "cancelPrompt": "Cancel this run? Active nodes stop and the run cannot be resumed.",
-      "restricted": "Your role cannot use every control. The backend enforces this; the buttons only reflect it."
+      "cancelPrompt": "Cancel this run? Active nodes stop and the run cannot be resumed."
     },
     "actions": {
       "pause": "Pause run",
@@ -637,7 +539,6 @@
       "heading": "Timeline",
       "transition": "{{from}} → {{to}}",
       "system": "Workflow engine",
-      "you": "you",
       "none": "No transitions yet.",
       "artifact": "View artifact"
     },
@@ -709,7 +610,6 @@
     "simulationNotice": "Simulation. Profiles, flows and runs are local mock data. Nothing is saved to a backend and no agent runs.",
     "loadError": "The agents could not be loaded.",
     "back": "Back to agents",
-    "restricted": "Only owners and admins can change agents and flows.",
     "version": "v{{version}}",
     "multiplied": "×{{count}} parallel",
     "status": {
@@ -838,7 +738,6 @@
       "new": "New flow",
       "needsWide": "Flow editing and simulation need a wider screen.",
       "templateReadOnly": "The default flow is a template and cannot be edited. Duplicate it to change it.",
-      "simRestricted": "Your role cannot run a simulation.",
       "newTitle": "New flow",
       "newName": "Name",
       "newNameRequired": "A name is required.",
@@ -920,7 +819,7 @@
         "minMore": "More minimum instances",
         "maxLess": "Fewer maximum instances",
         "maxMore": "More maximum instances",
-        "limits": "The profile allows up to {{profile}} instances, the flow {{flow}} agents at once, the organization {{org}}.",
+        "limits": "Limits: {{profile}} per profile, {{flow}} per flow and {{project}} per project.",
         "preview": "Spawn preview",
         "single": "A single instance."
       },
@@ -980,7 +879,6 @@
         "description": "Description",
         "limits": "Limits",
         "maxConcurrency": "Maximum concurrent agents",
-        "orgCap": "The organization allows {{count}}.",
         "budget": "Budget (USD)",
         "maxLoops": "Maximum rework loops",
         "maxLoopsHelp": "Rework loops are bounded. When the limit is reached the run ends blocked or awaiting a decision.",
@@ -995,7 +893,8 @@
           "recommended": "The orchestrator recommends; a person confirms.",
           "automatic": "The workflow engine proceeds within the limits."
         },
-        "defaultFailure": "Default failure behavior"
+        "defaultFailure": "Default failure behavior",
+        "projectCap": "Project ceiling: {{count}} agents."
       }
     },
     "issues": {
@@ -1163,11 +1062,6 @@
           "enabled": "Enabled",
           "disabled": "Disabled"
         }
-      },
-      "overrides": {
-        "heading": "Project overrides",
-        "help": "Projects can override a profile. Overrides are read-only here for now.",
-        "none": "No project overrides."
       }
     },
     "form": {
@@ -1191,7 +1085,7 @@
       "provider": "Provider",
       "model": "Model",
       "modelRequired": "A model is required.",
-      "providerRequired": "Choose a provider. Ask an Owner or Admin to enable one if the list is empty.",
+      "providerRequired": "Choose a provider. Enable one in the project settings if the list is empty.",
       "fallbacks": "Fallback models",
       "fallbacksHelp": "Comma separated, tried in order.",
       "instructionsGroup": "Instructions",
@@ -1222,14 +1116,13 @@
   },
   "providers": {
     "intro": "Connections to model providers, and the models they expose. SAIO stores secret references only, never secret values.",
-    "simulationNotice": "Simulation mode. Everything on this page is local mock data. Testing a connection, enabling or disabling it and rotating a secret reference are simulated. No provider is called and nothing is saved.",
-    "restricted": "Restricted: Only Owners and Admins can manage providers.",
+    "simulationNotice": "Provider settings and connection checks are simulated.",
     "loadError": "Providers could not be loaded",
     "enabled": "Enabled",
     "disabled": "Disabled",
     "empty": {
       "title": "No provider connections yet",
-      "body": "Connections to model providers appear here once an Owner or Admin configures them."
+      "body": "Configured model providers appear here."
     },
     "tabs": {
       "label": "Providers sections",
@@ -1250,7 +1143,6 @@
     },
     "fields": {
       "authMethod": "Auth method",
-      "secretRef": "Secret reference",
       "noSecret": "None. The native client signs in on its own.",
       "lastChecked": "Last checked"
     },
@@ -1344,8 +1236,7 @@
       "outcome": {
         "test": "Test finished for {{name}}: {{status}}. No provider was called; the result is scripted mock data.",
         "enabled": "{{name}} is enabled. Only local mock data changed.",
-        "disabled": "{{name}} is disabled. Only local mock data changed.",
-        "rotate": "The secret reference for {{name}} was changed. Only local mock data changed."
+        "disabled": "{{name}} is disabled. Only local mock data changed."
       },
       "actionsDisabled": "Actions below are disabled.",
       "diagnostics": "Diagnostics",
@@ -1354,15 +1245,6 @@
       "connection": "Connection",
       "enabledHelp": "Agent profiles can use this connection.",
       "disabledHelp": "Agent profiles cannot use this connection until it is enabled again.",
-      "secret": {
-        "heading": "Secret reference",
-        "current": "Current reference",
-        "label": "New secret reference",
-        "help": "Write-only. The field is empty on purpose and hidden while you type. SAIO stores a reference to your secret manager, never the secret value.",
-        "required": "Enter a secret reference.",
-        "invalid": "Use a reference that looks like secret://providers/name/default, not a key.",
-        "rotate": "Rotate secret reference"
-      },
       "client": {
         "heading": "Native client",
         "never": "SAIO never extracts tokens from native clients.",
@@ -1379,8 +1261,7 @@
     "simulated": {
       "test": "Simulated connection test. Only local mock data changed; no provider was called.",
       "enabled": "Simulated: connection enabled. Only local mock data changed; no backend operation ran.",
-      "disabled": "Simulated: connection disabled. Only local mock data changed; no backend operation ran.",
-      "rotate": "Simulated secret reference change. Only local mock data changed; no backend operation ran."
+      "disabled": "Simulated: connection disabled. Only local mock data changed; no backend operation ran."
     }
   },
   "artifacts": {
@@ -1421,7 +1302,7 @@
       "hash": "Content hash"
     },
     "detail": {
-      "back": "All artifacts",
+      "back": "Back to run",
       "notFound": "This artifact could not be found",
       "loadError": "This artifact could not be loaded",
       "subtitle": "Artifact for task {{task}}: {{title}}",
@@ -1471,411 +1352,21 @@
       }
     }
   },
-  "audit": {
-    "intro": "Who did what, to which target, and whether it was allowed. Actions by people, agents and the system are recorded here.",
-    "appendOnly": "Append-only log. Nobody can edit or delete an audit event, and this page has no such actions. Secret values are always redacted.",
-    "simulationNotice": "Everything on this page is simulated local mock data. Event ids, correlation ids and redacted values are samples. Approving, rejecting, pausing or changing a grant in this simulation adds an event here.",
-    "scopeHint": "Showing events of your projects only. Organization-level events are visible to Owners and Admins.",
-    "loadError": "The audit log could not be loaded",
-    "noAccess": {
-      "title": "You cannot read the audit log",
-      "body": "Reading audit events needs the audit.read permission on a project. Ask an Owner or Admin if you need it."
-    },
-    "caption": "Audit events, newest first",
-    "count": {
-      "one": "{{count}} event",
-      "other": "{{count}} events",
-      "partial": "Newest {{count}} events shown"
-    },
-    "loadMore": "Load older events",
-    "empty": {
-      "title": "Nothing has been audited yet",
-      "body": "Events appear here as people, agents and the system act: starting runs, deciding approvals, changing settings."
-    },
-    "noResults": {
-      "title": "No audit events match these filters",
-      "body": "Change or clear the filters to see more events."
-    },
-    "filters": {
-      "label": "Filter audit events",
-      "search": "Search",
-      "project": "Project",
-      "allProjects": "All projects",
-      "organization": "Organization (no project)",
-      "actor": "Actor",
-      "allActors": "All actors",
-      "result": "Result",
-      "allResults": "All results",
-      "run": "Workflow run",
-      "allRuns": "All runs",
-      "clear": "Clear filters"
-    },
-    "columns": {
-      "time": "Time",
-      "actor": "Actor",
-      "action": "Action",
-      "target": "Target",
-      "project": "Project",
-      "result": "Result"
-    },
-    "actorKind": {
-      "user": "Person",
-      "agent": "Agent",
-      "system": "System"
-    },
-    "result": {
-      "success": "Success",
-      "denied": "Denied",
-      "failure": "Failure"
-    },
-    "you": "you",
-    "organization": "Organization",
-    "detail": {
-      "heading": "Audit event",
-      "close": "Close",
-      "time": "Time",
-      "actor": "Actor",
-      "result": "Result",
-      "reason": "Reason",
-      "permission": "Permission checked",
-      "noPermission": "None (not a person's action)",
-      "target": "Target",
-      "project": "Project",
-      "task": "Task",
-      "run": "Workflow run",
-      "agentRun": "Agent run",
-      "model": "Model",
-      "correlation": "Correlation id",
-      "none": "None",
-      "details": "Details",
-      "noDetails": "No further details were recorded.",
-      "redacted": "[redacted]",
-      "redactedLabel": "Value redacted"
-    }
-  },
-  "team": {
-    "intro": "Members of {{organization}}, pending invitations and your account.",
-    "simulationNotice": "Everything on this page is simulated local mock data. Inviting people, changing roles and removing members change local mock data only and send no email.",
-    "simulated": "Simulated. Only local mock data changed; no backend operation ran.",
-    "loadError": "The team could not be loaded",
-    "readOnly": "Read-only view. You can see who belongs to the organization. Only Owners and Admins can see email addresses, invite people and manage members.",
-    "you": "you",
-    "tabs": {
-      "label": "Team sections",
-      "members": "Members",
-      "invitations": "Invitations",
-      "account": "Account"
-    },
-    "roleHelp": {
-      "owner": "Full control, including other Owners.",
-      "admin": "Manages members, projects and providers. Cannot change an Owner.",
-      "developer": "Creates tasks and starts workflows in the projects they belong to.",
-      "reviewer": "Reviews work and approves in the projects they belong to. Cannot start workflows.",
-      "viewer": "Read-only access to the projects they belong to."
-    },
-    "locks": {
-      "ownerOnly": "Only an Owner can change an Owner.",
-      "lastOwner": "The last Owner cannot be demoted or removed.",
-      "self": "You cannot change your own role or remove yourself."
-    },
-    "members": {
-      "heading": "Members",
-      "caption": "Organization members",
-      "filters": "Filter members",
-      "search": "Search members",
-      "searchName": "Name",
-      "searchWithEmail": "Name or email",
-      "role": "Role",
-      "allRoles": "All roles",
-      "count": {
-        "one": "{{count}} member",
-        "other": "{{count}} members"
-      },
-      "filtered": "{{shown}} of {{total}} members",
-      "noMatch": "No members match these filters.",
-      "columns": {
-        "member": "Member",
-        "email": "Email",
-        "role": "Role",
-        "projects": "Projects",
-        "joined": "Joined",
-        "actions": "Actions"
-      },
-      "actions": "Actions",
-      "actionsFor": "Actions for {{name}}",
-      "locked": "Locked",
-      "changeRole": "Change role",
-      "remove": "Remove from organization"
-    },
-    "solo": {
-      "title": "Invite teammates when you are ready.",
-      "body": "You are the only member of this organization. Invited people appear here once they join."
-    },
-    "invite": {
-      "button": "Invite member",
-      "title": "Invite member",
-      "notice": "Simulation. No email is sent and nothing is saved. The invitation only appears in this session.",
-      "email": "Email address",
-      "emailHelp": "They would receive a link that expires in 7 days.",
-      "role": "Organization role",
-      "ownerOffered": "Owner is available because you are an Owner.",
-      "ownerNotOffered": "Owner is not offered because only an Owner can grant it.",
-      "submit": "Create invitation",
-      "errors": {
-        "required": "Enter an email address.",
-        "invalid": "Enter a valid email address, for example name@company.example.",
-        "member": "This person is already a member of the organization.",
-        "invited": "This email already has a pending invitation."
-      }
-    },
-    "invitations": {
-      "heading": "Pending invitations",
-      "caption": "Pending invitations",
-      "columns": {
-        "email": "Email",
-        "role": "Role",
-        "invitedBy": "Invited by",
-        "created": "Created",
-        "expires": "Expires",
-        "actions": "Actions"
-      },
-      "expires": {
-        "one": "in {{count}} day",
-        "other": "in {{count}} days"
-      },
-      "soon": "Expires soon",
-      "revoke": "Revoke",
-      "revokeFor": "Revoke the invitation for {{email}}",
-      "empty": {
-        "title": "No pending invitations",
-        "body": "Invitations you create are listed here until they are accepted, revoked or expire."
-      }
-    },
-    "roleDialog": {
-      "title": "Change role",
-      "current": "{{name}} is currently {{role}}.",
-      "newRole": "New organization role",
-      "submit": "Save role"
-    },
-    "removeDialog": {
-      "title": "Remove member?",
-      "body": {
-        "one": "{{name}} ({{email}}) would lose access to {{count}} project in {{organization}}. Their past activity stays in the audit log.",
-        "other": "{{name}} ({{email}}) would lose access to {{count}} projects in {{organization}}. Their past activity stays in the audit log."
-      },
-      "notice": "Simulation. Nothing is removed and nobody is notified.",
-      "submit": "Remove from organization"
-    },
-    "account": {
-      "heading": "Profile",
-      "displayName": "Display name",
-      "displayNameHelp": "Shown to other members, in audit entries and on tasks.",
-      "email": "Email",
-      "emailHelp": "Read-only. Your email comes from your sign-in and cannot be changed here.",
-      "role": "Organization role",
-      "roleHelp": "Read-only.",
-      "save": "Save display name",
-      "errors": {
-        "required": "Enter a display name."
-      },
-      "memberships": {
-        "heading": "Project memberships",
-        "caption": "Your project memberships",
-        "count": {
-          "one": "{{count}} project",
-          "other": "{{count}} projects"
-        },
-        "help": "Project roles apply inside one project. Your organization role is {{role}}.",
-        "columns": {
-          "project": "Project",
-          "role": "Project role",
-          "approve": "Can approve"
-        },
-        "yes": "Yes",
-        "no": "No",
-        "developerNote": "An Owner or Admin changes your approval switch from the project page.",
-        "empty": "You are not a member of any project yet."
-      }
-    },
-    "result": {
-      "invited": "Invitation created for {{email}} as {{role}}. No email was sent.",
-      "role": "{{name}} is now {{role}}.",
-      "removed": "{{name}} was removed from the organization.",
-      "revoked": "The invitation for {{email}} was revoked.",
-      "name": "Your display name is now “{{name}}”."
-    }
-  },
-  "notifications": {
-    "intro": "Approvals, workflow events, budget alerts and provider issues that need your attention.",
-    "simulationNotice": "Simulation mode. Everything on this page is simulated local mock data. Marking notifications read and saving preferences change only this page, and no email, Slack, Discord, webhook or desktop message is ever sent.",
-    "simulated": "Simulated. Only local mock data changed; no backend operation ran.",
-    "loading": "Loading notifications…",
-    "loadError": "Notifications could not be loaded",
-    "organization": "Organization",
-    "markAllRead": "Mark all read",
-    "roleNote": {
-      "title": "Your notifications only.",
-      "body": "All roles see their own notifications, limited to the projects they can read.",
-      "canRead": "As {{role}} you can read {{readable}}.",
-      "canReadNone": "As {{role}} you cannot read any project yet.",
-      "organizationAlerts": "organization-level alerts"
-    },
-    "tabs": {
-      "label": "Notifications sections",
-      "inbox": "Inbox",
-      "preferences": "Preferences",
-      "unread": "{{count}} unread"
-    },
-    "filters": {
-      "label": "Filter notifications",
-      "kind": "Kind",
-      "allKinds": "All kinds",
-      "project": "Project",
-      "allProjects": "All projects",
-      "organization": "Organization-level",
-      "unreadOnly": "Unread only"
-    },
-    "count": {
-      "all": {
-        "one": "{{unread}} unread of {{total}} notification",
-        "other": "{{unread}} unread of {{total}} notifications"
-      },
-      "shown": {
-        "one": "{{shown}} notification shown, {{unread}} unread in total",
-        "other": "{{shown}} notifications shown, {{unread}} unread in total"
-      }
-    },
-    "loadMore": "Load older notifications",
-    "kinds": {
-      "approval_required": {
-        "name": "Approval required",
-        "description": "A workflow is waiting for a human decision."
-      },
-      "workflow_blocked": {
-        "name": "Workflow blocked",
-        "description": "A run cannot continue until something changes."
-      },
-      "workflow_failed": {
-        "name": "Workflow failed",
-        "description": "A run ended with an error."
-      },
-      "workflow_completed": {
-        "name": "Workflow completed",
-        "description": "A run finished successfully."
-      },
-      "budget_threshold": {
-        "name": "Budget threshold reached",
-        "description": "A run or the organization used most of its budget."
-      },
-      "provider_auth_required": {
-        "name": "Provider authentication required",
-        "description": "A provider connection needs to be signed in again."
-      },
-      "merge_conflict": {
-        "name": "Merge conflict",
-        "description": "Branches could not be merged automatically."
-      },
-      "pull_request_created": {
-        "name": "Pull request created",
-        "description": "A pull request was opened for a finished task."
-      }
-    },
-    "days": {
-      "today": "Today",
-      "yesterday": "Yesterday",
-      "count": {
-        "one": "{{count}} notification",
-        "other": "{{count}} notifications"
-      }
-    },
-    "row": {
-      "opens": "(opens {{target}})",
-      "unread": "Unread",
-      "markRead": "Mark read",
-      "markUnread": "Mark unread",
-      "markReadFor": "Mark read: {{title}}",
-      "markUnreadFor": "Mark unread: {{title}}"
-    },
-    "empty": {
-      "title": "You're all caught up",
-      "body": "New approvals, workflow events and alerts for the projects you can read appear here."
-    },
-    "caughtUp": {
-      "body": "There are no unread notifications. Turn off “Unread only” to see earlier ones.",
-      "showAll": "Show all notifications"
-    },
-    "noMatch": {
-      "title": "No notifications match these filters",
-      "body": "Try a different kind or project, or clear the filters.",
-      "clear": "Clear filters"
-    },
-    "preferences": {
-      "heading": "Delivery preferences",
-      "help": "Choose where each kind of notification is delivered. Only In-app delivery is available now.",
-      "laterHelp": "Other channels are available later and cannot be turned on yet.",
-      "inAppOffHelp": "Turning off In-app hides that kind from your inbox.",
-      "caption": "Notification delivery by kind and channel",
-      "kind": "Kind",
-      "later": "Available later",
-      "inAppFor": "In-app notifications for {{kind}}",
-      "laterFor": "{{channel}} notifications for {{kind}}: available later",
-      "unsaved": "Unsaved changes",
-      "save": "Save preferences",
-      "reset": "Reset",
-      "statusDirty": "You have unsaved changes.",
-      "statusSaved": "Preferences are saved."
-    },
-    "channels": {
-      "in_app": "In-app",
-      "email": "Email",
-      "slack": "Slack",
-      "discord": "Discord",
-      "webhook": "Webhook",
-      "desktop": "Desktop"
-    },
-    "result": {
-      "read": "“{{title}}” marked as read.",
-      "unread": "“{{title}}” marked as unread.",
-      "allRead": {
-        "one": "{{count}} notification marked read.",
-        "other": "{{count}} notifications marked read."
-      },
-      "saved": "Preferences saved.",
-      "reset": "Unsaved changes discarded. Preferences are back to the last saved values."
-    }
-  },
   "platform": {
-    "intro": "Organization-wide limits, tool policy, secret references, plugins and system health.",
-    "simulationNotice": "Simulation mode. Everything on this page is simulated local mock data. Saving, adding, removing, enabling and running checks change only this page. No backend, provider, secret store, plugin or sandbox is contacted, and nothing is persisted.",
-    "simulated": "Simulated. Nothing is saved or sent outside this page.",
+    "intro": "Set this project’s budget limits and tool policy.",
+    "simulationNotice": "Project limits and tool policy are simulated.",
+    "simulated": "Simulated change. Saved in this tab until you reload.",
     "loading": "Loading platform settings…",
     "loadError": "Platform settings could not be loaded",
-    "roleNote": {
-      "manage": {
-        "title": "You can edit platform settings.",
-        "body": "As {{role}} you can change organization-wide limits, policy, secret references and plugins, and run checks. Every change here is simulated."
-      },
-      "readOnly": {
-        "title": "Read-only for {{role}}.",
-        "body": "Everyone can view platform settings, but only Owner and Admin can change them, so all controls are disabled. Secret values are never shown to any role."
-      }
-    },
     "tabs": {
       "label": "Platform sections",
       "budgets": "Budgets",
-      "policy": "Tool policy",
-      "secrets": "Secrets",
-      "plugins": "Plugins",
-      "diagnostics": "Diagnostics",
-      "issues": {
-        "one": "{{count}} issue",
-        "other": "{{count}} issues"
-      }
+      "policy": "Tool policy"
     },
     "budgets": {
       "heading": "Budget defaults",
-      "badge": "Organization defaults",
-      "help": "Applied to every task unless a project or workflow sets a lower limit. A task that reaches the warning threshold triggers the action chosen below.",
+      "badge": "Project limits",
+      "help": "These limits apply to tasks in this project. Reaching the warning threshold triggers the action chosen below.",
       "fields": {
         "max_cost_per_task": {
           "label": "Max cost per task (USD)",
@@ -1922,10 +1413,10 @@
       }
     },
     "policy": {
-      "heading": "Organization tool policy ceiling",
+      "heading": "Project tool policy",
       "unsaved": "Unsaved changes",
       "saved": "Saved",
-      "help": "This is the ceiling for every project, agent and workflow. Narrower policies may restrict further; none may exceed it. Runtime and tool boundaries enforce it, not prompts.",
+      "help": "This policy applies to every agent and workflow in this project.",
       "network": {
         "label": "Network mode",
         "modes": {
@@ -2011,7 +1502,7 @@
       "hard": {
         "heading": "Hard system policy",
         "badge": "Read-only",
-        "help": "These rules cannot be disabled by any role, project, plugin or setting on this page.",
+        "help": "Project settings cannot disable these rules.",
         "rules": {
           "dockerSocket": "No host Docker socket is ever mounted into a sandbox.",
           "hostFilesystem": "No host filesystem access by default.",
@@ -2021,114 +1512,6 @@
         }
       }
     },
-    "secrets": {
-      "heading": "Secret references",
-      "badge": "Values are never shown",
-      "referencesOnly": {
-        "title": "References only.",
-        "body": "This page lists where a secret lives, never the secret itself. Values are never shown, returned or logged, and are never accepted in this form."
-      },
-      "empty": {
-        "title": "No secret references yet",
-        "body": "Add a reference such as secret://providers/anthropic/default and attach it to a provider. SAIO stores the reference and resolves the value only when a provider needs it."
-      },
-      "caption": "Secret references",
-      "columns": {
-        "reference": "Reference",
-        "scope": "Scope",
-        "usedBy": "Used by",
-        "status": "Resolve status",
-        "updated": "Last updated",
-        "actions": "Actions"
-      },
-      "scopes": {
-        "organization": "Organization",
-        "project": "Project"
-      },
-      "notInUse": "Not in use",
-      "status": {
-        "resolved": "Resolved",
-        "unresolved": "Unresolved",
-        "misconfigured": "Misconfigured"
-      },
-      "remove": "Remove",
-      "removeFor": "Remove {{reference}}",
-      "add": {
-        "heading": "Add a reference",
-        "reference": "Secret reference",
-        "referenceHelp": "Must look like secret://name/path using letters, digits, dots, slashes, dashes and underscores. Paste a reference, never the secret value.",
-        "scope": "Scope",
-        "scopeHelp": "Who may attach this reference to a provider.",
-        "submit": "Add reference"
-      },
-      "errors": {
-        "empty": "A secret reference is required.",
-        "keylike": "This looks like a secret value, not a reference. Values are never accepted, and the field was cleared. Enter a reference such as secret://providers/name/default.",
-        "format": "A reference must start with secret:// and use only letters, digits, dots, slashes, dashes and underscores.",
-        "duplicate": "This reference already exists."
-      }
-    },
-    "plugins": {
-      "heading": "Installed plugins",
-      "enabledCount": "{{enabled}} of {{total}} enabled",
-      "trust": {
-        "title": "Installing is not trusting.",
-        "body": "A plugin gets no unrestricted backend access by being installed. It can only use the capabilities it declares, and those stay under the tool policy, secret scoping and audit trail."
-      },
-      "extensionPoints": "Extension points a plugin can implement",
-      "empty": {
-        "title": "No plugins installed",
-        "body": "Built-in providers cover a solo workspace. Installed plugins and the extension points they implement appear here."
-      },
-      "enabled": "Enabled",
-      "enabledFor": "Enabled: {{name}}",
-      "noAdapter": {
-        "badge": "No adapter yet",
-        "note": "No adapter exists for this plugin yet, so it cannot be enabled."
-      },
-      "capabilities": "Declared capabilities"
-    },
-    "diagnostics": {
-      "heading": "System health",
-      "run": "Run checks",
-      "running": "Running checks…",
-      "scripted": "Run checks is scripted here: no real service is probed. A real run would probe each component read-only and record the result in the audit log.",
-      "never": {
-        "title": "Checks have not run yet.",
-        "body": "Every component is Unknown until you run the checks."
-      },
-      "caption": "Component health",
-      "columns": {
-        "component": "Component",
-        "status": "Status",
-        "detail": "Detail",
-        "checked": "Last checked"
-      },
-      "components": {
-        "postgresql": "PostgreSQL",
-        "redis": "Redis",
-        "artifact_storage": "Artifact storage",
-        "job_queue": "Job queue",
-        "sandbox_runtime": "Sandbox runtime",
-        "source_control": "Source control integrations",
-        "provider_connections": "Provider connections",
-        "native_clients": "Native clients"
-      },
-      "status": {
-        "healthy": "Healthy",
-        "degraded": "Degraded",
-        "unavailable": "Unavailable",
-        "unknown": "Unknown"
-      },
-      "summary": {
-        "healthy": "{{count}} healthy",
-        "degraded": "{{count}} degraded",
-        "unavailable": "{{count}} unavailable",
-        "unknown": "{{count}} unknown"
-      },
-      "checking": "Checking…",
-      "neverChecked": "Never"
-    },
     "result": {
       "budgetSaved": "Budget defaults saved.",
       "budgetReset": "Budget edits discarded. Fields are back to the last saved values.",
@@ -2136,10 +1519,6 @@
       "entryRemoved": "{{value}} removed from {{list}} in the draft policy. Select Save policy to apply the draft.",
       "policyReset": "Policy edits discarded. The draft matches the last saved policy.",
       "policySaved": "Tool policy saved.",
-      "secretAdded": "Reference {{reference}} added as unresolved. No value was stored.",
-      "secretRemoved": "Reference {{reference}} removed.",
-      "pluginEnabled": "{{name}} enabled.",
-      "pluginDisabled": "{{name}} disabled.",
       "checksRunning": "Running scripted health checks; no real service is probed.",
       "checksDone": "Checks finished (scripted): {{healthy}} healthy, {{attention}} need attention."
     },
@@ -2149,17 +1528,11 @@
       },
       "policy": {
         "VALIDATION_FAILED": "The service rejected this policy. Check the entries and try again. Nothing was saved."
-      },
-      "secretAdd": {
-        "VALIDATION_FAILED": "The service accepts only secret:// references, never a value. Nothing was stored.",
-        "CONFLICT": "This reference already exists. The list was refreshed."
-      },
-      "secretRemove": {
-        "CONFLICT": "This reference is still used by a provider. Detach it there before removing it. Nothing was changed."
-      },
-      "plugin": {
-        "CONFLICT": "This plugin has no adapter yet, so it cannot be enabled. Nothing was changed."
       }
     }
+  },
+  "settings": {
+    "agents": "Agents and flows",
+    "policies": "Limits and tool policy"
   }
 }

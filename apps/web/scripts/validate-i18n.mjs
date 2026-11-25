@@ -9,7 +9,7 @@ export const LANGUAGES = ['en', 'pt-BR', 'es'];
 
 // Keys whose translated value may legitimately equal the English one
 // (for example brand names or technical terms). Values with no letters, such as
-// "—" or "{{count}}", are exempt automatically.
+// "â€”" or "{{count}}", are exempt automatically.
 export const ALLOWED_IDENTICAL = new Set([
   'workflows.definitionValue',
   'workflows.costs.tokens',
@@ -20,15 +20,12 @@ export const ALLOWED_IDENTICAL = new Set([
   'workflows.diagram.nodeState',
   'workflows.diagram.columns.status',
   'workflows.diagram.legendStatus',
-  'team.account.memberships.no',
   'tasks.sources.saio',
   'tasks.sources.github',
   'tasks.sources.gitlab',
   'tasks.sources.jira',
   'tasks.sources.linear',
   'tasks.sources.markdown',
-  'projects.detail.repositories.url',
-  'projects.detail.members.no',
   'agents.version',
   'agents.canvas.severity.error',
   'agents.inspector.heading',
@@ -38,17 +35,9 @@ export const ALLOWED_IDENTICAL = new Set([
   'agents.detail.permissions.git',
   'agents.detail.permissions.commit',
   'agents.detail.permissions.push',
-  'notifications.channels.slack',
-  'notifications.channels.discord',
-  'notifications.channels.webhook',
-  'notifications.channels.desktop',
-  'platform.tabs.plugins',
   'platform.policy.lists.allowlist.placeholder',
   'platform.policy.lists.denied_paths.placeholder',
   'platform.policy.lists.denied_commands.placeholder',
-  'platform.diagnostics.columns.status',
-  'platform.diagnostics.components.postgresql',
-  'platform.diagnostics.components.redis',
 ]);
 
 function flatten(obj, prefix = '', out = {}) {

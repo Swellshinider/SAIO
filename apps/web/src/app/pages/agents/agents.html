@@ -85,9 +85,7 @@
             </button>
           </span>
 
-          @if (canManage()) {
-            <a class="saio-button" routerLink="/agents/new">{{ 'agents.actions.new' | transloco }}</a>
-          }
+          <a class="saio-button" [routerLink]="['/projects', projectId(), 'settings', 'agents', 'new']">{{ 'agents.actions.new' | transloco }}</a>
         </div>
       </div>
 
@@ -110,34 +108,23 @@
         <button
           type="button"
           class="saio-button"
-          aria-describedby="sim-reason"
           [attr.aria-pressed]="mode() === 'simulate'"
-          [disabled]="!canRun() || narrow || !flow"
+          [disabled]="narrow || (!flow && !isNew())"
           (click)="mode() === 'simulate' ? leaveSimulate() : startSimulate()"
         >
           {{ 'agents.flow.simulate' | transloco }}
         </button>
-        @if (canManage()) {
-          <button type="button" class="saio-button" (click)="openNew(flow?.template ? templateOption : (flow?.id ?? blankOption))">
-            {{ (flow?.template ? 'agents.flow.duplicateToEdit' : 'agents.flow.duplicate') | transloco }}
+        @if (flow) {
+          <button type="button" class="saio-button" (click)="openNew(flow.template ? templateOption : flow.id)">
+            {{ (flow.template ? 'agents.flow.duplicateToEdit' : 'agents.flow.duplicate') | transloco }}
           </button>
-          <button type="button" class="saio-button" (click)="openNew()">{{ 'agents.flow.new' | transloco }}</button>
         }
+        <button type="button" class="saio-button" (click)="openNew()">{{ 'agents.flow.new' | transloco }}</button>
         <p id="edit-reason" class="help">
           @if (narrow) {
             {{ 'agents.flow.needsWide' | transloco }}
-          } @else if (!canManage()) {
-            <span class="restricted">
-              <svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3.5 7h9v6.5h-9z M5.5 7V5.2a2.5 2.5 0 0 1 5 0V7" /></svg>
-              {{ 'agents.restricted' | transloco }}
-            </span>
           } @else if (flow?.template && mode() !== 'edit') {
             {{ 'agents.flow.templateReadOnly' | transloco }}
-          }
-        </p>
-        <p id="sim-reason" class="help">
-          @if (!canRun() && !narrow) {
-            {{ 'agents.flow.simRestricted' | transloco }}
           }
         </p>
       </div>
@@ -244,7 +231,7 @@
 
       @if (view() === 'list') {
         @if (flow || isNew()) {
-          <saio-flow-table [flow]="draft()" [profiles]="agents()" [run]="run()" [selectedId]="selectedId()" (selectNode)="onSelect($event)" />
+          <saio-flow-table [projectId]="projectId()" [flow]="draft()" [profiles]="agents()" [run]="run()" [selectedId]="selectedId()" (selectNode)="onSelect($event)" />
         }
       } @else if (flow || isNew()) {
         <div class="stage" [class.stage--edit]="mode() === 'edit'">
@@ -336,7 +323,7 @@
             @for (a of outside(); track a.id) {
               <li class="card">
                 <h3>
-                  <a [routerLink]="['/agents', a.id]">{{ a.name }}</a>
+                  <a [routerLink]="['/projects', projectId(), 'settings', 'agents', a.id]">{{ a.name }}</a>
                 </h3>
                 <p class="muted">{{ a.role }} · {{ a.model_policy.provider }} / {{ a.model_policy.model }}</p>
                 <p>

@@ -1,0 +1,6 @@
+<nav [attr.aria-label]="'nav.settings' | transloco">
+  <a routerLink="agents" routerLinkActive="active" ariaCurrentWhenActive="page">{{ 'settings.agents' | transloco }}</a>
+  <a routerLink="providers" routerLinkActive="active" ariaCurrentWhenActive="page">{{ 'nav.providers' | transloco }}</a>
+  <a routerLink="policies" routerLinkActive="active" ariaCurrentWhenActive="page">{{ 'settings.policies' | transloco }}</a>
+</nav>
+<router-outlet />

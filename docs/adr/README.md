@@ -8,12 +8,13 @@ Do not edit an accepted ADR to change the decision; write a new one that superse
 
 | ADR | Title | Status |
 | --- | --- | --- |
-| [0001](0001-technology-stack.md) | Technology stack | Accepted |
+| [0001](0001-technology-stack.md) | Technology stack | Backend and deployment requirements superseded by [0007](0007-local-solo-projects.md) |
 | [0002](0002-monorepo-layout.md) | Monorepo layout | Accepted |
-| [0003](0003-mock-first-implementation-order.md) | Mock-first implementation order | Accepted |
-| [0004](0004-postgres-authority-and-job-dispatch.md) | PostgreSQL authority and job dispatch | Accepted |
-| [0005](0005-identity-tenancy-roles.md) | Identity, tenancy and roles | Accepted |
-| [0006](0006-contract-source-of-truth.md) | Contract source of truth | Accepted |
+| [0003](0003-mock-first-implementation-order.md) | Mock-first implementation order | Superseded by [0007](0007-local-solo-projects.md) |
+| [0004](0004-postgres-authority-and-job-dispatch.md) | PostgreSQL authority and job dispatch | Superseded by [0007](0007-local-solo-projects.md) |
+| [0005](0005-identity-tenancy-roles.md) | Identity, tenancy and roles | Superseded by [0007](0007-local-solo-projects.md) |
+| [0006](0006-contract-source-of-truth.md) | Contract source of truth | Up-front REST and event generation deferred by [0007](0007-local-solo-projects.md) |
+| [0007](0007-local-solo-projects.md) | Local solo projects | Accepted |
 
 ## Template
 

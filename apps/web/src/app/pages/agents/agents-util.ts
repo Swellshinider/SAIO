@@ -1,16 +1,4 @@
-import { AgentPermissions, AgentProfile, FlowNode, Session } from '../../core/models';
-import { hasPermission } from '../../core/permissions';
-
-// UI gating only. The backend decides on every operation.
-
-/** Owners and admins manage profiles and flows. */
-export const canManageAgents = (session: Session): boolean => hasPermission(session, 'agent.manage');
-
-/** Whoever may execute workflows, on any project, may run a simulation. */
-export const canSimulate = (session: Session): boolean =>
-  hasPermission(session, 'workflow.execute') ||
-  session.memberships.some((m) => hasPermission(session, 'workflow.execute', m.project_id));
-
+import { AgentPermissions, AgentProfile, FlowNode } from '../../core/models';
 export interface SummaryText {
   key: string;
   params: Record<string, string>;

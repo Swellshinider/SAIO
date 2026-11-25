@@ -94,15 +94,6 @@
   color: var(--saio-danger);
 }
 
-.restricted {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--saio-space-1);
-  margin: 0;
-  color: var(--saio-text-muted);
-  font-size: var(--saio-text-sm);
-}
-
 .help {
   margin: 0;
   color: var(--saio-text-muted);

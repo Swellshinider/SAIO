@@ -1,14 +1,10 @@
 import {
   ApiErrorCode,
   BudgetAction,
-  HealthStatus,
   PlatformBudget,
-  SecretResolveStatus,
   ToolPolicy,
 } from '../../core/models';
-import { ICONS as NOTIFICATION_ICONS } from '../notifications/notifications-view';
 import { ICONS as PROVIDER_ICONS } from '../providers/provider-view';
-import { TaskTone } from '../tasks/task-tone';
 
 /** 16x16 stroke icon paths. A badge is never colour alone: each also carries a translated name. */
 export const ICONS = {
@@ -16,12 +12,12 @@ export const ICONS = {
   x: PROVIDER_ICONS.x,
   warn: PROVIDER_ICONS.warn,
   lock: PROVIDER_ICONS.lock,
-  gauge: NOTIFICATION_ICONS.budget,
-  key: NOTIFICATION_ICONS.key,
+  gauge: 'M2 12a6 6 0 1 1 12 0 M8 10l3-3',
+  key: 'M9 6a3 3 0 1 0-3 3L2 13v1h2l4-4',
   dot: 'M8 4a4 4 0 1 0 0 8 4 4 0 0 0 0-8z',
 } as const;
 
-export const TABS = ['budgets', 'policy', 'secrets', 'plugins', 'diagnostics'] as const;
+export const TABS = ['budgets', 'policy'] as const;
 export type Tab = (typeof TABS)[number];
 
 // Budgets
@@ -102,78 +98,14 @@ export const HARD_RULES = ['dockerSocket', 'hostFilesystem', 'secrets', 'reposit
 
 // Secrets
 
-export const SECRET_REFERENCE = /^secret:\/\/[\w./-]+$/;
-/** Well-known API key prefixes. A match is refused and never kept, because it is a value and not a reference. */
-const KEY_PREFIX = /^(sk|pk|rk)-|^(ghp|gho|ghu|ghs|github_pat)_|^xox[a-z]-|^AKIA|^AIza|^eyJ/i;
-const LONG_TOKEN = /^[A-Za-z0-9_+=-]{24,}$/;
-
-export type ReferenceProblem = 'empty' | 'keylike' | 'format' | 'duplicate';
-
-export function checkReference(raw: string, existing: readonly string[]): { value: string } | { problem: ReferenceProblem; code: 'VALIDATION_FAILED' | 'CONFLICT' } {
-  const value = raw.trim();
-  if (!value) return { problem: 'empty', code: 'VALIDATION_FAILED' };
-  if (!value.startsWith('secret://') && (KEY_PREFIX.test(value) || LONG_TOKEN.test(value))) {
-    return { problem: 'keylike', code: 'VALIDATION_FAILED' };
-  }
-  if (!SECRET_REFERENCE.test(value)) return { problem: 'format', code: 'VALIDATION_FAILED' };
-  if (existing.includes(value)) return { problem: 'duplicate', code: 'CONFLICT' };
-  return { value };
-}
-
-export const RESOLVE_TONE: Record<SecretResolveStatus, TaskTone> = {
-  resolved: 'success',
-  unresolved: 'warning',
-  misconfigured: 'danger',
-};
-
-export const RESOLVE_ICON: Record<SecretResolveStatus, string> = {
-  resolved: ICONS.check,
-  unresolved: ICONS.warn,
-  misconfigured: ICONS.x,
-};
-
-// Diagnostics
-
-export const HEALTH_COMPONENTS = [
-  'postgresql',
-  'redis',
-  'artifact_storage',
-  'job_queue',
-  'sandbox_runtime',
-  'source_control',
-  'provider_connections',
-  'native_clients',
-] as const;
-
-export const HEALTH_TONE: Record<HealthStatus, TaskTone> = {
-  healthy: 'success',
-  degraded: 'warning',
-  unavailable: 'danger',
-  unknown: 'neutral',
-};
-
-export const HEALTH_ICON: Record<HealthStatus, string> = {
-  healthy: ICONS.check,
-  degraded: ICONS.warn,
-  unavailable: ICONS.x,
-  unknown: ICONS.dot,
-};
-
-/** A component that is not healthy but was checked: degraded or unavailable. Unknown is not an issue yet. */
-export const isIssue = (status: HealthStatus): boolean => status === 'degraded' || status === 'unavailable';
-
 // Errors
 
-export type ActionName = 'budget' | 'policy' | 'secretRemove' | 'secretAdd' | 'plugin' | 'checks';
+export type ActionName = 'budget' | 'policy';
 
 /** Codes that have their own wording for an action, because the generic message would mislead there. */
 const SPECIFIC: Record<ActionName, readonly ApiErrorCode[]> = {
   budget: ['VALIDATION_FAILED'],
   policy: ['VALIDATION_FAILED'],
-  secretAdd: ['VALIDATION_FAILED', 'CONFLICT'],
-  secretRemove: ['CONFLICT'],
-  plugin: ['CONFLICT'],
-  checks: [],
 };
 
 /** The catalog key explaining an API failure for this action, falling back to the generic one. */

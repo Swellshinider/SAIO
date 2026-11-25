@@ -3,19 +3,16 @@ import { Component, ResourceStatus, computed, inject, input, output, resource, s
 import { toSignal } from '@angular/core/rxjs-interop';
 import { RouterLink } from '@angular/router';
 import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
-import { ApiError, DIAGNOSTIC_CHECKS, Provider, ProviderPatch, asApiError } from '../../../core/models';
-import { hasPermission } from '../../../core/permissions';
+import { ApiError, DIAGNOSTIC_CHECKS, Provider, asApiError } from '../../../core/models';
 import { SaioApi } from '../../../core/saio-api';
 import { ICONS, billing, formatDateTime, resultIcon, resultTone, statusIcon, statusTone } from '../provider-view';
 
 type ViewState = 'loading' | 'error' | 'notFound' | 'ready';
-type Outcome = 'test' | 'enabled' | 'disabled' | 'rotate';
+type Outcome = 'test' | 'enabled' | 'disabled';
 
 /** Resource statuses that hold a value (a reload keeps showing the previous one). */
 const LOADED: readonly ResourceStatus[] = ['resolved', 'reloading', 'local'];
 
-/** The same shape the backend accepts: a reference into the secret manager, never a key. */
-const SECRET_REF = /^secret:\/\/[\w./-]+$/;
 
 @Component({
   selector: 'saio-provider-detail',
@@ -31,6 +28,8 @@ export class ProviderDetail {
   /** A connection was changed here, so a list showing it should reload. */
   readonly changed = output<void>();
 
+  readonly projectId = input.required<string>();
+
   private readonly api = inject(SaioApi);
   private readonly announcer = inject(LiveAnnouncer);
   private readonly transloco = inject(TranslocoService);
@@ -45,13 +44,12 @@ export class ProviderDetail {
   protected readonly resultIcon = resultIcon;
   protected readonly billing = billing;
 
-  private readonly session = resource({ loader: () => this.api.getSession() });
-  private readonly agents = resource({ loader: () => this.api.listAgentProfiles() });
+  private readonly agents = resource({ params: () => this.projectId(), loader: ({ params }) => this.api.listAgentProfiles(params) });
   private readonly source = resource({
-    params: () => this.id(),
-    loader: ({ params }) => this.api.getProvider(params),
+    params: () => ({ projectId: this.projectId(), id: this.id() }),
+    loader: ({ params }) => this.api.getProvider(params.projectId, params.id),
   });
-  private readonly sources = [this.session, this.agents, this.source];
+  private readonly sources = [this.agents, this.source];
 
   protected readonly loadError = computed(() => {
     const failed = this.sources.find((s) => s.status() === 'error');
@@ -73,15 +71,10 @@ export class ProviderDetail {
     return (this.agents.hasValue() ? this.agents.value() : []).filter((a) => a.model_policy.provider === name);
   });
 
-  // UI gating only. The backend checks authority again on every operation.
-  protected readonly canManage = computed(
-    () => this.session.hasValue() && hasPermission(this.session.value(), 'provider.manage'),
-  );
 
   protected readonly busy = signal(false);
   protected readonly outcome = signal<Outcome | null>(null);
   protected readonly actionError = signal<ApiError | null>(null);
-  protected readonly secretError = signal<'required' | 'invalid' | null>(null);
 
   protected retry(): void {
     this.sources.filter((s) => s.status() === 'error').forEach((s) => s.reload());
@@ -96,23 +89,12 @@ export class ProviderDetail {
   }
 
   protected test(provider: Provider): void {
-    void this.perform(() => this.api.testProvider(provider.id), 'test');
+    void this.perform(() => this.api.testProvider(this.projectId(), provider.id), 'test');
   }
 
   protected toggle(provider: Provider): void {
     const enabled = !provider.enabled;
-    void this.perform(() => this.api.updateProvider(provider.id, { enabled }), enabled ? 'enabled' : 'disabled');
-  }
-
-  protected async rotate(provider: Provider, input: HTMLInputElement): Promise<void> {
-    const reference = input.value.trim();
-    this.secretError.set(!reference ? 'required' : SECRET_REF.test(reference) ? null : 'invalid');
-    if (this.secretError()) {
-      input.focus();
-      return;
-    }
-    const patch: ProviderPatch = { secret_ref: reference };
-    if (await this.perform(() => this.api.updateProvider(provider.id, patch), 'rotate')) input.value = '';
+    void this.perform(() => this.api.updateProvider(this.projectId(), provider.id, { enabled }), enabled ? 'enabled' : 'disabled');
   }
 
   /** Runs a change and shows what the backend answers. Resolves to whether it worked. */

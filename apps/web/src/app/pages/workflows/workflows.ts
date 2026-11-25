@@ -1,5 +1,5 @@
 import { NgTemplateOutlet } from '@angular/common';
-import { Component, ResourceStatus, computed, inject, resource } from '@angular/core';
+import { Component, computed, inject, input, resource } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { RouterLink } from '@angular/router';
 import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
@@ -9,9 +9,6 @@ import { stateTone } from './state-tone';
 
 type ViewState = 'loading' | 'error' | 'empty' | 'ready';
 
-/** Resource statuses that hold a value (a reload keeps showing the previous one). */
-const LOADED: readonly ResourceStatus[] = ['resolved', 'reloading', 'local'];
-
 @Component({
   selector: 'saio-workflows',
   imports: [NgTemplateOutlet, RouterLink, TranslocoPipe],
@@ -19,36 +16,32 @@ const LOADED: readonly ResourceStatus[] = ['resolved', 'reloading', 'local'];
   styleUrl: './workflows.scss',
 })
 export class Workflows {
+  readonly projectId = input.required<string>();
+
   private readonly api = inject(SaioApi);
   private readonly transloco = inject(TranslocoService);
   private readonly lang = toSignal(this.transloco.langChanges$);
 
-  private readonly projects = resource({ loader: () => this.api.listProjects() });
-  private readonly runs = resource({ loader: () => this.api.listWorkflowRuns() });
-  private readonly sources = [this.projects, this.runs];
+  private readonly runs = resource({
+    params: () => this.projectId(),
+    loader: ({ params }) => this.api.listWorkflowRuns(params),
+  });
 
   protected readonly tone = stateTone;
 
   protected readonly state = computed<ViewState>(() => {
-    if (this.sources.some((s) => s.status() === 'error')) return 'error';
-    if (!this.sources.every((s) => LOADED.includes(s.status()))) return 'loading';
-    return (this.runs.value()?.length ?? 0) > 0 ? 'ready' : 'empty';
+    if (this.runs.status() === 'error') return 'error';
+    if (!this.runs.hasValue()) return 'loading';
+    return this.runs.value().length > 0 ? 'ready' : 'empty';
   });
 
-  protected readonly loadError = computed(() => {
-    const failed = this.sources.find((s) => s.status() === 'error');
-    return failed ? asApiError(failed.error()) : null;
-  });
+  protected readonly loadError = computed(() => asApiError(this.runs.error()));
 
   protected readonly active = computed(() => this.list(false));
   protected readonly finished = computed(() => this.list(true));
 
   protected retry(): void {
-    this.sources.filter((s) => s.status() === 'error').forEach((s) => s.reload());
-  }
-
-  protected projectName(id: string): string {
-    return this.projects.value()?.find((p) => p.id === id)?.name ?? id;
+    this.runs.reload();
   }
 
   protected formatDate(iso: string): string {

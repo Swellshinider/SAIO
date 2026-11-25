@@ -25,15 +25,6 @@
     margin: 0;
   }
 
-  &__restricted {
-    display: flex;
-    align-items: center;
-    gap: var(--saio-space-2);
-    margin: 0;
-    color: var(--saio-text-muted);
-    font-size: var(--saio-text-sm);
-  }
-
   &__result:empty {
     display: none;
   }
@@ -127,7 +118,7 @@
 
 .filters {
   display: grid;
-  grid-template-columns: minmax(11rem, 2fr) repeat(4, minmax(7.5rem, 1fr)) auto;
+  grid-template-columns: minmax(11rem, 2fr) repeat(3, minmax(7.5rem, 1fr)) auto;
   align-items: end;
   gap: var(--saio-space-3);
   padding: var(--saio-space-3) var(--saio-space-4);
@@ -286,11 +277,6 @@
   }
 
   &__foot {
-    color: var(--saio-text-muted);
-    font-size: var(--saio-text-sm);
-  }
-
-  &__project {
     color: var(--saio-text-muted);
     font-size: var(--saio-text-sm);
   }

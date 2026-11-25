@@ -1,10 +1,9 @@
 import { LiveAnnouncer } from '@angular/cdk/a11y';
-import { Component, ResourceStatus, computed, inject, input, output, resource, signal } from '@angular/core';
+import { Component, DestroyRef, ResourceStatus, computed, effect, inject, input, output, resource, signal } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { Router, RouterLink } from '@angular/router';
 import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
 import { SAIO_SOURCE, Task, TASK_STATUSES, TaskStatus, WorkflowRun, asApiError } from '../../../core/models';
-import { hasPermission } from '../../../core/permissions';
 import { SaioApi } from '../../../core/saio-api';
 import { stateTone } from '../../workflows/state-tone';
 import { TaskActionError, taskActionError } from '../task-errors';
@@ -23,6 +22,8 @@ const LOADED: readonly ResourceStatus[] = ['resolved', 'reloading', 'local'];
   styleUrl: './task-detail.scss',
 })
 export class TaskDetail {
+  readonly projectId = input.required<string>();
+
   /** The task to show. Changing it loads the new one. */
   readonly id = input.required<string>();
   /** The person asked to leave the detail (only offered when the task cannot be shown). */
@@ -31,6 +32,7 @@ export class TaskDetail {
   readonly changed = output<void>();
 
   private readonly api = inject(SaioApi);
+  private readonly destroyRef = inject(DestroyRef);
   private readonly announcer = inject(LiveAnnouncer);
   private readonly transloco = inject(TranslocoService);
   private readonly router = inject(Router);
@@ -42,16 +44,14 @@ export class TaskDetail {
   protected readonly statusTone = statusTone;
   protected readonly priorityTone = priorityTone;
 
-  private readonly session = resource({ loader: () => this.api.getSession() });
-  private readonly projects = resource({ loader: () => this.api.listProjects() });
   private readonly task = resource({
-    params: () => this.id(),
-    loader: ({ params }) => this.api.getTask(params),
+    params: () => ({ projectId: this.projectId(), id: this.id() }),
+    loader: ({ params }) => this.api.getTask(params.projectId, params.id),
   });
   // Titles and status of related tasks, and the runs of this one.
-  private readonly tasks = resource({ loader: () => this.api.listTasks() });
-  private readonly runs = resource({ loader: () => this.api.listWorkflowRuns() });
-  private readonly sources = [this.session, this.projects, this.task, this.tasks, this.runs];
+  private readonly tasks = resource({ params: () => this.projectId(), loader: ({ params }) => this.api.listTasks(params) });
+  private readonly runs = resource({ params: () => this.projectId(), loader: ({ params }) => this.api.listWorkflowRuns(params) });
+  private readonly sources = [this.task, this.tasks, this.runs];
 
   protected readonly state = computed<ViewState>(() => {
     if (this.sources.some((s) => s.status() === 'error')) return 'error';
@@ -79,11 +79,6 @@ export class TaskDetail {
 
   protected readonly isSaio = computed(() => this.detail()?.source === SAIO_SOURCE);
 
-  protected readonly projectName = computed(() => {
-    const projectId = this.detail()?.project_id;
-    return this.projects.value()?.find((p) => p.id === projectId)?.name ?? projectId ?? '';
-  });
-
   protected readonly taskRuns = computed<WorkflowRun[]>(() =>
     (this.runs.hasValue() ? this.runs.value() : [])
       .filter((r) => r.task_id === this.id())
@@ -105,13 +100,18 @@ export class TaskDetail {
     return typeof at === 'string' ? at : null;
   });
 
-  // UI gating only. The backend checks authority again on every operation.
-  protected readonly canManage = computed(() => this.allowed('task.manage'));
-  protected readonly canStart = computed(() => this.allowed('workflow.execute'));
-
   protected readonly busy = signal(false);
   protected readonly outcome = signal<Outcome | null>(null);
   protected readonly actionError = signal<TaskActionError | null>(null);
+
+  constructor() {
+    effect(() => {
+      this.projectId();
+      this.id();
+      this.outcome.set(null);
+      this.actionError.set(null);
+    });
+  }
 
   protected retry(): void {
     this.sources.filter((s) => s.status() === 'error').forEach((s) => s.reload());
@@ -134,7 +134,8 @@ export class TaskDetail {
     select.value = '';
     if (status && status !== task.status) {
       void this.perform(task, status, async () => {
-        this.task.set(await this.api.updateTask(task.id, { status }));
+        const updated = await this.api.updateTask(task.project_id, task.id, { status });
+        if (!this.destroyRef.destroyed && this.projectId() === task.project_id && this.id() === task.id) this.task.set(updated);
         return 'move';
       });
     }
@@ -142,7 +143,8 @@ export class TaskDetail {
 
   protected sync(task: Task): void {
     void this.perform(task, 'sync', async () => {
-      this.task.set(await this.api.syncTask(task.id));
+      const updated = await this.api.syncTask(task.project_id, task.id);
+      if (!this.destroyRef.destroyed && this.projectId() === task.project_id && this.id() === task.id) this.task.set(updated);
       return 'sync';
     });
   }
@@ -152,10 +154,11 @@ export class TaskDetail {
     this.actionError.set(null);
     this.outcome.set(null);
     try {
-      const run = await this.api.startWorkflowRun(task.id);
+      const run = await this.api.startWorkflowRun(task.project_id, task.id);
+      if (this.destroyRef.destroyed || this.projectId() !== task.project_id || this.id() !== task.id) return;
       this.changed.emit();
       if (this.simulated) this.announcer.announce(this.transloco.translate('tasks.simulated.start'));
-      await this.router.navigate(['/workflows', run.id]);
+      await this.router.navigate(['/projects', task.project_id, 'workflows', run.id]);
     } catch (error) {
       this.fail(error, task, 'start');
     } finally {
@@ -168,7 +171,9 @@ export class TaskDetail {
     this.actionError.set(null);
     this.outcome.set(null);
     try {
-      this.outcome.set(await action());
+      const outcome = await action();
+      if (this.destroyRef.destroyed || this.projectId() !== task.project_id || this.id() !== task.id) return;
+      this.outcome.set(outcome);
       this.tasks.reload();
       this.runs.reload();
       this.changed.emit();
@@ -181,6 +186,7 @@ export class TaskDetail {
   }
 
   private fail(error: unknown, task: Task, intent: TaskStatus | 'start' | 'sync'): void {
+    if (this.destroyRef.destroyed || this.projectId() !== task.project_id || this.id() !== task.id) return;
     const failure = taskActionError(
       error,
       task,
@@ -195,10 +201,5 @@ export class TaskDetail {
       this.tasks.reload();
       this.runs.reload();
     }
-  }
-
-  private allowed(permission: 'task.manage' | 'workflow.execute'): boolean {
-    const task = this.detail();
-    return this.session.hasValue() && task !== undefined && hasPermission(this.session.value(), permission, task.project_id);
   }
 }

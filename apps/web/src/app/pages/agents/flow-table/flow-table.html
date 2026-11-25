@@ -23,7 +23,7 @@
           </td>
           <td [attr.data-label]="'agents.table.agent' | transloco">
             @if (row.profile; as profile) {
-              <a [routerLink]="['/agents', profile.id]">{{ profile.name }}</a>
+              <a [routerLink]="['/projects', projectId(), 'settings', 'agents', profile.id]">{{ profile.name }}</a>
               <span class="muted">{{ profile.role }}</span>
             } @else {
               {{ 'agents.kinds.' + row.node.kind | transloco }}

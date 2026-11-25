@@ -4,9 +4,8 @@ import { Component, ResourceStatus, computed, inject, input, resource } from '@a
 import { toSignal } from '@angular/core/rxjs-interop';
 import { Router, RouterLink } from '@angular/router';
 import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
-import { Artifact, ArtifactDetail as ArtifactRecord, Project, Task, asApiError } from '../../../core/models';
+import { Artifact, ArtifactDetail as ArtifactRecord, Task, asApiError } from '../../../core/models';
 import { SaioApi } from '../../../core/saio-api';
-import { formatDateTime } from '../../providers/provider-view';
 import { diffLines, toLines } from '../artifact-diff';
 import { ICONS, versionsOf } from '../artifact-view';
 
@@ -29,8 +28,11 @@ const HASH_SHOWN = 'sha256:'.length + 16;
   styleUrl: './artifact-detail.scss',
 })
 export class ArtifactDetail {
-  /** Bound from the route: the artifact version to show. */
+  readonly projectId = input.required<string>();
+  /** Bound from the run ID in the parent URL. */
   readonly id = input.required<string>();
+  /** Bound from the route: the artifact version to show. */
+  readonly artifactId = input.required<string>();
   /** Bound from the `tab`, `compare` and `format` query parameters. */
   readonly tab = input<string | undefined>();
   readonly compare = input<string | undefined>();
@@ -46,14 +48,22 @@ export class ArtifactDetail {
   protected readonly icons = ICONS;
   protected readonly tabs = TABS;
 
+  private readonly scope = computed(() => ({ projectId: this.projectId(), id: this.id() }));
+  protected readonly runPath = computed(() => ['/projects', this.projectId(), 'workflows', this.id()]);
+  protected readonly artifactPath = computed(() => [...this.runPath(), 'artifacts']);
   private readonly source = resource({
-    params: () => this.id(),
-    loader: ({ params }) => this.api.getArtifact(params),
+    params: () => ({ ...this.scope(), artifactId: this.artifactId() }),
+    loader: ({ params }) => this.api.getArtifact(params.projectId, params.id, params.artifactId),
   });
-  private readonly list = resource({ loader: () => this.api.listArtifacts() });
-  private readonly projects = resource({ loader: () => this.api.listProjects() });
-  private readonly tasks = resource({ loader: () => this.api.listTasks() });
-  private readonly sources = [this.source, this.list, this.projects, this.tasks];
+  private readonly list = resource({
+    params: this.scope,
+    loader: ({ params }) => this.api.listArtifacts(params.projectId, params.id),
+  });
+  private readonly tasks = resource({
+    params: () => this.projectId(),
+    loader: ({ params }) => this.api.listTasks(params),
+  });
+  private readonly sources = [this.source, this.list, this.tasks];
 
   protected readonly loadError = computed(() => {
     const failed = this.sources.find((s) => s.status() === 'error');
@@ -71,7 +81,6 @@ export class ArtifactDetail {
   protected readonly artifact = computed<ArtifactRecord>(() => this.source.value()!);
 
   private readonly all = computed<Artifact[]>(() => (this.list.hasValue() ? this.list.value() : []));
-  private readonly projectList = computed<Project[]>(() => (this.projects.hasValue() ? this.projects.value() : []));
   private readonly taskList = computed<Task[]>(() => (this.tasks.hasValue() ? this.tasks.value() : []));
 
   /** Every version of this artifact, oldest first. */
@@ -89,14 +98,13 @@ export class ArtifactDetail {
       : [],
   );
 
-  protected readonly project = computed(() => this.projectList().find((p) => p.id === this.artifact().project_id));
   protected readonly task = computed(() => this.taskList().find((t) => t.id === this.artifact().task_id));
 
   protected readonly selectedTab = computed<Tab>(() => TABS.find((t) => t === this.tab()) ?? 'structured');
   protected readonly selectedFormat = computed<Format>(() => (this.format() === 'structured' ? 'structured' : 'markdown'));
 
   /** Versions the current one can be compared with. */
-  protected readonly others = computed(() => this.versions().filter((v) => v.id !== this.id()));
+  protected readonly others = computed(() => this.versions().filter((v) => v.id !== this.artifactId()));
 
   /** The version compared against: the one asked for, else the previous one, else the first other. */
   protected readonly base = computed<Artifact | undefined>(() => {
@@ -108,8 +116,11 @@ export class ArtifactDetail {
   });
 
   private readonly baseRecord = resource({
-    params: () => (this.selectedTab() === 'diff' ? this.base()?.id : undefined),
-    loader: ({ params }) => this.api.getArtifact(params),
+    params: () => {
+      const base = this.selectedTab() === 'diff' ? this.base() : undefined;
+      return base ? { ...this.scope(), artifactId: base.id } : undefined;
+    },
+    loader: ({ params }) => this.api.getArtifact(params.projectId, params.id, params.artifactId),
   });
 
   protected readonly structuredLines = computed(() => toLines(this.artifact().content));
@@ -140,7 +151,7 @@ export class ArtifactDetail {
   }
 
   protected dateTime(iso: string): string {
-    return formatDateTime(this.lang(), iso);
+    return new Intl.DateTimeFormat(this.lang(), { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(iso));
   }
 
   protected hashShown(hash: string): string {
@@ -163,7 +174,7 @@ export class ArtifactDetail {
 
   protected selectVersion(id: string): void {
     // The version asked to compare with belongs to the previous one, so it is dropped.
-    void this.router.navigate(['/artifacts', id], { queryParams: { compare: null }, queryParamsHandling: 'merge' });
+    void this.router.navigate([...this.artifactPath(), id], { queryParams: { compare: null }, queryParamsHandling: 'merge' });
   }
 
   protected setCompare(version: string): void {
@@ -199,6 +210,6 @@ export class ArtifactDetail {
   }
 
   private navigate(queryParams: Record<string, string | null>): void {
-    void this.router.navigate(['/artifacts', this.id()], { queryParams, queryParamsHandling: 'merge' });
+    void this.router.navigate([...this.artifactPath(), this.artifactId()], { queryParams, queryParamsHandling: 'merge' });
   }
 }

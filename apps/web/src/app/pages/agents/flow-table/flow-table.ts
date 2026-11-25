@@ -14,6 +14,8 @@ import { profileOf } from '../agents-util';
   styleUrl: './flow-table.scss',
 })
 export class FlowTable {
+  readonly projectId = input.required<string>();
+
   readonly flow = input.required<WorkflowDefinitionInput>();
   readonly profiles = input.required<AgentProfile[]>();
   readonly run = input<SimRun | null>(null);

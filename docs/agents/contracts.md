@@ -1,5 +1,9 @@
 # Step 2: contracts
 
+> Historical design for the earlier team platform. References to the team mock
+> and role matrix describe the earlier revisions of those documents. The active
+> local direction is in [ADR-0007](../adr/0007-local-solo-projects.md).
+
 ## Intent
 
 Review the complete mocked UI and agree versioned API, event, authorization and

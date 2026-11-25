@@ -7,8 +7,6 @@
     <button
       type="button"
       class="saio-button saio-button--primary"
-      [disabled]="!canCreate()"
-      [attr.aria-describedby]="restricted() ? 'tasks-restricted' : null"
       (click)="newTask()"
     >
       <svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
@@ -21,15 +19,6 @@
   @if (simulated) {
     <p class="notice tasks__simulated">{{ 'tasks.simulationNotice' | transloco }}</p>
   }
-  @if (restricted()) {
-    <p id="tasks-restricted" class="tasks__restricted">
-      <svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-        <path d="M3.5 7h9v6.5h-9z M5.5 7V5.2a2.5 2.5 0 0 1 5 0V7" />
-      </svg>
-      {{ 'tasks.restricted' | transloco }}
-    </p>
-  }
-
   <div class="tasks__result" role="status">
     @if (result(); as text) {
       <p>{{ text }}</p>
@@ -82,15 +71,6 @@
             [placeholder]="'tasks.filters.searchPlaceholder' | transloco"
             (input)="pick(search, $event)"
           />
-        </label>
-        <label class="field">
-          <span>{{ 'tasks.filters.project' | transloco }}</span>
-          <select class="control" (change)="pick(project, $event)">
-            <option value="" [selected]="project() === ''">{{ 'tasks.filters.all' | transloco }}</option>
-            @for (p of projectList(); track p.id) {
-              <option [value]="p.id" [selected]="project() === p.id">{{ p.name }}</option>
-            }
-          </select>
         </label>
         <label class="field">
           <span>{{ 'tasks.filters.source' | transloco }}</span>
@@ -182,13 +162,13 @@
                     class="task"
                     cdkDrag
                     [cdkDragData]="t"
-                    [cdkDragDisabled]="!canManage(t) || busy()"
+                    [cdkDragDisabled]="busy()"
                     [cdkDragStartDelay]="{ touch: 250, mouse: 0 }"
                   >
                     <div class="task__top">
                       <a
                         class="task__title"
-                        routerLink="/tasks"
+                        [routerLink]="['/projects', projectId(), 'tasks']"
                         [queryParams]="{ task: t.id }"
                         queryParamsHandling="merge"
                       >
@@ -197,7 +177,7 @@
                       <button
                         type="button"
                         class="icon-button"
-                        [disabled]="!canStart(t) || busy()"
+                        [disabled]="busy()"
                         [attr.aria-label]="'tasks.actions.startFor' | transloco: { title: t.title }"
                         [attr.title]="'tasks.actions.start' | transloco"
                         (click)="start(t)"
@@ -226,7 +206,6 @@
                           </svg>
                         </span>
                       }
-                      <span class="task__project">{{ projectName(t.project_id) }}</span>
                     </div>
                     <div class="task__row">
                       <span class="badge badge--{{ priorityTone(t.priority) }}">
@@ -268,7 +247,7 @@
                     </div>
                     <select
                       class="control control--small"
-                      [disabled]="!canManage(t) || busy()"
+                      [disabled]="busy()"
                       [attr.aria-label]="'tasks.actions.moveCard' | transloco: { title: t.title }"
                       (change)="moveFromSelect($event, t)"
                     >
@@ -318,7 +297,7 @@
           {{ 'tasks.actions.close' | transloco }}
         </button>
       </div>
-      <saio-task-detail [id]="taskId" (closed)="closeDetail()" (changed)="refresh()" />
+      <saio-task-detail [projectId]="projectId()" [id]="taskId" (closed)="closeDetail()" (changed)="refresh()" />
     </div>
   </div>
 }

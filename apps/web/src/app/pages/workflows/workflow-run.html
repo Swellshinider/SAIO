@@ -1,5 +1,5 @@
 <section class="run">
-  <a class="run__back" routerLink="/workflows">{{ 'workflows.back' | transloco }}</a>
+  <a class="run__back" [routerLink]="['/projects', projectId(), 'workflows']">{{ 'workflows.back' | transloco }}</a>
 
   @switch (state()) {
     @case ('loading') {
@@ -15,7 +15,7 @@
             </span>
           }
         </p>
-        <button type="button" class="saio-button" (click)="retry()">
+        <button type="button" class="saio-button" (click)="reload()">
           {{ 'common.retry' | transloco }}
         </button>
       </div>
@@ -28,16 +28,9 @@
         <span class="badge badge--{{ tone(run.state) }}">
           {{ 'workflows.states.' + run.state | transloco }}
         </span>
-        @if (canAudit()) {
-          <a routerLink="/audit" [queryParams]="{ run: run.id }">{{ 'workflows.viewAudit' | transloco }}</a>
-        }
       </header>
 
       <dl class="run__details">
-        <div>
-          <dt>{{ 'workflows.fields.project' | transloco }}</dt>
-          <dd>{{ projectName() }}</dd>
-        </div>
         <div>
           <dt>{{ 'workflows.fields.task' | transloco }}</dt>
           <dd><code>{{ run.task_id }}</code></dd>
@@ -63,17 +56,18 @@
         </div>
       </dl>
 
-      @if (run.state === 'AWAITING_APPROVAL') {
-        <p class="run__note">
-          {{ 'workflows.awaitingApproval' | transloco }}
-          <a routerLink="/approvals">{{ 'workflows.openApprovals' | transloco }}</a>
-        </p>
-      }
       @if (stoppedReason(); as reason) {
         <p class="run__note run__note--stopped">
           {{ 'workflows.reason' | transloco: { reason: reason } }}
         </p>
       }
+
+      <saio-run-approvals
+        [projectId]="projectId()"
+        [runId]="run.id"
+        [finished]="finished()"
+        (decided)="reload()"
+      />
 
       <section class="panel" aria-labelledby="controls-heading">
         <h2 id="controls-heading">{{ 'workflows.controls.heading' | transloco }}</h2>
@@ -99,7 +93,7 @@
               <button
                 type="button"
                 class="saio-button saio-button--primary"
-                [disabled]="!canExecute() || busy()"
+                [disabled]="busy()"
                 (click)="control('resume')"
               >
                 {{ 'workflows.actions.resume' | transloco }}
@@ -108,7 +102,7 @@
               <button
                 type="button"
                 class="saio-button"
-                [disabled]="!canExecute() || busy()"
+                [disabled]="busy()"
                 (click)="control('pause')"
               >
                 {{ 'workflows.actions.pause' | transloco }}
@@ -117,15 +111,12 @@
             <button
               type="button"
               class="saio-button"
-              [disabled]="!canCancel() || busy()"
+              [disabled]="busy()"
               (click)="confirmingCancel.set(true)"
             >
               {{ 'workflows.actions.cancel' | transloco }}
             </button>
           </div>
-          @if (!canExecute() || !canCancel()) {
-            <p class="muted">{{ 'workflows.controls.restricted' | transloco }}</p>
-          }
         }
 
         @if (outcome(); as done) {
@@ -216,6 +207,8 @@
           [agentRuns]="run.agent_runs"
           [failures]="run.failures"
           [budget]="run.budget"
+          [artifacts]="artifacts.hasValue() ? artifacts.value() : []"
+          [artifactPath]="[...runPath(), 'artifacts']"
           (selectNode)="picked.set($event)"
           (cleared)="picked.set(null)"
         />
@@ -247,7 +240,7 @@
                     {{ 'workflows.timeline.system' | transloco }}
                   }
                   @default {
-                    {{ isSelf(t.actor.id) ? ('workflows.timeline.you' | transloco) : t.actor.id }}
+                    {{ t.actor.id }}
                   }
                 }
               </span>
@@ -255,13 +248,41 @@
                 <span>{{ 'workflows.reason' | transloco: { reason: t.reason } }}</span>
               }
               @if (t.artifact_id) {
-                <a [routerLink]="['/artifacts', t.artifact_id]">{{ 'workflows.timeline.artifact' | transloco }}</a>
+                <a [routerLink]="[...runPath(), 'artifacts', t.artifact_id]">{{ 'workflows.timeline.artifact' | transloco }}</a>
               }
             </li>
           } @empty {
             <li class="muted">{{ 'workflows.timeline.none' | transloco }}</li>
           }
         </ol>
+      </section>
+
+      <section class="panel" aria-labelledby="artifacts-heading">
+        <h2 id="artifacts-heading">{{ 'nav.artifacts' | transloco }}</h2>
+        @if (artifacts.status() === 'error') {
+          <p class="error" role="alert">
+            {{ 'errors.' + (artifactError()?.code ?? 'INTERNAL_ERROR') | transloco }}
+            @if (artifactError(); as error) {
+              {{ 'errors.reference' | transloco: { id: error.correlation_id } }}
+            }
+          </p>
+          <button type="button" class="saio-button" (click)="artifacts.reload()">{{ 'common.retry' | transloco }}</button>
+        } @else if (artifacts.hasValue()) {
+          <ul class="events">
+            @for (artifact of artifacts.value(); track artifact.id) {
+              <li>
+                <a [routerLink]="[...runPath(), 'artifacts', artifact.id]">
+                  {{ artifact.schema }} <code>v{{ artifact.version }}</code>
+                </a>
+                <span class="muted">{{ formatDate(artifact.created_at) }}</span>
+              </li>
+            } @empty {
+              <li class="muted">{{ 'artifacts.empty.title' | transloco }}</li>
+            }
+          </ul>
+        } @else {
+          <p role="status">{{ 'common.loading' | transloco }}</p>
+        }
       </section>
 
       <section class="panel" aria-labelledby="costs-heading">

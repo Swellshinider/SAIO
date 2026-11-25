@@ -4,6 +4,7 @@ import { RouterLink } from '@angular/router';
 import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
 import {
   AgentRun,
+  Artifact,
   ContextBreakdown,
   WorkflowFailure,
   WorkflowNode,
@@ -69,6 +70,8 @@ export class AgentDetails {
   readonly agentRuns = input.required<AgentRun[]>();
   readonly failures = input.required<WorkflowFailure[]>();
   readonly budget = input.required<{ max_cost_usd: number; max_total_tokens: number }>();
+  readonly artifacts = input<Artifact[]>([]);
+  readonly artifactPath = input<string[]>([]);
 
   /** A dependency chip was clicked. */
   readonly selectNode = output<string>();
@@ -100,6 +103,11 @@ export class AgentDetails {
     const node = this.node();
     return node ? (this.agentRuns().find((r) => r.node_id === node.id) ?? null) : null;
   });
+
+  protected artifactId(hash: string): string | undefined {
+    const runId = this.run()?.id;
+    return this.artifacts().find((artifact) => artifact.agent_run_id === runId && artifact.content_hash === hash)?.id;
+  }
 
   protected readonly failure = computed(() => {
     const node = this.node();

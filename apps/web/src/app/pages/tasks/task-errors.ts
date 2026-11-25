@@ -8,7 +8,7 @@ export interface TaskActionError {
   reference: string;
 }
 
-/** Unfinished tasks `task` waits on. A task the actor cannot see counts, as it does for the backend. */
+/** Unfinished tasks `task` waits on. A missing dependency counts as unfinished. */
 export function openBlockers(task: Task, tasks: readonly Task[]): number {
   return task.blocked_by.filter((id) => tasks.find((t) => t.id === id)?.status !== 'done').length;
 }

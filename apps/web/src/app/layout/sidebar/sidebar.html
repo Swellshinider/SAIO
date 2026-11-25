@@ -15,21 +15,21 @@
 </div>
 
 <nav class="sidebar__nav" [attr.aria-label]="'shell.navigation' | transloco">
-  @for (area of areas; track area.path) {
-    <a
-      class="sidebar__link"
-      [routerLink]="'/' + area.path"
-      routerLinkActive="active"
-      ariaCurrentWhenActive="page"
-      [attr.title]="collapsed() ? ('nav.' + area.key | transloco) : null"
-    >
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path [attr.d]="area.icon" /></svg>
-      <span class="sidebar__label">{{ 'nav.' + area.key | transloco }}</span>
-      @if (area.key === 'notifications' && unread() > 0) {
-        <span class="sidebar__badge" aria-hidden="true">{{ unreadLabel() }}</span>
-        <span class="cdk-visually-hidden">{{ 'sidebar.unread' | transloco: { count: unread() } }}</span>
-      }
-    </a>
+  <a class="sidebar__link" routerLink="/projects" routerLinkActive="active"
+     [routerLinkActiveOptions]="{ exact: true }" ariaCurrentWhenActive="page"
+     [attr.title]="'nav.projects' | transloco">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /></svg>
+    <span class="sidebar__label">{{ 'nav.projects' | transloco }}</span>
+  </a>
+  @if (projectId(); as id) {
+    @for (area of areas; track area.path) {
+      <a class="sidebar__link" [routerLink]="['/projects', id, area.path]"
+         routerLinkActive="active" ariaCurrentWhenActive="page"
+         [attr.title]="'nav.' + area.key | transloco">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path [attr.d]="area.icon" /></svg>
+        <span class="sidebar__label">{{ 'nav.' + area.key | transloco }}</span>
+      </a>
+    }
   }
 </nav>
 

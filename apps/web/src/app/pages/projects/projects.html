@@ -10,22 +10,12 @@
 
   <ng-template #newProject>
     <div class="projects__action">
-      @if (canCreate()) {
-        <a class="saio-button saio-button--primary" routerLink="/projects/new">
-          <svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-            <path d="M8 3v10M3 8h10" />
-          </svg>
-          {{ 'projects.actions.new' | transloco }}
-        </a>
-      } @else {
-        <button type="button" class="saio-button" disabled aria-describedby="projects-restricted">
-          <svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-            <path d="M3.5 7h9v6.5h-9z M5.5 7V5.2a2.5 2.5 0 0 1 5 0V7" />
-          </svg>
-          {{ 'projects.actions.new' | transloco }}
-        </button>
-        <span id="projects-restricted" class="restricted">{{ 'projects.restricted' | transloco }}</span>
-      }
+      <a class="saio-button saio-button--primary" routerLink="/projects/new">
+        <svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+          <path d="M8 3v10M3 8h10" />
+        </svg>
+        {{ 'projects.actions.new' | transloco }}
+      </a>
     </div>
   </ng-template>
 
@@ -57,7 +47,7 @@
     @case ('empty') {
       <div class="state">
         <h2>{{ 'projects.empty.title' | transloco }}</h2>
-        <p>{{ (canCreate() ? 'projects.empty.bodyManage' : 'projects.empty.bodyMember') | transloco }}</p>
+        <p>{{ 'projects.empty.bodyManage' | transloco }}</p>
         <ng-container *ngTemplateOutlet="newProject" />
       </div>
     }
@@ -86,12 +76,12 @@
               | transloco
                 : {
                     shown: visible().length,
-                    total: (countKey('projects', total) | transloco: { count: total }),
+                    total: (countKey(total) | transloco: { count: total }),
                     query: query(),
                   }
           }}
         } @else {
-          {{ countKey('projects', total) | transloco: { count: total } }}
+          {{ countKey(total) | transloco: { count: total } }}
         }
       </p>
 
@@ -110,19 +100,14 @@
               <article class="card">
                 <div class="card__head">
                   <h2>
-                    <a [routerLink]="['/projects', p.id]">{{ p.name }}</a>
+                    <a [routerLink]="['/projects', p.id, 'tasks']">{{ p.name }}</a>
                   </h2>
-                  @if (role(p); as mine) {
-                    <span class="badge" [class.badge--neutral]="!canCreate()">
-                      {{ 'projects.myRole' | transloco: { role: 'roles.' + mine | transloco } }}
-                    </span>
-                  }
                 </div>
                 <p class="muted">{{ p.description }}</p>
                 <div class="card__foot">
-                  <span>{{ countKey('repositories', p.repository_ids.length) | transloco: { count: p.repository_ids.length } }}</span>
-                  <a routerLink="/tasks" [attr.aria-label]="'projects.viewTasksFor' | transloco: { name: p.name }">
-                    {{ 'projects.viewTasks' | transloco }}
+                  <code>{{ p.repository_path }}</code>
+                  <a routerLink="/projects/new" [queryParams]="{ from: p.id }" [attr.aria-label]="'projects.copyFor' | transloco: { name: p.name }">
+                    {{ 'projects.actions.copy' | transloco }}
                   </a>
                 </div>
               </article>

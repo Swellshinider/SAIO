@@ -5,7 +5,6 @@ import { toSignal } from '@angular/core/rxjs-interop';
 import { Router, RouterLink } from '@angular/router';
 import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
 import { AgentProfile, Model, PROVIDER_AUTH_METHODS, PROVIDER_STATUSES, Provider, asApiError } from '../../core/models';
-import { hasPermission } from '../../core/permissions';
 import { SaioApi } from '../../core/saio-api';
 import { ProviderDetail } from './provider-detail/provider-detail';
 import {
@@ -49,6 +48,8 @@ export class Providers {
   /** Bound from the `tab` query parameter. */
   readonly tab = input<string | undefined>();
 
+  readonly projectId = input.required<string>();
+
   private readonly api = inject(SaioApi);
   private readonly router = inject(Router);
   private readonly transloco = inject(TranslocoService);
@@ -67,11 +68,10 @@ export class Providers {
   protected readonly statuses = PROVIDER_STATUSES;
   protected readonly authMethods = PROVIDER_AUTH_METHODS;
 
-  private readonly session = resource({ loader: () => this.api.getSession() });
-  private readonly providers = resource({ loader: () => this.api.listProviders() });
-  private readonly models = resource({ loader: () => this.api.listModels() });
-  private readonly agents = resource({ loader: () => this.api.listAgentProfiles() });
-  private readonly sources = [this.session, this.providers, this.models, this.agents];
+  private readonly providers = resource({ params: () => this.projectId(), loader: ({ params }) => this.api.listProviders(params) });
+  private readonly models = resource({ params: () => this.projectId(), loader: ({ params }) => this.api.listModels(params) });
+  private readonly agents = resource({ params: () => this.projectId(), loader: ({ params }) => this.api.listAgentProfiles(params) });
+  private readonly sources = [this.providers, this.models, this.agents];
 
   protected readonly state = computed<ViewState>(() => {
     if (this.sources.some((s) => s.status() === 'error')) return 'error';
@@ -99,10 +99,6 @@ export class Providers {
       .filter((row): row is { model: Model; provider: Provider } => row.provider !== undefined),
   );
 
-  // UI gating only. The backend decides who may manage providers.
-  protected readonly canManage = computed(
-    () => this.session.hasValue() && hasPermission(this.session.value(), 'provider.manage'),
-  );
 
   protected retry(): void {
     this.sources.filter((s) => s.status() === 'error').forEach((s) => s.reload());
@@ -139,7 +135,7 @@ export class Providers {
   }
 
   protected selectTab(tab: Tab): void {
-    void this.router.navigate(['/providers'], {
+    void this.router.navigate(['/projects', this.projectId(), 'settings', 'providers'], {
       queryParams: { tab: tab === 'models' ? 'models' : null, provider: null },
       queryParamsHandling: 'merge',
     });
@@ -155,7 +151,7 @@ export class Providers {
   }
 
   protected closeDetail(): void {
-    void this.router.navigate(['/providers'], { queryParams: { provider: null }, queryParamsHandling: 'merge' });
+    void this.router.navigate(['/projects', this.projectId(), 'settings', 'providers'], { queryParams: { provider: null }, queryParamsHandling: 'merge' });
   }
 
   /** The drawer changed a connection: show what the backend now says. */

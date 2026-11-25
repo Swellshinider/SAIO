@@ -86,7 +86,7 @@
               </div>
             </div>
             <p class="help">
-              {{ 'agents.inspector.spawn.limits' | transloco: { profile: profile()?.limits?.max_instances ?? 0, org: orgCap, flow: flow().settings.max_concurrency } }}
+              {{ 'agents.inspector.spawn.limits' | transloco: { profile: profile()?.limits?.max_instances ?? 0, project: projectCap, flow: flow().settings.max_concurrency } }}
             </p>
             <div class="preview" aria-live="polite">
               <span class="preview__label">{{ 'agents.inspector.spawn.preview' | transloco }}</span>
@@ -169,14 +169,6 @@
         @if (n.kind === 'human_approval') {
           <fieldset class="group">
             <legend>{{ 'agents.inspector.gate.heading' | transloco }}</legend>
-            <div class="checks">
-              @for (role of approverRoles; track role) {
-                <label class="check">
-                  <input type="checkbox" [checked]="n.config.approvers?.includes(role)" (change)="toggleApprover(n, role, $any($event.target).checked)" />
-                  {{ 'roles.' + role | transloco }}
-                </label>
-              }
-            </div>
             <div class="field">
               <label for="insp-expiry">{{ 'agents.inspector.gate.expiry' | transloco }}</label>
               <input id="insp-expiry" class="control" type="number" min="1" [value]="n.config.expiry_hours ?? 24" (change)="setExpiry(n, num($event, 24))" />
@@ -301,8 +293,8 @@
         <div class="row">
           <div class="field">
             <label for="flow-concurrency">{{ 'agents.inspector.flow.maxConcurrency' | transloco }}</label>
-            <input id="flow-concurrency" class="control" type="number" min="1" [max]="orgCap" [value]="f.settings.max_concurrency" (change)="patchSettings(f.settings, { max_concurrency: num($event, f.settings.max_concurrency) })" />
-            <p class="help">{{ 'agents.inspector.flow.orgCap' | transloco: { count: orgCap } }}</p>
+            <input id="flow-concurrency" class="control" type="number" min="1" [max]="projectCap" [value]="f.settings.max_concurrency" (change)="patchSettings(f.settings, { max_concurrency: num($event, f.settings.max_concurrency) })" />
+            <p class="help">{{ 'agents.inspector.flow.projectCap' | transloco: { count: projectCap } }}</p>
           </div>
           <div class="field">
             <label for="flow-budget">{{ 'agents.inspector.flow.budget' | transloco }}</label>

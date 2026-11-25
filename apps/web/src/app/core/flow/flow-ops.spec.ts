@@ -56,7 +56,6 @@ const profile: AgentProfile = {
   output_schema: 'WorkerReport.v1',
   updated_at: '',
   versions: [],
-  project_overrides: [],
 };
 
 describe('flow operations', () => {
@@ -69,7 +68,7 @@ describe('flow operations', () => {
     expect(worker.spawn).toEqual({ policy: 'fixed', min_instances: 1, max_instances: 3, concurrency_cap: 3 });
     expect(worker.timeout_seconds).toBe(1800);
     expect(worker.on_failure).toEqual({ action: 'block', max_retries: 0 });
-    expect(newNode('human_approval', null, Object.freeze([])).config).toEqual({ approvers: ['owner', 'admin'], expiry_hours: 24 });
+    expect(newNode('human_approval', null, Object.freeze([])).config).toEqual({ expiry_hours: 24 });
     expect(newNode('test_pipeline', null, Object.freeze([])).config.commands).toHaveLength(1);
     expect(newNode('orchestrator_decision', null, Object.freeze([])).config.options).toHaveLength(2);
     expect(newNode('integration', null, Object.freeze([])).profile_id).toBeNull();

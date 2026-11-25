@@ -1,206 +1,106 @@
-<section class="approvals">
-  <header class="approvals__header">
-    <h1>{{ 'nav.approvals' | transloco }}</h1>
-    <p>{{ 'approvals.intro' | transloco }}</p>
-    @if (simulated) {
-      <p class="approvals__simulated">{{ 'approvals.simulationNotice' | transloco }}</p>
-    }
-  </header>
-
-  @switch (state()) {
-    @case ('loading') {
-      <p class="state" role="status">{{ 'common.loading' | transloco }}</p>
-    }
-    @case ('error') {
-      <div class="state state--error" role="alert">
-        <p>
-          {{ 'errors.' + (loadError()?.code ?? 'INTERNAL_ERROR') | transloco }}
-          @if (loadError(); as error) {
-            <span class="state__reference">
-              {{ 'errors.reference' | transloco: { id: error.correlation_id } }}
-            </span>
-          }
-        </p>
-        <button type="button" class="saio-button" (click)="retry()">
-          {{ 'common.retry' | transloco }}
-        </button>
-      </div>
-    }
-    @case ('empty') {
-      <div class="state">
-        <h2>{{ 'approvals.empty.title' | transloco }}</h2>
-        <p>{{ 'approvals.empty.body' | transloco }}</p>
-      </div>
-    }
-    @case ('ready') {
-      <p class="approvals__summary">
-        {{ 'approvals.pendingCount' | transloco: { count: pending().length } }} ·
-        {{ 'approvals.runsWaiting' | transloco: { count: runsWaiting() } }}
-      </p>
-
-      <section aria-labelledby="pending-heading">
-        <h2 id="pending-heading">{{ 'approvals.pendingHeading' | transloco }}</h2>
-        @for (approval of pending(); track approval.id) {
-          <ng-container *ngTemplateOutlet="card; context: { $implicit: approval }" />
-        } @empty {
-          <p class="approvals__none">{{ 'approvals.nonePending' | transloco }}</p>
+<section class="approvals" aria-labelledby="approvals-heading">
+  <h2 id="approvals-heading">{{ 'nav.approvals' | transloco }}</h2>
+  @if (approvals.status() === 'error') {
+    <div class="state state--error" role="alert">
+      <p>
+        {{ 'errors.' + (loadError()?.code ?? 'INTERNAL_ERROR') | transloco }}
+        @if (loadError(); as error) {
+          {{ 'errors.reference' | transloco: { id: error.correlation_id } }}
         }
-      </section>
+      </p>
+      <button type="button" class="saio-button" (click)="approvals.reload()">{{ 'common.retry' | transloco }}</button>
+    </div>
+  } @else if (!approvals.hasValue()) {
+    <p role="status">{{ 'common.loading' | transloco }}</p>
+  } @else {
+    @for (approval of ordered(); track approval.id) {
+      <article class="card" [attr.aria-labelledby]="'approval-title-' + approval.id">
+        <header class="card__header">
+          <h3 [id]="'approval-title-' + approval.id">{{ 'approvals.operations.' + approval.operation | transloco }}</h3>
+          <span class="badge badge--{{ approval.risk_level }}">
+            {{ 'approvals.risk.' + approval.risk_level | transloco }}
+          </span>
+          <span class="badge badge--{{ approval.status }}">
+            {{ 'approvals.status.' + approval.status | transloco }}
+          </span>
+        </header>
 
-      @if (decided().length > 0) {
-        <section aria-labelledby="decided-heading">
-          <h2 id="decided-heading">{{ 'approvals.decidedHeading' | transloco }}</h2>
-          @for (approval of decided(); track approval.id) {
-            <ng-container *ngTemplateOutlet="card; context: { $implicit: approval }" />
+        <p class="card__rationale">{{ approval.rationale }}</p>
+
+        <dl class="card__details">
+          <div>
+            <dt>{{ 'approvals.fields.requestedBy' | transloco }}</dt>
+            <dd><code>{{ approval.requested_by_role }}</code></dd>
+          </div>
+          <div>
+            <dt>{{ 'approvals.fields.requestedAt' | transloco }}</dt>
+            <dd>{{ formatDate(approval.requested_at) }}</dd>
+          </div>
+          <div>
+            <dt>{{ 'approvals.fields.scope' | transloco }}</dt>
+            <dd><code>{{ approval.permission_scope }}</code></dd>
+          </div>
+          @if (approval.affected_resources.length) {
+            <div>
+              <dt>{{ 'approvals.fields.resources' | transloco }}</dt>
+              <dd>
+                <ul>
+                  @for (target of approval.affected_resources; track target) {
+                    <li><code>{{ target }}</code></li>
+                  }
+                </ul>
+              </dd>
+            </div>
           }
-        </section>
-      }
+        </dl>
+
+        @if (approval.status === 'pending' && !finished()) {
+          @if (denyingId() === approval.id) {
+            <div class="card__deny">
+              <label [for]="'reason-' + approval.id">{{ 'approvals.reasonLabel' | transloco }}</label>
+              <textarea #reason [id]="'reason-' + approval.id" rows="2" [disabled]="busy()"></textarea>
+              <div class="card__actions">
+                <button type="button" class="saio-button" [disabled]="busy()" (click)="decide(approval, 'deny', reason.value)">
+                  {{ 'approvals.actions.confirmDeny' | transloco }}
+                </button>
+                <button type="button" class="saio-button" [disabled]="busy()" (click)="denyingId.set(null)">
+                  {{ 'common.cancel' | transloco }}
+                </button>
+              </div>
+            </div>
+          } @else {
+            <div class="card__actions">
+              <button type="button" class="saio-button saio-button--primary" [disabled]="busy()"
+                [attr.aria-describedby]="'approval-title-' + approval.id" (click)="decide(approval, 'approve')">
+                {{ 'approvals.actions.approve' | transloco }}
+              </button>
+              <button type="button" class="saio-button" [disabled]="busy()"
+                [attr.aria-describedby]="'approval-title-' + approval.id" (click)="denyingId.set(approval.id)">
+                {{ 'approvals.actions.deny' | transloco }}
+              </button>
+            </div>
+          }
+        }
+        @if (approval.decided_at; as date) {
+          <p class="card__decision">
+            {{ 'approvals.decidedBy' | transloco: { user: approval.decided_by_user_id, date: formatDate(date) } }}
+            @if (approval.decision_reason) {
+              <span>{{ 'approvals.reason' | transloco: { reason: approval.decision_reason } }}</span>
+            }
+          </p>
+        }
+      </article>
+    } @empty {
+      <p class="approvals__none">{{ 'approvals.nonePending' | transloco }}</p>
+    }
+    @if (simulated && outcome(); as result) {
+      <p class="card__simulated" role="status">{{ 'approvals.simulated.' + result | transloco }}</p>
+    }
+    @if (actionError(); as failure) {
+      <p class="card__error" role="alert">
+        {{ 'errors.' + failure.code | transloco }}
+        {{ 'errors.reference' | transloco: { id: failure.correlation_id } }}
+      </p>
     }
   }
 </section>
-
-<ng-template #card let-approval>
-  <article class="card" [attr.aria-labelledby]="'title-' + approval.id">
-    <header class="card__header">
-      <h3 [id]="'title-' + approval.id">
-        {{ 'approvals.operations.' + approval.operation | transloco }}
-      </h3>
-      <span class="badge badge--{{ approval.risk_level }}">
-        {{ 'approvals.risk.' + approval.risk_level | transloco }}
-      </span>
-      <span class="badge badge--{{ approval.status }}">
-        {{ 'approvals.status.' + approval.status | transloco }}
-      </span>
-    </header>
-
-    <p class="card__rationale">{{ approval.rationale }}</p>
-
-    <dl class="card__details">
-      <div>
-        <dt>{{ 'approvals.fields.project' | transloco }}</dt>
-        <dd>{{ projectName(approval.project_id) }}</dd>
-      </div>
-      <div>
-        <dt>{{ 'approvals.fields.run' | transloco }}</dt>
-        <dd><code>{{ approval.workflow_run_id }}</code></dd>
-      </div>
-      <div>
-        <dt>{{ 'approvals.fields.requestedBy' | transloco }}</dt>
-        <dd><code>{{ approval.requested_by_role }}</code></dd>
-      </div>
-      <div>
-        <dt>{{ 'approvals.fields.requestedAt' | transloco }}</dt>
-        <dd>{{ formatDate(approval.requested_at) }}</dd>
-      </div>
-      <div>
-        <dt>{{ 'approvals.fields.scope' | transloco }}</dt>
-        <dd>
-          <code>{{ approval.permission_scope }}</code>
-          ({{ 'approvals.persistence.' + approval.persistence | transloco }})
-        </dd>
-      </div>
-      <div>
-        <dt>{{ 'approvals.fields.resources' | transloco }}</dt>
-        <dd>
-          <ul>
-            @for (resource of approval.affected_resources; track resource) {
-              <li><code>{{ resource }}</code></li>
-            }
-          </ul>
-        </dd>
-      </div>
-    </dl>
-
-    @if (approval.status === 'pending') {
-      @if (denyingId() === approval.id) {
-        <div class="card__deny">
-          <label [for]="'reason-' + approval.id">{{ 'approvals.reasonLabel' | transloco }}</label>
-          <textarea
-            [id]="'reason-' + approval.id"
-            rows="2"
-            [value]="reason()"
-            (input)="setReason($event)"
-          ></textarea>
-          <div class="card__actions">
-            <button
-              type="button"
-              class="saio-button"
-              [disabled]="busyId() !== null"
-              (click)="decide(approval, 'deny')"
-            >
-              {{ 'approvals.actions.confirmDeny' | transloco }}
-            </button>
-            <button type="button" class="saio-button" (click)="cancelDeny()">
-              {{ 'common.cancel' | transloco }}
-            </button>
-          </div>
-        </div>
-      } @else {
-        <div class="card__actions">
-          <button
-            type="button"
-            class="saio-button saio-button--primary"
-            [disabled]="!canApprove(approval) || busyId() !== null"
-            [attr.aria-describedby]="'title-' + approval.id"
-            (click)="decide(approval, 'approve')"
-          >
-            {{ 'approvals.actions.approve' | transloco }}
-          </button>
-          @if (approval.persistence === 'persistent') {
-            <button
-              type="button"
-              class="saio-button saio-button--primary"
-              [disabled]="!canGrantScope(approval) || busyId() !== null"
-              [attr.aria-describedby]="'title-' + approval.id"
-              (click)="decide(approval, 'approve_scope')"
-            >
-              {{ 'approvals.actions.approveScope' | transloco }}
-            </button>
-          }
-          <button
-            type="button"
-            class="saio-button"
-            [disabled]="!canDecide(approval) || busyId() !== null"
-            [attr.aria-describedby]="'title-' + approval.id"
-            (click)="startDeny(approval.id)"
-          >
-            {{ 'approvals.actions.deny' | transloco }}
-          </button>
-        </div>
-      }
-      @if (!canDecide(approval)) {
-        <p class="card__restricted">{{ 'approvals.restricted' | transloco }}</p>
-      } @else if (isOwnRun(approval)) {
-        <p class="card__restricted">{{ 'approvals.ownRun' | transloco }}</p>
-      }
-    } @else {
-      <p class="card__decision">
-        {{
-          'approvals.decidedBy'
-            | transloco
-              : {
-                  user: isSelf(approval.decided_by_user_id)
-                    ? ('approvals.you' | transloco)
-                    : approval.decided_by_user_id,
-                  date: formatDate(approval.decided_at)
-                }
-        }}
-        @if (approval.decision_reason) {
-          <span>{{ 'approvals.reason' | transloco: { reason: approval.decision_reason } }}</span>
-        }
-      </p>
-      @if (simulated && outcomes()[approval.id]) {
-        <p class="card__simulated" role="status">
-          {{ 'approvals.simulated.' + outcomes()[approval.id] | transloco }}
-        </p>
-      }
-    }
-
-    @if (actionErrors()[approval.id]; as error) {
-      <p class="card__error" role="alert">
-        {{ 'errors.' + error.code | transloco }}
-        {{ 'errors.reference' | transloco: { id: error.correlation_id } }}
-      </p>
-    }
-  </article>
-</ng-template>

@@ -5,13 +5,21 @@ import { provideTestTransloco } from '../../../testing/transloco';
 import { button, provideMockApi, root, text, until } from '../../../testing/page';
 import { Providers } from './providers';
 
-function setup(scenario: ScenarioId, inputs: { tab?: string; provider?: string } = {}): ComponentFixture<Providers> {
+const PROVIDERS_PATH = ['/projects', 'p-solo', 'settings', 'providers'];
+
+function setup(
+  scenario: ScenarioId,
+  inputs: { tab?: string; provider?: string } = {},
+  beforeRender?: (api: SaioApi) => void,
+): ComponentFixture<Providers> {
   TestBed.configureTestingModule({
     imports: [Providers],
     providers: [provideRouter([{ path: '**', children: [] }]), provideTestTransloco(), provideMockApi(scenario)],
   });
   const fixture = TestBed.createComponent(Providers);
+  fixture.componentRef.setInput('projectId', 'p-solo');
   for (const [name, value] of Object.entries(inputs)) fixture.componentRef.setInput(name, value);
+  beforeRender?.(TestBed.inject(SaioApi));
   fixture.detectChanges();
   return fixture;
 }
@@ -43,30 +51,27 @@ describe('Providers page', () => {
   });
 
   it('shows the empty state when there are no connections', async () => {
-    const fixture = setup('empty');
+    const fixture = setup('solo', {}, (api) => vi.spyOn(api, 'listProviders').mockResolvedValue([]));
     await until(fixture, () => expect(text(fixture)).toContain('No provider connections yet'));
     expect(root(fixture).querySelector('[role="tablist"]')).toBeNull();
   });
 
-  it('lists the four connections to an Admin, each with status, billing, boundary and secret reference', async () => {
-    const fixture = setup('team-admin');
+  it('lists the four simulated connections with status, billing and transmission boundary', async () => {
+    const fixture = setup('solo');
     await until(fixture, () => expect(cards(fixture).length).toBe(4));
     expect(names(fixture)).toEqual(['OpenAI API', 'Anthropic API', 'Codex (subscription)', 'Claude Code (subscription)']);
-    expect(text(fixture)).toContain('Everything on this page is local mock data');
-    expect(text(fixture)).not.toContain('Restricted');
+    expect(text(fixture)).toContain('Provider settings and connection checks are simulated.');
 
     const openai = card(fixture, 'OpenAI API');
     expect(openai.textContent).toContain('Authenticated');
     expect(openai.textContent).toContain('Adapter: API');
     expect(openai.textContent).toContain('API-billed');
-    expect(openai.textContent).toContain('secret://providers/openai/default');
     expect(openai.textContent).toContain('provider API transmission');
     expect(openai.textContent).toContain('Used by 3 agent profiles');
 
     const claude = card(fixture, 'Claude Code (subscription)');
     expect(claude.textContent).toContain('Adapter: native client');
     expect(claude.textContent).toContain('Subscription');
-    expect(claude.textContent).not.toContain('secret://');
     expect(claude.textContent).toContain('native client transmission');
 
     // Failing connections are never shown as healthy.
@@ -76,25 +81,21 @@ describe('Providers page', () => {
   });
 
   it('links a connection to the agent profiles that use it and collapses the rest', async () => {
-    const fixture = setup('team-admin');
+    const fixture = setup('solo');
     await until(fixture, () => expect(cards(fixture).length).toBe(4));
     const openai = card(fixture, 'OpenAI API');
     const hrefs = [...openai.querySelectorAll('a.chip')].map((a) => a.getAttribute('href'));
-    expect(hrefs).toEqual(['/agents/orchestrator-core', '/agents/worker-impl-gpt', '/agents/worker-legacy']);
+    expect(hrefs).toEqual(
+      ['orchestrator-core', 'worker-impl-gpt', 'worker-legacy'].map((id) => `/projects/p-solo/settings/agents/${id}`),
+    );
 
     const anthropic = card(fixture, 'Anthropic API');
     expect(anthropic.querySelectorAll('a.chip').length).toBe(3);
     expect(anthropic.textContent).toContain('+3 more');
   });
 
-  it('tells a Viewer that managing providers is restricted', async () => {
-    const fixture = setup('team-viewer');
-    await until(fixture, () => expect(cards(fixture).length).toBe(4));
-    expect(text(fixture)).toContain('Restricted: Only Owners and Admins can manage providers.');
-  });
-
   it('switches to the models tab from the keyboard and the mouse', async () => {
-    const fixture = setup('team-admin');
+    const fixture = setup('solo');
     await until(fixture, () => expect(cards(fixture).length).toBe(4));
     expect(tab(fixture, 'Connections').getAttribute('aria-selected')).toBe('true');
     expect(tab(fixture, 'Models').getAttribute('tabindex')).toBe('-1');
@@ -106,7 +107,7 @@ describe('Providers page', () => {
 
   describe('models tab', () => {
     it('lists every model with its capabilities, pricing and lifecycle', async () => {
-      const fixture = setup('team-admin', { tab: 'models' });
+      const fixture = setup('solo', { tab: 'models' });
       await until(fixture, () => expect(rows(fixture).length).toBe(8));
       expect(text(fixture)).toContain('8 models');
 
@@ -125,7 +126,7 @@ describe('Providers page', () => {
     });
 
     it('shows no price for a native client and the availability the backend reports', async () => {
-      const fixture = setup('team-admin', { tab: 'models' });
+      const fixture = setup('solo', { tab: 'models' });
       await until(fixture, () => expect(rows(fixture).length).toBe(8));
       const cells = (r: HTMLElement) => r.textContent ?? '';
       const claude = rows(fixture).find((r) => cells(r).includes('opus (client alias)')) as HTMLElement;
@@ -142,7 +143,7 @@ describe('Providers page', () => {
     });
 
     it('filters by provider', async () => {
-      const fixture = setup('team-admin', { tab: 'models' });
+      const fixture = setup('solo', { tab: 'models' });
       await until(fixture, () => expect(rows(fixture).length).toBe(8));
       const select = root(fixture).querySelector('select') as HTMLSelectElement;
       select.value = 'anthropic';
@@ -154,18 +155,18 @@ describe('Providers page', () => {
 
   describe('detail drawer', () => {
     it('opens a dialog for the connection in the query parameter and closes from the button', async () => {
-      const fixture = setup('team-admin', { provider: 'codex' });
+      const fixture = setup('solo', { provider: 'codex' });
       await until(fixture, () => expect(root(fixture).querySelector('[role="dialog"]')).not.toBeNull());
       await until(fixture, () => expect(root(fixture).querySelector('saio-provider-detail h2')?.textContent).toContain('Codex'));
 
       const router = TestBed.inject(Router);
       const navigate = vi.spyOn(router, 'navigate');
       (root(fixture).querySelector('.drawer__bar button') as HTMLButtonElement).click();
-      expect(navigate).toHaveBeenCalledWith(['/providers'], { queryParams: { provider: null }, queryParamsHandling: 'merge' });
+      expect(navigate).toHaveBeenCalledWith(PROVIDERS_PATH, { queryParams: { provider: null }, queryParamsHandling: 'merge' });
     });
 
     it('reloads the list when a connection changes in the drawer', async () => {
-      const fixture = setup('team-admin', { provider: 'openai' });
+      const fixture = setup('solo', { provider: 'openai' });
       const api = TestBed.inject(SaioApi);
       const list = vi.spyOn(api, 'listProviders');
       await until(fixture, () => expect(root(fixture).querySelector('saio-provider-detail h2')).not.toBeNull());
@@ -173,6 +174,7 @@ describe('Providers page', () => {
 
       button(fixture, 'Test connection').click();
       await until(fixture, () => expect(list.mock.calls.length).toBeGreaterThan(before));
+      expect(list).toHaveBeenLastCalledWith('p-solo');
     });
   });
 });

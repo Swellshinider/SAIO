@@ -5,12 +5,13 @@ import { provideTestTransloco } from '../../../../testing/transloco';
 import { button, provideMockApi, root, text, until } from '../../../../testing/page';
 import { TaskForm } from './task-form';
 
-function setup(scenario: ScenarioId, id?: string): ComponentFixture<TaskForm> {
+function setup(scenario: ScenarioId, id?: string, projectId = 'p-solo'): ComponentFixture<TaskForm> {
   TestBed.configureTestingModule({
     imports: [TaskForm],
     providers: [provideRouter([{ path: '**', children: [] }]), provideTestTransloco(), provideMockApi(scenario)],
   });
   const fixture = TestBed.createComponent(TaskForm);
+  fixture.componentRef.setInput('projectId', projectId);
   if (id) fixture.componentRef.setInput('id', id);
   fixture.detectChanges();
   return fixture;
@@ -24,26 +25,23 @@ function type(el: HTMLInputElement | HTMLTextAreaElement, value: string): void {
   el.dispatchEvent(new Event('input'));
 }
 
-const projectNames = (f: ComponentFixture<unknown>) =>
-  [...field<HTMLSelectElement>(f, 'project').options].map((o) => o.textContent?.trim());
-
 afterEach(() => sessionStorage.clear());
 
 describe('Task form', () => {
   it('shows the loading state while data is pending', async () => {
-    const fixture = setup('loading');
+    const fixture = setup('loading', 't-s-1');
     await until(fixture, () => expect(text(fixture)).toContain('Loading…'));
   });
 
   it('shows a coded error with a way to retry', async () => {
-    const fixture = setup('error');
+    const fixture = setup('error', 't-s-1');
     await until(fixture, () => expect(root(fixture).querySelector('[role="alert"]')).not.toBeNull());
     expect(text(fixture)).toContain('Reference: sim-');
     expect(button(fixture, 'Try again')).toBeTruthy();
   });
 
   it('shows not found when editing an unknown task', async () => {
-    const fixture = setup('team-admin', 'nope');
+    const fixture = setup('solo', 'nope');
     await until(fixture, () => expect(text(fixture)).toContain('This item was not found'));
     expect(field(fixture, 'title')).toBeNull();
   });
@@ -59,12 +57,13 @@ describe('Task form', () => {
     expect(text(fixture)).toContain('Title is required');
     expect(field(fixture, 'title').getAttribute('aria-invalid')).toBe('true');
     expect(TestBed.inject(Router).url).toBe('/');
-    expect((await TestBed.inject(SaioApi).listTasks()).length).toBe(7);
+    expect((await TestBed.inject(SaioApi).listTasks('p-solo')).length).toBe(7);
   });
 
-  it('preselects the only project, creates the task and opens it', async () => {
+  it('creates the task in this project and opens it', async () => {
     const fixture = setup('solo');
-    await until(fixture, () => expect(field<HTMLSelectElement>(fixture, 'project')?.value).toBe('p-solo'));
+    await until(fixture, () => expect(button(fixture, 'Save')).toBeTruthy());
+    expect(field(fixture, 'project')).toBeNull();
     expect(text(fixture)).toContain('Task changes are simulated');
 
     type(field(fixture, 'title'), '  Ship the beta  ');
@@ -74,8 +73,8 @@ describe('Task form', () => {
     field<HTMLSelectElement>(fixture, 'priority').dispatchEvent(new Event('change'));
     button(fixture, 'Save').click();
 
-    await until(fixture, () => expect(TestBed.inject(Router).url).toMatch(/^\/tasks\?task=t-/));
-    const created = (await TestBed.inject(SaioApi).listTasks()).find((t) => t.title === 'Ship the beta');
+    await until(fixture, () => expect(TestBed.inject(Router).url).toMatch(/^\/projects\/p-solo\/tasks\?task=t-/));
+    const created = (await TestBed.inject(SaioApi).listTasks('p-solo')).find((t) => t.title === 'Ship the beta');
     expect(created).toMatchObject({
       project_id: 'p-solo',
       source: 'saio',
@@ -86,24 +85,8 @@ describe('Task form', () => {
     });
   });
 
-  it('lists only the projects the actor can manage when creating', async () => {
-    const admin = setup('team-admin');
-    await until(admin, () => expect(projectNames(admin)).toEqual(['Atlas API', 'Beacon Web', 'Cobalt Infra']));
-    TestBed.resetTestingModule();
-    const developer = setup('team-developer');
-    await until(developer, () => expect(projectNames(developer)).toEqual(['Atlas API', 'Beacon Web']));
-  });
-
-  it('cannot save for a role that cannot manage tasks, and says why', async () => {
-    const fixture = setup('team-viewer');
-    await until(fixture, () => expect(text(fixture)).toContain('The backend enforces this'));
-    expect(button(fixture, 'Save')).toBeUndefined();
-    expect(field<HTMLInputElement>(fixture, 'title').disabled).toBe(true);
-    expect(projectNames(fixture)).toEqual([]);
-  });
-
-  it('prefills the form when editing a SAIO task, keeps its project fixed and saves the changes', async () => {
-    const fixture = setup('team-admin', 't-r-5');
+  it('prefills the form when editing a SAIO task, and saves the changes in this project', async () => {
+    const fixture = setup('solo', 't-r-5', 'p-beacon');
     await until(fixture, () => expect(field<HTMLInputElement>(fixture, 'title')?.value).toBe('Add rate limiting to the public API'));
     expect(root(fixture).querySelector('h1')?.textContent).toContain('Edit task');
     expect(field<HTMLTextAreaElement>(fixture, 'acceptance').value).toBe(
@@ -111,23 +94,22 @@ describe('Task form', () => {
     );
     expect(field<HTMLInputElement>(fixture, 'labels').value).toBe('api, security, reliability');
     expect(field<HTMLSelectElement>(fixture, 'priority').value).toBe('high');
-    expect(field<HTMLSelectElement>(fixture, 'project').disabled).toBe(true);
-    expect(projectNames(fixture)).toEqual(['Atlas API']);
+    expect(field(fixture, 'project')).toBeNull();
 
     type(field(fixture, 'title'), 'Rate limit every endpoint');
     button(fixture, 'Save').click();
-    await until(fixture, () => expect(TestBed.inject(Router).url).toBe('/tasks?task=t-r-5'));
-    expect((await TestBed.inject(SaioApi).getTask('t-r-5')).title).toBe('Rate limit every endpoint');
+    await until(fixture, () => expect(TestBed.inject(Router).url).toBe('/projects/p-beacon/tasks?task=t-r-5'));
+    expect((await TestBed.inject(SaioApi).getTask('p-beacon', 't-r-5')).title).toBe('Rate limit every endpoint');
   });
 
   it('shows an external task read-only, with no Save', async () => {
-    const fixture = setup('team-admin', 't-r-1');
+    const fixture = setup('solo', 't-r-1', 'p-beacon');
     await until(fixture, () => expect(field<HTMLInputElement>(fixture, 'title')?.value).toContain('Track refresh token'));
     expect(text(fixture)).toContain('Managed in GitHub');
-    for (const id of ['project', 'title', 'description', 'acceptance', 'priority', 'labels']) {
+    for (const id of ['title', 'description', 'acceptance', 'priority', 'labels']) {
       expect((field(fixture, id) as HTMLInputElement).disabled).toBe(true);
     }
     expect(button(fixture, 'Save')).toBeUndefined();
-    expect(root(fixture).querySelector('a[href="/tasks"]')).not.toBeNull();
+    expect(root(fixture).querySelector('a[href="/projects/p-beacon/tasks"]')).not.toBeNull();
   });
 });

@@ -1,5 +1,5 @@
 import { LiveAnnouncer } from '@angular/cdk/a11y';
-import { Component, DestroyRef, ResourceStatus, computed, inject, resource, signal } from '@angular/core';
+import { Component, DestroyRef, ResourceStatus, computed, effect, inject, input, resource, signal, untracked } from '@angular/core';
 import { Router, RouterLink } from '@angular/router';
 import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
 import { FlowDraft, addNode, connect, insertOnEdge, moveInStage, newNode, removeEdge, removeNode, updateNode } from '../../core/flow/flow-ops';
@@ -19,7 +19,6 @@ import { FlowIssue, hasErrors, validateFlow } from '../../core/flow/flow-validat
 import { flowToYaml } from '../../core/flow/flow-yaml';
 import { ApiError, FlowNode, WorkflowDefinition, asApiError } from '../../core/models';
 import { SaioApi } from '../../core/saio-api';
-import { canManageAgents, canSimulate } from './agents-util';
 import { FlowCanvas } from './flow-canvas/flow-canvas';
 import { FlowInspector } from './flow-inspector/flow-inspector';
 import { FlowIssues } from './flow-issues/flow-issues';
@@ -65,18 +64,20 @@ const blankDraft = (name: string): FlowDraft => ({
   styleUrl: './agents.scss',
 })
 export class Agents {
+  readonly projectId = input.required<string>();
+
   private readonly api = inject(SaioApi);
+  private readonly destroyRef = inject(DestroyRef);
   private readonly announcer = inject(LiveAnnouncer);
   private readonly transloco = inject(TranslocoService);
   private readonly router = inject(Router);
 
   protected readonly simulated = this.api.simulation !== null;
 
-  private readonly session = resource({ loader: () => this.api.getSession() });
-  private readonly profiles = resource({ loader: () => this.api.listAgentProfiles() });
-  private readonly definitions = resource({ loader: () => this.api.listWorkflowDefinitions() });
-  private readonly taskList = resource({ loader: () => this.api.listTasks() });
-  private readonly sources = [this.session, this.profiles, this.definitions];
+  private readonly profiles = resource({ params: () => this.projectId(), loader: ({ params }) => this.api.listAgentProfiles(params) });
+  private readonly definitions = resource({ params: () => this.projectId(), loader: ({ params }) => this.api.listWorkflowDefinitions(params) });
+  private readonly taskList = resource({ params: () => this.projectId(), loader: ({ params }) => this.api.listTasks(params) });
+  private readonly sources = [this.profiles, this.definitions];
 
   protected readonly state = computed<ViewState>(() => {
     if (this.sources.some((s) => s.status() === 'error')) return 'error';
@@ -90,10 +91,6 @@ export class Agents {
   protected readonly agents = computed(() => (this.profiles.hasValue() ? this.profiles.value() : []));
   protected readonly flows = computed(() => (this.definitions.hasValue() ? this.definitions.value() : []));
   protected readonly taskTitles = computed(() => (this.taskList.hasValue() ? this.taskList.value().map((t) => t.title) : []));
-
-  // UI gating only. The backend decides on every operation.
-  protected readonly canManage = computed(() => this.session.hasValue() && canManageAgents(this.session.value()));
-  protected readonly canRun = computed(() => this.session.hasValue() && canSimulate(this.session.value()));
 
   protected readonly narrow = typeof matchMedia === 'function' && matchMedia(NARROW).matches;
   protected readonly view = signal<View>(this.narrow ? 'list' : 'diagram');
@@ -126,7 +123,7 @@ export class Agents {
     return this.isNew() || !flow || JSON.stringify(history.present) !== JSON.stringify(toDraft(flow));
   });
   protected readonly flowId = computed(() => (this.isNew() ? 'new' : (this.saved()?.id ?? 'none')));
-  protected readonly editable = computed(() => this.canManage() && !this.narrow && (this.isNew() || this.saved()?.template === false));
+  protected readonly editable = computed(() => !this.narrow && (this.isNew() || this.saved()?.template === false));
 
   protected readonly issues = computed<FlowIssue[]>(() => validateFlow(this.draft(), this.agents()));
   protected readonly blocked = computed(() => hasErrors(this.issues()));
@@ -178,7 +175,24 @@ export class Agents {
   private timer: ReturnType<typeof setInterval> | null = null;
 
   constructor() {
-    inject(DestroyRef).onDestroy(() => this.stopTimer());
+    this.destroyRef.onDestroy(() => this.stopTimer());
+    effect(() => {
+      this.projectId();
+      untracked(() => {
+        this.stopTimer();
+        this.run.set(null);
+        this.pickedId.set(null);
+        this.history.set(null);
+        this.isNew.set(false);
+        this.creating.set(false);
+        this.mode.set('view');
+        this.sideTab.set('add');
+        this.showYaml.set(false);
+        this.result.set(null);
+        this.actionError.set(null);
+        this.resetSelection();
+      });
+    });
   }
 
   protected retry(): void {
@@ -234,7 +248,7 @@ export class Agents {
   }
 
   protected startSimulate(): void {
-    if (!this.canRun() || this.narrow) return;
+    if (this.narrow || (!this.saved() && !this.isNew())) return;
     this.mode.set('simulate');
     this.insertTarget.set(null);
     this.announcer.announce(this.text('agents.sim.entered'));
@@ -393,18 +407,20 @@ export class Agents {
   protected async save(): Promise<void> {
     const history = this.history();
     if (!history || this.blocked() || this.busy()) return;
+    const projectId = this.projectId();
     this.busy.set(true);
     try {
       const flow = this.isNew()
-        ? await this.api.createWorkflowDefinition(history.present)
-        : await this.api.saveWorkflowDefinition(this.saved()!.id, history.present);
+        ? await this.api.createWorkflowDefinition(projectId, history.present)
+        : await this.api.saveWorkflowDefinition(projectId, this.saved()!.id, history.present);
+      if (this.destroyRef.destroyed || projectId !== this.projectId()) return;
       this.definitions.reload();
       this.pickedId.set(flow.id);
       this.isNew.set(false);
       this.history.set(createHistory(toDraft(flow)));
       this.report(this.text('agents.flow.saved', { name: flow.name, version: flow.version }));
     } catch (error) {
-      this.fail(error);
+      if (!this.destroyRef.destroyed && projectId === this.projectId()) this.fail(error);
     } finally {
       this.busy.set(false);
     }
@@ -420,7 +436,7 @@ export class Agents {
   }
 
   protected openProfile(id: string): void {
-    void this.router.navigate(['/agents', id]);
+    void this.router.navigate(['/projects', this.projectId(), 'settings', 'agents', id]);
   }
 
   // ---- simulated run ----
