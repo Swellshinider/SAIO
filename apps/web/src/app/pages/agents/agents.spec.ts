@@ -14,6 +14,7 @@ function setup(scenario: ScenarioId, prepare?: (api: SaioApi) => void): Componen
   });
   prepare?.(TestBed.inject(SaioApi));
   const fixture = TestBed.createComponent(Agents);
+  fixture.componentRef.setInput('projectId', 'p-solo');
   fixture.detectChanges();
   return fixture;
 }
@@ -52,7 +53,7 @@ afterEach(() => sessionStorage.clear());
 describe('Agents flow', () => {
   it('shows the loading state, then a coded error with a way to retry', async () => {
     const failure: ApiError = { code: 'INTERNAL_ERROR', correlation_id: 'sim-flows', retryable: true };
-    const fixture = setup('team-admin', (api) => vi.spyOn(api, 'listWorkflowDefinitions').mockRejectedValue(failure));
+    const fixture = setup('solo', (api) => vi.spyOn(api, 'listWorkflowDefinitions').mockRejectedValue(failure));
     await until(fixture, () => expect(one(fixture, '[role="alert"]')).not.toBeNull());
     expect(text(fixture)).toContain('Reference: sim-flows');
     expect(button(fixture, 'Try again')).toBeTruthy();
@@ -60,7 +61,7 @@ describe('Agents flow', () => {
   });
 
   it('draws the default flow in execution order, marked as a simulation', async () => {
-    const fixture = setup('team-admin');
+    const fixture = setup('solo');
     await ready(fixture);
     expect(text(fixture)).toContain('Simulation. Profiles, flows and runs are local mock data.');
     const ids = all<HTMLElement>(fixture, '.node').map((n) => n.dataset['nodeId']);
@@ -78,7 +79,7 @@ describe('Agents flow', () => {
   });
 
   it('marks the agents that run in parallel and nothing else', async () => {
-    const fixture = setup('team-admin');
+    const fixture = setup('solo');
     await ready(fixture);
     const badges = all(fixture, '.node__multi').map((b) => b.textContent?.trim());
     expect(badges).toEqual(['×3 parallel', '×4 parallel', '×2 parallel']);
@@ -88,7 +89,7 @@ describe('Agents flow', () => {
   });
 
   it('expands a multiplied agent into its instances and collapses it again', async () => {
-    const fixture = setup('team-admin');
+    const fixture = setup('solo');
     await ready(fixture);
     const badge = node(fixture, 'worker').querySelector<HTMLButtonElement>('.node__multi')!;
     expect(badge.getAttribute('aria-expanded')).toBe('false');
@@ -103,26 +104,26 @@ describe('Agents flow', () => {
   });
 
   it('expands every multiplied agent at once', async () => {
-    const fixture = setup('team-admin');
+    const fixture = setup('solo');
     await ready(fixture);
     button(fixture, 'Expand all multiplied agents').click();
     await until(fixture, () => expect(all(fixture, '.inst')).toHaveLength(3 + 4 + 2));
   });
 
   it('opens the configuration of a single agent, and of an instance', async () => {
-    const fixture = setup('team-admin');
+    const fixture = setup('solo');
     await ready(fixture);
     main(fixture, 'manager').click();
-    await until(fixture, () => expect(TestBed.inject(Router).url).toBe('/agents/manager-triage'));
+    await until(fixture, () => expect(TestBed.inject(Router).url).toBe('/projects/p-solo/settings/agents/manager-triage'));
 
     node(fixture, 'worker').querySelector<HTMLButtonElement>('.node__multi')!.click();
     await until(fixture, () => expect(node(fixture, 'worker').querySelectorAll('.inst')).toHaveLength(4));
     node(fixture, 'worker').querySelector<HTMLButtonElement>('.inst')!.click();
-    await until(fixture, () => expect(TestBed.inject(Router).url).toBe('/agents/worker-impl'));
+    await until(fixture, () => expect(TestBed.inject(Router).url).toBe('/projects/p-solo/settings/agents/worker-impl'));
   });
 
   it('walks the diagram with the arrow keys', async () => {
-    const fixture = setup('team-admin');
+    const fixture = setup('solo');
     await ready(fixture);
     main(fixture, 'manager').focus();
     main(fixture, 'manager').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
@@ -130,7 +131,7 @@ describe('Agents flow', () => {
   });
 
   it('keeps the default flow read-only and offers a copy to edit', async () => {
-    const fixture = setup('team-admin');
+    const fixture = setup('solo');
     await ready(fixture);
     expect(button(fixture, 'Edit flow').disabled).toBe(true);
     expect(text(fixture)).toContain('The default flow is a template and cannot be edited.');
@@ -139,18 +140,8 @@ describe('Agents flow', () => {
     expect(one(fixture, '.port')).toBeNull();
   });
 
-  it('keeps editing and simulation away from a viewer, and says why', async () => {
-    const fixture = setup('team-viewer');
-    await ready(fixture);
-    expect(text(fixture)).toContain('Only owners and admins can change agents and flows.');
-    expect(button(fixture, 'Edit flow').disabled).toBe(true);
-    expect(button(fixture, 'Simulate run').disabled).toBe(true);
-    expect(button(fixture, 'New flow')).toBeUndefined();
-    expect(root(fixture).querySelector('a[href="/agents/new"]')).toBeNull();
-  });
-
   it('shows the same flow as an accessible table', async () => {
-    const fixture = setup('team-admin');
+    const fixture = setup('solo');
     await ready(fixture);
     button(fixture, 'List').click();
     await until(fixture, () => expect(one(fixture, 'saio-flow-table table caption')?.textContent).toContain('Steps of Default flow'));
@@ -159,14 +150,14 @@ describe('Agents flow', () => {
   });
 
   it('shows steps without a profile when there are no agents', async () => {
-    const fixture = setup('empty');
+    const fixture = setup('solo', (api) => vi.spyOn(api, 'listAgentProfiles').mockResolvedValue([]));
     await ready(fixture);
     expect(all(fixture, '.node.missing').length).toBeGreaterThan(0);
     expect(text(fixture)).toContain('No profile yet');
   });
 
   it('lists the profiles the flow does not use', async () => {
-    const fixture = setup('team-admin');
+    const fixture = setup('solo');
     await ready(fixture);
     const outside = all(fixture, '#outside-heading ~ ul .card h3').map((h) => h.textContent?.trim());
     expect(outside).toEqual(expect.arrayContaining(['Worker (GPT)', 'Worker (legacy)', 'Docs writer']));
@@ -176,7 +167,7 @@ describe('Agents flow', () => {
 
 describe('Agents flow editor', () => {
   it('opens a user flow with a palette, an inspector and its validation', async () => {
-    const fixture = setup('team-admin');
+    const fixture = setup('solo');
     await editHotfix(fixture);
     // The palette comes first; the inspector opens when a step is selected, or on request.
     expect(one(fixture, 'saio-flow-inspector')).toBeNull();
@@ -191,7 +182,7 @@ describe('Agents flow editor', () => {
   });
 
   it('adds a step from the palette, tracks it as unsaved and saves a new version', async () => {
-    const fixture = setup('team-admin');
+    const fixture = setup('solo');
     await editHotfix(fixture);
     main(fixture, 'worker').click();
     await until(fixture, () => expect(main(fixture, 'worker').getAttribute('aria-pressed')).toBe('true'));
@@ -209,7 +200,7 @@ describe('Agents flow editor', () => {
     button(fixture, 'Save as v4').click();
     await until(fixture, () => expect(text(fixture)).toContain('Saved Hotfix flow as v4.'));
     expect(text(fixture)).not.toContain('Unsaved changes');
-    const saved = await TestBed.inject(SaioApi).getWorkflowDefinition('wf-hotfix');
+    const saved = await TestBed.inject(SaioApi).getWorkflowDefinition('p-solo', 'wf-hotfix');
     expect(saved.version).toBe(4);
     expect(saved.nodes).toHaveLength(6);
     expect(text(fixture)).toContain('Simulated. Only local mock data changed');
@@ -217,7 +208,7 @@ describe('Agents flow editor', () => {
 
   it('explains a rejected flow save in flow words, not the generic validation message', async () => {
     const failure: ApiError = { code: 'VALIDATION_FAILED', correlation_id: 'sim-save', retryable: false };
-    const fixture = setup('team-admin', (api) => vi.spyOn(api, 'saveWorkflowDefinition').mockRejectedValue(failure));
+    const fixture = setup('solo', (api) => vi.spyOn(api, 'saveWorkflowDefinition').mockRejectedValue(failure));
     await editHotfix(fixture);
     all<HTMLButtonElement>(fixture, 'saio-flow-palette .item').find((b) => b.textContent?.includes('Source control'))!.click();
     await until(fixture, () => expect(all(fixture, '.node')).toHaveLength(6));
@@ -227,7 +218,7 @@ describe('Agents flow editor', () => {
   });
 
   it('undoes and redoes a change', async () => {
-    const fixture = setup('team-admin');
+    const fixture = setup('solo');
     await editHotfix(fixture);
     all<HTMLButtonElement>(fixture, 'saio-flow-palette .item').find((b) => b.textContent?.includes('Source control'))!.click();
     await until(fixture, () => expect(all(fixture, '.node')).toHaveLength(6));
@@ -239,7 +230,7 @@ describe('Agents flow editor', () => {
   });
 
   it('blocks saving while the flow has errors, and says what to fix', async () => {
-    const fixture = setup('team-admin');
+    const fixture = setup('solo');
     await editHotfix(fixture);
     main(fixture, 'worker').click();
     await until(fixture, () => expect(one(fixture, '#insp-max')).not.toBeNull());
@@ -252,7 +243,7 @@ describe('Agents flow editor', () => {
   });
 
   it('refuses a connection that would loop, and offers a bounded rework loop instead', async () => {
-    const fixture = setup('team-admin');
+    const fixture = setup('solo');
     await editHotfix(fixture);
     main(fixture, 'integrator').click();
     await until(fixture, () => expect(one(fixture, '#insp-connect')).not.toBeNull());
@@ -267,7 +258,7 @@ describe('Agents flow editor', () => {
   });
 
   it('removes a step and keeps the rest of the flow connected', async () => {
-    const fixture = setup('team-admin');
+    const fixture = setup('solo');
     await editHotfix(fixture);
     main(fixture, 'integrator').click();
     await until(fixture, () => expect(button(fixture, 'Remove step')).toBeTruthy());
@@ -277,7 +268,7 @@ describe('Agents flow editor', () => {
   });
 
   it('starts an unsaved copy of the template and creates it on save', async () => {
-    const fixture = setup('team-admin');
+    const fixture = setup('solo');
     await ready(fixture);
     button(fixture, 'Duplicate to edit').click();
     await until(fixture, () => expect(one(fixture, '#new-name')).not.toBeNull());
@@ -290,12 +281,12 @@ describe('Agents flow editor', () => {
 
     button(fixture, 'Save as v1').click();
     await until(fixture, () => expect(text(fixture)).toContain('Saved My release flow as v1.'));
-    const flows = await TestBed.inject(SaioApi).listWorkflowDefinitions();
+    const flows = await TestBed.inject(SaioApi).listWorkflowDefinitions('p-solo');
     expect(flows.find((f) => f.name === 'My release flow')).toMatchObject({ version: 1, template: false });
   });
 
   it('starts a blank flow that cannot be saved until it has a step', async () => {
-    const fixture = setup('team-admin');
+    const fixture = setup('solo');
     await ready(fixture);
     button(fixture, 'New flow').click();
     await until(fixture, () => expect(one(fixture, '#new-name')).not.toBeNull());
@@ -309,7 +300,7 @@ describe('Agents flow editor', () => {
   });
 
   it('shows the flow as YAML', async () => {
-    const fixture = setup('team-admin');
+    const fixture = setup('solo');
     await editHotfix(fixture);
     button(fixture, 'Show definition').click();
     await until(fixture, () => expect(one(fixture, '.yaml')?.textContent).toContain('name: Hotfix flow'));
@@ -318,15 +309,20 @@ describe('Agents flow editor', () => {
 });
 
 describe('Agents simulated run', () => {
-  it('lets a developer run a simulation but not edit the flow', async () => {
-    const fixture = setup('team-developer');
-    await ready(fixture);
-    expect(button(fixture, 'Edit flow').disabled).toBe(true);
-    expect(button(fixture, 'Simulate run').disabled).toBe(false);
+  it('resets drafts and simulation state when switching to another project', async () => {
+    const fixture = setup('solo');
+    await editHotfix(fixture);
+    button(fixture, 'Simulate run').click();
+    await until(fixture, () => expect(one(fixture, 'saio-run-bar')).not.toBeNull());
+
+    fixture.componentRef.setInput('projectId', 'p-beacon');
+    await until(fixture, () => expect(button(fixture, 'Simulate run')).toBeTruthy());
+    expect(one(fixture, 'saio-run-bar')).toBeNull();
+    expect(one(fixture, 'saio-flow-palette')).toBeNull();
   });
 
   it('starts a simulated run on a task and logs it', async () => {
-    const fixture = setup('team-admin');
+    const fixture = setup('solo');
     await ready(fixture);
     button(fixture, 'Simulate run').click();
     await until(fixture, () => expect(one(fixture, 'saio-run-bar')).not.toBeNull());
@@ -342,7 +338,7 @@ describe('Agents simulated run', () => {
   it('waits at the approval gate, then lets the person spawn and kill instances of a multiplied agent', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     try {
-      const fixture = setup('team-admin');
+      const fixture = setup('solo');
       await ready(fixture);
       button(fixture, 'Simulate run').click();
       await until(fixture, () => expect(one(fixture, 'saio-run-bar')).not.toBeNull());
@@ -387,7 +383,7 @@ describe('Agents simulated run', () => {
   });
 
   it('cannot spawn another instance until a multiplied agent is selected', async () => {
-    const fixture = setup('team-admin');
+    const fixture = setup('solo');
     await ready(fixture);
     button(fixture, 'Simulate run').click();
     await until(fixture, () => expect(one(fixture, 'saio-run-bar')).not.toBeNull());

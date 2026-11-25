@@ -1,51 +1,33 @@
 {
   "nav": {
-    "dashboard": "Panel",
     "projects": "Proyectos",
     "tasks": "Tareas",
-    "workflows": "Flujos de trabajo",
+    "workflows": "Ejecuciones",
     "agents": "Agentes",
     "providers": "Proveedores",
     "approvals": "Aprobaciones",
     "artifacts": "Artefactos",
-    "audit": "Auditoría",
-    "team": "Equipo y cuenta",
-    "notifications": "Notificaciones",
-    "platform": "Plataforma"
+    "settings": "Configuración"
   },
   "shell": {
     "navigation": "Navegación principal",
-    "language": "Idioma",
-    "signedInAs": "Sesión iniciada como {{name}} ({{role}})"
+    "language": "Idioma"
   },
   "sidebar": {
     "collapse": "Contraer barra lateral",
     "expand": "Expandir barra lateral",
-    "resize": "Cambiar tamaño de la barra lateral",
-    "unread": "Sin leer: {{count}}"
+    "resize": "Cambiar tamaño de la barra lateral"
   },
   "simulation": {
     "title": "Modo de simulación.",
-    "description": "Son datos simulados locales. Nada de aquí llama a un backend, a un proveedor ni a un ejecutor.",
+    "description": "Los cambios de la simulación se guardan en memoria y se descartan al recargar la página.",
     "scenario": "Escenario"
   },
   "scenarios": {
     "solo": "Desarrollador individual",
-    "team-admin": "Equipo: Administrador",
-    "team-developer-approver": "Equipo: Desarrollador con permiso de aprobación",
-    "team-developer": "Equipo: Desarrollador",
-    "team-reviewer": "Equipo: Revisor",
-    "team-viewer": "Equipo: Lector",
     "empty": "Espacio de trabajo vacío",
     "loading": "La carga nunca termina",
     "error": "Errores del backend"
-  },
-  "roles": {
-    "owner": "Propietario",
-    "admin": "Administrador",
-    "developer": "Desarrollador",
-    "reviewer": "Revisor",
-    "viewer": "Lector"
   },
   "common": {
     "loading": "Cargando…",
@@ -61,40 +43,6 @@
     "INTERNAL_ERROR": "Algo salió mal. Inténtalo de nuevo.",
     "reference": "Referencia: {{id}}",
     "VALIDATION_FAILED": "Algunos de los datos no son válidos. Revísalos e inténtalo de nuevo."
-  },
-  "dashboard": {
-    "intro": "Lo que necesita tu atención ahora en tus proyectos: aprobaciones, ejecuciones de flujos de trabajo y tareas.",
-    "simulationNotice": "Todo en esta página son datos simulados locales. Nada aquí ejecuta una operación real.",
-    "summary": "Resumen",
-    "tiles": {
-      "pending": "Aprobaciones pendientes",
-      "active": "Ejecuciones activas",
-      "attention": "Ejecuciones que requieren atención",
-      "openTasks": "Tareas abiertas"
-    },
-    "empty": {
-      "title": "Aún no hay nada que mostrar",
-      "body": "Crea una tarea o inicia una ejecución de flujo de trabajo y aquí aparecerá un resumen de tu trabajo.",
-      "create": "Nueva tarea"
-    },
-    "attention": {
-      "heading": "Requiere atención",
-      "all": "Todas las aprobaciones",
-      "review": "Revisar",
-      "none": "Nada requiere tu atención ahora."
-    },
-    "active": {
-      "heading": "Ejecuciones activas",
-      "all": "Todos los flujos de trabajo",
-      "none": "No hay ejecuciones activas."
-    },
-    "byStatus": {
-      "heading": "Tareas por estado",
-      "all": "Todas las tareas"
-    },
-    "viewOnly": "Solo lectura",
-    "restrictedApprovals": "Tu rol no puede decidir algunas de estas aprobaciones. Puedes seguir su progreso; el backend lo hace cumplir.",
-    "restrictedTasks": "Tu rol no puede gestionar tareas. El backend lo hace cumplir; la página solo lo refleja."
   },
   "approvals": {
     "intro": "Decisiones humanas que esperan las ejecuciones del flujo de trabajo.",
@@ -146,7 +94,6 @@
     },
     "actions": {
       "approve": "Aprobar una vez",
-      "approveScope": "Aprobar para el alcance",
       "deny": "Denegar",
       "confirmDeny": "Confirmar denegación"
     },
@@ -162,37 +109,25 @@
     }
   },
   "projects": {
-    "intro": "Los proyectos agrupan repositorios, tareas y miembros.",
-    "simulationNotice": "Todo lo de esta página son datos simulados locales. La creación de proyectos y el cambio de los permisos de aprobación son simulados: solo modifican datos simulados locales y no ejecutan ninguna operación real.",
+    "intro": "Abre un proyecto o configura uno nuevo para un repositorio Git local.",
+    "simulationNotice": "Los cambios en los proyectos se simulan y se descartan al recargar la página.",
     "back": "Todos los proyectos",
-    "restricted": "Acceso restringido: solo los Propietarios y los Administradores pueden crear proyectos.",
     "loadError": "No se pudieron cargar los proyectos",
-    "myRole": "Mi rol: {{role}}",
-    "viewTasks": "Ver tareas",
     "viewAudit": "Ver auditoría",
-    "viewTasksFor": "Ver tareas de {{name}}",
     "actions": {
       "new": "Nuevo proyecto",
-      "create": "Crear proyecto"
+      "create": "Crear proyecto",
+      "copy": "Copiar configuración"
     },
     "counts": {
       "projects": {
         "one": "{{count}} proyecto",
         "other": "{{count}} proyectos"
-      },
-      "repositories": {
-        "one": "{{count}} repositorio",
-        "other": "{{count}} repositorios"
-      },
-      "members": {
-        "one": "{{count}} miembro",
-        "other": "{{count}} miembros"
       }
     },
     "empty": {
       "title": "Aún no hay proyectos",
-      "bodyManage": "Los proyectos agrupan repositorios, tareas y miembros. Crea tu primer proyecto para empezar.",
-      "bodyMember": "Los proyectos agrupan repositorios, tareas y miembros. Todavía no eres miembro de ningún proyecto."
+      "bodyManage": "Los proyectos agrupan repositorios, tareas y miembros. Crea tu primer proyecto para empezar."
     },
     "search": {
       "label": "Buscar proyectos",
@@ -206,62 +141,38 @@
     },
     "form": {
       "title": "Nuevo proyecto",
-      "intro": "Crea un proyecto para agrupar repositorios, tareas y miembros.",
       "name": "Nombre",
-      "required": "(obligatorio)",
       "optional": "(opcional)",
-      "nameHelp": "Hasta 80 caracteres.",
       "nameRequired": "Introduce un nombre para el proyecto.",
       "description": "Descripción",
-      "descriptionHelp": "Hasta 280 caracteres."
-    },
-    "detail": {
-      "created": "Creado el {{date}} UTC",
-      "notFound": {
-        "title": "Proyecto no encontrado",
-        "heading": "No se pudo encontrar este proyecto",
-        "body": "El proyecto no existe o no eres miembro de él.",
-        "back": "Volver a los proyectos"
-      },
-      "repositories": {
-        "heading": "Repositorios",
-        "caption": "Repositorios vinculados a {{name}}",
-        "name": "Nombre",
-        "url": "URL",
-        "branch": "Rama predeterminada",
-        "none": "Todavía no hay repositorios vinculados a este proyecto."
-      },
-      "members": {
-        "heading": "Miembros",
-        "caption": "Miembros de {{name}} con sus roles y permisos de aprobación",
-        "help": "Los Propietarios y los Administradores siempre pueden aprobar. Los Desarrolladores solo pueden aprobar cuando el permiso está activado. Los Revisores y los Lectores no pueden aprobar.",
-        "restricted": "Acceso restringido: solo los Propietarios y los Administradores pueden cambiar quién puede aprobar.",
-        "member": "Miembro",
-        "role": "Rol",
-        "canApprove": "Puede aprobar",
-        "approveFor": "Puede aprobar: {{name}}",
-        "you": "(tú)",
-        "on": "Activado",
-        "off": "Desactivado",
-        "always": "Siempre",
-        "no": "No",
-        "ownerLocked": "Los Administradores no pueden cambiar a los Propietarios."
-      },
-      "grant": {
-        "on": "Permiso de aprobación de {{name}} activado.",
-        "off": "Permiso de aprobación de {{name}} desactivado."
-      }
+      "path": "Ruta del repositorio Git local",
+      "pathHelp": "Indica la ruta del repositorio Git que quieres usar.",
+      "pathConflict": "Este directorio ya pertenece a un proyecto.",
+      "pathRequired": "Indica el directorio del repositorio Git."
     },
     "simulated": {
-      "create": "Creación de proyecto simulada. Solo cambiaron datos simulados locales; no se ejecutó ninguna operación del backend.",
-      "grant": "Cambio de permiso de aprobación simulado. Solo cambiaron datos simulados locales; no se ejecutó ninguna operación del backend."
+      "create": "Creación de proyecto simulada. Solo cambiaron datos simulados locales; no se ejecutó ninguna operación del backend."
+    },
+    "workspaceError": "No se pudo abrir este proyecto.",
+    "copyFor": "Copiar la configuración de {{name}}",
+    "clone": {
+      "title": "Crear a partir de otro proyecto",
+      "sourceError": "No se pudo cargar el proyecto de origen.",
+      "sections": "Importar de {{name}}",
+      "dependency": "Al importar flujos también se importan los perfiles de agentes que usan.",
+      "section": {
+        "agents": "Perfiles de agentes",
+        "flows": "Flujos guardados",
+        "providers": "Proveedores habilitados",
+        "budget": "Límites de presupuesto",
+        "tool_policy": "Política de herramientas"
+      }
     }
   },
   "tasks": {
     "intro": "Sigue el trabajo de tus proyectos e inicia un flujo de trabajo desde cualquier tarea.",
     "simulationNotice": "Los cambios en las tareas son simulados. Solo modifican datos simulados locales y no ejecutan ninguna operación real.",
     "back": "Todas las tareas",
-    "restricted": "Tu rol no puede gestionar tareas ni iniciar flujos de trabajo aquí. El backend lo hace cumplir; los controles solo lo reflejan.",
     "empty": {
       "title": "Aún no hay tareas",
       "body": "Las tareas creadas en SAIO, o sincronizadas desde GitHub, GitLab, Jira, Linear y Markdown, aparecen aquí."
@@ -274,7 +185,6 @@
       "heading": "Filtrar tareas",
       "search": "Buscar",
       "searchPlaceholder": "Título, id o etiqueta",
-      "project": "Proyecto",
       "source": "Origen",
       "priority": "Prioridad",
       "label": "Etiqueta",
@@ -375,9 +285,6 @@
     "form": {
       "newTitle": "Nueva tarea",
       "editTitle": "Editar tarea",
-      "project": "Proyecto",
-      "projectHelp": "Solo se listan los proyectos que puedes gestionar.",
-      "projectLocked": "Una tarea no se puede mover a otro proyecto.",
       "title": "Título (obligatorio)",
       "titleRequired": "El título es obligatorio",
       "acceptanceHelp": "Un criterio por línea.",
@@ -499,7 +406,6 @@
     "simulationNotice": "Los comandos de esta página son simulados. Solo modifican datos simulados locales y no ejecutan ninguna operación real.",
     "back": "Todas las ejecuciones del flujo de trabajo",
     "runTitle": "Ejecución del flujo de trabajo {{id}}",
-    "viewAudit": "Ver auditoría",
     "empty": {
       "title": "Ninguna ejecución del flujo de trabajo",
       "body": "No existe ninguna ejecución del flujo de trabajo en los proyectos que puedes ver."
@@ -510,7 +416,6 @@
     "finishedHeading": "Finalizadas",
     "definitionValue": "{{id}} v{{version}}",
     "fields": {
-      "project": "Proyecto",
       "task": "Tarea",
       "definition": "Definición del flujo de trabajo",
       "started": "Iniciada",
@@ -538,14 +443,11 @@
       "CANCELLED": "Cancelada",
       "ABORTED": "Abortada"
     },
-    "awaitingApproval": "Esta ejecución espera una decisión humana.",
-    "openApprovals": "Abrir aprobaciones",
     "reason": "Motivo: {{reason}}",
     "controls": {
       "heading": "Controles",
       "finished": "Esta ejecución ha finalizado, por lo que ya no se puede controlar.",
-      "cancelPrompt": "¿Cancelar esta ejecución? Los nodos activos se detienen y la ejecución no se puede reanudar.",
-      "restricted": "Tu rol no puede usar todos los controles. El backend lo hace cumplir; los botones solo lo reflejan."
+      "cancelPrompt": "¿Cancelar esta ejecución? Los nodos activos se detienen y la ejecución no se puede reanudar."
     },
     "actions": {
       "pause": "Pausar ejecución",
@@ -637,7 +539,6 @@
       "heading": "Cronología",
       "transition": "{{from}} → {{to}}",
       "system": "Motor de flujo de trabajo",
-      "you": "tú",
       "none": "Aún no hay transiciones.",
       "artifact": "Ver artefacto"
     },
@@ -709,7 +610,6 @@
     "simulationNotice": "Simulación. Los perfiles, flujos y ejecuciones son datos simulados locales. No se guarda nada en el backend ni se ejecuta ningún agente.",
     "loadError": "No se pudieron cargar los agentes.",
     "back": "Volver a los agentes",
-    "restricted": "Solo los Propietarios y los Administradores pueden cambiar agentes y flujos.",
     "version": "v{{version}}",
     "multiplied": "×{{count}} en paralelo",
     "status": {
@@ -838,7 +738,6 @@
       "new": "Nuevo flujo",
       "needsWide": "La edición y simulación del flujo necesitan una pantalla más ancha.",
       "templateReadOnly": "El flujo predeterminado es una plantilla y no se puede editar. Duplícalo para cambiarlo.",
-      "simRestricted": "Tu rol no puede ejecutar una simulación.",
       "newTitle": "Nuevo flujo",
       "newName": "Nombre",
       "newNameRequired": "El nombre es obligatorio.",
@@ -920,7 +819,7 @@
         "minMore": "Más instancias mínimas",
         "maxLess": "Menos instancias máximas",
         "maxMore": "Más instancias máximas",
-        "limits": "El perfil permite hasta {{profile}} instancias; el flujo permite {{flow}} agentes a la vez; la organización permite {{org}}.",
+        "limits": "El límite es de {{profile}} por perfil, {{flow}} por flujo y {{project}} por proyecto.",
         "preview": "Vista previa de creación",
         "single": "Una sola instancia."
       },
@@ -980,7 +879,6 @@
         "description": "Descripción",
         "limits": "Límites",
         "maxConcurrency": "Máximo de agentes simultáneos",
-        "orgCap": "La organización permite {{count}}.",
         "budget": "Presupuesto (USD)",
         "maxLoops": "Máximo de bucles de retrabajo",
         "maxLoopsHelp": "Los bucles de retrabajo tienen un límite. Al alcanzarlo, la ejecución termina bloqueada o en espera de una decisión.",
@@ -995,7 +893,8 @@
           "recommended": "El orquestador recomienda; una persona confirma.",
           "automatic": "El motor del flujo de trabajo continúa dentro de los límites."
         },
-        "defaultFailure": "Comportamiento predeterminado en caso de fallo"
+        "defaultFailure": "Comportamiento predeterminado en caso de fallo",
+        "projectCap": "El límite del proyecto es de {{count}} agentes."
       }
     },
     "issues": {
@@ -1163,11 +1062,6 @@
           "enabled": "Activado",
           "disabled": "Desactivado"
         }
-      },
-      "overrides": {
-        "heading": "Excepciones del proyecto",
-        "help": "Los proyectos pueden aplicar excepciones a un perfil. Por ahora, aquí son de solo lectura.",
-        "none": "No hay excepciones del proyecto."
       }
     },
     "form": {
@@ -1191,7 +1085,7 @@
       "provider": "Proveedor",
       "model": "Modelo",
       "modelRequired": "El modelo es obligatorio.",
-      "providerRequired": "Elige un proveedor. Pide a un Propietario o Administrador que active uno si la lista está vacía.",
+      "providerRequired": "Elige un proveedor. Si la lista está vacía, habilita uno en la configuración del proyecto.",
       "fallbacks": "Modelos alternativos",
       "fallbacksHelp": "Separados por comas; se prueban en orden.",
       "instructionsGroup": "Instrucciones",
@@ -1222,14 +1116,13 @@
   },
   "providers": {
     "intro": "Conexiones con proveedores de modelos y los modelos que exponen. SAIO guarda solo referencias de secretos, nunca los valores de los secretos.",
-    "simulationNotice": "Modo de simulación. Todo en esta página son datos simulados locales. Probar una conexión, activarla o desactivarla y cambiar una referencia de secreto son acciones simuladas. No se llama a ningún proveedor y no se guarda nada.",
-    "restricted": "Acceso restringido: solo los Propietarios y los Administradores pueden gestionar proveedores.",
+    "simulationNotice": "Los ajustes de los proveedores y las pruebas de conexión se simulan.",
     "loadError": "No se pudieron cargar los proveedores",
     "enabled": "Activado",
     "disabled": "Desactivado",
     "empty": {
       "title": "Aún no hay conexiones con proveedores",
-      "body": "Las conexiones con proveedores de modelos aparecen aquí cuando un Propietario o Administrador las configura."
+      "body": "Los proveedores de modelos configurados aparecen aquí."
     },
     "tabs": {
       "label": "Secciones de proveedores",
@@ -1250,7 +1143,6 @@
     },
     "fields": {
       "authMethod": "Método de autenticación",
-      "secretRef": "Referencia de secreto",
       "noSecret": "Ninguna. El cliente nativo inicia sesión por su cuenta.",
       "lastChecked": "Última verificación"
     },
@@ -1344,8 +1236,7 @@
       "outcome": {
         "test": "Prueba finalizada para {{name}}: {{status}}. No se llamó a ningún proveedor; el resultado son datos simulados con guion.",
         "enabled": "{{name}} está activado. Solo cambiaron datos simulados locales.",
-        "disabled": "{{name}} está desactivado. Solo cambiaron datos simulados locales.",
-        "rotate": "Se cambió la referencia de secreto de {{name}}. Solo cambiaron datos simulados locales."
+        "disabled": "{{name}} está desactivado. Solo cambiaron datos simulados locales."
       },
       "actionsDisabled": "Las acciones de abajo están desactivadas.",
       "diagnostics": "Diagnósticos",
@@ -1354,15 +1245,6 @@
       "connection": "Conexión",
       "enabledHelp": "Los perfiles de agente pueden usar esta conexión.",
       "disabledHelp": "Los perfiles de agente no pueden usar esta conexión hasta que se vuelva a activar.",
-      "secret": {
-        "heading": "Referencia de secreto",
-        "current": "Referencia actual",
-        "label": "Nueva referencia de secreto",
-        "help": "Solo escritura. El campo está vacío a propósito y oculto mientras escribes. SAIO guarda una referencia a tu gestor de secretos, nunca el valor del secreto.",
-        "required": "Ingresa una referencia de secreto.",
-        "invalid": "Usa una referencia con un formato como secret://providers/name/default, no una clave.",
-        "rotate": "Cambiar referencia de secreto"
-      },
       "client": {
         "heading": "Cliente nativo",
         "never": "SAIO nunca extrae tokens de los clientes nativos.",
@@ -1379,8 +1261,7 @@
     "simulated": {
       "test": "Prueba de conexión simulada. Solo cambiaron datos simulados locales; no se llamó a ningún proveedor.",
       "enabled": "Simulado: conexión activada. Solo cambiaron datos simulados locales; no se ejecutó ninguna operación del backend.",
-      "disabled": "Simulado: conexión desactivada. Solo cambiaron datos simulados locales; no se ejecutó ninguna operación del backend.",
-      "rotate": "Cambio de referencia de secreto simulado. Solo cambiaron datos simulados locales; no se ejecutó ninguna operación del backend."
+      "disabled": "Simulado: conexión desactivada. Solo cambiaron datos simulados locales; no se ejecutó ninguna operación del backend."
     }
   },
   "artifacts": {
@@ -1421,7 +1302,7 @@
       "hash": "Hash del contenido"
     },
     "detail": {
-      "back": "Todos los artefactos",
+      "back": "Volver a la ejecución",
       "notFound": "No se pudo encontrar este artefacto",
       "loadError": "No se pudo cargar este artefacto",
       "subtitle": "Artefacto de la tarea {{task}}: {{title}}",
@@ -1471,411 +1352,21 @@
       }
     }
   },
-  "audit": {
-    "intro": "Quién hizo qué, sobre qué objeto y si estaba permitido. Aquí se registran las acciones de personas, agentes y del sistema.",
-    "appendOnly": "Registro de solo adición. Nadie puede editar ni eliminar un evento de auditoría, y esta página no tiene esas acciones. Los valores de los secretos siempre se ocultan.",
-    "simulationNotice": "Todo en esta página son datos simulados locales. Los ids de evento, los ids de correlación y los valores ocultados son ejemplos. Aprobar, rechazar, pausar o cambiar un permiso en esta simulación añade un evento aquí.",
-    "scopeHint": "Se muestran solo los eventos de tus proyectos. Los eventos a nivel de organización son visibles para Propietarios y Administradores.",
-    "loadError": "No se pudo cargar el registro de auditoría",
-    "noAccess": {
-      "title": "No puedes leer el registro de auditoría",
-      "body": "Leer eventos de auditoría requiere el permiso audit.read en un proyecto. Pídeselo a un Propietario o Administrador si lo necesitas."
-    },
-    "caption": "Eventos de auditoría, del más reciente al más antiguo",
-    "count": {
-      "one": "{{count}} evento",
-      "other": "{{count}} eventos",
-      "partial": "Se muestran los {{count}} eventos más recientes"
-    },
-    "loadMore": "Cargar eventos más antiguos",
-    "empty": {
-      "title": "Aún no se ha auditado nada",
-      "body": "Los eventos aparecen aquí a medida que actúan personas, agentes y el sistema: iniciar ejecuciones, decidir aprobaciones, cambiar ajustes."
-    },
-    "noResults": {
-      "title": "Ningún evento de auditoría coincide con estos filtros",
-      "body": "Cambia o borra los filtros para ver más eventos."
-    },
-    "filters": {
-      "label": "Filtrar eventos de auditoría",
-      "search": "Buscar",
-      "project": "Proyecto",
-      "allProjects": "Todos los proyectos",
-      "organization": "Organización (sin proyecto)",
-      "actor": "Autor",
-      "allActors": "Todos los autores",
-      "result": "Resultado",
-      "allResults": "Todos los resultados",
-      "run": "Ejecución del flujo de trabajo",
-      "allRuns": "Todas las ejecuciones",
-      "clear": "Borrar filtros"
-    },
-    "columns": {
-      "time": "Hora",
-      "actor": "Autor",
-      "action": "Acción",
-      "target": "Objeto",
-      "project": "Proyecto",
-      "result": "Resultado"
-    },
-    "actorKind": {
-      "user": "Persona",
-      "agent": "Agente",
-      "system": "Sistema"
-    },
-    "result": {
-      "success": "Éxito",
-      "denied": "Denegado",
-      "failure": "Fallo"
-    },
-    "you": "tú",
-    "organization": "Organización",
-    "detail": {
-      "heading": "Evento de auditoría",
-      "close": "Cerrar",
-      "time": "Hora",
-      "actor": "Autor",
-      "result": "Resultado",
-      "reason": "Motivo",
-      "permission": "Permiso comprobado",
-      "noPermission": "Ninguno (no es una acción de una persona)",
-      "target": "Objeto",
-      "project": "Proyecto",
-      "task": "Tarea",
-      "run": "Ejecución del flujo de trabajo",
-      "agentRun": "Ejecución del agente",
-      "model": "Modelo",
-      "correlation": "Id de correlación",
-      "none": "Ninguno",
-      "details": "Detalles",
-      "noDetails": "No se registraron más detalles.",
-      "redacted": "[ocultado]",
-      "redactedLabel": "Valor ocultado"
-    }
-  },
-  "team": {
-    "intro": "Miembros de {{organization}}, invitaciones pendientes y tu cuenta.",
-    "simulationNotice": "Todo lo de esta página son datos simulados locales. Invitar personas, cambiar roles y quitar miembros solo modifican datos simulados locales y no envían ningún correo.",
-    "simulated": "Simulado. Solo se modificaron datos simulados locales; no se ejecutó ninguna operación de backend.",
-    "loadError": "No se pudo cargar el equipo",
-    "readOnly": "Vista de solo lectura. Puedes ver quién pertenece a la organización. Solo los Propietarios y los Administradores pueden ver las direcciones de correo, invitar personas y gestionar miembros.",
-    "you": "tú",
-    "tabs": {
-      "label": "Secciones del equipo",
-      "members": "Miembros",
-      "invitations": "Invitaciones",
-      "account": "Cuenta"
-    },
-    "roleHelp": {
-      "owner": "Control total, incluidos otros Propietarios.",
-      "admin": "Gestiona miembros, proyectos y proveedores. No puede cambiar a un Propietario.",
-      "developer": "Crea tareas e inicia flujos de trabajo en los proyectos a los que pertenece.",
-      "reviewer": "Revisa el trabajo y aprueba en los proyectos a los que pertenece. No puede iniciar flujos de trabajo.",
-      "viewer": "Acceso de solo lectura a los proyectos a los que pertenece."
-    },
-    "locks": {
-      "ownerOnly": "Solo un Propietario puede cambiar a un Propietario.",
-      "lastOwner": "El último Propietario no puede ser degradado ni eliminado.",
-      "self": "No puedes cambiar tu propio rol ni quitarte a ti mismo."
-    },
-    "members": {
-      "heading": "Miembros",
-      "caption": "Miembros de la organización",
-      "filters": "Filtrar miembros",
-      "search": "Buscar miembros",
-      "searchName": "Nombre",
-      "searchWithEmail": "Nombre o correo",
-      "role": "Rol",
-      "allRoles": "Todos los roles",
-      "count": {
-        "one": "{{count}} miembro",
-        "other": "{{count}} miembros"
-      },
-      "filtered": "{{shown}} de {{total}} miembros",
-      "noMatch": "Ningún miembro coincide con estos filtros.",
-      "columns": {
-        "member": "Miembro",
-        "email": "Correo",
-        "role": "Rol",
-        "projects": "Proyectos",
-        "joined": "Se unió",
-        "actions": "Acciones"
-      },
-      "actions": "Acciones",
-      "actionsFor": "Acciones para {{name}}",
-      "locked": "Bloqueado",
-      "changeRole": "Cambiar rol",
-      "remove": "Quitar de la organización"
-    },
-    "solo": {
-      "title": "Invita a tu equipo cuando estés listo.",
-      "body": "Eres el único miembro de esta organización. Las personas invitadas aparecen aquí cuando se unen."
-    },
-    "invite": {
-      "button": "Invitar miembro",
-      "title": "Invitar miembro",
-      "notice": "Simulación. No se envía ningún correo y no se guarda nada. La invitación solo aparece en esta sesión.",
-      "email": "Dirección de correo",
-      "emailHelp": "Recibiría un enlace que caduca en 7 días.",
-      "role": "Rol en la organización",
-      "ownerOffered": "Propietario está disponible porque eres Propietario.",
-      "ownerNotOffered": "Propietario no se ofrece porque solo un Propietario puede concederlo.",
-      "submit": "Crear invitación",
-      "errors": {
-        "required": "Introduce una dirección de correo.",
-        "invalid": "Introduce una dirección de correo válida, por ejemplo name@company.example.",
-        "member": "Esta persona ya es miembro de la organización.",
-        "invited": "Este correo ya tiene una invitación pendiente."
-      }
-    },
-    "invitations": {
-      "heading": "Invitaciones pendientes",
-      "caption": "Invitaciones pendientes",
-      "columns": {
-        "email": "Correo",
-        "role": "Rol",
-        "invitedBy": "Invitado por",
-        "created": "Creada",
-        "expires": "Caduca",
-        "actions": "Acciones"
-      },
-      "expires": {
-        "one": "en {{count}} día",
-        "other": "en {{count}} días"
-      },
-      "soon": "Caduca pronto",
-      "revoke": "Revocar",
-      "revokeFor": "Revocar la invitación para {{email}}",
-      "empty": {
-        "title": "No hay invitaciones pendientes",
-        "body": "Las invitaciones que crees aparecen aquí hasta que se acepten, se revoquen o caduquen."
-      }
-    },
-    "roleDialog": {
-      "title": "Cambiar rol",
-      "current": "{{name}} es actualmente {{role}}.",
-      "newRole": "Nuevo rol en la organización",
-      "submit": "Guardar rol"
-    },
-    "removeDialog": {
-      "title": "¿Quitar miembro?",
-      "body": {
-        "one": "{{name}} ({{email}}) perdería el acceso a {{count}} proyecto en {{organization}}. Su actividad anterior permanece en el registro de auditoría.",
-        "other": "{{name}} ({{email}}) perdería el acceso a {{count}} proyectos en {{organization}}. Su actividad anterior permanece en el registro de auditoría."
-      },
-      "notice": "Simulación. No se quita nada y no se notifica a nadie.",
-      "submit": "Quitar de la organización"
-    },
-    "account": {
-      "heading": "Perfil",
-      "displayName": "Nombre visible",
-      "displayNameHelp": "Se muestra a otros miembros, en las entradas de auditoría y en las tareas.",
-      "email": "Correo",
-      "emailHelp": "Solo lectura. Tu correo proviene de tu inicio de sesión y no se puede cambiar aquí.",
-      "role": "Rol en la organización",
-      "roleHelp": "Solo lectura.",
-      "save": "Guardar nombre visible",
-      "errors": {
-        "required": "Introduce un nombre visible."
-      },
-      "memberships": {
-        "heading": "Pertenencia a proyectos",
-        "caption": "Tus pertenencias a proyectos",
-        "count": {
-          "one": "{{count}} proyecto",
-          "other": "{{count}} proyectos"
-        },
-        "help": "Los roles de proyecto se aplican dentro de un solo proyecto. Tu rol en la organización es {{role}}.",
-        "columns": {
-          "project": "Proyecto",
-          "role": "Rol en el proyecto",
-          "approve": "Puede aprobar"
-        },
-        "yes": "Sí",
-        "no": "No",
-        "developerNote": "Un Propietario o Administrador cambia tu permiso de aprobación desde la página del proyecto.",
-        "empty": "Todavía no eres miembro de ningún proyecto."
-      }
-    },
-    "result": {
-      "invited": "Invitación creada para {{email}} como {{role}}. No se envió ningún correo.",
-      "role": "{{name}} ahora es {{role}}.",
-      "removed": "{{name}} fue quitado de la organización.",
-      "revoked": "Se revocó la invitación para {{email}}.",
-      "name": "Tu nombre visible ahora es “{{name}}”."
-    }
-  },
-  "notifications": {
-    "intro": "Aprobaciones, eventos de flujos de trabajo, alertas de presupuesto y problemas de proveedores que requieren tu atención.",
-    "simulationNotice": "Modo de simulación. Todo lo de esta página son datos simulados locales. Marcar notificaciones como leídas y guardar preferencias solo modifican esta página, y no se envía ningún mensaje de correo, Slack, Discord, webhook ni escritorio.",
-    "simulated": "Simulado. Solo cambiaron datos simulados locales; no se ejecutó ninguna operación del backend.",
-    "loading": "Cargando notificaciones…",
-    "loadError": "No se pudieron cargar las notificaciones",
-    "organization": "Organización",
-    "markAllRead": "Marcar todas como leídas",
-    "roleNote": {
-      "title": "Solo tus notificaciones.",
-      "body": "Todos los roles ven sus propias notificaciones, limitadas a los proyectos que pueden leer.",
-      "canRead": "Como {{role}} puedes leer {{readable}}.",
-      "canReadNone": "Como {{role}} todavía no puedes leer ningún proyecto.",
-      "organizationAlerts": "alertas de nivel de organización"
-    },
-    "tabs": {
-      "label": "Secciones de notificaciones",
-      "inbox": "Bandeja de entrada",
-      "preferences": "Preferencias",
-      "unread": "{{count}} sin leer"
-    },
-    "filters": {
-      "label": "Filtrar notificaciones",
-      "kind": "Tipo",
-      "allKinds": "Todos los tipos",
-      "project": "Proyecto",
-      "allProjects": "Todos los proyectos",
-      "organization": "Nivel de organización",
-      "unreadOnly": "Solo sin leer"
-    },
-    "count": {
-      "all": {
-        "one": "{{unread}} sin leer de {{total}} notificación",
-        "other": "{{unread}} sin leer de {{total}} notificaciones"
-      },
-      "shown": {
-        "one": "{{shown}} notificación mostrada, {{unread}} sin leer en total",
-        "other": "{{shown}} notificaciones mostradas, {{unread}} sin leer en total"
-      }
-    },
-    "loadMore": "Cargar notificaciones más antiguas",
-    "kinds": {
-      "approval_required": {
-        "name": "Aprobación requerida",
-        "description": "Un flujo de trabajo espera una decisión humana."
-      },
-      "workflow_blocked": {
-        "name": "Flujo de trabajo bloqueado",
-        "description": "Una ejecución no puede continuar hasta que algo cambie."
-      },
-      "workflow_failed": {
-        "name": "Flujo de trabajo fallido",
-        "description": "Una ejecución terminó con un error."
-      },
-      "workflow_completed": {
-        "name": "Flujo de trabajo completado",
-        "description": "Una ejecución terminó correctamente."
-      },
-      "budget_threshold": {
-        "name": "Umbral de presupuesto alcanzado",
-        "description": "Una ejecución o la organización usó la mayor parte de su presupuesto."
-      },
-      "provider_auth_required": {
-        "name": "Autenticación del proveedor requerida",
-        "description": "Una conexión con un proveedor necesita iniciar sesión de nuevo."
-      },
-      "merge_conflict": {
-        "name": "Conflicto de fusión",
-        "description": "No se pudieron fusionar las ramas automáticamente."
-      },
-      "pull_request_created": {
-        "name": "Pull request creado",
-        "description": "Se abrió un pull request para una tarea terminada."
-      }
-    },
-    "days": {
-      "today": "Hoy",
-      "yesterday": "Ayer",
-      "count": {
-        "one": "{{count}} notificación",
-        "other": "{{count}} notificaciones"
-      }
-    },
-    "row": {
-      "opens": "(abre {{target}})",
-      "unread": "Sin leer",
-      "markRead": "Marcar como leída",
-      "markUnread": "Marcar como no leída",
-      "markReadFor": "Marcar como leída: {{title}}",
-      "markUnreadFor": "Marcar como no leída: {{title}}"
-    },
-    "empty": {
-      "title": "Estás al día",
-      "body": "Las nuevas aprobaciones, eventos de flujos de trabajo y alertas de los proyectos que puedes leer aparecen aquí."
-    },
-    "caughtUp": {
-      "body": "No hay notificaciones sin leer. Desactiva “Solo sin leer” para ver las anteriores.",
-      "showAll": "Mostrar todas las notificaciones"
-    },
-    "noMatch": {
-      "title": "Ninguna notificación coincide con estos filtros",
-      "body": "Prueba con otro tipo o proyecto, o borra los filtros.",
-      "clear": "Borrar filtros"
-    },
-    "preferences": {
-      "heading": "Preferencias de entrega",
-      "help": "Elige dónde se entrega cada tipo de notificación. Por ahora, solo está disponible la entrega en la app.",
-      "laterHelp": "Los demás canales estarán disponibles más adelante y todavía no se pueden activar.",
-      "inAppOffHelp": "Desactivar “En la app” oculta ese tipo de tu bandeja de entrada.",
-      "caption": "Entrega de notificaciones por tipo y canal",
-      "kind": "Tipo",
-      "later": "Disponible más adelante",
-      "inAppFor": "Notificaciones en la app para {{kind}}",
-      "laterFor": "Notificaciones de {{channel}} para {{kind}}: disponible más adelante",
-      "unsaved": "Cambios sin guardar",
-      "save": "Guardar preferencias",
-      "reset": "Restablecer",
-      "statusDirty": "Tienes cambios sin guardar.",
-      "statusSaved": "Las preferencias están guardadas."
-    },
-    "channels": {
-      "in_app": "En la app",
-      "email": "Correo",
-      "slack": "Slack",
-      "discord": "Discord",
-      "webhook": "Webhook",
-      "desktop": "Escritorio"
-    },
-    "result": {
-      "read": "“{{title}}” marcada como leída.",
-      "unread": "“{{title}}” marcada como no leída.",
-      "allRead": {
-        "one": "{{count}} notificación marcada como leída.",
-        "other": "{{count}} notificaciones marcadas como leídas."
-      },
-      "saved": "Preferencias guardadas.",
-      "reset": "Se descartaron los cambios sin guardar. Las preferencias volvieron a los últimos valores guardados."
-    }
-  },
   "platform": {
-    "intro": "Límites de la organización, política de herramientas, referencias de secreto, plugins y estado del sistema.",
-    "simulationNotice": "Modo de simulación. Todo en esta página son datos simulados locales. Guardar, añadir, quitar, activar y ejecutar verificaciones solo cambian esta página. No se contacta ningún backend, proveedor, almacén de secretos, plugin ni sandbox, y no se persiste nada.",
-    "simulated": "Simulado. No se guarda ni se envía nada fuera de esta página.",
+    "intro": "Define los límites de presupuesto y la política de herramientas de este proyecto.",
+    "simulationNotice": "Los límites y la política de herramientas del proyecto se simulan.",
+    "simulated": "Cambio simulado. Se guarda en esta pestaña hasta que recargues la página.",
     "loading": "Cargando la configuración de la plataforma…",
     "loadError": "No se pudo cargar la configuración de la plataforma",
-    "roleNote": {
-      "manage": {
-        "title": "Puedes editar la configuración de la plataforma.",
-        "body": "Como {{role}}, puedes cambiar los límites de la organización, la política, las referencias de secreto y los plugins, y ejecutar verificaciones. Todo cambio aquí es simulado."
-      },
-      "readOnly": {
-        "title": "Solo lectura para {{role}}.",
-        "body": "Todos pueden ver la configuración de la plataforma, pero solo el Propietario y el Administrador pueden cambiarla, así que todos los controles están desactivados. Los valores de los secretos nunca se muestran a ningún rol."
-      }
-    },
     "tabs": {
       "label": "Secciones de la plataforma",
       "budgets": "Presupuestos",
-      "policy": "Política de herramientas",
-      "secrets": "Secretos",
-      "plugins": "Plugins",
-      "diagnostics": "Diagnósticos",
-      "issues": {
-        "one": "{{count}} problema",
-        "other": "{{count}} problemas"
-      }
+      "policy": "Política de herramientas"
     },
     "budgets": {
       "heading": "Presupuestos predeterminados",
-      "badge": "Valores predeterminados de la organización",
-      "help": "Se aplican a todas las tareas, salvo que un proyecto o flujo de trabajo defina un límite menor. Una tarea que alcanza el umbral de aviso activa la acción elegida abajo.",
+      "badge": "Límites del proyecto",
+      "help": "Estos límites se aplican a las tareas del proyecto. Si una tarea alcanza el umbral de aviso, SAIO ejecuta la acción elegida abajo.",
       "fields": {
         "max_cost_per_task": {
           "label": "Costo máximo por tarea (USD)",
@@ -1922,10 +1413,10 @@
       }
     },
     "policy": {
-      "heading": "Techo de la política de herramientas de la organización",
+      "heading": "Política de herramientas del proyecto",
       "unsaved": "Cambios sin guardar",
       "saved": "Guardado",
-      "help": "Este es el techo para todo proyecto, agente y flujo de trabajo. Las políticas más estrictas pueden restringir aún más; ninguna puede superarlo. Lo aplican los límites del runtime y de las herramientas, no los prompts.",
+      "help": "Esta política se aplica a todos los agentes y flujos de trabajo de este proyecto.",
       "network": {
         "label": "Modo de red",
         "modes": {
@@ -2011,7 +1502,7 @@
       "hard": {
         "heading": "Política estricta del sistema",
         "badge": "Solo lectura",
-        "help": "Estas reglas no pueden desactivarlas ningún rol, proyecto, plugin ni ajuste de esta página.",
+        "help": "Estas reglas siguen activas con cualquier configuración del proyecto.",
         "rules": {
           "dockerSocket": "Ningún socket de Docker del host se monta en un sandbox.",
           "hostFilesystem": "Sin acceso al sistema de archivos del host de forma predeterminada.",
@@ -2021,114 +1512,6 @@
         }
       }
     },
-    "secrets": {
-      "heading": "Referencias de secreto",
-      "badge": "Los valores nunca se muestran",
-      "referencesOnly": {
-        "title": "Solo referencias.",
-        "body": "Esta página indica dónde está un secreto, nunca el secreto en sí. Los valores nunca se muestran, devuelven ni registran en logs, y nunca se aceptan en este formulario."
-      },
-      "empty": {
-        "title": "Aún no hay referencias de secreto",
-        "body": "Añade una referencia como secret://providers/anthropic/default y asóciala a un proveedor. SAIO guarda la referencia y resuelve el valor solo cuando un proveedor lo necesita."
-      },
-      "caption": "Referencias de secreto",
-      "columns": {
-        "reference": "Referencia",
-        "scope": "Alcance",
-        "usedBy": "Usado por",
-        "status": "Estado de resolución",
-        "updated": "Última actualización",
-        "actions": "Acciones"
-      },
-      "scopes": {
-        "organization": "Organización",
-        "project": "Proyecto"
-      },
-      "notInUse": "Sin uso",
-      "status": {
-        "resolved": "Resuelta",
-        "unresolved": "Sin resolver",
-        "misconfigured": "Mal configurada"
-      },
-      "remove": "Quitar",
-      "removeFor": "Quitar {{reference}}",
-      "add": {
-        "heading": "Añadir una referencia",
-        "reference": "Referencia de secreto",
-        "referenceHelp": "Debe tener el formato secret://nombre/ruta, con letras, dígitos, puntos, barras, guiones y guiones bajos. Pega una referencia, nunca el valor del secreto.",
-        "scope": "Alcance",
-        "scopeHelp": "Quién puede asociar esta referencia a un proveedor.",
-        "submit": "Añadir referencia"
-      },
-      "errors": {
-        "empty": "Se requiere una referencia de secreto.",
-        "keylike": "Esto parece un valor de secreto, no una referencia. Los valores nunca se aceptan y el campo se vació. Introduce una referencia como secret://providers/name/default.",
-        "format": "Una referencia debe empezar por secret:// y usar solo letras, dígitos, puntos, barras, guiones y guiones bajos.",
-        "duplicate": "Esta referencia ya existe."
-      }
-    },
-    "plugins": {
-      "heading": "Plugins instalados",
-      "enabledCount": "{{enabled}} de {{total}} activados",
-      "trust": {
-        "title": "Instalar no es confiar.",
-        "body": "Un plugin no obtiene acceso sin restricciones al backend por estar instalado. Solo puede usar las capacidades que declara, y estas siguen sujetas a la política de herramientas, al alcance de los secretos y al registro de auditoría."
-      },
-      "extensionPoints": "Puntos de extensión que un plugin puede implementar",
-      "empty": {
-        "title": "No hay plugins instalados",
-        "body": "Los proveedores integrados cubren un workspace individual. Los plugins instalados y los puntos de extensión que implementan aparecen aquí."
-      },
-      "enabled": "Activado",
-      "enabledFor": "Activado: {{name}}",
-      "noAdapter": {
-        "badge": "Aún sin adaptador",
-        "note": "Este plugin aún no tiene adaptador, así que no se puede activar."
-      },
-      "capabilities": "Capacidades declaradas"
-    },
-    "diagnostics": {
-      "heading": "Estado del sistema",
-      "run": "Ejecutar verificaciones",
-      "running": "Ejecutando verificaciones…",
-      "scripted": "Ejecutar verificaciones es aquí un guion simulado: no se sondea ningún servicio real. Una ejecución real sondearía cada componente en modo de solo lectura y registraría el resultado en el registro de auditoría.",
-      "never": {
-        "title": "Las verificaciones aún no se han ejecutado.",
-        "body": "Todos los componentes están Desconocidos hasta que ejecutes las verificaciones."
-      },
-      "caption": "Estado de los componentes",
-      "columns": {
-        "component": "Componente",
-        "status": "Estado",
-        "detail": "Detalle",
-        "checked": "Última verificación"
-      },
-      "components": {
-        "postgresql": "PostgreSQL",
-        "redis": "Redis",
-        "artifact_storage": "Almacenamiento de artefactos",
-        "job_queue": "Cola de jobs",
-        "sandbox_runtime": "Runtime de sandbox",
-        "source_control": "Integraciones de control de versiones",
-        "provider_connections": "Conexiones con proveedores",
-        "native_clients": "Clientes nativos"
-      },
-      "status": {
-        "healthy": "Correcto",
-        "degraded": "Degradado",
-        "unavailable": "No disponible",
-        "unknown": "Desconocido"
-      },
-      "summary": {
-        "healthy": "{{count}} correctos",
-        "degraded": "{{count}} degradados",
-        "unavailable": "{{count}} no disponibles",
-        "unknown": "{{count}} desconocidos"
-      },
-      "checking": "Verificando…",
-      "neverChecked": "Nunca"
-    },
     "result": {
       "budgetSaved": "Presupuestos predeterminados guardados.",
       "budgetReset": "Ediciones de presupuesto descartadas. Los campos volvieron a los últimos valores guardados.",
@@ -2136,10 +1519,6 @@
       "entryRemoved": "{{value}} quitado de {{list}} en el borrador de la política. Pulsa Guardar política para aplicar el borrador.",
       "policyReset": "Ediciones de la política descartadas. El borrador coincide con la última política guardada.",
       "policySaved": "Política de herramientas guardada.",
-      "secretAdded": "Referencia {{reference}} añadida como sin resolver. No se almacenó ningún valor.",
-      "secretRemoved": "Referencia {{reference}} quitada.",
-      "pluginEnabled": "{{name}} activado.",
-      "pluginDisabled": "{{name}} desactivado.",
       "checksRunning": "Ejecutando verificaciones de estado simuladas; no se sondea ningún servicio real.",
       "checksDone": "Verificaciones finalizadas (simuladas): {{healthy}} correctos, {{attention}} necesitan atención."
     },
@@ -2149,17 +1528,11 @@
       },
       "policy": {
         "VALIDATION_FAILED": "El servicio rechazó esta política. Revisa las entradas e inténtalo de nuevo. No se guardó nada."
-      },
-      "secretAdd": {
-        "VALIDATION_FAILED": "El servicio solo acepta referencias secret://, nunca un valor. No se almacenó nada.",
-        "CONFLICT": "Esta referencia ya existe. La lista se actualizó."
-      },
-      "secretRemove": {
-        "CONFLICT": "Un proveedor sigue usando esta referencia. Desasóciala allí antes de quitarla. No se cambió nada."
-      },
-      "plugin": {
-        "CONFLICT": "Este plugin aún no tiene adaptador, así que no se puede activar. No se cambió nada."
       }
     }
+  },
+  "settings": {
+    "agents": "Agentes y flujos",
+    "policies": "Límites y política de herramientas"
   }
 }

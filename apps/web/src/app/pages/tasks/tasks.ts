@@ -1,10 +1,9 @@
 import { CdkTrapFocus, LiveAnnouncer } from '@angular/cdk/a11y';
 import { CdkDrag, CdkDragDrop, CdkDropList, CdkDropListGroup } from '@angular/cdk/drag-drop';
-import { Component, ResourceStatus, WritableSignal, computed, inject, input, resource, signal } from '@angular/core';
+import { Component, DestroyRef, ResourceStatus, WritableSignal, computed, effect, inject, input, resource, signal, untracked } from '@angular/core';
 import { Router, RouterLink } from '@angular/router';
 import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
 import { PRIORITIES, Task, TASK_STATUSES, TaskStatus, WorkflowRun, asApiError } from '../../core/models';
-import { hasPermission } from '../../core/permissions';
 import { SaioApi } from '../../core/saio-api';
 import { stateTone } from '../workflows/state-tone';
 import { TaskDetail } from './task-detail/task-detail';
@@ -26,10 +25,13 @@ const SHOWN_LABELS = 2;
   styleUrl: './tasks.scss',
 })
 export class Tasks {
+  readonly projectId = input.required<string>();
+
   /** Bound from the `task` query parameter: the task open in the drawer. */
   readonly task = input<string | undefined>();
 
   private readonly api = inject(SaioApi);
+  private readonly destroyRef = inject(DestroyRef);
   private readonly announcer = inject(LiveAnnouncer);
   private readonly transloco = inject(TranslocoService);
   private readonly router = inject(Router);
@@ -41,11 +43,9 @@ export class Tasks {
   protected readonly priorityTone = priorityTone;
   protected readonly statusTone = statusTone;
 
-  private readonly session = resource({ loader: () => this.api.getSession() });
-  private readonly projects = resource({ loader: () => this.api.listProjects() });
-  private readonly tasks = resource({ loader: () => this.api.listTasks() });
-  private readonly runs = resource({ loader: () => this.api.listWorkflowRuns() });
-  private readonly sources = [this.session, this.projects, this.tasks, this.runs];
+  private readonly tasks = resource({ params: () => this.projectId(), loader: ({ params }) => this.api.listTasks(params) });
+  private readonly runs = resource({ params: () => this.projectId(), loader: ({ params }) => this.api.listWorkflowRuns(params) });
+  private readonly sources = [this.tasks, this.runs];
 
   protected readonly state = computed<ViewState>(() => {
     if (this.sources.some((s) => s.status() === 'error')) return 'error';
@@ -60,7 +60,6 @@ export class Tasks {
 
   private readonly allTasks = computed<Task[]>(() => (this.tasks.hasValue() ? this.tasks.value() : []));
   private readonly allRuns = computed<WorkflowRun[]>(() => (this.runs.hasValue() ? this.runs.value() : []));
-  protected readonly projectList = computed(() => (this.projects.hasValue() ? this.projects.value() : []));
 
   /** Runs per task, latest first. */
   private readonly runsByTask = computed(() => {
@@ -72,12 +71,11 @@ export class Tasks {
 
   // Filters. An empty string means "all".
   protected readonly search = signal('');
-  protected readonly project = signal('');
   protected readonly source = signal('');
   protected readonly priority = signal('');
   protected readonly label = signal('');
   protected readonly filtering = computed(() =>
-    [this.search().trim(), this.project(), this.source(), this.priority(), this.label()].some(Boolean),
+    [this.search().trim(), this.source(), this.priority(), this.label()].some(Boolean),
   );
 
   protected readonly sourceOptions = computed(() => {
@@ -93,7 +91,6 @@ export class Tasks {
     return this.allTasks().filter(
       (t) =>
         (!query || [t.title, t.external_id ?? '', ...t.labels].some((s) => s.toLowerCase().includes(query))) &&
-        (!this.project() || t.project_id === this.project()) &&
         (!this.source() || t.source === this.source()) &&
         (!this.priority() || t.priority === this.priority()) &&
         (!this.label() || t.labels.includes(this.label())),
@@ -109,17 +106,21 @@ export class Tasks {
   /** The column a card is being dragged over. */
   protected readonly overStatus = signal<TaskStatus | null>(null);
 
-  // UI gating only. The backend decides on every operation.
-  protected readonly canCreate = computed(() => this.session.hasValue() && this.projectList().some((p) => this.allowed('task.manage', p.id)));
-  protected readonly restricted = computed(
-    () =>
-      this.state() === 'ready' &&
-      (!this.canCreate() || this.allTasks().some((t) => !this.canManage(t) || !this.canStart(t))),
-  );
-
   protected readonly busy = signal(false);
   protected readonly result = signal<string | null>(null);
   protected readonly actionError = signal<TaskActionError | null>(null);
+
+  constructor() {
+    effect(() => {
+      this.projectId();
+      untracked(() => {
+        this.clearFilters();
+        this.result.set(null);
+        this.actionError.set(null);
+        this.selectedStatus.set('open');
+      });
+    });
+  }
 
   protected retry(): void {
     this.sources.filter((s) => s.status() === 'error').forEach((s) => s.reload());
@@ -130,19 +131,7 @@ export class Tasks {
   }
 
   protected clearFilters(): void {
-    for (const filter of [this.search, this.project, this.source, this.priority, this.label]) filter.set('');
-  }
-
-  protected projectName(id: string): string {
-    return this.projectList().find((p) => p.id === id)?.name ?? id;
-  }
-
-  protected canManage(task: Task): boolean {
-    return this.allowed('task.manage', task.project_id);
-  }
-
-  protected canStart(task: Task): boolean {
-    return this.allowed('workflow.execute', task.project_id);
+    for (const filter of [this.search, this.source, this.priority, this.label]) filter.set('');
   }
 
   protected latestRun(task: Task): WorkflowRun | undefined {
@@ -166,11 +155,11 @@ export class Tasks {
   }
 
   protected newTask(): void {
-    void this.router.navigate(['/tasks/new']);
+    void this.router.navigate(['/projects', this.projectId(), 'tasks', 'new']);
   }
 
   protected closeDetail(): void {
-    void this.router.navigate(['/tasks'], { queryParams: { task: null }, queryParamsHandling: 'merge' });
+    void this.router.navigate(['/projects', this.projectId(), 'tasks'], { queryParams: { task: null }, queryParamsHandling: 'merge' });
   }
 
   /** The drawer changed a task: show what the backend now says. */
@@ -196,9 +185,10 @@ export class Tasks {
    * move the backend refuses leaves the card where it was.
    */
   protected async move(task: Task, status: TaskStatus): Promise<void> {
-    if (task.status === status || !this.canManage(task) || this.busy()) return;
+    if (task.status === status || this.busy()) return;
     await this.perform(task, status, async () => {
-      await this.api.updateTask(task.id, { status });
+      await this.api.updateTask(task.project_id, task.id, { status });
+      if (this.destroyRef.destroyed || this.projectId() !== task.project_id) return;
       this.tasks.reload();
       const text = this.transloco.translate('tasks.moved', {
         title: task.title,
@@ -210,11 +200,13 @@ export class Tasks {
   }
 
   protected async start(task: Task): Promise<void> {
-    if (!this.canStart(task) || this.busy()) return;
+    if (this.busy()) return;
     await this.perform(task, 'start', async () => {
-      const run = await this.api.startWorkflowRun(task.id);
+      const run = await this.api.startWorkflowRun(task.project_id, task.id);
       if (this.simulated) this.announcer.announce(this.transloco.translate('tasks.simulated.start'));
-      await this.router.navigate(['/workflows', run.id]);
+      if (!this.destroyRef.destroyed && this.projectId() === task.project_id) {
+        await this.router.navigate(['/projects', task.project_id, 'workflows', run.id]);
+      }
     });
   }
 
@@ -225,6 +217,7 @@ export class Tasks {
     try {
       await action();
     } catch (error) {
+      if (this.destroyRef.destroyed || this.projectId() !== task.project_id) return;
       const failure = taskActionError(error, task, intent, this.allTasks(), this.allRuns());
       this.actionError.set(failure);
       // The board is stale when someone else changed the task or access was lost.
@@ -232,9 +225,5 @@ export class Tasks {
     } finally {
       this.busy.set(false);
     }
-  }
-
-  private allowed(permission: 'task.manage' | 'workflow.execute', projectId: string): boolean {
-    return this.session.hasValue() && hasPermission(this.session.value(), permission, projectId);
   }
 }

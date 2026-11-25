@@ -1,16 +1,24 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { provideMockApi, root, text, until } from '../../../../testing/page';
+import { root, text, until } from '../../../../testing/page';
 import { provideTestTransloco } from '../../../../testing/transloco';
+import { run as runFixture } from '../../../core/mock/scenarios';
 import { WorkflowNode, WorkflowRunDetail } from '../../../core/models';
-import { SaioApi } from '../../../core/saio-api';
 import { AgentDetails } from './agent-details';
 
 async function load(runId: string): Promise<WorkflowRunDetail> {
   TestBed.configureTestingModule({
     imports: [AgentDetails],
-    providers: [provideTestTransloco(), provideMockApi('team-admin')],
+    providers: [provideTestTransloco()],
   });
-  return TestBed.inject(SaioApi).getWorkflowRun(runId);
+  if (runId === 'r-10') {
+    return runFixture(runId, 'p-solo', 'FAILED', {
+      from: 'INTEGRATING',
+      failure: {
+        category: 'MERGE_CONFLICT', node_id: 'integrate', summary: 'Conflict in src/checkout/cart.ts', retryable: false,
+      },
+    });
+  }
+  return runFixture(runId, 'p-solo', 'IMPLEMENTING');
 }
 
 async function show(

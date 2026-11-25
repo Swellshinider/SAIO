@@ -1,76 +1,44 @@
-import { Route, Routes } from '@angular/router';
-import { AREAS, AreaKey } from './core/areas';
+import { ActivatedRouteSnapshot, BaseRouteReuseStrategy, Routes } from '@angular/router';
+import { ProjectDetail } from './pages/projects/project-detail/project-detail';
 
-type Loader = NonNullable<Route['loadComponent']>;
-
-/** The page of every area. Typed on AreaKey so a new area cannot be added without one. */
-const BUILT: Record<AreaKey, Loader> = {
-  agents: () => import('./pages/agents/agents').then((m) => m.Agents),
-  approvals: () => import('./pages/approvals/approvals').then((m) => m.Approvals),
-  artifacts: () => import('./pages/artifacts/artifacts').then((m) => m.Artifacts),
-  audit: () => import('./pages/audit/audit').then((m) => m.Audit),
-  dashboard: () => import('./pages/dashboard/dashboard').then((m) => m.Dashboard),
-  notifications: () => import('./pages/notifications/notifications').then((m) => m.Notifications),
-  platform: () => import('./pages/platform/platform').then((m) => m.Platform),
-  projects: () => import('./pages/projects/projects').then((m) => m.Projects),
-  providers: () => import('./pages/providers/providers').then((m) => m.Providers),
-  tasks: () => import('./pages/tasks/tasks').then((m) => m.Tasks),
-  team: () => import('./pages/team/team').then((m) => m.Team),
-  workflows: () => import('./pages/workflows/workflows').then((m) => m.Workflows),
-};
+export class ProjectRouteReuse extends BaseRouteReuseStrategy {
+  override shouldReuseRoute(future: ActivatedRouteSnapshot, current: ActivatedRouteSnapshot): boolean {
+    return super.shouldReuseRoute(future, current) && future.params['projectId'] === current.params['projectId'];
+  }
+}
 
 export const routes: Routes = [
-  { path: '', pathMatch: 'full', redirectTo: 'dashboard' },
-  ...AREAS.map(({ path, key }) => ({
-    path,
-    data: { area: key },
-    loadComponent: BUILT[key],
-  })),
-  // `new` is declared before `:id` and `:id/edit` so it is never read as an agent, project or task id.
+  { path: '', pathMatch: 'full', redirectTo: 'projects' },
+  { path: 'projects', pathMatch: 'full', loadComponent: () => import('./pages/projects/projects').then((m) => m.Projects) },
+  { path: 'projects/new', loadComponent: () => import('./pages/projects/project-form/project-form').then((m) => m.ProjectForm) },
   {
-    path: 'agents/new',
-    data: { area: 'agents' },
-    loadComponent: () => import('./pages/agents/agent-form/agent-form').then((m) => m.AgentForm),
+    path: 'projects/:projectId',
+    component: ProjectDetail,
+    children: [
+      { path: '', pathMatch: 'full', redirectTo: 'tasks' },
+      { path: 'tasks', loadComponent: () => import('./pages/tasks/tasks').then((m) => m.Tasks) },
+      { path: 'tasks/new', loadComponent: () => import('./pages/tasks/task-form/task-form').then((m) => m.TaskForm) },
+      { path: 'tasks/:id/edit', loadComponent: () => import('./pages/tasks/task-form/task-form').then((m) => m.TaskForm) },
+      { path: 'workflows', loadComponent: () => import('./pages/workflows/workflows').then((m) => m.Workflows) },
+      { path: 'workflows/:id', loadComponent: () => import('./pages/workflows/workflow-run').then((m) => m.WorkflowRunPage) },
+      {
+        path: 'workflows/:id/artifacts/:artifactId',
+        loadComponent: () => import('./pages/artifacts/artifact-detail/artifact-detail').then((m) => m.ArtifactDetail),
+      },
+      {
+        path: 'settings',
+        loadComponent: () => import('./pages/projects/project-settings/project-settings').then((m) => m.ProjectSettings),
+        children: [
+          { path: '', pathMatch: 'full', redirectTo: 'agents' },
+          { path: 'agents', loadComponent: () => import('./pages/agents/agents').then((m) => m.Agents) },
+          { path: 'agents/new', loadComponent: () => import('./pages/agents/agent-form/agent-form').then((m) => m.AgentForm) },
+          { path: 'agents/:id/edit', loadComponent: () => import('./pages/agents/agent-form/agent-form').then((m) => m.AgentForm) },
+          { path: 'agents/:id', loadComponent: () => import('./pages/agents/agent-detail/agent-detail').then((m) => m.AgentDetail) },
+          { path: 'providers', loadComponent: () => import('./pages/providers/providers').then((m) => m.Providers) },
+          { path: 'policies', loadComponent: () => import('./pages/platform/platform').then((m) => m.Platform) },
+        ],
+      },
+    ],
   },
-  {
-    path: 'agents/:id/edit',
-    data: { area: 'agents' },
-    loadComponent: () => import('./pages/agents/agent-form/agent-form').then((m) => m.AgentForm),
-  },
-  {
-    path: 'agents/:id',
-    data: { area: 'agents' },
-    loadComponent: () => import('./pages/agents/agent-detail/agent-detail').then((m) => m.AgentDetail),
-  },
-  {
-    path: 'artifacts/:id',
-    data: { area: 'artifacts' },
-    loadComponent: () => import('./pages/artifacts/artifact-detail/artifact-detail').then((m) => m.ArtifactDetail),
-  },
-  {
-    path: 'projects/new',
-    data: { area: 'projects' },
-    loadComponent: () => import('./pages/projects/project-form/project-form').then((m) => m.ProjectForm),
-  },
-  {
-    path: 'projects/:id',
-    data: { area: 'projects' },
-    loadComponent: () => import('./pages/projects/project-detail/project-detail').then((m) => m.ProjectDetail),
-  },
-  {
-    path: 'tasks/new',
-    data: { area: 'tasks' },
-    loadComponent: () => import('./pages/tasks/task-form/task-form').then((m) => m.TaskForm),
-  },
-  {
-    path: 'tasks/:id/edit',
-    data: { area: 'tasks' },
-    loadComponent: () => import('./pages/tasks/task-form/task-form').then((m) => m.TaskForm),
-  },
-  {
-    path: 'workflows/:id',
-    data: { area: 'workflows' },
-    loadComponent: () => import('./pages/workflows/workflow-run').then((m) => m.WorkflowRunPage),
-  },
-  { path: '**', redirectTo: 'dashboard' },
+  { path: '**', redirectTo: 'projects' },
 ];

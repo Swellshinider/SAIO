@@ -1,9 +1,6 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
-import { provideMockApi, until } from '../../../testing/page';
 import { provideTestTransloco } from '../../../testing/transloco';
-import { routes } from '../../app.routes';
-import { ScenarioId } from '../../core/saio-api';
 import {
   SIDEBAR_DEFAULT,
   SIDEBAR_MAX,
@@ -16,10 +13,10 @@ import {
 
 const STORAGE_KEY = 'saio.sidebar';
 
-async function setup(scenario: ScenarioId = 'team-admin'): Promise<ComponentFixture<Sidebar>> {
+async function setup(): Promise<ComponentFixture<Sidebar>> {
   TestBed.configureTestingModule({
     imports: [Sidebar],
-    providers: [provideRouter(routes), provideTestTransloco(), provideMockApi(scenario)],
+    providers: [provideRouter([]), provideTestTransloco()],
   });
   const fixture = TestBed.createComponent(Sidebar);
   fixture.detectChanges();
@@ -34,8 +31,6 @@ const root = (f: ComponentFixture<unknown>) => f.nativeElement as HTMLElement;
 const toggle = (f: ComponentFixture<unknown>) => root(f).querySelector('.sidebar__toggle') as HTMLButtonElement;
 const handle = (f: ComponentFixture<unknown>) => root(f).querySelector('[role="separator"]') as HTMLElement;
 const saved = () => JSON.parse(localStorage.getItem(STORAGE_KEY) ?? 'null');
-
-const badge = (f: ComponentFixture<unknown>) => root(f).querySelector('.sidebar__badge');
 
 afterEach(() => {
   localStorage.clear();
@@ -65,14 +60,6 @@ describe('sidebar state helpers', () => {
 });
 
 describe('Sidebar', () => {
-  it('links every area, marks the active one and starts expanded at the default width', async () => {
-    const fixture = await setup();
-    expect(root(fixture).querySelectorAll('nav a').length).toBe(12);
-    expect(root(fixture).style.width).toBe(`${SIDEBAR_DEFAULT}px`);
-    expect(toggle(fixture).getAttribute('aria-label')).toBe('Collapse sidebar');
-    expect(toggle(fixture).getAttribute('aria-expanded')).toBe('true');
-  });
-
   it('collapses to an icon rail, keeps link names, and remembers it', async () => {
     const fixture = await setup();
     toggle(fixture).click();
@@ -81,8 +68,8 @@ describe('Sidebar', () => {
     expect(toggle(fixture).getAttribute('aria-label')).toBe('Expand sidebar');
     expect(handle(fixture)).toBeNull();
     const first = root(fixture).querySelector('nav a') as HTMLElement;
-    expect(first.getAttribute('title')).toBe('Dashboard');
-    expect(first.textContent).toContain('Dashboard');
+    expect(first.getAttribute('title')).toBe('Projects');
+    expect(first.textContent).toContain('Projects');
     expect(saved()).toEqual({ width: SIDEBAR_DEFAULT, collapsed: true });
 
     toggle(fixture).click();
@@ -131,26 +118,6 @@ describe('Sidebar', () => {
     press('End');
     expect(root(fixture).style.width).toBe(`${SIDEBAR_MAX}px`);
     expect(saved().width).toBe(SIDEBAR_MAX);
-  });
-
-  it('shows the unread count on the notifications link, also on the collapsed rail', async () => {
-    const fixture = await setup();
-    await until(fixture, () => expect(badge(fixture)).not.toBeNull());
-    const link = root(fixture).querySelector('a[href="/notifications"]') as HTMLElement;
-    expect(link.contains(badge(fixture))).toBe(true);
-    expect(badge(fixture)?.textContent?.trim()).toMatch(/^\d+$/);
-    expect(link.textContent).toContain(`Unread: ${badge(fixture)?.textContent?.trim()}`);
-
-    toggle(fixture).click();
-    fixture.detectChanges();
-    expect(badge(fixture)).not.toBeNull();
-  });
-
-  it('shows no badge when nothing is unread', async () => {
-    const fixture = await setup('empty');
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    fixture.detectChanges();
-    expect(badge(fixture)).toBeNull();
   });
 
   it('exposes the handle as a named separator with its range', async () => {

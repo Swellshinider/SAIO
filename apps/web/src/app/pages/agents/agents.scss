@@ -67,12 +67,6 @@
   font-size: var(--saio-text-sm);
 }
 
-.restricted {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--saio-space-1);
-}
-
 .state {
   display: grid;
   justify-items: start;

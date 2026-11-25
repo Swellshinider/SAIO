@@ -1,5 +1,5 @@
 <section class="form-page">
-  <a class="form-page__back" [routerLink]="editing() ? ['/agents', id()] : ['/agents']">
+  <a class="form-page__back" [routerLink]="editing() ? ['/projects', projectId(), 'settings', 'agents', id()] : ['/projects', projectId(), 'settings', 'agents']">
     <svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
       <path d="M9.5 3.5L5 8l4.5 4.5" />
     </svg>
@@ -34,15 +34,12 @@
       <div class="state state--error">
         <h2>{{ 'agents.detail.notFound.heading' | transloco }}</h2>
         <p>{{ 'agents.detail.notFound.body' | transloco }}</p>
-        <a class="saio-button" routerLink="/agents">{{ 'agents.detail.notFound.back' | transloco }}</a>
+        <a class="saio-button" [routerLink]="['/projects', projectId(), 'settings', 'agents']">{{ 'agents.detail.notFound.back' | transloco }}</a>
       </div>
     }
     @case ('ready') {
       @if (simulated) {
         <p class="notice">{{ 'agents.simulationNotice' | transloco }}</p>
-      }
-      @if (restricted()) {
-        <p class="note" role="note">{{ 'agents.restricted' | transloco }}</p>
       }
       @if (editing()) {
         <p class="note" role="note">{{ 'agents.form.versionHelp' | transloco }}</p>
@@ -266,12 +263,10 @@
         }
 
         <div class="form__actions">
-          <a class="saio-button" [routerLink]="editing() ? ['/agents', id()] : ['/agents']">{{ 'common.cancel' | transloco }}</a>
-          @if (!restricted()) {
-            <button type="submit" class="saio-button saio-button--primary" [disabled]="saving()" [attr.aria-busy]="saving()">
-              {{ (saving() ? 'common.saving' : editing() ? 'agents.actions.save' : 'agents.actions.create') | transloco }}
-            </button>
-          }
+          <a class="saio-button" [routerLink]="editing() ? ['/projects', projectId(), 'settings', 'agents', id()] : ['/projects', projectId(), 'settings', 'agents']">{{ 'common.cancel' | transloco }}</a>
+          <button type="submit" class="saio-button saio-button--primary" [disabled]="saving()" [attr.aria-busy]="saving()">
+            {{ (saving() ? 'common.saving' : editing() ? 'agents.actions.save' : 'agents.actions.create') | transloco }}
+          </button>
         </div>
       </form>
     }

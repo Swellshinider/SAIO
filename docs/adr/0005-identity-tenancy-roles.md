@@ -1,6 +1,6 @@
 # 0005. Identity, tenancy and roles
 
-- Status: Accepted
+- Status: Superseded by [0007](0007-local-solo-projects.md)
 - Date: 2026-10-05
 
 ## Context

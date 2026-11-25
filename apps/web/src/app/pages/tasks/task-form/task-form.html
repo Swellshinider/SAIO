@@ -1,5 +1,5 @@
 <section class="form-page">
-  <a class="form-page__back" routerLink="/tasks">{{ 'tasks.back' | transloco }}</a>
+  <a class="form-page__back" [routerLink]="['/projects', projectId(), 'tasks']">{{ 'tasks.back' | transloco }}</a>
 
   @switch (state()) {
     @case ('loading') {
@@ -29,30 +29,13 @@
       @if (simulated) {
         <p class="notice">{{ 'tasks.simulationNotice' | transloco }}</p>
       }
-      @switch (lockedBy()) {
-        @case ('external') {
-          <p class="note" role="note">
-            {{ 'tasks.form.externalNote' | transloco: { source: 'tasks.sources.' + source() | transloco } }}
-          </p>
-        }
-        @case ('restricted') {
-          <p class="note" role="note">{{ 'tasks.restricted' | transloco }}</p>
-        }
+      @if (external()) {
+        <p class="note" role="note">
+          {{ 'tasks.form.externalNote' | transloco: { source: 'tasks.sources.' + source() | transloco } }}
+        </p>
       }
 
       <form class="form" [formGroup]="form" novalidate (ngSubmit)="save()">
-        <div class="field">
-          <label for="task-project">{{ 'tasks.form.project' | transloco }}</label>
-          <select id="task-project" class="control" formControlName="project_id" aria-describedby="task-project-help">
-            @for (p of projectOptions(); track p.id) {
-              <option [value]="p.id">{{ p.name }}</option>
-            }
-          </select>
-          <p id="task-project-help" class="field__help">
-            {{ (editing() ? 'tasks.form.projectLocked' : 'tasks.form.projectHelp') | transloco }}
-          </p>
-        </div>
-
         <div class="field">
           <label for="task-title">{{ 'tasks.form.title' | transloco }}</label>
           <input
@@ -117,8 +100,8 @@
         }
 
         <div class="form__actions">
-          <a class="saio-button" routerLink="/tasks">{{ 'common.cancel' | transloco }}</a>
-          @if (lockedBy() === null) {
+          <a class="saio-button" [routerLink]="['/projects', projectId(), 'tasks']">{{ 'common.cancel' | transloco }}</a>
+          @if (!external()) {
             <button type="submit" class="saio-button saio-button--primary" [disabled]="saving()" [attr.aria-busy]="saving()">
               {{ (saving() ? 'common.saving' : 'tasks.actions.save') | transloco }}
             </button>

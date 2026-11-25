@@ -15,12 +15,6 @@
     <p class="notice">{{ 'providers.simulationNotice' | transloco }}</p>
   }
 
-  @if (!canManage() && state() === 'ready') {
-    <p class="restricted">
-      <svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path [attr.d]="icons.lock" /></svg>
-      {{ 'providers.restricted' | transloco }}
-    </p>
-  }
 
   @switch (state()) {
     @case ('loading') {
@@ -81,7 +75,7 @@
                 <article class="card" [class.card--off]="!p.enabled">
                   <div class="card__head">
                     <h2>
-                      <a [routerLink]="['/providers']" [queryParams]="{ provider: p.id }" queryParamsHandling="merge">{{ p.name }}</a>
+                      <a [routerLink]="['/projects', projectId(), 'settings', 'providers']" [queryParams]="{ provider: p.id }" queryParamsHandling="merge">{{ p.name }}</a>
                     </h2>
                     <ng-container *ngTemplateOutlet="statusBadge; context: { $implicit: p.status }" />
                   </div>
@@ -104,16 +98,8 @@
                   <dl class="facts">
                     <dt>{{ 'providers.fields.authMethod' | transloco }}</dt>
                     <dd><code>{{ p.auth_method }}</code></dd>
-                    <dt>{{ 'providers.fields.secretRef' | transloco }}</dt>
-                    <dd>
-                      @if (p.secret_ref) {
-                        <code>{{ p.secret_ref }}</code>
-                      } @else {
-                        <span class="muted">{{ 'providers.fields.noSecret' | transloco }}</span>
-                      }
-                    </dd>
                     <dt>{{ 'providers.fields.lastChecked' | transloco }}</dt>
-                    <dd>{{ dateTime(p.last_checked_at) }}</dd>
+                    <dd>{{ p.last_checked_at ? dateTime(p.last_checked_at) : '-' }}</dd>
                   </dl>
 
                   <p class="muted">{{ 'providers.billing.help.' + billing(p) | transloco }}</p>
@@ -132,7 +118,7 @@
                     @if (used.length > 0) {
                       <div class="chips">
                         @for (a of shown(p); track a.id) {
-                          <a class="chip" [routerLink]="['/agents', a.id]">{{ a.name }}</a>
+                          <a class="chip" [routerLink]="['/projects', projectId(), 'settings', 'agents', a.id]">{{ a.name }}</a>
                         }
                         @if (hidden(p).length > 0) {
                           <span class="chip">{{ 'providers.counts.more' | transloco: { count: hidden(p).length } }}</span>
@@ -144,7 +130,7 @@
                   <div class="card__foot">
                     <a
                       class="saio-button"
-                      [routerLink]="['/providers']"
+                      [routerLink]="['/projects', projectId(), 'settings', 'providers']"
                       [queryParams]="{ provider: p.id }"
                       queryParamsHandling="merge"
                       [attr.aria-label]="'providers.actions.details' | transloco: { name: p.name }"
@@ -211,7 +197,7 @@
                   <tr>
                     <th scope="row" [attr.data-label]="'providers.models.columns.id' | transloco"><code>{{ m.id }}</code></th>
                     <td [attr.data-label]="'providers.models.columns.provider' | transloco">
-                      <a [routerLink]="['/providers']" [queryParams]="{ provider: row.provider.id }" queryParamsHandling="merge">
+                      <a [routerLink]="['/projects', projectId(), 'settings', 'providers']" [queryParams]="{ provider: row.provider.id }" queryParamsHandling="merge">
                         {{ row.provider.name }}
                       </a>
                     </td>
@@ -294,7 +280,7 @@
           {{ 'providers.actions.close' | transloco }}
         </button>
       </div>
-      <saio-provider-detail [id]="providerId" (closed)="closeDetail()" (changed)="refresh()" />
+      <saio-provider-detail [projectId]="projectId()" [id]="providerId" (closed)="closeDetail()" (changed)="refresh()" />
     </div>
   </div>
 }

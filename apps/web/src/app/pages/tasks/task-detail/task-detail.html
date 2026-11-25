@@ -41,7 +41,6 @@
               <code>{{ t.external_id }}</code>
             }
           </span>
-          <span class="muted">{{ projectName() }}</span>
         </div>
       </header>
 
@@ -49,7 +48,7 @@
         <button
           type="button"
           class="saio-button saio-button--primary"
-          [disabled]="!canStart() || busy()"
+          [disabled]="busy()"
           (click)="start(t)"
         >
           <svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
@@ -59,7 +58,7 @@
         </button>
         <label class="field">
           <span>{{ 'tasks.actions.moveTo' | transloco }}</span>
-          <select class="control" [disabled]="!canManage() || busy()" (change)="moveFromSelect($event, t)">
+          <select class="control" [disabled]="busy()" (change)="moveFromSelect($event, t)">
             <option value="" selected>{{ 'tasks.actions.moveTo' | transloco }}</option>
             @for (status of statuses; track status) {
               <option [value]="status" [disabled]="status === t.status">
@@ -72,20 +71,13 @@
           </select>
         </label>
         @if (isSaio()) {
-          @if (canManage()) {
-            <a class="saio-button" [routerLink]="['/tasks', t.id, 'edit']">{{ 'tasks.actions.edit' | transloco }}</a>
-          } @else {
-            <button type="button" class="saio-button" disabled>{{ 'tasks.actions.edit' | transloco }}</button>
-          }
+          <a class="saio-button" [routerLink]="['/projects', projectId(), 'tasks', t.id, 'edit']">{{ 'tasks.actions.edit' | transloco }}</a>
         } @else {
-          <button type="button" class="saio-button" [disabled]="!canManage() || busy()" (click)="sync(t)">
+          <button type="button" class="saio-button" [disabled]="busy()" (click)="sync(t)">
             {{ 'tasks.actions.sync' | transloco }}
           </button>
         }
       </div>
-      @if (!canManage() || !canStart()) {
-        <p class="muted">{{ 'tasks.restricted' | transloco }}</p>
-      }
       <div class="result" role="status">
         @if (outcome(); as done) {
           @if (simulated) {
@@ -133,7 +125,7 @@
                   @for (id of group.ids; track id) {
                     <li>
                       @if (related(id); as other) {
-                        <a routerLink="/tasks" [queryParams]="{ task: other.id }" queryParamsHandling="merge">
+                        <a [routerLink]="['/projects', projectId(), 'tasks']" [queryParams]="{ task: other.id }" queryParamsHandling="merge">
                           {{ other.title }}
                         </a>
                         <span class="badge badge--{{ statusTone(other.status) }}">
@@ -205,7 +197,7 @@
             @for (run of taskRuns(); track run.id) {
               <li>
                 <span class="badge badge--{{ runTone(run.state) }}">{{ 'workflows.states.' + run.state | transloco }}</span>
-                <a [routerLink]="['/workflows', run.id]">{{ 'workflows.runTitle' | transloco: { id: run.id } }}</a>
+                <a [routerLink]="['/projects', projectId(), 'workflows', run.id]">{{ 'workflows.runTitle' | transloco: { id: run.id } }}</a>
                 <span class="muted runs__when">
                   {{ 'tasks.runs.started' | transloco: { date: formatDate(run.started_at) } }}
                 </span>

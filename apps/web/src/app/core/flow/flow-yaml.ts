@@ -55,7 +55,6 @@ function writeNode(lines: string[], node: FlowNode): void {
 
   const config = node.config;
   const fields: [string, number | readonly string[]][] = [];
-  if (config.approvers !== undefined) fields.push(['approvers', config.approvers]);
   if (config.expiry_hours !== undefined) fields.push(['expiry_hours', config.expiry_hours]);
   if (config.commands !== undefined) fields.push(['commands', config.commands]);
   if (config.options !== undefined) fields.push(['options', config.options]);

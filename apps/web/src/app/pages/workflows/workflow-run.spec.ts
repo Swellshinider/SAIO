@@ -1,17 +1,23 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { vi } from 'vitest';
+import { run as runFixture } from '../../core/mock/scenarios';
+import { WorkflowRunDetail } from '../../core/models';
 import { SaioApi, ScenarioId } from '../../core/saio-api';
 import { provideTestTransloco } from '../../../testing/transloco';
 import { button, provideMockApi, root, text, until } from '../../../testing/page';
 import { WorkflowRunPage } from './workflow-run';
 
-function setup(scenario: ScenarioId, id: string): ComponentFixture<WorkflowRunPage> {
+const PROJECT = 'p-solo';
+
+function setup(scenario: ScenarioId, id: string, record?: WorkflowRunDetail): ComponentFixture<WorkflowRunPage> {
   TestBed.configureTestingModule({
     imports: [WorkflowRunPage],
     providers: [provideRouter([]), provideTestTransloco(), provideMockApi(scenario)],
   });
+  if (record) vi.spyOn(TestBed.inject(SaioApi), 'getWorkflowRun').mockResolvedValue(record);
   const fixture = TestBed.createComponent(WorkflowRunPage);
+  fixture.componentRef.setInput('projectId', PROJECT);
   fixture.componentRef.setInput('id', id);
   fixture.detectChanges();
   return fixture;
@@ -20,26 +26,17 @@ function setup(scenario: ScenarioId, id: string): ComponentFixture<WorkflowRunPa
 afterEach(() => sessionStorage.clear());
 
 describe('Workflow run page', () => {
-  it('links to the audit events of the run, but only for someone who may read them', async () => {
-    const admin = setup('team-admin', 'r-1');
-    await until(admin, () => expect(root(admin).querySelector('h1')).not.toBeNull());
-    expect(root(admin).querySelector('a[href="/audit?run=r-1"]')).not.toBeNull();
-    TestBed.resetTestingModule();
-
-    const viewer = setup('team-viewer', 'r-1');
-    await until(viewer, () => expect(root(viewer).querySelector('h1')).not.toBeNull());
-    expect(root(viewer).querySelector('a[href^="/audit"]')).toBeNull();
-  });
-
-  it('links a timeline transition to the artifact it produced', async () => {
-    const fixture = setup('team-admin', 'r-1');
+  it('links to artifacts owned by the selected run from the timeline and artifact list', async () => {
+    const fixture = setup('solo', 'r-s1');
     await until(fixture, () => expect(root(fixture).querySelector('.timeline')).not.toBeNull());
+    const prefix = '/projects/p-solo/workflows/r-s1/artifacts/art-';
     const links = [...root(fixture).querySelectorAll<HTMLAnchorElement>('.timeline a')];
     expect(links.length).toBeGreaterThan(0);
-    expect(links.every((a) => a.getAttribute('href')?.startsWith('/artifacts/art-'))).toBe(true);
+    expect(links.every((a) => a.getAttribute('href')?.startsWith(prefix))).toBe(true);
     expect(links[0].textContent).toContain('View artifact');
     // A transition that produced nothing has no link.
     expect(root(fixture).querySelectorAll('.timeline li').length).toBeGreaterThan(links.length);
+    await until(fixture, () => expect(root(fixture).querySelector(`[aria-labelledby="artifacts-heading"] a[href^="${prefix}"]`)).not.toBeNull());
   });
 
   it('shows the loading state while data is pending', async () => {
@@ -55,14 +52,14 @@ describe('Workflow run page', () => {
   });
 
   it('shows not found for an unknown run, with a way back', async () => {
-    const fixture = setup('team-admin', 'nope');
+    const fixture = setup('solo', 'nope');
     await until(fixture, () => expect(text(fixture)).toContain('This item was not found'));
-    expect(root(fixture).querySelector('a[href="/workflows"]')).not.toBeNull();
+    expect(root(fixture).querySelector('a[href="/projects/p-solo/workflows"]')).not.toBeNull();
   });
 
   it('renders the graph, timeline, costs, events and errors', async () => {
-    const fixture = setup('team-admin', 'r-6');
-    await until(fixture, () => expect(text(fixture)).toContain('Workflow run r-6'));
+    const fixture = setup('solo', 'r-s3', runFixture('r-s3', PROJECT, 'IMPLEMENTING'));
+    await until(fixture, () => expect(text(fixture)).toContain('Workflow run r-s3'));
     const content = text(fixture);
     expect(content).toContain('Implementing');
     expect(content).toContain('Execution graph');
@@ -78,7 +75,7 @@ describe('Workflow run page', () => {
   });
 
   it('summarises tokens, cost, running agents and the most context-pressured agent', async () => {
-    const fixture = setup('team-admin', 'r-6');
+    const fixture = setup('solo', 'r-s3', runFixture('r-s3', PROJECT, 'IMPLEMENTING'));
     await until(fixture, () => expect(text(fixture)).toContain('Tokens used'));
     const summary = root(fixture).querySelector('.summary')?.textContent ?? '';
     expect(summary).toContain('901,600 of 2,000,000');
@@ -90,7 +87,7 @@ describe('Workflow run page', () => {
   });
 
   it('shows the details of the running agent first and follows the selection', async () => {
-    const fixture = setup('team-admin', 'r-6');
+    const fixture = setup('solo', 'r-s3', runFixture('r-s3', PROJECT, 'IMPLEMENTING'));
     const details = () => root(fixture).querySelector('saio-agent-details')?.textContent ?? '';
     await until(fixture, () => expect(details()).toContain('worker_a'));
     expect(details()).toContain('Not reported by the provider (native subscription)');
@@ -109,31 +106,59 @@ describe('Workflow run page', () => {
   });
 
   it('shows failures and why the run stopped', async () => {
-    const fixture = setup('team-admin', 'r-10');
+    const fixture = setup('solo', 'r-s3', runFixture('r-s3', PROJECT, 'FAILED', {
+      from: 'INTEGRATING',
+      reason: 'The worker branches do not merge cleanly.',
+      failure: {
+        category: 'MERGE_CONFLICT', node_id: 'integrate', summary: 'Conflict in src/checkout/cart.ts', retryable: false,
+      },
+    }));
     await until(fixture, () => expect(text(fixture)).toContain('Merge conflict'));
     expect(text(fixture)).toContain('Conflict in src/checkout/cart.ts');
     expect(text(fixture)).toContain('Not retryable');
     expect(text(fixture)).toContain('Reason: The worker branches do not merge cleanly.');
   });
 
-  it('links a run that waits for approval to the approvals page', async () => {
-    const fixture = setup('team-admin', 'r-1');
-    await until(fixture, () => expect(root(fixture).querySelector('a[href="/approvals"]')).not.toBeNull());
+  it('approves a request once and shows the attributed decision and its event', async () => {
+    const fixture = setup('solo', 'r-s1');
+    await until(fixture, () => expect(button(fixture, 'Approve once')).toBeTruthy());
+    expect(text(fixture)).toContain('Approve the plan to add rate limiting');
+    expect(text(fixture)).not.toContain('Run the database reset script');
+    button(fixture, 'Approve once').click();
+    await until(fixture, () => expect(text(fixture)).toContain('Simulated approval'));
+    expect(text(fixture)).toContain('Decided by u-solo');
+    expect(button(fixture, 'Approve once')).toBeUndefined();
+    await until(fixture, () => expect(text(fixture)).toContain('approval.approved'));
+  });
+
+  it('confirms denial and includes the reason in the run-scoped decision', async () => {
+    const fixture = setup('solo', 'r-s2');
+    await until(fixture, () => expect(button(fixture, 'Deny')).toBeTruthy());
+    button(fixture, 'Deny').click();
+    fixture.detectChanges();
+    const reason = root(fixture).querySelector('textarea')!;
+    reason.value = '  Use the existing dependency.  ';
+    button(fixture, 'Confirm denial').click();
+    await until(fixture, () => expect(text(fixture)).toContain('Simulated denial'));
+    expect(text(fixture)).toContain('Use the existing dependency.');
+    const decisions = await TestBed.inject(SaioApi).listApprovals(PROJECT, 'r-s2');
+    expect(decisions.find((decision) => decision.status === 'rejected')?.decision_reason).toBe('Use the existing dependency.');
+    expect(decisions.filter((decision) => decision.status === 'pending')).toHaveLength(1);
   });
 
   it('pauses and resumes, labeling each result as a simulation', async () => {
-    const fixture = setup('team-admin', 'r-6');
+    const fixture = setup('solo', 'r-s3');
     await until(fixture, () => expect(button(fixture, 'Pause run')).toBeTruthy());
     button(fixture, 'Pause run').click();
     await until(fixture, () => expect(text(fixture)).toContain('Simulated pause'));
-    expect(text(fixture)).toContain('Implementing → Paused');
+    expect(text(fixture)).toContain('Testing → Paused');
     button(fixture, 'Resume run').click();
     await until(fixture, () => expect(text(fixture)).toContain('Simulated resume'));
     expect(button(fixture, 'Pause run')).toBeTruthy();
   });
 
   it('asks for confirmation before cancelling', async () => {
-    const fixture = setup('team-admin', 'r-6');
+    const fixture = setup('solo', 'r-s3');
     await until(fixture, () => expect(button(fixture, 'Cancel run')).toBeTruthy());
     button(fixture, 'Cancel run').click();
     fixture.detectChanges();
@@ -150,19 +175,19 @@ describe('Workflow run page', () => {
     expect(button(fixture, 'Pause run')).toBeUndefined();
   });
 
-  it('disables the controls for a role without authority and says why', async () => {
-    const fixture = setup('team-viewer', 'r-6');
-    await until(fixture, () => expect(button(fixture, 'Pause run')).toBeTruthy());
-    expect(button(fixture, 'Pause run').disabled).toBe(true);
-    expect(button(fixture, 'Cancel run').disabled).toBe(true);
-    expect(text(fixture)).toContain('The backend enforces this');
+  it('clears the run when navigating to another project with the same run ID', async () => {
+    const fixture = setup('solo', 'r-s3');
+    await until(fixture, () => expect(text(fixture)).toContain('Workflow run r-s3'));
+    fixture.componentRef.setInput('projectId', 'p-beacon');
+    await until(fixture, () => expect(text(fixture)).toContain('This item was not found'));
+    expect(button(fixture, 'Pause run')).toBeUndefined();
   });
 
   it('shows the backend error when a command is refused and refreshes the run', async () => {
-    const fixture = setup('team-admin', 'r-6');
+    const fixture = setup('solo', 'r-s3');
     await until(fixture, () => expect(button(fixture, 'Pause run')).toBeTruthy());
     // Someone else pauses first; this page still shows the stale running run.
-    await TestBed.inject(SaioApi).controlWorkflowRun('r-6', 'pause');
+    await TestBed.inject(SaioApi).controlWorkflowRun(PROJECT, 'r-s3', 'pause');
     button(fixture, 'Pause run').click();
     await until(fixture, () => expect(root(fixture).querySelector('.error')).not.toBeNull());
     expect(text(fixture)).toContain('This item changed in the meantime');
@@ -170,16 +195,8 @@ describe('Workflow run page', () => {
   });
 
   it('says so when a run has no transitions, events or agent runs yet', async () => {
-    TestBed.configureTestingModule({
-      imports: [WorkflowRunPage],
-      providers: [provideRouter([]), provideTestTransloco(), provideMockApi('team-admin')],
-    });
-    const api = TestBed.inject(SaioApi);
-    const run = await api.getWorkflowRun('r-1');
-    vi.spyOn(api, 'getWorkflowRun').mockResolvedValue({ ...run, transitions: [], events: [], agent_runs: [] });
-    const fixture = TestBed.createComponent(WorkflowRunPage);
-    fixture.componentRef.setInput('id', 'r-1');
-    fixture.detectChanges();
+    const record = runFixture('r-s1', PROJECT, 'AWAITING_APPROVAL');
+    const fixture = setup('solo', record.id, { ...record, transitions: [], events: [], agent_runs: [] });
     await until(fixture, () => expect(text(fixture)).toContain('No transitions yet.'));
     expect(text(fixture)).toContain('No events yet.');
     expect(text(fixture)).toContain('No agent has run yet.');

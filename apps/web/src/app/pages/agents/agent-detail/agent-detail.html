@@ -1,5 +1,5 @@
 <section class="agent">
-  <a class="agent__back" routerLink="/agents">
+  <a class="agent__back" [routerLink]="['/projects', projectId(), 'settings', 'agents']">
     <svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
       <path d="M9.5 3.5L5 8l4.5 4.5" />
     </svg>
@@ -33,7 +33,7 @@
         @if (loadError(); as error) {
           <p class="mono">{{ 'errors.reference' | transloco: { id: error.correlation_id } }}</p>
         }
-        <a class="saio-button" routerLink="/agents">{{ 'agents.detail.notFound.back' | transloco }}</a>
+        <a class="saio-button" [routerLink]="['/projects', projectId(), 'settings', 'agents']">{{ 'agents.detail.notFound.back' | transloco }}</a>
       </div>
     }
     @case ('ready') {
@@ -57,24 +57,15 @@
           <span class="mono">{{ p.output_schema }}</span>
         </div>
         <div class="actions">
-          @if (canManage()) {
-            <a class="saio-button saio-button--primary" [routerLink]="['/agents', p.id, 'edit']">
-              {{ 'agents.actions.edit' | transloco }}
-            </a>
-            <button type="button" class="saio-button" (click)="duplicate()">
-              {{ 'agents.actions.duplicate' | transloco }}
-            </button>
-            <button type="button" class="saio-button" [disabled]="busy()" (click)="toggleEnabled()">
-              {{ (p.enabled ? 'agents.actions.disable' : 'agents.actions.enable') | transloco }}
-            </button>
-          } @else {
-            <span class="restricted">
-              <svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-                <path d="M3.5 7h9v6.5h-9z M5.5 7V5.2a2.5 2.5 0 0 1 5 0V7" />
-              </svg>
-              {{ 'agents.restricted' | transloco }}
-            </span>
-          }
+          <a class="saio-button saio-button--primary" [routerLink]="['/projects', projectId(), 'settings', 'agents', p.id, 'edit']">
+            {{ 'agents.actions.edit' | transloco }}
+          </a>
+          <button type="button" class="saio-button" (click)="duplicate()">
+            {{ 'agents.actions.duplicate' | transloco }}
+          </button>
+          <button type="button" class="saio-button" [disabled]="busy()" (click)="toggleEnabled()">
+            {{ (p.enabled ? 'agents.actions.disable' : 'agents.actions.enable') | transloco }}
+          </button>
         </div>
       </header>
 
@@ -244,22 +235,6 @@
         </table>
       </section>
 
-      <section class="panel" aria-labelledby="agent-overrides">
-        <h2 id="agent-overrides">{{ 'agents.detail.overrides.heading' | transloco }}</h2>
-        <p class="help">{{ 'agents.detail.overrides.help' | transloco }}</p>
-        @if (p.project_overrides.length > 0) {
-          <ul class="list">
-            @for (o of p.project_overrides; track o.project_id) {
-              <li>
-                <a [routerLink]="['/projects', o.project_id]" class="mono">{{ o.project_id }}</a>
-                <span>{{ o.summary }}</span>
-              </li>
-            }
-          </ul>
-        } @else {
-          <p class="state state--dashed">{{ 'agents.detail.overrides.none' | transloco }}</p>
-        }
-      </section>
     }
   }
 </section>

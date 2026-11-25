@@ -1,26 +1,11 @@
 <section class="platform">
   <header class="platform__header">
-    <h1>{{ 'nav.platform' | transloco }}</h1>
+    <h1>{{ 'settings.policies' | transloco }}</h1>
     <p>{{ 'platform.intro' | transloco }}</p>
   </header>
 
   @if (simulated) {
     <p class="notice" role="note">{{ 'platform.simulationNotice' | transloco }}</p>
-  }
-
-  @if (me(); as user) {
-    <p class="callout callout--info" role="note" id="platform-role-note">
-      <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path [attr.d]="icons.lock" /></svg>
-      <span>
-        @if (canManage()) {
-          <strong>{{ 'platform.roleNote.manage.title' | transloco }}</strong>
-          {{ 'platform.roleNote.manage.body' | transloco: { role: ('roles.' + user.role | transloco) } }}
-        } @else {
-          <strong>{{ 'platform.roleNote.readOnly.title' | transloco: { role: ('roles.' + user.role | transloco) } }}</strong>
-          {{ 'platform.roleNote.readOnly.body' | transloco }}
-        }
-      </span>
-    </p>
   }
 
   @switch (state()) {
@@ -88,9 +73,6 @@
             (keydown)="moveTab($event)"
           >
             {{ 'platform.tabs.' + t | transloco }}
-            @if (t === 'diagnostics' && issues() > 0) {
-              <span class="badge badge--warning">{{ 'platform.tabs.issues.' + (issues() === 1 ? 'one' : 'other') | transloco: { count: issues() } }}</span>
-            }
           </button>
         }
       </div>
@@ -121,10 +103,9 @@
                         [class.control--invalid]="!!budgetProblems()[f.key]"
                         [attr.inputmode]="f.mode"
                         [value]="budgetValue(f.key)"
-                        [disabled]="!canManage()"
                         [attr.aria-invalid]="budgetProblems()[f.key] ? 'true' : null"
                         [attr.aria-describedby]="
-                          describedBy('platform-budget-' + f.key + '-help', budgetProblems()[f.key] && 'platform-budget-' + f.key + '-error', !canManage() && 'platform-role-note')
+                          describedBy('platform-budget-' + f.key + '-help', budgetProblems()[f.key] && 'platform-budget-' + f.key + '-error')
                         "
                         (input)="editBudget(f.key, budgetInput.value)"
                       />
@@ -145,8 +126,7 @@
                       #actionInput
                       id="platform-budget-on_threshold"
                       class="control"
-                      [disabled]="!canManage()"
-                      [attr.aria-describedby]="describedBy('platform-budget-on_threshold-help', !canManage() && 'platform-role-note')"
+                      [attr.aria-describedby]="describedBy('platform-budget-on_threshold-help')"
                       (change)="setBudgetAction(actionInput.value)"
                     >
                       @for (a of budgetActions; track a) {
@@ -170,8 +150,7 @@
                     type="submit"
                     class="saio-button saio-button--primary"
                     id="platform-budget-save"
-                    [disabled]="!canManage() || busy()"
-                    [attr.aria-describedby]="describedBy(!canManage() && 'platform-role-note')"
+                    [disabled]="busy()"
                   >
                     {{ 'platform.budgets.save' | transloco }}
                   </button>
@@ -179,8 +158,7 @@
                     type="button"
                     class="saio-button"
                     id="platform-budget-reset"
-                    [disabled]="!canManage() || busy()"
-                    [attr.aria-describedby]="describedBy(!canManage() && 'platform-role-note')"
+                    [disabled]="busy()"
                     (click)="resetBudgets()"
                   >
                     {{ 'platform.budgets.reset' | transloco }}
@@ -218,8 +196,7 @@
                       #networkInput
                       id="platform-network-mode"
                       class="control"
-                      [disabled]="!canManage()"
-                      [attr.aria-describedby]="describedBy('platform-network-help', p.network_mode === 'unrestricted' && 'platform-network-warning', !canManage() && 'platform-role-note')"
+                      [attr.aria-describedby]="describedBy('platform-network-help', p.network_mode === 'unrestricted' && 'platform-network-warning')"
                       (change)="setNetworkMode(networkInput.value)"
                     >
                       @for (m of networkModes; track m) {
@@ -255,8 +232,6 @@
                             <button
                               type="button"
                               class="saio-button"
-                              [disabled]="!canManage()"
-                              [attr.aria-describedby]="describedBy(!canManage() && 'platform-role-note')"
                               [attr.aria-label]="'platform.policy.removeFrom' | transloco: { value: value, list: ('platform.policy.lists.' + key + '.title' | transloco) }"
                               (click)="removeEntry(key, value)"
                             >
@@ -282,13 +257,12 @@
                         [id]="'platform-add-' + key"
                         [class.control--invalid]="entryError()?.list === key"
                         [placeholder]="'platform.policy.lists.' + key + '.placeholder' | transloco"
-                        [disabled]="!canManage()"
                         [attr.aria-invalid]="entryError()?.list === key ? 'true' : null"
                         [attr.aria-describedby]="
-                          describedBy('platform-list-' + key + '-help', entryError()?.list === key && 'platform-add-' + key + '-error', !canManage() && 'platform-role-note')
+                          describedBy('platform-list-' + key + '-help', entryError()?.list === key && 'platform-add-' + key + '-error')
                         "
                       />
-                      <button type="submit" class="saio-button" [disabled]="!canManage()" [attr.aria-describedby]="describedBy(!canManage() && 'platform-role-note')">
+                      <button type="submit" class="saio-button">
                         {{ 'platform.policy.add' | transloco }}
                       </button>
                     </form>
@@ -310,8 +284,7 @@
                       #escalationInput
                       id="platform-escalation"
                       class="control"
-                      [disabled]="!canManage()"
-                      [attr.aria-describedby]="describedBy('platform-escalation-help', p.escalation_default === 'auto_allow' && 'platform-escalation-warning', !canManage() && 'platform-role-note')"
+                      [attr.aria-describedby]="describedBy('platform-escalation-help', p.escalation_default === 'auto_allow' && 'platform-escalation-warning')"
                       (change)="setEscalation(escalationInput.value)"
                     >
                       @for (e of escalations; track e) {
@@ -340,8 +313,7 @@
                     type="button"
                     class="saio-button saio-button--primary"
                     id="platform-policy-save"
-                    [disabled]="!canManage() || !policyDirty() || busy()"
-                    [attr.aria-describedby]="describedBy(!canManage() && 'platform-role-note')"
+                    [disabled]="!policyDirty() || busy()"
                     (click)="savePolicy()"
                   >
                     {{ 'platform.policy.save' | transloco }}
@@ -350,8 +322,7 @@
                     type="button"
                     class="saio-button"
                     id="platform-policy-reset"
-                    [disabled]="!canManage() || !policyDirty() || busy()"
-                    [attr.aria-describedby]="describedBy(!canManage() && 'platform-role-note')"
+                    [disabled]="!policyDirty() || busy()"
                     (click)="resetPolicy()"
                   >
                     {{ 'platform.policy.reset' | transloco }}
@@ -382,326 +353,6 @@
           </div>
         }
 
-        @case ('secrets') {
-          <div role="tabpanel" id="platform-panel-secrets" aria-labelledby="platform-tab-secrets" class="panel" tabindex="-1">
-            <section class="card" aria-labelledby="platform-secrets-heading">
-              <div class="card__head">
-                <h2 id="platform-secrets-heading">{{ 'platform.secrets.heading' | transloco }}</h2>
-                <span class="badge badge--neutral">
-                  <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path [attr.d]="icons.lock" /></svg>
-                  {{ 'platform.secrets.badge' | transloco }}
-                </span>
-              </div>
-              <p class="callout callout--info" role="note">
-                <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path [attr.d]="icons.lock" /></svg>
-                <span>
-                  <strong>{{ 'platform.secrets.referencesOnly.title' | transloco }}</strong>
-                  {{ 'platform.secrets.referencesOnly.body' | transloco }}
-                </span>
-              </p>
-              @if (secretList().length === 0) {
-                <div class="state">
-                  <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path [attr.d]="icons.key" /></svg>
-                  <h2>{{ 'platform.secrets.empty.title' | transloco }}</h2>
-                  <p class="help">{{ 'platform.secrets.empty.body' | transloco }}</p>
-                </div>
-              } @else {
-                <div class="table-wrap">
-                  <table class="table" role="table">
-                    <caption class="cdk-visually-hidden">{{ 'platform.secrets.caption' | transloco }}</caption>
-                    <thead role="rowgroup">
-                      <tr role="row">
-                        <th scope="col" role="columnheader">{{ 'platform.secrets.columns.reference' | transloco }}</th>
-                        <th scope="col" role="columnheader">{{ 'platform.secrets.columns.scope' | transloco }}</th>
-                        <th scope="col" role="columnheader">{{ 'platform.secrets.columns.usedBy' | transloco }}</th>
-                        <th scope="col" role="columnheader">{{ 'platform.secrets.columns.status' | transloco }}</th>
-                        <th scope="col" role="columnheader">{{ 'platform.secrets.columns.updated' | transloco }}</th>
-                        <th scope="col" role="columnheader">{{ 'platform.secrets.columns.actions' | transloco }}</th>
-                      </tr>
-                    </thead>
-                    <tbody role="rowgroup">
-                      @for (s of secretList(); track s.id) {
-                        <tr role="row">
-                          <th scope="row" role="rowheader" class="table__reference"><code>{{ s.reference }}</code></th>
-                          <td role="cell" [attr.data-label]="'platform.secrets.columns.scope' | transloco">{{ 'platform.secrets.scopes.' + s.scope | transloco }}</td>
-                          <td role="cell" [attr.data-label]="'platform.secrets.columns.usedBy' | transloco">
-                            @if (s.used_by.length > 0) {
-                              {{ listFormat(s.used_by) }}
-                            } @else {
-                              <span class="muted">{{ 'platform.secrets.notInUse' | transloco }}</span>
-                            }
-                          </td>
-                          <td role="cell" [attr.data-label]="'platform.secrets.columns.status' | transloco">
-                            <span [class]="'badge badge--' + resolveTone[s.resolve_status]">
-                              <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path [attr.d]="resolveIcon[s.resolve_status]" /></svg>
-                              {{ 'platform.secrets.status.' + s.resolve_status | transloco }}
-                            </span>
-                          </td>
-                          <td role="cell" [attr.data-label]="'platform.secrets.columns.updated' | transloco">
-                            <time [attr.datetime]="s.updated_at" [title]="dateTime(s.updated_at)">{{ ago(s.updated_at) }}</time>
-                          </td>
-                          <td role="cell" [attr.data-label]="'platform.secrets.columns.actions' | transloco">
-                            <button
-                              type="button"
-                              class="saio-button"
-                              [id]="'platform-secret-remove-' + s.id"
-                              [disabled]="!canManageSecrets() || busy()"
-                              [attr.aria-describedby]="describedBy(!canManageSecrets() && 'platform-role-note')"
-                              [attr.aria-label]="'platform.secrets.removeFor' | transloco: { reference: s.reference }"
-                              (click)="removeSecret(s)"
-                            >
-                              {{ 'platform.secrets.remove' | transloco }}
-                            </button>
-                          </td>
-                        </tr>
-                      }
-                    </tbody>
-                  </table>
-                </div>
-              }
-            </section>
-
-            <section class="card" aria-labelledby="platform-secret-add-heading">
-              <h2 id="platform-secret-add-heading">{{ 'platform.secrets.add.heading' | transloco }}</h2>
-              <form class="stack" novalidate [attr.aria-labelledby]="'platform-secret-add-heading'" (submit)="addSecret($event, secretInput)">
-                <div class="grid">
-                  <div class="field">
-                    <label for="platform-secret-ref">{{ 'platform.secrets.add.reference' | transloco }}</label>
-                    <input
-                      #secretInput
-                      id="platform-secret-ref"
-                      type="text"
-                      class="control mono"
-                      autocomplete="off"
-                      spellcheck="false"
-                      placeholder="secret://providers/name/default"
-                      [class.control--invalid]="!!secretError()"
-                      [disabled]="!canManageSecrets()"
-                      [attr.aria-invalid]="secretError() ? 'true' : null"
-                      [attr.aria-describedby]="describedBy('platform-secret-ref-help', secretError() && 'platform-secret-ref-error', !canManageSecrets() && 'platform-role-note')"
-                      (input)="secretError.set(null)"
-                    />
-                    <p class="help" id="platform-secret-ref-help">{{ 'platform.secrets.add.referenceHelp' | transloco }}</p>
-                    @if (secretError(); as e) {
-                      <p class="err" role="alert" id="platform-secret-ref-error">
-                        <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path [attr.d]="icons.warn" /></svg>
-                        <span><code class="code">{{ e.code }}</code> {{ e.key | transloco }}</span>
-                      </p>
-                    }
-                  </div>
-                  <div class="field">
-                    <label for="platform-secret-scope">{{ 'platform.secrets.add.scope' | transloco }}</label>
-                    <select
-                      #scopeInput
-                      id="platform-secret-scope"
-                      class="control"
-                      [disabled]="!canManageSecrets()"
-                      [attr.aria-describedby]="describedBy('platform-secret-scope-help', !canManageSecrets() && 'platform-role-note')"
-                      (change)="setScope(scopeInput.value)"
-                    >
-                      @for (sc of scopes; track sc) {
-                        <option [value]="sc" [selected]="secretScope() === sc">{{ 'platform.secrets.scopes.' + sc | transloco }}</option>
-                      }
-                    </select>
-                    <p class="help" id="platform-secret-scope-help">{{ 'platform.secrets.add.scopeHelp' | transloco }}</p>
-                  </div>
-                </div>
-                <div class="actions">
-                  <button
-                    type="submit"
-                    class="saio-button saio-button--primary"
-                    [disabled]="!canManageSecrets() || busy()"
-                    [attr.aria-describedby]="describedBy(!canManageSecrets() && 'platform-role-note')"
-                  >
-                    {{ 'platform.secrets.add.submit' | transloco }}
-                  </button>
-                </div>
-              </form>
-            </section>
-          </div>
-        }
-
-        @case ('plugins') {
-          <div role="tabpanel" id="platform-panel-plugins" aria-labelledby="platform-tab-plugins" class="panel" tabindex="-1">
-            <section class="card" aria-labelledby="platform-plugins-heading">
-              <div class="card__head">
-                <h2 id="platform-plugins-heading">{{ 'platform.plugins.heading' | transloco }}</h2>
-                <span class="badge badge--neutral">{{ 'platform.plugins.enabledCount' | transloco: { enabled: enabledPlugins(), total: pluginList().length } }}</span>
-              </div>
-              <p class="callout callout--info" role="note">
-                <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path [attr.d]="icons.lock" /></svg>
-                <span>
-                  <strong>{{ 'platform.plugins.trust.title' | transloco }}</strong>
-                  {{ 'platform.plugins.trust.body' | transloco }}
-                </span>
-              </p>
-              <details>
-                <summary class="help">{{ 'platform.plugins.extensionPoints' | transloco }}</summary>
-                <ul class="tags">
-                  @for (point of extensionPoints; track point) {
-                    <li><span class="badge badge--neutral">{{ point }}</span></li>
-                  }
-                </ul>
-              </details>
-              @if (pluginList().length === 0) {
-                <div class="state">
-                  <h2>{{ 'platform.plugins.empty.title' | transloco }}</h2>
-                  <p class="help">{{ 'platform.plugins.empty.body' | transloco }}</p>
-                </div>
-              } @else {
-                <ul class="cards">
-                  @for (p of pluginList(); track p.id) {
-                    <li class="plugin" [class.plugin--off]="!p.enabled">
-                      <div class="card__head">
-                        <h3>{{ p.name }}</h3>
-                        <button
-                          type="button"
-                          role="switch"
-                          class="switch"
-                          [id]="'platform-plugin-switch-' + p.id"
-                          [attr.aria-checked]="p.enabled"
-                          [attr.aria-label]="'platform.plugins.enabledFor' | transloco: { name: p.name }"
-                          [attr.aria-describedby]="pluginNote(p)"
-                          [disabled]="!canManage() || !p.has_adapter"
-                          (click)="togglePlugin(p)"
-                        >
-                          <span class="switch__track" aria-hidden="true"></span>
-                          <span>{{ 'platform.plugins.enabled' | transloco }}</span>
-                        </button>
-                      </div>
-                      <p class="tags">
-                        <span class="badge badge--info">{{ p.extension_point }}</span>
-                        <span class="mono">v{{ p.version }}</span>
-                        @if (!p.has_adapter) {
-                          <span class="badge badge--warning">
-                            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path [attr.d]="icons.warn" /></svg>
-                            {{ 'platform.plugins.noAdapter.badge' | transloco }}
-                          </span>
-                        }
-                      </p>
-                      <p class="help">{{ p.description }}</p>
-                      @if (!p.has_adapter) {
-                        <p class="help" [id]="'platform-plugin-' + p.id + '-note'">{{ 'platform.plugins.noAdapter.note' | transloco }}</p>
-                      }
-                      <div>
-                        <p class="help" [id]="'platform-plugin-' + p.id + '-capabilities'">
-                          <strong>{{ 'platform.plugins.capabilities' | transloco }}</strong>
-                        </p>
-                        <ul class="tags" [attr.aria-labelledby]="'platform-plugin-' + p.id + '-capabilities'">
-                          @for (c of p.capabilities; track c) {
-                            <li><span class="badge badge--neutral badge--mono">{{ c }}</span></li>
-                          }
-                        </ul>
-                      </div>
-                    </li>
-                  }
-                </ul>
-              }
-            </section>
-          </div>
-        }
-
-        @case ('diagnostics') {
-          <div role="tabpanel" id="platform-panel-diagnostics" aria-labelledby="platform-tab-diagnostics" class="panel" tabindex="-1">
-            <section class="card" aria-labelledby="platform-health-heading">
-              <div class="card__head">
-                <h2 id="platform-health-heading">{{ 'platform.diagnostics.heading' | transloco }}</h2>
-                <div class="actions">
-                  @if (!checking()) {
-                    @for (status of healthStatuses; track status) {
-                      @let count = countOf(status);
-                      @if (count > 0) {
-                        <span [class]="'badge badge--' + healthTone[status]">
-                          <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path [attr.d]="healthIcon[status]" /></svg>
-                          {{ 'platform.diagnostics.summary.' + status | transloco: { count: count } }}
-                        </span>
-                      }
-                    }
-                  }
-                  <button
-                    type="button"
-                    class="saio-button saio-button--primary"
-                    id="platform-run-checks"
-                    [disabled]="!canManage()"
-                    [attr.aria-disabled]="checking() ? 'true' : null"
-                    [attr.aria-describedby]="describedBy(!canManage() && 'platform-role-note')"
-                    (click)="runChecks()"
-                  >
-                    @if (checking()) {
-                      <span class="spin" aria-hidden="true"></span>
-                      {{ 'platform.diagnostics.running' | transloco }}
-                    } @else {
-                      {{ 'platform.diagnostics.run' | transloco }}
-                    }
-                  </button>
-                </div>
-              </div>
-              @if (neverChecked() && !checking()) {
-                <p class="callout callout--info" role="note">
-                  <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path [attr.d]="icons.gauge" /></svg>
-                  <span>
-                    <strong>{{ 'platform.diagnostics.never.title' | transloco }}</strong>
-                    {{ 'platform.diagnostics.never.body' | transloco }}
-                  </span>
-                </p>
-              }
-              <p class="help">{{ 'platform.diagnostics.scripted' | transloco }}</p>
-              <div class="table-wrap" [attr.aria-busy]="checking()">
-                <table class="table" role="table">
-                  <caption class="cdk-visually-hidden">{{ 'platform.diagnostics.caption' | transloco }}</caption>
-                  <thead role="rowgroup">
-                    <tr role="row">
-                      <th scope="col" role="columnheader">{{ 'platform.diagnostics.columns.component' | transloco }}</th>
-                      <th scope="col" role="columnheader">{{ 'platform.diagnostics.columns.status' | transloco }}</th>
-                      <th scope="col" role="columnheader">{{ 'platform.diagnostics.columns.detail' | transloco }}</th>
-                      <th scope="col" role="columnheader">{{ 'platform.diagnostics.columns.checked' | transloco }}</th>
-                    </tr>
-                  </thead>
-                  <tbody role="rowgroup">
-                    @for (c of checks(); track c.id) {
-                      <tr role="row">
-                        <th scope="row" role="rowheader">
-                          @if (isComponent(c.id)) {
-                            {{ 'platform.diagnostics.components.' + c.id | transloco }}
-                          } @else {
-                            {{ c.id }}
-                          }
-                        </th>
-                        <td role="cell" [attr.data-label]="'platform.diagnostics.columns.status' | transloco">
-                          @if (checking()) {
-                            <span class="badge badge--neutral">
-                              <span class="spin" aria-hidden="true"></span>
-                              {{ 'platform.diagnostics.checking' | transloco }}
-                            </span>
-                          } @else {
-                            <span [class]="'badge badge--' + healthTone[c.status]">
-                              <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path [attr.d]="healthIcon[c.status]" /></svg>
-                              {{ 'platform.diagnostics.status.' + c.status | transloco }}
-                            </span>
-                          }
-                        </td>
-                        <td role="cell" [attr.data-label]="'platform.diagnostics.columns.detail' | transloco">
-                          @if (checking()) {
-                            <span class="muted">{{ 'platform.diagnostics.checking' | transloco }}</span>
-                          } @else {
-                            {{ c.detail }}
-                          }
-                        </td>
-                        <td role="cell" [attr.data-label]="'platform.diagnostics.columns.checked' | transloco">
-                          @if (c.checked_at; as at) {
-                            <time [attr.datetime]="at" [title]="dateTime(at)">{{ ago(at) }}</time>
-                          } @else {
-                            <span class="muted">{{ 'platform.diagnostics.neverChecked' | transloco }}</span>
-                          }
-                        </td>
-                      </tr>
-                    }
-                  </tbody>
-                </table>
-              </div>
-            </section>
-          </div>
-        }
       }
     }
   }

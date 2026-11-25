@@ -1,15 +1,15 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { SaioApi } from '../../../core/saio-api';
+import { run as runFixture } from '../../../core/mock/scenarios';
 import { provideTestTransloco } from '../../../../testing/transloco';
-import { button, provideMockApi, root, until } from '../../../../testing/page';
+import { button, root, until } from '../../../../testing/page';
 import { WorkflowDiagram } from './workflow-diagram';
 
 async function setup(): Promise<ComponentFixture<WorkflowDiagram>> {
   TestBed.configureTestingModule({
     imports: [WorkflowDiagram],
-    providers: [provideTestTransloco(), provideMockApi('team-admin')],
+    providers: [provideTestTransloco()],
   });
-  const run = await TestBed.inject(SaioApi).getWorkflowRun('r-6');
+  const run = runFixture('r-6', 'p-solo', 'IMPLEMENTING');
   const fixture = TestBed.createComponent(WorkflowDiagram);
   fixture.componentRef.setInput('runId', run.id);
   fixture.componentRef.setInput('nodes', run.nodes);

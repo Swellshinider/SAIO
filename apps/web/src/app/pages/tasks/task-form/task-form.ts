@@ -1,11 +1,10 @@
 import { LiveAnnouncer } from '@angular/cdk/a11y';
-import { Component, ElementRef, ResourceStatus, computed, effect, inject, input, resource, signal, untracked } from '@angular/core';
+import { Component, DestroyRef, ElementRef, ResourceStatus, computed, effect, inject, input, resource, signal, untracked } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
-import { AbstractControl, FormControl, FormGroup, ReactiveFormsModule, Validators } from '@angular/forms';
+import { AbstractControl, FormControl, FormGroup, ReactiveFormsModule } from '@angular/forms';
 import { Router, RouterLink } from '@angular/router';
 import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
 import { ApiError, PRIORITIES, Priority, SAIO_SOURCE, Task, asApiError } from '../../../core/models';
-import { hasPermission } from '../../../core/permissions';
 import { SaioApi } from '../../../core/saio-api';
 
 type ViewState = 'loading' | 'error' | 'ready';
@@ -31,10 +30,13 @@ const titleRequired = (control: AbstractControl) => (String(control.value).trim(
   styleUrl: './task-form.scss',
 })
 export class TaskForm {
+  readonly projectId = input.required<string>();
+
   /** Bound from the `:id` route parameter. Set when editing, absent when creating. */
   readonly id = input<string>();
 
   private readonly api = inject(SaioApi);
+  private readonly destroyRef = inject(DestroyRef);
   private readonly announcer = inject(LiveAnnouncer);
   private readonly transloco = inject(TranslocoService);
   private readonly router = inject(Router);
@@ -43,58 +45,29 @@ export class TaskForm {
   protected readonly simulated = this.api.simulation !== null;
   protected readonly priorities = PRIORITIES;
 
-  private readonly session = resource({ loader: () => this.api.getSession() });
-  private readonly projects = resource({ loader: () => this.api.listProjects() });
   /** Idle while creating, because `params` is then `undefined`. */
   private readonly task = resource({
-    params: () => this.id(),
-    loader: ({ params }) => this.api.getTask(params),
+    params: () => {
+      const id = this.id();
+      return id === undefined ? undefined : { projectId: this.projectId(), id };
+    },
+    loader: ({ params }) => this.api.getTask(params.projectId, params.id),
   });
 
   protected readonly editing = computed(() => this.id() !== undefined);
-  private readonly sources = computed(() =>
-    this.editing() ? [this.session, this.projects, this.task] : [this.session, this.projects],
-  );
-
   protected readonly state = computed<ViewState>(() => {
-    if (this.sources().some((s) => s.status() === 'error')) return 'error';
-    return this.sources().every((s) => LOADED.includes(s.status())) ? 'ready' : 'loading';
+    if (!this.editing() || LOADED.includes(this.task.status())) return 'ready';
+    return this.task.status() === 'error' ? 'error' : 'loading';
   });
 
-  protected readonly loadError = computed(() => {
-    const failed = this.sources().find((s) => s.status() === 'error');
-    return failed ? asApiError(failed.error()) : null;
-  });
+  protected readonly loadError = computed(() => asApiError(this.task.error()));
 
   private readonly loaded = computed<Task | undefined>(() => (this.task.hasValue() ? this.task.value() : undefined));
 
-  // UI gating only. The backend checks authority again on save.
-  private readonly manageable = computed(() => {
-    if (!this.session.hasValue() || !this.projects.hasValue()) return [];
-    const session = this.session.value();
-    return this.projects.value().filter((p) => hasPermission(session, 'task.manage', p.id));
-  });
-
-  /** Creating: the projects the actor can manage. Editing: the task's own project, which cannot change. */
-  protected readonly projectOptions = computed(() => {
-    const task = this.loaded();
-    if (!this.editing()) return this.manageable();
-    return (this.projects.hasValue() ? this.projects.value() : []).filter((p) => p.id === task?.project_id);
-  });
-
-  /** Why the form cannot be saved, if it cannot. Only meaningful once the page is `ready`. */
-  protected readonly lockedBy = computed<'external' | 'restricted' | null>(() => {
-    if (this.state() !== 'ready') return null;
-    const task = this.loaded();
-    if (!this.editing()) return this.manageable().length === 0 ? 'restricted' : null;
-    if (!task) return null;
-    if (task.source !== SAIO_SOURCE) return 'external';
-    return this.manageable().some((p) => p.id === task.project_id) ? null : 'restricted';
-  });
   protected readonly source = computed(() => this.loaded()?.source ?? SAIO_SOURCE);
+  protected readonly external = computed(() => this.source() !== SAIO_SOURCE);
 
   protected readonly form = new FormGroup({
-    project_id: new FormControl('', { nonNullable: true, validators: [Validators.required] }),
     title: new FormControl('', { nonNullable: true, validators: [titleRequired] }),
     description: new FormControl('', { nonNullable: true }),
     acceptance: new FormControl('', { nonNullable: true }),
@@ -117,19 +90,20 @@ export class TaskForm {
   constructor() {
     effect(() => {
       const task = this.loaded();
-      const options = this.projectOptions();
-      const locked = this.lockedBy() !== null;
-      untracked(() => this.syncForm(task, options[0]?.id, locked));
+      this.projectId();
+      this.id();
+      this.submitted.set(false);
+      this.actionError.set(null);
+      untracked(() => this.syncForm(task));
     });
   }
 
   protected retry(): void {
-    this.sources()
-      .filter((s) => s.status() === 'error')
-      .forEach((s) => s.reload());
+    this.task.reload();
   }
 
   protected async save(): Promise<void> {
+    if (this.external() || this.saving()) return;
     this.submitted.set(true);
     if (this.form.invalid) {
       this.host.nativeElement.querySelector<HTMLElement>('#task-title')?.focus();
@@ -144,43 +118,40 @@ export class TaskForm {
       labels: split(value.labels, ','),
     };
     const id = this.id();
+    const projectId = this.projectId();
     this.saving.set(true);
     this.actionError.set(null);
     try {
       const saved = id
-        ? await this.api.updateTask(id, content)
-        : await this.api.createTask({ project_id: value.project_id, ...content });
+        ? await this.api.updateTask(projectId, id, content)
+        : await this.api.createTask(projectId, content);
+      if (this.destroyRef.destroyed || this.projectId() !== projectId || this.id() !== id) return;
       if (this.simulated) {
         this.announcer.announce(this.transloco.translate(id ? 'tasks.simulated.update' : 'tasks.simulated.create'));
       }
-      await this.router.navigate(['/tasks'], { queryParams: { task: saved.id } });
+      await this.router.navigate(['/projects', projectId, 'tasks'], { queryParams: { task: saved.id } });
     } catch (error) {
+      if (this.destroyRef.destroyed || this.projectId() !== projectId || this.id() !== id) return;
       this.actionError.set(asApiError(error) ?? { code: 'INTERNAL_ERROR', correlation_id: '-', retryable: false });
     } finally {
       this.saving.set(false);
     }
   }
 
-  private syncForm(task: Task | undefined, firstProject: string | undefined, locked: boolean): void {
+  private syncForm(task: Task | undefined): void {
     const form = this.form;
     if (task) {
       form.reset({
-        project_id: task.project_id,
         title: task.title,
         description: task.description,
         acceptance: task.acceptance_criteria.join('\n'),
         priority: task.priority,
         labels: task.labels.join(', '),
       });
-    } else if (!form.controls.project_id.value && firstProject) {
-      form.controls.project_id.setValue(firstProject);
-    }
-    if (locked) {
-      form.disable();
     } else {
-      form.enable();
-      // A task cannot move to another project.
-      if (task) form.controls.project_id.disable();
+      form.reset();
     }
+    if (task && task.source !== SAIO_SOURCE) form.disable();
+    else form.enable();
   }
 }

@@ -1,6 +1,6 @@
 import {
   AgentProfile,
-  ORG_CONCURRENCY_CAP,
+  PROJECT_CONCURRENCY_CAP,
   READ_ONLY_ROLES,
   WorkflowDefinitionInput,
 } from '../models';
@@ -14,7 +14,7 @@ export type FlowIssueCode =
   | 'NO_TERMINAL'
   /** A rework edge has `max_loops` below 1 or above `settings.max_rework_loops`, or its target is not an ancestor of its source. */
   | 'REWORK_UNBOUNDED'
-  /** Instances that can start in one stage exceed the flow limit or the organization cap. */
+  /** Instances that can start in one stage exceed the flow limit or the project cap. */
   | 'CONCURRENCY_EXCEEDED'
   /** A read-only role (planner, explorer, reviewer) has a profile that can write, delete, commit or push, without a confirmed override. */
   | 'READ_ONLY_VIOLATION'
@@ -47,7 +47,7 @@ export interface FlowIssue {
 export function validateFlow(
   flow: WorkflowDefinitionInput,
   profiles: readonly AgentProfile[],
-  orgConcurrencyCap: number = ORG_CONCURRENCY_CAP,
+  projectConcurrencyCap: number = PROJECT_CONCURRENCY_CAP,
 ): FlowIssue[] {
   const { nodes, rework_edges, settings } = flow;
   const issues: FlowIssue[] = [];
@@ -67,7 +67,7 @@ export function validateFlow(
   if (
     !Number.isInteger(settings.max_concurrency) ||
     settings.max_concurrency < 1 ||
-    settings.max_concurrency > orgConcurrencyCap
+    settings.max_concurrency > projectConcurrencyCap
   ) {
     addIssue('INVALID_SETTINGS', 'error', null, { field: 'max_concurrency' });
   }
@@ -175,7 +175,7 @@ export function validateFlow(
     if (total) total.total += node.spawn.max_instances;
     else stageTotals.set(stage, { node_id: node.id, total: node.spawn.max_instances });
   }
-  const concurrencyLimit = Math.min(settings.max_concurrency, orgConcurrencyCap);
+  const concurrencyLimit = Math.min(settings.max_concurrency, projectConcurrencyCap);
   for (const [stage, total] of stageTotals) {
     if (total.total > concurrencyLimit) {
       addIssue('CONCURRENCY_EXCEEDED', 'error', total.node_id, {

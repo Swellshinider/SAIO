@@ -4,36 +4,22 @@ import {
   AgentPermissions,
   AgentProfile,
   AgentProfileVersion,
-  AgentProjectOverride,
   AgentRun,
   AgentRunActivity,
   AgentRunArtifact,
   AgentRunStatus,
   Approval,
   ArtifactDetail,
-  AuditEvent,
   ContextBreakdown,
   FlowNode,
   FlowSettings,
-  Invitation,
-  Iso8601,
   Model,
-  Notification,
-  NotificationPreference,
-  Organization,
-  OrganizationMember,
   Project,
+  PlatformSettings,
   Provider,
-  ProjectMember,
-  ProjectRole,
-  ProjectMemberDetail,
   ProviderAuthMethod,
-  Repository,
-  Role,
   SAIO_SOURCE,
-  Session,
   Task,
-  User,
   WorkflowFailure,
   WorkflowNode,
   WorkflowNodeStatus,
@@ -43,181 +29,26 @@ import {
   WorkflowState,
   WorkflowTransition,
 } from '../models';
-import { ScenarioId } from '../saio-api';
+import { defaultSettings } from './platform';
 import { artifactsFor } from './artifacts';
-import { auditFor } from './audit';
-import { defaultPreferences, notificationsFor } from './notifications';
-import { PlatformData, platformFor } from './platform';
 
 // Fixtures for the simulated backend. Text inside records (project names, rationales)
 // stands in for backend data and is intentionally not translated.
 
-/** An organization member as stored: the address is masked and the project count derived when listed. */
-export type OrganizationMemberRecord = Omit<OrganizationMember, 'email' | 'project_count'> & { email: string };
+export const OPERATOR = { id: 'u-solo', display_name: 'Sam Solo' };
 
-export interface ScenarioData {
-  session: Session;
-  /** Everyone in the organization. Project memberships are in `members`. */
-  organizationMembers: OrganizationMemberRecord[];
-  invitations: Invitation[];
-  projects: Project[];
-  /** Every member of every project, not only the actor's own memberships. */
-  members: ProjectMemberDetail[];
-  repositories: Repository[];
+export interface ProjectData {
+  project: Project;
   approvals: Approval[];
   tasks: Task[];
-  /** Full run records. The list endpoint returns only the summary fields. */
   runs: WorkflowRunDetail[];
-  /** Organization-level agent profiles. */
   agents: AgentProfile[];
-  /** Organization-level workflow definitions. */
   flows: WorkflowDefinition[];
-  /** Organization-level provider connections. Names match `model_policy.provider` on the profiles. */
   providers: Provider[];
-  /** The model registry across providers. */
   models: Model[];
-  /** Every version of every artifact the runs produced, with content. */
   artifacts: ArtifactDetail[];
-  /** The append-only audit log, newest first. */
-  audit: AuditEvent[];
-  /** The actor's own notifications, newest first. */
-  notifications: Notification[];
-  notificationPreferences: NotificationPreference[];
-  /** Budget defaults, tool policy, secret references, plugins and health. */
-  platform: PlatformData;
-}
-
-const TEAM_ORG: Organization = { id: 'org-acme', name: 'Acme Engineering' };
-const SOLO_ORG: Organization = { id: 'org-solo', name: 'Personal workspace' };
-
-function user(id: string, display_name: string, role: Role, organization_id: string): User {
-  return { id, organization_id, display_name, email: `${id}@example.test`, role };
-}
-
-const USERS = {
-  owner: user('u-owner', 'Olivia Owner', 'owner', TEAM_ORG.id),
-  admin: user('u-admin', 'Adam Admin', 'admin', TEAM_ORG.id),
-  seniorDev: user('u-senior', 'Dana Developer', 'developer', TEAM_ORG.id),
-  juniorDev: user('u-junior', 'Jun Developer', 'developer', TEAM_ORG.id),
-  reviewer: user('u-reviewer', 'Rita Reviewer', 'reviewer', TEAM_ORG.id),
-  viewer: user('u-viewer', 'Victor Viewer', 'viewer', TEAM_ORG.id),
-  solo: user('u-solo', 'Sam Solo', 'owner', SOLO_ORG.id),
-};
-
-function repository(project_id: string, name: string, path: string): Repository {
-  return { id: `repo-${name}`, project_id, name, url: `https://git.example.test/${path}`, default_branch: 'main' };
-}
-
-const TEAM_REPOSITORIES: Repository[] = [
-  repository('p-atlas', 'atlas-api', 'acme/atlas-api'),
-  repository('p-atlas', 'atlas-sdk', 'acme/atlas-sdk'),
-  repository('p-beacon', 'beacon-web', 'acme/beacon-web'),
-  repository('p-cobalt', 'cobalt-infra', 'acme/cobalt-infra'),
-];
-const SOLO_REPOSITORIES: Repository[] = [repository('p-solo', 'side-project', 'sam/side-project')];
-
-function project(id: string, name: string, description: string, org: Organization): Project {
-  return {
-    id,
-    organization_id: org.id,
-    name,
-    description,
-    repository_ids: [...TEAM_REPOSITORIES, ...SOLO_REPOSITORIES].filter((r) => r.project_id === id).map((r) => r.id),
-    created_at: '2026-09-01T09:00:00Z',
-  };
-}
-
-const TEAM_PROJECTS: Project[] = [
-  project('p-atlas', 'Atlas API', 'Public REST API.', TEAM_ORG),
-  project('p-beacon', 'Beacon Web', 'Customer web app.', TEAM_ORG),
-  project('p-cobalt', 'Cobalt Infra', 'Deployment tooling.', TEAM_ORG),
-];
-const SOLO_PROJECTS: Project[] = [project('p-solo', 'Side project', 'My own repository.', SOLO_ORG)];
-
-function member(
-  user_id: string,
-  project_id: string,
-  role: ProjectRole,
-  approval_grant_enabled = false,
-): ProjectMember {
-  return { user_id, project_id, role, approval_grant_enabled };
-}
-
-const MEMBERSHIPS: Record<string, ProjectMember[]> = {
-  // Senior developer may approve in Atlas only; the switch is off in Beacon.
-  [USERS.seniorDev.id]: [
-    member(USERS.seniorDev.id, 'p-atlas', 'developer', true),
-    member(USERS.seniorDev.id, 'p-beacon', 'developer', false),
-  ],
-  [USERS.juniorDev.id]: [
-    member(USERS.juniorDev.id, 'p-atlas', 'developer'),
-    member(USERS.juniorDev.id, 'p-beacon', 'developer'),
-  ],
-  [USERS.reviewer.id]: [member(USERS.reviewer.id, 'p-atlas', 'reviewer')],
-  [USERS.viewer.id]: [
-    member(USERS.viewer.id, 'p-atlas', 'viewer'),
-    member(USERS.viewer.id, 'p-beacon', 'viewer'),
-  ],
-};
-
-function detail(m: ProjectMember): ProjectMemberDetail {
-  const known = Object.values(USERS).find((u) => u.id === m.user_id);
-  return { ...m, display_name: known?.display_name ?? m.user_id, organization_role: known?.role ?? m.role };
-}
-
-/** An Owner or Admin reaches the project through the organization, so they hold no project role. */
-function orgWide(u: User, project_id: string): ProjectMemberDetail {
-  return {
-    project_id,
-    user_id: u.id,
-    role: null,
-    approval_grant_enabled: false,
-    display_name: u.display_name,
-    organization_role: u.role,
-  };
-}
-
-// Owners and Admins reach every project, so they are listed on each one.
-const TEAM_MEMBERS: ProjectMemberDetail[] = [
-  ...TEAM_PROJECTS.flatMap((p) => [USERS.owner, USERS.admin].map((u) => orgWide(u, p.id))),
-  ...Object.values(MEMBERSHIPS).flat().map(detail),
-];
-const SOLO_MEMBERS: ProjectMemberDetail[] = [orgWide(USERS.solo, 'p-solo')];
-
-function orgMember(u: User, joined_at: Iso8601): OrganizationMemberRecord {
-  return { user_id: u.id, display_name: u.display_name, email: u.email, role: u.role, joined_at };
-}
-
-const TEAM_ORG_MEMBERS: OrganizationMemberRecord[] = [
-  orgMember(USERS.owner, '2025-01-14T10:00:00Z'),
-  orgMember(USERS.admin, '2025-02-03T09:30:00Z'),
-  orgMember(USERS.seniorDev, '2025-03-18T14:10:00Z'),
-  orgMember(USERS.juniorDev, '2025-06-09T08:45:00Z'),
-  orgMember(USERS.reviewer, '2025-09-22T11:20:00Z'),
-  orgMember(USERS.viewer, '2026-02-11T16:05:00Z'),
-];
-const SOLO_ORG_MEMBERS: OrganizationMemberRecord[] = [orgMember(USERS.solo, '2026-09-01T09:00:00Z')];
-
-/** Invitations are relative to now, so a seed never turns into an expired one while the app is open. */
-function invitation(email: string, role: Role, invited_by: User, ageDays: number): Invitation {
-  const day = 86_400_000;
-  const created = Date.now() - ageDays * day;
-  return {
-    id: `inv-${email.split('@')[0]}`,
-    email,
-    role,
-    invited_by: invited_by.display_name,
-    created_at: new Date(created).toISOString(),
-    expires_at: new Date(created + 7 * day).toISOString(),
-  };
-}
-
-function teamInvitations(): Invitation[] {
-  return [
-    invitation('grace@example.test', 'developer', USERS.owner, 1),
-    invitation('sam.ops@example.test', 'reviewer', USERS.admin, 4),
-    invitation('lee@partner.example', 'viewer', USERS.admin, 5),
-  ];
+  settings: PlatformSettings;
+  history: { action: string; actor_id: string; occurred_at: string }[];
 }
 
 type ApprovalSeed = Pick<
@@ -231,21 +62,17 @@ type ApprovalSeed = Pick<
   | 'affected_resources'
   | 'permission_scope'
   | 'risk_level'
-  | 'persistence'
 > &
   Partial<Approval>;
 
-function approval(org: Organization, seed: ApprovalSeed, minute: number): Approval {
+function approval(seed: ApprovalSeed, minute: number): Approval {
   return {
-    organization_id: org.id,
     requested_by_agent_run_id: `ar-${seed.workflow_run_id}-${seed.requested_by_role}`,
     status: 'pending',
     requested_at: `2026-10-05T09:${String(minute).padStart(2, '0')}:00Z`,
     decided_by_user_id: null,
     decided_at: null,
     decision_reason: null,
-    granted_persistence: null,
-    decision_authority: null,
     ...seed,
   };
 }
@@ -486,7 +313,7 @@ interface RunOptions {
   from?: WorkflowState;
   reason?: string;
   failure?: Omit<WorkflowFailure, 'correlation_id'>;
-  /** Who started the run: a user id, or `null` when the system did. Defaults to the organization's owner. */
+  /** Who started the run: a user id, or `null` when the system did. Defaults to the solo operator. */
   started_by?: string | null;
 }
 
@@ -499,7 +326,6 @@ const TRANSITION_ARTIFACT: Partial<Record<WorkflowState, { node: string; schema:
 };
 
 export function run(
-  org: Organization,
   id: string,
   project_id: string,
   state: WorkflowState,
@@ -510,7 +336,7 @@ export function run(
   if (options.from) steps.push(state);
   const at = (i: number) =>
     new Date(Date.parse(STARTED) + i * 180_000).toISOString().replace('.000Z', 'Z');
-  const owner = org.id === SOLO_ORG.id ? USERS.solo.id : USERS.owner.id;
+  const owner = OPERATOR.id;
   const starter = options.started_by === undefined ? owner : options.started_by;
 
   const transitions: WorkflowTransition[] = steps.map((new_state, i) => {
@@ -594,7 +420,6 @@ export function run(
 
   return {
     id,
-    organization_id: org.id,
     project_id,
     task_id: `t-${id}`,
     workflow_definition_id: 'wf-software-change',
@@ -617,139 +442,34 @@ export function run(
   };
 }
 
-const TEAM_APPROVALS: Approval[] = [
-  approval(TEAM_ORG, {
-    id: 'ap-1', project_id: 'p-atlas', workflow_run_id: 'r-1', operation: 'schema_migration',
-    requested_by_role: 'worker',
-    rationale: 'Add a nullable refresh_token_family column to the sessions table.',
-    affected_resources: ['db/migrations/0042_refresh_token_family.py', 'table: sessions'],
-    permission_scope: 'database.migration_execution on development', risk_level: 'high',
-    persistence: 'one_time',
-  }, 10),
-  approval(TEAM_ORG, {
-    id: 'ap-2', project_id: 'p-atlas', workflow_run_id: 'r-2', operation: 'dependency_install',
-    requested_by_role: 'worker',
-    rationale: 'The plan needs a JWT library that the project does not use yet.',
-    affected_resources: ['pyproject.toml', 'uv.lock'],
-    permission_scope: 'network.allowlist: package registry', risk_level: 'medium',
-    persistence: 'one_time',
-  }, 12),
-  approval(TEAM_ORG, {
-    id: 'ap-3', project_id: 'p-atlas', workflow_run_id: 'r-5', operation: 'push',
-    requested_by_role: 'integrator',
-    rationale: 'Validated candidate branch is ready to be pushed for review.',
-    affected_resources: ['branch: task/t-r-5'],
-    permission_scope: 'git.push on task/*', risk_level: 'low', persistence: 'persistent',
-  }, 14),
-  approval(TEAM_ORG, {
-    id: 'ap-4', project_id: 'p-beacon', workflow_run_id: 'r-3', operation: 'file_deletion',
-    requested_by_role: 'worker',
-    rationale: 'Remove the legacy checkout module replaced by the new flow.',
-    affected_resources: ['src/checkout/legacy/**', '14 files'],
-    permission_scope: 'filesystem.delete on src/checkout/legacy', risk_level: 'critical',
-    persistence: 'one_time',
-  }, 16),
-  approval(TEAM_ORG, {
-    id: 'ap-5', project_id: 'p-beacon', workflow_run_id: 'r-3', operation: 'network_access',
-    requested_by_role: 'explorer',
-    rationale: 'Read the payment provider API reference to check the new flow.',
-    affected_resources: ['docs.payments.example.test'],
-    permission_scope: 'network.allowlist: documentation domain', risk_level: 'low',
-    persistence: 'persistent',
-  }, 18),
-  approval(TEAM_ORG, {
-    id: 'ap-6', project_id: 'p-cobalt', workflow_run_id: 'r-4', operation: 'deployment',
-    requested_by_role: 'orchestrator',
-    rationale: 'Roll the updated deployment scripts out to the staging environment.',
-    affected_resources: ['environment: staging'],
-    permission_scope: 'deployment.execute on staging', risk_level: 'critical',
-    persistence: 'one_time',
-  }, 20),
-  approval(TEAM_ORG, {
-    id: 'ap-7', project_id: 'p-atlas', workflow_run_id: 'r-5', operation: 'commit',
-    requested_by_role: 'integrator',
-    rationale: 'Commit the integrated changes after tests passed.',
-    affected_resources: ['branch: task/t-r-5'],
-    permission_scope: 'git.commit on task/*', risk_level: 'low', persistence: 'one_time',
-    status: 'approved', decided_by_user_id: USERS.admin.id,
-    decided_at: '2026-10-05T09:05:00Z', decision_reason: null, granted_persistence: 'one_time',
-    decision_authority: { organization_role: 'admin', project_role: null, permissions: ['approval.grant'] },
-  }, 2),
-];
-
-const TEAM_RUNS: WorkflowRunDetail[] = [
-  run(TEAM_ORG, 'r-1', 'p-atlas', 'AWAITING_APPROVAL'),
-  // Started by the senior developer: with the approval switch on, they still cannot approve their own gate (ap-2).
-  run(TEAM_ORG, 'r-2', 'p-atlas', 'AWAITING_APPROVAL', { started_by: USERS.seniorDev.id }),
-  run(TEAM_ORG, 'r-3', 'p-beacon', 'AWAITING_APPROVAL'),
-  run(TEAM_ORG, 'r-4', 'p-cobalt', 'AWAITING_APPROVAL'),
-  run(TEAM_ORG, 'r-5', 'p-atlas', 'AWAITING_APPROVAL'),
-  run(TEAM_ORG, 'r-6', 'p-atlas', 'IMPLEMENTING'),
-  run(TEAM_ORG, 'r-7', 'p-beacon', 'BLOCKED', {
-    from: 'IMPLEMENTING',
-    reason: 'Provider authentication is required.',
-    failure: {
-      category: 'AUTHENTICATION_ERROR',
-      summary: 'The worker could not authenticate with its provider connection.',
-      retryable: true,
-      node_id: 'worker_a',
-    },
-  }),
-  run(TEAM_ORG, 'r-8', 'p-atlas', 'AWAITING_USER_DECISION', {
-    from: 'TESTING',
-    reason: 'Test cycle limit reached (3 of 3).',
-    failure: {
-      category: 'TEST_FAILURE',
-      summary: '2 deterministic tests still fail after 3 targeted rework cycles.',
-      retryable: false,
-      node_id: 'tests',
-    },
-  }),
-  // Started by the system (a scheduled run), so nobody is its starter.
-  run(TEAM_ORG, 'r-9', 'p-cobalt', 'COMPLETED', { started_by: null }),
-  run(TEAM_ORG, 'r-10', 'p-beacon', 'FAILED', {
-    from: 'INTEGRATING',
-    reason: 'The worker branches do not merge cleanly.',
-    failure: {
-      category: 'MERGE_CONFLICT',
-      summary: 'Conflict in src/checkout/cart.ts between the two worker branches.',
-      retryable: false,
-      node_id: 'integrate',
-    },
-  }),
-  run(TEAM_ORG, 'r-11', 'p-cobalt', 'PAUSED', { from: 'IMPLEMENTING', reason: 'Paused by user.' }),
-];
-
 const SOLO_APPROVALS: Approval[] = [
-  approval(SOLO_ORG, {
+  approval({
     id: 'ap-s1', project_id: 'p-solo', workflow_run_id: 'r-s1', operation: 'implementation',
     requested_by_role: 'planner',
     rationale: 'Approve the plan to add rate limiting to the public endpoints.',
     affected_resources: ['src/api/**', 'tests/api/**'],
     permission_scope: 'filesystem.write on src/api, tests/api', risk_level: 'medium',
-    persistence: 'one_time',
   }, 10),
-  approval(SOLO_ORG, {
+  approval({
     id: 'ap-s2', project_id: 'p-solo', workflow_run_id: 'r-s2', operation: 'dependency_install',
     requested_by_role: 'worker',
     rationale: 'Install a linting plugin required by the new rule set.',
     affected_resources: ['package.json', 'pnpm-lock.yaml'],
     permission_scope: 'network.allowlist: package registry', risk_level: 'medium',
-    persistence: 'one_time',
   }, 12),
-  approval(SOLO_ORG, {
+  approval({
     id: 'ap-s3', project_id: 'p-solo', workflow_run_id: 'r-s2', operation: 'high_risk_command',
     requested_by_role: 'worker',
     rationale: 'Run the database reset script against the disposable test database.',
     affected_resources: ['database: test'],
-    permission_scope: 'database.destructive on test', risk_level: 'high', persistence: 'one_time',
+    permission_scope: 'database.destructive on test', risk_level: 'high',
   }, 14),
 ];
 const SOLO_RUNS: WorkflowRunDetail[] = [
-  run(SOLO_ORG, 'r-s1', 'p-solo', 'AWAITING_APPROVAL'),
-  run(SOLO_ORG, 'r-s2', 'p-solo', 'AWAITING_APPROVAL'),
-  run(SOLO_ORG, 'r-s3', 'p-solo', 'TESTING'),
-  run(SOLO_ORG, 'r-s4', 'p-solo', 'COMPLETED'),
+  run('r-s1', 'p-solo', 'AWAITING_APPROVAL'),
+  run('r-s2', 'p-solo', 'AWAITING_APPROVAL'),
+  run('r-s3', 'p-solo', 'TESTING'),
+  run('r-s4', 'p-solo', 'COMPLETED'),
 ];
 
 type TaskSeed = Pick<Task, 'id' | 'project_id' | 'title'> & Partial<Task>;
@@ -781,88 +501,6 @@ function from(source: string, external_id: string, url: string): Partial<Task> {
 
 // Ids `t-r-*` match the `task_id` the runs above point to. Runs that are active keep their
 // task `in_progress`; a task blocked by an unfinished task is `blocked`.
-const TEAM_TASKS: Task[] = [
-  task({
-    id: 't-r-1', project_id: 'p-atlas', title: 'Track refresh token families on sessions',
-    ...from('github', '#482', 'https://github.example.test/acme/atlas/issues/482'),
-    status: 'in_progress', priority: 'high', labels: ['security', 'auth'],
-    description: 'Detect refresh token reuse by tracking the family each token belongs to.',
-    acceptance_criteria: ['A reused refresh token revokes its whole family', 'Existing sessions keep working'],
-    related_tasks: ['t-r-5'],
-  }),
-  task({
-    id: 't-r-2', project_id: 'p-atlas', title: 'Replace the hand-rolled JWT parsing',
-    ...from('jira', 'ATLAS-117', 'https://jira.example.test/browse/ATLAS-117'),
-    status: 'in_progress', labels: ['security'],
-    acceptance_criteria: ['Tokens are verified with a maintained library', 'Expired tokens are rejected'],
-  }),
-  task({
-    id: 't-r-3', project_id: 'p-beacon', title: 'Replace the legacy checkout flow',
-    ...from('linear', 'BCN-31', 'https://linear.example.test/acme/issue/BCN-31'),
-    status: 'in_progress', priority: 'high', labels: ['checkout'],
-    description: 'Move customers to the new checkout and delete the old module.',
-    acceptance_criteria: ['The new flow covers every payment method', 'The legacy module is removed'],
-  }),
-  task({
-    id: 't-r-4', project_id: 'p-cobalt', title: 'Update the staging deployment scripts',
-    ...from('gitlab', '#58', 'https://gitlab.example.test/acme/cobalt/-/issues/58'),
-    status: 'in_progress', priority: 'high', labels: ['deploy'],
-  }),
-  task({
-    id: 't-r-5', project_id: 'p-atlas', title: 'Add rate limiting to the public API',
-    status: 'in_progress', priority: 'high', labels: ['api', 'security', 'reliability'],
-    description: 'Limit requests per API key so one client cannot starve the others.',
-    acceptance_criteria: ['Limits apply per API key', 'Over-limit calls return 429 with Retry-After'],
-    related_tasks: ['t-r-1'],
-  }),
-  task({ id: 't-r-6', project_id: 'p-atlas', title: 'Paginate the orders endpoint', status: 'in_progress', labels: ['api'] }),
-  task({
-    id: 't-r-7', project_id: 'p-beacon', title: 'Fix flaky checkout test',
-    ...from('github', '#274', 'https://github.example.test/acme/beacon/issues/274'),
-    status: 'blocked', labels: ['testing'], blocked_by: ['t-b-1'],
-  }),
-  task({
-    id: 't-r-8', project_id: 'p-atlas', title: 'Stabilize the order export tests',
-    status: 'in_progress', priority: 'high', labels: ['testing'],
-  }),
-  task({
-    id: 't-r-9', project_id: 'p-cobalt', title: 'Move builds to the new runner image',
-    ...from('markdown', 'docs/tasks/runner-image.md', 'https://git.example.test/acme/cobalt/blob/main/docs/tasks/runner-image.md'),
-    status: 'done', priority: 'low',
-  }),
-  task({
-    id: 't-r-10', project_id: 'p-beacon', title: 'Merge cart and wishlist state',
-    ...from('jira', 'BCN-44', 'https://jira.example.test/browse/BCN-44'),
-    status: 'in_progress', labels: ['frontend'],
-  }),
-  task({ id: 't-r-11', project_id: 'p-cobalt', title: 'Parallelize the image publish step', status: 'in_progress', priority: 'low' }),
-  task({
-    id: 't-a-1', project_id: 'p-atlas', title: 'Migrate the session store to Redis',
-    priority: 'high', labels: ['infra'], dependencies: ['t-r-1'],
-    description: 'Sessions move out of the database so API nodes stay stateless.',
-    acceptance_criteria: ['No session is lost during the cutover', 'The database table is dropped'],
-  }),
-  task({
-    id: 't-a-2', project_id: 'p-atlas', title: 'Document the rate limit headers',
-    status: 'blocked', priority: 'low', labels: ['docs'], blocked_by: ['t-r-5'],
-  }),
-  task({
-    id: 't-a-3', project_id: 'p-atlas', title: 'Remove the deprecated v1 orders route',
-    ...from('github', '#501', 'https://github.example.test/acme/atlas/issues/501'),
-    status: 'done', priority: 'low',
-  }),
-  task({
-    id: 't-b-1', project_id: 'p-beacon', title: 'Rotate the provider credentials used by CI',
-    priority: 'high', labels: ['ci'],
-  }),
-  task({
-    id: 't-b-2', project_id: 'p-beacon', title: 'Upgrade Angular to the latest minor',
-    ...from('linear', 'BCN-52', 'https://linear.example.test/acme/issue/BCN-52'),
-    priority: 'low', labels: ['frontend'],
-  }),
-  task({ id: 't-c-1', project_id: 'p-cobalt', title: 'Add a deployment dry-run mode', labels: ['deploy'] }),
-];
-
 const SOLO_TASKS: Task[] = [
   task({
     id: 't-r-s1', project_id: 'p-solo', title: 'Add rate limiting to the public endpoints',
@@ -924,7 +562,6 @@ interface ProfileSeed extends Pick<AgentProfile, 'id' | 'name' | 'role' | 'descr
   limits?: Partial<AgentLimits>;
   custom?: string;
   disabled?: boolean;
-  overrides?: AgentProjectOverride[];
 }
 
 /** One profile with a version history: created, then edited each version. A disabled profile ends on `disabled`. */
@@ -950,15 +587,10 @@ function profile(seed: ProfileSeed, actor: string): AgentProfile {
     output_schema: seed.schema,
     updated_at: versions[versions.length - 1].created_at,
     versions,
-    project_overrides: seed.overrides ?? [],
   };
 }
 
-/**
- * Ids match the `agent_profile_id` the runs above point to. `projectId` receives the one
- * project override so it always names a project that exists in the scenario.
- */
-function agentProfiles(projectId: string, actor: string): AgentProfile[] {
+function agentProfiles(actor: string): AgentProfile[] {
   const seeds: ProfileSeed[] = [
     { id: 'manager-triage', name: 'Manager triage', role: 'manager', version: 4, permissions: READ_ONLY,
       description: 'Reads the task, finds dependencies and blockers and estimates complexity.',
@@ -974,8 +606,7 @@ function agentProfiles(projectId: string, actor: string): AgentProfile[] {
       provider: ANTHROPIC.provider, model: 'claude-opus', schema: 'TaskContext.v1', limits: { max_turns: 10 } },
     { id: 'planner-structured', name: 'Planner', role: 'planner', version: 5, permissions: READ_ONLY,
       description: 'Produces an execution plan with risks, validation and an execution graph.',
-      provider: ANTHROPIC.provider, model: 'claude-opus', fallbacks: ['claude-sonnet'], schema: 'ExecutionPlan.v1',
-      overrides: [{ project_id: projectId, summary: 'Requires the migration checklist in every plan.' }] },
+      provider: ANTHROPIC.provider, model: 'claude-opus', fallbacks: ['claude-sonnet'], schema: 'ExecutionPlan.v1' },
     { id: 'worker-impl', name: 'Worker', role: 'worker', version: 7, permissions: WORKER_ACCESS,
       description: 'Implements one plan node in an isolated workspace.',
       ...SUBSCRIPTION_POLICY, model: 'claude-opus', schema: 'WorkerReport.v1', limits: { max_instances: 4 } },
@@ -1072,7 +703,7 @@ function workflowDefinitions(actor: string, withData = true): WorkflowDefinition
         flowNode('planner', 'agent', 'planner-structured', ['synthesizer']),
         flowNode('plan_approval', 'human_approval', null, ['planner'], {
           approval_required: true,
-          config: { approvers: ['owner', 'admin', 'reviewer'], expiry_hours: 24 },
+          config: { expiry_hours: 24 },
         }),
         flowNode('worker', 'agent', 'worker-impl', ['plan_approval'], {
           spawn: { policy: 'per_plan_item', min_instances: 1, max_instances: 4, concurrency_cap: 4 },
@@ -1129,20 +760,20 @@ type Diagnostics = Provider['diagnostics'];
 const API_DIAGNOSTICS: Diagnostics = { installed: 'not_applicable', authenticated: 'pass', reachable: 'pass', quota_ok: 'pass' };
 const CLIENT_DIAGNOSTICS: Diagnostics = { installed: 'pass', authenticated: 'pass', reachable: 'pass', quota_ok: 'pass' };
 
-/** One connection per adapter boundary in architecture.md#providers-and-models. */
-function providers(): Provider[] {
+/** Scripted provider connections and their diagnostic results. */
+export function exampleProviders(): Provider[] {
   return [
     { id: 'openai', name: OPENAI.provider, kind: 'api', auth_method: OPENAI.auth_method, status: 'authenticated',
-      enabled: true, secret_ref: 'secret://providers/openai/default', last_checked_at: '2026-10-07T08:12:00Z',
+      enabled: true, last_checked_at: '2026-10-07T08:12:00Z',
       diagnostics: API_DIAGNOSTICS },
     { id: 'anthropic', name: ANTHROPIC.provider, kind: 'api', auth_method: ANTHROPIC.auth_method, status: 'rate_limited',
-      enabled: true, secret_ref: 'secret://providers/anthropic/default', last_checked_at: '2026-10-07T08:24:00Z',
+      enabled: true, last_checked_at: '2026-10-07T08:24:00Z',
       diagnostics: { ...API_DIAGNOSTICS, quota_ok: 'fail' } },
     { id: 'codex', name: 'Codex (subscription)', kind: 'native_client', auth_method: 'NATIVE_SUBSCRIPTION',
-      status: 'misconfigured', enabled: true, secret_ref: null, last_checked_at: '2026-10-07T07:58:00Z',
+      status: 'misconfigured', enabled: true, last_checked_at: '2026-10-07T07:58:00Z',
       diagnostics: { installed: 'pass', authenticated: 'fail', reachable: 'unknown', quota_ok: 'unknown' } },
     { id: 'claude-code', name: SUBSCRIPTION.provider, kind: 'native_client', auth_method: SUBSCRIPTION.auth_method,
-      status: 'available', enabled: true, secret_ref: null, last_checked_at: '2026-10-07T08:20:00Z',
+      status: 'available', enabled: true, last_checked_at: '2026-10-07T08:20:00Z',
       diagnostics: CLIENT_DIAGNOSTICS },
   ];
 }
@@ -1174,98 +805,67 @@ function models(): Model[] {
   ];
 }
 
-function userNames(): Record<string, string> {
-  return Object.fromEntries(Object.values(USERS).map((u) => [u.id, u.display_name]));
-}
-
-function team(actor: User): ScenarioData {
-  const runs = structuredClone(TEAM_RUNS);
-  const approvals = structuredClone(TEAM_APPROVALS);
-  const agents = agentProfiles('p-beacon', USERS.admin.display_name);
-  const members = structuredClone(TEAM_MEMBERS);
-  const allProviders = providers();
+export function newProjectData(project: Project): ProjectData {
   return {
-    session: { user: actor, organization: TEAM_ORG, memberships: MEMBERSHIPS[actor.id] ?? [] },
-    organizationMembers: structuredClone(TEAM_ORG_MEMBERS),
-    invitations: teamInvitations(),
-    projects: structuredClone(TEAM_PROJECTS),
-    members,
-    repositories: structuredClone(TEAM_REPOSITORIES),
-    approvals,
-    tasks: structuredClone(TEAM_TASKS),
-    runs,
-    agents,
-    flows: workflowDefinitions(USERS.admin.display_name),
-    providers: allProviders,
+    project, tasks: [], runs: [], approvals: [], artifacts: [], agents: [], flows: [],
+    providers: exampleProviders().map((provider) => ({
+      ...provider,
+      enabled: false,
+      status: 'configured',
+      last_checked_at: null,
+      diagnostics: { installed: 'unknown', authenticated: 'unknown', reachable: 'unknown', quota_ok: 'unknown' },
+    })),
     models: models(),
-    artifacts: artifactsFor(runs),
-    audit: auditFor({
-      organizationId: TEAM_ORG.id,
-      runs,
-      approvals,
-      agents,
-      members,
-      names: userNames(),
-      admin: { id: USERS.admin.id, label: USERS.admin.display_name },
-    }),
-    notifications: notificationsFor({ organizationId: TEAM_ORG.id, runs, approvals, providers: allProviders }),
-    notificationPreferences: defaultPreferences(),
-    platform: platformFor(allProviders, true),
+    settings: defaultSettings(),
+    history: [],
   };
 }
 
-function solo(withData: boolean): ScenarioData {
-  const runs = withData ? structuredClone(SOLO_RUNS) : [];
-  const approvals = withData ? structuredClone(SOLO_APPROVALS) : [];
-  const agents = withData ? agentProfiles('p-solo', USERS.solo.display_name) : [];
-  const members = structuredClone(SOLO_MEMBERS);
-  const soloProviders = withData ? providers() : [];
-  return {
-    session: { user: USERS.solo, organization: SOLO_ORG, memberships: [] },
-    organizationMembers: structuredClone(SOLO_ORG_MEMBERS),
-    invitations: [],
-    projects: structuredClone(SOLO_PROJECTS),
-    members,
-    repositories: structuredClone(SOLO_REPOSITORIES),
-    approvals,
-    tasks: withData ? structuredClone(SOLO_TASKS) : [],
-    runs,
-    agents,
-    flows: workflowDefinitions(USERS.solo.display_name, withData),
-    providers: soloProviders,
-    models: withData ? models() : [],
-    artifacts: artifactsFor(runs),
-    audit: auditFor({
-      organizationId: SOLO_ORG.id,
-      runs,
-      approvals,
-      agents,
-      members,
-      names: userNames(),
-      admin: { id: USERS.solo.id, label: USERS.solo.display_name },
+export function exampleProjects(): ProjectData[] {
+  const created_at = '2026-10-05T08:30:00Z';
+  const solo = newProjectData({
+    id: 'p-solo', name: 'Side project', description: 'Personal software project.',
+    repository_path: 'C:/Projects/side-project', created_at,
+  });
+  const beacon = newProjectData({
+    id: 'p-beacon', name: 'Beacon', description: 'Checkout and payment application.',
+    repository_path: 'C:/Projects/beacon', created_at,
+  });
+  solo.tasks = structuredClone(SOLO_TASKS);
+  solo.runs = structuredClone(SOLO_RUNS);
+  solo.approvals = structuredClone(SOLO_APPROVALS);
+  solo.artifacts = artifactsFor(solo.runs);
+  beacon.tasks = [
+    task({ id: 't-beacon', project_id: beacon.project.id, title: 'Improve the checkout flow' }),
+    task({
+      id: 't-r-1', project_id: beacon.project.id, title: 'Track refresh token families on sessions',
+      ...from('github', '#482', 'https://github.example.test/dev/beacon/issues/482'),
+      status: 'in_progress', priority: 'high', labels: ['security', 'auth'],
+      description: 'Detect refresh token reuse by tracking the family each token belongs to.',
+      acceptance_criteria: ['A reused refresh token revokes its whole family', 'Existing sessions keep working'],
+      related_tasks: ['t-r-5'],
     }),
-    notifications: notificationsFor({ organizationId: SOLO_ORG.id, runs, approvals, providers: soloProviders }),
-    notificationPreferences: defaultPreferences(),
-    platform: platformFor(soloProviders, withData),
-  };
-}
-
-/** Fresh, mutable data for a scenario. `loading` and `error` reuse `solo` data. */
-export function buildScenario(id: ScenarioId): ScenarioData {
-  switch (id) {
-    case 'team-admin':
-      return team(USERS.admin);
-    case 'team-developer-approver':
-      return team(USERS.seniorDev);
-    case 'team-developer':
-      return team(USERS.juniorDev);
-    case 'team-reviewer':
-      return team(USERS.reviewer);
-    case 'team-viewer':
-      return team(USERS.viewer);
-    case 'empty':
-      return solo(false);
-    default:
-      return solo(true);
+    task({
+      id: 't-r-5', project_id: beacon.project.id, title: 'Add rate limiting to the public API',
+      status: 'in_progress', priority: 'high', labels: ['api', 'security', 'reliability'],
+      description: 'Limit requests per API key so one client cannot starve the others.',
+      acceptance_criteria: ['Limits apply per API key', 'Over-limit calls return 429 with Retry-After'],
+      related_tasks: ['t-r-1'],
+    }),
+  ];
+  beacon.runs = [run('r-1', beacon.project.id, 'AWAITING_APPROVAL')];
+  beacon.approvals = [approval({
+    id: 'ap-b1', project_id: beacon.project.id, workflow_run_id: 'r-1', operation: 'implementation',
+    requested_by_role: 'planner', rationale: 'Approve the implementation plan for refresh token tracking.',
+    affected_resources: ['src/auth/**', 'tests/auth/**'],
+    permission_scope: 'filesystem.write on src/auth, tests/auth', risk_level: 'medium',
+  }, 10)];
+  beacon.artifacts = artifactsFor(beacon.runs);
+  for (const data of [solo, beacon]) {
+    data.agents = agentProfiles(OPERATOR.display_name);
+    data.flows = workflowDefinitions(OPERATOR.display_name);
+    data.providers = exampleProviders();
   }
+  beacon.settings.budget.max_cost_per_task = 15;
+  return [solo, beacon];
 }

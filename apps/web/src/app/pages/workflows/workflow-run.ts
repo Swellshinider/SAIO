@@ -1,5 +1,5 @@
 import { LiveAnnouncer } from '@angular/cdk/a11y';
-import { Component, ResourceStatus, computed, inject, input, resource, signal } from '@angular/core';
+import { Component, computed, inject, input, linkedSignal, resource } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { RouterLink } from '@angular/router';
 import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
@@ -10,8 +10,8 @@ import {
   WorkflowRunCommand,
   asApiError,
 } from '../../core/models';
-import { hasPermission } from '../../core/permissions';
 import { SaioApi } from '../../core/saio-api';
+import { RunApprovals } from '../approvals/approvals';
 import { AgentDetails } from './agent-details/agent-details';
 import { contextLevel, contextPercent } from './context-usage';
 import { stateTone } from './state-tone';
@@ -19,19 +19,17 @@ import { WorkflowDiagram } from './workflow-diagram/workflow-diagram';
 
 type ViewState = 'loading' | 'error' | 'ready';
 
-/** Resource statuses that hold a value (a reload keeps showing the previous one). */
-const LOADED: readonly ResourceStatus[] = ['resolved', 'reloading', 'local'];
-
 /** States in which the run stopped and the reason is worth surfacing next to the title. */
 const STOPPED: readonly string[] = ['BLOCKED', 'AWAITING_USER_DECISION', 'FAILED'];
 
 @Component({
   selector: 'saio-workflow-run',
-  imports: [AgentDetails, RouterLink, TranslocoPipe, WorkflowDiagram],
+  imports: [AgentDetails, RouterLink, RunApprovals, TranslocoPipe, WorkflowDiagram],
   templateUrl: './workflow-run.html',
   styleUrl: './workflow-run.scss',
 })
 export class WorkflowRunPage {
+  readonly projectId = input.required<string>();
   /** Bound from the `:id` route parameter. */
   readonly id = input.required<string>();
 
@@ -43,34 +41,30 @@ export class WorkflowRunPage {
   protected readonly simulated = this.api.simulation !== null;
   protected readonly tone = stateTone;
 
-  private readonly session = resource({ loader: () => this.api.getSession() });
-  private readonly projects = resource({ loader: () => this.api.listProjects() });
+  private readonly scope = computed(() => ({ projectId: this.projectId(), id: this.id() }));
+  protected readonly runPath = computed(() => ['/projects', this.projectId(), 'workflows', this.id()]);
   private readonly run = resource({
-    params: () => this.id(),
-    loader: ({ params }) => this.api.getWorkflowRun(params),
+    params: this.scope,
+    loader: ({ params }) => this.api.getWorkflowRun(params.projectId, params.id),
   });
-  private readonly sources = [this.session, this.projects, this.run];
+  protected readonly artifacts = resource({
+    params: this.scope,
+    loader: ({ params }) => this.api.listArtifacts(params.projectId, params.id),
+  });
 
   protected readonly state = computed<ViewState>(() => {
-    if (this.sources.some((s) => s.status() === 'error')) return 'error';
-    return this.sources.every((s) => LOADED.includes(s.status())) ? 'ready' : 'loading';
+    if (this.run.status() === 'error') return 'error';
+    return this.run.hasValue() ? 'ready' : 'loading';
   });
 
-  protected readonly loadError = computed(() => {
-    const failed = this.sources.find((s) => s.status() === 'error');
-    return failed ? asApiError(failed.error()) : null;
-  });
+  protected readonly loadError = computed(() => asApiError(this.run.error()));
+  protected readonly artifactError = computed(() => asApiError(this.artifacts.error()));
 
   /** Only read when `state()` is `ready`. */
   protected readonly detail = computed(() => this.run.value());
 
-  protected readonly projectName = computed(() => {
-    const projectId = this.detail()?.project_id;
-    return this.projects.value()?.find((p) => p.id === projectId)?.name ?? projectId ?? '';
-  });
-
   /** `undefined` until the user picks a node (or clears the selection with `null`). */
-  protected readonly picked = signal<string | null | undefined>(undefined);
+  protected readonly picked = linkedSignal({ source: this.scope, computation: (): string | null | undefined => undefined });
 
   /** The node whose details show: the user's pick, else the one that is working right now. */
   protected readonly selectedId = computed(() => {
@@ -127,21 +121,13 @@ export class WorkflowRunPage {
     return run !== undefined && TERMINAL_STATES.includes(run.state);
   });
 
-  // UI gating only. The backend checks authority again on every command.
-  protected readonly canExecute = computed(() => this.allowed('workflow.execute'));
-  protected readonly canCancel = computed(() => this.allowed('workflow.cancel'));
+  protected readonly busy = linkedSignal({ source: this.scope, computation: () => false });
+  protected readonly confirmingCancel = linkedSignal({ source: this.scope, computation: () => false });
+  protected readonly outcome = linkedSignal({ source: this.scope, computation: (): WorkflowRunCommand | null => null });
+  protected readonly actionError = linkedSignal({ source: this.scope, computation: (): ApiError | null => null });
 
-  protected readonly busy = signal(false);
-  protected readonly confirmingCancel = signal(false);
-  protected readonly outcome = signal<WorkflowRunCommand | null>(null);
-  protected readonly actionError = signal<ApiError | null>(null);
-
-  protected retry(): void {
-    this.sources.filter((s) => s.status() === 'error').forEach((s) => s.reload());
-  }
-
-  protected isSelf(userId: string): boolean {
-    return this.session.hasValue() && this.session.value().user.id === userId;
+  protected reload(): void {
+    this.run.reload();
   }
 
   protected formatDate(iso: string): string {
@@ -159,36 +145,30 @@ export class WorkflowRunPage {
   }
 
   protected async control(command: WorkflowRunCommand): Promise<void> {
+    if (this.busy()) return;
+    const scope = this.scope();
     this.busy.set(true);
     this.actionError.set(null);
     try {
-      this.run.set(await this.api.controlWorkflowRun(this.id(), command));
+      const updated = await this.api.controlWorkflowRun(scope.projectId, scope.id, command);
+      if (this.scope() !== scope) return;
+      this.run.set(updated);
       this.confirmingCancel.set(false);
       this.outcome.set(command);
       if (this.simulated) {
         this.announcer.announce(this.transloco.translate(`workflows.simulated.${command}`));
       }
     } catch (error) {
+      if (this.scope() !== scope) return;
       const apiError: ApiError = asApiError(error) ?? {
         code: 'INTERNAL_ERROR',
         correlation_id: '-',
         retryable: false,
       };
       this.actionError.set(apiError);
-      // The run is stale when someone else changed it or access was lost.
       if (apiError.code === 'CONFLICT' || apiError.code === 'NOT_FOUND') this.run.reload();
     } finally {
-      this.busy.set(false);
+      if (this.scope() === scope) this.busy.set(false);
     }
-  }
-
-  protected readonly canAudit = computed(() => {
-    const run = this.detail();
-    return this.session.hasValue() && run !== undefined && hasPermission(this.session.value(), 'audit.read', run.project_id);
-  });
-
-  private allowed(permission: 'workflow.execute' | 'workflow.cancel'): boolean {
-    const run = this.detail();
-    return this.session.hasValue() && run !== undefined && hasPermission(this.session.value(), permission, run.project_id);
   }
 }

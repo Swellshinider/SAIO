@@ -9,9 +9,8 @@ import {
   FlowMode,
   FlowNode,
   FlowSettings,
-  ORG_CONCURRENCY_CAP,
+  PROJECT_CONCURRENCY_CAP,
   READ_ONLY_ROLES,
-  Role,
   SPAWN_POLICIES,
   SpawnPolicy,
   WorkflowDefinitionInput,
@@ -23,8 +22,6 @@ type Tab = 'node' | 'flow';
 
 /** The confirmation a person types to let a read-only role write. */
 export const OVERRIDE_WORD = 'OVERRIDE';
-
-const APPROVER_ROLES: readonly Role[] = ['owner', 'admin', 'reviewer', 'developer'];
 
 const lines = (text: string): string[] =>
   text
@@ -61,8 +58,7 @@ export class FlowInspector {
   protected readonly policies = SPAWN_POLICIES;
   protected readonly failureActions = FAILURE_ACTIONS;
   protected readonly modes = FLOW_MODES;
-  protected readonly approverRoles = APPROVER_ROLES;
-  protected readonly orgCap = ORG_CONCURRENCY_CAP;
+  protected readonly projectCap = PROJECT_CONCURRENCY_CAP;
   protected readonly overrideWord = OVERRIDE_WORD;
   protected readonly letter = instanceLetter;
 
@@ -177,12 +173,6 @@ export class FlowInspector {
 
   protected revokeOverride(node: FlowNode): void {
     this.patchNode.emit({ id: node.id, patch: { write_override: false } });
-  }
-
-  protected toggleApprover(node: FlowNode, role: Role, on: boolean): void {
-    const current = node.config.approvers ?? [];
-    const approvers = on ? [...new Set([...current, role])] : current.filter((r) => r !== role);
-    this.patchNode.emit({ id: node.id, patch: { config: { ...node.config, approvers } } });
   }
 
   protected setExpiry(node: FlowNode, hours: number): void {

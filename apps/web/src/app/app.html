@@ -5,14 +5,6 @@
       {{ 'simulation.description' | transloco }}
     </p>
     <div class="simulation__controls">
-      @if (session.value(); as s) {
-        <span class="simulation__actor">
-          {{
-            'shell.signedInAs'
-              | transloco: { name: s.user.display_name, role: 'roles.' + s.user.role | transloco }
-          }}
-        </span>
-      }
       <label for="scenario-select">{{ 'simulation.scenario' | transloco }}</label>
       <select id="scenario-select" (change)="selectScenario($event)">
         @for (scenario of sim.scenarios; track scenario) {
@@ -26,7 +18,7 @@
 }
 
 <div class="body">
-  <saio-sidebar />
+  <saio-sidebar [projectId]="projectId()" />
   <main class="content">
     <div class="content__inner">
       <router-outlet />

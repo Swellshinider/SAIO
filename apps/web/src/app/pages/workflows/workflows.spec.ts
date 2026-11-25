@@ -1,16 +1,17 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
-import { ScenarioId } from '../../core/saio-api';
+import { SaioApi, ScenarioId } from '../../core/saio-api';
 import { provideTestTransloco } from '../../../testing/transloco';
 import { button, provideMockApi, root, text, until } from '../../../testing/page';
 import { Workflows } from './workflows';
 
-function setup(scenario: ScenarioId): ComponentFixture<Workflows> {
+function setup(scenario: ScenarioId, projectId = 'p-solo'): ComponentFixture<Workflows> {
   TestBed.configureTestingModule({
     imports: [Workflows],
     providers: [provideRouter([]), provideTestTransloco(), provideMockApi(scenario)],
   });
   const fixture = TestBed.createComponent(Workflows);
+  fixture.componentRef.setInput('projectId', projectId);
   fixture.detectChanges();
   return fixture;
 }
@@ -26,8 +27,12 @@ describe('Workflows page', () => {
     expect(cards(fixture).length).toBe(0);
   });
 
-  it('shows the empty state', async () => {
-    const fixture = setup('empty');
+  it('shows the empty state for a new project', async () => {
+    const fixture = setup('solo');
+    const project = await TestBed.inject(SaioApi).createProject({
+      name: 'New project', description: '', repository_path: 'C:/Projects/new',
+    });
+    fixture.componentRef.setInput('projectId', project.id);
     await until(fixture, () => expect(text(fixture)).toContain('No workflow runs'));
   });
 
@@ -47,15 +52,16 @@ describe('Workflows page', () => {
     expect(finished?.querySelectorAll('article').length).toBe(1);
     expect(finished?.textContent).toContain('Completed');
     const hrefs = [...root(fixture).querySelectorAll('article a')].map((a) => a.getAttribute('href'));
-    expect(hrefs).toContain('/workflows/r-s3');
+    expect(hrefs).toContain('/projects/p-solo/workflows/r-s3');
   });
 
-  it('lists every run to an admin and only readable projects to a reviewer', async () => {
-    const admin = setup('team-admin');
-    await until(admin, () => expect(cards(admin).length).toBe(11));
-    TestBed.resetTestingModule();
-    const reviewer = setup('team-reviewer');
-    await until(reviewer, () => expect(cards(reviewer).length).toBe(5));
-    expect(text(reviewer)).not.toContain('Beacon Web');
+  it('loads only the visible project when the project input changes', async () => {
+    const fixture = setup('solo');
+    await until(fixture, () => expect(cards(fixture).length).toBe(4));
+    const api = TestBed.inject(SaioApi);
+    const list = vi.spyOn(api, 'listWorkflowRuns');
+    fixture.componentRef.setInput('projectId', 'p-beacon');
+    await until(fixture, () => expect(list).toHaveBeenCalledWith('p-beacon'));
+    expect(root(fixture).querySelector('a[href*="/projects/p-solo/"]')).toBeNull();
   });
 });

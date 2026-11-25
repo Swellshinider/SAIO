@@ -6,9 +6,9 @@ import {
   provideBrowserGlobalErrorListeners,
   isDevMode,
 } from '@angular/core';
-import { provideRouter, withComponentInputBinding } from '@angular/router';
+import { RouteReuseStrategy, provideRouter, withComponentInputBinding, withRouterConfig } from '@angular/router';
 import { provideTransloco } from '@jsverse/transloco';
-import { routes } from './app.routes';
+import { ProjectRouteReuse, routes } from './app.routes';
 import { LANGUAGES, LanguageService } from './core/language';
 import { MockSaioApi } from './core/mock/mock-saio-api';
 import { SaioApi } from './core/saio-api';
@@ -17,7 +17,8 @@ import { TranslocoHttpLoader } from './core/transloco-loader';
 export const appConfig: ApplicationConfig = {
   providers: [
     provideBrowserGlobalErrorListeners(),
-    provideRouter(routes, withComponentInputBinding()),
+    provideRouter(routes, withComponentInputBinding(), withRouterConfig({ paramsInheritanceStrategy: 'always' })),
+    { provide: RouteReuseStrategy, useClass: ProjectRouteReuse },
     provideHttpClient(),
     provideTransloco({
       config: {
@@ -30,7 +31,7 @@ export const appConfig: ApplicationConfig = {
       loader: TranslocoHttpLoader,
     }),
     provideAppInitializer(() => inject(LanguageService).init()),
-    // The one place that names the mock. Swap this for the REST client at step 3.
+    // The one place that names the mock. Replace it when the local runtime is available.
     { provide: SaioApi, useClass: MockSaioApi },
   ],
 };

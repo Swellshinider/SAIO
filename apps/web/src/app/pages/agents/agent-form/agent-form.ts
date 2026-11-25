@@ -1,5 +1,5 @@
 import { LiveAnnouncer } from '@angular/cdk/a11y';
-import { Component, ElementRef, ResourceStatus, computed, effect, inject, input, resource, signal, untracked } from '@angular/core';
+import { Component, DestroyRef, ElementRef, ResourceStatus, computed, effect, inject, input, resource, signal, untracked } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { AbstractControl, FormControl, FormGroup, ReactiveFormsModule, ValidationErrors } from '@angular/forms';
 import { Router, RouterLink } from '@angular/router';
@@ -17,7 +17,6 @@ import {
   asApiError,
 } from '../../../core/models';
 import { SaioApi } from '../../../core/saio-api';
-import { canManageAgents } from '../agents-util';
 
 type ViewState = 'loading' | 'error' | 'notFound' | 'ready';
 
@@ -45,12 +44,15 @@ const lines = (text: string): string[] =>
   styleUrl: './agent-form.scss',
 })
 export class AgentForm {
+  readonly projectId = input.required<string>();
+
   /** Bound from the `:id` route parameter. Absent when creating. */
   readonly id = input<string>();
   /** Bound from the `from` query parameter. Prefills a new profile from an existing one. */
   readonly from = input<string>();
 
   private readonly api = inject(SaioApi);
+  private readonly destroyRef = inject(DestroyRef);
   private readonly announcer = inject(LiveAnnouncer);
   private readonly transloco = inject(TranslocoService);
   private readonly router = inject(Router);
@@ -64,13 +66,12 @@ export class AgentForm {
   protected readonly networkModes = POLICY_NETWORK_MODES;
   protected readonly secretsModes = SECRETS_MODES;
 
-  private readonly session = resource({ loader: () => this.api.getSession() });
   private readonly source = resource({
-    params: () => this.id() ?? this.from() ?? null,
-    loader: ({ params }) => (params === null ? Promise.resolve(null) : this.api.getAgentProfile(params)),
+    params: () => ({ projectId: this.projectId(), id: this.id() ?? this.from() }),
+    loader: ({ params }) => (params.id === undefined ? Promise.resolve(null) : this.api.getAgentProfile(params.projectId, params.id)),
   });
-  private readonly providerList = resource({ loader: () => this.api.listProviders() });
-  private readonly sources = [this.session, this.source, this.providerList];
+  private readonly providerList = resource({ params: () => this.projectId(), loader: ({ params }) => this.api.listProviders(params) });
+  private readonly sources = [this.source, this.providerList];
 
   /** Enabled connections, plus the one the profile already uses so editing never blanks it. */
   protected readonly providers = computed(() => {
@@ -90,9 +91,6 @@ export class AgentForm {
     }
     return this.sources.every((s) => LOADED.includes(s.status())) ? 'ready' : 'loading';
   });
-
-  // UI gating only. The backend checks authority again on save.
-  protected readonly restricted = computed(() => this.session.hasValue() && !canManageAgents(this.session.value()));
 
   protected readonly form = new FormGroup({
     name: new FormControl('', { nonNullable: true, validators: [required] }),
@@ -142,8 +140,18 @@ export class AgentForm {
   constructor() {
     // Fill the form once, from the profile being edited or duplicated.
     effect(() => {
-      const profile = this.source.hasValue() ? this.source.value() : null;
-      if (profile) untracked(() => this.fill(profile));
+      this.projectId();
+      this.id();
+      this.from();
+      this.submitted.set(false);
+      this.actionError.set(null);
+      if (this.source.hasValue()) {
+        const profile = this.source.value();
+        untracked(() => {
+          if (profile) this.fill(profile);
+          else this.form.reset({ provider: this.providers()[0] ?? '' });
+        });
+      }
     });
 
     // A new profile starts on the first enabled connection.
@@ -157,18 +165,12 @@ export class AgentForm {
     });
 
     effect(() => {
-      const locked = this.restricted();
-      untracked(() => (locked ? this.form.disable({ emitEvent: false }) : this.form.enable({ emitEvent: false })));
-    });
-
-    effect(() => {
       const readOnly = this.readOnlyRole();
-      const restricted = this.restricted();
       untracked(() => {
         const { fsWrite, fsDelete, gitCommit, gitPush } = this.form.controls;
         for (const control of [fsWrite, fsDelete, gitCommit, gitPush]) {
           if (readOnly) control.setValue(false, { emitEvent: false });
-          if (readOnly || restricted) control.disable({ emitEvent: false });
+          if (readOnly) control.disable({ emitEvent: false });
           else control.enable({ emitEvent: false });
         }
       });
@@ -257,22 +259,29 @@ export class AgentForm {
   }
 
   protected async save(): Promise<void> {
+    if (this.saving()) return;
     this.submitted.set(true);
     if (this.form.invalid || !this.role()) {
       const first = this.host.nativeElement.querySelector<HTMLElement>('[aria-invalid="true"], .ng-invalid');
       first?.focus();
       return;
     }
+    const projectId = this.projectId();
+    const id = this.id();
     this.saving.set(true);
     this.actionError.set(null);
     try {
       const input = this.toInput();
-      const saved = this.editing() ? await this.api.updateAgentProfile(this.id()!, input) : await this.api.createAgentProfile(input);
+      const saved = id
+        ? await this.api.updateAgentProfile(projectId, id, input)
+        : await this.api.createAgentProfile(projectId, input);
+      if (this.destroyRef.destroyed || projectId !== this.projectId() || id !== this.id()) return;
       if (this.simulated) {
         this.announcer.announce(this.transloco.translate(`agents.simulated.${this.editing() ? 'save' : 'create'}`));
       }
-      await this.router.navigate(['/agents', saved.id]);
+      await this.router.navigate(['/projects', projectId, 'settings', 'agents', saved.id]);
     } catch (error) {
+      if (this.destroyRef.destroyed || projectId !== this.projectId() || id !== this.id()) return;
       this.actionError.set(asApiError(error) ?? { code: 'INTERNAL_ERROR', correlation_id: '-', retryable: false });
     } finally {
       this.saving.set(false);

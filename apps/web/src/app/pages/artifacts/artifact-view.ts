@@ -9,9 +9,6 @@ export const ICONS = {
   back: 'M9.5 3.5L5 8l4.5 4.5',
 } as const;
 
-/** `sha256:4c1e9a07d2b8` stays readable in a table; the full value is in the title and the detail. */
-export const shortHash = (hash: string): string => hash.slice(0, 'sha256:'.length + 8);
-
 /** Every version of the same artifact, oldest first. */
 export const versionsOf = (artifacts: Artifact[], lineageId: string): Artifact[] =>
   artifacts.filter((a) => a.lineage_id === lineageId).sort((a, b) => a.version - b.version);

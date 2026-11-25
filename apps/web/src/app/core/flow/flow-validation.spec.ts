@@ -4,13 +4,13 @@ import {
   FlowNode,
   FlowReworkEdge,
   FlowSettings,
-  ORG_CONCURRENCY_CAP,
+  PROJECT_CONCURRENCY_CAP,
   WorkflowDefinitionInput,
 } from '../models';
 import { FlowIssue, hasErrors, validateFlow } from './flow-validation';
 
 const defaultSettings: FlowSettings = {
-  max_concurrency: ORG_CONCURRENCY_CAP,
+  max_concurrency: PROJECT_CONCURRENCY_CAP,
   budget_usd: 10,
   max_rework_loops: 3,
   mode: 'manual',
@@ -84,7 +84,6 @@ const profile = (
   output_schema: '',
   updated_at: '',
   versions: [],
-  project_overrides: [],
   ...overrides,
 });
 
@@ -100,7 +99,7 @@ describe('validateFlow', () => {
 
   it('reports an empty flow and each invalid setting, then stops', () => {
     const issues = validateFlow(
-      flow([], [], { max_rework_loops: 1.5, max_concurrency: ORG_CONCURRENCY_CAP + 1, budget_usd: Infinity }),
+      flow([], [], { max_rework_loops: 1.5, max_concurrency: PROJECT_CONCURRENCY_CAP + 1, budget_usd: Infinity }),
       [],
     );
 

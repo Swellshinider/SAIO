@@ -1,45 +1,39 @@
 # SAIO specification
 
-Index of the feature specifications that agents and contributors work from. Each one
-states current intent, accepted decisions, acceptance criteria and unresolved
-questions. The design itself is in [architecture.md](../architecture.md), the rules in
-[security.md](../security.md) and the reasoning in [adr/](../adr/README.md).
+## Intent
 
-## Overall intent
+SAIO helps a solo developer coordinate AI agents on software projects on their
+own machine. Each project has its own configuration. A developer can reuse
+settings from another project and run instances for different projects in
+parallel once the local runtime is available.
 
-SAIO is a multi-agent software engineering orchestration platform: a workflow engine
-with an agent runtime, not a chain of hardcoded LLM calls. Agents reason, the
-orchestration engine controls, policies restrict, artifacts communicate, runners
-execute and humans authorize. It serves one developer or a team through the same
-roles, attributed approvals and audit history.
+## First deliverable
 
-## Current phase
+A project-centered Angular prototype with an in-memory launcher, editable
+project settings and tasks, and illustrative runs. The [mock UI specification](mock-ui.md)
+defines the routes, copy behavior and acceptance criteria.
 
-Step 1 is closing: all 12 areas of the Angular UI are navigable on typed local mock
-data, and a final review precedes Step 2. No backend exists and nothing runs real
-agents. The four steps are ordered by dependency in
-[ADR-0003](../adr/0003-mock-first-implementation-order.md).
+## Accepted decisions
+
+- One local operator and one project per planned SAIO process, each with a
+  separate port and data directory.
+- Project configuration can start from defaults or selected settings copied
+  from another project. Each copy can be edited independently.
+- The first deliverable validates the workspace with a mock. Storage,
+  execution, provider connections and Git effects belong to future runtime
+  work.
+
+See the [architecture](../architecture.md), [security model](../security.md)
+and [local solo projects decision](../adr/0007-local-solo-projects.md).
 
 ## Feature specifications
 
-| Spec | Step | Covers |
-| --- | --- | --- |
-| [mock-ui.md](mock-ui.md) | 1 | The mocked Angular UI: acceptance criteria and the mock API it exercises. |
-| [contracts.md](contracts.md) | 2 | Versioned API, event, authorization and artifact contracts derived from the mocked UI. |
+| Specification | Status |
+| --- | --- |
+| [Local project prototype](mock-ui.md) | Current |
+| [Team platform contracts](contracts.md) | Historical |
 
-Steps 3 (backend) and 4 (real provider and runner integrations) get their own
-specifications when they start.
+## Open questions
 
-## Open questions and proposed defaults
-
-| # | Item | Status |
-| --- | --- | --- |
-| 1 | `AWAITING_USER_DECISION` added to the state list. | Proposed |
-| 2 | Role-to-permission matrix ([security.md](../security.md#roles-and-permissions)). | Proposed |
-| 3 | Instruction hierarchy: the nine-level list is canonical. | Proposed |
-| 4 | Where shared contracts live: contract-first files in `contracts/` ([ADR-0006](../adr/0006-contract-source-of-truth.md)). | Accepted |
-| 5 | Artifact storage default (local filesystem vs MinIO) for single-server deployment. | Open |
-| 6 | Secret store implementation for the first backend (encrypted application storage assumed). | Open |
-| 7 | Platform configuration (budget defaults, tool policy ceiling, plugins, diagnostics): everyone reads, Owners and Admins edit (`platform.manage`). | Accepted |
-
-Feature-specific open questions are listed in each specification.
+- The durable local store and runtime packaging. SQLite is the proposed store.
+- The first real workflow and its runner and provider adapters.

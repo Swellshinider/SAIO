@@ -6,12 +6,13 @@ import { provideTestTransloco } from '../../../testing/transloco';
 import { button, provideMockApi, root, text, until } from '../../../testing/page';
 import { Tasks } from './tasks';
 
-function setup(scenario: ScenarioId, task?: string): ComponentFixture<Tasks> {
+function setup(scenario: ScenarioId, task?: string, projectId = 'p-solo'): ComponentFixture<Tasks> {
   TestBed.configureTestingModule({
     imports: [Tasks],
     providers: [provideRouter([{ path: '**', children: [] }]), provideTestTransloco(), provideMockApi(scenario)],
   });
   const fixture = TestBed.createComponent(Tasks);
+  fixture.componentRef.setInput('projectId', projectId);
   if (task) fixture.componentRef.setInput('task', task);
   fixture.detectChanges();
   return fixture;
@@ -48,7 +49,13 @@ describe('Tasks page', () => {
   });
 
   it('shows the empty state', async () => {
-    const fixture = setup('empty');
+    const fixture = setup('solo');
+    const newProject = await TestBed.inject(SaioApi).createProject({
+      name: 'Empty project',
+      description: '',
+      repository_path: 'C:/Projects/empty',
+    });
+    fixture.componentRef.setInput('projectId', newProject.id);
     await until(fixture, () => expect(text(fixture)).toContain('No tasks yet'));
   });
 
@@ -78,9 +85,9 @@ describe('Tasks page', () => {
     expect(text(fixture)).toContain('Tasks shown: 7');
   });
 
-  it('shows source, runs, labels, blockers and a link to the task on each card', async () => {
-    const fixture = setup('team-admin');
-    await until(fixture, () => expect(cards(fixture).length).toBe(17));
+  it('shows source, runs and labels with a scoped link to the task', async () => {
+    const fixture = setup('solo', undefined, 'p-beacon');
+    await until(fixture, () => expect(cards(fixture).length).toBeGreaterThan(0));
 
     const external = card(fixture, 'Track refresh token families on sessions');
     expect(external.textContent).toContain('GitHub');
@@ -88,16 +95,12 @@ describe('Tasks page', () => {
     expect(external.querySelector('[role="img"]')?.getAttribute('aria-label')).toContain('Managed in GitHub');
     expect(external.textContent).toContain('Runs: 1');
     expect(external.textContent).toContain('Awaiting approval');
-    expect(external.querySelector('a')?.getAttribute('href')).toBe('/tasks?task=t-r-1');
+    expect(external.querySelector('a')?.getAttribute('href')).toBe('/projects/p-beacon/tasks?task=t-r-1');
 
     // Three labels: two shown, the rest collapse into "+1".
     const many = card(fixture, 'Add rate limiting to the public API');
     expect(many.querySelectorAll('.chip').length).toBe(1 + 2 + 1);
     expect(many.textContent).toContain('+1');
-
-    const blocked = card(fixture, 'Fix flaky checkout test');
-    expect(blocked.textContent).toContain('Blocked by 1');
-    expect(card(fixture, 'Add a deployment dry-run mode').textContent).toContain('No runs yet');
   });
 
   it('filters by search text and by priority, and clears the filters', async () => {
@@ -148,28 +151,13 @@ describe('Tasks page', () => {
     await until(fixture, () => expect(column(fixture, 'Done').textContent).toContain('No tasks'));
   });
 
-  it('turns off dragging, moving and starting for a role that cannot manage tasks, and says why', async () => {
-    const fixture = setup('team-viewer');
-    await until(fixture, () => expect(cards(fixture).length).toBeGreaterThan(0));
-    for (const c of cards(fixture)) {
-      expect(c.classList).toContain('cdk-drag-disabled');
-      expect(control<HTMLSelectElement>(c, 'select').disabled).toBe(true);
-      expect(startButton(c).disabled).toBe(true);
-    }
-    expect(button(fixture, 'New task').disabled).toBe(true);
-    expect(text(fixture)).toContain('The backend enforces this');
-  });
+  it('reloads the board when the project changes without retaining the previous tasks', async () => {
+    const fixture = setup('solo');
+    await until(fixture, () => expect(text(fixture)).toContain('Set up the release workflow'));
 
-  it('turns the controls on for a Developer', async () => {
-    const fixture = setup('team-developer');
-    await until(fixture, () => expect(cards(fixture).length).toBeGreaterThan(0));
-    for (const c of cards(fixture)) {
-      expect(c.classList).not.toContain('cdk-drag-disabled');
-      expect(control<HTMLSelectElement>(c, 'select').disabled).toBe(false);
-      expect(startButton(c).disabled).toBe(false);
-    }
-    expect(button(fixture, 'New task').disabled).toBe(false);
-    expect(text(fixture)).not.toContain('The backend enforces this');
+    fixture.componentRef.setInput('projectId', 'p-beacon');
+    await until(fixture, () => expect(text(fixture)).toContain('Improve the checkout flow'));
+    expect(text(fixture)).not.toContain('Set up the release workflow');
   });
 
   it('moves a card with the Move to select, reloads from the backend and announces it', async () => {
@@ -191,7 +179,7 @@ describe('Tasks page', () => {
   it('moves a card when it is dropped on another column', async () => {
     const fixture = setup('solo');
     await until(fixture, () => expect(cards(fixture).length).toBe(7));
-    const tasks = await TestBed.inject(SaioApi).listTasks();
+    const tasks = await TestBed.inject(SaioApi).listTasks('p-solo');
     const dragged = tasks.find((t) => t.title === 'Set up the release workflow') as Task;
     const page = fixture.componentInstance as unknown as { drop(event: unknown): void };
 
@@ -200,22 +188,23 @@ describe('Tasks page', () => {
   });
 
   it('names the rule when a task that waits on others cannot start work', async () => {
-    const fixture = setup('team-admin');
-    await until(fixture, () => expect(cards(fixture).length).toBe(17));
-    choose(control(card(fixture, 'Fix flaky checkout test'), 'select'), 'in_progress');
+    const fixture = setup('solo');
+    await until(fixture, () => expect(cards(fixture).length).toBeGreaterThan(0));
+    choose(control(card(fixture, 'Update the screenshots in the README'), 'select'), 'in_progress');
     await until(fixture, () => expect(root(fixture).querySelector('[role="alert"].alert')).not.toBeNull());
     expect(text(fixture)).toContain('waiting on unfinished tasks: 1');
     expect(text(fixture)).toContain('Reference: sim-');
     // The card snaps back: it is still where the backend says it is.
-    expect(titlesIn(fixture, 'Blocked')).toContain('Fix flaky checkout test');
+    expect(titlesIn(fixture, 'Blocked')).toContain('Update the screenshots in the README');
+    expect(card(fixture, 'Update the screenshots in the README').textContent).toContain('Blocked by 1');
   });
 
   it('names the rule when a task with an active run cannot be completed', async () => {
-    const fixture = setup('team-admin');
-    await until(fixture, () => expect(cards(fixture).length).toBe(17));
-    choose(control(card(fixture, 'Paginate the orders endpoint'), 'select'), 'done');
+    const fixture = setup('solo');
+    await until(fixture, () => expect(cards(fixture).length).toBeGreaterThan(0));
+    choose(control(card(fixture, 'Adopt the new lint rule set'), 'select'), 'done');
     await until(fixture, () => expect(text(fixture)).toContain('workflow run that is still active'));
-    expect(titlesIn(fixture, 'In progress')).toContain('Paginate the orders endpoint');
+    expect(titlesIn(fixture, 'In progress')).toContain('Adopt the new lint rule set');
   });
 
   it('starts a workflow from a card and opens the new run', async () => {
@@ -223,13 +212,13 @@ describe('Tasks page', () => {
     await until(fixture, () => expect(cards(fixture).length).toBe(7));
     startButton(card(fixture, 'Set up the release workflow')).click();
     const router = TestBed.inject(Router);
-    await until(fixture, () => expect(router.url).toMatch(/^\/workflows\/r-/));
+    await until(fixture, () => expect(router.url).toMatch(/^\/projects\/p-solo\/workflows\/r-/));
   });
 
   it('shows why a workflow cannot start when the backend refuses', async () => {
-    const fixture = setup('team-admin');
-    await until(fixture, () => expect(cards(fixture).length).toBe(17));
-    startButton(card(fixture, 'Add rate limiting to the public API')).click();
+    const fixture = setup('solo');
+    await until(fixture, () => expect(cards(fixture).length).toBeGreaterThan(0));
+    startButton(card(fixture, 'Add rate limiting to the public endpoints')).click();
     await until(fixture, () => expect(text(fixture)).toContain('workflow run that is still active'));
     expect(TestBed.inject(Router).url).not.toContain('/workflows/');
   });
@@ -238,7 +227,7 @@ describe('Tasks page', () => {
     const fixture = setup('solo');
     await until(fixture, () => expect(button(fixture, 'New task').disabled).toBe(false));
     button(fixture, 'New task').click();
-    await until(fixture, () => expect(TestBed.inject(Router).url).toBe('/tasks/new'));
+    await until(fixture, () => expect(TestBed.inject(Router).url).toBe('/projects/p-solo/tasks/new'));
   });
 
   it('shows the task of the query parameter in a drawer and closes it with Escape', async () => {
@@ -247,7 +236,7 @@ describe('Tasks page', () => {
     const dialog = root(fixture).querySelector('[role="dialog"]') as HTMLElement;
     expect(dialog.getAttribute('aria-label')).toBe('Task details');
     dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-    await until(fixture, () => expect(TestBed.inject(Router).url).toBe('/tasks'));
+    await until(fixture, () => expect(TestBed.inject(Router).url).toBe('/projects/p-solo/tasks'));
   });
 
   it('shows one status column at a time on narrow screens, picked from the tab bar', async () => {

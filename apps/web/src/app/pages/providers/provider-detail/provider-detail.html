@@ -67,18 +67,12 @@
       @if (actionError(); as error) {
         <div class="state state--error" role="alert">
           <p>
-            {{ (error.code === 'VALIDATION_FAILED' ? 'providers.detail.secret.invalid' : 'errors.' + error.code) | transloco }}
+            {{ 'errors.' + error.code | transloco }}
             <span class="state__reference">{{ 'errors.reference' | transloco: { id: error.correlation_id } }}</span>
           </p>
         </div>
       }
 
-      @if (!canManage()) {
-        <p class="restricted">
-          <svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path [attr.d]="icons.lock" /></svg>
-          {{ 'providers.restricted' | transloco }} {{ 'providers.detail.actionsDisabled' | transloco }}
-        </p>
-      }
 
       <section aria-labelledby="provider-diagnostics">
         <h3 id="provider-diagnostics">{{ 'providers.detail.diagnostics' | transloco }}</h3>
@@ -95,10 +89,10 @@
           }
         </ul>
         <div class="row">
-          <button type="button" class="saio-button saio-button--primary" [disabled]="!canManage()" (click)="test(p)">
+          <button type="button" class="saio-button saio-button--primary" (click)="test(p)">
             {{ 'providers.detail.test' | transloco }}
           </button>
-          <span class="help">{{ 'providers.detail.testHelp' | transloco: { date: dateTime(p.last_checked_at) } }}</span>
+          <span class="help">{{ 'providers.detail.testHelp' | transloco: { date: p.last_checked_at ? dateTime(p.last_checked_at) : '-' } }}</span>
         </div>
       </section>
 
@@ -110,7 +104,6 @@
           class="switch"
           aria-describedby="provider-enabled-help"
           [attr.aria-checked]="p.enabled"
-          [disabled]="!canManage()"
           (click)="toggle(p)"
         >
           <span class="switch__track" aria-hidden="true"></span>
@@ -121,43 +114,7 @@
         </p>
       </section>
 
-      @if (p.kind === 'api') {
-        <section aria-labelledby="provider-secret">
-          <h3 id="provider-secret">{{ 'providers.detail.secret.heading' | transloco }}</h3>
-          <dl class="facts">
-            <dt>{{ 'providers.detail.secret.current' | transloco }}</dt>
-            <dd>
-              <code>{{ p.secret_ref }}</code>
-            </dd>
-          </dl>
-          <form class="field" novalidate (submit)="$event.preventDefault(); rotate(p, reference)">
-            <label for="provider-secret-ref">{{ 'providers.detail.secret.label' | transloco }}</label>
-            <input
-              #reference
-              id="provider-secret-ref"
-              class="control"
-              type="password"
-              autocomplete="off"
-              spellcheck="false"
-              [placeholder]="'secret://providers/' + p.id + '/rotated'"
-              [disabled]="!canManage()"
-              [attr.aria-invalid]="secretError() !== null"
-              [attr.aria-describedby]="secretError() ? 'provider-secret-help provider-secret-error' : 'provider-secret-help'"
-            />
-            <p id="provider-secret-help" class="help">{{ 'providers.detail.secret.help' | transloco }}</p>
-            @if (secretError(); as reason) {
-              <p id="provider-secret-error" class="field__error" role="alert">
-                {{ 'providers.detail.secret.' + (reason === 'required' ? 'required' : 'invalid') | transloco }}
-              </p>
-            }
-            <div class="row">
-              <button type="submit" class="saio-button" [disabled]="!canManage()">
-                {{ 'providers.detail.secret.rotate' | transloco }}
-              </button>
-            </div>
-          </form>
-        </section>
-      } @else {
+       @if (p.kind === 'native_client') {
         <section aria-labelledby="provider-client">
           <h3 id="provider-client">{{ 'providers.detail.client.heading' | transloco }}</h3>
           <p class="callout">
@@ -194,7 +151,7 @@
           <p class="help">{{ countKey(usedBy().length) | transloco: { count: usedBy().length } }}</p>
           <div class="chips">
             @for (a of usedBy(); track a.id) {
-              <a class="chip" [routerLink]="['/agents', a.id]">{{ a.name }}</a>
+              <a class="chip" [routerLink]="['/projects', projectId(), 'settings', 'agents', a.id]">{{ a.name }}</a>
             }
           </div>
         } @else {

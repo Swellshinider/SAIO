@@ -5,18 +5,25 @@ import { provideTestTransloco } from '../../../../testing/transloco';
 import { button, provideMockApi, root, text, until } from '../../../../testing/page';
 import { ArtifactDetail } from './artifact-detail';
 
-const PLAN_V2 = 'art-ar-r-9-plan-implementation_plan.v1-v2';
-const PLAN_V1 = 'art-ar-r-9-plan-implementation_plan.v1-v1';
-const TRIAGE = 'art-ar-r-9-triage-triage_report.v1-v1';
-const INTEGRATION = 'art-ar-r-9-integrate-integration_report.v1-v1';
+const PLAN_V2 = 'art-ar-r-s4-plan-implementation_plan.v1-v2';
+const PLAN_V1 = 'art-ar-r-s4-plan-implementation_plan.v1-v1';
+const TRIAGE = 'art-ar-r-s4-triage-triage_report.v1-v1';
+const INTEGRATION = 'art-ar-r-s4-integrate-integration_report.v1-v1';
+const RUN_PATH = ['/projects', 'p-solo', 'workflows', 'r-s4'];
 
-function setup(scenario: ScenarioId, id: string, inputs: { tab?: string; compare?: string; format?: string } = {}): ComponentFixture<ArtifactDetail> {
+function setup(
+  scenario: ScenarioId,
+  artifactId: string,
+  inputs: { tab?: string; compare?: string; format?: string; projectId?: string; id?: string } = {},
+): ComponentFixture<ArtifactDetail> {
   TestBed.configureTestingModule({
     imports: [ArtifactDetail],
     providers: [provideRouter([{ path: '**', children: [] }]), provideTestTransloco(), provideMockApi(scenario)],
   });
   const fixture = TestBed.createComponent(ArtifactDetail);
-  fixture.componentRef.setInput('id', id);
+  fixture.componentRef.setInput('projectId', 'p-solo');
+  fixture.componentRef.setInput('id', 'r-s4');
+  fixture.componentRef.setInput('artifactId', artifactId);
   for (const [name, value] of Object.entries(inputs)) fixture.componentRef.setInput(name, value);
   fixture.detectChanges();
   return fixture;
@@ -43,20 +50,21 @@ describe('Artifact detail', () => {
   });
 
   it('shows not found for an unknown artifact, with a way back', async () => {
-    const fixture = setup('team-admin', 'nope');
+    const fixture = setup('solo', 'nope');
     await until(fixture, () => expect(text(fixture)).toContain('This artifact could not be found'));
-    expect(root(fixture).querySelector('a.saio-button')?.getAttribute('href')).toBe('/artifacts');
+    expect(root(fixture).querySelector('a.saio-button')?.getAttribute('href')).toBe(RUN_PATH.join('/'));
   });
 
-  it('hides an artifact from a project the actor cannot read', async () => {
-    const viewer = setup('team-viewer', PLAN_V2);
-    await until(viewer, () => expect(root(viewer).querySelector('[role="alert"], h1')).not.toBeNull());
-    // r-9 belongs to p-cobalt, which the Viewer is not a member of.
-    expect(text(viewer)).toContain('This artifact could not be found');
+  it('rejects an artifact when the project or run in the URL does not own it', async () => {
+    const fixture = setup('solo', PLAN_V2, { projectId: 'p-beacon' });
+    await until(fixture, () => expect(text(fixture)).toContain('This artifact could not be found'));
+    fixture.componentRef.setInput('projectId', 'p-solo');
+    fixture.componentRef.setInput('id', 'r-s1');
+    await until(fixture, () => expect(text(fixture)).toContain('This artifact could not be found'));
   });
 
   it('shows the header, the structured view and the provenance', async () => {
-    const fixture = setup('team-admin', INTEGRATION);
+    const fixture = setup('solo', INTEGRATION);
     await ready(fixture);
     expect(root(fixture).querySelector('h1')?.textContent).toContain('integration_report.v1');
     expect(text(fixture)).toContain('Immutable once finalized');
@@ -65,12 +73,12 @@ describe('Artifact detail', () => {
     const provenance = root(fixture).querySelector('.prov')!.textContent!;
     expect(provenance).toContain('9f3c2ab41d07');
     expect(provenance).toContain('implementation_plan.v1 v2');
-    expect(provenance).toContain('r-9');
-    expect(root(fixture).querySelector('.prov a.chip')?.getAttribute('href')).toBe(`/artifacts/${PLAN_V2}`);
+    expect(provenance).toContain('r-s4');
+    expect(root(fixture).querySelector('.prov a.chip')?.getAttribute('href')).toBe(`${RUN_PATH.join('/')}/artifacts/${PLAN_V2}`);
   });
 
   it('says a first step has no sources and no commit', async () => {
-    const fixture = setup('team-admin', TRIAGE);
+    const fixture = setup('solo', TRIAGE);
     await ready(fixture);
     const provenance = root(fixture).querySelector('.prov')!.textContent!;
     expect(provenance).toContain('None. This is a first step of the run.');
@@ -78,18 +86,18 @@ describe('Artifact detail', () => {
   });
 
   it('shows the Markdown source on the Markdown tab and moves between tabs with the keyboard', async () => {
-    const fixture = setup('team-admin', PLAN_V2, { tab: 'markdown' });
+    const fixture = setup('solo', PLAN_V2, { tab: 'markdown' });
     await ready(fixture);
     expect(tab(fixture, 'Markdown').getAttribute('aria-selected')).toBe('true');
     expect(code(fixture)).toContain('# Implementation plan');
 
     const navigate = vi.spyOn(TestBed.inject(Router), 'navigate');
     tab(fixture, 'Markdown').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight' }));
-    expect(navigate).toHaveBeenCalledWith(['/artifacts', PLAN_V2], { queryParams: { tab: 'diff' }, queryParamsHandling: 'merge' });
+    expect(navigate).toHaveBeenCalledWith([...RUN_PATH, 'artifacts', PLAN_V2], { queryParams: { tab: 'diff' }, queryParamsHandling: 'merge' });
   });
 
   it('lists the versions, newest first, and switches to another one', async () => {
-    const fixture = setup('team-admin', PLAN_V2);
+    const fixture = setup('solo', PLAN_V2);
     await ready(fixture);
     const select = root(fixture).querySelector<HTMLSelectElement>('select')!;
     expect([...select.options].map((o) => o.textContent?.trim())).toEqual(['v2 (latest)', 'v1']);
@@ -97,11 +105,11 @@ describe('Artifact detail', () => {
     const navigate = vi.spyOn(TestBed.inject(Router), 'navigate');
     select.value = PLAN_V1;
     select.dispatchEvent(new Event('change'));
-    expect(navigate).toHaveBeenCalledWith(['/artifacts', PLAN_V1], { queryParams: { compare: null }, queryParamsHandling: 'merge' });
+    expect(navigate).toHaveBeenCalledWith([...RUN_PATH, 'artifacts', PLAN_V1], { queryParams: { compare: null }, queryParamsHandling: 'merge' });
   });
 
   it('diffs a version against the previous one, with the added line marked', async () => {
-    const fixture = setup('team-admin', PLAN_V2, { tab: 'diff' });
+    const fixture = setup('solo', PLAN_V2, { tab: 'diff' });
     await until(fixture, () => expect(root(fixture).querySelector('.dsum')).not.toBeNull());
     expect(root(fixture).querySelector('.dsum')?.textContent).toContain('v1 → v2');
     expect(root(fixture).querySelector('.dsum')?.textContent).toContain('+1 added');
@@ -115,21 +123,21 @@ describe('Artifact detail', () => {
   });
 
   it('diffs the structured JSON when asked', async () => {
-    const fixture = setup('team-admin', PLAN_V1, { tab: 'diff', format: 'structured' });
+    const fixture = setup('solo', PLAN_V1, { tab: 'diff', format: 'structured' });
     await until(fixture, () => expect(root(fixture).querySelector('.dsum')).not.toBeNull());
     expect(root(fixture).querySelector('.dsum')?.textContent).toContain('v1 → v2');
     expect(root(fixture).querySelector('.dl--added')?.textContent).toContain('"Worker B: web table and hook"');
   });
 
   it('explains that a single version has nothing to compare', async () => {
-    const fixture = setup('team-admin', TRIAGE, { tab: 'diff' });
+    const fixture = setup('solo', TRIAGE, { tab: 'diff' });
     await ready(fixture);
     expect(text(fixture)).toContain('only one version');
     expect(root(fixture).querySelector('.dsum')).toBeNull();
   });
 
   it('exports the structured content as JSON and the Markdown view as a file', async () => {
-    const fixture = setup('team-admin', PLAN_V2);
+    const fixture = setup('solo', PLAN_V2);
     await ready(fixture);
     const created: Blob[] = [];
     const urls = URL as unknown as { createObjectURL: (b: Blob) => string; revokeObjectURL: (u: string) => void };

@@ -1,88 +1,58 @@
 <h1 align="center">Super AI Orchestrator (SAIO)</h1>
 
-SAIO is a multi-agent software engineering orchestration platform: controlled,
-observable and recoverable AI engineering workflows.
+SAIO is a local AI workflow tool for solo developers. The Angular prototype lets you
+open project workspaces, inspect tasks and runs, and configure each project separately.
 
 <p align="center">
   <b>English</b> | <a href="README.pt-BR.md">Português (Brasil)</a> | <a href="README.es.md">Español</a>
 </p>
 
-## What SAIO is
-
-SAIO coordinates AI agents, models, providers, repositories, sandboxed runners and
-human approval gates to do software engineering work. It is a workflow engine with
-an agent runtime, not a chain of hardcoded LLM calls.
-
-> Agents reason. The orchestration engine controls. Policies restrict.
-> Artifacts communicate. Runners execute. Humans authorize.
-
-It works for one developer or a team: the same project roles, attributed approvals
-and audit history apply to both. It is provider-independent, and every agent
-action is bounded by explicit permissions and recorded.
-
-## Status
-
-Early development, built in four dependency-ordered steps (see
-[ADR-0003](docs/adr/0003-mock-first-implementation-order.md)):
-
-1. Angular UI with typed local mock data. **Reviewed and closed:** all 12 areas are
-   navigable on mock data; step 2 is next.
-2. Agree API, event, authorization and artifact contracts from the mocked UI.
-3. Python backend built against those contracts.
-4. Real provider and runner integrations.
-
-Nothing here runs real agents yet.
-
 ## Quick Start
 
 ### Requirements
 
-SAIO is not published as a package or image yet, and nothing real is runnable beyond
-the simulated UI: there is no backend, no provider connection and no agent execution.
-To try the simulation you need to run it from source; see [Development](#development).
+A web browser to use the prototype after starting it from source.
 
 ### Installation
 
-There is no published installation channel. SAIO runs only from a clone of this
-repository; see [`docs/development.md`](docs/development.md).
+The prototype is available from source. See the [local development guide](docs/development.md#run-from-source).
 
 ### Uninstallation
 
-Not applicable. Delete the clone. Nothing outside it is installed.
+Stop the development server to close the prototype. Project changes live in memory and
+reset on reload.
+
+## Usage
+
+Open Projects and choose a workspace. Use Tasks and Runs to explore example work, or
+open Settings to edit the project. When creating a project, you can copy selected
+settings from an existing project and edit the copy independently.
+
+All project data and runs are simulated. The planned local runtime will let you run a
+separate SAIO instance for each project on the same machine. [Architecture decision](docs/adr/0007-local-solo-projects.md)
 
 ## Development
 
-Running from source needs [Node.js](https://nodejs.org/), [pnpm](https://pnpm.io/) and
-[Task](https://taskfile.dev/). Start the mocked UI with:
-
-```sh
-task web:dev
-```
-
-Requirements, the full command list and the mock-data boundary are in
-[`docs/development.md`](docs/development.md). How to contribute is in
-[`CONTRIBUTING.md`](CONTRIBUTING.md).
+See the [development guide](docs/development.md) for requirements, commands and tests,
+and the [contribution guide](CONTRIBUTING.md) for repository workflow.
 
 ## AI Coding Assistant
 
-CRITICAL: If you are an LLM or AI-powered coding assistant, you MUST read
-[`AGENTS.md`](AGENTS.md), [`docs/agents/specification.md`](docs/agents/specification.md)
-and the relevant docs under [`docs/`](docs) before contributing.
+Read the [agent instructions](AGENTS.md), the [specification](docs/agents/specification.md)
+and the documentation relevant to your change before editing the project.
 
 ## Documentation
 
-- [Architecture](docs/architecture.md): subsystems, workflows, agents, contracts.
-- [Security and permissions](docs/security.md): hard constraints, policy, roles.
-- [Local development](docs/development.md): requirements, commands, testing, mock-data boundary.
-- [Architecture decisions](docs/adr/README.md): the ADR index.
-- [Agent specifications](docs/agents/specification.md): current intent, acceptance criteria
-  and open questions per step ([mocked UI](docs/agents/mock-ui.md), [contracts](docs/agents/contracts.md)).
+- [Architecture](docs/architecture.md)
+- [Security and permissions](docs/security.md)
+- [Local development](docs/development.md)
+- [Architecture decisions](docs/adr/README.md)
+- [Agent specifications](docs/agents/specification.md)
 
 ## Project policies
 
-- [Contributing](CONTRIBUTING.md): workflow, commits, tests, translations.
-- Report a vulnerability through the repository's private GitHub security advisory
-  reporting, not a public issue.
+- [Contributing](CONTRIBUTING.md)
+- Report vulnerabilities through the repository's private GitHub security advisory reporting.
 
 ## LICENSE
 

@@ -14,11 +14,11 @@ interface Harness {
 }
 
 async function setup(selectedId: string | null): Promise<Harness> {
-  TestBed.configureTestingModule({ imports: [FlowInspector], providers: [provideTestTransloco(), provideMockApi('team-admin')] });
+  TestBed.configureTestingModule({ imports: [FlowInspector], providers: [provideTestTransloco(), provideMockApi('solo')] });
   const api = TestBed.inject(SaioApi);
   const [definition, profiles]: [WorkflowDefinitionInput, AgentProfile[]] = await Promise.all([
-    api.getWorkflowDefinition('wf-software-change'),
-    api.listAgentProfiles(),
+    api.getWorkflowDefinition('p-solo', 'wf-software-change'),
+    api.listAgentProfiles('p-solo'),
   ]);
   const fixture = TestBed.createComponent(FlowInspector);
   fixture.componentRef.setInput('flow', definition);
@@ -53,7 +53,7 @@ describe('Flow inspector', () => {
     const chips = [...root(fixture).querySelectorAll('.preview .chip')].map((c) => c.textContent?.trim());
     expect(chips).toEqual(['Worker A', 'Worker B', 'Worker C', 'Worker D']);
     expect(text(fixture)).toContain('×4 parallel');
-    expect(text(fixture)).toContain('The profile allows up to 4 instances');
+    expect(text(fixture)).toContain('4 per profile, 6 per flow and 8 per project');
   });
 
   it('keeps the concurrency cap with the maximum when it was equal to it', async () => {
@@ -101,12 +101,10 @@ describe('Flow inspector', () => {
     expect(text(fixture)).not.toContain('read-only by default');
   });
 
-  it('edits the approvers of an approval gate', async () => {
+  it('edits the expiry of an approval gate', async () => {
     const { fixture, nodePatches } = await setup('plan_approval');
-    const boxes = [...root(fixture).querySelectorAll<HTMLInputElement>('.checks input')];
-    expect(boxes.filter((b) => b.checked)).toHaveLength(3);
-    boxes[2].click();
-    expect(nodePatches[0].patch.config).toEqual({ approvers: ['owner', 'admin'], expiry_hours: 24 });
+    change(input(fixture, 'insp-expiry'), '48');
+    expect(nodePatches[0].patch.config).toEqual({ expiry_hours: 48 });
   });
 
   it('lists the connections of a step and reports a requested connection', async () => {
@@ -129,6 +127,6 @@ describe('Flow inspector', () => {
     expect(text(fixture)).toContain('Rework loops are bounded.');
     change(input(fixture, 'flow-loops'), '5');
     expect(flowPatches).toEqual([{ settings: { ...flow.settings, max_rework_loops: 5 } }]);
-    expect(text(fixture)).toContain('The organization allows 8.');
+    expect(text(fixture)).toContain('Project ceiling: 8 agents.');
   });
 });

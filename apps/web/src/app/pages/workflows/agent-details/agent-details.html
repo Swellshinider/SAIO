@@ -296,9 +296,11 @@
           <ul class="paths paths--plain">
             @for (a of r.artifacts; track a.content_hash) {
               <li>
-                <a [routerLink]="['/artifacts']" [queryParams]="{ run: r.workflow_run_id, schema: a.schema }">
+                @if (artifactId(a.content_hash); as id) {
+                  <a [routerLink]="[...artifactPath(), id]"><code>{{ a.schema }}</code></a>
+                } @else {
                   <code>{{ a.schema }}</code>
-                </a>
+                }
                 <code class="muted">{{ a.content_hash }}</code>
               </li>
             }
