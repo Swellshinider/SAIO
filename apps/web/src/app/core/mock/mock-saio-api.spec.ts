@@ -102,4 +102,33 @@ describe('project catalog and mock isolation', () => {
     expect((await mock.controlWorkflowRun(beacon, run.id, 'resume')).state).toBe('CREATED');
     expect((await mock.controlWorkflowRun(beacon, run.id, 'cancel')).state).toBe('CANCELLED');
   });
+
+  it('snapshots the project limits when starting a run', async () => {
+    const mock = api();
+    const { budget } = await mock.getPlatformSettings(beacon);
+    await mock.updatePlatformSettings(beacon, {
+      budget: { ...budget, max_cost_per_task: 1, max_total_tokens: 1_000 },
+    });
+    const run = await mock.startWorkflowRun(beacon, 't-beacon');
+    await mock.updatePlatformSettings(beacon, { budget });
+    expect((await mock.getWorkflowRun(beacon, run.id)).budget)
+      .toEqual({ max_cost_usd: 1, max_total_tokens: 1_000 });
+  });
+
+  it('returns the scripted status and diagnostics when testing providers in a copied project', async () => {
+    const mock = api();
+    const project = await mock.createProject({
+      ...input, import_from: { project_id: solo, sections: ['providers'] },
+    });
+    expect((await mock.getProvider(project.id, 'openai')).diagnostics.authenticated).toBe('unknown');
+    await expect(mock.testProvider(project.id, 'openai')).resolves.toMatchObject({
+      status: 'available',
+      diagnostics: { installed: 'not_applicable', authenticated: 'pass', reachable: 'pass', quota_ok: 'pass' },
+      last_checked_at: expect.any(String),
+    });
+    await expect(mock.testProvider(project.id, 'codex')).resolves.toMatchObject({
+      status: 'misconfigured',
+      diagnostics: { authenticated: 'fail' },
+    });
+  });
 });

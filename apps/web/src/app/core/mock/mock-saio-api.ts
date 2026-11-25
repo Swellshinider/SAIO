@@ -33,7 +33,7 @@ import {
 } from '../models';
 import { SaioApi, ScenarioId, SimulationInfo } from '../saio-api';
 import { hasErrors, validateFlow } from '../flow/flow-validation';
-import { OPERATOR, ProjectData, eventType, exampleProjects, newProjectData, run as buildRun } from './scenarios';
+import { OPERATOR, ProjectData, eventType, exampleProjects, exampleProviders, newProjectData, run as buildRun } from './scenarios';
 
 const STORAGE_KEY = 'saio.mock.scenario';
 
@@ -319,9 +319,12 @@ export class MockSaioApi extends SaioApi {
     return this.inProject(projectId, (data) => {
       const provider = find(data.providers, id);
 
-      // Scripted: no provider is called. A failing check keeps its status, otherwise the connection is available.
-      const failing = Object.values(provider.diagnostics).includes('fail');
-      if (!failing) provider.status = 'available';
+      const scripted = find(exampleProviders(), id);
+      const diagnostics = Object.values(scripted.diagnostics);
+      const passed = diagnostics.includes('pass') &&
+        diagnostics.every((result) => result === 'pass' || result === 'not_applicable');
+      provider.diagnostics = { ...scripted.diagnostics };
+      provider.status = passed ? 'available' : scripted.status;
       provider.last_checked_at = new Date().toISOString();
       this.record(data, 'provider.tested');
       return structuredClone(provider);
@@ -437,6 +440,7 @@ export class MockSaioApi extends SaioApi {
       }
 
       const now = new Date().toISOString();
+      const { budget } = data.settings;
       const created = {
         ...buildRun(`r-${crypto.randomUUID().slice(0, 6)}`, task.project_id, 'CREATED', {
           started_by: OPERATOR.id,
@@ -444,6 +448,7 @@ export class MockSaioApi extends SaioApi {
         task_id: task.id,
         started_at: now,
         updated_at: now,
+        budget: { max_cost_usd: budget.max_cost_per_task, max_total_tokens: budget.max_total_tokens },
       };
       created.transitions[0].occurred_at = now;
       created.events[0].occurred_at = now;

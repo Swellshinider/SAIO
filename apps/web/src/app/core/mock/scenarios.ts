@@ -760,8 +760,8 @@ type Diagnostics = Provider['diagnostics'];
 const API_DIAGNOSTICS: Diagnostics = { installed: 'not_applicable', authenticated: 'pass', reachable: 'pass', quota_ok: 'pass' };
 const CLIENT_DIAGNOSTICS: Diagnostics = { installed: 'pass', authenticated: 'pass', reachable: 'pass', quota_ok: 'pass' };
 
-/** One connection per adapter boundary in architecture.md#providers-and-models. */
-function providers(): Provider[] {
+/** Scripted provider connections and their diagnostic results. */
+export function exampleProviders(): Provider[] {
   return [
     { id: 'openai', name: OPENAI.provider, kind: 'api', auth_method: OPENAI.auth_method, status: 'authenticated',
       enabled: true, last_checked_at: '2026-10-07T08:12:00Z',
@@ -808,7 +808,7 @@ function models(): Model[] {
 export function newProjectData(project: Project): ProjectData {
   return {
     project, tasks: [], runs: [], approvals: [], artifacts: [], agents: [], flows: [],
-    providers: providers().map((provider) => ({
+    providers: exampleProviders().map((provider) => ({
       ...provider,
       enabled: false,
       status: 'configured',
@@ -864,7 +864,7 @@ export function exampleProjects(): ProjectData[] {
   for (const data of [solo, beacon]) {
     data.agents = agentProfiles(OPERATOR.display_name);
     data.flows = workflowDefinitions(OPERATOR.display_name);
-    data.providers = providers();
+    data.providers = exampleProviders();
   }
   beacon.settings.budget.max_cost_per_task = 15;
   return [solo, beacon];

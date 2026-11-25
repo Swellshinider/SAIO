@@ -13,10 +13,12 @@ live in memory, and run activities and decisions are simulated.
   Unknown projects receive the project-not-found state.
 - Tasks can be created and edited within the current project. Runs show the
   project's workflow history and run details. Run controls and one-time
-  approvals demonstrate the local operator's decisions.
+  approvals demonstrate the local operator's decisions. New runs record the
+  project's cost and token limits at the time they start.
 - Settings belong to the active project, including agents, workflow
   definitions, enabled providers, limits and tool policy. Project data is
-  isolated in the mock by project identity.
+  isolated in the mock by project identity. Testing a provider updates its
+  status and diagnostic results together using a simulated response.
 - The launcher and workspace identify the app as a simulation. Navigating
   among projects preserves changes in the current app session. Reloading
   resets project data to its fixtures.
