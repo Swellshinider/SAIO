@@ -1,0 +1,771 @@
+//! A project on disk: `<project>/.saio/` with the database, a lock file and a
+//! `.gitignore`, plus the per-user list of recent projects.
+
+use std::fs::{self, File, OpenOptions, TryLockError};
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::{Error, Result};
+use crate::model::{AgentChange, AgentVersion, FlowVersion, Project, Section};
+use crate::store::{self, Store};
+
+pub const DIR: &str = ".saio";
+const DB: &str = "saio.db";
+const LOCK: &str = "lock";
+const RECENT_LIMIT: usize = 20;
+
+/// An open project. Holding it keeps the project's lock, so no other SAIO
+/// process can write the same data.
+pub struct Workspace {
+    pub info: Project,
+    pub store: Store,
+    _lock: File,
+}
+
+pub fn db_path(root: &Path) -> PathBuf {
+    root.join(DIR).join(DB)
+}
+
+pub fn is_initialized(root: &Path) -> bool {
+    db_path(root).is_file()
+}
+
+/// Resolves `path` to an existing directory, without the Windows `\\?\` prefix.
+pub fn canonical(path: &Path) -> Result<PathBuf> {
+    let resolved = fs::canonicalize(path).map_err(|_| Error::Validation("path_invalid"))?;
+    if !resolved.is_dir() {
+        return Err(Error::Validation("path_invalid"));
+    }
+    let text = resolved.to_string_lossy();
+    Ok(match text.strip_prefix(r"\\?\") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
+        _ => resolved,
+    })
+}
+
+fn acquire_lock(root: &Path) -> Result<File> {
+    let file = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(root.join(DIR).join(LOCK))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(TryLockError::WouldBlock) => Err(Error::Locked),
+        Err(TryLockError::Error(error)) => Err(error.into()),
+    }
+}
+
+/// Refuses a link where SAIO keeps its files, so a project (a cloned repository
+/// is untrusted input) cannot redirect SAIO's writes to somewhere else.
+fn check_links(root: &Path) -> Result<()> {
+    let dir = root.join(DIR);
+    let names = [DB, "saio.db-wal", "saio.db-shm", LOCK, ".gitignore"];
+    let paths = std::iter::once(dir.clone()).chain(names.iter().map(|name| dir.join(name)));
+    for path in paths {
+        if fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_symlink()) {
+            return Err(Error::Validation("unsafe_path"));
+        }
+    }
+    Ok(())
+}
+
+/// Opens an initialized project and takes its lock.
+pub fn open(root: &Path) -> Result<Workspace> {
+    let root = canonical(root)?;
+    check_links(&root)?;
+    if !is_initialized(&root) {
+        return Err(Error::NotInitialized);
+    }
+    let lock = acquire_lock(&root)?;
+    let store = Store::open(&db_path(&root))?;
+    let info = store.project()?;
+    Ok(Workspace {
+        info,
+        store,
+        _lock: lock,
+    })
+}
+
+/// Settings to copy from another initialized project.
+#[derive(Clone, Debug)]
+pub struct CopyRequest {
+    pub source: PathBuf,
+    pub sections: Vec<Section>,
+}
+
+#[derive(Clone, Debug)]
+pub struct CreateRequest {
+    pub name: String,
+    pub description: String,
+    pub copy: Option<CopyRequest>,
+}
+
+/// Initializes `root` as a project. Either the whole project is created or nothing is.
+pub fn create(root: &Path, request: CreateRequest) -> Result<Workspace> {
+    let root = canonical(root)?;
+    let name = request.name.trim().to_owned();
+    if name.is_empty() {
+        return Err(Error::Validation("name_required"));
+    }
+    if is_initialized(&root) {
+        return Err(Error::AlreadyInitialized);
+    }
+
+    // Everything that can be refused is checked before the first file is written.
+    let source = match &request.copy {
+        None => None,
+        Some(copy) => {
+            let has = |s| copy.sections.contains(&s);
+            if copy.sections.is_empty() {
+                return Err(Error::Validation("sections_required"));
+            }
+            if has(Section::Flows) && !has(Section::Agents) {
+                return Err(Error::Validation("agents_required"));
+            }
+            let source = canonical(&copy.source).map_err(|_| Error::NotFound)?;
+            if source == root {
+                return Err(Error::Validation("source_is_self"));
+            }
+            if !is_initialized(&source) {
+                return Err(Error::NotFound);
+            }
+            Some((Store::open_read_only(&db_path(&source))?, &copy.sections))
+        }
+    };
+
+    build(&root, &name, request.description.trim(), source)
+}
+
+fn build(
+    root: &Path,
+    name: &str,
+    description: &str,
+    source: Option<(Store, &Vec<Section>)>,
+) -> Result<Workspace> {
+    check_links(root)?;
+    let dir = root.join(DIR);
+    let created_dir = !dir.exists();
+    fs::create_dir_all(&dir)?;
+    // Whoever holds the lock owns the directory. Failing here touches nothing:
+    // the data may belong to another process that got there first.
+    let lock = acquire_lock(root)?;
+    if is_initialized(root) {
+        return Err(Error::AlreadyInitialized);
+    }
+    let built = (|| {
+        fs::write(dir.join(".gitignore"), "*\n")?;
+        let store = Store::open(&db_path(root))?;
+        store.atomic(|store| {
+            let now = store.now()?;
+            store.set_project(&Project {
+                id: store.new_id("p")?,
+                name: name.to_owned(),
+                description: description.to_owned(),
+                path: root.to_string_lossy().into_owned(),
+                created_at: now.clone(),
+            })?;
+            match &source {
+                Some((source, sections)) => copy_settings(store, source, sections, &now),
+                None => Ok(()),
+            }
+        })?;
+        let info = store.project()?;
+        Ok((store, info))
+    })();
+    let (store, info) = match built {
+        Ok(built) => built,
+        Err(error) => {
+            // Under the lock, with no database before we started: these files are ours.
+            for suffix in ["", "-wal", "-shm"] {
+                let _ = fs::remove_file(dir.join(format!("{DB}{suffix}")));
+            }
+            if created_dir {
+                let _ = fs::remove_file(dir.join(".gitignore"));
+                drop(lock);
+                let _ = fs::remove_file(dir.join(LOCK));
+                let _ = fs::remove_dir(&dir);
+            }
+            return Err(error);
+        }
+    };
+    Ok(Workspace {
+        info,
+        store,
+        _lock: lock,
+    })
+}
+
+/// Copies the chosen sections by value. IDs keep their relationships because
+/// the destination starts empty. Versions start over. Tasks, credentials and
+/// provider check results are never copied.
+fn copy_settings(dest: &Store, source: &Store, sections: &[Section], now: &str) -> Result<()> {
+    let has = |section| sections.contains(&section);
+    // One consistent view, so a workflow never arrives without the agents it names.
+    let (agents, flows, providers, budget, policy) = source.snapshot(|s| {
+        Ok((
+            if has(Section::Agents) {
+                s.agents()?
+            } else {
+                vec![]
+            },
+            if has(Section::Flows) {
+                s.flows()?
+            } else {
+                vec![]
+            },
+            if has(Section::Providers) {
+                s.providers()?
+            } else {
+                vec![]
+            },
+            if has(Section::Budget) {
+                Some(s.budget()?)
+            } else {
+                None
+            },
+            if has(Section::ToolPolicy) {
+                Some(s.tool_policy()?)
+            } else {
+                None
+            },
+        ))
+    })?;
+    let actor = store::actor();
+    for mut agent in agents {
+        agent.version = 1;
+        agent.updated_at = now.to_owned();
+        agent.versions = vec![AgentVersion {
+            version: 1,
+            created_at: now.to_owned(),
+            actor: actor.clone(),
+            change: AgentChange::Created,
+        }];
+        dest.put(store::AGENT, &agent.id, &agent)?;
+    }
+    for mut flow in flows {
+        flow.version = 1;
+        flow.updated_at = now.to_owned();
+        flow.versions = vec![FlowVersion {
+            version: 1,
+            created_at: now.to_owned(),
+            actor: actor.clone(),
+        }];
+        dest.put(store::FLOW, &flow.id, &flow)?;
+    }
+    for provider in providers.into_iter().filter(|p| p.enabled) {
+        dest.set_provider_enabled(&provider.id, true)?;
+    }
+    if let Some(budget) = budget {
+        dest.save_budget(&budget)?;
+    }
+    if let Some(policy) = policy {
+        dest.save_tool_policy(&policy)?;
+    }
+    Ok(())
+}
+
+// ---- Recent projects -------------------------------------------------------
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Recent {
+    pub path: String,
+    pub name: String,
+    pub last_opened: String,
+}
+
+/// Per-user state kept outside any project: recent projects and the language.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct Registry {
+    pub locale: Option<String>,
+    pub projects: Vec<Recent>,
+    /// Where `save` writes. Only `load` sets it, so a default registry never touches the disk.
+    #[serde(skip)]
+    file: Option<PathBuf>,
+}
+
+/// `SAIO_CONFIG_DIR`, else the platform's per-user config directory.
+pub fn config_dir() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("SAIO_CONFIG_DIR") {
+        return Some(dir.into());
+    }
+    let var = |name| std::env::var_os(name).map(PathBuf::from);
+    match std::env::consts::OS {
+        "windows" => var("APPDATA").map(|p| p.join("SAIO")),
+        "macos" => var("HOME").map(|p| p.join("Library").join("Application Support").join("SAIO")),
+        _ => var("XDG_CONFIG_HOME")
+            .or_else(|| var("HOME").map(|p| p.join(".config")))
+            .map(|p| p.join("saio")),
+    }
+}
+
+impl Registry {
+    pub fn load() -> Self {
+        let file = config_dir().map(|dir| dir.join("recent.json"));
+        let mut registry = file.as_deref().map(Self::load_from).unwrap_or_default();
+        registry.file = file;
+        registry
+    }
+
+    /// Missing or unreadable state is an empty registry, never an error.
+    pub fn load_from(path: &Path) -> Self {
+        fs::read_to_string(path)
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default()
+    }
+
+    /// Best effort: losing the recent list must never stop the app.
+    /// ponytail: last writer wins if two projects save at once.
+    pub fn save(&self) {
+        if let Some(file) = &self.file {
+            let _ = self.save_to(file);
+        }
+    }
+
+    pub fn save_to(&self, path: &Path) -> Result<()> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        // A name of its own, so two SAIO processes never write the same temporary file.
+        let temporary = path.with_extension(format!("json.{}.tmp", std::process::id()));
+        let saved = fs::write(&temporary, serde_json::to_string_pretty(self)?)
+            .and_then(|()| fs::rename(&temporary, path));
+        if saved.is_err() {
+            let _ = fs::remove_file(&temporary);
+        }
+        Ok(saved?)
+    }
+
+    /// Moves a project to the front of the list.
+    pub fn touch(&mut self, info: &Project, now: &str) {
+        self.projects.retain(|p| p.path != info.path);
+        self.projects.insert(
+            0,
+            Recent {
+                path: info.path.clone(),
+                name: info.name.clone(),
+                last_opened: now.to_owned(),
+            },
+        );
+        self.projects.truncate(RECENT_LIMIT);
+    }
+
+    /// Projects other than `current` that still exist, most recent first.
+    pub fn others(&self, current: &Path) -> Vec<&Recent> {
+        self.projects
+            .iter()
+            .filter(|p| Path::new(&p.path) != current && is_initialized(Path::new(&p.path)))
+            .collect()
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::model::*;
+    use crate::store::tests::{agent_input, task_input};
+
+    /// A unique temp directory, removed on drop.
+    pub struct Scratch(pub PathBuf);
+
+    impl Scratch {
+        pub fn new(label: &str) -> Self {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let dir = std::env::temp_dir()
+                .join(format!("saio-test-{label}-{}-{nanos}", std::process::id()));
+            fs::create_dir_all(&dir).unwrap();
+            Self(canonical(&dir).unwrap())
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    pub fn plain(name: &str) -> CreateRequest {
+        CreateRequest {
+            name: name.into(),
+            description: String::new(),
+            copy: None,
+        }
+    }
+
+    #[test]
+    fn create_writes_the_data_directory_and_a_gitignore() {
+        let dir = Scratch::new("create");
+        let workspace = create(&dir.0, plain("  Demo  ")).unwrap();
+        assert_eq!(workspace.info.name, "Demo");
+        assert_eq!(Path::new(&workspace.info.path), dir.0);
+        assert!(db_path(&dir.0).is_file());
+        assert_eq!(
+            fs::read_to_string(dir.0.join(DIR).join(".gitignore")).unwrap(),
+            "*\n"
+        );
+        assert_eq!(workspace.store.providers().unwrap().len(), 4);
+        assert!(workspace.store.agents().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_second_process_cannot_open_the_same_project() {
+        let dir = Scratch::new("lock");
+        let first = create(&dir.0, plain("Demo")).unwrap();
+        assert_eq!(open(&dir.0).err(), Some(Error::Locked));
+        drop(first);
+        open(&dir.0).unwrap();
+    }
+
+    #[test]
+    fn data_survives_a_restart() {
+        let dir = Scratch::new("persist");
+        let workspace = create(&dir.0, plain("Demo")).unwrap();
+        workspace.store.create_task(task_input("Keep me")).unwrap();
+        drop(workspace);
+        let reopened = open(&dir.0).unwrap();
+        assert_eq!(reopened.info.name, "Demo");
+        assert_eq!(reopened.store.tasks().unwrap()[0].title, "Keep me");
+    }
+
+    #[test]
+    fn create_refuses_bad_input_without_writing() {
+        let dir = Scratch::new("refuse");
+        assert_eq!(
+            create(&dir.0, plain(" ")).err(),
+            Some(Error::Validation("name_required"))
+        );
+        assert_eq!(
+            create(&dir.0.join("missing"), plain("x")).err(),
+            Some(Error::Validation("path_invalid"))
+        );
+        assert!(!dir.0.join(DIR).exists());
+        let _first = create(&dir.0, plain("Demo")).unwrap();
+        assert_eq!(
+            create(&dir.0, plain("Again")).err(),
+            Some(Error::AlreadyInitialized)
+        );
+        assert_eq!(
+            open(&dir.0.join("missing")).err(),
+            Some(Error::Validation("path_invalid"))
+        );
+    }
+
+    #[test]
+    fn open_requires_an_initialized_project() {
+        let dir = Scratch::new("uninit");
+        assert_eq!(open(&dir.0).err(), Some(Error::NotInitialized));
+    }
+
+    fn source_project(dir: &Scratch) -> Workspace {
+        let source = create(&dir.0, plain("Source")).unwrap();
+        let store = &source.store;
+        let manager = store
+            .create_agent(agent_input("Manager", "manager"))
+            .unwrap();
+        store
+            .update_agent(
+                &manager.id,
+                AgentInput {
+                    description: "edited".into(),
+                    ..AgentInput::from_profile(&manager)
+                },
+            )
+            .unwrap();
+        let mut node = FlowNode::new("manager", NodeKind::Agent);
+        node.profile_id = Some(manager.id.clone());
+        let flow = FlowInput {
+            name: "Flow".into(),
+            description: String::new(),
+            nodes: vec![node],
+            rework_edges: vec![],
+            settings: FlowSettings::default(),
+        };
+        store.create_flow(flow).unwrap();
+        store.set_provider_enabled("claude-code", true).unwrap();
+        store
+            .record_check("claude-code", ProviderStatus::Available, Some("1.0".into()))
+            .unwrap();
+        store
+            .save_budget(&Budget {
+                max_cost_per_task: 42.0,
+                ..Budget::default()
+            })
+            .unwrap();
+        store
+            .save_tool_policy(&ToolPolicy {
+                network_mode: NetworkMode::Restricted,
+                ..ToolPolicy::default()
+            })
+            .unwrap();
+        store.create_task(task_input("Source task")).unwrap();
+        source
+    }
+
+    fn copy_all(source: &Scratch) -> CreateRequest {
+        CreateRequest {
+            name: "Copy".into(),
+            description: String::new(),
+            copy: Some(CopyRequest {
+                source: source.0.clone(),
+                sections: Section::ALL.to_vec(),
+            }),
+        }
+    }
+
+    #[test]
+    fn copy_takes_settings_by_value_and_leaves_everything_else() {
+        let (a, b) = (Scratch::new("src"), Scratch::new("dst"));
+        let source = source_project(&a); // still open: its lock is held and the database is in use
+        let dest = create(&b.0, copy_all(&a)).unwrap();
+
+        let agents = dest.store.agents().unwrap();
+        let original = source.store.agents().unwrap();
+        assert_eq!(original[0].version, 2);
+        assert_eq!(
+            (
+                agents.len(),
+                agents[0].id.clone(),
+                agents[0].version,
+                agents[0].versions.len()
+            ),
+            (1, original[0].id.clone(), 1, 1)
+        );
+        let flows = dest.store.flows().unwrap();
+        assert_eq!((flows.len(), flows[0].version), (1, 1));
+        assert_eq!(
+            flows[0].nodes[0].profile_id.as_deref(),
+            Some(agents[0].id.as_str())
+        );
+        assert_eq!(dest.store.budget().unwrap().max_cost_per_task, 42.0);
+        assert_eq!(
+            dest.store.tool_policy().unwrap().network_mode,
+            NetworkMode::Restricted
+        );
+
+        let provider = dest.store.provider("claude-code").unwrap();
+        assert!(provider.enabled);
+        assert_eq!(
+            (provider.status, provider.last_checked_at, provider.version),
+            (ProviderStatus::Configured, None, None)
+        );
+        assert!(dest.store.tasks().unwrap().is_empty());
+        assert_ne!(dest.info.id, source.info.id);
+        assert_eq!(Path::new(&dest.info.path), b.0);
+
+        // The copy is independent of its source.
+        let mut edit = AgentInput::from_profile(&agents[0]);
+        edit.description = "changed in the copy".into();
+        dest.store.update_agent(&agents[0].id, edit).unwrap();
+        assert_eq!(source.store.agents().unwrap()[0].description, "edited");
+    }
+
+    #[test]
+    fn copying_part_of_the_settings_leaves_the_rest_default() {
+        let (a, b) = (Scratch::new("src"), Scratch::new("dst"));
+        let _source = source_project(&a);
+        let request = CreateRequest {
+            name: "Partial".into(),
+            description: String::new(),
+            copy: Some(CopyRequest {
+                source: a.0.clone(),
+                sections: vec![Section::Budget],
+            }),
+        };
+        let dest = create(&b.0, request).unwrap();
+        assert_eq!(dest.store.budget().unwrap().max_cost_per_task, 42.0);
+        assert_eq!(dest.store.tool_policy().unwrap(), ToolPolicy::default());
+        assert!(dest.store.agents().unwrap().is_empty());
+        assert!(!dest.store.provider("claude-code").unwrap().enabled);
+    }
+
+    #[test]
+    fn an_invalid_copy_creates_nothing() {
+        let (a, b, plain_dir) = (
+            Scratch::new("src"),
+            Scratch::new("dst"),
+            Scratch::new("plain"),
+        );
+        let _source = source_project(&a);
+        let with = |sections: Vec<Section>, source: &Path| CreateRequest {
+            name: "Bad".into(),
+            description: String::new(),
+            copy: Some(CopyRequest {
+                source: source.to_path_buf(),
+                sections,
+            }),
+        };
+        let cases = [
+            (
+                with(vec![Section::Flows], &a.0),
+                Error::Validation("agents_required"),
+            ),
+            (with(vec![], &a.0), Error::Validation("sections_required")),
+            (
+                with(vec![Section::Agents], &b.0.join("nowhere")),
+                Error::NotFound,
+            ),
+            (with(vec![Section::Agents], &plain_dir.0), Error::NotFound), // a directory, but not a project
+            (
+                with(vec![Section::Agents], &b.0),
+                Error::Validation("source_is_self"),
+            ),
+        ];
+        for (request, expected) in cases {
+            assert_eq!(create(&b.0, request).err().as_ref(), Some(&expected));
+            assert!(
+                !b.0.join(DIR).exists(),
+                "{expected:?} must not leave files behind"
+            );
+        }
+    }
+
+    #[test]
+    fn registry_round_trips_and_lists_other_existing_projects() {
+        let (a, b, config) = (Scratch::new("a"), Scratch::new("b"), Scratch::new("config"));
+        let first = create(&a.0, plain("First")).unwrap();
+        let second = create(&b.0, plain("Second")).unwrap();
+
+        let mut registry = Registry::default();
+        registry.touch(&first.info, "2026-01-01T00:00:00Z");
+        registry.touch(&second.info, "2026-01-02T00:00:00Z");
+        registry.touch(&first.info, "2026-01-03T00:00:00Z");
+        assert_eq!(
+            registry
+                .projects
+                .iter()
+                .map(|p| p.name.as_str())
+                .collect::<Vec<_>>(),
+            ["First", "Second"]
+        );
+
+        registry.locale = Some("pt-BR".into());
+        let file = config.0.join("nested").join("recent.json");
+        registry.save_to(&file).unwrap();
+        assert_eq!(Registry::load_from(&file), registry);
+
+        let others = registry.others(&a.0);
+        assert_eq!(others.len(), 1);
+        assert_eq!(others[0].name, "Second");
+
+        drop((first, second));
+        fs::remove_dir_all(b.0.join(DIR)).unwrap();
+        assert!(
+            registry.others(&a.0).is_empty(),
+            "a project that lost its data is not offered"
+        );
+
+        assert_eq!(
+            Registry::load_from(&config.0.join("missing.json")),
+            Registry::default()
+        );
+        fs::write(config.0.join("bad.json"), "{").unwrap();
+        assert_eq!(
+            Registry::load_from(&config.0.join("bad.json")),
+            Registry::default()
+        );
+    }
+
+    #[test]
+    fn a_creator_that_loses_the_lock_leaves_the_directory_alone() {
+        let dir = Scratch::new("loser");
+        fs::create_dir_all(dir.0.join(DIR)).unwrap();
+        fs::write(dir.0.join(DIR).join("marker"), "x").unwrap();
+        let holder = acquire_lock(&dir.0).unwrap();
+        assert_eq!(create(&dir.0, plain("Late")).err(), Some(Error::Locked));
+        assert!(dir.0.join(DIR).join("marker").is_file());
+        drop(holder);
+    }
+
+    #[test]
+    fn a_failed_creation_removes_only_what_it_created() {
+        let (a, kept, fresh) = (
+            Scratch::new("src"),
+            Scratch::new("kept"),
+            Scratch::new("fresh"),
+        );
+        let _source = source_project(&a);
+        // A provider the destination does not know makes the copy fail after its database exists.
+        let ghost = Provider {
+            id: "ghost".into(),
+            name: "Ghost".into(),
+            kind: ProviderKind::Api,
+            enabled: true,
+            status: ProviderStatus::Configured,
+            last_checked_at: None,
+            version: None,
+        };
+        rusqlite::Connection::open(db_path(&a.0))
+            .unwrap()
+            .execute(
+                "INSERT INTO docs (kind, id, data) VALUES ('provider', 'ghost', ?1)",
+                [serde_json::to_string(&ghost).unwrap()],
+            )
+            .unwrap();
+        let request = || CreateRequest {
+            name: "Copy".into(),
+            description: String::new(),
+            copy: Some(CopyRequest {
+                source: a.0.clone(),
+                sections: vec![Section::Providers],
+            }),
+        };
+
+        // A data directory that was already there keeps its files, but no database is left behind.
+        fs::create_dir_all(kept.0.join(DIR)).unwrap();
+        fs::write(kept.0.join(DIR).join("marker"), "x").unwrap();
+        assert_eq!(create(&kept.0, request()).err(), Some(Error::NotFound));
+        assert!(kept.0.join(DIR).join("marker").is_file());
+        assert!(!is_initialized(&kept.0));
+        create(&kept.0, plain("Retry")).unwrap();
+
+        // One that did not exist is gone again.
+        assert_eq!(create(&fresh.0, request()).err(), Some(Error::NotFound));
+        assert!(!fresh.0.join(DIR).exists());
+    }
+
+    fn link(target: &Path, at: &Path) -> bool {
+        #[cfg(unix)]
+        let made = std::os::unix::fs::symlink(target, at);
+        #[cfg(windows)]
+        let made = std::os::windows::fs::symlink_file(target, at);
+        made.is_ok()
+    }
+
+    #[test]
+    fn links_inside_the_data_directory_are_refused() {
+        let (dir, outside) = (Scratch::new("link"), Scratch::new("outside"));
+        let target = outside.0.join("precious.txt");
+        fs::write(&target, "keep").unwrap();
+        fs::create_dir_all(dir.0.join(DIR)).unwrap();
+        if !link(&target, &dir.0.join(DIR).join(".gitignore")) {
+            return; // this account may not create links here; the Linux run covers it
+        }
+        assert_eq!(
+            create(&dir.0, plain("x")).err(),
+            Some(Error::Validation("unsafe_path"))
+        );
+        assert_eq!(open(&dir.0).err(), Some(Error::Validation("unsafe_path")));
+        assert_eq!(fs::read_to_string(&target).unwrap(), "keep");
+    }
+
+    #[test]
+    fn a_snapshot_ignores_writes_made_while_it_reads() {
+        let dir = Scratch::new("snapshot");
+        let writer = create(&dir.0, plain("Source")).unwrap();
+        let reader = Store::open_read_only(&db_path(&dir.0)).unwrap();
+        let seen = reader
+            .snapshot(|reader| {
+                let before = reader.agents()?.len();
+                writer.store.create_agent(agent_input("Late", "manager"))?;
+                Ok((before, reader.agents()?.len()))
+            })
+            .unwrap();
+        assert_eq!(seen, (0, 0));
+        assert_eq!(reader.agents().unwrap().len(), 1);
+    }
+}

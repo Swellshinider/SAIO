@@ -1,0 +1,16 @@
+{
+  "setup.title": "Configurar o SAIO nesta pasta",
+  "setup.folder": "Pasta",
+  "setup.explain": "O SAIO vai criar aqui uma pasta .saio com os dados deste projeto. A pasta é ignorada pelo git.",
+  "setup.name": "Nome",
+  "setup.description": "Descrição (opcional)",
+  "setup.copy_from": "Copiar configuração de outro projeto",
+  "setup.copy_sections": "Configurações a copiar",
+  "setup.no_others": "Ainda não há outros projetos SAIO neste computador. Você poderá copiar configurações depois de criar um.",
+  "setup.excluded": "Tarefas, credenciais e resultados de verificação nunca são copiados.",
+  "setup.section.agents": "Perfis de agentes",
+  "setup.section.flows": "Fluxos de trabalho (exigem os perfis de agentes)",
+  "setup.section.providers": "Provedores habilitados",
+  "setup.section.budget": "Limites de orçamento",
+  "setup.section.tool_policy": "Política de ferramentas"
+}

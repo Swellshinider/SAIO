@@ -23,20 +23,19 @@ before changing files.
 
 ## Project context
 
-SAIO is a local workflow tool for a solo developer. The target is one process
-per project. The current deliverable is an Angular prototype with typed
-in-memory data. Show simulation status and keep backend code, provider calls
-and agent execution out of the prototype.
+SAIO is a local workflow tool for a solo developer. The target is one process per
+project. The current deliverable is a native Rust desktop app drawn with egui, with
+real local storage in `<project>/.saio/`. Agent execution is not built yet, so keep
+provider calls, agent processes and network listeners out until the runner slice.
 
-- `apps/web/src/app/core/` contains the domain models, `SaioApi` data access
-  and mock implementation. Components use `SaioApi`; `app.config.ts` wires the
-  mock implementation.
-- Use `templateUrl` and `styleUrl` with sibling HTML and SCSS files. Use Angular
-  CDK for behavior and the project's SCSS tokens for styling.
-- Use Transloco for user-facing text. Keep `en`, `pt-BR` and `es` catalogs in
-  sync and verify them with `task i18n:validate`.
-- Use Task for development commands and pnpm for web dependencies. Discover
-  commands with `task --list` and see the [development guide](docs/development.md).
+- `src/store.rs` owns data access and validation, `src/project.rs` the `.saio/`
+  directory, lock and copy-from, and `src/model.rs` the domain types. Screens live
+  in `src/ui/`, use `Store`, and never open the database themselves.
+- Style with `src/theme.rs` and the shared form helpers in `src/ui/widgets.rs`.
+- Put user-facing text in `i18n/<language>/<area>.json` for `en`, `pt-BR` and `es`.
+  Errors are machine-readable codes translated as `error.<code>`. `cargo test`
+  checks that the catalogs match.
+- Use cargo for development commands, see the [development guide](docs/development.md).
 - Real execution must persist workflow state per project. Runtime and tool
   boundaries enforce the [security rules](docs/security.md), including isolated
   workspaces, one-time approvals, bounded retries, versioned machine-readable

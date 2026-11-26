@@ -1,0 +1,84 @@
+use std::fmt;
+
+/// Machine-readable failure. The UI translates `code()` under `error.<code>`;
+/// no message here is user-facing prose.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Error {
+    NotFound,
+    /// The input breaks a rule. The code names the rule, e.g. `agents_required`.
+    Validation(&'static str),
+    /// Another SAIO process already owns this project's data.
+    Locked,
+    AlreadyInitialized,
+    NotInitialized,
+    /// Filesystem or database failure. The detail is for logs, not the UI.
+    Storage(String),
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+impl Error {
+    /// Every code `code()` can return. The catalog check uses it so no error goes untranslated.
+    #[cfg(test)]
+    pub const ALL_CODES: [&'static str; 19] = [
+        "not_found",
+        "locked",
+        "already_initialized",
+        "not_initialized",
+        "storage",
+        "unsupported_schema",
+        "path_invalid",
+        "name_required",
+        "title_required",
+        "role_required",
+        "model_required",
+        "limits_invalid",
+        "flow_invalid",
+        "budget_invalid",
+        "policy_invalid",
+        "sections_required",
+        "agents_required",
+        "source_is_self",
+        "unsafe_path",
+    ];
+
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::NotFound => "not_found",
+            Self::Validation(code) => code,
+            Self::Locked => "locked",
+            Self::AlreadyInitialized => "already_initialized",
+            Self::NotInitialized => "not_initialized",
+            Self::Storage(_) => "storage",
+        }
+    }
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Storage(detail) => write!(f, "storage: {detail}"),
+            other => f.write_str(other.code()),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl From<rusqlite::Error> for Error {
+    fn from(error: rusqlite::Error) -> Self {
+        Self::Storage(error.to_string())
+    }
+}
+
+impl From<serde_json::Error> for Error {
+    fn from(error: serde_json::Error) -> Self {
+        Self::Storage(error.to_string())
+    }
+}
+
+impl From<std::io::Error> for Error {
+    fn from(error: std::io::Error) -> Self {
+        Self::Storage(error.to_string())
+    }
+}

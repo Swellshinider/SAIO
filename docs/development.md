@@ -1,59 +1,59 @@
 # Local development
 
-Task is the contributor command interface. It uses pnpm for the Angular app
-and installs dependencies from the lockfile. Run `task --list` to see commands.
+SAIO is a single Rust crate. Cargo is the command interface.
 
 ## Requirements
 
-- [Node.js](https://nodejs.org/) and [pnpm](https://pnpm.io/). The pnpm version
-  is listed in [the web manifest](../apps/web/package.json).
-- [Task](https://taskfile.dev/).
+- [Rust](https://rustup.rs/) stable, at least the version in `rust-version` in
+  [`Cargo.toml`](../Cargo.toml).
+- A platform with a graphics driver that wgpu supports. On Linux the Wayland and X11
+  development packages are needed to build the window.
+- No database or other service. SQLite is bundled.
 
 ## Run from source
 
 ```sh
 git clone https://github.com/Swellshinider/SAIO.git
 cd SAIO
-task web:dev
+cargo run -- <path-to-a-project-folder>
 ```
 
-Open `http://localhost:4200` and select a project. Start two browser tabs with
-different projects to compare their workspaces. The Angular server runs the
-prototype with in-memory fixtures. Refreshing a tab restores its fixtures.
+Without a path, SAIO opens the current folder. A folder without `.saio/` starts at setup.
+Use two terminals with two different folders to compare two projects open at once. To
+install the binary, run `cargo install --path .` and then `saio` from any project.
+
+Set `SAIO_LOCALE` (`en`, `pt-BR` or `es`) to choose the starting language. The language
+menu in the window overrides it. `SAIO_CONFIG_DIR` moves the per-user state, which is the
+recent projects list and the language, away from the platform config directory. Use it to
+try SAIO without touching your own list.
 
 ## Commands
 
 | Command | Purpose |
 | --- | --- |
-| `task web:dev` | Serve the Angular prototype locally. |
-| `task web:check` | Run UI and catalog validator tests, lint and build. |
-| `task i18n:validate` | Validate English, Brazilian Portuguese and Spanish catalog coverage. |
-| `task check` | Run all project checks. |
+| `cargo run -- [path]` | Run SAIO on a project folder. |
+| `cargo fmt --check` | Check formatting. |
+| `cargo clippy --locked --all-targets -- -D warnings` | Lint with warnings denied. |
+| `cargo test --locked` | Run the tests, including the headless UI and catalog checks. |
 
-## Frontend
+CI runs the same three checks on Linux and Windows.
 
-`apps/web/src/app/core/` contains the typed domain models, `SaioApi` and
-the mock implementation. Components use `SaioApi` instead of directly
-importing fixtures. ESLint enforces the mock import boundary. The mock
-specification describes the [prototype behavior](agents/mock-ui.md).
+## Code
 
-Use `templateUrl` and `styleUrl` with sibling HTML and SCSS files, Angular CDK
-for behavior and shared SCSS tokens for styling. Product copy goes in the
-Transloco catalogs under `apps/web/public/i18n`. The catalog check validates
-keys, values and placeholders. Fixture names and other record content stand
-in for user data.
+[`docs/architecture.md`](architecture.md#code-layout) maps the modules. A new screen is a
+module under `src/ui/` with a `State` and a `show` function, called from `src/app.rs`.
+Screens use `Store` for data and never open the database themselves.
 
-Shared building blocks (buttons, controls, cards, tabs, tables and the status
-badge) live in `apps/web/src/styles/_components.scss`. A page stylesheet keeps
-only its own layout. A status is a dot and a label, so use `.badge` with a
-`--success`, `--warning`, `--danger`, `--info` or `--neutral` tone instead of a
-colored fill. The simulation banner is the only place that says data is
-simulated; pages do not repeat it.
+Product text goes in `i18n/<language>/<area>.json`, one file per area, with identical keys
+and `{placeholders}` in English, Brazilian Portuguese and Spanish. The tests fail when a
+key is missing or differs. Errors are machine-readable codes translated as
+`error.<code>`. Use `theme::` helpers and its palette for styling, and `ui::widgets` for
+form fields.
 
 ## Testing SAIO
 
-Run `task check` before submitting changes. Tests use mock data and require
-no live provider credentials or paid provider calls. For UI changes, manually
-exercise the launcher, a project workspace and its copy settings option.
-Compare a source and a destination after editing the destination. See the
+Tests use temporary project folders and need no provider credentials or paid calls. The
+UI is exercised headless: tests run each screen in every language and both themes without a
+window. For UI changes also run the app and use it: create a project, copy settings from
+another one, edit a task and a workflow, restart and compare. See the
 [contribution guide](../CONTRIBUTING.md) for repository workflow.

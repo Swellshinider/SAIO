@@ -1,6 +1,6 @@
 # 0006. Contract source of truth
 
-- Status: Accepted
+- Status: Superseded by [0008](0008-native-rust-desktop-app.md)
 - Date: 2026-11-19
 
 ## Context

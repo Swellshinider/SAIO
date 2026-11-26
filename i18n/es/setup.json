@@ -1,0 +1,16 @@
+{
+  "setup.title": "Configurar SAIO en esta carpeta",
+  "setup.folder": "Carpeta",
+  "setup.explain": "SAIO creará aquí una carpeta .saio con los datos de este proyecto. Git ignora la carpeta.",
+  "setup.name": "Nombre",
+  "setup.description": "Descripción (opcional)",
+  "setup.copy_from": "Copiar la configuración de otro proyecto",
+  "setup.copy_sections": "Ajustes que copiar",
+  "setup.no_others": "Aún no hay otros proyectos SAIO en este equipo. Podrás copiar ajustes cuando hayas creado uno.",
+  "setup.excluded": "Las tareas, las credenciales y los resultados de las comprobaciones nunca se copian.",
+  "setup.section.agents": "Perfiles de agentes",
+  "setup.section.flows": "Flujos de trabajo (necesitan los perfiles de agentes)",
+  "setup.section.providers": "Proveedores habilitados",
+  "setup.section.budget": "Límites de presupuesto",
+  "setup.section.tool_policy": "Política de herramientas"
+}

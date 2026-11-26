@@ -1,6 +1,0 @@
-<svg preserveAspectRatio="none" [attr.viewBox]="'0 0 ' + width() + ' ' + height()" focusable="false">
-  @for (box of boxes(); track $index) {
-    <rect class="box" [attr.x]="box.x" [attr.y]="box.y" [attr.width]="box.w" [attr.height]="box.h" rx="12" />
-  }
-  <rect class="view" [attr.x]="view().x" [attr.y]="view().y" [attr.width]="view().w" [attr.height]="view().h" />
-</svg>

@@ -1,0 +1,16 @@
+{
+  "providers.intro": "O SAIO não faz chamadas a nenhum provedor. Testar apenas executa o cliente nativo com --version e mostra que o cliente está instalado. Não verifica login nem cota.",
+  "providers.kind.api": "API",
+  "providers.kind.native_client": "Cliente nativo",
+  "providers.status.configured": "Não verificado",
+  "providers.status.available": "Cliente responde",
+  "providers.status.unavailable": "Indisponível",
+  "providers.version": "Versão",
+  "providers.last_checked": "Última verificação em {date}",
+  "providers.never_checked": "Nunca verificado",
+  "providers.test": "Testar",
+  "providers.checking": "Verificando…",
+  "providers.api_note": "O SAIO não faz chamadas ao provedor, então não há nada a testar aqui.",
+  "providers.models": "Modelos sugeridos",
+  "providers.models_none": "Sem sugestões. Os agentes podem usar qualquer modelo que este provedor aceite."
+}

@@ -9,7 +9,7 @@
 Review the complete mocked UI and agree versioned API, event, authorization and
 artifact contracts from its domain models, before any backend is built
 ([ADR-0003](../adr/0003-mock-first-implementation-order.md)). The input is
-[mock-ui.md](mock-ui.md) and the models in `apps/web/src/app/core/models.ts`.
+the Angular mock specification and the models in `apps/web/src/app/core/models.ts`, both removed by [ADR-0008](../adr/0008-native-rust-desktop-app.md) and kept in git history.
 
 ## Accepted decisions
 
@@ -125,8 +125,8 @@ artifact contracts from its domain models, before any backend is built
 ## Acceptance criteria
 
 - A versioned REST contract covers every `SaioApi` method, with resource, verb, path,
-  request, response, permission and error codes (the table in [mock-ui.md](mock-ui.md#mock-api)
-  is the starting point).
+  request, response, permission and error codes (the table in the removed Angular mock specification
+  was the starting point).
 - An event contract covers the domain events and the live updates the UI consumes,
   including resync after reconnect ([ADR-0004](../adr/0004-postgres-authority-and-job-dispatch.md)).
 - An authorization contract settles the role-to-permission matrix

@@ -1,0 +1,823 @@
+//! Per-project SQLite store (`.saio/saio.db`).
+//!
+//! One `docs(kind, id, data)` table holds every record as JSON, in insertion
+//! order. The schema version lives in `PRAGMA user_version`. IDs and
+//! timestamps come from SQLite so no extra crates are needed.
+//!
+//! ponytail: JSON documents make copy-from and schema changes trivial; move to
+//! real columns if a query ever needs to filter on a field.
+
+use std::path::Path;
+
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use serde::{Serialize, de::DeserializeOwned};
+
+use crate::error::{Error, Result};
+use crate::flow;
+use crate::model::*;
+use crate::providers;
+
+const SCHEMA_VERSION: i64 = 1;
+
+pub const PROJECT: &str = "project";
+pub const TASK: &str = "task";
+pub const AGENT: &str = "agent";
+pub const FLOW: &str = "flow";
+pub const PROVIDER: &str = "provider";
+pub const SETTINGS: &str = "settings";
+const BUDGET_ID: &str = "budget";
+const POLICY_ID: &str = "tool_policy";
+
+const MAX_ENTRY: usize = 120;
+
+pub struct Store {
+    conn: Connection,
+}
+
+impl Store {
+    /// Opens or creates the database at `path` and migrates it.
+    pub fn open(path: &Path) -> Result<Self> {
+        let conn = Connection::open(path)?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        // WAL lets another SAIO read this project while it is open (copy-from).
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        let store = Self { conn };
+        store.migrate()?;
+        store.ensure_providers()?;
+        Ok(store)
+    }
+
+    /// Opens another project's database without the right to change it.
+    pub fn open_read_only(path: &Path) -> Result<Self> {
+        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if version != SCHEMA_VERSION {
+            return Err(Error::Validation("unsupported_schema"));
+        }
+        Ok(Self { conn })
+    }
+
+    fn migrate(&self) -> Result<()> {
+        let version: i64 = self
+            .conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if version > SCHEMA_VERSION {
+            return Err(Error::Validation("unsupported_schema"));
+        }
+        if version < 1 {
+            self.conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS docs (
+                    kind TEXT NOT NULL,
+                    id TEXT NOT NULL,
+                    data TEXT NOT NULL,
+                    PRIMARY KEY (kind, id)
+                );",
+            )?;
+            self.conn
+                .pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        }
+        Ok(())
+    }
+
+    /// Inserts any catalog provider the project does not have yet, disabled and unchecked.
+    fn ensure_providers(&self) -> Result<()> {
+        for provider in providers::catalog() {
+            if self.find::<Provider>(PROVIDER, &provider.id)?.is_none() {
+                self.put(PROVIDER, &provider.id, &provider)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Runs `work` in one transaction. Nothing is kept if it fails.
+    pub fn atomic<T>(&self, work: impl FnOnce(&Store) -> Result<T>) -> Result<T> {
+        self.conn.execute_batch("BEGIN IMMEDIATE")?;
+        match work(self) {
+            Ok(value) => {
+                self.conn.execute_batch("COMMIT")?;
+                Ok(value)
+            }
+            Err(error) => {
+                let _ = self.conn.execute_batch("ROLLBACK");
+                Err(error)
+            }
+        }
+    }
+
+    /// Runs read-only `read` against one consistent view of the database, so
+    /// records that reference each other are read together even if another
+    /// process writes in between.
+    pub fn snapshot<T>(&self, read: impl FnOnce(&Store) -> Result<T>) -> Result<T> {
+        self.conn.execute_batch("BEGIN")?;
+        let result = read(self);
+        let _ = self.conn.execute_batch("ROLLBACK");
+        result
+    }
+
+    // ---- Generic documents -------------------------------------------------
+
+    pub fn list<T: DeserializeOwned>(&self, kind: &str) -> Result<Vec<T>> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT data FROM docs WHERE kind = ?1 ORDER BY rowid")?;
+        let rows = statement.query_map(params![kind], |row| row.get::<_, String>(0))?;
+        let mut items = Vec::new();
+        for row in rows {
+            items.push(serde_json::from_str(&row?)?);
+        }
+        Ok(items)
+    }
+
+    pub fn find<T: DeserializeOwned>(&self, kind: &str, id: &str) -> Result<Option<T>> {
+        let data: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT data FROM docs WHERE kind = ?1 AND id = ?2",
+                params![kind, id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        data.map(|data| serde_json::from_str(&data).map_err(Error::from))
+            .transpose()
+    }
+
+    pub fn get<T: DeserializeOwned>(&self, kind: &str, id: &str) -> Result<T> {
+        self.find(kind, id)?.ok_or(Error::NotFound)
+    }
+
+    /// Inserts or replaces a record, keeping its position in the list.
+    pub fn put<T: Serialize>(&self, kind: &str, id: &str, value: &T) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO docs (kind, id, data) VALUES (?1, ?2, ?3)
+             ON CONFLICT (kind, id) DO UPDATE SET data = excluded.data",
+            params![kind, id, serde_json::to_string(value)?],
+        )?;
+        Ok(())
+    }
+
+    pub fn remove(&self, kind: &str, id: &str) -> Result<()> {
+        let removed = self.conn.execute(
+            "DELETE FROM docs WHERE kind = ?1 AND id = ?2",
+            params![kind, id],
+        )?;
+        if removed == 0 {
+            Err(Error::NotFound)
+        } else {
+            Ok(())
+        }
+    }
+
+    pub fn now(&self) -> Result<Iso8601> {
+        Ok(self
+            .conn
+            .query_row("SELECT strftime('%Y-%m-%dT%H:%M:%SZ', 'now')", [], |row| {
+                row.get(0)
+            })?)
+    }
+
+    fn random_hex(&self) -> Result<String> {
+        Ok(self
+            .conn
+            .query_row("SELECT lower(hex(randomblob(4)))", [], |row| row.get(0))?)
+    }
+
+    pub fn new_id(&self, prefix: &str) -> Result<String> {
+        Ok(format!("{prefix}-{}", self.random_hex()?))
+    }
+
+    // ---- Project -----------------------------------------------------------
+
+    pub fn project(&self) -> Result<Project> {
+        self.find(PROJECT, PROJECT)?.ok_or(Error::NotInitialized)
+    }
+
+    pub fn set_project(&self, project: &Project) -> Result<()> {
+        self.put(PROJECT, PROJECT, project)
+    }
+
+    // ---- Tasks -------------------------------------------------------------
+
+    pub fn tasks(&self) -> Result<Vec<Task>> {
+        self.list(TASK)
+    }
+
+    pub fn create_task(&self, input: TaskInput) -> Result<Task> {
+        let input = clean_task(input)?;
+        let now = self.now()?;
+        let task = Task {
+            id: self.new_id("t")?,
+            title: input.title,
+            description: input.description,
+            acceptance_criteria: input.acceptance_criteria,
+            priority: input.priority,
+            status: TaskStatus::Open,
+            labels: input.labels,
+            created_at: now.clone(),
+            updated_at: now,
+        };
+        self.put(TASK, &task.id, &task)?;
+        Ok(task)
+    }
+
+    pub fn update_task(&self, id: &str, input: TaskInput) -> Result<Task> {
+        let input = clean_task(input)?;
+        let mut task: Task = self.get(TASK, id)?;
+        task.title = input.title;
+        task.description = input.description;
+        task.acceptance_criteria = input.acceptance_criteria;
+        task.priority = input.priority;
+        task.labels = input.labels;
+        task.updated_at = self.now()?;
+        self.put(TASK, id, &task)?;
+        Ok(task)
+    }
+
+    pub fn set_task_status(&self, id: &str, status: TaskStatus) -> Result<Task> {
+        let mut task: Task = self.get(TASK, id)?;
+        if task.status != status {
+            task.status = status;
+            task.updated_at = self.now()?;
+            self.put(TASK, id, &task)?;
+        }
+        Ok(task)
+    }
+
+    pub fn delete_task(&self, id: &str) -> Result<()> {
+        self.remove(TASK, id)
+    }
+
+    // ---- Agent profiles ----------------------------------------------------
+
+    pub fn agents(&self) -> Result<Vec<AgentProfile>> {
+        self.list(AGENT)
+    }
+
+    pub fn agent(&self, id: &str) -> Result<AgentProfile> {
+        self.get(AGENT, id)
+    }
+
+    pub fn create_agent(&self, input: AgentInput) -> Result<AgentProfile> {
+        let input = clean_agent(input)?;
+        let now = self.now()?;
+        let profile = AgentProfile {
+            id: self.new_id(&slug(&input.name, "agent"))?,
+            name: input.name,
+            description: input.description,
+            role: input.role,
+            version: 1,
+            enabled: true,
+            model_policy: input.model_policy,
+            instructions: input.instructions,
+            permissions: input.permissions,
+            limits: input.limits,
+            output_schema: input.output_schema,
+            updated_at: now.clone(),
+            versions: vec![AgentVersion {
+                version: 1,
+                created_at: now,
+                actor: actor(),
+                change: AgentChange::Created,
+            }],
+        };
+        self.put(AGENT, &profile.id, &profile)?;
+        Ok(profile)
+    }
+
+    /// Saves an edit. A save that changes nothing creates no version.
+    pub fn update_agent(&self, id: &str, input: AgentInput) -> Result<AgentProfile> {
+        let input = clean_agent(input)?;
+        let mut profile = self.agent(id)?;
+        if AgentInput::from_profile(&profile) == input {
+            return Ok(profile);
+        }
+        profile.name = input.name;
+        profile.description = input.description;
+        profile.role = input.role;
+        profile.model_policy = input.model_policy;
+        profile.instructions = input.instructions;
+        profile.permissions = input.permissions;
+        profile.limits = input.limits;
+        profile.output_schema = input.output_schema;
+        self.bump_agent(&mut profile, AgentChange::Edited)?;
+        self.put(AGENT, id, &profile)?;
+        Ok(profile)
+    }
+
+    pub fn set_agent_enabled(&self, id: &str, enabled: bool) -> Result<AgentProfile> {
+        let mut profile = self.agent(id)?;
+        if profile.enabled != enabled {
+            profile.enabled = enabled;
+            self.bump_agent(
+                &mut profile,
+                if enabled {
+                    AgentChange::Enabled
+                } else {
+                    AgentChange::Disabled
+                },
+            )?;
+            self.put(AGENT, id, &profile)?;
+        }
+        Ok(profile)
+    }
+
+    fn bump_agent(&self, profile: &mut AgentProfile, change: AgentChange) -> Result<()> {
+        let now = self.now()?;
+        profile.version += 1;
+        profile.updated_at = now.clone();
+        profile.versions.push(AgentVersion {
+            version: profile.version,
+            created_at: now,
+            actor: actor(),
+            change,
+        });
+        Ok(())
+    }
+
+    // ---- Workflow definitions ------------------------------------------------
+
+    pub fn flows(&self) -> Result<Vec<WorkflowDefinition>> {
+        self.list(FLOW)
+    }
+
+    pub fn flow(&self, id: &str) -> Result<WorkflowDefinition> {
+        self.get(FLOW, id)
+    }
+
+    /// Findings the editor shows before saving. `save` refuses a flow with errors.
+    pub fn validate_flow(&self, input: &FlowInput) -> Result<Vec<flow::FlowIssue>> {
+        Ok(flow::validate(input, &self.agents()?))
+    }
+
+    pub fn create_flow(&self, input: FlowInput) -> Result<WorkflowDefinition> {
+        let input = self.checked_flow(input)?;
+        let now = self.now()?;
+        let definition = WorkflowDefinition {
+            id: self.new_id(&format!("wf-{}", slug(&input.name, "flow")))?,
+            name: input.name,
+            description: input.description,
+            version: 1,
+            nodes: input.nodes,
+            rework_edges: input.rework_edges,
+            settings: input.settings,
+            updated_at: now.clone(),
+            versions: vec![FlowVersion {
+                version: 1,
+                created_at: now,
+                actor: actor(),
+            }],
+        };
+        self.put(FLOW, &definition.id, &definition)?;
+        Ok(definition)
+    }
+
+    pub fn save_flow(&self, id: &str, input: FlowInput) -> Result<WorkflowDefinition> {
+        let input = self.checked_flow(input)?;
+        let mut definition = self.flow(id)?;
+        if FlowInput::from_definition(&definition) == input {
+            return Ok(definition);
+        }
+        let now = self.now()?;
+        definition.name = input.name;
+        definition.description = input.description;
+        definition.nodes = input.nodes;
+        definition.rework_edges = input.rework_edges;
+        definition.settings = input.settings;
+        definition.version += 1;
+        definition.updated_at = now.clone();
+        definition.versions.push(FlowVersion {
+            version: definition.version,
+            created_at: now,
+            actor: actor(),
+        });
+        self.put(FLOW, id, &definition)?;
+        Ok(definition)
+    }
+
+    fn checked_flow(&self, mut input: FlowInput) -> Result<FlowInput> {
+        input.name = input.name.trim().to_owned();
+        input.description = input.description.trim().to_owned();
+        if input.name.is_empty() {
+            return Err(Error::Validation("name_required"));
+        }
+        if flow::has_errors(&self.validate_flow(&input)?) {
+            return Err(Error::Validation("flow_invalid"));
+        }
+        Ok(input)
+    }
+
+    // ---- Providers ---------------------------------------------------------
+
+    pub fn providers(&self) -> Result<Vec<Provider>> {
+        self.list(PROVIDER)
+    }
+
+    pub fn provider(&self, id: &str) -> Result<Provider> {
+        self.get(PROVIDER, id)
+    }
+
+    pub fn set_provider_enabled(&self, id: &str, enabled: bool) -> Result<Provider> {
+        let mut provider = self.provider(id)?;
+        if provider.enabled != enabled {
+            provider.enabled = enabled;
+            self.put(PROVIDER, id, &provider)?;
+        }
+        Ok(provider)
+    }
+
+    /// Stores the outcome of a provider check.
+    pub fn record_check(
+        &self,
+        id: &str,
+        status: ProviderStatus,
+        version: Option<String>,
+    ) -> Result<Provider> {
+        let mut provider = self.provider(id)?;
+        provider.status = status;
+        provider.version = version;
+        provider.last_checked_at = Some(self.now()?);
+        self.put(PROVIDER, id, &provider)?;
+        Ok(provider)
+    }
+
+    // ---- Project settings --------------------------------------------------
+
+    pub fn budget(&self) -> Result<Budget> {
+        Ok(self.find(SETTINGS, BUDGET_ID)?.unwrap_or_default())
+    }
+
+    pub fn save_budget(&self, budget: &Budget) -> Result<()> {
+        let valid = budget.max_cost_per_task.is_finite()
+            && budget.max_cost_per_task > 0.0
+            && budget.max_agent_runs > 0
+            && budget.max_total_tokens > 0
+            && budget.max_runtime_minutes > 0
+            && (1..=100).contains(&budget.warning_threshold_percent);
+        if !valid {
+            return Err(Error::Validation("budget_invalid"));
+        }
+        self.put(SETTINGS, BUDGET_ID, budget)
+    }
+
+    pub fn tool_policy(&self) -> Result<ToolPolicy> {
+        Ok(self.find(SETTINGS, POLICY_ID)?.unwrap_or_default())
+    }
+
+    pub fn save_tool_policy(&self, policy: &ToolPolicy) -> Result<()> {
+        let list = |entries: &[String], entry: fn(&str) -> bool| {
+            let mut seen = std::collections::HashSet::new();
+            entries.iter().all(|e| {
+                e.trim() == e
+                    && !e.is_empty()
+                    && e.chars().count() <= MAX_ENTRY
+                    && entry(e)
+                    && seen.insert(e.as_str())
+            })
+        };
+        let valid = list(&policy.allowlist, is_host)
+            && list(&policy.denied_paths, |_| true)
+            && list(&policy.denied_commands, |_| true);
+        if !valid {
+            return Err(Error::Validation("policy_invalid"));
+        }
+        self.put(SETTINGS, POLICY_ID, policy)
+    }
+}
+
+/// A host such as `api.example.com` or `*.example.com`, optionally with a port. No scheme or path.
+pub fn is_host(value: &str) -> bool {
+    let (host, port) = match value.rsplit_once(':') {
+        Some((host, port)) => (host, Some(port)),
+        None => (value, None),
+    };
+    if let Some(port) = port
+        && (port.is_empty() || port.len() > 5 || !port.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return false;
+    }
+    let host = host.strip_prefix("*.").unwrap_or(host);
+    let labels: Vec<&str> = host.split('.').collect();
+    labels.len() >= 2
+        && labels.iter().all(|label| {
+            !label.is_empty()
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+}
+
+fn clean_task(mut input: TaskInput) -> Result<TaskInput> {
+    input.title = input.title.trim().to_owned();
+    input.description = input.description.trim().to_owned();
+    input.acceptance_criteria = trimmed(input.acceptance_criteria);
+    input.labels = trimmed(input.labels);
+    if input.title.is_empty() {
+        return Err(Error::Validation("title_required"));
+    }
+    Ok(input)
+}
+
+fn clean_agent(mut input: AgentInput) -> Result<AgentInput> {
+    input.name = input.name.trim().to_owned();
+    input.description = input.description.trim().to_owned();
+    input.role = input.role.trim().to_owned();
+    input.output_schema = input.output_schema.trim().to_owned();
+    input.model_policy.provider = input.model_policy.provider.trim().to_owned();
+    input.model_policy.model = input.model_policy.model.trim().to_owned();
+    input.model_policy.fallbacks = trimmed(input.model_policy.fallbacks);
+    input.permissions.filesystem.allowed_paths =
+        trimmed(input.permissions.filesystem.allowed_paths);
+    if input.name.is_empty() {
+        return Err(Error::Validation("name_required"));
+    }
+    if input.role.is_empty() {
+        return Err(Error::Validation("role_required"));
+    }
+    if input.model_policy.provider.is_empty() || input.model_policy.model.is_empty() {
+        return Err(Error::Validation("model_required"));
+    }
+    let limits = &input.limits;
+    if [
+        limits.max_turns,
+        limits.max_runtime_seconds,
+        limits.max_tool_calls,
+        limits.max_instances,
+    ]
+    .contains(&0)
+    {
+        return Err(Error::Validation("limits_invalid"));
+    }
+    Ok(input)
+}
+
+fn trimmed(list: Vec<String>) -> Vec<String> {
+    list.into_iter()
+        .map(|e| e.trim().to_owned())
+        .filter(|e| !e.is_empty())
+        .collect()
+}
+
+fn slug(name: &str, fallback: &str) -> String {
+    let mut out = String::new();
+    for c in name.to_lowercase().chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c);
+        } else if !out.is_empty() && !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    let out = out.trim_end_matches('-');
+    if out.is_empty() {
+        fallback.to_owned()
+    } else {
+        out.to_owned()
+    }
+}
+
+/// Name recorded in version history.
+pub fn actor() -> String {
+    std::env::var("USERNAME")
+        .or_else(|_| std::env::var("USER"))
+        .unwrap_or_else(|_| "operator".into())
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    pub fn memory() -> Store {
+        let conn = Connection::open_in_memory().unwrap();
+        let store = Store { conn };
+        store.migrate().unwrap();
+        store.ensure_providers().unwrap();
+        store
+    }
+
+    pub fn task_input(title: &str) -> TaskInput {
+        TaskInput {
+            title: title.into(),
+            description: String::new(),
+            acceptance_criteria: vec![],
+            priority: Priority::Medium,
+            labels: vec![],
+        }
+    }
+
+    pub fn agent_input(name: &str, role: &str) -> AgentInput {
+        AgentInput {
+            name: name.into(),
+            description: String::new(),
+            role: role.into(),
+            model_policy: ModelPolicy {
+                provider: "claude-code".into(),
+                model: "sonnet".into(),
+                fallbacks: vec![],
+            },
+            instructions: Instructions {
+                preset: role.into(),
+                custom: None,
+            },
+            permissions: AgentPermissions::read_only(),
+            limits: AgentLimits::default(),
+            output_schema: "ManagerAnalysis.v1".into(),
+        }
+    }
+
+    #[test]
+    fn tasks_are_created_trimmed_listed_in_order_and_moved() {
+        let store = memory();
+        let mut input = task_input("  First  ");
+        input.labels = vec![" a ".into(), "".into()];
+        let first = store.create_task(input).unwrap();
+        let second = store.create_task(task_input("Second")).unwrap();
+        assert_eq!(first.title, "First");
+        assert_eq!(first.labels, vec!["a"]);
+        assert_eq!(first.status, TaskStatus::Open);
+
+        store.set_task_status(&first.id, TaskStatus::Done).unwrap();
+        let tasks = store.tasks().unwrap();
+        assert_eq!(
+            tasks.iter().map(|t| t.id.clone()).collect::<Vec<_>>(),
+            vec![first.id.clone(), second.id]
+        );
+        assert_eq!(tasks[0].status, TaskStatus::Done);
+
+        assert_eq!(
+            store.create_task(task_input("  ")).unwrap_err(),
+            Error::Validation("title_required")
+        );
+        store.delete_task(&first.id).unwrap();
+        assert_eq!(store.delete_task(&first.id).unwrap_err(), Error::NotFound);
+    }
+
+    #[test]
+    fn saving_an_agent_creates_a_version_only_when_something_changed() {
+        let store = memory();
+        let agent = store
+            .create_agent(agent_input("Code Reviewer", "reviewer"))
+            .unwrap();
+        assert!(agent.id.starts_with("code-reviewer-"));
+        assert_eq!((agent.version, agent.versions.len()), (1, 1));
+
+        let same = store
+            .update_agent(&agent.id, AgentInput::from_profile(&agent))
+            .unwrap();
+        assert_eq!(same.version, 1);
+
+        let mut edit = AgentInput::from_profile(&agent);
+        edit.description = "Reads diffs".into();
+        let edited = store.update_agent(&agent.id, edit).unwrap();
+        assert_eq!(
+            (edited.version, edited.versions.last().unwrap().change),
+            (2, AgentChange::Edited)
+        );
+
+        let disabled = store.set_agent_enabled(&agent.id, false).unwrap();
+        assert_eq!(
+            (disabled.version, disabled.versions.last().unwrap().change),
+            (3, AgentChange::Disabled)
+        );
+        assert_eq!(
+            store.set_agent_enabled(&agent.id, false).unwrap().version,
+            3
+        );
+    }
+
+    #[test]
+    fn agent_input_is_validated() {
+        let store = memory();
+        assert_eq!(
+            store.create_agent(agent_input(" ", "worker")).unwrap_err(),
+            Error::Validation("name_required")
+        );
+        assert_eq!(
+            store.create_agent(agent_input("A", "")).unwrap_err(),
+            Error::Validation("role_required")
+        );
+        let mut zero = agent_input("A", "worker");
+        zero.limits.max_turns = 0;
+        assert_eq!(
+            store.create_agent(zero).unwrap_err(),
+            Error::Validation("limits_invalid")
+        );
+    }
+
+    #[test]
+    fn flows_are_validated_and_versioned() {
+        let store = memory();
+        let agent = store
+            .create_agent(agent_input("Manager", "manager"))
+            .unwrap();
+        let mut node = FlowNode::new("manager", NodeKind::Agent);
+        node.profile_id = Some(agent.id.clone());
+        let input = FlowInput {
+            name: "Flow".into(),
+            description: String::new(),
+            nodes: vec![node],
+            rework_edges: vec![],
+            settings: FlowSettings::default(),
+        };
+        let created = store.create_flow(input.clone()).unwrap();
+        assert!(created.id.starts_with("wf-flow-"));
+        assert_eq!(
+            store.save_flow(&created.id, input.clone()).unwrap().version,
+            1
+        );
+
+        let mut edit = input.clone();
+        edit.description = "changed".into();
+        assert_eq!(store.save_flow(&created.id, edit).unwrap().version, 2);
+
+        let mut ghost = input;
+        ghost.nodes[0].profile_id = Some("ghost".into());
+        assert_eq!(
+            store.create_flow(ghost).unwrap_err(),
+            Error::Validation("flow_invalid")
+        );
+        assert_eq!(store.flows().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn providers_are_seeded_once_and_checks_are_recorded() {
+        let store = memory();
+        let providers = store.providers().unwrap();
+        assert_eq!(providers.len(), providers::catalog().len());
+        assert!(providers.iter().all(|p| !p.enabled
+            && p.status == ProviderStatus::Configured
+            && p.last_checked_at.is_none()));
+
+        store.set_provider_enabled("claude-code", true).unwrap();
+        store.ensure_providers().unwrap();
+        assert!(
+            store.provider("claude-code").unwrap().enabled,
+            "seeding must not reset a provider"
+        );
+
+        let checked = store
+            .record_check(
+                "claude-code",
+                ProviderStatus::Available,
+                Some("1.2.3".into()),
+            )
+            .unwrap();
+        assert_eq!(checked.version.as_deref(), Some("1.2.3"));
+        assert!(checked.last_checked_at.is_some());
+    }
+
+    #[test]
+    fn settings_default_then_validate() {
+        let store = memory();
+        assert_eq!(store.budget().unwrap(), Budget::default());
+        assert_eq!(store.tool_policy().unwrap(), ToolPolicy::default());
+
+        let mut budget = Budget {
+            max_cost_per_task: 25.0,
+            ..Budget::default()
+        };
+        store.save_budget(&budget).unwrap();
+        assert_eq!(store.budget().unwrap().max_cost_per_task, 25.0);
+        budget.warning_threshold_percent = 101;
+        assert_eq!(
+            store.save_budget(&budget).unwrap_err(),
+            Error::Validation("budget_invalid")
+        );
+
+        let mut policy = ToolPolicy {
+            allowlist: vec!["api.example.com".into(), "*.example.org:8443".into()],
+            ..ToolPolicy::default()
+        };
+        store.save_tool_policy(&policy).unwrap();
+        for bad in [
+            "https://example.com",
+            "localhost",
+            "-a.example.com",
+            "a.example.com:",
+            "a b.example.com",
+        ] {
+            policy.allowlist = vec![bad.into()];
+            assert_eq!(
+                store.save_tool_policy(&policy).unwrap_err(),
+                Error::Validation("policy_invalid"),
+                "{bad}"
+            );
+        }
+        policy.allowlist = vec!["a.example.com".into(), "a.example.com".into()];
+        assert!(
+            store.save_tool_policy(&policy).is_err(),
+            "duplicates are rejected"
+        );
+    }
+
+    #[test]
+    fn atomic_rolls_back_on_error() {
+        let store = memory();
+        let result: Result<()> = store.atomic(|s| {
+            s.create_task(task_input("kept?"))?;
+            Err(Error::Validation("boom"))
+        });
+        assert!(result.is_err());
+        assert!(store.tasks().unwrap().is_empty());
+    }
+}
