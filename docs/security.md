@@ -21,6 +21,12 @@ only on the PATH, because the project folder is untrusted and may hold a script 
 client's name. SAIO also refuses links inside `.saio/`, so project content cannot make
 it write outside the data directory.
 
+The runner ([specification](agents/runner.md), [ADR-0009](adr/0009-workflow-runner.md))
+will add processes: `git`, `gh` and the native clients. Each one is found only on the PATH,
+never in the project folder, and starts with an environment allowlist. Clients run in an
+agent's worktree, and their prompt goes through standard input, never an argument. Every
+new process the app starts is listed here before it ships.
+
 ## Roles and permissions
 
 The local operator can manage the project and decide approvals. The earlier
@@ -48,8 +54,12 @@ authentication only through the provider's supported client and mechanisms.
 Real agent tools require isolated execution. Use separate worktrees for
 concurrent writers and control filesystem access, network, environment,
 resources and process lifetime. Deny host filesystem and Docker socket access
-by default. The choice of runtime isolation belongs to the real execution
-slice. The app without a runner needs only the Rust toolchain.
+by default. The runner isolates with a worktree per agent instance and the
+client's own sandbox and permission controls, which the runner configures from
+the profile and the tool policy. A permission the client cannot enforce is
+refused when the run starts and is never silently dropped. Container isolation
+is not part of the first runner. The app without a runner needs only the Rust
+toolchain.
 
 ## Approvals
 

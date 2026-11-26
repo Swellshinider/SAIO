@@ -9,6 +9,9 @@ SAIO is a single Rust crate. Cargo is the command interface.
 - A platform with a graphics driver that wgpu supports. On Linux the Wayland and X11
   development packages are needed to build the window.
 - No database or other service. SQLite is bundled.
+- Once the [workflow runner](agents/runner.md) lands, `git` is needed to run workflows and
+  `gh` to open pull requests. Tests for the runner use a fake agent and temporary Git
+  repositories, so they need neither a provider account nor a network.
 
 ## Run from source
 

@@ -59,6 +59,7 @@ and the documentation relevant to your change before editing the project.
 - [Local development](docs/development.md)
 - [Architecture decisions](docs/adr/README.md)
 - [Agent specifications](docs/agents/specification.md)
+- [Workflow runner](docs/agents/runner.md), specified and not built yet
 
 ## Project policies
 

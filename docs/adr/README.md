@@ -16,6 +16,7 @@ Do not edit an accepted ADR to change the decision; write a new one that superse
 | [0006](0006-contract-source-of-truth.md) | Contract source of truth | Superseded by [0008](0008-native-rust-desktop-app.md) |
 | [0007](0007-local-solo-projects.md) | Local solo projects | Accepted |
 | [0008](0008-native-rust-desktop-app.md) | Native Rust desktop app | Accepted |
+| [0009](0009-workflow-runner.md) | Workflow runner | Accepted |
 
 ## Template
 

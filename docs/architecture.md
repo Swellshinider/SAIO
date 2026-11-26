@@ -72,10 +72,15 @@ a final step, bounded rework, stage concurrency within limits, read-only roles t
 write, workers preceded by a planner and an approval, and valid spawn settings. A
 definition with errors cannot be saved.
 
-The workflow engine that runs definitions is planned. It will record the configuration a
-run used, its transitions, agent activity, artifacts and decisions. It will keep retries
-and rework bounded, block on a deterministic test failure, and reconcile unknown outcomes
-after a crash before repeating external side effects.
+The workflow engine that runs definitions is planned and specified in the
+[workflow runner](agents/runner.md), with the decisions in
+[ADR-0009](adr/0009-workflow-runner.md). It will run on its own thread in this process,
+with its own database connection, and talk to the screens through channels. It will
+snapshot the configuration a run used and record its transitions, agent activity and
+decisions as `run`, `run_event` and `approval` records. It will keep retries and rework
+bounded, block on a deterministic test failure, and reconcile unknown outcomes after a
+crash before repeating external side effects. Its code goes in `src/run/`: the scheduler,
+the client adapters, Git handling and the report formats.
 
 ## Providers
 
@@ -87,10 +92,10 @@ sign-in or quota. API providers are never contacted, so they stay "not checked".
 
 ## Future runtime
 
-Agent execution will use project-enabled providers through adapters, with tools and
+Agent execution will use project-enabled native clients through adapters, with tools and
 environment constrained by the runtime. Planner, Explorer and Reviewer profiles are
-read-only by default. Running agents need isolated workspaces, recorded base commits and
-conflict checks before applying work. Concurrent writers use separate Git worktrees.
-Creating and merging pull requests and other sensitive effects require approval. Machine
-read outputs will use versioned schemas validated before they drive workflow state. See
-the [security model](security.md) and the [development guide](development.md).
+read-only by default. Every agent instance gets its own Git worktree from a recorded base
+commit, and integration checks for conflicts and drift before a run ends on a local
+branch. Pushing and opening a pull request require approval. Machine-read outputs will use
+versioned schemas validated before they drive workflow state. See the
+[security model](security.md) and the [development guide](development.md).

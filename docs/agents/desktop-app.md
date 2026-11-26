@@ -58,4 +58,5 @@ copied. The copy has its own ID and folder and changes independently of its sour
 ## Not in this slice
 
 Agent execution, runs, approvals, artifacts, external task sources, provider sign-in and
-quota checks, and a visual flow canvas.
+quota checks, and a visual flow canvas. Execution is specified in the
+[workflow runner](runner.md).

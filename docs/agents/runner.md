@@ -1,0 +1,235 @@
+# Workflow runner
+
+## Intent
+
+Run a workflow definition on a task, on the developer's machine, with the native clients
+they already use (Claude Code and Codex). Every agent works in its own Git worktree, under
+the permissions of its profile. A run ends on a local branch, and the operator decides what
+leaves the machine.
+
+This specification is written ahead of the code. It is delivered in phases, and a phase
+that is not merged yet is not behavior of the app. Until phase 5 merges, the app does not
+run agents.
+
+| Phase | Delivers |
+| --- | --- |
+| 1 | This specification and [ADR-0009](../adr/0009-workflow-runner.md). |
+| 2 | Run storage and the engine, tested with a fake agent. |
+| 3 | Worktrees, integration and the source control step. |
+| 4 | The Claude Code and Codex adapters and the report formats. |
+| 5 | The Runs screen. Runs become usable end to end. |
+| 6 | Dynamic nodes and spawn policies. |
+
+## Starting a run
+
+The operator picks a task and a workflow and starts the run. The run is refused with an
+error code, and nothing is created, unless all of these hold:
+
+- The workflow has no validation errors (`flow::validate`).
+- Every agent node refers to an enabled profile whose provider is a native client. An
+  `anthropic` or `openai` API provider is refused with `provider_not_runnable`.
+- Every provider the workflow uses is enabled in the project and its client was found on the
+  PATH by a provider test.
+- The project folder is a Git repository with at least one commit, and `git` runs.
+- No other run of this project is active. This slice runs one workflow at a time per
+  project. Concurrency happens inside the run.
+
+The run records the base commit (`HEAD` at start) and a **snapshot** of the workflow
+definition and of every agent profile it uses. Editing agents or workflows later never
+changes a run in progress or its history. Uncommitted changes in the project folder do not
+block the run, because agents work from the base commit, but the run records a warning.
+
+Starting a run moves the task to In progress. A failed run moves it to Blocked. A
+successful run leaves the status for the operator.
+
+## Run lifecycle
+
+`queued`, `running`, `awaiting_approval`, `interrupted`, `succeeded`, `failed`, `cancelled`.
+
+- `awaiting_approval` means no node can progress until the operator decides. Nodes already
+  running keep running.
+- `failed` is final. The operator starts a new run.
+- `cancelled` is operator-initiated and final. Running agents are stopped with their
+  process tree.
+- `interrupted` is set when the app closed or crashed while the run was active. The operator
+  resumes or cancels it. See [Recovery](#recovery).
+
+Each node has its own status: `pending`, `ready`, `running`, `awaiting_approval`,
+`succeeded`, `failed`, `skipped`, `blocked`.
+
+## Nodes
+
+Phases 2 to 5 run the static kinds. Phase 6 adds the dynamic ones.
+
+| Kind | Behavior |
+| --- | --- |
+| Agent | Runs the profile's client in a worktree and validates its report. |
+| HumanApproval | Waits for the operator, with the optional expiry in hours. |
+| TestPipeline | Runs each configured command in the worktree of the upstream work and records a `TestReport`. A command that matches the tool policy's denied commands is not run and fails the node. |
+| Join | Succeeds when all dependencies have. |
+| Integration | Merges the worker branches into the run branch. |
+| SourceControl | After approval, pushes the run branch and opens a pull request with `gh`. |
+| DynamicFanout, OrchestratorDecision | Phase 6. |
+
+The spawn policies `Orchestrator`, `PerPlanItem` and `Conditional` are phase 6. Before then,
+a workflow that uses them is refused at start with `node_not_runnable`. A node with a
+`Fixed` policy runs `min_instances` instances, up to `max_instances`, in parallel.
+
+### Scheduling
+
+- A node is ready when every dependency has succeeded or been skipped.
+- At most `max_concurrency` agent instances run at once, never more than the project cap
+  (`flow::PROJECT_CONCURRENCY_CAP`), and never more than a profile's `max_instances`.
+- A node's timeout is the lower of its `timeout_seconds` and the profile's
+  `max_runtime_seconds`. A timeout stops the process tree and counts as a failure.
+- **Failure.** `on_failure` applies: `Retry` runs again up to `max_retries` and then blocks,
+  `Block` stops the node and the run waits for the operator, and `AwaitDecision` asks the
+  operator to retry, skip or cancel. A failed `TestPipeline` is deterministic. It is never
+  retried and always blocks the run.
+- **Rework.** When a `ReviewReport` says `changes_requested`, the run follows the rework
+  edge from that node. It resets the target and every node downstream of it to `pending`
+  and counts one loop. At the edge's `max_loops` the review blocks the run instead.
+- **Approval mode.** In `manual` mode the operator approves before every node starts. In
+  `recommended` and `automatic` mode only configured gates ask: `HumanApproval` nodes and
+  nodes with `approval_required`. In every mode, pushing and opening a pull request need an
+  approval.
+
+## Approvals
+
+An approval records the action, its scope (run, node, branch), the operator's decision and
+the time. It covers that one action. A retry, a rework loop or a resume that repeats the
+action asks again. An approval that passes its expiry is treated as rejected. A rejection
+blocks the node. The operator can then retry it, which asks again, or cancel the run.
+
+## Budget
+
+The project budget applies to the whole run. Every cost, token and run event is checked
+against it:
+
+- At `warning_threshold_percent` of any limit the run applies `on_threshold`: `warn` records
+  an event, `pause_for_approval` holds new nodes until the operator allows more, and `stop`
+  ends the run as `failed`.
+- At a hard limit (`max_cost_per_task`, `max_agent_runs`, `max_total_tokens`,
+  `max_runtime_minutes`) running agents are stopped and the run is `failed`.
+- A client that reports cost and tokens is trusted for them. One that does not is counted
+  by runs and runtime only, and the screen says so.
+
+## Reports
+
+Agents return machine-readable reports, validated before they drive workflow state.
+
+| Report | From | Carries |
+| --- | --- | --- |
+| `PlanReport.v1` | Planner | Summary and ordered items with title, description and the paths each touches. |
+| `WorkerReport.v1` | Worker | Summary, changed paths and notes. |
+| `ReviewReport.v1` | Reviewer | A verdict (`approved` or `changes_requested`) and findings. |
+| `TestReport.v1` | TestPipeline | One result per command: exit code and a bounded output excerpt. |
+
+A report has a `version` field and no unknown fields. A report that does not parse, has the
+wrong version or does not fit the profile's `output_schema` fails the node. The schema given
+to the client is built from the same Rust types, so there is one definition.
+
+## Agent execution
+
+The runtime, not the client, owns the limits. A profile's permissions and the project tool
+policy are translated into the client's own controls, and anything the client cannot
+express is refused at start with `permission_not_enforceable`, instead of being dropped.
+
+- **Prompt.** Task title, description and acceptance criteria, the profile's instructions,
+  the upstream reports and the output schema. It is sent on standard input, never as an
+  argument, so no task text reaches a shell command line.
+- **Working directory.** The agent's worktree. Read-only roles get a worktree too and their
+  changes are discarded.
+- **Claude Code.** Headless print mode with streamed JSON output. The shell tool is allowed
+  only when the profile has `shell_execute`. Denied commands and paths become disallowed
+  rules. Web tools are allowed only when the network mode allows them. MCP servers are off.
+  The remaining run budget caps the call's cost.
+- **Codex.** `exec` with JSON output, the sandbox set to read-only or workspace-write, network
+  access from the network mode, and no approval prompts.
+- **Environment.** The client starts with an allowlist: `PATH`, the variables a client needs
+  to find its own sign-in, temporary and system folders. Nothing else of the parent
+  environment passes through. SAIO never reads, stores or injects provider credentials.
+- **Logs.** Output is written line by line to `.saio/runs/<run>/`, with secret-looking
+  values and the known environment values redacted before they reach disk or the screen.
+
+## Git
+
+- Each agent instance gets a worktree in `.saio/worktrees/<run>/` on its own branch,
+  `saio/<run>/<node>-<n>`, created from the base commit or from the run branch for later
+  stages. After a writer finishes, the runner commits its changes with the profile's name as
+  author. The agent itself never needs commit rights. A profile with `git.commit` set does
+  not change this.
+- **Integration** creates the run branch `saio/<task>-<run>` from the base commit and merges
+  the worker branches in node order. A merge conflict fails the node and aborts the merge.
+  Nothing is resolved automatically.
+- **Drift.** If the project's `HEAD` is not the base commit when integration or push is
+  reached, the run records a drift event and shows it. It does not rebase.
+- **SourceControl** pushes the run branch and runs `gh pr create`, each after its approval.
+  Before repeating it after an interruption, the runner checks whether the remote branch and
+  the pull request already exist and skips what exists.
+- When a run ends the worktrees are removed. All branches stay.
+
+`git` is a runtime requirement and `gh` is required only for SourceControl. Both are found
+on the PATH and run with the same rules as the provider check, except that a worktree is the
+working directory.
+
+## Recovery
+
+On opening a project, a run left `running` or `awaiting_approval` becomes `interrupted`, and
+the agents that were running are gone. Resume re-runs the nodes that did not finish, in
+fresh worktrees from the recorded base, and keeps finished nodes and their reports. A node
+with an external effect (push, pull request) is reconciled first, as described in
+[Git](#git). Closing the window with an active run asks for confirmation, then stops the
+agents and marks the run `interrupted`.
+
+## Storage
+
+New record kinds in the existing database, so no schema migration:
+
+- `run`: the task, base commit, branch, the workflow and profile snapshots, the status, the
+  state of each node (attempts, loops, instances, report) and the totals.
+- `run_event`: append-only transitions, decisions, approvals, external effects and warnings,
+  each with its actor (operator, agent or system). It is the audit trail.
+- `approval`: as above.
+
+Raw logs and worktrees live in `.saio/runs/` and `.saio/worktrees/`, both under the
+existing links rule. A link at either is refused.
+
+## Screens
+
+A Runs screen lists the project's runs and starts a new one from a task and a workflow. The
+task editor has a Run button. A run opens to its nodes (status, attempts, cost), the end of
+the live log, pending approvals with approve and reject, and the cancel and resume actions.
+Every string exists in the three catalogs.
+
+## Errors
+
+Machine-readable codes, translated as `error.<code>`: `provider_not_runnable`,
+`permission_not_enforceable`, `node_not_runnable`, `not_a_git_repo`, `git_missing`,
+`gh_missing`, `run_active`, `provider_not_checked`, `invalid_report`, `merge_conflict`,
+`approval_expired`.
+
+## Acceptance criteria
+
+- A run uses only the snapshot taken at start, however agents and workflows change.
+- A second run starts only after the first has ended. Another project is unaffected.
+- A workflow with an API provider, an unenforceable permission or an unsupported node kind
+  is refused at start and creates nothing.
+- Read-only profiles cannot change the repository, and a worker never writes outside its
+  worktree.
+- The prompt never appears in a process argument list.
+- A malformed or wrongly versioned report fails its node and never advances the run.
+- Retries and rework loops stop at their configured bounds, and a failed test blocks the
+  run without a retry.
+- An approval covers one action. A repeated action, or an expired approval, asks again.
+- Hitting a budget limit stops the agents and fails the run, with the cause recorded.
+- After a restart, an interrupted run resumes without repeating finished nodes, a push or a
+  pull request.
+- A merge conflict fails integration and leaves the project's branch and files untouched.
+- No test needs a provider account or a paid call. A fake agent covers the engine.
+
+## Not in this slice
+
+Docker or other container isolation, API providers, several runs at once in a project,
+rebase or automatic conflict resolution, merging a pull request, external task sources,
+provider sign-in or quota checks, and a visual flow canvas.
