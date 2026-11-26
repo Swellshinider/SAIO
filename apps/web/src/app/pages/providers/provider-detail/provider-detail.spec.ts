@@ -50,7 +50,8 @@ describe('Provider detail', () => {
     const fixture = setup('solo', 'openai');
     await ready(fixture);
     expect(root(fixture).querySelector('h2')?.textContent).toContain('OpenAI API');
-    expect(text(fixture)).toContain('Simulation. No provider is called from this panel');
+    expect(text(fixture)).toContain('provider API transmission');
+    expect(text(fixture)).toContain('Status and auth reference');
     expect(checks(fixture)).toEqual([
       expect.stringContaining('Not applicable'),
       expect.stringContaining('Pass'),
@@ -75,6 +76,7 @@ describe('Provider detail', () => {
     expect(root(fixture).querySelector('input[type="password"]')).toBeNull();
     expect(text(fixture)).toContain('SAIO never extracts tokens from native clients.');
     expect(text(fixture)).toContain('Install the Codex (subscription) client');
+    expect(text(fixture)).toContain('native client transmission');
     expect(text(fixture)).toContain('No agent profile uses this connection yet.');
   });
 

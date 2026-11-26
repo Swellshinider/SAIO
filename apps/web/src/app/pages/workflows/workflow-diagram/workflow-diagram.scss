@@ -9,32 +9,12 @@
   display: none !important;
 }
 
-.sr-only {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip: rect(0 0 0 0);
-  white-space: nowrap;
-}
-
-.ic {
-  width: 1rem;
-  height: 1rem;
-  flex: none;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.5;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
-
-.card {
+// The global .panel pads and spaces its children; the diagram runs edge to edge.
+.panel {
+  gap: 0;
   min-width: 0;
-  border: 1px solid var(--saio-border);
-  border-radius: var(--saio-radius);
-  background: var(--saio-surface);
-  color: var(--saio-text);
+  padding: 0;
+  overflow: hidden;
 }
 
 .head {
@@ -42,73 +22,49 @@
   flex-wrap: wrap;
   align-items: center;
   gap: var(--saio-space-2) var(--saio-space-4);
-  padding: var(--saio-space-3) var(--saio-space-4);
+  padding: var(--saio-space-2) var(--saio-space-4);
   border-bottom: 1px solid var(--saio-border);
 
   h2 {
     margin: 0 auto 0 0;
-    font-size: var(--saio-text-lg);
+    font-size: var(--saio-text-md);
   }
 }
 
-.toolbar,
-.group,
-.segmented {
+.bar,
+.bar__group {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--saio-space-2);
-}
-
-.group {
   gap: var(--saio-space-1);
+
+  [aria-pressed='true'],
+  [aria-checked='true'] {
+    background: var(--saio-raised);
+    color: var(--saio-text);
+  }
 }
 
-.btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  min-width: 44px;
-  min-height: 44px;
-  padding: 0 var(--saio-space-3);
-  border: 1px solid var(--wd-line);
-  border-radius: var(--saio-radius);
-  background: var(--saio-surface);
-  color: var(--saio-text);
-  font: inherit;
-  font-size: var(--saio-text-sm);
-  font-weight: 600;
-  cursor: pointer;
-
-  &:hover {
-    border-color: var(--saio-text);
-    background: var(--saio-bg);
-  }
-
-  &[aria-pressed='true'],
-  &[aria-checked='true'] {
-    border-color: var(--saio-primary);
-    background: var(--wd-selected);
-    color: var(--saio-primary);
-  }
+.bar {
+  gap: var(--saio-space-2);
 }
 
 .zoom-value {
   min-width: 3rem;
-  text-align: center;
+  color: var(--saio-text-secondary);
   font-family: var(--saio-font-mono);
+  font-size: var(--saio-text-sm);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
 }
 
-button:focus-visible,
-.viewport:focus-visible {
-  outline: 2px solid var(--saio-focus);
-  outline-offset: 2px;
+.stage-wrap {
+  position: relative;
 }
 
 .viewport {
   position: relative;
-  height: clamp(380px, 58vh, 560px);
+  height: clamp(24rem, 58vh, 35rem);
   overflow: hidden;
   background: var(--saio-bg);
   cursor: grab;
@@ -120,7 +76,7 @@ button:focus-visible,
   }
 
   &:focus-visible {
-    outline-offset: -3px;
+    outline-offset: -2px;
   }
 }
 
@@ -136,11 +92,11 @@ button:focus-visible,
 
   &.dimming {
     .edge:not(.hl) {
-      opacity: 0.18;
+      opacity: 0.2;
     }
 
     .node:not(.rel) {
-      opacity: 0.42;
+      opacity: 0.4;
     }
   }
 }
@@ -150,9 +106,13 @@ button:focus-visible,
   top: 0;
   padding: var(--saio-space-2) var(--saio-space-3);
   border-inline-start: 1px dashed var(--saio-border);
-  color: var(--saio-text);
+  color: var(--saio-text-muted);
   font-size: var(--saio-text-sm);
   pointer-events: none;
+
+  b {
+    font-weight: 400;
+  }
 }
 
 .edges {
@@ -163,39 +123,36 @@ button:focus-visible,
   pointer-events: none;
 }
 
+// Status colours come from the global semantic tokens.
 .st-pending,
 .st-skipped {
   --st: var(--saio-text-muted);
-  --st-bg: var(--saio-surface);
-}
-
-.st-skipped {
-  --st-bg: var(--saio-bg);
 }
 
 .st-running {
   --st: var(--saio-info);
-  --st-bg: var(--saio-info-bg);
 }
 
 .st-waiting {
   --st: var(--saio-warning);
-  --st-bg: var(--saio-warning-bg);
 }
 
 .st-succeeded {
   --st: var(--saio-success);
-  --st-bg: var(--saio-success-bg);
 }
 
 .st-failed {
   --st: var(--saio-danger);
-  --st-bg: var(--saio-danger-bg);
 }
 
 .edge,
 .legend-edge {
   color: var(--st);
+
+  // A finished edge is just a line: only what still moves or went wrong carries colour.
+  &.st-succeeded {
+    color: var(--wd-line);
+  }
 
   &.st-running path,
   &.st-running line {
@@ -207,18 +164,18 @@ button:focus-visible,
     path,
     line {
       stroke-dasharray: 1 6;
-      stroke-width: 2.25;
+      stroke-width: 2;
     }
   }
 }
 
 .edge {
-  transition: opacity 0.15s;
+  transition: opacity var(--saio-fast) var(--saio-ease);
 
   path {
     fill: none;
     stroke: currentColor;
-    stroke-width: 1.75;
+    stroke-width: 1.5;
     stroke-linecap: round;
   }
 
@@ -227,7 +184,7 @@ button:focus-visible,
   }
 
   &.hl path {
-    stroke-width: 3;
+    stroke-width: 2.5;
   }
 }
 
@@ -238,23 +195,26 @@ button:focus-visible,
   justify-content: space-between;
   gap: var(--saio-space-1);
   margin: 0;
-  padding: var(--saio-space-2) 10px;
-  border: 1.5px solid var(--st);
+  padding: var(--saio-space-2) var(--saio-space-3);
+  border: 1px solid var(--saio-border);
   border-radius: var(--saio-radius);
   background: var(--saio-surface);
   color: var(--saio-text);
   font: inherit;
   text-align: start;
   cursor: pointer;
-  transition: opacity 0.15s;
+  transition:
+    opacity var(--saio-fast) var(--saio-ease),
+    background-color var(--saio-fast) var(--saio-ease),
+    border-color var(--saio-fast) var(--saio-ease);
 
   &:hover {
-    background: var(--wd-selected);
+    background: var(--saio-raised);
   }
 
   &:focus-visible {
-    outline: 3px solid var(--saio-focus);
-    outline-offset: 3px;
+    outline: 2px solid var(--saio-focus);
+    outline-offset: 2px;
   }
 
   &.st-pending,
@@ -262,33 +222,30 @@ button:focus-visible,
     border-style: dashed;
   }
 
+  // Only what needs attention gets a coloured edge.
   &.st-waiting,
   &.st-failed {
-    border-width: 2px;
-  }
-
-  &.human {
-    padding-inline: 14px;
-    border-radius: 26px;
+    border-color: var(--st);
   }
 
   &[aria-pressed='true'] {
+    border-color: var(--saio-primary);
     background: var(--wd-selected);
-    box-shadow: 0 0 0 3px var(--saio-primary);
+    box-shadow: 0 0 0 1px var(--saio-primary);
   }
 }
 
 .row {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--saio-space-2);
   min-width: 0;
 }
 
 .role {
   overflow: hidden;
   font-size: var(--saio-text-sm);
-  font-weight: 650;
+  font-weight: 500;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -297,7 +254,7 @@ button:focus-visible,
   margin-inline-start: auto;
   color: var(--saio-text-muted);
   font-family: var(--saio-font-mono);
-  font-size: 0.75rem;
+  font-size: var(--saio-text-xs);
   white-space: nowrap;
 }
 
@@ -305,11 +262,12 @@ button:focus-visible,
 .note,
 .cost {
   color: var(--saio-text-muted);
-  font-size: 0.75rem;
+  font-size: var(--saio-text-xs);
 }
 
 .cost {
   margin-inline-start: auto;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 
   &.reported {
@@ -320,13 +278,13 @@ button:focus-visible,
 
 .pct {
   font-family: var(--saio-font-mono);
-  font-size: 0.75rem;
+  font-size: var(--saio-text-xs);
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 
   &.lv-warn,
   &.lv-crit {
     color: var(--c);
-    font-weight: 700;
   }
 }
 
@@ -345,9 +303,9 @@ button:focus-visible,
 .mini {
   flex: 1;
   min-width: 3rem;
-  height: 6px;
+  height: var(--saio-space-1);
   overflow: hidden;
-  border-radius: 3px;
+  border-radius: var(--saio-radius-sm);
   background: var(--saio-border);
 
   i {
@@ -358,37 +316,13 @@ button:focus-visible,
   }
 }
 
-.badge {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--saio-space-1);
-  padding: 0 7px 0 5px;
-  border: 1px solid color-mix(in srgb, currentColor 40%, transparent);
-  border-radius: 999px;
-  font-size: 0.75rem;
-  font-weight: 600;
-  background: var(--st-bg);
-  color: var(--st);
-  line-height: 1.5;
-  white-space: nowrap;
-
-  &.st-skipped {
-    border-style: dashed;
-  }
-
-  .ic {
-    width: 0.875rem;
-    height: 0.875rem;
-  }
-}
-
 .minimap {
   position: absolute;
   right: var(--saio-space-3);
   bottom: var(--saio-space-3);
-  width: min(260px, 45%);
-  height: 44px;
-  border: 1px solid var(--wd-line);
+  width: min(16rem, 45%);
+  height: 3rem;
+  border: 1px solid var(--saio-border);
   border-radius: var(--saio-radius-sm);
   background: var(--saio-surface);
   cursor: pointer;
@@ -415,42 +349,77 @@ button:focus-visible,
   stroke-width: 2;
 }
 
+// A "?" button over the corner of the diagram; the legend opens as a popover below it.
 .legend {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--saio-space-2) var(--saio-space-6);
-  padding: var(--saio-space-3) var(--saio-space-4);
-  border-top: 1px solid var(--saio-border);
-  color: var(--saio-text-muted);
-  font-size: var(--saio-text-sm);
+  position: absolute;
+  top: var(--saio-space-3);
+  left: var(--saio-space-3);
+  z-index: 1;
 
-  section,
-  ul {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--saio-space-1) var(--saio-space-3);
-    margin: 0;
-    padding: 0;
+  summary {
     list-style: none;
-  }
-
-  h3 {
-    margin: 0;
-    color: var(--saio-text);
     font-size: var(--saio-text-sm);
+
+    &::-webkit-details-marker {
+      display: none;
+    }
   }
 
-  li {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
+  &[open] summary {
+    background: var(--saio-raised);
+    color: var(--saio-text);
+  }
+
+  &__body {
+    display: grid;
+    grid-template-columns: repeat(3, max-content);
+    gap: var(--saio-space-3) var(--saio-space-6);
+    width: max-content;
+    max-width: calc(100vw - 4rem);
+    margin-top: var(--saio-space-1);
+    padding: var(--saio-space-3) var(--saio-space-4);
+    border: 1px solid var(--saio-border);
+    border-radius: var(--saio-radius);
+    background: var(--saio-surface);
+    box-shadow: var(--saio-shadow-pop);
+    font-size: var(--saio-text-sm);
+
+    @media (max-width: 719px) {
+      grid-template-columns: max-content;
+      max-height: 20rem;
+      overflow: auto;
+    }
+
+    section {
+      display: grid;
+      gap: var(--saio-space-1);
+    }
+
+    h3 {
+      color: var(--saio-text-muted);
+      font-size: var(--saio-text-sm);
+      font-weight: 400;
+    }
+
+    ul {
+      display: grid;
+      gap: var(--saio-space-1);
+      margin: 0;
+      padding: 0;
+      list-style: none;
+    }
+
+    li {
+      display: flex;
+      align-items: center;
+      gap: var(--saio-space-2);
+    }
   }
 }
 
 .legend-edge {
   width: 2rem;
-  height: 8px;
+  height: var(--saio-space-2);
   overflow: visible;
 
   line {
@@ -463,58 +432,26 @@ button:focus-visible,
   overflow-x: auto;
 }
 
-table {
-  width: 100%;
-  border-collapse: collapse;
+caption {
+  padding: var(--saio-space-3) var(--saio-space-4);
+  color: var(--saio-text-muted);
   font-size: var(--saio-text-sm);
+  text-align: start;
+}
 
-  caption {
-    padding: var(--saio-space-3) var(--saio-space-4);
-    color: var(--saio-text-muted);
-    text-align: start;
-  }
-
-  th,
-  td {
-    padding: var(--saio-space-2) var(--saio-space-3);
-    border-bottom: 1px solid var(--saio-border);
-    text-align: start;
-    vertical-align: middle;
-  }
-
-  th {
-    color: var(--saio-text-muted);
-    font-weight: 600;
-    white-space: nowrap;
-  }
-
-  tr.selected {
-    background: var(--wd-selected);
-  }
+tr.selected {
+  background: var(--wd-selected);
 }
 
 @media (prefers-reduced-motion: no-preference) {
   .world.animate {
-    transition: transform 0.25s ease;
+    transition: transform 250ms var(--saio-ease);
   }
 
+  // A running node is told apart by its dot and its moving edge, nothing else loops.
   .edge.st-running path,
   .legend-edge.st-running line {
     animation: wd-flow 0.8s linear infinite;
-  }
-
-  .node.st-running::after {
-    content: '';
-    position: absolute;
-    inset: -2px;
-    border: 2px solid var(--saio-info);
-    border-radius: inherit;
-    animation: wd-pulse 2s ease-out infinite;
-    pointer-events: none;
-  }
-
-  .spin {
-    animation: wd-spin 1.2s linear infinite;
   }
 }
 
@@ -524,26 +461,8 @@ table {
   }
 }
 
-@keyframes wd-pulse {
-  from {
-    opacity: 0.7;
-    transform: scale(1);
-  }
-
-  to {
-    opacity: 0;
-    transform: scale(1.07, 1.16);
-  }
-}
-
-@keyframes wd-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
 @media (max-width: 719px) {
-  .toolbar {
+  .bar {
     width: 100%;
   }
 
@@ -551,10 +470,10 @@ table {
     display: none;
   }
 
-  table {
+  .table {
     thead {
       position: absolute;
-      clip: rect(0 0 0 0);
+      clip-path: inset(50%);
     }
 
     tr {
@@ -567,7 +486,7 @@ table {
       display: flex;
       justify-content: space-between;
       gap: var(--saio-space-3);
-      padding: 3px 0;
+      padding: var(--saio-space-1) 0;
       border: 0;
       text-align: end;
 

@@ -38,7 +38,6 @@ export class Tasks {
 
   protected readonly simulated = this.api.simulation !== null;
   protected readonly priorities = PRIORITIES;
-  protected readonly statuses = TASK_STATUSES;
   protected readonly runTone = stateTone;
   protected readonly priorityTone = priorityTone;
   protected readonly statusTone = statusTone;
@@ -171,13 +170,6 @@ export class Tasks {
   protected drop(event: CdkDragDrop<TaskStatus, TaskStatus, Task>): void {
     this.overStatus.set(null);
     if (event.previousContainer !== event.container) void this.move(event.item.data, event.container.data);
-  }
-
-  protected moveFromSelect(event: Event, task: Task): void {
-    const select = event.target as HTMLSelectElement;
-    const status = select.value as TaskStatus;
-    select.value = '';
-    if (status) void this.move(task, status);
   }
 
   /**

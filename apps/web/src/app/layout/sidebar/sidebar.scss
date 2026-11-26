@@ -1,4 +1,4 @@
-$brand-height: 57px;
+$brand-height: 56px;
 
 :host {
   position: relative;
@@ -9,18 +9,10 @@ $brand-height: 57px;
   flex-shrink: 0;
   border-inline-end: 1px solid var(--saio-border);
   background: var(--saio-surface);
-  transition: width 150ms ease-in-out;
 }
 
 :host(.sidebar--dragging) {
-  transition: none;
   user-select: none;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  :host {
-    transition: none;
-  }
 }
 
 svg {
@@ -29,7 +21,7 @@ svg {
   flex-shrink: 0;
   fill: none;
   stroke: currentColor;
-  stroke-width: 2;
+  stroke-width: 1.5;
   stroke-linecap: round;
   stroke-linejoin: round;
 }
@@ -43,8 +35,7 @@ svg {
     overflow: hidden;
     border-bottom: 1px solid var(--saio-border);
     font-size: var(--saio-text-lg);
-    font-weight: 700;
-    letter-spacing: 0.05em;
+    font-weight: 600;
   }
 
   // Centered on the right border, level with the line under the brand.
@@ -84,25 +75,10 @@ svg {
     display: flex;
     flex: 1;
     flex-direction: column;
-    gap: var(--saio-space-1);
-    padding: var(--saio-space-4) var(--saio-space-2);
+    gap: 0.125rem;
+    padding: var(--saio-space-3) var(--saio-space-2);
     overflow-x: hidden;
     overflow-y: auto;
-  }
-
-  &__badge {
-    display: inline-grid;
-    place-items: center;
-    min-width: 1.375rem;
-    height: 1.375rem;
-    margin-inline-start: auto;
-    padding: 0 0.375rem;
-    border-radius: 999px;
-    background: var(--saio-primary);
-    color: var(--saio-primary-text);
-    font-size: 0.75rem;
-    font-weight: 700;
-    line-height: 1;
   }
 
   &__link {
@@ -110,24 +86,24 @@ svg {
     display: flex;
     align-items: center;
     gap: var(--saio-space-3);
-    padding: var(--saio-space-2);
-    border-radius: var(--saio-radius-sm);
-    color: var(--saio-text-muted);
+    min-height: 2.25rem;
+    padding: 0 var(--saio-space-3);
+    border-radius: var(--saio-radius);
+    color: var(--saio-text-secondary);
     text-decoration: none;
     white-space: nowrap;
     transition:
-      background 150ms,
-      color 150ms;
+      background-color var(--saio-fast) var(--saio-ease),
+      color var(--saio-fast) var(--saio-ease);
 
     &:hover {
-      background: var(--saio-bg);
+      background: var(--saio-raised);
       color: var(--saio-text);
     }
 
     &.active {
-      background: var(--saio-info-bg);
-      color: var(--saio-info);
-      font-weight: 600;
+      background: var(--saio-raised);
+      color: var(--saio-text);
     }
   }
 
@@ -183,15 +159,9 @@ svg {
     @extend %visually-hidden;
   }
 
-  // The count stays visible on the rail, pinned to the corner of the icon.
-  .sidebar__badge {
-    position: absolute;
-    inset-block-start: 0;
-    inset-inline-end: 0;
-    min-width: 1rem;
-    height: 1rem;
-    padding: 0 0.25rem;
-    font-size: 0.625rem;
+  .sidebar__link {
+    justify-content: center;
+    padding: 0;
   }
 
   .sidebar__footer {

@@ -2,36 +2,6 @@
   display: grid;
   gap: var(--saio-space-4);
   min-width: 0;
-
-  &__header {
-    display: grid;
-    gap: var(--saio-space-1);
-
-    p {
-      margin: 0;
-      color: var(--saio-text-muted);
-    }
-  }
-}
-
-.icon {
-  flex: none;
-  width: 1rem;
-  height: 1rem;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.5;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
-
-.notice {
-  margin: 0;
-  padding: var(--saio-space-2) var(--saio-space-3);
-  border-inline-start: 4px solid var(--saio-sim-border);
-  background: var(--saio-sim-bg);
-  color: var(--saio-sim-text);
-  font-size: var(--saio-text-sm);
 }
 
 .alert {
@@ -39,12 +9,6 @@
   flex-wrap: wrap;
   align-items: center;
   gap: var(--saio-space-3);
-  margin: 0;
-  padding: var(--saio-space-3) var(--saio-space-4);
-  border: 1px solid var(--saio-danger);
-  border-radius: var(--saio-radius);
-  background: var(--saio-danger-bg);
-  color: var(--saio-danger);
 }
 
 .result {
@@ -60,169 +24,90 @@
   }
 }
 
-.help,
-.muted {
-  margin: 0;
-  color: var(--saio-text-muted);
-  font-size: var(--saio-text-sm);
-}
-
-.state {
-  display: grid;
-  justify-items: start;
-  gap: var(--saio-space-3);
-  padding: var(--saio-space-6);
-  border: 1px dashed var(--saio-border);
-  border-radius: var(--saio-radius);
-  background: var(--saio-surface);
-
-  h2 {
-    font-size: var(--saio-text-lg);
-  }
-
-  p {
-    margin: 0;
-  }
-
-  &--error {
-    border-style: solid;
-    border-color: var(--saio-danger);
-    background: var(--saio-danger-bg);
-    color: var(--saio-danger);
-  }
-
-  &--dashed {
-    padding: var(--saio-space-4);
-    background: transparent;
-    color: var(--saio-text-muted);
-  }
-
-  &__reference {
-    display: block;
-    font-size: var(--saio-text-sm);
-  }
-}
-
-.skeleton {
-  height: 18rem;
-  border: 1px dashed var(--saio-border);
-  border-radius: var(--saio-radius);
-  background: var(--saio-surface);
-}
-
-.saio-button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: var(--saio-space-2);
-  min-height: 2.25rem;
-  padding-block: 0;
-  text-decoration: none;
-
-  &[aria-pressed='true'] {
-    border-color: var(--saio-primary);
-    background: var(--saio-info-bg);
-    color: var(--saio-primary);
-  }
-
-  &[aria-checked='true'] {
-    border-color: var(--saio-primary);
-    background: var(--saio-info-bg);
-    color: var(--saio-primary);
-  }
-}
-
+// One toolbar: the flow on the left, the actions of the current mode on the right.
 .bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
-  gap: var(--saio-space-3) var(--saio-space-6);
+  align-items: center;
+  justify-content: space-between;
 
-  &__flow {
-    display: grid;
-    flex: 1 1 18rem;
-    max-width: 28rem;
-    gap: var(--saio-space-1);
-
-    label {
-      font-size: var(--saio-text-sm);
-      font-weight: 600;
-    }
-  }
-
-  &__name {
-    margin: 0;
-    padding: var(--saio-space-1) 0;
-    font-weight: 600;
-  }
-
-  &__chips,
+  &__flow,
   &__actions {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: var(--saio-space-2);
+    gap: var(--saio-space-2) var(--saio-space-3);
   }
 
-  &__actions {
-    margin-inline-start: auto;
-  }
-}
-
-.control {
-  width: 100%;
-  min-height: 2.25rem;
-  padding: var(--saio-space-1) var(--saio-space-2);
-  border: 1px solid var(--saio-border);
-  border-radius: var(--saio-radius-sm);
-  background: var(--saio-bg);
-  color: var(--saio-text);
-  font: inherit;
-  font-size: var(--saio-text-sm);
-
-  &[aria-invalid='true'] {
-    border-color: var(--saio-danger);
-    border-width: 2px;
+  &__flow .control {
+    width: auto;
+    min-width: 12rem;
   }
 
-  &:disabled {
-    opacity: 0.6;
-    cursor: not-allowed;
+  &__name {
+    font-weight: 500;
   }
-}
 
-.chip {
-  display: inline-flex;
-  align-items: center;
-  padding: 0 var(--saio-space-2);
-  border: 1px solid var(--saio-info);
-  border-radius: 999px;
-  background: var(--saio-info-bg);
-  color: var(--saio-info);
-  font-size: var(--saio-text-sm);
-  font-weight: 600;
-  white-space: nowrap;
-
-  &--neutral {
-    border-color: var(--saio-border);
-    background: transparent;
+  &__meta {
     color: var(--saio-text-muted);
+    font-size: var(--saio-text-sm);
+  }
+}
+
+// A small segmented control.
+.seg {
+  display: inline-flex;
+  gap: var(--saio-space-1);
+  padding: var(--saio-space-1);
+  border: 1px solid var(--saio-border);
+  border-radius: var(--saio-radius);
+
+  .saio-button {
+    min-height: 1.5rem;
+    border-color: transparent;
+    background: transparent;
+    color: var(--saio-text-secondary);
+
+    &[aria-pressed='true'] {
+      border-color: var(--saio-primary);
+      background: var(--saio-raised);
+      color: var(--saio-text);
+    }
+  }
+}
+
+// The "More" menu: a native disclosure with the less frequent actions.
+.more {
+  position: relative;
+
+  > summary {
+    list-style: none;
+
+    &::-webkit-details-marker {
+      display: none;
+    }
   }
 
-  &--warn {
-    border-color: var(--saio-warning);
-    background: var(--saio-warning-bg);
-    color: var(--saio-warning);
-  }
+  &__menu {
+    position: absolute;
+    inset-block-start: calc(100% + var(--saio-space-1));
+    inset-inline-end: 0;
+    z-index: 10;
+    display: grid;
+    gap: var(--saio-space-1);
+    min-width: 12rem;
+    padding: var(--saio-space-1);
+    border: 1px solid var(--saio-border);
+    border-radius: var(--saio-radius);
+    background: var(--saio-surface);
+    box-shadow: var(--saio-shadow-pop);
 
-  &--on {
-    border-color: var(--saio-success);
-    background: var(--saio-success-bg);
-    color: var(--saio-success);
+    .saio-button {
+      justify-content: flex-start;
+    }
   }
 }
 
 .history {
+  padding: var(--saio-space-1) var(--saio-space-3);
   font-size: var(--saio-text-sm);
 
   summary {
@@ -235,74 +120,16 @@
   }
 }
 
-.seg {
-  display: inline-flex;
-  gap: var(--saio-space-1);
-}
-
-.modes,
-.editbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--saio-space-2);
-}
-
-.editbar {
-  padding: var(--saio-space-2) var(--saio-space-3);
-  border: 1px solid var(--saio-border);
-  border-radius: var(--saio-radius);
-  background: var(--saio-surface);
-
-  &__end {
-    display: inline-flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--saio-space-2);
-    margin-inline-start: auto;
-  }
-}
-
-.panel {
-  display: grid;
-  gap: var(--saio-space-3);
-  padding: var(--saio-space-4);
-  border: 1px solid var(--saio-border);
-  border-radius: var(--saio-radius);
-  background: var(--saio-surface);
-
-  h2 {
-    font-size: var(--saio-text-lg);
-  }
-
-  &__head {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--saio-space-2);
-  }
-}
-
 .new {
   max-width: 36rem;
 }
 
-.field {
-  display: grid;
-  gap: var(--saio-space-1);
-
-  label {
-    font-size: var(--saio-text-sm);
-    font-weight: 600;
-  }
-
-  &__error {
-    margin: 0;
-    color: var(--saio-danger);
-    font-size: var(--saio-text-sm);
-    font-weight: 600;
-  }
+.panel__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--saio-space-2);
 }
 
 .actions {
@@ -319,7 +146,7 @@
   overflow: auto;
   border: 1px solid var(--saio-border);
   border-radius: var(--saio-radius-sm);
-  background: var(--saio-bg);
+  background: var(--saio-raised);
   font-family: var(--saio-font-mono);
   font-size: var(--saio-text-sm);
 }
@@ -354,23 +181,17 @@
   }
 }
 
-.cards {
+.outside {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 16rem), 1fr));
   gap: var(--saio-space-3);
-  margin: 0;
-  padding: 0;
-  list-style: none;
+
+  h2 {
+    font-size: var(--saio-text-lg);
+  }
 }
 
 .card {
-  display: grid;
-  align-content: start;
   gap: var(--saio-space-1);
-  padding: var(--saio-space-3);
-  border: 1px solid var(--saio-border);
-  border-radius: var(--saio-radius);
-  background: var(--saio-bg);
 
   h3 {
     font-size: var(--saio-text-md);
@@ -383,16 +204,5 @@
 
   p {
     margin: 0;
-  }
-}
-
-@media (max-width: 47.99rem) {
-  .saio-button,
-  .control {
-    min-height: 2.75rem;
-  }
-
-  .state {
-    padding: var(--saio-space-4);
   }
 }

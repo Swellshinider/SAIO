@@ -13,16 +13,11 @@
             </span>
           }
         </p>
-        <div class="actions">
-          @if (loadError()?.code !== 'NOT_FOUND') {
-            <button type="button" class="saio-button" (click)="retry()">
-              {{ 'common.retry' | transloco }}
-            </button>
-          }
-          <button type="button" class="saio-button" (click)="closed.emit()">
-            {{ 'tasks.actions.close' | transloco }}
+        @if (loadError()?.code !== 'NOT_FOUND') {
+          <button type="button" class="saio-button" (click)="retry()">
+            {{ 'common.retry' | transloco }}
           </button>
-        </div>
+        }
       </div>
     }
     @case ('ready') {
@@ -34,12 +29,6 @@
           <span class="badge badge--{{ statusTone(t.status) }}">{{ 'tasks.status.' + t.status | transloco }}</span>
           <span class="badge badge--{{ priorityTone(t.priority) }}">
             {{ 'tasks.priority.badge' | transloco: { priority: 'tasks.priority.' + t.priority | transloco } }}
-          </span>
-          <span class="chip chip--source">
-            {{ 'tasks.sources.' + t.source | transloco }}
-            @if (t.external_id) {
-              <code>{{ t.external_id }}</code>
-            }
           </span>
         </div>
       </header>
@@ -59,14 +48,11 @@
         <label class="field">
           <span>{{ 'tasks.actions.moveTo' | transloco }}</span>
           <select class="control" [disabled]="busy()" (change)="moveFromSelect($event, t)">
-            <option value="" selected>{{ 'tasks.actions.moveTo' | transloco }}</option>
+            <option value="" selected>{{ 'tasks.status.' + t.status | transloco }}</option>
             @for (status of statuses; track status) {
-              <option [value]="status" [disabled]="status === t.status">
-                {{ 'tasks.status.' + status | transloco }}
-                @if (status === t.status) {
-                  {{ 'tasks.actions.current' | transloco }}
-                }
-              </option>
+              @if (status !== t.status) {
+                <option [value]="status">{{ 'tasks.status.' + status | transloco }}</option>
+              }
             }
           </select>
         </label>
@@ -81,7 +67,7 @@
       <div class="result" role="status">
         @if (outcome(); as done) {
           @if (simulated) {
-            <p class="notice">{{ 'tasks.simulated.' + done | transloco }}</p>
+            <p class="muted">{{ 'tasks.simulated.' + done | transloco }}</p>
           }
         }
       </div>
@@ -132,7 +118,7 @@
                           {{ 'tasks.status.' + other.status | transloco }}
                         </span>
                       } @else {
-                        <code>{{ id }}</code>
+                        <span class="mono">{{ id }}</span>
                       }
                     </li>
                   } @empty {
@@ -145,8 +131,7 @@
         </dl>
       </section>
 
-      <section aria-labelledby="detail-source">
-        <h3 id="detail-source">{{ 'tasks.detail.source' | transloco }}</h3>
+      <section>
         <dl class="kv">
           <dt>{{ 'tasks.detail.source' | transloco }}</dt>
           <dd>
@@ -159,7 +144,7 @@
             @if (t.external_id) {
               <dt>{{ 'tasks.detail.externalId' | transloco }}</dt>
               <dd>
-                <code>{{ t.external_id }}</code>
+                <span class="mono">{{ t.external_id }}</span>
               </dd>
             }
             <dt>{{ 'tasks.detail.lastSynced' | transloco }}</dt>
@@ -181,13 +166,11 @@
             }
           }
         </dl>
-        <p class="muted">
-          @if (isSaio()) {
-            {{ 'tasks.detail.saioNote' | transloco }}
-          } @else {
+        @if (!isSaio()) {
+          <p class="muted">
             {{ 'tasks.detail.externalNote' | transloco: { source: 'tasks.sources.' + t.source | transloco } }}
-          }
-        </p>
+          </p>
+        }
       </section>
 
       <section aria-labelledby="detail-runs">
@@ -205,7 +188,7 @@
             }
           </ul>
         } @else {
-          <p class="state state--dashed">{{ 'tasks.runs.none' | transloco }}</p>
+          <p class="muted">{{ 'tasks.runs.none' | transloco }}</p>
         }
       </section>
 

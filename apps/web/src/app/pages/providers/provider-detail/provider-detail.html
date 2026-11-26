@@ -31,48 +31,25 @@
     <div class="detail">
       <header class="detail__head">
         <h2>{{ p.name }}</h2>
-        <div class="tags">
-          <span class="badge badge--{{ statusTone(p.status) }}">
-            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path [attr.d]="statusIcon(p.status)" /></svg>
-            {{ 'providers.status.' + p.status | transloco }}
-          </span>
-          <span class="badge badge--neutral">
-            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-              <path [attr.d]="p.kind === 'api' ? icons.cloud : icons.terminal" />
-            </svg>
-            {{ 'providers.kind.' + p.kind | transloco }}
-          </span>
-          <span class="badge" [class.badge--warning]="billing(p) === 'api_billed'">
-            {{ 'providers.billing.' + billing(p) | transloco }}
-          </span>
-          <span class="badge" [class.badge--success]="p.enabled" [class.badge--neutral]="!p.enabled">
-            {{ 'providers.' + (p.enabled ? 'enabled' : 'disabled') | transloco }}
-          </span>
-        </div>
+        <span class="badge badge--{{ statusTone(p.status) }}">{{ 'providers.status.' + p.status | transloco }}</span>
+        <p class="muted">{{ 'providers.kind.' + p.kind | transloco }} · {{ 'providers.billing.' + billing(p) | transloco }}</p>
         <p class="help">
           <code>{{ p.auth_method }}</code>
           {{ 'providers.auth.' + p.auth_method | transloco }}
         </p>
       </header>
 
-      @if (simulated) {
-        <p class="notice">{{ 'providers.detail.simulation' | transloco }}</p>
-      }
-
       @if (outcome(); as done) {
-        <p class="outcome" role="status">
+        <p class="muted" role="status">
           {{ 'providers.detail.outcome.' + done | transloco: { name: p.name, status: 'providers.status.' + p.status | transloco } }}
         </p>
       }
       @if (actionError(); as error) {
-        <div class="state state--error" role="alert">
-          <p>
-            {{ 'errors.' + error.code | transloco }}
-            <span class="state__reference">{{ 'errors.reference' | transloco: { id: error.correlation_id } }}</span>
-          </p>
-        </div>
+        <p class="alert" role="alert">
+          {{ 'errors.' + error.code | transloco }}
+          <span class="state__reference">{{ 'errors.reference' | transloco: { id: error.correlation_id } }}</span>
+        </p>
       }
-
 
       <section aria-labelledby="provider-diagnostics">
         <h3 id="provider-diagnostics">{{ 'providers.detail.diagnostics' | transloco }}</h3>
@@ -80,10 +57,7 @@
           @for (check of checks; track check) {
             @let result = p.diagnostics[check];
             <li class="check">
-              <span class="badge badge--{{ resultTone(result) }}">
-                <svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path [attr.d]="resultIcon(result)" /></svg>
-                {{ 'providers.results.' + result | transloco }}
-              </span>
+              <span class="badge badge--{{ resultTone(result) }}">{{ 'providers.results.' + result | transloco }}</span>
               <strong>{{ 'providers.checks.' + check | transloco }}</strong>
             </li>
           }
@@ -114,7 +88,7 @@
         </p>
       </section>
 
-       @if (p.kind === 'native_client') {
+      @if (p.kind === 'native_client') {
         <section aria-labelledby="provider-client">
           <h3 id="provider-client">{{ 'providers.detail.client.heading' | transloco }}</h3>
           <p class="callout">
@@ -155,8 +129,23 @@
             }
           </div>
         } @else {
-          <p class="state state--dashed">{{ 'providers.detail.usedByNone' | transloco }}</p>
+          <p class="help">{{ 'providers.detail.usedByNone' | transloco }}</p>
         }
+      </section>
+
+      <section aria-labelledby="provider-legend">
+        <h3 id="provider-legend">{{ 'providers.legend.heading' | transloco }}</h3>
+        <ul class="legend">
+          @for (s of statuses; track s) {
+            <li><span class="badge badge--{{ statusTone(s) }}">{{ 'providers.status.' + s | transloco }}</span></li>
+          }
+        </ul>
+        <dl class="kv">
+          @for (m of authMethods; track m) {
+            <dt>{{ m }}</dt>
+            <dd>{{ 'providers.auth.' + m | transloco }}</dd>
+          }
+        </dl>
       </section>
     </div>
   }

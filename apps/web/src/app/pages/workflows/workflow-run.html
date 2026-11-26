@@ -30,34 +30,26 @@
         </span>
       </header>
 
-      <dl class="run__details">
-        <div>
-          <dt>{{ 'workflows.fields.task' | transloco }}</dt>
-          <dd><code>{{ run.task_id }}</code></dd>
-        </div>
-        <div>
-          <dt>{{ 'workflows.fields.definition' | transloco }}</dt>
-          <dd>
-            <code>
-              {{
-                'workflows.definitionValue'
-                  | transloco: { id: run.workflow_definition_id, version: run.workflow_definition_version }
-              }}
-            </code>
-          </dd>
-        </div>
-        <div>
-          <dt>{{ 'workflows.fields.started' | transloco }}</dt>
-          <dd>{{ formatDate(run.started_at) }}</dd>
-        </div>
-        <div>
-          <dt>{{ 'workflows.fields.updated' | transloco }}</dt>
-          <dd>{{ formatDate(run.updated_at) }}</dd>
-        </div>
+      <dl class="kv">
+        <dt>{{ 'workflows.fields.task' | transloco }}</dt>
+        <dd><code>{{ run.task_id }}</code></dd>
+        <dt>{{ 'workflows.fields.definition' | transloco }}</dt>
+        <dd>
+          <code>
+            {{
+              'workflows.definitionValue'
+                | transloco: { id: run.workflow_definition_id, version: run.workflow_definition_version }
+            }}
+          </code>
+        </dd>
+        <dt>{{ 'workflows.fields.started' | transloco }}</dt>
+        <dd>{{ formatDate(run.started_at) }}</dd>
+        <dt>{{ 'workflows.fields.updated' | transloco }}</dt>
+        <dd>{{ formatDate(run.updated_at) }}</dd>
       </dl>
 
       @if (stoppedReason(); as reason) {
-        <p class="run__note run__note--stopped">
+        <p class="alert">
           {{ 'workflows.reason' | transloco: { reason: reason } }}
         </p>
       }
@@ -71,10 +63,6 @@
 
       <section class="panel" aria-labelledby="controls-heading">
         <h2 id="controls-heading">{{ 'workflows.controls.heading' | transloco }}</h2>
-        @if (simulated) {
-          <p class="notice">{{ 'workflows.simulationNotice' | transloco }}</p>
-        }
-
         @if (finished()) {
           <p class="muted">{{ 'workflows.controls.finished' | transloco }}</p>
         } @else if (confirmingCancel()) {
@@ -121,7 +109,7 @@
 
         @if (outcome(); as done) {
           @if (simulated) {
-            <p class="notice" role="status">{{ 'workflows.simulated.' + done | transloco }}</p>
+            <p class="muted" role="status">{{ 'workflows.simulated.' + done | transloco }}</p>
           }
         }
         @if (actionError(); as error) {
@@ -133,7 +121,7 @@
       </section>
 
       <section class="summary" aria-label="{{ 'workflows.summary.heading' | transloco }}">
-        <div class="tile">
+        <div class="panel tile">
           <h2>{{ 'workflows.summary.tokens' | transloco }}</h2>
           <p class="tile__big">
             {{
@@ -141,12 +129,11 @@
                 | transloco: { used: formatNumber(usage().tokens), max: formatNumber(run.budget.max_total_tokens) }
             }}
           </p>
-          <div class="meter" aria-hidden="true"><i [style.width.%]="usage().tokenShare"></i></div>
           <p class="muted">
             {{ 'workflows.summary.budgetShare' | transloco: { percent: usage().tokenShare.toFixed(1) } }}
           </p>
         </div>
-        <div class="tile">
+        <div class="panel tile">
           <h2>{{ 'workflows.summary.cost' | transloco }}</h2>
           <p class="tile__big">
             {{
@@ -154,7 +141,6 @@
                 | transloco: { used: formatMoney(usage().cost), max: formatMoney(run.budget.max_cost_usd) }
             }}
           </p>
-          <div class="meter" aria-hidden="true"><i [style.width.%]="usage().costShare"></i></div>
           <p class="muted">
             @if (usage().withoutCost > 0) {
               {{ 'workflows.summary.partial' | transloco: { count: usage().withoutCost } }}
@@ -163,7 +149,7 @@
             }
           </p>
         </div>
-        <div class="tile">
+        <div class="panel tile">
           <h2>{{ 'workflows.summary.active' | transloco }}</h2>
           <p class="tile__big">
             {{ 'workflows.summary.running' | transloco: { count: runningAgents().length } }}
@@ -176,11 +162,11 @@
             }
           </p>
         </div>
-        <div class="tile">
+        <div class="panel tile">
           <h2>{{ 'workflows.summary.pressured' | transloco }}</h2>
           @if (mostPressured(); as top) {
             <p class="tile__big">
-              <button type="button" class="saio-button" (click)="picked.set(top.nodeId)">
+              <button type="button" class="saio-button saio-button--small" (click)="picked.set(top.nodeId)">
                 <code>{{ top.nodeId }}</code>
               </button>
             </p>
@@ -206,7 +192,6 @@
           [nodes]="run.nodes"
           [agentRuns]="run.agent_runs"
           [failures]="run.failures"
-          [budget]="run.budget"
           [artifacts]="artifacts.hasValue() ? artifacts.value() : []"
           [artifactPath]="[...runPath(), 'artifacts']"
           (selectNode)="picked.set($event)"
@@ -268,7 +253,7 @@
           </p>
           <button type="button" class="saio-button" (click)="artifacts.reload()">{{ 'common.retry' | transloco }}</button>
         } @else if (artifacts.hasValue()) {
-          <ul class="events">
+          <ul class="list">
             @for (artifact of artifacts.value(); track artifact.id) {
               <li>
                 <a [routerLink]="[...runPath(), 'artifacts', artifact.id]">
@@ -291,7 +276,7 @@
           <p class="muted">{{ 'workflows.costs.none' | transloco }}</p>
         } @else {
           <div class="table-wrap">
-            <table>
+            <table class="table">
               <thead>
                 <tr>
                   <th scope="col">{{ 'workflows.costs.role' | transloco }}</th>
@@ -307,8 +292,8 @@
                     <td><code>{{ agentRun.role }}</code></td>
                     <td>{{ agentRun.provider }}</td>
                     <td><code>{{ agentRun.model }}</code></td>
-                    <td>{{ formatNumber(agentRun.input_tokens + agentRun.output_tokens) }}</td>
-                    <td>
+                    <td class="num">{{ formatNumber(agentRun.input_tokens + agentRun.output_tokens) }}</td>
+                    <td class="num">
                       @if (agentRun.cost_usd === null) {
                         {{ 'workflows.costs.notReported' | transloco }}
                       } @else {
@@ -339,34 +324,44 @@
       </section>
 
       <section class="panel" aria-labelledby="events-heading">
-        <h2 id="events-heading">{{ 'workflows.events.heading' | transloco }}</h2>
-        <ul class="events">
-          @for (event of events(); track event.id) {
-            <li>
-              <code>{{ event.type }}</code>
-              <span class="muted">{{ formatDate(event.occurred_at) }}</span>
-            </li>
-          } @empty {
-            <li class="muted">{{ 'workflows.events.none' | transloco }}</li>
-          }
-        </ul>
+        <details>
+          <summary>
+            <h2 id="events-heading">{{ 'workflows.events.heading' | transloco }}</h2>
+            <span class="muted num">({{ events().length }})</span>
+          </summary>
+          <ul class="list">
+            @for (event of events(); track event.id) {
+              <li>
+                <code>{{ event.type }}</code>
+                <span class="muted">{{ formatDate(event.occurred_at) }}</span>
+              </li>
+            } @empty {
+              <li class="muted">{{ 'workflows.events.none' | transloco }}</li>
+            }
+          </ul>
+        </details>
       </section>
 
       <section class="panel" aria-labelledby="errors-heading">
-        <h2 id="errors-heading">{{ 'workflows.errors.heading' | transloco }}</h2>
-        @for (failure of run.failures; track failure.correlation_id) {
-          <article class="failure">
-            <h3>{{ 'workflows.failureCategories.' + failure.category | transloco }}</h3>
-            <p>{{ failure.summary }}</p>
-            <p class="muted">
-              {{ 'workflows.errors.node' | transloco }} <code>{{ failure.node_id }}</code> ·
-              {{ (failure.retryable ? 'workflows.errors.retryable' : 'workflows.errors.notRetryable') | transloco }}
-              · {{ 'errors.reference' | transloco: { id: failure.correlation_id } }}
-            </p>
-          </article>
-        } @empty {
-          <p class="muted">{{ 'workflows.errors.none' | transloco }}</p>
-        }
+        <details [open]="run.failures.length > 0">
+          <summary>
+            <h2 id="errors-heading">{{ 'workflows.errors.heading' | transloco }}</h2>
+            <span class="muted num">({{ run.failures.length }})</span>
+          </summary>
+          @for (failure of run.failures; track failure.correlation_id) {
+            <article class="failure">
+              <h3>{{ 'workflows.failureCategories.' + failure.category | transloco }}</h3>
+              <p>{{ failure.summary }}</p>
+              <p class="muted">
+                {{ 'workflows.errors.node' | transloco }} <code>{{ failure.node_id }}</code> �
+                {{ (failure.retryable ? 'workflows.errors.retryable' : 'workflows.errors.notRetryable') | transloco }}
+                � {{ 'errors.reference' | transloco: { id: failure.correlation_id } }}
+              </p>
+            </article>
+          } @empty {
+            <p class="muted">{{ 'workflows.errors.none' | transloco }}</p>
+          }
+        </details>
       </section>
     }
   }

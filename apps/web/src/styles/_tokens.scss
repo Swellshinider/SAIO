@@ -1,5 +1,7 @@
 // SAIO design tokens. Components read these CSS custom properties and never
 // hardcode colors, spacing or type. Dark mode follows the system preference.
+// Surfaces are a neutral graphite ramp; the one accent marks the primary action,
+// the selection and focus. Color elsewhere means status.
 
 :root {
   color-scheme: light dark;
@@ -7,6 +9,7 @@
   --saio-font-sans: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
   --saio-font-mono: ui-monospace, 'Cascadia Code', Consolas, monospace;
 
+  --saio-text-xs: 0.75rem;
   --saio-text-sm: 0.8125rem;
   --saio-text-md: 0.9375rem;
   --saio-text-lg: 1.125rem;
@@ -16,30 +19,45 @@
   --saio-space-2: 0.5rem;
   --saio-space-3: 0.75rem;
   --saio-space-4: 1rem;
+  --saio-space-5: 1.25rem;
   --saio-space-6: 1.5rem;
   --saio-space-8: 2rem;
 
-  --saio-radius: 0.5rem;
   --saio-radius-sm: 0.25rem;
+  --saio-radius: 0.5rem;
+  --saio-radius-lg: 0.75rem;
+
+  --saio-control-h: 2.25rem;
+  --saio-touch-h: 2.75rem;
+
+  --saio-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --saio-fast: 150ms;
+
+  // For floating layers only (menus, popovers); everything else uses surface steps.
+  --saio-shadow-pop: 0 8px 24px rgb(0 0 0 / 0.08);
 
   // Light palette
-  --saio-bg: #f6f7f9;
+  --saio-bg: #fafafa;
   --saio-surface: #ffffff;
-  --saio-border: #d6dae1;
-  --saio-text: #1b1f27;
-  --saio-text-muted: #566070;
+  --saio-raised: #f4f4f5;
+  --saio-text: #171717;
+  --saio-text-secondary: #525252;
+  --saio-text-muted: #6b6b6b;
+  --saio-border: color-mix(in srgb, var(--saio-text) 12%, transparent);
+  // Form field boundaries need 3:1 against the surface; blocks use the hairline above.
+  --saio-border-strong: color-mix(in srgb, var(--saio-text) 50%, transparent);
   --saio-primary: #2447c8;
   --saio-primary-text: #ffffff;
   --saio-focus: #2447c8;
 
   --saio-success: #17663a;
-  --saio-success-bg: #e2f4e9;
+  --saio-success-bg: #e8f4ed;
   --saio-warning: #8a5300;
-  --saio-warning-bg: #fdf0d6;
+  --saio-warning-bg: #fbf1dc;
   --saio-danger: #b3261e;
-  --saio-danger-bg: #fce8e6;
+  --saio-danger-bg: #fbeceb;
   --saio-info: #1e5a99;
-  --saio-info-bg: #e3effb;
+  --saio-info-bg: #eaf2fa;
 
   // The simulation banner must always stand out from regular content.
   --saio-sim-bg: #fff3bf;
@@ -49,23 +67,25 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --saio-bg: #12151b;
-    --saio-surface: #1b2029;
-    --saio-border: #343c4a;
-    --saio-text: #e8ebf0;
-    --saio-text-muted: #a2acbb;
+    --saio-bg: #141415;
+    --saio-surface: #19191b;
+    --saio-raised: #232325;
+    --saio-text: #ededed;
+    --saio-text-secondary: #a1a1a6;
+    --saio-text-muted: #8c8c92;
     --saio-primary: #7c9bff;
     --saio-primary-text: #0c1020;
     --saio-focus: #9db4ff;
+    --saio-shadow-pop: 0 8px 24px rgb(0 0 0 / 0.45);
 
     --saio-success: #6fd09a;
-    --saio-success-bg: #153324;
+    --saio-success-bg: #14281d;
     --saio-warning: #f0b95a;
-    --saio-warning-bg: #3a2b0f;
+    --saio-warning-bg: #2e2410;
     --saio-danger: #ff8d85;
-    --saio-danger-bg: #401a18;
+    --saio-danger-bg: #331816;
     --saio-info: #8fc2f5;
-    --saio-info-bg: #13283f;
+    --saio-info-bg: #13243a;
 
     --saio-sim-bg: #4a3b00;
     --saio-sim-text: #fff3bf;

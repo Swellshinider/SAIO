@@ -3,9 +3,9 @@ import { Component, ResourceStatus, computed, inject, input, output, resource, s
 import { toSignal } from '@angular/core/rxjs-interop';
 import { RouterLink } from '@angular/router';
 import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
-import { ApiError, DIAGNOSTIC_CHECKS, Provider, asApiError } from '../../../core/models';
+import { ApiError, DIAGNOSTIC_CHECKS, PROVIDER_AUTH_METHODS, PROVIDER_STATUSES, Provider, asApiError } from '../../../core/models';
 import { SaioApi } from '../../../core/saio-api';
-import { ICONS, billing, formatDateTime, resultIcon, resultTone, statusIcon, statusTone } from '../provider-view';
+import { ICONS, billing, formatDateTime, resultTone, statusTone } from '../provider-view';
 
 type ViewState = 'loading' | 'error' | 'notFound' | 'ready';
 type Outcome = 'test' | 'enabled' | 'disabled';
@@ -39,9 +39,9 @@ export class ProviderDetail {
   protected readonly icons = ICONS;
   protected readonly checks = DIAGNOSTIC_CHECKS;
   protected readonly statusTone = statusTone;
-  protected readonly statusIcon = statusIcon;
+  protected readonly statuses = PROVIDER_STATUSES;
+  protected readonly authMethods = PROVIDER_AUTH_METHODS;
   protected readonly resultTone = resultTone;
-  protected readonly resultIcon = resultIcon;
   protected readonly billing = billing;
 
   private readonly agents = resource({ params: () => this.projectId(), loader: ({ params }) => this.api.listAgentProfiles(params) });

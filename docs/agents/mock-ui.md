@@ -11,7 +11,9 @@ live in memory, and run activities and decisions are simulated.
 - `/projects` is the launcher. It lists projects and opens the creation form.
   The workspace at `/projects/:projectId` contains Tasks, Runs and Settings.
   Unknown projects receive the project-not-found state.
-- Tasks can be created and edited within the current project. Runs show the
+- Tasks can be created and edited within the current project. A task moves
+  to another status by dragging its card, or with the status control in its
+  detail, which is the route on touch screens and with the keyboard. Runs show the
   project's workflow history and run details. Run controls and one-time
   approvals demonstrate the local operator's decisions. New runs record the
   project's cost and token limits at the time they start.

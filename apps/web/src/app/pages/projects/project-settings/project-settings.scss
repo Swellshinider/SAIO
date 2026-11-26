@@ -1,14 +1,4 @@
-nav {
-  display: flex;
+.tabs {
   flex-wrap: wrap;
-  gap: var(--saio-space-3);
   margin-bottom: var(--saio-space-4);
-}
-
-a {
-  padding: var(--saio-space-2);
-}
-
-.active {
-  font-weight: 700;
 }

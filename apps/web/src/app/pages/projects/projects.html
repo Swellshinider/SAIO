@@ -1,22 +1,15 @@
 <section class="projects">
-  <header class="projects__header">
+  <header class="page-header">
     <h1>{{ 'nav.projects' | transloco }}</h1>
-    <p>{{ 'projects.intro' | transloco }}</p>
   </header>
 
-  @if (simulated) {
-    <p class="notice">{{ 'projects.simulationNotice' | transloco }}</p>
-  }
-
   <ng-template #newProject>
-    <div class="projects__action">
-      <a class="saio-button saio-button--primary" routerLink="/projects/new">
-        <svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-          <path d="M8 3v10M3 8h10" />
-        </svg>
-        {{ 'projects.actions.new' | transloco }}
-      </a>
-    </div>
+    <a class="saio-button saio-button--primary" routerLink="/projects/new">
+      <svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+        <path d="M8 3v10M3 8h10" />
+      </svg>
+      {{ 'projects.actions.new' | transloco }}
+    </a>
   </ng-template>
 
   @switch (state()) {
@@ -61,16 +54,15 @@
             type="search"
             autocomplete="off"
             [value]="search()"
-            [placeholder]="'projects.search.placeholder' | transloco"
             (input)="search.set(searchBox.value)"
           />
         </label>
         <ng-container *ngTemplateOutlet="newProject" />
       </div>
 
-      <p class="count" role="status">
-        @let total = all().length;
+      <p class="help" role="status">
         @if (query()) {
+          @let total = all().length;
           {{
             'projects.search.match'
               | transloco
@@ -80,8 +72,6 @@
                     query: query(),
                   }
           }}
-        } @else {
-          {{ countKey(total) | transloco: { count: total } }}
         }
       </p>
 
@@ -98,14 +88,12 @@
           @for (p of visible(); track p.id) {
             <li>
               <article class="card">
-                <div class="card__head">
-                  <h2>
-                    <a [routerLink]="['/projects', p.id, 'tasks']">{{ p.name }}</a>
-                  </h2>
-                </div>
+                <h2>
+                  <a [routerLink]="['/projects', p.id, 'tasks']">{{ p.name }}</a>
+                </h2>
                 <p class="muted">{{ p.description }}</p>
                 <div class="card__foot">
-                  <code>{{ p.repository_path }}</code>
+                  <span class="mono">{{ p.repository_path }}</span>
                   <a routerLink="/projects/new" [queryParams]="{ from: p.id }" [attr.aria-label]="'projects.copyFor' | transloco: { name: p.name }">
                     {{ 'projects.actions.copy' | transloco }}
                   </a>

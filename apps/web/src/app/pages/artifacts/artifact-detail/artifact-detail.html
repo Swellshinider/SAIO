@@ -40,14 +40,20 @@
     @case ('ready') {
       @let a = artifact();
       <header class="head">
-        <div>
-          <h1>{{ a.schema }}</h1>
+        <div class="head__title">
+          <div class="head__name">
+            <h1>{{ a.schema }}</h1>
+            <span class="badge badge--success">
+              <ng-container *ngTemplateOutlet="icon; context: { $implicit: icons.lock }" />
+              {{ 'artifacts.detail.immutable' | transloco }}
+            </span>
+          </div>
           <p class="help">
             {{ 'artifacts.detail.subtitle' | transloco: { task: a.task_id, title: task()?.title ?? '' } }}
           </p>
         </div>
 
-        <div class="row">
+        <div class="toolbar">
           <label class="field">
             <span>{{ 'artifacts.detail.version' | transloco }}</span>
             <select #versionSelect class="control" (change)="selectVersion(versionSelect.value)">
@@ -60,37 +66,24 @@
           </label>
           <div class="hashbox">
             <span class="help">{{ 'artifacts.detail.hash' | transloco }}</span>
-            <code [attr.title]="a.content_hash">{{ hashShown(a.content_hash) }}</code>
+            <code class="mono" [attr.title]="a.content_hash">{{ hashShown(a.content_hash) }}</code>
             <button type="button" class="saio-button" (click)="copyHash()">
               <ng-container *ngTemplateOutlet="icon; context: { $implicit: icons.copy }" />
               {{ 'artifacts.detail.copy' | transloco }}
             </button>
           </div>
-          <span class="note-lock">
-            <ng-container *ngTemplateOutlet="icon; context: { $implicit: icons.lock }" />
-            {{ 'artifacts.detail.immutable' | transloco }}
-          </span>
-        </div>
-
-        <div class="row">
-          <button type="button" class="saio-button" (click)="download('json')">
-            <ng-container *ngTemplateOutlet="icon; context: { $implicit: icons.download }" />
-            {{ 'artifacts.detail.exportJson' | transloco }}
-          </button>
-          <button type="button" class="saio-button" (click)="download('md')">
-            <ng-container *ngTemplateOutlet="icon; context: { $implicit: icons.download }" />
-            {{ 'artifacts.detail.exportMarkdown' | transloco }}
-          </button>
-          <span class="badge badge--success">
-            <ng-container *ngTemplateOutlet="icon; context: { $implicit: icons.check }" />
-            {{ 'artifacts.detail.finalized' | transloco }}
-          </span>
+          <div class="head__exports">
+            <button type="button" class="saio-button" (click)="download('json')">
+              <ng-container *ngTemplateOutlet="icon; context: { $implicit: icons.download }" />
+              {{ 'artifacts.detail.exportJson' | transloco }}
+            </button>
+            <button type="button" class="saio-button" (click)="download('md')">
+              <ng-container *ngTemplateOutlet="icon; context: { $implicit: icons.download }" />
+              {{ 'artifacts.detail.exportMarkdown' | transloco }}
+            </button>
+          </div>
         </div>
       </header>
-
-      @if (simulated) {
-        <p class="notice">{{ 'artifacts.simulationNotice' | transloco }}</p>
-      }
 
       <div class="layout">
         <section class="panel" [attr.aria-label]="'artifacts.detail.content' | transloco">
@@ -130,7 +123,7 @@
               }
               @case ('diff') {
                 @if (!base()) {
-                  <p class="state state--dashed" role="note">{{ 'artifacts.detail.diff.single' | transloco }}</p>
+                  <p class="muted" role="note">{{ 'artifacts.detail.diff.single' | transloco }}</p>
                 } @else {
                   <div class="dctl">
                     <label class="field">
@@ -197,8 +190,8 @@
           <dl class="kv">
             <dt>{{ 'artifacts.detail.provenance.agentRun' | transloco }}</dt>
             <dd>
-              <code>{{ a.agent_run_id }}</code>
-              <span class="help role">({{ a.agent_role }})</span>
+              <code class="mono">{{ a.agent_run_id }}</code>
+              <span class="help">({{ a.agent_role }})</span>
             </dd>
             <dt>{{ 'artifacts.detail.provenance.run' | transloco }}</dt>
             <dd>
@@ -226,7 +219,7 @@
             <dt>{{ 'artifacts.detail.provenance.commit' | transloco }}</dt>
             <dd>
               @if (a.provenance.commit_sha; as sha) {
-                <code>{{ sha }}</code>
+                <code class="mono">{{ sha }}</code>
               } @else {
                 <span class="help">{{ 'artifacts.detail.provenance.noCommit' | transloco }}</span>
               }

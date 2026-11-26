@@ -41,14 +41,11 @@ describe('Task detail', () => {
     expect(button(fixture, 'Try again')).toBeTruthy();
   });
 
-  it('shows not found for an unknown task, with a way to close', async () => {
+  it('shows not found for an unknown task without a retry', async () => {
     const fixture = setup('solo', 'nope');
     await until(fixture, () => expect(text(fixture)).toContain('This item was not found'));
     expect(button(fixture, 'Try again')).toBeUndefined();
-    const closed = vi.fn();
-    fixture.componentInstance.closed.subscribe(closed);
-    button(fixture, 'Close').click();
-    expect(closed).toHaveBeenCalled();
+    expect(button(fixture, 'Close')).toBeUndefined();
   });
 
   it('renders an external task with its source, relationships and runs, and offers Sync but not Edit', async () => {

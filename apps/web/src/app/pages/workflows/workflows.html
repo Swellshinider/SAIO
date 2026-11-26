@@ -1,7 +1,6 @@
 <section class="workflows">
-  <header class="workflows__header">
+  <header class="page-header">
     <h1>{{ 'nav.workflows' | transloco }}</h1>
-    <p>{{ 'workflows.intro' | transloco }}</p>
   </header>
 
   @switch (state()) {
@@ -30,7 +29,7 @@
       </div>
     }
     @case ('ready') {
-      <p class="workflows__summary">
+      <p class="muted">
         {{ 'workflows.activeCount' | transloco: { count: active().length } }}
       </p>
 
@@ -39,7 +38,7 @@
         @for (run of active(); track run.id) {
           <ng-container *ngTemplateOutlet="card; context: { $implicit: run }" />
         } @empty {
-          <p class="workflows__none">{{ 'workflows.noneActive' | transloco }}</p>
+          <p class="muted">{{ 'workflows.noneActive' | transloco }}</p>
         }
       </section>
 
@@ -66,26 +65,20 @@
       </span>
     </header>
 
-    <dl class="card__details">
-      <div>
-        <dt>{{ 'workflows.fields.definition' | transloco }}</dt>
-        <dd>
-          <code>
-            {{
-              'workflows.definitionValue'
-                | transloco: { id: run.workflow_definition_id, version: run.workflow_definition_version }
-            }}
-          </code>
-        </dd>
-      </div>
-      <div>
-        <dt>{{ 'workflows.fields.started' | transloco }}</dt>
-        <dd>{{ formatDate(run.started_at) }}</dd>
-      </div>
-      <div>
-        <dt>{{ 'workflows.fields.updated' | transloco }}</dt>
-        <dd>{{ formatDate(run.updated_at) }}</dd>
-      </div>
+    <dl class="kv">
+      <dt>{{ 'workflows.fields.definition' | transloco }}</dt>
+      <dd>
+        <code>
+          {{
+            'workflows.definitionValue'
+              | transloco: { id: run.workflow_definition_id, version: run.workflow_definition_version }
+          }}
+        </code>
+      </dd>
+      <dt>{{ 'workflows.fields.started' | transloco }}</dt>
+      <dd>{{ formatDate(run.started_at) }}</dd>
+      <dt>{{ 'workflows.fields.updated' | transloco }}</dt>
+      <dd>{{ formatDate(run.updated_at) }}</dd>
     </dl>
   </article>
 </ng-template>

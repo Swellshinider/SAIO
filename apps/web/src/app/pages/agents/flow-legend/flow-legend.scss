@@ -3,54 +3,73 @@
 }
 
 .legend {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--saio-space-2) var(--saio-space-4);
-  padding: var(--saio-space-3);
-  border-top: 1px solid var(--saio-border);
-  color: var(--saio-text-muted);
-  font-size: var(--saio-text-sm);
+  position: relative;
 
-  h3 {
-    margin: 0;
-    color: var(--saio-text);
+  > summary {
+    width: 1.75rem;
+    height: 1.75rem;
     font-size: var(--saio-text-sm);
-  }
-
-  ul {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--saio-space-1) var(--saio-space-4);
-    margin: 0;
-    padding: 0;
     list-style: none;
+
+    &::-webkit-details-marker {
+      display: none;
+    }
   }
 
-  li {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
+  &__panel {
+    position: absolute;
+    inset-block-end: calc(100% + var(--saio-space-2));
+    inset-inline-start: 0;
+    display: grid;
+    gap: var(--saio-space-2);
+    min-width: 12rem;
+    padding: var(--saio-space-3);
+    border: 1px solid var(--saio-border);
+    border-radius: var(--saio-radius);
+    background: var(--saio-surface);
+    box-shadow: var(--saio-shadow-pop);
+    color: var(--saio-text-secondary);
+    font-size: var(--saio-text-sm);
+
+    h3 {
+      margin: 0;
+      color: var(--saio-text);
+      font-size: var(--saio-text-sm);
+      font-weight: 500;
+    }
+
+    ul {
+      display: grid;
+      gap: var(--saio-space-2);
+      margin: 0;
+      padding: 0;
+      list-style: none;
+    }
+
+    li {
+      display: flex;
+      align-items: center;
+      gap: var(--saio-space-2);
+    }
   }
 }
 
 .swatch {
-  display: inline-block;
+  flex: none;
   width: 1.5rem;
   height: 1rem;
-  border: 1.5px solid color-mix(in srgb, var(--saio-text-muted) 55%, var(--saio-surface));
-  border-radius: 4px;
+  border: 1px solid var(--saio-text-muted);
+  border-radius: var(--saio-radius-sm);
   background: var(--saio-surface);
 
   &--multi {
-    border-color: var(--saio-warning);
     box-shadow:
-      3px 3px 0 -1px var(--saio-surface),
-      3px 3px 0 0 var(--saio-warning);
+      var(--saio-space-1) var(--saio-space-1) 0 -1px var(--saio-surface),
+      var(--saio-space-1) var(--saio-space-1) 0 0 var(--saio-text-muted);
   }
 
   &--control {
-    border-radius: 999px;
+    border-radius: var(--saio-radius);
   }
 
   &--missing {

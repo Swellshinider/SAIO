@@ -68,12 +68,6 @@ describe('Project limits and policies', () => {
     expect(text(fixture)).toContain('Something went wrong');
   });
 
-  it('says it is a simulation', async () => {
-    const fixture = setup('solo');
-    await ready(fixture);
-    expect(text(fixture)).toMatch(/simulat/i);
-  });
-
   describe('tabs', () => {
     it('shows the budget and policy tabs with budgets selected', async () => {
       const fixture = setup('solo');
@@ -235,7 +229,7 @@ describe('Project limits and policies', () => {
       type(fixture, field('max_agent_runs'), '8');
       button(fixture, 'Save budgets').click();
       await until(fixture, () => expect(text(fixture)).toContain('The service rejected these budget values'));
-      expect(text(fixture)).toContain('VALIDATION_FAILED');
+      expect(text(fixture)).not.toContain('VALIDATION_FAILED');
       expect(text(fixture)).toContain('Reference: sim-test0001');
       expect($<HTMLInputElement>(fixture, field('max_agent_runs')).value).toBe('8');
     });
@@ -261,7 +255,8 @@ describe('Project limits and policies', () => {
       expect($<HTMLSelectElement>(fixture, '#platform-escalation').value).toBe('human_approval');
       expect(button(fixture, 'Save policy').disabled).toBe(true);
       expect(button(fixture, 'Reset').disabled).toBe(true);
-      expect(text(fixture)).toContain('The policy is saved.');
+      expect(text(fixture)).toContain('Saved');
+      expect(root(fixture).querySelector('label[for="platform-network-mode"]')?.getAttribute('title')).toBe('network_mode');
       expect(root(fixture).querySelectorAll('.rules li').length).toBe(5);
       expect(text(fixture)).toContain('No host Docker socket is ever mounted into a sandbox.');
     });
@@ -290,7 +285,7 @@ describe('Project limits and policies', () => {
       await ready(fixture);
       addTo(fixture, 'allowlist', 'https://example.com/path');
       expect($(fixture, '#platform-add-allowlist-error').textContent).toContain('Enter a host such as api.example.com');
-      expect($(fixture, '#platform-add-allowlist-error').textContent).toContain('VALIDATION_FAILED');
+      expect($(fixture, '#platform-add-allowlist-error').textContent).not.toContain('VALIDATION_FAILED');
       expect($(fixture, '#platform-add-allowlist').getAttribute('aria-invalid')).toBe('true');
       addTo(fixture, 'allowlist', 'localhost');
       expect($(fixture, '#platform-add-allowlist-error')).toBeTruthy();
@@ -307,7 +302,6 @@ describe('Project limits and policies', () => {
       await ready(fixture);
       addTo(fixture, 'allowlist', 'github.com');
       addTo(fixture, 'allowlist', 'github.com');
-      expect($(fixture, '#platform-add-allowlist-error').textContent).toContain('CONFLICT');
       expect($(fixture, '#platform-add-allowlist-error').textContent).toContain('already in the list');
       addTo(fixture, 'denied_commands', 'sudo *');
       expect($(fixture, '#platform-add-denied_commands-error').textContent).toContain('already in the list');

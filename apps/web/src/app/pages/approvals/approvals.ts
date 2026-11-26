@@ -2,8 +2,13 @@ import { LiveAnnouncer } from '@angular/cdk/a11y';
 import { Component, computed, inject, input, linkedSignal, output, resource } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
-import { ApiError, Approval, ApprovalStatus, asApiError } from '../../core/models';
+import { ApiError, Approval, ApprovalStatus, RiskLevel, asApiError } from '../../core/models';
 import { SaioApi } from '../../core/saio-api';
+
+type Tone = 'success' | 'warning' | 'danger';
+
+const RISK_TONES: Record<RiskLevel, Tone> = { low: 'success', medium: 'warning', high: 'danger', critical: 'danger' };
+const STATUS_TONES: Record<ApprovalStatus, Tone> = { pending: 'warning', approved: 'success', rejected: 'danger' };
 
 @Component({
   selector: 'saio-run-approvals',
@@ -24,6 +29,8 @@ export class RunApprovals {
   private readonly scope = computed(() => ({ projectId: this.projectId(), runId: this.runId() }));
 
   protected readonly simulated = this.api.simulation !== null;
+  protected readonly riskTone = RISK_TONES;
+  protected readonly statusTone = STATUS_TONES;
   protected readonly approvals = resource({
     params: this.scope,
     loader: ({ params }) => this.api.listApprovals(params.projectId, params.runId),

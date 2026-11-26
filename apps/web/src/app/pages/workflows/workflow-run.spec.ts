@@ -68,6 +68,10 @@ describe('Workflow run page', () => {
     expect(content).toContain('Timeline');
     expect(content).toContain('Triaged → Exploring');
     expect(content).toContain('WorkflowCreated');
+    // Events and errors start closed, with their counts in the summary.
+    const folds = [...root(fixture).querySelectorAll('details')].filter((d) => d.querySelector('#events-heading, #errors-heading'));
+    expect(folds.length).toBe(2);
+    expect(folds.every((d) => !d.open)).toBe(true);
     // A subscription client reports no cost; it is never shown as a price.
     expect(content).toContain('Not reported by the provider');
     expect(content).toContain('the cost total is partial');
@@ -90,7 +94,7 @@ describe('Workflow run page', () => {
     const fixture = setup('solo', 'r-s3', runFixture('r-s3', PROJECT, 'IMPLEMENTING'));
     const details = () => root(fixture).querySelector('saio-agent-details')?.textContent ?? '';
     await until(fixture, () => expect(details()).toContain('worker_a'));
-    expect(details()).toContain('Not reported by the provider (native subscription)');
+    expect(details()).not.toContain('Tokens and cost');
     expect(details()).toContain('74% - near limit');
 
     // Picking the most context-pressured agent from the summary selects it everywhere.

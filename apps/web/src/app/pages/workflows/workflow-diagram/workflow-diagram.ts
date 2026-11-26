@@ -19,6 +19,7 @@ import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
 import { AgentRun, WorkflowNode, WorkflowNodeStatus } from '../../../core/models';
 import { ContextLevel, contextLevel, contextPercent, isCostReported } from '../context-usage';
 import { L, PlacedNode, dependentsOf, layoutDiagram } from '../diagram-layout';
+import { nodeTone } from '../state-tone';
 
 type ViewMode = 'diagram' | 'list';
 
@@ -91,6 +92,7 @@ export class WorkflowDiagram {
 
   protected readonly geometry = L;
   protected readonly statuses = STATUSES;
+  protected readonly tone = nodeTone;
   protected readonly legendTypes = Object.keys(TYPE_ICONS);
   protected readonly typeIcon = (type: string) => TYPE_ICONS[type] ?? 'agent';
 
@@ -257,6 +259,14 @@ export class WorkflowDiagram {
     // Tabbing to an off-screen node must not leave it hidden, nor scroll the clipped viewport.
     const placed = this.placedById().get(id);
     if (placed) this.reveal(placed);
+  }
+
+  /** Esc closes the open legend and returns focus to its button, without clearing the selection. */
+  protected closeLegend(legend: HTMLDetailsElement, event: Event): void {
+    if (!legend.open) return;
+    event.stopPropagation();
+    legend.open = false;
+    legend.querySelector('summary')?.focus();
   }
 
   protected onEscape(event: Event): void {

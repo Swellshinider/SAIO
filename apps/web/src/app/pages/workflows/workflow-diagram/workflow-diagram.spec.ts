@@ -140,6 +140,22 @@ describe('WorkflowDiagram', () => {
     expect(worker.querySelector('button')!.getAttribute('aria-pressed')).toBe('true');
   });
 
+  it('keeps one compact toolbar and a legend that opens on demand', async () => {
+    const fixture = await setup();
+    const labels = [...root(fixture).querySelectorAll('[role="toolbar"] button')].map((b) => b.textContent?.trim());
+    expect(labels).not.toContain('Reset');
+    expect(labels).toContain('Fit');
+    const legend = root(fixture).querySelector<HTMLDetailsElement>('details.legend')!;
+    const toggle = legend.querySelector('summary')!;
+    expect(toggle.getAttribute('aria-label')).toBe('Legend');
+    expect(legend.open).toBe(false);
+    toggle.click();
+    expect(legend.open).toBe(true);
+    expect(legend.textContent).toContain('Node type');
+    toggle.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(legend.open).toBe(false);
+  });
+
   it('zooms with the buttons and the keyboard', async () => {
     const fixture = await setup();
     expect(zoom(fixture)).toBe('85%');

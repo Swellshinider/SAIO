@@ -6,6 +6,8 @@ import { WorkflowDefinitionInput } from '../../../core/models';
 export const SPEEDS = [1, 2, 4] as const;
 export type Speed = (typeof SPEEDS)[number];
 
+const TONES: Record<string, string> = { running: 'badge--info', paused: 'badge--warning', waiting_approval: 'badge--warning', completed: 'badge--success' };
+
 /** Controls and log of a simulated run. Nothing here executes anything. */
 @Component({
   selector: 'saio-run-bar',
@@ -55,6 +57,10 @@ export class RunBar {
 
   /** Newest first. */
   protected readonly events = computed(() => [...(this.run()?.events ?? [])].reverse());
+
+  protected tone(state: string): string {
+    return TONES[state] ?? 'badge--neutral';
+  }
 
   protected elapsed(ms: number): string {
     const total = Math.floor(ms / 1000);

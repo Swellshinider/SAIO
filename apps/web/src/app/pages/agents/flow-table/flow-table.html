@@ -24,11 +24,11 @@
           <td [attr.data-label]="'agents.table.agent' | transloco">
             @if (row.profile; as profile) {
               <a [routerLink]="['/projects', projectId(), 'settings', 'agents', profile.id]">{{ profile.name }}</a>
-              <span class="muted">{{ profile.role }}</span>
+              <span class="help">{{ profile.role }}</span>
             } @else {
               {{ 'agents.kinds.' + row.node.kind | transloco }}
               @if (row.node.kind === 'agent') {
-                <span class="muted">{{ 'agents.canvas.noProfile' | transloco }}</span>
+                <span class="help">{{ 'agents.canvas.noProfile' | transloco }}</span>
               }
             }
           </td>
@@ -43,7 +43,7 @@
             @if (row.profile; as profile) {
               {{ 'agents.version' | transloco: { version: profile.version } }}
               @if (!profile.enabled) {
-                <span class="muted">{{ 'agents.status.disabled' | transloco }}</span>
+                <span class="help">{{ 'agents.status.disabled' | transloco }}</span>
               }
             } @else {
               —

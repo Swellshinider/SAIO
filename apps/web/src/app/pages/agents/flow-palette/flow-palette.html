@@ -1,10 +1,8 @@
-<section class="palette" [attr.aria-label]="'agents.palette.heading' | transloco">
-  <h2>{{ 'agents.palette.heading' | transloco }}</h2>
-
+<section class="palette panel" [attr.aria-label]="'agents.palette.heading' | transloco">
   @if (insertTarget(); as edge) {
-    <p class="banner" role="status">
+    <p class="help" role="status">
       {{ 'agents.palette.insertBanner' | transloco: { from: edge.from, to: edge.to } }}
-      <button type="button" class="link" (click)="cancelInsert.emit()">{{ 'common.cancel' | transloco }}</button>
+      <button type="button" class="saio-button saio-button--small saio-button--ghost" (click)="cancelInsert.emit()">{{ 'common.cancel' | transloco }}</button>
     </p>
   } @else {
     <p class="help">
@@ -40,7 +38,7 @@
         </button>
       </li>
     } @empty {
-      <li class="muted">{{ 'agents.palette.noAgents' | transloco }}</li>
+      <li class="help">{{ 'agents.palette.noAgents' | transloco }}</li>
     }
   </ul>
 

@@ -56,23 +56,22 @@ describe('Providers page', () => {
     expect(root(fixture).querySelector('[role="tablist"]')).toBeNull();
   });
 
-  it('lists the four simulated connections with status, billing and transmission boundary', async () => {
+  it('lists the four simulated connections with status and billing, and keeps the legend and boundary for the detail', async () => {
     const fixture = setup('solo');
     await until(fixture, () => expect(cards(fixture).length).toBe(4));
     expect(names(fixture)).toEqual(['OpenAI API', 'Anthropic API', 'Codex (subscription)', 'Claude Code (subscription)']);
-    expect(text(fixture)).toContain('Provider settings and connection checks are simulated.');
+    expect(text(fixture)).not.toContain('Status and auth reference');
+    expect(text(fixture)).not.toContain('Data boundary');
 
     const openai = card(fixture, 'OpenAI API');
     expect(openai.textContent).toContain('Authenticated');
     expect(openai.textContent).toContain('Adapter: API');
     expect(openai.textContent).toContain('API-billed');
-    expect(openai.textContent).toContain('provider API transmission');
     expect(openai.textContent).toContain('Used by 3 agent profiles');
 
     const claude = card(fixture, 'Claude Code (subscription)');
     expect(claude.textContent).toContain('Adapter: native client');
     expect(claude.textContent).toContain('Subscription');
-    expect(claude.textContent).toContain('native client transmission');
 
     // Failing connections are never shown as healthy.
     expect(card(fixture, 'Anthropic API').textContent).toContain('Rate limited');
@@ -80,18 +79,11 @@ describe('Providers page', () => {
     expect(card(fixture, 'Codex (subscription)').textContent).toContain('Used by 0 agent profiles');
   });
 
-  it('links a connection to the agent profiles that use it and collapses the rest', async () => {
+  it('offers one way into a connection: the details link', async () => {
     const fixture = setup('solo');
     await until(fixture, () => expect(cards(fixture).length).toBe(4));
-    const openai = card(fixture, 'OpenAI API');
-    const hrefs = [...openai.querySelectorAll('a.chip')].map((a) => a.getAttribute('href'));
-    expect(hrefs).toEqual(
-      ['orchestrator-core', 'worker-impl-gpt', 'worker-legacy'].map((id) => `/projects/p-solo/settings/agents/${id}`),
-    );
-
-    const anthropic = card(fixture, 'Anthropic API');
-    expect(anthropic.querySelectorAll('a.chip').length).toBe(3);
-    expect(anthropic.textContent).toContain('+3 more');
+    const links = [...card(fixture, 'OpenAI API').querySelectorAll('a')];
+    expect(links.map((a) => a.getAttribute('href'))).toEqual(['/projects/p-solo/settings/providers?provider=openai']);
   });
 
   it('switches to the models tab from the keyboard and the mouse', async () => {

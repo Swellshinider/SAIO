@@ -26,8 +26,6 @@ export class TaskDetail {
 
   /** The task to show. Changing it loads the new one. */
   readonly id = input.required<string>();
-  /** The person asked to leave the detail (only offered when the task cannot be shown). */
-  readonly closed = output<void>();
   /** A task was changed here, so a list showing it should reload. */
   readonly changed = output<void>();
 

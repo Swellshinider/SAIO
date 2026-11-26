@@ -31,13 +31,9 @@ async function show(
   fixture.componentRef.setInput('nodes', nodes);
   fixture.componentRef.setInput('agentRuns', detail.agent_runs);
   fixture.componentRef.setInput('failures', detail.failures);
-  fixture.componentRef.setInput('budget', detail.budget);
   await until(fixture, () => expect(text(fixture)).toContain('Agent details'));
   return fixture;
 }
-
-const costArea = (f: ComponentFixture<unknown>) =>
-  root(f).querySelector('[data-testid="cost"]')?.textContent ?? '';
 
 afterEach(() => sessionStorage.clear());
 
@@ -50,7 +46,7 @@ describe('AgentDetails', () => {
     expect(root(fixture).querySelector('#agent-details-heading')?.tagName).toBe('H2');
   });
 
-  it('shows model, tokens and no price for a native subscription agent', async () => {
+  it('shows the model and provider, and never a price or token totals', async () => {
     const detail = await load('r-6');
     const fixture = await show(detail, 'worker_a');
     const run = detail.agent_runs.find((r) => r.node_id === 'worker_a')!;
@@ -60,9 +56,10 @@ describe('AgentDetails', () => {
     expect(root(fixture).querySelector('code')?.textContent).toBe('worker_a');
     expect(text(fixture)).toContain(run.model);
     expect(text(fixture)).toContain('Running');
-    expect(costArea(fixture)).toContain('Not reported by the provider (native subscription)');
+    // Cost and tokens live in the run summary and the costs table, not in this panel.
+    expect(text(fixture)).not.toContain('Tokens and cost');
     expect(text(fixture)).not.toContain('$');
-    expect(text(fixture)).toContain('Running since');
+    expect(text(fixture)).not.toContain('Actual cost');
     expect(text(fixture)).not.toContain('Duration');
   });
 
@@ -75,7 +72,7 @@ describe('AgentDetails', () => {
     expect(text(fixture)).toContain(`${fmt(run.context_window)} tokens`);
     expect(text(fixture)).toContain(`${fmt(run.context_used)} tokens`);
     expect(text(fixture)).toContain('74% - near limit');
-    expect(root(fixture).querySelector('.badge--warn')).not.toBeNull();
+    expect(root(fixture).querySelector('.badge--warning')).not.toBeNull();
     const bar = root(fixture).querySelector('[role="img"]');
     expect(bar?.getAttribute('aria-label')).toContain(fmt(run.context_used));
     expect(bar?.getAttribute('aria-label')).toContain(fmt(run.context_breakdown.tool_results));
@@ -93,26 +90,15 @@ describe('AgentDetails', () => {
     expect(numbers.reduce((sum, n) => sum + n, 0)).toBe(run.context_used);
   });
 
-  it('shows a dollar cost, retries and a duration for an API agent', async () => {
+  it('shows retries and a duration for an API agent', async () => {
     const detail = await load('r-6');
     const fixture = await show(detail, 'plan');
 
     expect(text(fixture)).toContain('85% - near limit');
-    expect(costArea(fixture)).toContain('Actual cost');
-    expect(costArea(fixture)).toContain('$5.71');
-    expect(costArea(fixture)).toContain('$5.20');
-    expect(costArea(fixture)).not.toContain('Not reported');
     expect(text(fixture)).toContain('2 of 3');
     expect(text(fixture)).toContain('(retried)');
     expect(text(fixture)).toContain('Duration');
-    expect(text(fixture)).toContain('Cost budget share');
-  });
-
-  it('labels the actual cost of a running API agent as so far', async () => {
-    const detail = await load('r-6');
-    const fixture = await show(detail, 'worker_b');
-    expect(costArea(fixture)).toContain('Actual so far');
-    expect(costArea(fixture)).toContain('$1.27');
+    expect(text(fixture)).not.toContain('$');
   });
 
   it('shows a note instead of agent sections for nodes without an agent', async () => {
@@ -145,7 +131,7 @@ describe('AgentDetails', () => {
     expect(text(fixture)).toContain('Conflict in src/checkout/cart.ts');
     expect(text(fixture)).toContain('Not retryable');
     expect(text(fixture)).toContain('Reference: corr-r-10-failure');
-    expect(root(fixture).querySelector('.badge--failed')).not.toBeNull();
+    expect(root(fixture).querySelector('.badge--danger')).not.toBeNull();
   });
 
   it('explains a skipped node that is blocked by a failed ancestor, transitively', async () => {
@@ -178,11 +164,14 @@ describe('AgentDetails', () => {
     expect(selected).toEqual(['approve_plan', 'integrate']);
   });
 
-  it('says when a node has nothing to depend on or unblock', async () => {
+  it('lists only the dependency groups that have entries', async () => {
     const detail = await load('r-6');
-    expect(text(await show(detail, 'triage'))).toContain('This is an entry node.');
-    const last = await show(detail, 'pull_request');
-    expect(text(last)).toContain('This is the final step.');
+    const entry = text(await show(detail, 'triage'));
+    expect(entry).toContain('Unblocks');
+    expect(entry).not.toContain('Depends on');
+    const last = text(await show(detail, 'pull_request'));
+    expect(last).toContain('Depends on');
+    expect(last).not.toContain('Unblocks');
   });
 
   it('shows activity lists with the most recent entries', async () => {

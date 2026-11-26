@@ -8,7 +8,6 @@
 
   <header class="form-page__header">
     <h1>{{ (editing() ? 'agents.form.editTitle' : from() ? 'agents.form.duplicateTitle' : 'agents.form.title') | transloco }}</h1>
-    <p>{{ 'agents.form.intro' | transloco }}</p>
   </header>
 
   @switch (state()) {
@@ -38,14 +37,12 @@
       </div>
     }
     @case ('ready') {
-      @if (simulated) {
-        <p class="notice">{{ 'agents.simulationNotice' | transloco }}</p>
-      }
       @if (editing()) {
-        <p class="note" role="note">{{ 'agents.form.versionHelp' | transloco }}</p>
+        <p class="help" role="note">{{ 'agents.form.versionHelp' | transloco }}</p>
       }
 
       <form class="form" [formGroup]="form" novalidate (ngSubmit)="save()">
+        <div class="panel">
         <div class="field">
           <label for="agent-name">
             {{ 'agents.form.name' | transloco }}
@@ -63,7 +60,7 @@
             [attr.aria-describedby]="invalid('name') ? 'agent-name-error' : null"
           />
           @if (invalid('name')) {
-            <p id="agent-name-error" class="field__error" role="alert">{{ 'agents.form.nameRequired' | transloco }}</p>
+            <p id="agent-name-error" class="error" role="alert">{{ 'agents.form.nameRequired' | transloco }}</p>
           }
         </div>
 
@@ -74,8 +71,9 @@
           </label>
           <textarea id="agent-description" class="control" rows="2" maxlength="280" formControlName="description"></textarea>
         </div>
+        </div>
 
-        <fieldset class="group">
+        <fieldset class="panel">
           <legend>{{ 'agents.form.roleGroup' | transloco }}</legend>
           <div class="field">
             <label for="agent-role">{{ 'agents.form.role' | transloco }}</label>
@@ -99,7 +97,7 @@
                 [attr.aria-describedby]="customRoleInvalid() ? 'agent-custom-role-error' : null"
               />
               @if (customRoleInvalid()) {
-                <p id="agent-custom-role-error" class="field__error" role="alert">
+                <p id="agent-custom-role-error" class="error" role="alert">
                   {{ 'agents.form.customRoleRequired' | transloco }}
                 </p>
               }
@@ -107,7 +105,7 @@
           }
         </fieldset>
 
-        <fieldset class="group">
+        <fieldset class="panel">
           <legend>{{ 'agents.form.modelGroup' | transloco }}</legend>
           <div class="field">
             <label for="agent-provider">{{ 'agents.form.provider' | transloco }}</label>
@@ -123,7 +121,7 @@
               }
             </select>
             @if (invalid('provider')) {
-              <p id="agent-provider-error" class="field__error" role="alert">{{ 'agents.form.providerRequired' | transloco }}</p>
+              <p id="agent-provider-error" class="error" role="alert">{{ 'agents.form.providerRequired' | transloco }}</p>
             }
           </div>
           <div class="field">
@@ -138,17 +136,17 @@
               [attr.aria-describedby]="invalid('model') ? 'agent-model-error' : null"
             />
             @if (invalid('model')) {
-              <p id="agent-model-error" class="field__error" role="alert">{{ 'agents.form.modelRequired' | transloco }}</p>
+              <p id="agent-model-error" class="error" role="alert">{{ 'agents.form.modelRequired' | transloco }}</p>
             }
           </div>
           <div class="field">
             <label for="agent-fallbacks">{{ 'agents.form.fallbacks' | transloco }}</label>
             <input id="agent-fallbacks" class="control" type="text" formControlName="fallbacks" autocomplete="off" aria-describedby="agent-fallbacks-help" />
-            <p id="agent-fallbacks-help" class="field__help">{{ 'agents.form.fallbacksHelp' | transloco }}</p>
+            <p id="agent-fallbacks-help" class="help">{{ 'agents.form.fallbacksHelp' | transloco }}</p>
           </div>
         </fieldset>
 
-        <fieldset class="group">
+        <fieldset class="panel">
           <legend>{{ 'agents.form.instructionsGroup' | transloco }}</legend>
           <div class="field">
             <label for="agent-preset">{{ 'agents.form.preset' | transloco }}</label>
@@ -158,12 +156,27 @@
             <label for="agent-instructions">{{ 'agents.form.customInstructions' | transloco }}</label>
             <textarea id="agent-instructions" class="control" rows="3" formControlName="instructions"></textarea>
           </div>
+          <div class="field">
+            <label for="agent-schema">{{ 'agents.form.outputSchema' | transloco }}</label>
+            <input
+              id="agent-schema"
+              class="control mono"
+              type="text"
+              formControlName="outputSchema"
+              autocomplete="off"
+              [attr.aria-invalid]="invalid('outputSchema')"
+              [attr.aria-describedby]="invalid('outputSchema') ? 'agent-schema-error' : null"
+            />
+            @if (invalid('outputSchema')) {
+              <p id="agent-schema-error" class="error" role="alert">{{ 'agents.form.schemaRequired' | transloco }}</p>
+            }
+          </div>
         </fieldset>
 
-        <fieldset class="group">
+        <fieldset class="panel">
           <legend>{{ 'agents.form.permissionsGroup' | transloco }}</legend>
           @if (readOnlyRole()) {
-            <p class="note" role="note">
+            <p class="help lock" role="note">
               <svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
                 <path d="M3.5 7h9v6.5h-9z M5.5 7V5.2a2.5 2.5 0 0 1 5 0V7" />
               </svg>
@@ -182,7 +195,7 @@
           <div class="field">
             <label for="agent-paths">{{ 'agents.form.paths' | transloco }}</label>
             <textarea id="agent-paths" class="control mono" rows="3" formControlName="paths" aria-describedby="agent-paths-help"></textarea>
-            <p id="agent-paths-help" class="field__help">{{ 'agents.form.pathsHelp' | transloco }}</p>
+            <p id="agent-paths-help" class="help">{{ 'agents.form.pathsHelp' | transloco }}</p>
           </div>
           <div class="row">
             <div class="field">
@@ -204,7 +217,7 @@
           </div>
         </fieldset>
 
-        <fieldset class="group">
+        <fieldset class="panel">
           <legend>{{ 'agents.form.limitsGroup' | transloco }}</legend>
           <div class="row">
             <div class="field">
@@ -232,28 +245,12 @@
               aria-describedby="agent-instances-help"
               [attr.aria-invalid]="invalid('maxInstances')"
             />
-            <p id="agent-instances-help" class="field__help">{{ 'agents.form.instancesHelp' | transloco }}</p>
+            <p id="agent-instances-help" class="help">{{ 'agents.form.instancesHelp' | transloco }}</p>
           </div>
           @if (invalid('maxTurns') || invalid('maxRuntime') || invalid('maxToolCalls') || invalid('maxInstances')) {
-            <p class="field__error" role="alert">{{ 'agents.form.limitsInvalid' | transloco }}</p>
+            <p class="error" role="alert">{{ 'agents.form.limitsInvalid' | transloco }}</p>
           }
         </fieldset>
-
-        <div class="field">
-          <label for="agent-schema">{{ 'agents.form.outputSchema' | transloco }}</label>
-          <input
-            id="agent-schema"
-            class="control mono"
-            type="text"
-            formControlName="outputSchema"
-            autocomplete="off"
-            [attr.aria-invalid]="invalid('outputSchema')"
-            [attr.aria-describedby]="invalid('outputSchema') ? 'agent-schema-error' : null"
-          />
-          @if (invalid('outputSchema')) {
-            <p id="agent-schema-error" class="field__error" role="alert">{{ 'agents.form.schemaRequired' | transloco }}</p>
-          }
-        </div>
 
         @if (actionError(); as error) {
           <p class="alert" role="alert">

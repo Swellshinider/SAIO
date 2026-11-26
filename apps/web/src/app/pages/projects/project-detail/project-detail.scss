@@ -2,12 +2,14 @@
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
-  gap: var(--saio-space-2) var(--saio-space-4);
-  padding-bottom: var(--saio-space-3);
+  gap: var(--saio-space-1) var(--saio-space-3);
   margin-bottom: var(--saio-space-4);
-  border-bottom: 1px solid var(--saio-border);
-}
 
-code {
-  overflow-wrap: anywhere;
+  strong {
+    font-weight: 500;
+  }
+
+  .mono {
+    overflow-wrap: anywhere;
+  }
 }

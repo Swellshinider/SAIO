@@ -109,8 +109,6 @@
     }
   },
   "projects": {
-    "intro": "Open a project or set up a local Git repository.",
-    "simulationNotice": "Project changes are simulated and reset on reload.",
     "back": "All projects",
     "loadError": "Projects could not be loaded",
     "viewAudit": "View audit",
@@ -131,7 +129,6 @@
     },
     "search": {
       "label": "Search projects",
-      "placeholder": "Search by name or description",
       "match": "{{shown}} of {{total}} match “{{query}}”",
       "clear": "Clear search"
     },
@@ -170,8 +167,6 @@
     }
   },
   "tasks": {
-    "intro": "Track work across your projects and start a workflow from any task.",
-    "simulationNotice": "Task changes are simulated. They change local mock data only and do not run any real operation.",
     "back": "All tasks",
     "empty": {
       "title": "No tasks yet",
@@ -231,8 +226,6 @@
       "start": "Start workflow",
       "startFor": "Start workflow for “{{title}}”",
       "moveTo": "Move to…",
-      "moveCard": "Move “{{title}}” to",
-      "current": "(current)",
       "edit": "Edit",
       "sync": "Sync from source",
       "save": "Save",
@@ -278,7 +271,6 @@
       "neverSynced": "Never",
       "createdInSaio": "Created in SAIO",
       "externalNote": "Fields from {{source}} are read-only in SAIO. Change them there, then sync.",
-      "saioNote": "This task was created in SAIO, so its fields can be edited here.",
       "runs": "Workflow runs",
       "noLabels": "No labels"
     },
@@ -293,7 +285,6 @@
     }
   },
   "workflows": {
-    "intro": "Workflow runs in the projects you can see, from triage to pull request.",
     "agent": {
       "heading": "Agent details",
       "empty": {
@@ -334,7 +325,6 @@
         "title": "Context",
         "window": "Context window",
         "used": "Context used",
-        "remaining": "Remaining",
         "tokens": "{{value}} tokens",
         "barLabel": "Context used {{used}} of {{window}} tokens ({{percent}}%). System instructions {{system}}, repository context {{repository}}, tool results {{tools}}, conversation {{conversation}}.",
         "segments": {
@@ -349,27 +339,10 @@
         "warn": "{{percent}}% - near limit",
         "crit": "{{percent}}% - critical"
       },
-      "tokens": {
-        "title": "Tokens and cost",
-        "input": "Input (uncached)",
-        "output": "Output",
-        "cached": "Cached reads",
-        "total": "Total (input + output)",
-        "estimated": "Estimated cost",
-        "actual": "Actual cost",
-        "actualSoFar": "Actual so far",
-        "unavailable": "Not available",
-        "notReported": "Not reported by the provider (native subscription)",
-        "tokenShare": "Token budget share",
-        "costShare": "Cost budget share",
-        "shareOf": "{{percent}} of {{max}}"
-      },
       "timing": {
         "title": "Timing",
-        "queued": "Queued",
         "started": "Started",
         "finished": "Finished",
-        "runningSince": "Running since {{time}}",
         "duration": "Duration",
         "attempt": "Attempt",
         "attemptValue": "{{attempt}} of {{max}}",
@@ -398,12 +371,9 @@
         "title": "Dependencies",
         "dependsOn": "Depends on",
         "unblocks": "Unblocks",
-        "noneEntry": "Nothing. This is an entry node.",
-        "noneFinal": "Nothing. This is the final step.",
         "select": "Select {{id}}, {{status}}"
       }
     },
-    "simulationNotice": "Commands on this page are simulated. They change local mock data only and do not run any real operation.",
     "back": "All workflow runs",
     "runTitle": "Workflow run {{id}}",
     "empty": {
@@ -472,8 +442,6 @@
       "zoomOutHint": "Zoom out (-)",
       "zoomIn": "Zoom in",
       "zoomInHint": "Zoom in (+)",
-      "reset": "Reset",
-      "resetHint": "Reset view (0)",
       "fit": "Fit",
       "showStages": "Show stages",
       "view": "View",
@@ -514,7 +482,8 @@
       "legendStatus": "Status",
       "legendType": "Node type",
       "legendEdges": "Edges",
-      "edgeDone": "Completed"
+      "edgeDone": "Completed",
+      "legend": "Legend"
     },
     "nodeTypes": {
       "agent": "Agent",
@@ -606,8 +575,6 @@
     }
   },
   "agents": {
-    "intro": "Agent profiles drawn as flows, in execution order. Open an agent to see its configuration, or build your own flow.",
-    "simulationNotice": "Simulation. Profiles, flows and runs are local mock data. Nothing is saved to a backend and no agent runs.",
     "loadError": "The agents could not be loaded.",
     "back": "Back to agents",
     "version": "v{{version}}",
@@ -719,7 +686,6 @@
     },
     "flow": {
       "select": "Flow",
-      "selectHelp": "Pick a flow to view it.",
       "selectLocked": "Save or discard your changes before switching flow.",
       "template": "Template",
       "unsaved": "Unsaved changes",
@@ -794,7 +760,6 @@
       "tabFlow": "Flow",
       "nothingSelected": "Select a step on the diagram to edit it.",
       "remove": "Remove step",
-      "problems": "Problems with this step",
       "profile": "Agent profile",
       "chooseProfile": "Choose a profile",
       "spawn": {
@@ -819,9 +784,7 @@
         "minMore": "More minimum instances",
         "maxLess": "Fewer maximum instances",
         "maxMore": "More maximum instances",
-        "limits": "Limits: {{profile}} per profile, {{flow}} per flow and {{project}} per project.",
-        "preview": "Spawn preview",
-        "single": "A single instance."
+        "limits": "Limits: {{profile}} per profile, {{flow}} per flow and {{project}} per project."
       },
       "reliability": {
         "heading": "Reliability",
@@ -856,24 +819,6 @@
         "options": "Options",
         "help": "One option per line."
       },
-      "connections": {
-        "heading": "Connections",
-        "waitsFor": "Waits for",
-        "then": "Then",
-        "rework": "Rework loops",
-        "none": "None",
-        "insert": "Insert step",
-        "removeFrom": "Remove the connection from {{id}}",
-        "removeTo": "Remove the connection to {{id}}",
-        "removeRework": "Remove the rework loop from {{from}} to {{to}}",
-        "maxLoops": "Maximum loops",
-        "connectTo": "Connect to…",
-        "choose": "Choose a step",
-        "connect": "Connect",
-        "addRework": "Add as rework loop",
-        "moveUp": "Move up in stage",
-        "moveDown": "Move down in stage"
-      },
       "flow": {
         "name": "Flow name",
         "description": "Description",
@@ -895,6 +840,12 @@
         },
         "defaultFailure": "Default failure behavior",
         "projectCap": "Project ceiling: {{count}} agents."
+      },
+      "connections": {
+        "connectTo": "Connect to…",
+        "choose": "Choose a step",
+        "connect": "Connect",
+        "addRework": "Add as rework loop"
       }
     },
     "issues": {
@@ -986,7 +937,6 @@
     },
     "outside": {
       "heading": "Outside this flow",
-      "help": "Profiles this flow does not use.",
       "none": "Every profile is used in this flow."
     },
     "detail": {
@@ -1068,7 +1018,6 @@
       "title": "New agent",
       "duplicateTitle": "Duplicate agent",
       "editTitle": "Edit agent",
-      "intro": "Define the role, model policy, permissions and limits of an agent profile.",
       "versionHelp": "Saving creates a new version of this profile.",
       "copyName": "{{name}} (copy)",
       "required": "(required)",
@@ -1112,11 +1061,10 @@
       "limitsInvalid": "Limits must be whole numbers from 1.",
       "outputSchema": "Output schema",
       "schemaRequired": "An output schema is required."
-    }
+    },
+    "more": "More"
   },
   "providers": {
-    "intro": "Connections to model providers, and the models they expose. SAIO stores secret references only, never secret values.",
-    "simulationNotice": "Provider settings and connection checks are simulated.",
     "loadError": "Providers could not be loaded",
     "enabled": "Enabled",
     "disabled": "Disabled",
@@ -1159,8 +1107,7 @@
       "models": {
         "one": "{{count}} model",
         "other": "{{count}} models"
-      },
-      "more": "+{{count}} more"
+      }
     },
     "actions": {
       "details": "Details and diagnostics for {{name}}",
@@ -1232,7 +1179,6 @@
       "heading": "Connection details",
       "loadError": "This connection could not be loaded",
       "notFound": "Connection not found",
-      "simulation": "Simulation. No provider is called from this panel. Results are scripted mock data.",
       "outcome": {
         "test": "Test finished for {{name}}: {{status}}. No provider was called; the result is scripted mock data.",
         "enabled": "{{name}} is enabled. Only local mock data changed.",
@@ -1266,7 +1212,6 @@
   },
   "artifacts": {
     "intro": "Versioned outputs that agents produce in a workflow run. Every version is immutable once finalized.",
-    "simulationNotice": "Everything on this page is simulated local mock data. Nothing here runs a real operation.",
     "loadError": "Artifacts could not be loaded",
     "caption": "Artifact versions, newest first",
     "versions": "{{count}} versions",
@@ -1313,7 +1258,6 @@
       "copied": "Content hash copied to the clipboard.",
       "copyFailed": "The content hash could not be copied. Select it in the page instead.",
       "immutable": "Immutable once finalized",
-      "finalized": "Finalized",
       "exportJson": "Export JSON",
       "exportMarkdown": "Export Markdown",
       "exported": "Exported {{name}}.",
@@ -1353,8 +1297,6 @@
     }
   },
   "platform": {
-    "intro": "Set this project’s budget limits and tool policy.",
-    "simulationNotice": "Project limits and tool policy are simulated.",
     "simulated": "Simulated change. Saved in this tab until you reload.",
     "loading": "Loading platform settings…",
     "loadError": "Platform settings could not be loaded",
@@ -1491,8 +1433,6 @@
       },
       "save": "Save policy",
       "reset": "Reset",
-      "statusDirty": "You have unsaved changes to the policy.",
-      "statusSaved": "The policy is saved.",
       "errors": {
         "empty": "Enter a value to add.",
         "length": "Use at most 120 characters.",

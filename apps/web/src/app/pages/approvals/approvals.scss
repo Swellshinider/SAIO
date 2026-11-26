@@ -8,45 +8,17 @@
   }
 }
 
-.state {
-  display: grid;
-  justify-items: start;
-  gap: var(--saio-space-3);
-  padding: var(--saio-space-6);
-  border: 1px dashed var(--saio-border);
-  border-radius: var(--saio-radius);
-  background: var(--saio-surface);
-
-  p {
-    margin: 0;
-  }
-
-  &--error {
-    border-style: solid;
-    border-color: var(--saio-danger);
-    background: var(--saio-danger-bg);
-    color: var(--saio-danger);
-  }
-
-}
-
 .card {
-  display: grid;
-  gap: var(--saio-space-3);
-  padding: var(--saio-space-4);
-  border: 1px solid var(--saio-border);
-  border-radius: var(--saio-radius);
-  background: var(--saio-surface);
-
   &__header {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: var(--saio-space-2);
+    gap: var(--saio-space-2) var(--saio-space-4);
 
     h3 {
       flex: 1;
-      font-size: var(--saio-text-lg);
+      font-size: var(--saio-text-md);
+      font-weight: 500;
     }
   }
 
@@ -74,10 +46,6 @@
       margin: 0;
       padding-inline-start: var(--saio-space-4);
     }
-
-    code {
-      font-family: var(--saio-font-mono);
-    }
   }
 
   &__actions {
@@ -87,66 +55,12 @@
   }
 
   &__deny {
-    display: grid;
     gap: var(--saio-space-2);
-
-    textarea {
-      padding: var(--saio-space-2);
-      border: 1px solid var(--saio-border);
-      border-radius: var(--saio-radius-sm);
-      background: var(--saio-bg);
-      color: var(--saio-text);
-      font: inherit;
-    }
-  }
-
-  &__decision,
-  &__simulated,
-  &__error {
-    margin: 0;
-    font-size: var(--saio-text-sm);
   }
 
   &__decision {
+    margin: 0;
     color: var(--saio-text-muted);
-  }
-
-  &__simulated {
-    padding: var(--saio-space-2) var(--saio-space-3);
-    border-inline-start: 4px solid var(--saio-sim-border);
-    background: var(--saio-sim-bg);
-    color: var(--saio-sim-text);
-  }
-
-  &__error {
-    color: var(--saio-danger);
-  }
-}
-
-.badge {
-  padding: 0 var(--saio-space-2);
-  border-radius: 999px;
-  background: var(--saio-info-bg);
-  color: var(--saio-info);
-  font-size: var(--saio-text-sm);
-  font-weight: 600;
-
-  &--low,
-  &--approved {
-    background: var(--saio-success-bg);
-    color: var(--saio-success);
-  }
-
-  &--medium,
-  &--pending {
-    background: var(--saio-warning-bg);
-    color: var(--saio-warning);
-  }
-
-  &--high,
-  &--critical,
-  &--rejected {
-    background: var(--saio-danger-bg);
-    color: var(--saio-danger);
+    font-size: var(--saio-text-sm);
   }
 }

@@ -40,45 +40,36 @@
       @let p = detail();
 
       <header class="agent__header">
-        <h1>{{ p.name }}</h1>
-        <p class="muted">{{ p.description }}</p>
-        <div class="meta">
-          <span class="badge">{{ p.role }}</span>
-          <span class="badge badge--neutral">{{ 'agents.version' | transloco: { version: p.version } }}</span>
+        <div class="agent__title">
+          <h1>{{ p.name }}</h1>
           <span class="badge" [class.badge--success]="p.enabled" [class.badge--neutral]="!p.enabled">
             {{ (p.enabled ? 'agents.status.enabled' : 'agents.status.disabled') | transloco }}
           </span>
-          @if (p.limits.max_instances > 1) {
-            <span class="badge badge--multi">
-              {{ 'agents.multiplied' | transloco: { count: p.limits.max_instances } }}
-            </span>
-          }
-          <span>{{ 'agents.detail.updated' | transloco: { date: formatDate(p.updated_at) } }}</span>
-          <span class="mono">{{ p.output_schema }}</span>
         </div>
         <div class="actions">
-          <a class="saio-button saio-button--primary" [routerLink]="['/projects', projectId(), 'settings', 'agents', p.id, 'edit']">
-            {{ 'agents.actions.edit' | transloco }}
-          </a>
           <button type="button" class="saio-button" (click)="duplicate()">
             {{ 'agents.actions.duplicate' | transloco }}
           </button>
           <button type="button" class="saio-button" [disabled]="busy()" (click)="toggleEnabled()">
             {{ (p.enabled ? 'agents.actions.disable' : 'agents.actions.enable') | transloco }}
           </button>
+          <a class="saio-button saio-button--primary" [routerLink]="['/projects', projectId(), 'settings', 'agents', p.id, 'edit']">
+            {{ 'agents.actions.edit' | transloco }}
+          </a>
         </div>
       </header>
-
-      @if (simulated) {
-        <p class="notice">{{ 'agents.simulationNotice' | transloco }}</p>
-      }
+      <p class="muted">{{ p.description }}</p>
+      <p class="help">
+        {{ p.role }} · {{ 'agents.version' | transloco: { version: p.version } }}
+        @if (p.limits.max_instances > 1) {
+          · {{ 'agents.multiplied' | transloco: { count: p.limits.max_instances } }}
+        }
+        · {{ 'agents.detail.updated' | transloco: { date: formatDate(p.updated_at) } }} · <span class="mono">{{ p.output_schema }}</span>
+      </p>
 
       <div class="result" role="status">
         @if (result(); as text) {
           <p>{{ text }}</p>
-          @if (simulated) {
-            <p class="notice">{{ 'agents.simulated.toggle' | transloco }}</p>
-          }
         }
       </div>
       @if (actionError(); as error) {
@@ -144,14 +135,14 @@
               <td>
                 <ul class="chips">
                   @for (a of fsKeys; track a) {
-                    <li class="chip" [class.chip--on]="p.permissions.filesystem[a]">
+                    <li class="badge" [class.badge--success]="p.permissions.filesystem[a]" [class.badge--neutral]="!p.permissions.filesystem[a]">
                       {{ 'agents.detail.permissions.' + a | transloco }}:
                       {{ (p.permissions.filesystem[a] ? 'agents.detail.allowed' : 'agents.detail.denied') | transloco }}
                     </li>
                   }
                 </ul>
                 <p class="paths">
-                  <span class="muted">{{ 'agents.detail.permissions.paths' | transloco }}</span>
+                  <span class="help">{{ 'agents.detail.permissions.paths' | transloco }}</span>
                   @for (path of p.permissions.filesystem.allowed_paths; track path) {
                     <code class="chip mono">{{ path }}</code>
                   } @empty {
@@ -163,7 +154,7 @@
             <tr>
               <th scope="row">{{ 'agents.detail.permissions.shell' | transloco }}</th>
               <td>
-                <span class="chip" [class.chip--on]="p.permissions.shell.execute">
+                <span class="badge" [class.badge--success]="p.permissions.shell.execute" [class.badge--neutral]="!p.permissions.shell.execute">
                   {{ 'agents.detail.permissions.execute' | transloco }}:
                   {{ (p.permissions.shell.execute ? 'agents.detail.allowed' : 'agents.detail.denied') | transloco }}
                 </span>
@@ -174,7 +165,7 @@
               <td>
                 <ul class="chips">
                   @for (a of gitKeys; track a) {
-                    <li class="chip" [class.chip--on]="p.permissions.git[a]">
+                    <li class="badge" [class.badge--success]="p.permissions.git[a]" [class.badge--neutral]="!p.permissions.git[a]">
                       {{ 'agents.detail.permissions.' + a | transloco }}:
                       {{ (p.permissions.git[a] ? 'agents.detail.allowed' : 'agents.detail.denied') | transloco }}
                     </li>
@@ -234,7 +225,6 @@
           </tbody>
         </table>
       </section>
-
     }
   }
 </section>

@@ -2,10 +2,10 @@
   position: absolute;
   right: var(--saio-space-3);
   bottom: var(--saio-space-3);
-  width: min(260px, 45%);
-  height: 44px;
-  border: 1px solid color-mix(in srgb, var(--saio-text-muted) 55%, var(--saio-surface));
-  border-radius: var(--saio-radius-sm);
+  width: min(16rem, 45%);
+  height: 3rem;
+  border: 1px solid var(--saio-border);
+  border-radius: var(--saio-radius);
   background: var(--saio-surface);
   cursor: pointer;
   touch-action: none;
@@ -28,10 +28,10 @@ rect {
 .view {
   fill: none;
   stroke: var(--saio-primary);
-  stroke-width: 2;
+  stroke-width: 1.5;
 }
 
-@media (max-width: 719px) {
+@media (max-width: 44.99rem) {
   :host {
     display: none;
   }

@@ -3,18 +3,17 @@
 }
 
 // The parent decides the sticky position and sets --panel-max-height; the panel scrolls inside it.
+// The global .panel pads and spaces its children; here every section carries its own padding.
 .panel {
+  gap: 0;
+  padding: 0;
   max-height: var(--panel-max-height, none);
   overflow: auto;
-  border: 1px solid var(--saio-border);
-  border-radius: var(--saio-radius);
-  background: var(--saio-surface);
 
   > h2 {
     padding: var(--saio-space-3) var(--saio-space-4);
     border-bottom: 1px solid var(--saio-border);
-    font-size: var(--saio-text-lg);
-    font-weight: 650;
+    font-size: var(--saio-text-md);
   }
 
   p,
@@ -25,28 +24,12 @@
 }
 
 code {
-  font-family: var(--saio-font-mono);
   overflow-wrap: anywhere;
-}
-
-.muted {
-  color: var(--saio-text-muted);
-  font-size: var(--saio-text-sm);
 }
 
 .num {
   font-family: var(--saio-font-mono);
-}
-
-.ic {
-  flex: none;
-  width: 1em;
-  height: 1em;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.6;
-  stroke-linecap: round;
-  stroke-linejoin: round;
+  font-variant-numeric: tabular-nums;
 }
 
 .empty {
@@ -73,18 +56,12 @@ code {
     display: flex;
     align-items: center;
     gap: var(--saio-space-2);
-    font-family: var(--saio-font-mono);
-    font-size: var(--saio-text-lg);
-    font-weight: 650;
+    font-size: var(--saio-text-md);
+    font-weight: 500;
   }
 }
 
 .summary {
-  font-size: var(--saio-text-sm);
-}
-
-.action {
-  min-height: 36px;
   font-size: var(--saio-text-sm);
 }
 
@@ -102,101 +79,32 @@ code {
   > h3,
   h4 {
     font-size: var(--saio-text-sm);
-    font-weight: 650;
+    font-weight: 500;
   }
 
   h4 {
     color: var(--saio-text-muted);
-    font-weight: 600;
   }
 }
 
-.kv {
-  display: grid;
-  grid-template-columns: max-content minmax(0, 1fr);
-  gap: var(--saio-space-1) var(--saio-space-4);
-  margin: 0;
-  font-size: var(--saio-text-sm);
-
-  dt {
-    color: var(--saio-text-muted);
-  }
-
-  dd {
-    margin: 0;
-    text-align: end;
-    overflow-wrap: anywhere;
-  }
-}
-
-.badge {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--saio-space-1);
-  padding: 0 var(--saio-space-2);
-  border: 1px solid transparent;
-  border-radius: 999px;
-  background: var(--saio-info-bg);
-  color: var(--saio-info);
-  font-size: var(--saio-text-sm);
-  font-weight: 600;
-
-  &--running {
-    background: var(--saio-info-bg);
-    color: var(--saio-info);
-  }
-
-  &--succeeded,
-  &--ok {
-    background: var(--saio-success-bg);
-    color: var(--saio-success);
-  }
-
-  &--waiting,
-  &--warn {
-    background: var(--saio-warning-bg);
-    color: var(--saio-warning);
-  }
-
-  &--failed,
-  &--crit {
-    background: var(--saio-danger-bg);
-    color: var(--saio-danger);
-  }
-
-  &--pending,
-  &--skipped {
-    border-color: var(--saio-border);
-    background: transparent;
-    color: var(--saio-text-muted);
-  }
-}
-
-.alert {
+// Failure and blocked notes stay quiet: a hairline box, the status colour only on the title.
+.callout {
+  --tone: var(--saio-danger);
   display: grid;
   gap: var(--saio-space-2);
   padding: var(--saio-space-3);
-  border: 1px solid var(--saio-danger);
+  border: 1px solid var(--saio-border);
   border-radius: var(--saio-radius);
-  background: var(--saio-danger-bg);
+
+  &--warning {
+    --tone: var(--saio-warning);
+  }
 
   h3 {
-    color: var(--saio-danger);
+    color: var(--tone);
     font-size: var(--saio-text-sm);
-    font-weight: 650;
+    font-weight: 500;
   }
-
-  .kv dt {
-    color: var(--saio-text);
-  }
-}
-
-.cost__na {
-  padding: var(--saio-space-2) var(--saio-space-3);
-  border: 1px dashed var(--saio-border);
-  border-radius: var(--saio-radius-sm);
-  background: var(--saio-bg);
-  font-size: var(--saio-text-sm);
 }
 
 // Context bar. The level sets --c; segments differ by opacity so colour is never the only cue.
@@ -216,7 +124,7 @@ code {
 .seg {
   position: relative;
   display: flex;
-  height: 12px;
+  height: var(--saio-space-2);
   overflow: hidden;
   border-radius: var(--saio-radius-sm);
   background: var(--saio-border);
@@ -232,8 +140,7 @@ code {
     position: absolute;
     top: 0;
     bottom: 0;
-    width: 2px;
-    margin-inline-start: -1px;
+    width: 1px;
     background: var(--saio-text);
     opacity: 0.55;
 
@@ -247,31 +154,10 @@ code {
   }
 }
 
-.ticks {
-  position: relative;
-  height: 1rem;
-  color: var(--saio-text-muted);
-  font-family: var(--saio-font-mono);
-  font-size: var(--saio-text-sm);
-
-  span {
-    position: absolute;
-    transform: translateX(-50%);
-  }
-
-  &__70 {
-    left: 70%;
-  }
-
-  &__90 {
-    left: 90%;
-  }
-}
-
 .legend {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: var(--saio-space-1) var(--saio-space-3);
+  gap: var(--saio-space-1);
   margin: 0;
   padding: 0;
   list-style: none;
@@ -286,40 +172,14 @@ code {
 
   i {
     flex: none;
-    width: 10px;
-    height: 10px;
-    border-radius: 2px;
+    width: var(--saio-space-2);
+    height: var(--saio-space-2);
+    border-radius: var(--saio-radius-sm);
     background: var(--c);
   }
 
   .num {
     margin-inline-start: auto;
-  }
-}
-
-.share {
-  display: grid;
-  gap: var(--saio-space-1);
-  font-size: var(--saio-text-sm);
-
-  &__row {
-    display: flex;
-    justify-content: space-between;
-    gap: var(--saio-space-2);
-  }
-}
-
-.meter {
-  height: 4px;
-  overflow: hidden;
-  border-radius: 2px;
-  background: var(--saio-border);
-
-  i {
-    display: block;
-    height: 100%;
-    min-width: 2px;
-    background: var(--saio-primary);
   }
 }
 
@@ -338,7 +198,7 @@ code {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    min-height: 36px;
+    min-height: var(--saio-control-h);
     padding: 0 var(--saio-space-3);
   }
 
@@ -383,23 +243,33 @@ code {
   padding-top: var(--saio-space-1);
 }
 
-.chip {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--saio-space-2);
-  min-height: 36px;
+// Dependency chips are buttons: the global .chip is the quiet tag, this adds the press affordance.
+.chip--action {
+  min-height: var(--saio-control-h);
   padding: 0 var(--saio-space-3);
-  border: 1px solid var(--saio-border);
-  border-radius: var(--saio-radius-sm);
-  background: var(--saio-surface);
-  color: var(--saio-text);
+  background: transparent;
   font: inherit;
   font-family: var(--saio-font-mono);
   font-size: var(--saio-text-sm);
   cursor: pointer;
+  transition:
+    background-color var(--saio-fast) var(--saio-ease),
+    border-color var(--saio-fast) var(--saio-ease);
 
   &:hover {
-    border-color: var(--saio-primary);
-    background: color-mix(in srgb, var(--saio-primary) 12%, var(--saio-surface));
+    border-color: var(--saio-text-muted);
+    background: var(--saio-raised);
+  }
+
+  .badge {
+    color: var(--saio-text);
+    font-family: inherit;
+    font-size: inherit;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chip--action {
+    transition: none;
   }
 }

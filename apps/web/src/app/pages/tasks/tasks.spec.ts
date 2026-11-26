@@ -35,6 +35,14 @@ function choose(select: HTMLSelectElement, value: string): void {
   select.dispatchEvent(new Event('change'));
 }
 
+/** Drops the card with this title on the status column, as a drag would. */
+async function dropOn(f: ComponentFixture<Tasks>, title: string, status: string): Promise<void> {
+  const tasks = await TestBed.inject(SaioApi).listTasks('p-solo');
+  const dragged = tasks.find((t) => t.title === title) as Task;
+  const page = f.componentInstance as unknown as { drop(event: unknown): void };
+  page.drop({ previousContainer: {}, container: { data: status }, item: { data: dragged } });
+}
+
 function startButton(c: HTMLElement): HTMLButtonElement {
   return c.querySelector('button.icon-button') as HTMLButtonElement;
 }
@@ -67,7 +75,7 @@ describe('Tasks page', () => {
     expect(button(fixture, 'Try again')).toBeTruthy();
   });
 
-  it('groups tasks into the four status columns with their counts and a simulation notice', async () => {
+  it('groups tasks into the four status columns with their counts', async () => {
     const fixture = setup('solo');
     await until(fixture, () => expect(cards(fixture).length).toBe(7));
     expect([...root(fixture).querySelectorAll('section.col h2')].map((h) => h.textContent?.trim())).toEqual([
@@ -80,8 +88,8 @@ describe('Tasks page', () => {
     expect(titlesIn(fixture, 'In progress').length).toBe(3);
     expect(titlesIn(fixture, 'Blocked')).toEqual(['Update the screenshots in the README']);
     expect(titlesIn(fixture, 'Done')).toEqual(['Write the contributor guide']);
-    expect(column(fixture, 'In progress').querySelector('.badge')?.textContent).toContain('3');
-    expect(text(fixture)).toContain('Task changes are simulated');
+    expect(column(fixture, 'In progress').querySelector('.mono')?.textContent).toContain('3');
+    expect(root(fixture).querySelector('.notice')).toBeNull();
     expect(text(fixture)).toContain('Tasks shown: 7');
   });
 
@@ -97,10 +105,11 @@ describe('Tasks page', () => {
     expect(external.textContent).toContain('Awaiting approval');
     expect(external.querySelector('a')?.getAttribute('href')).toBe('/projects/p-beacon/tasks?task=t-r-1');
 
-    // Three labels: two shown, the rest collapse into "+1".
+    // Three labels: two shown, the rest collapse into "+1" with the hidden one named.
     const many = card(fixture, 'Add rate limiting to the public API');
-    expect(many.querySelectorAll('.chip').length).toBe(1 + 2 + 1);
-    expect(many.textContent).toContain('+1');
+    expect(many.querySelector('[aria-label^="and 1 more"]')?.textContent).toContain('+1');
+    expect(many.querySelector('.task__meta')?.textContent).toContain('+1');
+    expect(many.querySelector('select')).toBeNull();
   });
 
   it('filters by search text and by priority, and clears the filters', async () => {
@@ -160,17 +169,16 @@ describe('Tasks page', () => {
     expect(text(fixture)).not.toContain('Set up the release workflow');
   });
 
-  it('moves a card with the Move to select, reloads from the backend and announces it', async () => {
+  it('moves a card by dropping it, reloads from the backend and announces it', async () => {
     const fixture = setup('solo');
     await until(fixture, () => expect(cards(fixture).length).toBe(7));
     const title = 'Handle empty responses in the CLI';
     expect(titlesIn(fixture, 'Open')).toContain(title);
 
-    choose(control(card(fixture, title), 'select'), 'in_progress');
+    await dropOn(fixture, title, 'in_progress');
     await until(fixture, () => expect(titlesIn(fixture, 'In progress')).toContain(title));
     expect(titlesIn(fixture, 'Open')).not.toContain(title);
     expect(text(fixture)).toContain('Moved “Handle empty responses in the CLI” to In progress.');
-    expect(text(fixture)).toContain('Simulated status change');
     await until(fixture, () =>
       expect(document.querySelector('.cdk-live-announcer-element')?.textContent).toContain('Moved “Handle empty'),
     );
@@ -179,18 +187,14 @@ describe('Tasks page', () => {
   it('moves a card when it is dropped on another column', async () => {
     const fixture = setup('solo');
     await until(fixture, () => expect(cards(fixture).length).toBe(7));
-    const tasks = await TestBed.inject(SaioApi).listTasks('p-solo');
-    const dragged = tasks.find((t) => t.title === 'Set up the release workflow') as Task;
-    const page = fixture.componentInstance as unknown as { drop(event: unknown): void };
-
-    page.drop({ previousContainer: {}, container: { data: 'in_progress' }, item: { data: dragged } });
-    await until(fixture, () => expect(titlesIn(fixture, 'In progress')).toContain(dragged.title));
+    await dropOn(fixture, 'Set up the release workflow', 'in_progress');
+    await until(fixture, () => expect(titlesIn(fixture, 'In progress')).toContain('Set up the release workflow'));
   });
 
   it('names the rule when a task that waits on others cannot start work', async () => {
     const fixture = setup('solo');
     await until(fixture, () => expect(cards(fixture).length).toBeGreaterThan(0));
-    choose(control(card(fixture, 'Update the screenshots in the README'), 'select'), 'in_progress');
+    await dropOn(fixture, 'Update the screenshots in the README', 'in_progress');
     await until(fixture, () => expect(root(fixture).querySelector('[role="alert"].alert')).not.toBeNull());
     expect(text(fixture)).toContain('waiting on unfinished tasks: 1');
     expect(text(fixture)).toContain('Reference: sim-');
@@ -202,7 +206,7 @@ describe('Tasks page', () => {
   it('names the rule when a task with an active run cannot be completed', async () => {
     const fixture = setup('solo');
     await until(fixture, () => expect(cards(fixture).length).toBeGreaterThan(0));
-    choose(control(card(fixture, 'Adopt the new lint rule set'), 'select'), 'done');
+    await dropOn(fixture, 'Adopt the new lint rule set', 'done');
     await until(fixture, () => expect(text(fixture)).toContain('workflow run that is still active'));
     expect(titlesIn(fixture, 'In progress')).toContain('Adopt the new lint rule set');
   });

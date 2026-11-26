@@ -1,12 +1,7 @@
 <section class="platform">
-  <header class="platform__header">
+  <header class="page-header">
     <h1>{{ 'settings.policies' | transloco }}</h1>
-    <p>{{ 'platform.intro' | transloco }}</p>
   </header>
-
-  @if (simulated) {
-    <p class="notice" role="note">{{ 'platform.simulationNotice' | transloco }}</p>
-  }
 
   @switch (state()) {
     @case ('loading') {
@@ -37,22 +32,17 @@
     @case ('ready') {
       <div class="result" role="status">
         @if (result(); as text) {
-          <p class="callout callout--info">
-            <span>
-              {{ text }}
-              @if (simulated) {
-                <strong>{{ 'platform.simulated' | transloco }}</strong>
-              }
-            </span>
+          <p class="muted">
+            {{ text }}
+            @if (simulated) {
+              <span class="help">{{ 'platform.simulated' | transloco }}</span>
+            }
           </p>
         }
       </div>
       @if (actionError(); as failure) {
-        <p class="state state--error" role="alert">
-          <span>
-            <code class="code">{{ failure.code }}</code>
-            {{ failure.key | transloco: failure.params }}
-          </span>
+        <p class="alert" role="alert">
+          <span>{{ failure.key | transloco: failure.params }}</span>
           @if (failure.reference) {
             <span class="state__reference">{{ 'errors.reference' | transloco: { id: failure.reference } }}</span>
           }
@@ -79,21 +69,18 @@
 
       @switch (selectedTab()) {
         @case ('budgets') {
-          <div role="tabpanel" id="platform-panel-budgets" aria-labelledby="platform-tab-budgets" class="panel" tabindex="-1">
-            <section class="card" aria-labelledby="platform-budgets-heading">
-              <div class="card__head">
+          <div role="tabpanel" id="platform-panel-budgets" aria-labelledby="platform-tab-budgets" class="tabpanel" tabindex="-1">
+            <section class="panel" aria-labelledby="platform-budgets-heading">
+              <div class="panel__head">
                 <h2 id="platform-budgets-heading">{{ 'platform.budgets.heading' | transloco }}</h2>
-                <span class="badge badge--info">
-                  <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path [attr.d]="icons.gauge" /></svg>
-                  {{ 'platform.budgets.badge' | transloco }}
-                </span>
+                <span class="chip">{{ 'platform.budgets.badge' | transloco }}</span>
               </div>
               <p class="help">{{ 'platform.budgets.help' | transloco }}</p>
               <form class="stack" novalidate [attr.aria-label]="'platform.budgets.heading' | transloco" (submit)="saveBudgets($event)">
                 <div class="grid">
                   @for (f of budgetFields; track f.key) {
                     <div class="field">
-                      <label [for]="'platform-budget-' + f.key">{{ 'platform.budgets.fields.' + f.key + '.label' | transloco }}</label>
+                      <label [for]="'platform-budget-' + f.key" [attr.title]="f.key">{{ 'platform.budgets.fields.' + f.key + '.label' | transloco }}</label>
                       <input
                         #budgetInput
                         type="text"
@@ -109,19 +96,14 @@
                         "
                         (input)="editBudget(f.key, budgetInput.value)"
                       />
-                      <p class="help" [id]="'platform-budget-' + f.key + '-help'">
-                        <code>{{ f.key }}</code> {{ 'platform.budgets.fields.' + f.key + '.help' | transloco }}
-                      </p>
+                      <p class="help" [id]="'platform-budget-' + f.key + '-help'">{{ 'platform.budgets.fields.' + f.key + '.help' | transloco }}</p>
                       @if (budgetProblems()[f.key]; as problem) {
-                        <p class="err" role="alert" [id]="'platform-budget-' + f.key + '-error'">
-                          <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path [attr.d]="icons.warn" /></svg>
-                          <span><code class="code">VALIDATION_FAILED</code> {{ 'platform.budgets.errors.' + problem | transloco }}</span>
-                        </p>
+                        <p class="error" role="alert" [id]="'platform-budget-' + f.key + '-error'">{{ 'platform.budgets.errors.' + problem | transloco }}</p>
                       }
                     </div>
                   }
                   <div class="field">
-                    <label for="platform-budget-on_threshold">{{ 'platform.budgets.onThreshold.label' | transloco }}</label>
+                    <label for="platform-budget-on_threshold" title="on_threshold">{{ 'platform.budgets.onThreshold.label' | transloco }}</label>
                     <select
                       #actionInput
                       id="platform-budget-on_threshold"
@@ -133,13 +115,10 @@
                         <option [value]="a" [selected]="budgetAction() === a">{{ 'platform.budgets.onThreshold.' + a | transloco }}</option>
                       }
                     </select>
-                    <p class="help" id="platform-budget-on_threshold-help">
-                      <code>on_threshold</code> {{ 'platform.budgets.onThreshold.help' | transloco }}
-                    </p>
+                    <p class="help" id="platform-budget-on_threshold-help">{{ 'platform.budgets.onThreshold.help' | transloco }}</p>
                   </div>
                 </div>
-                <p class="callout callout--info" role="note">
-                  <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path [attr.d]="icons.key" /></svg>
+                <p class="callout" role="note">
                   <span>
                     <strong>{{ 'platform.budgets.cost.title' | transloco }}</strong>
                     {{ 'platform.budgets.cost.body' | transloco }}
@@ -170,28 +149,22 @@
         }
 
         @case ('policy') {
-          <div role="tabpanel" id="platform-panel-policy" aria-labelledby="platform-tab-policy" class="panel" tabindex="-1">
+          <div role="tabpanel" id="platform-panel-policy" aria-labelledby="platform-tab-policy" class="tabpanel" tabindex="-1">
             @if (policy(); as p) {
-              <section class="card" aria-labelledby="platform-policy-heading">
-                <div class="card__head">
+              <section class="panel" aria-labelledby="platform-policy-heading">
+                <div class="panel__head">
                   <h2 id="platform-policy-heading">{{ 'platform.policy.heading' | transloco }}</h2>
                   @if (policyDirty()) {
-                    <span class="badge badge--warning">
-                      <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path [attr.d]="icons.warn" /></svg>
-                      {{ 'platform.policy.unsaved' | transloco }}
-                    </span>
+                    <span class="badge badge--warning">{{ 'platform.policy.unsaved' | transloco }}</span>
                   } @else {
-                    <span class="badge badge--success">
-                      <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path [attr.d]="icons.check" /></svg>
-                      {{ 'platform.policy.saved' | transloco }}
-                    </span>
+                    <span class="badge badge--success">{{ 'platform.policy.saved' | transloco }}</span>
                   }
                 </div>
                 <p class="help">{{ 'platform.policy.help' | transloco }}</p>
 
                 <div class="sec">
                   <div class="field">
-                    <label for="platform-network-mode">{{ 'platform.policy.network.label' | transloco }}</label>
+                    <label for="platform-network-mode" title="network_mode">{{ 'platform.policy.network.label' | transloco }}</label>
                     <select
                       #networkInput
                       id="platform-network-mode"
@@ -203,9 +176,7 @@
                         <option [value]="m" [selected]="p.network_mode === m">{{ 'platform.policy.network.modes.' + m + '.label' | transloco }}</option>
                       }
                     </select>
-                    <p class="help" id="platform-network-help">
-                      <code>{{ p.network_mode }}</code> {{ 'platform.policy.network.modes.' + p.network_mode + '.help' | transloco }}
-                    </p>
+                    <p class="help" id="platform-network-help">{{ 'platform.policy.network.modes.' + p.network_mode + '.help' | transloco }}</p>
                   </div>
                   @if (p.network_mode === 'unrestricted') {
                     <p class="callout callout--warning" role="note" id="platform-network-warning">
@@ -221,7 +192,7 @@
                 @for (key of policyLists; track key) {
                   <div class="sec" role="group" [attr.aria-labelledby]="'platform-list-' + key">
                     <div>
-                      <h3 [id]="'platform-list-' + key">{{ 'platform.policy.lists.' + key + '.title' | transloco }}</h3>
+                      <h3 [id]="'platform-list-' + key" [attr.title]="key">{{ 'platform.policy.lists.' + key + '.title' | transloco }}</h3>
                       <p class="help" [id]="'platform-list-' + key + '-help'">{{ 'platform.policy.lists.' + key + '.help' | transloco }}</p>
                     </div>
                     @if (p[key].length > 0) {
@@ -231,7 +202,7 @@
                             <code>{{ value }}</code>
                             <button
                               type="button"
-                              class="saio-button"
+                              class="saio-button saio-button--ghost saio-button--small"
                               [attr.aria-label]="'platform.policy.removeFrom' | transloco: { value: value, list: ('platform.policy.lists.' + key + '.title' | transloco) }"
                               (click)="removeEntry(key, value)"
                             >
@@ -242,7 +213,7 @@
                         }
                       </ul>
                     } @else {
-                      <p class="state state--dashed">{{ 'platform.policy.nothingListed' | transloco }}</p>
+                      <p class="help">{{ 'platform.policy.nothingListed' | transloco }}</p>
                     }
                     <form class="addrow" novalidate (submit)="addEntry($event, key, entry)">
                       <label class="cdk-visually-hidden" [for]="'platform-add-' + key">
@@ -251,7 +222,7 @@
                       <input
                         #entry
                         type="text"
-                        class="control mono"
+                        class="control"
                         autocomplete="off"
                         spellcheck="false"
                         [id]="'platform-add-' + key"
@@ -268,10 +239,7 @@
                     </form>
                     @if (entryError(); as e) {
                       @if (e.list === key) {
-                        <p class="err" role="alert" [id]="'platform-add-' + key + '-error'">
-                          <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path [attr.d]="icons.warn" /></svg>
-                          <span><code class="code">{{ e.code }}</code> {{ e.key | transloco }}</span>
-                        </p>
+                        <p class="error" role="alert" [id]="'platform-add-' + key + '-error'">{{ e.key | transloco }}</p>
                       }
                     }
                   </div>
@@ -279,7 +247,7 @@
 
                 <div class="sec">
                   <div class="field">
-                    <label for="platform-escalation">{{ 'platform.policy.escalation.label' | transloco }}</label>
+                    <label for="platform-escalation" title="escalation_default">{{ 'platform.policy.escalation.label' | transloco }}</label>
                     <select
                       #escalationInput
                       id="platform-escalation"
@@ -292,7 +260,6 @@
                       }
                     </select>
                     <p class="help" id="platform-escalation-help">
-                      <code>{{ p.escalation_default }}</code>
                       {{ 'platform.policy.escalation.values.' + p.escalation_default + '.help' | transloco }}
                       {{ 'platform.policy.escalation.failClosed' | transloco }}
                     </p>
@@ -327,32 +294,24 @@
                   >
                     {{ 'platform.policy.reset' | transloco }}
                   </button>
-                  <span class="help">{{ (policyDirty() ? 'platform.policy.statusDirty' : 'platform.policy.statusSaved') | transloco }}</span>
                 </div>
               </section>
 
-              <section class="card card--hard" aria-labelledby="platform-hard-heading">
-                <div class="card__head">
+              <section class="panel" aria-labelledby="platform-hard-heading">
+                <div class="panel__head">
                   <h2 id="platform-hard-heading">{{ 'platform.policy.hard.heading' | transloco }}</h2>
-                  <span class="badge badge--neutral">
-                    <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path [attr.d]="icons.lock" /></svg>
-                    {{ 'platform.policy.hard.badge' | transloco }}
-                  </span>
+                  <span class="chip">{{ 'platform.policy.hard.badge' | transloco }}</span>
                 </div>
                 <p class="help">{{ 'platform.policy.hard.help' | transloco }}</p>
                 <ul class="rules">
                   @for (rule of hardRules; track rule) {
-                    <li>
-                      <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path [attr.d]="icons.lock" /></svg>
-                      <span>{{ 'platform.policy.hard.rules.' + rule | transloco }}</span>
-                    </li>
+                    <li>{{ 'platform.policy.hard.rules.' + rule | transloco }}</li>
                   }
                 </ul>
               </section>
             }
           </div>
         }
-
       }
     }
   }

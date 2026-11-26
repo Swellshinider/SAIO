@@ -44,7 +44,6 @@ export class ArtifactDetail {
   private readonly transloco = inject(TranslocoService);
   private readonly lang = toSignal(this.transloco.langChanges$);
 
-  protected readonly simulated = this.api.simulation !== null;
   protected readonly icons = ICONS;
   protected readonly tabs = TABS;
 

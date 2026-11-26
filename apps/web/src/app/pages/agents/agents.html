@@ -1,12 +1,7 @@
 <section class="agents">
   <header class="agents__header">
     <h1>{{ 'nav.agents' | transloco }}</h1>
-    <p>{{ 'agents.intro' | transloco }}</p>
   </header>
-
-  @if (simulated) {
-    <p class="notice">{{ 'agents.simulationNotice' | transloco }}</p>
-  }
 
   @switch (state()) {
     @case ('loading') {
@@ -27,107 +22,130 @@
     }
     @case ('ready') {
       @let flow = saved();
-      <div class="bar">
+      @let editReason = narrow || (flow?.template && mode() !== 'edit');
+      <div class="toolbar bar" role="group" [attr.aria-label]="'agents.flow.modes' | transloco">
         <div class="bar__flow">
-          <label for="flow-select">{{ 'agents.flow.select' | transloco }}</label>
           @if (isNew()) {
-            <p class="bar__name">{{ draft().name }}</p>
+            <span class="bar__name">{{ draft().name }}</span>
           } @else {
+            <label for="flow-select" class="cdk-visually-hidden">{{ 'agents.flow.select' | transloco }}</label>
             <select
               id="flow-select"
               class="control"
               [disabled]="dirty()"
-              aria-describedby="flow-select-help"
+              [attr.aria-describedby]="dirty() ? 'flow-select-help' : null"
               (change)="pickFlow($any($event.target).value)"
             >
               @for (f of flows(); track f.id) {
                 <option [value]="f.id" [selected]="f.id === flow?.id">{{ f.name }}</option>
               }
             </select>
-          }
-          <p id="flow-select-help" class="help">
-            {{ (dirty() ? 'agents.flow.selectLocked' : 'agents.flow.selectHelp') | transloco }}
-          </p>
-        </div>
-
-        <div class="bar__chips">
-          @if (isNew()) {
-            <span class="chip chip--warn">{{ 'agents.flow.unsavedNew' | transloco }}</span>
-          } @else if (flow) {
-            @if (flow.template) {
-              <span class="chip">{{ 'agents.flow.template' | transloco }}</span>
-            } @else {
-              <span class="chip chip--neutral">{{ 'agents.version' | transloco: { version: flow.version } }}</span>
+            @if (dirty()) {
+              <span id="flow-select-help" class="cdk-visually-hidden">{{ 'agents.flow.selectLocked' | transloco }}</span>
             }
           }
-          @if (dirty()) {
-            <span class="chip chip--warn">{{ 'agents.flow.unsaved' | transloco }}</span>
-          }
-          @if (flow && !isNew() && versions().length > 1) {
-            <details class="history">
-              <summary>{{ 'agents.flow.history' | transloco }}</summary>
-              <ul>
-                @for (v of versions(); track v.version) {
-                  <li>{{ 'agents.flow.historyItem' | transloco: { version: v.version, actor: v.actor } }}</li>
-                }
-              </ul>
-            </details>
-          }
+          <span class="bar__meta">
+            @if (isNew()) {
+              {{ 'agents.flow.unsavedNew' | transloco }}
+            } @else if (flow) {
+              {{ (flow.template ? 'agents.flow.template' : 'agents.version') | transloco: { version: flow.version } }}
+            }
+            @if (dirty() && !isNew()) {
+              · {{ 'agents.flow.unsaved' | transloco }}
+            }
+          </span>
         </div>
 
         <div class="bar__actions">
           <span class="seg" role="group" [attr.aria-label]="'agents.flow.view' | transloco">
-            <button type="button" class="saio-button" [attr.aria-pressed]="view() === 'diagram'" (click)="view.set('diagram')">
+            <button type="button" class="saio-button saio-button--small" [attr.aria-pressed]="view() === 'diagram'" (click)="view.set('diagram')">
               {{ 'agents.flow.viewDiagram' | transloco }}
             </button>
-            <button type="button" class="saio-button" [attr.aria-pressed]="view() === 'list'" (click)="view.set('list')">
+            <button type="button" class="saio-button saio-button--small" [attr.aria-pressed]="view() === 'list'" (click)="view.set('list')">
               {{ 'agents.flow.viewList' | transloco }}
             </button>
           </span>
 
-          <a class="saio-button" [routerLink]="['/projects', projectId(), 'settings', 'agents', 'new']">{{ 'agents.actions.new' | transloco }}</a>
+          @if (mode() === 'edit') {
+            <button type="button" class="saio-button" [disabled]="!canUndo()" (click)="onUndo()">{{ 'agents.flow.undo' | transloco }}</button>
+            <button type="button" class="saio-button" [disabled]="!canRedo()" (click)="onRedo()">{{ 'agents.flow.redo' | transloco }}</button>
+            <button type="button" class="saio-button" [disabled]="!selectedId() && !selectedEdge()" (click)="removeSelection()">
+              {{ 'agents.flow.deleteSelected' | transloco }}
+            </button>
+            <button type="button" class="saio-button" (click)="discard()">
+              {{ (dirty() ? 'agents.flow.discard' : 'agents.flow.closeEditor') | transloco }}
+            </button>
+            @if (blocked()) {
+              <span id="save-reason" class="help">{{ 'agents.flow.saveBlocked' | transloco }}</span>
+            }
+            <button
+              type="button"
+              class="saio-button saio-button--primary"
+              [attr.aria-describedby]="blocked() ? 'save-reason' : null"
+              [disabled]="!dirty() || blocked() || busy()"
+              (click)="save()"
+            >
+              {{ 'agents.flow.save' | transloco: { version: nextVersion() } }}
+            </button>
+          } @else {
+            <button
+              type="button"
+              class="saio-button"
+              [attr.aria-describedby]="editReason ? 'edit-reason' : null"
+              [disabled]="!editable() || !flow"
+              (click)="startEdit()"
+            >
+              {{ 'agents.flow.edit' | transloco }}
+            </button>
+            <button
+              type="button"
+              class="saio-button"
+              [attr.aria-pressed]="mode() === 'simulate'"
+              [disabled]="narrow || (!flow && !isNew())"
+              (click)="mode() === 'simulate' ? leaveSimulate() : startSimulate()"
+            >
+              {{ 'agents.flow.simulate' | transloco }}
+            </button>
+            <a class="saio-button" [routerLink]="['/projects', projectId(), 'settings', 'agents', 'new']">{{ 'agents.actions.new' | transloco }}</a>
+          }
+
+          <details class="more" #more>
+            <summary class="saio-button saio-button--ghost">{{ 'agents.more' | transloco }}</summary>
+            <div class="more__menu">
+              @if (flow) {
+                <button type="button" class="saio-button saio-button--ghost" (click)="more.open = false; openNew(flow.template ? templateOption : flow.id)">
+                  {{ (flow.template ? 'agents.flow.duplicateToEdit' : 'agents.flow.duplicate') | transloco }}
+                </button>
+              }
+              <button type="button" class="saio-button saio-button--ghost" (click)="more.open = false; openNew()">{{ 'agents.flow.new' | transloco }}</button>
+              @if (mode() === 'edit') {
+                <button
+                  type="button"
+                  class="saio-button saio-button--ghost"
+                  role="switch"
+                  [attr.aria-checked]="showYaml()"
+                  (click)="more.open = false; showYaml.set(!showYaml())"
+                >
+                  {{ 'agents.flow.showDefinition' | transloco }}
+                </button>
+              }
+              @if (flow && !isNew() && versions().length > 1) {
+                <details class="history">
+                  <summary>{{ 'agents.flow.history' | transloco }}</summary>
+                  <ul>
+                    @for (v of versions(); track v.version) {
+                      <li>{{ 'agents.flow.historyItem' | transloco: { version: v.version, actor: v.actor } }}</li>
+                    }
+                  </ul>
+                </details>
+              }
+            </div>
+          </details>
         </div>
       </div>
-
-      <div class="modes" role="toolbar" [attr.aria-label]="'agents.flow.modes' | transloco">
-        @if (mode() === 'edit') {
-          <button type="button" class="saio-button" [attr.aria-pressed]="true" [disabled]="dirty()" (click)="discard()">
-            {{ 'agents.flow.closeEditor' | transloco }}
-          </button>
-        } @else {
-          <button
-            type="button"
-            class="saio-button"
-            aria-describedby="edit-reason"
-            [disabled]="!editable() || !flow"
-            (click)="startEdit()"
-          >
-            {{ 'agents.flow.edit' | transloco }}
-          </button>
-        }
-        <button
-          type="button"
-          class="saio-button"
-          [attr.aria-pressed]="mode() === 'simulate'"
-          [disabled]="narrow || (!flow && !isNew())"
-          (click)="mode() === 'simulate' ? leaveSimulate() : startSimulate()"
-        >
-          {{ 'agents.flow.simulate' | transloco }}
-        </button>
-        @if (flow) {
-          <button type="button" class="saio-button" (click)="openNew(flow.template ? templateOption : flow.id)">
-            {{ (flow.template ? 'agents.flow.duplicateToEdit' : 'agents.flow.duplicate') | transloco }}
-          </button>
-        }
-        <button type="button" class="saio-button" (click)="openNew()">{{ 'agents.flow.new' | transloco }}</button>
-        <p id="edit-reason" class="help">
-          @if (narrow) {
-            {{ 'agents.flow.needsWide' | transloco }}
-          } @else if (flow?.template && mode() !== 'edit') {
-            {{ 'agents.flow.templateReadOnly' | transloco }}
-          }
-        </p>
-      </div>
+      @if (editReason) {
+        <p id="edit-reason" class="help">{{ (narrow ? 'agents.flow.needsWide' : 'agents.flow.templateReadOnly') | transloco }}</p>
+      }
 
       @if (creating()) {
         <form class="panel new" (submit)="$event.preventDefault(); createDraft()" (keydown.escape)="cancelNew()">
@@ -146,7 +164,7 @@
               (input)="newName.set($any($event.target).value); newNameInvalid.set(false)"
             />
             @if (newNameInvalid()) {
-              <p id="new-name-error" class="field__error" role="alert">{{ 'agents.flow.newNameRequired' | transloco }}</p>
+              <p id="new-name-error" class="error" role="alert">{{ 'agents.flow.newNameRequired' | transloco }}</p>
             }
           </div>
           <div class="field">
@@ -171,9 +189,6 @@
       <div class="result" role="status">
         @if (result(); as text) {
           <p>{{ text }}</p>
-          @if (simulated) {
-            <p class="notice">{{ 'agents.simulated.flow' | transloco }}</p>
-          }
         }
       </div>
       @if (actionError(); as error) {
@@ -186,44 +201,16 @@
         <p class="alert" role="alert">
           {{ 'agents.flow.connectErrors.' + problem.code | transloco: { from: problem.from, to: problem.to } }}
           @if (problem.code === 'CYCLE') {
-            <button type="button" class="saio-button" (click)="connectAsRework()">{{ 'agents.flow.addAsRework' | transloco }}</button>
+            <button type="button" class="saio-button saio-button--small" (click)="connectAsRework()">{{ 'agents.flow.addAsRework' | transloco }}</button>
           }
         </p>
-      }
-
-      @if (mode() === 'edit') {
-        <div class="editbar" role="toolbar" [attr.aria-label]="'agents.flow.editToolbar' | transloco">
-          <button type="button" class="saio-button" [disabled]="!canUndo()" (click)="onUndo()">{{ 'agents.flow.undo' | transloco }}</button>
-          <button type="button" class="saio-button" [disabled]="!canRedo()" (click)="onRedo()">{{ 'agents.flow.redo' | transloco }}</button>
-          <button type="button" class="saio-button" [disabled]="!selectedId() && !selectedEdge()" (click)="removeSelection()">
-            {{ 'agents.flow.deleteSelected' | transloco }}
-          </button>
-          <button type="button" class="saio-button" role="switch" [attr.aria-checked]="showYaml()" (click)="showYaml.set(!showYaml())">
-            {{ 'agents.flow.showDefinition' | transloco }}
-          </button>
-          <span class="editbar__end">
-            @if (blocked()) {
-              <span id="save-reason" class="help">{{ 'agents.flow.saveBlocked' | transloco }}</span>
-            }
-            <button type="button" class="saio-button" [disabled]="!dirty()" (click)="discard()">{{ 'agents.flow.discard' | transloco }}</button>
-            <button
-              type="button"
-              class="saio-button saio-button--primary"
-              aria-describedby="save-reason"
-              [disabled]="!dirty() || blocked() || busy()"
-              (click)="save()"
-            >
-              {{ 'agents.flow.save' | transloco: { version: nextVersion() } }}
-            </button>
-          </span>
-        </div>
       }
 
       @if (showYaml() && mode() === 'edit') {
         <section class="panel" aria-labelledby="yaml-heading">
           <div class="panel__head">
             <h2 id="yaml-heading">{{ 'agents.flow.definition' | transloco }}</h2>
-            <button type="button" class="saio-button" (click)="copyYaml()">{{ 'agents.flow.copy' | transloco }}</button>
+            <button type="button" class="saio-button saio-button--small" (click)="copyYaml()">{{ 'agents.flow.copy' | transloco }}</button>
           </div>
           <pre class="yaml" tabindex="0"><code>{{ yaml() }}</code></pre>
         </section>
@@ -236,58 +223,53 @@
       } @else if (flow || isNew()) {
         <div class="stage" [class.stage--edit]="mode() === 'edit'">
           <div class="stage__main">
-          <saio-flow-canvas
-            [flowId]="flowId()"
-            [flow]="draft()"
-            [profiles]="agents()"
-            [mode]="mode()"
-            [run]="run()"
-            [issues]="mode() === 'edit' ? issues() : []"
-            [selectedId]="selectedId()"
-            (selectedIdChange)="onSelect($event)"
-            [(selectedEdge)]="selectedEdge"
-            [(expanded)]="expanded"
-            (openProfile)="openProfile($event)"
-            (connectNodes)="onConnect($event)"
-            (dropItem)="onDrop($event)"
-            (insertOnEdge)="askInsert($event)"
-            (removeEdge)="onDisconnect($event)"
-            (removeSelected)="removeSelection()"
-          />
+            <saio-flow-canvas
+              [flowId]="flowId()"
+              [flow]="draft()"
+              [profiles]="agents()"
+              [mode]="mode()"
+              [run]="run()"
+              [issues]="mode() === 'edit' ? issues() : []"
+              [selectedId]="selectedId()"
+              (selectedIdChange)="onSelect($event)"
+              [(selectedEdge)]="selectedEdge"
+              [(expanded)]="expanded"
+              (openProfile)="openProfile($event)"
+              (connectNodes)="onConnect($event)"
+              (dropItem)="onDrop($event)"
+              (insertOnEdge)="askInsert($event)"
+              (removeEdge)="onDisconnect($event)"
+              (removeSelected)="removeSelection()"
+            />
           </div>
           @if (mode() === 'edit') {
             <div class="stage__side">
               <span class="seg" role="group" [attr.aria-label]="'agents.inspector.heading' | transloco">
-                <button type="button" class="saio-button" [attr.aria-pressed]="sideTab() === 'add'" (click)="sideTab.set('add')">
+                <button type="button" class="saio-button saio-button--small" [attr.aria-pressed]="sideTab() === 'add'" (click)="sideTab.set('add')">
                   {{ 'agents.palette.heading' | transloco }}
                 </button>
-                <button type="button" class="saio-button" [attr.aria-pressed]="sideTab() === 'edit'" (click)="sideTab.set('edit')">
+                <button type="button" class="saio-button saio-button--small" [attr.aria-pressed]="sideTab() === 'edit'" (click)="sideTab.set('edit')">
                   {{ 'agents.inspector.heading' | transloco }}
                 </button>
               </span>
               @if (sideTab() === 'add') {
-            <saio-flow-palette
-              [profiles]="agents()"
-              [insertTarget]="insertTarget()"
-              [afterId]="selectedId()"
-              (add)="addFromPalette($event)"
-              (cancelInsert)="insertTarget.set(null)"
-            />
+                <saio-flow-palette
+                  [profiles]="agents()"
+                  [insertTarget]="insertTarget()"
+                  [afterId]="selectedId()"
+                  (add)="addFromPalette($event)"
+                  (cancelInsert)="insertTarget.set(null)"
+                />
               } @else {
-            <saio-flow-inspector
-              [flow]="draft()"
-              [profiles]="agents()"
-              [selectedId]="selectedId()"
-              [issues]="issues()"
-              (patchNode)="patchNode($event)"
-              (patchFlow)="patchFlow($event)"
-              (connectNodes)="onConnect($event)"
-              (disconnect)="onDisconnect($event)"
-              (insertOn)="askInsert($event)"
-              (move)="onMove($event)"
-              (removeNode)="onRemoveNode($event)"
-              (setReworkLoops)="setReworkLoops($event)"
-            />
+                <saio-flow-inspector
+                  [flow]="draft()"
+                  [profiles]="agents()"
+                  [selectedId]="selectedId()"
+                  (patchNode)="patchNode($event)"
+                  (patchFlow)="patchFlow($event)"
+                  (removeNode)="onRemoveNode($event)"
+                  (connectNodes)="onConnect($event)"
+                />
               }
             </div>
           }
@@ -315,9 +297,8 @@
         />
       }
 
-      <section class="panel" aria-labelledby="outside-heading">
+      <section class="outside" aria-labelledby="outside-heading">
         <h2 id="outside-heading">{{ 'agents.outside.heading' | transloco }}</h2>
-        <p class="help">{{ 'agents.outside.help' | transloco }}</p>
         @if (outside().length > 0) {
           <ul class="cards">
             @for (a of outside(); track a.id) {
@@ -326,17 +307,14 @@
                   <a [routerLink]="['/projects', projectId(), 'settings', 'agents', a.id]">{{ a.name }}</a>
                 </h3>
                 <p class="muted">{{ a.role }} · {{ a.model_policy.provider }} / {{ a.model_policy.model }}</p>
-                <p>
-                  <span class="chip chip--neutral">{{ 'agents.version' | transloco: { version: a.version } }}</span>
-                  <span class="chip" [class.chip--on]="a.enabled">
-                    {{ (a.enabled ? 'agents.status.enabled' : 'agents.status.disabled') | transloco }}
-                  </span>
+                <p class="badge" [class.badge--success]="a.enabled" [class.badge--neutral]="!a.enabled">
+                  {{ (a.enabled ? 'agents.status.enabled' : 'agents.status.disabled') | transloco }} · {{ 'agents.version' | transloco: { version: a.version } }}
                 </p>
               </li>
             }
           </ul>
         } @else {
-          <p class="state state--dashed">{{ 'agents.outside.none' | transloco }}</p>
+          <p class="muted">{{ 'agents.outside.none' | transloco }}</p>
         }
       </section>
     }

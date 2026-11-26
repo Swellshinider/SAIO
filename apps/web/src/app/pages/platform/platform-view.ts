@@ -6,15 +6,10 @@ import {
 } from '../../core/models';
 import { ICONS as PROVIDER_ICONS } from '../providers/provider-view';
 
-/** 16x16 stroke icon paths. A badge is never colour alone: each also carries a translated name. */
+/** 16x16 stroke icon paths. Status is never colour alone: each badge also carries a translated name. */
 export const ICONS = {
-  check: PROVIDER_ICONS.check,
   x: PROVIDER_ICONS.x,
   warn: PROVIDER_ICONS.warn,
-  lock: PROVIDER_ICONS.lock,
-  gauge: 'M2 12a6 6 0 1 1 12 0 M8 10l3-3',
-  key: 'M9 6a3 3 0 1 0-3 3L2 13v1h2l4-4',
-  dot: 'M8 4a4 4 0 1 0 0 8 4 4 0 0 0 0-8z',
 } as const;
 
 export const TABS = ['budgets', 'policy'] as const;
