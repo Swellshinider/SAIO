@@ -45,5 +45,6 @@
   "error.policy_invalid": "Revisa las listas: las entradas deben ser únicas y los hosts permitidos tienen el formato api.example.com.",
   "error.sections_required": "Elige al menos un ajuste para copiar.",
   "error.agents_required": "Copiar flujos exige copiar también los agentes.",
-  "error.source_is_self": "Un proyecto no puede copiar de sí mismo."
+  "error.source_is_self": "Un proyecto no puede copiar de sí mismo.",
+  "error.unsafe_path": "La carpeta del proyecto tiene un enlace donde SAIO necesita un archivo. Quita el enlace e inténtalo de nuevo."
 }

@@ -105,6 +105,16 @@ impl Store {
         }
     }
 
+    /// Runs read-only `read` against one consistent view of the database, so
+    /// records that reference each other are read together even if another
+    /// process writes in between.
+    pub fn snapshot<T>(&self, read: impl FnOnce(&Store) -> Result<T>) -> Result<T> {
+        self.conn.execute_batch("BEGIN")?;
+        let result = read(self);
+        let _ = self.conn.execute_batch("ROLLBACK");
+        result
+    }
+
     // ---- Generic documents -------------------------------------------------
 
     pub fn list<T: DeserializeOwned>(&self, kind: &str) -> Result<Vec<T>> {

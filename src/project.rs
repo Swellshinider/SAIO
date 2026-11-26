@@ -57,9 +57,24 @@ fn acquire_lock(root: &Path) -> Result<File> {
     }
 }
 
+/// Refuses a link where SAIO keeps its files, so a project (a cloned repository
+/// is untrusted input) cannot redirect SAIO's writes to somewhere else.
+fn check_links(root: &Path) -> Result<()> {
+    let dir = root.join(DIR);
+    let names = [DB, "saio.db-wal", "saio.db-shm", LOCK, ".gitignore"];
+    let paths = std::iter::once(dir.clone()).chain(names.iter().map(|name| dir.join(name)));
+    for path in paths {
+        if fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_symlink()) {
+            return Err(Error::Validation("unsafe_path"));
+        }
+    }
+    Ok(())
+}
+
 /// Opens an initialized project and takes its lock.
 pub fn open(root: &Path) -> Result<Workspace> {
     let root = canonical(root)?;
+    check_links(&root)?;
     if !is_initialized(&root) {
         return Err(Error::NotInitialized);
     }
@@ -120,17 +135,7 @@ pub fn create(root: &Path, request: CreateRequest) -> Result<Workspace> {
         }
     };
 
-    let dir = root.join(DIR);
-    let created_dir = !dir.exists();
-    match build(&root, &name, request.description.trim(), source) {
-        Ok(workspace) => Ok(workspace),
-        Err(error) => {
-            if created_dir {
-                let _ = fs::remove_dir_all(&dir);
-            }
-            Err(error)
-        }
-    }
+    build(&root, &name, request.description.trim(), source)
 }
 
 fn build(
@@ -139,25 +144,52 @@ fn build(
     description: &str,
     source: Option<(Store, &Vec<Section>)>,
 ) -> Result<Workspace> {
-    fs::create_dir_all(root.join(DIR))?;
-    fs::write(root.join(DIR).join(".gitignore"), "*\n")?;
+    check_links(root)?;
+    let dir = root.join(DIR);
+    let created_dir = !dir.exists();
+    fs::create_dir_all(&dir)?;
+    // Whoever holds the lock owns the directory. Failing here touches nothing:
+    // the data may belong to another process that got there first.
     let lock = acquire_lock(root)?;
-    let store = Store::open(&db_path(root))?;
-    store.atomic(|store| {
-        let now = store.now()?;
-        store.set_project(&Project {
-            id: store.new_id("p")?,
-            name: name.to_owned(),
-            description: description.to_owned(),
-            path: root.to_string_lossy().into_owned(),
-            created_at: now.clone(),
+    if is_initialized(root) {
+        return Err(Error::AlreadyInitialized);
+    }
+    let built = (|| {
+        fs::write(dir.join(".gitignore"), "*\n")?;
+        let store = Store::open(&db_path(root))?;
+        store.atomic(|store| {
+            let now = store.now()?;
+            store.set_project(&Project {
+                id: store.new_id("p")?,
+                name: name.to_owned(),
+                description: description.to_owned(),
+                path: root.to_string_lossy().into_owned(),
+                created_at: now.clone(),
+            })?;
+            match &source {
+                Some((source, sections)) => copy_settings(store, source, sections, &now),
+                None => Ok(()),
+            }
         })?;
-        match &source {
-            Some((source, sections)) => copy_settings(store, source, sections, &now),
-            None => Ok(()),
+        let info = store.project()?;
+        Ok((store, info))
+    })();
+    let (store, info) = match built {
+        Ok(built) => built,
+        Err(error) => {
+            // Under the lock, with no database before we started: these files are ours.
+            for suffix in ["", "-wal", "-shm"] {
+                let _ = fs::remove_file(dir.join(format!("{DB}{suffix}")));
+            }
+            if created_dir {
+                let _ = fs::remove_file(dir.join(".gitignore"));
+                drop(lock);
+                let _ = fs::remove_file(dir.join(LOCK));
+                let _ = fs::remove_dir(&dir);
+            }
+            return Err(error);
         }
-    })?;
-    let info = store.project()?;
+    };
     Ok(Workspace {
         info,
         store,
@@ -169,42 +201,67 @@ fn build(
 /// the destination starts empty. Versions start over. Tasks, credentials and
 /// provider check results are never copied.
 fn copy_settings(dest: &Store, source: &Store, sections: &[Section], now: &str) -> Result<()> {
+    let has = |section| sections.contains(&section);
+    // One consistent view, so a workflow never arrives without the agents it names.
+    let (agents, flows, providers, budget, policy) = source.snapshot(|s| {
+        Ok((
+            if has(Section::Agents) {
+                s.agents()?
+            } else {
+                vec![]
+            },
+            if has(Section::Flows) {
+                s.flows()?
+            } else {
+                vec![]
+            },
+            if has(Section::Providers) {
+                s.providers()?
+            } else {
+                vec![]
+            },
+            if has(Section::Budget) {
+                Some(s.budget()?)
+            } else {
+                None
+            },
+            if has(Section::ToolPolicy) {
+                Some(s.tool_policy()?)
+            } else {
+                None
+            },
+        ))
+    })?;
     let actor = store::actor();
-    for &section in sections {
-        match section {
-            Section::Agents => {
-                for mut agent in source.agents()? {
-                    agent.version = 1;
-                    agent.updated_at = now.to_owned();
-                    agent.versions = vec![AgentVersion {
-                        version: 1,
-                        created_at: now.to_owned(),
-                        actor: actor.clone(),
-                        change: AgentChange::Created,
-                    }];
-                    dest.put(store::AGENT, &agent.id, &agent)?;
-                }
-            }
-            Section::Flows => {
-                for mut flow in source.flows()? {
-                    flow.version = 1;
-                    flow.updated_at = now.to_owned();
-                    flow.versions = vec![FlowVersion {
-                        version: 1,
-                        created_at: now.to_owned(),
-                        actor: actor.clone(),
-                    }];
-                    dest.put(store::FLOW, &flow.id, &flow)?;
-                }
-            }
-            Section::Providers => {
-                for provider in source.providers()?.into_iter().filter(|p| p.enabled) {
-                    dest.set_provider_enabled(&provider.id, true)?;
-                }
-            }
-            Section::Budget => dest.save_budget(&source.budget()?)?,
-            Section::ToolPolicy => dest.save_tool_policy(&source.tool_policy()?)?,
-        }
+    for mut agent in agents {
+        agent.version = 1;
+        agent.updated_at = now.to_owned();
+        agent.versions = vec![AgentVersion {
+            version: 1,
+            created_at: now.to_owned(),
+            actor: actor.clone(),
+            change: AgentChange::Created,
+        }];
+        dest.put(store::AGENT, &agent.id, &agent)?;
+    }
+    for mut flow in flows {
+        flow.version = 1;
+        flow.updated_at = now.to_owned();
+        flow.versions = vec![FlowVersion {
+            version: 1,
+            created_at: now.to_owned(),
+            actor: actor.clone(),
+        }];
+        dest.put(store::FLOW, &flow.id, &flow)?;
+    }
+    for provider in providers.into_iter().filter(|p| p.enabled) {
+        dest.set_provider_enabled(&provider.id, true)?;
+    }
+    if let Some(budget) = budget {
+        dest.save_budget(&budget)?;
+    }
+    if let Some(policy) = policy {
+        dest.save_tool_policy(&policy)?;
     }
     Ok(())
 }
@@ -271,10 +328,14 @@ impl Registry {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        let temporary = path.with_extension("json.tmp");
-        fs::write(&temporary, serde_json::to_string_pretty(self)?)?;
-        fs::rename(&temporary, path)?;
-        Ok(())
+        // A name of its own, so two SAIO processes never write the same temporary file.
+        let temporary = path.with_extension(format!("json.{}.tmp", std::process::id()));
+        let saved = fs::write(&temporary, serde_json::to_string_pretty(self)?)
+            .and_then(|()| fs::rename(&temporary, path));
+        if saved.is_err() {
+            let _ = fs::remove_file(&temporary);
+        }
+        Ok(saved?)
     }
 
     /// Moves a project to the front of the list.
@@ -607,5 +668,104 @@ pub(crate) mod tests {
             Registry::load_from(&config.0.join("bad.json")),
             Registry::default()
         );
+    }
+
+    #[test]
+    fn a_creator_that_loses_the_lock_leaves_the_directory_alone() {
+        let dir = Scratch::new("loser");
+        fs::create_dir_all(dir.0.join(DIR)).unwrap();
+        fs::write(dir.0.join(DIR).join("marker"), "x").unwrap();
+        let holder = acquire_lock(&dir.0).unwrap();
+        assert_eq!(create(&dir.0, plain("Late")).err(), Some(Error::Locked));
+        assert!(dir.0.join(DIR).join("marker").is_file());
+        drop(holder);
+    }
+
+    #[test]
+    fn a_failed_creation_removes_only_what_it_created() {
+        let (a, kept, fresh) = (
+            Scratch::new("src"),
+            Scratch::new("kept"),
+            Scratch::new("fresh"),
+        );
+        let _source = source_project(&a);
+        // A provider the destination does not know makes the copy fail after its database exists.
+        let ghost = Provider {
+            id: "ghost".into(),
+            name: "Ghost".into(),
+            kind: ProviderKind::Api,
+            enabled: true,
+            status: ProviderStatus::Configured,
+            last_checked_at: None,
+            version: None,
+        };
+        rusqlite::Connection::open(db_path(&a.0))
+            .unwrap()
+            .execute(
+                "INSERT INTO docs (kind, id, data) VALUES ('provider', 'ghost', ?1)",
+                [serde_json::to_string(&ghost).unwrap()],
+            )
+            .unwrap();
+        let request = || CreateRequest {
+            name: "Copy".into(),
+            description: String::new(),
+            copy: Some(CopyRequest {
+                source: a.0.clone(),
+                sections: vec![Section::Providers],
+            }),
+        };
+
+        // A data directory that was already there keeps its files, but no database is left behind.
+        fs::create_dir_all(kept.0.join(DIR)).unwrap();
+        fs::write(kept.0.join(DIR).join("marker"), "x").unwrap();
+        assert_eq!(create(&kept.0, request()).err(), Some(Error::NotFound));
+        assert!(kept.0.join(DIR).join("marker").is_file());
+        assert!(!is_initialized(&kept.0));
+        create(&kept.0, plain("Retry")).unwrap();
+
+        // One that did not exist is gone again.
+        assert_eq!(create(&fresh.0, request()).err(), Some(Error::NotFound));
+        assert!(!fresh.0.join(DIR).exists());
+    }
+
+    fn link(target: &Path, at: &Path) -> bool {
+        #[cfg(unix)]
+        let made = std::os::unix::fs::symlink(target, at);
+        #[cfg(windows)]
+        let made = std::os::windows::fs::symlink_file(target, at);
+        made.is_ok()
+    }
+
+    #[test]
+    fn links_inside_the_data_directory_are_refused() {
+        let (dir, outside) = (Scratch::new("link"), Scratch::new("outside"));
+        let target = outside.0.join("precious.txt");
+        fs::write(&target, "keep").unwrap();
+        fs::create_dir_all(dir.0.join(DIR)).unwrap();
+        if !link(&target, &dir.0.join(DIR).join(".gitignore")) {
+            return; // this account may not create links here; the Linux run covers it
+        }
+        assert_eq!(
+            create(&dir.0, plain("x")).err(),
+            Some(Error::Validation("unsafe_path"))
+        );
+        assert_eq!(open(&dir.0).err(), Some(Error::Validation("unsafe_path")));
+        assert_eq!(fs::read_to_string(&target).unwrap(), "keep");
+    }
+
+    #[test]
+    fn a_snapshot_ignores_writes_made_while_it_reads() {
+        let dir = Scratch::new("snapshot");
+        let writer = create(&dir.0, plain("Source")).unwrap();
+        let reader = Store::open_read_only(&db_path(&dir.0)).unwrap();
+        let seen = reader
+            .snapshot(|reader| {
+                let before = reader.agents()?.len();
+                writer.store.create_agent(agent_input("Late", "manager"))?;
+                Ok((before, reader.agents()?.len()))
+            })
+            .unwrap();
+        assert_eq!(seen, (0, 0));
+        assert_eq!(reader.agents().unwrap().len(), 1);
     }
 }

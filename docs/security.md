@@ -16,7 +16,10 @@ it. If a local service is added later, bind it to loopback and protect state-cha
 calls against requests from other origins.
 
 The only process SAIO starts today is a provider client's `--version`, with a fixed
-argument, no input and a timeout.
+argument, no input and a timeout. It runs from a neutral folder and finds the client
+only on the PATH, because the project folder is untrusted and may hold a script with the
+client's name. SAIO also refuses links inside `.saio/`, so project content cannot make
+it write outside the data directory.
 
 ## Roles and permissions
 

@@ -4,7 +4,8 @@
 //! `<client> --version`; API providers are never checked.
 
 use std::io::Read;
-use std::process::{Command, Stdio};
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -21,13 +22,13 @@ struct Entry {
 const CATALOG: [Entry; 4] = [
     Entry {
         id: "claude-code",
-        name: "Claude Code (subscription)",
+        name: "Claude Code",
         kind: ProviderKind::NativeClient,
         command: Some("claude"),
     },
     Entry {
         id: "codex",
-        name: "Codex (subscription)",
+        name: "Codex",
         kind: ProviderKind::NativeClient,
         command: Some("codex"),
     },
@@ -141,17 +142,26 @@ pub fn spawn_check(provider_id: &str) -> mpsc::Receiver<CheckResult> {
 }
 
 fn check_client(command: &str) -> (ProviderStatus, Option<String>) {
-    // npm-installed clients are `.cmd` shims on Windows, which only the shell resolves.
+    run_version(&mut client_command(command), TIMEOUT)
+}
+
+/// `<client> --version`, run from a neutral folder. The project folder is untrusted
+/// (it may hold a `claude.cmd` of its own), so the client is found only on the PATH.
+fn client_command(name: &str) -> Command {
     let mut process = if cfg!(windows) {
-        let mut p = Command::new("cmd");
-        p.args(["/C", command, "--version"]);
+        // npm-installed clients are `.cmd` shims, which only the shell resolves.
+        let shell = std::env::var_os("ComSpec").unwrap_or_else(|| "cmd.exe".into());
+        let mut p = Command::new(shell);
+        p.args(["/D", "/C", name, "--version"]);
+        p.env("NoDefaultCurrentDirectoryInExePath", "1");
         p
     } else {
-        let mut p = Command::new(command);
+        let mut p = Command::new(name);
         p.arg("--version");
         p
     };
-    run_version(&mut process, TIMEOUT)
+    process.current_dir(std::env::temp_dir());
+    process
 }
 
 /// Runs `process`, waiting at most `timeout`. Success with output means `Available`.
@@ -164,31 +174,55 @@ fn run_version(process: &mut Command, timeout: Duration) -> (ProviderStatus, Opt
     else {
         return (ProviderStatus::Unavailable, None);
     };
+    // Read on a thread: a child process that keeps the pipe open must not stall the check.
+    let (sender, output) = mpsc::channel();
+    if let Some(stdout) = child.stdout.take() {
+        std::thread::spawn(move || {
+            let mut text = String::new();
+            let _ = stdout.take(4096).read_to_string(&mut text);
+            let _ = sender.send(text);
+        });
+    }
     let deadline = Instant::now() + timeout;
-    loop {
+    let exit = loop {
         match child.try_wait() {
-            Ok(Some(exit)) => {
-                let mut output = String::new();
-                if let Some(stdout) = child.stdout.take() {
-                    let _ = stdout.take(4096).read_to_string(&mut output);
-                }
-                let line = output.lines().map(str::trim).find(|l| !l.is_empty());
-                return match (exit.success(), line) {
-                    (true, Some(line)) => (
-                        ProviderStatus::Available,
-                        Some(line.chars().take(80).collect()),
-                    ),
-                    _ => (ProviderStatus::Unavailable, None),
-                };
-            }
+            Ok(Some(exit)) => break exit,
             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
             _ => {
-                let _ = child.kill();
-                let _ = child.wait();
+                kill_tree(&mut child);
                 return (ProviderStatus::Unavailable, None);
             }
         }
+    };
+    let wait = deadline
+        .saturating_duration_since(Instant::now())
+        .max(Duration::from_millis(200));
+    let text = output.recv_timeout(wait).unwrap_or_default();
+    let line = text.lines().map(str::trim).find(|l| !l.is_empty());
+    match (exit.success(), line) {
+        (true, Some(line)) => (
+            ProviderStatus::Available,
+            Some(line.chars().take(80).collect()),
+        ),
+        _ => (ProviderStatus::Unavailable, None),
     }
+}
+
+/// Stops the child and what it started. On Windows the shell runs the client as its own
+/// process, so killing only the shell would leave the client behind.
+fn kill_tree(child: &mut Child) {
+    if cfg!(windows) {
+        let system = std::env::var_os("SystemRoot")
+            .map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
+        let _ = Command::new(system.join("System32").join("taskkill.exe"))
+            .args(["/T", "/F", "/PID", &child.id().to_string()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .current_dir(&system)
+            .status();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 #[cfg(test)]
@@ -246,6 +280,45 @@ mod tests {
                 status: ProviderStatus::Configured,
                 version: None
             }
+        );
+    }
+
+    #[test]
+    fn the_client_runs_from_a_neutral_folder() {
+        let process = client_command("claude");
+        assert_eq!(
+            process.get_current_dir(),
+            Some(std::env::temp_dir().as_path())
+        );
+        if cfg!(windows) {
+            // No lookup in the folder the user launched SAIO from, and no AutoRun.
+            let args: Vec<_> = process.get_args().collect();
+            assert_eq!(args[..2], ["/D", "/C"]);
+            let env = process
+                .get_envs()
+                .find(|(name, _)| *name == "NoDefaultCurrentDirectoryInExePath");
+            assert_eq!(env.and_then(|(_, value)| value), Some("1".as_ref()));
+        }
+    }
+
+    #[test]
+    fn a_client_that_hangs_is_stopped_at_the_deadline() {
+        let mut process = if cfg!(windows) {
+            let mut p = Command::new("ping");
+            p.args(["-n", "20", "127.0.0.1"]);
+            p
+        } else {
+            let mut p = Command::new("sleep");
+            p.arg("20");
+            p
+        };
+        let started = Instant::now();
+        let result = run_version(&mut process, Duration::from_millis(300));
+        assert_eq!(result, (ProviderStatus::Unavailable, None));
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
         );
     }
 }

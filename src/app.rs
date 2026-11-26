@@ -174,6 +174,8 @@ impl App {
             locale: self.locale,
             toasts: &mut self.toasts,
         };
+        let egui_ctx = ui.ctx().clone();
+        ui::providers::tick(&mut self.screens.providers, &egui_ctx, &mut cx);
         match (self.tab, self.settings_tab) {
             (Tab::Tasks, _) => ui::tasks::show(&mut self.screens.tasks, ui, &mut cx),
             (Tab::Settings, SettingsTab::Agents) => {

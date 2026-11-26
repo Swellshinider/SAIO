@@ -45,5 +45,6 @@
   "error.policy_invalid": "Check the lists: entries must be unique, and allowed hosts look like api.example.com.",
   "error.sections_required": "Choose at least one setting to copy.",
   "error.agents_required": "Copying workflows also requires copying agents.",
-  "error.source_is_self": "A project cannot copy from itself."
+  "error.source_is_self": "A project cannot copy from itself.",
+  "error.unsafe_path": "The project folder contains a link where SAIO needs a file. Remove the link and try again."
 }

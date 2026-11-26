@@ -66,14 +66,19 @@ fn minute(iso: &str) -> String {
     iso.get(..16).unwrap_or(iso).replace('T', " ")
 }
 
-pub fn show(state: &mut State, ui: &mut egui::Ui, cx: &mut Ctx) {
-    let ws = cx.ws;
-    for result in state.poll(&ws.store) {
+/// Stores finished checks. The shell calls it every frame, so a result is kept even when
+/// the operator has left this screen.
+pub fn tick(state: &mut State, ctx: &egui::Context, cx: &mut Ctx) {
+    for result in state.poll(&cx.ws.store) {
         cx.handle(result);
     }
     if !state.pending.is_empty() {
-        ui.ctx().request_repaint_after(Duration::from_millis(100));
+        ctx.request_repaint_after(Duration::from_millis(100));
     }
+}
+
+pub fn show(state: &mut State, ui: &mut egui::Ui, cx: &mut Ctx) {
+    let ws = cx.ws;
     let Some(providers) = cx.handle(ws.store.providers()) else {
         return;
     };

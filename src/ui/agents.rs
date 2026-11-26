@@ -772,7 +772,7 @@ mod tests {
         );
         assert_eq!(granted(&[(false, "Read")], "-"), "-");
         let list = providers::catalog();
-        assert_eq!(provider_name(&list, "codex"), "Codex (subscription)");
+        assert_eq!(provider_name(&list, "codex"), "Codex");
         assert_eq!(provider_name(&list, "gone"), "gone");
     }
 

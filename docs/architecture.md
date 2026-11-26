@@ -46,8 +46,9 @@ which settings to copy. A workflow definition depends on its agents, so copying
 definitions also requires copying agents. Settings are copied by value and keep their
 IDs, which stay valid because the new project starts empty. Versions start over. The new
 project has its own ID and folder. Tasks, credentials, credential references and provider
-check results are never copied. Creation is all or nothing: a refused request writes
-nothing.
+check results are never copied. The source is read in one consistent snapshot, so a
+workflow never arrives without its agents. Creation is all or nothing: a refused request
+writes nothing, and a failure removes only what that attempt created.
 
 ## Storage
 
@@ -56,7 +57,8 @@ project is open. One table holds every record as a JSON document, in insertion o
 `PRAGMA user_version` is the schema version, and a database from a newer SAIO is refused.
 Agent profiles and workflow definitions keep a version history that grows only when a
 save changes something. `.saio/.gitignore` contains `*`, so project data stays out of the
-repository.
+repository. A link where SAIO keeps its files (`.saio/`, the database, the lock) is
+refused, because a cloned repository is untrusted and could use it to redirect writes.
 
 Per-user state lives outside any project, in the platform config directory (or
 `SAIO_CONFIG_DIR`): the recent projects, which feed copy-from, and the chosen language.
@@ -79,7 +81,8 @@ after a crash before repeating external side effects.
 
 The catalog lists Claude Code and Codex as native clients and Anthropic and OpenAI as API
 providers. A project enables the ones it uses. Testing a native client runs
-`<client> --version` with a timeout. It proves the client is installed and nothing about
+`<client> --version` from a neutral folder, so files in the project are never run, and
+stops it, with what it started, at a timeout. It proves the client is installed and nothing about
 sign-in or quota. API providers are never contacted, so they stay "not checked".
 
 ## Future runtime
