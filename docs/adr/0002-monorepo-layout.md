@@ -1,6 +1,6 @@
 # 0002. Monorepo layout
 
-- Status: Accepted
+- Status: Superseded by [0008](0008-native-rust-desktop-app.md)
 - Date: 2026-10-05
 
 ## Context

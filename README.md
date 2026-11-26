@@ -1,7 +1,8 @@
 <h1 align="center">Super AI Orchestrator (SAIO)</h1>
 
-SAIO is a local AI workflow tool for solo developers. The Angular prototype lets you
-open project workspaces, inspect tasks and runs, and configure each project separately.
+SAIO is a local AI workflow tool for solo developers. Open a project folder in a native
+window, keep its tasks, and configure its agents, workflows, providers and limits. Agents
+do not run yet.
 
 <p align="center">
   <b>English</b> | <a href="README.pt-BR.md">Português (Brasil)</a> | <a href="README.es.md">Español</a>
@@ -11,25 +12,35 @@ open project workspaces, inspect tasks and runs, and configure each project sepa
 
 ### Requirements
 
-A web browser to use the prototype after starting it from source.
+[Rust](https://rustup.rs/) stable and a platform with a graphics driver that wgpu supports.
 
 ### Installation
 
-The prototype is available from source. See the [local development guide](docs/development.md#run-from-source).
+Build from source and put `saio` on your PATH:
+
+```sh
+git clone https://github.com/Swellshinider/SAIO.git
+cd SAIO
+cargo install --path .
+```
+
+See the [local development guide](docs/development.md) to run it without installing.
 
 ### Uninstallation
 
-Stop the development server to close the prototype. Project changes live in memory and
-reset on reload.
+Run `cargo uninstall saio`. A project's data lives in its `.saio/` folder. Delete that folder to
+remove it. SAIO also keeps a small per-user file with your recent projects and language.
 
 ## Usage
 
-Open Projects and choose a workspace. Use Tasks and Runs to explore example work, or
-open Settings to edit the project. When creating a project, you can copy selected
-settings from an existing project and edit the copy independently.
+Run `saio` inside a project folder, or `saio <path>` for another one. The first time, SAIO asks
+to create the project and can copy selected settings from a project you opened before. After
+that you can manage tasks on a board, and under Settings the agents, workflows, providers
+and limits. Each folder opens in its own window, so several projects can be open at once.
+Project data stays in `<project>/.saio/`, which is ignored by Git.
 
-All project data and runs are simulated. The planned local runtime will let you run a
-separate SAIO instance for each project on the same machine. [Architecture decision](docs/adr/0007-local-solo-projects.md)
+Testing a provider only checks that its command-line client is installed. SAIO makes no provider
+calls. [Architecture decision](docs/adr/0008-native-rust-desktop-app.md)
 
 ## Development
 

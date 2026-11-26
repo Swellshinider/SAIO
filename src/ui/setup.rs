@@ -1,0 +1,266 @@
+//! First run in a folder: name the project and optionally copy settings from another one.
+
+use std::path::{Path, PathBuf};
+
+use eframe::egui;
+
+use super::{Toasts, error_text, widgets};
+use crate::i18n::Locale;
+use crate::model::Section;
+use crate::project::{self, CopyRequest, CreateRequest, Registry, Workspace};
+use crate::theme::{self, Tone};
+
+const COLUMN: f32 = 560.0;
+
+pub struct State {
+    /// The name is filled from the folder on the first frame.
+    started: bool,
+    name: String,
+    description: String,
+    /// Index into the registry's other projects.
+    source: Option<usize>,
+    /// Checked sections, in `Section::ALL` order.
+    sections: [bool; Section::ALL.len()],
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            started: false,
+            name: String::new(),
+            description: String::new(),
+            source: None,
+            sections: [true; Section::ALL.len()],
+        }
+    }
+}
+
+impl State {
+    fn chosen(&self) -> Vec<Section> {
+        Section::ALL
+            .into_iter()
+            .zip(self.sections)
+            .filter_map(|(section, on)| on.then_some(section))
+            .collect()
+    }
+
+    /// The error code that blocks Create. Mirrors the checks in `project::create`.
+    fn issue(&self) -> Option<&'static str> {
+        if self.name.trim().is_empty() {
+            return Some("name_required");
+        }
+        self.source?;
+        let chosen = self.chosen();
+        if chosen.is_empty() {
+            Some("sections_required")
+        } else if chosen.contains(&Section::Flows) && !chosen.contains(&Section::Agents) {
+            Some("agents_required")
+        } else {
+            None
+        }
+    }
+
+    fn request(&self, source: Option<&Path>) -> CreateRequest {
+        CreateRequest {
+            name: self.name.clone(),
+            description: self.description.clone(),
+            copy: source.map(|source| CopyRequest {
+                source: source.to_owned(),
+                sections: self.chosen(),
+            }),
+        }
+    }
+}
+
+/// Shown when the folder has no `.saio/` yet. Returns the project once it is created.
+pub fn show(
+    state: &mut State,
+    ui: &mut egui::Ui,
+    locale: Locale,
+    root: &Path,
+    registry: &Registry,
+    toasts: &mut Toasts,
+) -> Option<Workspace> {
+    if !state.started {
+        state.started = true;
+        state.name = root
+            .file_name()
+            .map_or_else(|| "project".into(), |n| n.to_string_lossy().into_owned());
+    }
+    let others = registry.others(root);
+    if state.source.is_some_and(|i| i >= others.len()) {
+        state.source = None;
+    }
+    let mut created = None;
+    egui::ScrollArea::vertical()
+        .auto_shrink([false; 2])
+        .show(ui, |ui| {
+            ui.set_max_width(COLUMN);
+            theme::heading(ui, locale.text("setup.title"));
+            ui.add_space(8.0);
+            ui.label(locale.text("setup.folder"));
+            ui.label(egui::RichText::new(root.display().to_string()).monospace());
+            ui.label(theme::muted(ui, locale.text("setup.explain")));
+            ui.add_space(8.0);
+            widgets::text_field(ui, locale.text("setup.name"), &mut state.name);
+            widgets::text_area(
+                ui,
+                locale.text("setup.description"),
+                &mut state.description,
+                3,
+            );
+            ui.add_space(8.0);
+
+            if others.is_empty() {
+                ui.label(theme::muted(ui, locale.text("setup.no_others")));
+            } else {
+                let mut options = vec![(None, locale.text("common.none").to_owned())];
+                options.extend(
+                    others
+                        .iter()
+                        .enumerate()
+                        .map(|(i, p)| (Some(i), format!("{} - {}", p.name, p.path))),
+                );
+                let options: Vec<_> = options.iter().map(|(i, t)| (*i, t.as_str())).collect();
+                widgets::select(
+                    ui,
+                    locale.text("setup.copy_from"),
+                    "setup-copy-from",
+                    &mut state.source,
+                    &options,
+                );
+            }
+            if state.source.is_some() {
+                ui.add_space(4.0);
+                ui.label(locale.text("setup.copy_sections"));
+                for (section, on) in Section::ALL.into_iter().zip(&mut state.sections) {
+                    let key = format!("setup.section.{}", section.key());
+                    widgets::check(ui, locale.text(&key), on);
+                }
+                ui.label(theme::muted(ui, locale.text("setup.excluded")));
+            }
+
+            ui.add_space(12.0);
+            let issue = state.issue();
+            if let Some(code) = issue {
+                theme::notice(ui, Tone::Danger, locale.text(&format!("error.{code}")));
+                ui.add_space(8.0);
+            }
+            let button = theme::primary_button(ui, locale.text("common.create"));
+            if ui.add_enabled(issue.is_none(), button).clicked() {
+                let source = state
+                    .source
+                    .and_then(|i| others.get(i))
+                    .map(|p| PathBuf::from(&p.path));
+                match project::create(root, state.request(source.as_deref())) {
+                    Ok(workspace) => created = Some(workspace),
+                    Err(error) => toasts.push(error_text(locale, &error), Tone::Danger),
+                }
+            }
+        });
+    created
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::project::tests::Scratch;
+
+    fn named(name: &str) -> State {
+        State {
+            name: name.into(),
+            ..State::default()
+        }
+    }
+
+    #[test]
+    fn issues_mirror_project_create() {
+        assert_eq!(named("  ").issue(), Some("name_required"));
+        assert_eq!(named("Demo").issue(), None);
+
+        let mut state = named("Demo");
+        state.source = Some(0);
+        assert_eq!(state.issue(), None);
+        state.sections = [false, true, false, false, false];
+        assert_eq!(state.issue(), Some("agents_required"));
+        state.sections = [true, true, false, false, false];
+        assert_eq!(state.issue(), None);
+        state.sections = [false; 5];
+        assert_eq!(state.issue(), Some("sections_required"));
+        // Without a source nothing is copied, so the sections do not matter.
+        state.source = None;
+        assert_eq!(state.issue(), None);
+    }
+
+    #[test]
+    fn request_carries_the_form() {
+        let mut state = named("Demo");
+        state.description = "d".into();
+        let plain = state.request(None);
+        assert_eq!(
+            (plain.name.as_str(), plain.description.as_str()),
+            ("Demo", "d")
+        );
+        assert!(plain.copy.is_none());
+
+        state.sections = [true, false, true, false, false];
+        let copy = state.request(Some(Path::new("/other"))).copy.unwrap();
+        assert_eq!(copy.source, Path::new("/other"));
+        assert_eq!(copy.sections, vec![Section::Agents, Section::Providers]);
+    }
+
+    #[test]
+    fn every_section_label_exists() {
+        for locale in Locale::ALL {
+            for section in Section::ALL {
+                let key = format!("setup.section.{}", section.key());
+                assert_ne!(locale.text(&key), key);
+            }
+        }
+    }
+
+    fn render(state: &mut State, root: &Path, registry: &Registry) {
+        for locale in Locale::ALL {
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            let mut toasts = Toasts::default();
+            for _ in 0..2 {
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(900.0, 700.0),
+                    )),
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(input, |ui| {
+                    assert!(show(state, ui, locale, root, registry, &mut toasts).is_none());
+                });
+                output.textures_delta.clear();
+            }
+        }
+    }
+
+    #[test]
+    fn renders_without_and_with_another_project() {
+        let source = Scratch::new("setup-source");
+        let ws = project::create(&source.0, state_request("Source")).unwrap();
+        let mut registry = Registry::default();
+        let now = ws.store.now().unwrap();
+        registry.touch(&ws.info, &now);
+
+        let target = Scratch::new("setup-target");
+        let mut state = State::default();
+        render(&mut state, &target.0, &Registry::default());
+        render(&mut state, &target.0, &registry);
+        state.source = Some(0);
+        render(&mut state, &target.0, &registry);
+        assert_eq!(
+            state.name,
+            target.0.file_name().unwrap().to_string_lossy().as_ref()
+        );
+    }
+
+    fn state_request(name: &str) -> CreateRequest {
+        named(name).request(None)
+    }
+}

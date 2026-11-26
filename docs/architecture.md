@@ -1,77 +1,93 @@
 # Architecture
 
-SAIO helps one developer coordinate AI workflows on local software projects.
-The [Angular prototype](agents/mock-ui.md) demonstrates the project workflow
-with typed in-memory data. The local runtime described below is planned.
-[ADR-0007](adr/0007-local-solo-projects.md) records the direction.
+SAIO helps one developer coordinate AI workflows on local software projects. It is a
+native desktop app written in Rust. [ADR-0008](adr/0008-native-rust-desktop-app.md)
+records the choice and [ADR-0007](adr/0007-local-solo-projects.md) the local, one-project
+direction. Agent execution is planned and not built yet.
 
-## Frontend
+## Process model
 
-The project launcher at `/projects` lists projects and starts project creation.
-The workspace at `/projects/:projectId` brings together Tasks, Runs and Settings.
-Each view is scoped to the project in its URL. The workspace displays the
-active project so the operator can distinguish projects open in different tabs.
+`saio [path]` opens the project in `path`, or in the current folder, in its own window.
+One process owns one project. Several projects can be open at once, each in its own
+process. A folder without `.saio/` starts at setup, where the operator creates the
+project. The process holds `.saio/lock` while it runs. A second process for the same
+project fails at startup with a message instead of opening it.
 
-Angular components inject `SaioApi` for data access. In the prototype the
-implementation owns the in-memory fixtures and simulated mutations. Settings
-and tasks can be edited, and run actions illustrate how the operator will
-interact with real workflows. Reloading resets the fixtures.
+There is no server and no network listener. The window, the data access and the
+validation run in one process.
+
+## Code layout
+
+```text
+src/main.rs       arguments, startup errors, window
+src/app.rs        shell: header, navigation, active screen
+src/ui/           one module per screen, plus shared widgets
+src/model.rs      domain types, serialized as the stored JSON
+src/store.rs      SQLite access, validation and version history
+src/flow.rs       workflow definition validation
+src/project.rs    .saio/ directory, lock, copy-from, recent projects
+src/providers.rs  provider catalog and the client check
+src/i18n.rs       catalogs; the text lives in i18n/<language>/<area>.json
+src/theme.rs      palette, styles and shared widgets
+```
+
+Screens read and write through `Store`. They hold unsaved edits in their own state and
+translate every message through the catalogs. Errors are machine-readable codes that the
+UI translates, so no stored or logged value carries user-facing prose.
 
 ## Projects and configuration
 
-Each project has its own identity and local working directory, with settings
-for agents, workflow definitions, enabled providers, operational limits and tool
-policy. Settings may refer to agents and workflows within the same project.
+Each project has its own identity and folder, with settings for agents, workflow
+definitions, enabled providers, budget and tool policy. Workflow definitions refer to
+agents in the same project.
 
-When creating a project, the operator may select another project as a source and
-choose which settings to copy. A workflow definition depends on its agents, so
-copying definitions also requires copying agents. Nested settings are copied by
-value. IDs inside settings keep their relationships within the destination
-project, and configuration versions start over. The new project has a new ID and
-its own path. Tasks, runs, approvals, artifacts, audit history, credentials,
-credential references and provider diagnostic state are excluded from the copy.
+When creating a project the operator may choose another project as a source and pick
+which settings to copy. A workflow definition depends on its agents, so copying
+definitions also requires copying agents. Settings are copied by value and keep their
+IDs, which stay valid because the new project starts empty. Versions start over. The new
+project has its own ID and folder. Tasks, credentials, credential references and provider
+check results are never copied. Creation is all or nothing: a refused request writes
+nothing.
 
-## Local runtime
+## Storage
 
-The intended runtime starts one process for each project. Each process binds
-to loopback, uses its own port and owns a separate data directory for settings,
-run state and artifacts. Different projects can run concurrently. Startup
-must reject a second writer to the same project data or an occupied port.
+`.saio/saio.db` is a SQLite database in WAL mode, so another SAIO can read it while the
+project is open. One table holds every record as a JSON document, in insertion order.
+`PRAGMA user_version` is the schema version, and a database from a newer SAIO is refused.
+Agent profiles and workflow definitions keep a version history that grows only when a
+save changes something. `.saio/.gitignore` contains `*`, so project data stays out of the
+repository.
 
-Workflow state and transitions must survive browser and process restarts.
-SQLite is the proposed durable store for a project. Storage format, migrations,
-startup commands and process management will be settled with the first real
-local workflow. A separate database service, shared queue and distributed
-worker deployment are unnecessary for this architecture.
+Per-user state lives outside any project, in the platform config directory (or
+`SAIO_CONFIG_DIR`): the recent projects, which feed copy-from, and the chosen language.
+Losing it never blocks the app.
 
-## Workflow engine
+## Workflow definitions and the engine
 
-A workflow defines stages, agent profiles, transitions, limits and human
-approval gates. A run records the configuration it used, transitions, agent
-activity, artifacts and decisions. Keep retries and rework bounded. A
-deterministic test failure blocks progression until it is resolved. After a
-crash, reconcile unknown outcomes before repeating external side effects.
+A workflow definition is a graph of nodes with agent profiles, spawn limits, failure
+handling, approval gates and bounded rework edges. `src/flow.rs` validates it: no cycles,
+a final step, bounded rework, stage concurrency within limits, read-only roles that cannot
+write, workers preceded by a planner and an approval, and valid spawn settings. A
+definition with errors cannot be saved.
 
-Agents use project-enabled providers and models through adapters. An agent's
-tools and environment are constrained by the runtime. Planner, Explorer and
-Reviewer profiles are read-only by default. Running agents need isolated
-workspaces, recorded base commits and conflict checks before applying work.
-Concurrent writers use separate Git worktrees. Creating and merging pull
-requests and other sensitive effects require the applicable approval.
+The workflow engine that runs definitions is planned. It will record the configuration a
+run used, its transitions, agent activity, artifacts and decisions. It will keep retries
+and rework bounded, block on a deterministic test failure, and reconcile unknown outcomes
+after a crash before repeating external side effects.
 
-## Artifacts and contracts
+## Providers
 
-Machine-read outputs use versioned schemas and are validated before driving
-workflow state. Artifacts and run history are scoped to the owning project.
-Design each runtime interface with the local workflow that consumes it.
+The catalog lists Claude Code and Codex as native clients and Anthropic and OpenAI as API
+providers. A project enables the ones it uses. Testing a native client runs
+`<client> --version` with a timeout. It proves the client is installed and nothing about
+sign-in or quota. API providers are never contacted, so they stay "not checked".
 
-## API
+## Future runtime
 
-The `SaioApi` abstract class defines the TypeScript data-access interface.
-Its methods cover in-memory project settings, tasks and run views, as
-described in the [mock UI specification](agents/mock-ui.md). The local HTTP API
-is planned. The [earlier contract design](agents/contracts.md) records the
-historical team model.
-
-See the [security model](security.md) for runtime boundaries and the
-[development guide](development.md) to run the prototype.
+Agent execution will use project-enabled providers through adapters, with tools and
+environment constrained by the runtime. Planner, Explorer and Reviewer profiles are
+read-only by default. Running agents need isolated workspaces, recorded base commits and
+conflict checks before applying work. Concurrent writers use separate Git worktrees.
+Creating and merging pull requests and other sensitive effects require approval. Machine
+read outputs will use versioned schemas validated before they drive workflow state. See
+the [security model](security.md) and the [development guide](development.md).

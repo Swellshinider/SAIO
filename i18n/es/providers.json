@@ -1,0 +1,16 @@
+{
+  "providers.intro": "SAIO no hace llamadas a ningún proveedor. Probar solo ejecuta el cliente nativo con --version, así que muestra que el cliente está instalado. No comprueba el inicio de sesión ni la cuota.",
+  "providers.kind.api": "API",
+  "providers.kind.native_client": "Cliente nativo",
+  "providers.status.configured": "Sin comprobar",
+  "providers.status.available": "El cliente responde",
+  "providers.status.unavailable": "No disponible",
+  "providers.version": "Versión",
+  "providers.last_checked": "Última comprobación: {date}",
+  "providers.never_checked": "Nunca comprobado",
+  "providers.test": "Probar",
+  "providers.checking": "Comprobando…",
+  "providers.api_note": "SAIO no hace llamadas al proveedor, así que aquí no hay nada que probar.",
+  "providers.models": "Modelos sugeridos",
+  "providers.models_none": "Sin sugerencias. Los agentes pueden usar cualquier modelo que este proveedor acepte."
+}

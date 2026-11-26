@@ -1,8 +1,9 @@
 <h1 align="center">Super AI Orchestrator (SAIO)</h1>
 
 SAIO es una herramienta local de flujos de trabajo con IA para desarrolladores
-que trabajan por su cuenta. El prototipo en Angular permite abrir espacios de
-trabajo, consultar tareas y ejecuciones y configurar cada proyecto por separado.
+que trabajan por su cuenta. Abre la carpeta de un proyecto en una ventana nativa,
+conserva sus tareas y configura sus agentes, flujos de trabajo, proveedores y
+límites. Los agentes todavía no se ejecutan.
 
 <p align="center">
   <a href="README.md">English</a> | <a href="README.pt-BR.md">Português (Brasil)</a> | <b>Español</b>
@@ -12,28 +13,37 @@ trabajo, consultar tareas y ejecuciones y configurar cada proyecto por separado.
 
 ### Requisitos
 
-Un navegador para usar el prototipo después de iniciarlo desde el código fuente.
+[Rust](https://rustup.rs/) estable y una plataforma con un controlador gráfico compatible con wgpu.
 
 ### Instalación
 
-El prototipo está disponible desde el código fuente. Consulta la
-[guía de desarrollo local](docs/development.md#run-from-source).
+Compila desde el código fuente y coloca `saio` en tu PATH:
+
+```sh
+git clone https://github.com/Swellshinider/SAIO.git
+cd SAIO
+cargo install --path .
+```
+
+Consulta la [guía de desarrollo local](docs/development.md) para ejecutarlo sin instalarlo.
 
 ### Desinstalación
 
-Detén el servidor de desarrollo para cerrar el prototipo. Los cambios en los
-proyectos se guardan en memoria y se descartan al recargar la página.
+Ejecuta `cargo uninstall saio`. Los datos de un proyecto están en su carpeta `.saio/`. Elimina
+esa carpeta para borrarlos. SAIO también guarda un pequeño archivo por usuario con tus proyectos
+recientes y el idioma.
 
 ## Uso
 
-Abre Proyectos y elige un espacio de trabajo. Usa Tareas y Ejecuciones para
-explorar los ejemplos o abre Configuración para editar el proyecto. Al crear un
-proyecto, puedes elegir qué ajustes copiar de otro proyecto y editar la copia
-de forma independiente.
+Ejecuta `saio` dentro de la carpeta de un proyecto, o `saio <path>` para abrir otra. La primera
+vez, SAIO pregunta si debe crear el proyecto y puede copiar ajustes elegidos de un proyecto que
+abriste antes. Después puedes gestionar las tareas en un tablero y, en Configuración, los agentes,
+flujos de trabajo, proveedores y límites. Cada carpeta se abre en su propia ventana, así que
+puede haber varios proyectos abiertos a la vez. Los datos del proyecto se guardan en
+`<project>/.saio/`, que Git ignora.
 
-Todos los datos de los proyectos y las ejecuciones son simulados. El entorno de
-ejecución local previsto permitirá iniciar una instancia de SAIO por proyecto en
-la misma máquina. [Decisión de arquitectura](docs/adr/0007-local-solo-projects.md)
+Probar un proveedor solo comprueba que su cliente de línea de comandos esté instalado. SAIO no
+hace llamadas a proveedores. [Decisión de arquitectura](docs/adr/0008-native-rust-desktop-app.md)
 
 ## Desarrollo
 

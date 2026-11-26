@@ -1,0 +1,16 @@
+{
+  "setup.title": "Set up SAIO in this folder",
+  "setup.folder": "Folder",
+  "setup.explain": "SAIO will create a .saio folder here for the data of this project. The folder is ignored by git.",
+  "setup.name": "Name",
+  "setup.description": "Description (optional)",
+  "setup.copy_from": "Copy settings from another project",
+  "setup.copy_sections": "Settings to copy",
+  "setup.no_others": "No other SAIO projects found on this computer yet. You can copy settings once you have created one.",
+  "setup.excluded": "Tasks, credentials and check results are never copied.",
+  "setup.section.agents": "Agent profiles",
+  "setup.section.flows": "Workflows (also need agent profiles)",
+  "setup.section.providers": "Enabled providers",
+  "setup.section.budget": "Budget limits",
+  "setup.section.tool_policy": "Tool policy"
+}

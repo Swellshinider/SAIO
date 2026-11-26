@@ -8,13 +8,14 @@ Do not edit an accepted ADR to change the decision; write a new one that superse
 
 | ADR | Title | Status |
 | --- | --- | --- |
-| [0001](0001-technology-stack.md) | Technology stack | Backend and deployment requirements superseded by [0007](0007-local-solo-projects.md) |
-| [0002](0002-monorepo-layout.md) | Monorepo layout | Accepted |
+| [0001](0001-technology-stack.md) | Technology stack | Superseded by [0008](0008-native-rust-desktop-app.md) |
+| [0002](0002-monorepo-layout.md) | Monorepo layout | Superseded by [0008](0008-native-rust-desktop-app.md) |
 | [0003](0003-mock-first-implementation-order.md) | Mock-first implementation order | Superseded by [0007](0007-local-solo-projects.md) |
 | [0004](0004-postgres-authority-and-job-dispatch.md) | PostgreSQL authority and job dispatch | Superseded by [0007](0007-local-solo-projects.md) |
 | [0005](0005-identity-tenancy-roles.md) | Identity, tenancy and roles | Superseded by [0007](0007-local-solo-projects.md) |
-| [0006](0006-contract-source-of-truth.md) | Contract source of truth | Up-front REST and event generation deferred by [0007](0007-local-solo-projects.md) |
+| [0006](0006-contract-source-of-truth.md) | Contract source of truth | Superseded by [0008](0008-native-rust-desktop-app.md) |
 | [0007](0007-local-solo-projects.md) | Local solo projects | Accepted |
+| [0008](0008-native-rust-desktop-app.md) | Native Rust desktop app | Accepted |
 
 ## Template
 

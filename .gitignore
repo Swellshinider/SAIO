@@ -1,3 +1,2 @@
-.task/
-.playwright-mcp/
-.superdesign/
+/target
+.saio/

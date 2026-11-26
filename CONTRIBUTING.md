@@ -8,7 +8,8 @@ rules there apply to people and AI assistants alike.
 1. Do not work on `main`. Branch with a prefix: `feature/`, `bugfix/`, `docs/`,
    `refactor/`, `test/` or `chore/`.
 2. Keep the change small and limited to the task. No unrelated refactors.
-3. Run `task check` (and `task i18n:validate` if you touched text) before pushing.
+3. Run `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings` and
+   `cargo test --locked` before pushing.
 4. Open a pull request. Do not bypass branch protection or required checks.
 
 ## Commits and pull requests
@@ -29,9 +30,10 @@ rules there apply to people and AI assistants alike.
 
 ## Translations
 
-User-facing text uses Transloco. A new key is not done until `en`, `pt-BR` and `es`
-all have a real translation, and `task i18n:validate` passes. Backend errors are
-machine-readable codes, never translated strings.
+User-facing text lives in `i18n/<language>/<area>.json`. A new key is not done until
+`en`, `pt-BR` and `es` all have a real translation, and `cargo test` passes, which
+checks keys and placeholders. Errors are machine-readable codes, never translated
+strings.
 
 `README.md` is also translated to `README.pt-BR.md` and `README.es.md`. Update all
 three together, and keep the language switch after the description in each.
@@ -39,7 +41,7 @@ three together, and keep the language switch after the description in each.
 ## Dependencies
 
 Do not add a production dependency unless it is needed, and explain why in the PR.
-Use `pnpm` for the web app and `uv` for the API, and respect the existing lockfiles.
+Keep `Cargo.lock` committed and change it only with the dependency.
 
 ## Architecture decisions
 
