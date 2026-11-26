@@ -4,13 +4,6 @@
 }
 
 .run {
-  display: grid;
-  gap: var(--saio-space-3);
-  padding: var(--saio-space-3);
-  border: 1px solid var(--saio-border);
-  border-radius: var(--saio-radius);
-  background: var(--saio-surface);
-
   h2 {
     font-size: var(--saio-text-lg);
   }
@@ -19,6 +12,7 @@
     margin: 0;
     color: var(--saio-text-muted);
     font-size: var(--saio-text-sm);
+    font-weight: 400;
   }
 }
 
@@ -31,96 +25,46 @@
   gap: var(--saio-space-2);
 }
 
-.speed {
-  margin-inline-start: auto;
-  align-items: center;
-}
-
-.field {
-  display: grid;
+.start .field {
   flex: 1 1 14rem;
-  gap: var(--saio-space-1);
+}
 
-  label {
-    font-size: var(--saio-text-sm);
-    font-weight: 600;
+.speed {
+  align-items: center;
+
+  .saio-button[aria-pressed='true'] {
+    background: var(--saio-raised);
+    border-color: var(--saio-text-muted);
   }
 }
 
-.control {
-  min-height: 2.25rem;
-  padding: 0 var(--saio-space-2);
-  border: 1px solid var(--saio-border);
-  border-radius: var(--saio-radius-sm);
-  background: var(--saio-bg);
-  color: var(--saio-text);
-  font: inherit;
-  font-size: var(--saio-text-sm);
-}
-
-.btn {
-  min-height: 2.25rem;
-  padding: 0 var(--saio-space-3);
-  border: 1px solid var(--saio-border);
-  border-radius: var(--saio-radius-sm);
-  background: var(--saio-surface);
-  color: var(--saio-text);
-  font: inherit;
-  font-size: var(--saio-text-sm);
-  font-weight: 600;
-  cursor: pointer;
-
-  &[aria-pressed='true'] {
-    border-color: var(--saio-primary);
-    background: var(--saio-info-bg);
-    color: var(--saio-primary);
-  }
-
-  &--primary {
-    border-color: var(--saio-primary);
-    background: var(--saio-primary);
-    color: var(--saio-primary-text);
-  }
-
-  &--danger {
-    color: var(--saio-danger);
-  }
-
-  &:disabled {
-    opacity: 0.5;
-    cursor: not-allowed;
-  }
-}
-
-.state {
+.status {
   display: flex;
   align-items: center;
   gap: var(--saio-space-3);
   margin: 0;
 }
 
-.mono {
-  font-family: var(--saio-font-mono);
-}
+.more {
+  > summary {
+    display: inline-flex;
+    list-style: none;
 
-.muted,
-.help {
-  color: var(--saio-text-muted);
-}
+    &::-webkit-details-marker {
+      display: none;
+    }
+  }
 
-.help {
-  margin: 0;
-  font-size: var(--saio-text-sm);
-}
-
-.spawn {
-  display: grid;
-  gap: var(--saio-space-1);
+  &__body {
+    display: grid;
+    gap: var(--saio-space-2);
+    margin-top: var(--saio-space-2);
+  }
 }
 
 .log {
   display: grid;
-  gap: 2px;
+  gap: var(--saio-space-1);
   max-height: 11rem;
   margin: 0;
   padding: 0;

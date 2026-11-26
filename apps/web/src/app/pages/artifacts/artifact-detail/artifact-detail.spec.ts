@@ -68,6 +68,8 @@ describe('Artifact detail', () => {
     await ready(fixture);
     expect(root(fixture).querySelector('h1')?.textContent).toContain('integration_report.v1');
     expect(text(fixture)).toContain('Immutable once finalized');
+    expect(text(fixture)).not.toContain('Finalized');
+    expect(root(fixture).querySelector('.notice')).toBeNull();
     expect(code(fixture)).toContain('"schema": "integration_report.v1"');
 
     const provenance = root(fixture).querySelector('.prov')!.textContent!;

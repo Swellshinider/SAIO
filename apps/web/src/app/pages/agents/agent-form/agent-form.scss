@@ -10,113 +10,29 @@
     justify-self: start;
     font-size: var(--saio-text-sm);
   }
-
-  &__header {
-    display: grid;
-    gap: var(--saio-space-1);
-
-    p {
-      margin: 0;
-      color: var(--saio-text-muted);
-    }
-  }
-}
-
-.icon {
-  flex: none;
-  width: 1rem;
-  height: 1rem;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.5;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
-
-.notice,
-.note {
-  display: flex;
-  align-items: center;
-  gap: var(--saio-space-2);
-  margin: 0;
-  padding: var(--saio-space-2) var(--saio-space-3);
-  font-size: var(--saio-text-sm);
-}
-
-.notice {
-  border-inline-start: 4px solid var(--saio-sim-border);
-  background: var(--saio-sim-bg);
-  color: var(--saio-sim-text);
-}
-
-.note {
-  border-inline-start: 4px solid var(--saio-info);
-  background: var(--saio-info-bg);
-}
-
-.alert {
-  margin: 0;
-  padding: var(--saio-space-3) var(--saio-space-4);
-  border: 1px solid var(--saio-danger);
-  border-radius: var(--saio-radius);
-  background: var(--saio-danger-bg);
-  color: var(--saio-danger);
-}
-
-.state {
-  display: grid;
-  justify-items: start;
-  gap: var(--saio-space-3);
-  padding: var(--saio-space-6);
-  border: 1px dashed var(--saio-border);
-  border-radius: var(--saio-radius);
-  background: var(--saio-surface);
-
-  p {
-    margin: 0;
-  }
-
-  &--error {
-    border-style: solid;
-    border-color: var(--saio-danger);
-    background: var(--saio-danger-bg);
-    color: var(--saio-danger);
-  }
-
-  &__reference {
-    display: block;
-    font-size: var(--saio-text-sm);
-  }
 }
 
 .form {
   display: grid;
   gap: var(--saio-space-4);
-  padding: var(--saio-space-4);
-  border: 1px solid var(--saio-border);
-  border-radius: var(--saio-radius);
-  background: var(--saio-surface);
 
   &__actions {
     display: flex;
     flex-wrap: wrap;
     justify-content: flex-end;
-    gap: var(--saio-space-3);
+    gap: var(--saio-space-2);
   }
 }
 
-.group {
-  display: grid;
-  gap: var(--saio-space-3);
+fieldset.panel {
+  min-width: 0;
   margin: 0;
-  padding: var(--saio-space-3) var(--saio-space-4) var(--saio-space-4);
-  border: 1px solid var(--saio-border);
-  border-radius: var(--saio-radius);
 
   legend {
-    padding: 0 var(--saio-space-2);
-    font-size: var(--saio-text-sm);
-    font-weight: 600;
+    padding: 0;
+    margin-bottom: var(--saio-space-3);
+    font-size: var(--saio-text-md);
+    font-weight: 500;
   }
 }
 
@@ -135,71 +51,33 @@
     display: flex;
     align-items: center;
     gap: var(--saio-space-2);
-    min-height: 2.25rem;
+    min-height: var(--saio-control-h);
     font-size: var(--saio-text-sm);
   }
 
   input {
-    width: 1.125rem;
-    height: 1.125rem;
+    width: 1rem;
+    height: 1rem;
   }
 }
 
-.field {
-  display: grid;
-  gap: var(--saio-space-1);
+.lock {
+  display: flex;
+  align-items: center;
+  gap: var(--saio-space-2);
 
-  label {
-    font-size: var(--saio-text-sm);
-    font-weight: 600;
+  .icon {
+    color: var(--saio-warning);
   }
-
-  &__help,
-  &__error {
-    margin: 0;
-    font-size: var(--saio-text-sm);
-  }
-
-  &__help {
-    color: var(--saio-text-muted);
-  }
-
-  &__error {
-    display: flex;
-    align-items: center;
-    gap: var(--saio-space-1);
-    color: var(--saio-danger);
-    font-weight: 600;
-  }
-}
-
-.muted {
-  color: var(--saio-text-muted);
-  font-weight: 400;
-}
-
-.mono {
-  font-family: var(--saio-font-mono);
 }
 
 .control {
-  width: 100%;
-  min-height: 2.25rem;
-  padding: var(--saio-space-1) var(--saio-space-2);
-  border: 1px solid var(--saio-border);
-  border-radius: var(--saio-radius-sm);
-  background: var(--saio-bg);
-  color: var(--saio-text);
-  font: inherit;
-
   &[aria-invalid='true'] {
     border-color: var(--saio-danger);
-    border-width: 2px;
   }
 
-  &:disabled {
-    opacity: 0.6;
-    cursor: not-allowed;
+  &.mono {
+    color: var(--saio-text);
   }
 }
 
@@ -207,24 +85,8 @@ textarea.control {
   resize: vertical;
 }
 
-.saio-button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  text-decoration: none;
-}
-
 @media (max-width: 47.99rem) {
-  .saio-button,
-  .control {
-    min-height: 2.75rem;
-  }
-
   .form__actions .saio-button {
     flex: 1 1 100%;
-  }
-
-  .state {
-    padding: var(--saio-space-4);
   }
 }

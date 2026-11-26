@@ -63,6 +63,16 @@ const DRAG_THRESHOLD = 5;
 const START_ZOOM = 0.8;
 const DND_TYPE = 'application/x-saio-flow-item';
 
+/** Badge tone of a simulated status or a validation severity; anything else is neutral. */
+const TONES: Record<string, string> = {
+  running: 'badge--info',
+  waiting: 'badge--warning',
+  succeeded: 'badge--success',
+  failed: 'badge--danger',
+  warning: 'badge--warning',
+  error: 'badge--danger',
+};
+
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
 
 /**
@@ -256,6 +266,10 @@ export class FlowCanvas {
   protected subtitle(card: Card): string {
     if (card.profile) return `${card.profile.role} · ${card.profile.model_policy.provider} / ${card.profile.model_policy.model}`;
     return card.missing ? this.t('agents.canvas.noProfile') : this.t(`agents.kindsHint.${card.node.kind}`);
+  }
+
+  protected tone(status: string): string {
+    return TONES[status] ?? 'badge--neutral';
   }
 
   protected statusText(status: string): string {

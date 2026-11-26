@@ -1,8 +1,8 @@
 import { LiveAnnouncer } from '@angular/cdk/a11y';
-import { Component, DestroyRef, ResourceStatus, computed, effect, inject, input, resource, signal, untracked } from '@angular/core';
+import { Component, DestroyRef, ElementRef, ResourceStatus, computed, effect, inject, input, resource, signal, untracked, viewChild } from '@angular/core';
 import { Router, RouterLink } from '@angular/router';
 import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
-import { FlowDraft, addNode, connect, insertOnEdge, moveInStage, newNode, removeEdge, removeNode, updateNode } from '../../core/flow/flow-ops';
+import { FlowDraft, addNode, connect, insertOnEdge, newNode, removeEdge, removeNode, updateNode } from '../../core/flow/flow-ops';
 import { FlowHistory, canRedo, canUndo, commit, createHistory, redo, undo } from '../../core/flow/flow-history';
 import {
   SimRun,
@@ -62,6 +62,7 @@ const blankDraft = (name: string): FlowDraft => ({
   imports: [RouterLink, TranslocoPipe, FlowCanvas, FlowInspector, FlowIssues, FlowPalette, FlowTable, RunBar],
   templateUrl: './agents.html',
   styleUrl: './agents.scss',
+  host: { '(keydown.escape)': 'closeMore()' },
 })
 export class Agents {
   readonly projectId = input.required<string>();
@@ -195,6 +196,13 @@ export class Agents {
     });
   }
 
+  private readonly more = viewChild<ElementRef<HTMLDetailsElement>>('more');
+
+  protected closeMore(): void {
+    const menu = this.more()?.nativeElement;
+    if (menu) menu.open = false;
+  }
+
   protected retry(): void {
     this.sources.filter((s) => s.status() === 'error').forEach((s) => s.reload());
   }
@@ -319,16 +327,6 @@ export class Agents {
     this.apply({ ...this.draft(), ...patch });
   }
 
-  protected setReworkLoops(event: { from: string; to: string; max_loops: number }): void {
-    const draft = this.draft();
-    this.apply({
-      ...draft,
-      rework_edges: draft.rework_edges.map((e) =>
-        e.from === event.from && e.to === event.to ? { ...e, max_loops: Math.max(1, Math.round(event.max_loops)) } : e,
-      ),
-    });
-  }
-
   protected onConnect(event: { from: string; to: string; rework: boolean }): void {
     const result = connect(this.draft(), event.from, event.to, { rework: event.rework });
     if (result.error) {
@@ -350,10 +348,6 @@ export class Agents {
     this.apply(removeEdge(this.draft(), edge.from, edge.to, edge.rework));
     this.selectedEdge.set(null);
     this.announcer.announce(this.text('agents.flow.disconnected', edge));
-  }
-
-  protected onMove(event: { id: string; direction: -1 | 1 }): void {
-    this.apply(moveInStage(this.draft(), event.id, event.direction));
   }
 
   protected onRemoveNode(id: string): void {

@@ -103,7 +103,6 @@ export class WorkflowRunPage {
       tokens,
       cost,
       tokenShare: run ? Math.min(100, (tokens / run.budget.max_total_tokens) * 100) : 0,
-      costShare: run ? Math.min(100, (cost / run.budget.max_cost_usd) * 100) : 0,
       // Subscription clients report no cost, so the total covers only the agents that do.
       withoutCost: agentRuns.filter((a) => a.cost_usd === null && a.input_tokens + a.output_tokens > 0).length,
     };

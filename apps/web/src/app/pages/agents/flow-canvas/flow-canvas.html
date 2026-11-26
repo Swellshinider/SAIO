@@ -1,4 +1,4 @@
-<svg class="sr-only" width="0" height="0" aria-hidden="true" focusable="false">
+<svg class="cdk-visually-hidden" width="0" height="0" aria-hidden="true" focusable="false">
   <defs>
     <symbol id="fc-i-agent" viewBox="0 0 16 16"><rect x="3" y="5.5" width="10" height="7.5" rx="2" /><path d="M8 5.5V3M6 9h.01M10 9h.01" /></symbol>
     <symbol id="fc-i-person" viewBox="0 0 16 16"><circle cx="8" cy="5.5" r="2.5" /><path d="M3 13.5c0-2.8 2.2-4.5 5-4.5s5 1.7 5 4.5" /></symbol>
@@ -13,20 +13,11 @@
     <symbol id="fc-i-close" viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8" /></symbol>
     <symbol id="fc-i-fit" viewBox="0 0 16 16"><path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10" /></symbol>
     <symbol id="fc-i-stack" viewBox="0 0 16 16"><rect x="5" y="2.5" width="8.5" height="8" rx="1.8" /><path d="M2.5 5.5v6.2c0 1 .8 1.8 1.8 1.8H10.5" /></symbol>
-    <symbol id="fc-i-warning" viewBox="0 0 16 16"><path d="M8 2.5l6 10.5H2z M8 6.8v3 M8 11.4h.01" /></symbol>
-    <symbol id="fc-i-error" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.75" /><path d="M5.9 5.9l4.2 4.2M10.1 5.9l-4.2 4.2" /></symbol>
-    <symbol id="fc-i-pending" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5" stroke-dasharray="2 2.2" /></symbol>
-    <symbol id="fc-i-running" viewBox="0 0 16 16"><path d="M8 2.5a5.5 5.5 0 1 0 5.5 5.5" /></symbol>
-    <symbol id="fc-i-waiting" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.75" /><path d="M6.5 5.5v5M9.5 5.5v5" /></symbol>
-    <symbol id="fc-i-succeeded" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.75" /><path d="M5.2 8.2l2 2 3.6-4" /></symbol>
-    <symbol id="fc-i-failed" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.75" /><path d="M5.9 5.9l4.2 4.2M10.1 5.9l-4.2 4.2" /></symbol>
-    <symbol id="fc-i-cancelled" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.75" /><path d="M4.8 11.2l6.4-6.4" /></symbol>
-    <symbol id="fc-i-skipped" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.75" /><path d="M4.8 11.2l6.4-6.4" /></symbol>
   </defs>
 </svg>
 
-<ng-template #ic let-name let-spin="spin">
-  <svg class="ic" [class.spin]="spin" aria-hidden="true" focusable="false">
+<ng-template #ic let-name>
+  <svg class="icon" aria-hidden="true" focusable="false">
     <use [attr.href]="'#fc-i-' + name" />
   </svg>
 </ng-template>
@@ -34,22 +25,22 @@
 <section class="canvas" [attr.aria-label]="'agents.canvas.heading' | transloco">
   <div class="toolbar" role="toolbar" [attr.aria-label]="'agents.canvas.toolbar' | transloco">
     <span class="group">
-      <button type="button" class="btn" [attr.aria-label]="'agents.canvas.zoomOut' | transloco" (click)="zoomBy(0.8)">
+      <button type="button" class="saio-button saio-button--small" [attr.aria-label]="'agents.canvas.zoomOut' | transloco" (click)="zoomBy(0.8)">
         <ng-container [ngTemplateOutlet]="ic" [ngTemplateOutletContext]="{ $implicit: 'minus' }" />
       </button>
       <span class="zoom-value">{{ zoomPercent() }}%</span>
-      <button type="button" class="btn" [attr.aria-label]="'agents.canvas.zoomIn' | transloco" (click)="zoomBy(1.25)">
+      <button type="button" class="saio-button saio-button--small" [attr.aria-label]="'agents.canvas.zoomIn' | transloco" (click)="zoomBy(1.25)">
         <ng-container [ngTemplateOutlet]="ic" [ngTemplateOutletContext]="{ $implicit: 'plus' }" />
       </button>
-      <button type="button" class="btn" (click)="fit()">
+      <button type="button" class="saio-button saio-button--small" (click)="fit()">
         <ng-container [ngTemplateOutlet]="ic" [ngTemplateOutletContext]="{ $implicit: 'fit' }" />
         {{ 'agents.canvas.fit' | transloco }}
       </button>
     </span>
-    <button type="button" class="btn" role="switch" [attr.aria-checked]="showStages()" (click)="showStages.set(!showStages())">
+    <button type="button" class="saio-button saio-button--small" role="switch" [attr.aria-checked]="showStages()" (click)="showStages.set(!showStages())">
       {{ 'agents.canvas.showStages' | transloco }}
     </button>
-    <button type="button" class="btn" role="switch" [attr.aria-checked]="allExpanded()" (click)="toggleAll()">
+    <button type="button" class="saio-button saio-button--small" role="switch" [attr.aria-checked]="allExpanded()" (click)="toggleAll()">
       <ng-container [ngTemplateOutlet]="ic" [ngTemplateOutletContext]="{ $implicit: 'stack' }" />
       {{ 'agents.canvas.expandAll' | transloco }}
     </button>
@@ -134,7 +125,7 @@
             @if (!item.edge.rework) {
               <button
                 type="button"
-                class="btn btn--small"
+                class="saio-button saio-button--small"
                 [attr.aria-label]="'agents.canvas.insertOnEdge' | transloco"
                 [title]="'agents.canvas.insertOnEdge' | transloco"
                 (click)="insertOnEdge.emit({ from: item.edge.from, to: item.edge.to, rework: false })"
@@ -144,7 +135,7 @@
             }
             <button
               type="button"
-              class="btn btn--small btn--danger"
+              class="saio-button saio-button--small remove"
               [attr.aria-label]="'agents.canvas.removeEdge' | transloco"
               [title]="'agents.canvas.removeEdge' | transloco"
               (click)="removeEdge.emit({ from: item.edge.from, to: item.edge.to, rework: item.edge.rework })"
@@ -162,7 +153,7 @@
           [class.multi]="card.multiplied"
           [class.open]="card.expanded"
           [class.missing]="card.missing"
-          [class.control]="card.node.kind !== 'agent'"
+          [class.gate]="card.node.kind !== 'agent'"
           [class.off]="card.profile && !card.profile.enabled"
           [class.rel]="related().has(card.node.id)"
           [class.drop]="dropTarget() === card.node.id"
@@ -202,28 +193,16 @@
               <span class="id">{{ card.node.id }}</span>
             </span>
             <span class="sub">{{ subtitle(card) }}</span>
-            <span class="row row--badges">
-              @if (card.profile; as profile) {
-                <span class="chip">{{ 'agents.version' | transloco: { version: profile.version } }}</span>
-                <span class="chip" [class.chip--on]="profile.enabled">
-                  {{ (profile.enabled ? 'agents.status.enabled' : 'agents.status.disabled') | transloco }}
-                </span>
-              } @else if (card.missing) {
-                <span class="chip chip--warn">{{ 'agents.canvas.noProfile' | transloco }}</span>
-              }
-              @if (card.sim; as sim) {
-                <span class="chip chip--status">
-                  <ng-container [ngTemplateOutlet]="ic" [ngTemplateOutletContext]="{ $implicit: sim.status, spin: sim.status === 'running' }" />
-                  {{ statusText(sim.status) }}
-                </span>
-              }
-              @if (card.severity; as severity) {
-                <span class="chip" [class.chip--error]="severity === 'error'" [class.chip--warn]="severity === 'warning'">
-                  <ng-container [ngTemplateOutlet]="ic" [ngTemplateOutletContext]="{ $implicit: severity }" />
-                  {{ 'agents.canvas.severity.' + severity | transloco }}
-                </span>
-              }
-            </span>
+            @if (card.sim || card.severity) {
+              <span class="row row--badges">
+                @if (card.sim; as sim) {
+                  <span [class]="'badge ' + tone(sim.status)">{{ statusText(sim.status) }}</span>
+                }
+                @if (card.severity; as severity) {
+                  <span [class]="'badge ' + tone(severity)">{{ 'agents.canvas.severity.' + severity | transloco }}</span>
+                }
+              </span>
+            }
             @if (card.summary; as summary) {
               <span class="sub sub--summary">{{ summary.key | transloco: summary.params }}</span>
             }
@@ -289,7 +268,7 @@
 
     <saio-flow-minimap [width]="layout().width" [height]="layout().height" [boxes]="boxes()" [view]="viewBox()" (pan)="centerAt($event.x, $event.y, false)" />
   </div>
-  <p class="sr-only" [id]="'fc-hint-' + flowId()">{{ 'agents.canvas.hint' | transloco }}</p>
+  <p class="cdk-visually-hidden" [id]="'fc-hint-' + flowId()">{{ 'agents.canvas.hint' | transloco }}</p>
 
   <saio-flow-legend />
 </section>

@@ -30,15 +30,6 @@ const STATUS_TONES: Record<ProviderStatus, TaskTone> = {
   misconfigured: 'danger',
 };
 
-const STATUS_ICONS: Record<ProviderStatus, string> = {
-  configured: ICONS.gear,
-  authenticated: ICONS.shield,
-  available: ICONS.check,
-  rate_limited: ICONS.clock,
-  unavailable: ICONS.x,
-  misconfigured: ICONS.warn,
-};
-
 const RESULT_TONES: Record<DiagnosticResult, TaskTone> = {
   pass: 'success',
   fail: 'danger',
@@ -46,27 +37,18 @@ const RESULT_TONES: Record<DiagnosticResult, TaskTone> = {
   unknown: 'neutral',
 };
 
-const RESULT_ICONS: Record<DiagnosticResult, string> = {
-  pass: ICONS.check,
-  fail: ICONS.x,
-  not_applicable: ICONS.minus,
-  unknown: ICONS.minus,
-};
-
 export const statusTone = (status: ProviderStatus): TaskTone => STATUS_TONES[status];
-export const statusIcon = (status: ProviderStatus): string => STATUS_ICONS[status];
 export const resultTone = (result: DiagnosticResult): TaskTone => RESULT_TONES[result];
-export const resultIcon = (result: DiagnosticResult): string => RESULT_ICONS[result];
 
 /** Subscription-backed and API-billed execution are always shown apart (architecture.md#providers-and-models). */
 export const billing = (provider: Provider): 'subscription' | 'api_billed' =>
   provider.auth_method === 'NATIVE_SUBSCRIPTION' ? 'subscription' : 'api_billed';
 
 /** Whether routing may select a model. The backend decides it; `unknown` fails closed, like `unavailable`. */
-export const MODEL_AVAILABILITY: Record<ModelAvailability, { tone: TaskTone; icon: string }> = {
-  available: { tone: 'success', icon: ICONS.check },
-  unavailable: { tone: 'danger', icon: ICONS.x },
-  unknown: { tone: 'neutral', icon: ICONS.minus },
+export const MODEL_AVAILABILITY: Record<ModelAvailability, TaskTone> = {
+  available: 'success',
+  unavailable: 'danger',
+  unknown: 'neutral',
 };
 
 export const formatDateTime = (lang: string | undefined, iso: string): string =>

@@ -1,6 +1,6 @@
 <section class="form-page">
   <a class="form-page__back" routerLink="/projects">{{ 'projects.back' | transloco }}</a>
-  <header class="form-page__header">
+  <header>
     <h1>{{ (from() ? 'projects.clone.title' : 'projects.form.title') | transloco }}</h1>
   </header>
   @if (source.isLoading()) {
@@ -8,7 +8,7 @@
   } @else if (source.error()) {
     <p role="alert">{{ 'projects.clone.sourceError' | transloco }}</p>
   } @else {
-    <form class="form" [formGroup]="form" novalidate (ngSubmit)="save()">
+    <form class="form panel" [formGroup]="form" novalidate (ngSubmit)="save()">
       <div class="field">
         <label for="project-name">{{ 'projects.form.name' | transloco }}</label>
         <input id="project-name" class="control" formControlName="name" autocomplete="off" maxlength="80" required
@@ -16,7 +16,7 @@
           aria-describedby="project-name-error" />
         <div id="project-name-error">
           @if (form.controls.name.invalid && form.controls.name.touched) {
-            <p class="field__error" role="alert">{{ 'projects.form.nameRequired' | transloco }}</p>
+            <p class="error" role="alert">{{ 'projects.form.nameRequired' | transloco }}</p>
           }
         </div>
       </div>
@@ -27,9 +27,9 @@
           aria-describedby="project-path-help" />
         <div id="project-path-help">
           @if (form.controls.repository_path.invalid && form.controls.repository_path.touched) {
-            <p class="field__error" role="alert">{{ 'projects.form.pathRequired' | transloco }}</p>
+            <p class="error" role="alert">{{ 'projects.form.pathRequired' | transloco }}</p>
           } @else {
-            <p class="field__help">{{ 'projects.form.pathHelp' | transloco }}</p>
+            <p class="help">{{ 'projects.form.pathHelp' | transloco }}</p>
           }
         </div>
       </div>
@@ -43,7 +43,7 @@
       @if (source.hasValue()) {
         <fieldset aria-describedby="clone-help">
           <legend>{{ 'projects.clone.sections' | transloco: { name: source.value().name } }}</legend>
-          <p class="field__help" id="clone-help">{{ 'projects.clone.dependency' | transloco }}</p>
+          <p class="help" id="clone-help">{{ 'projects.clone.dependency' | transloco }}</p>
           @for (section of sections; track section) {
             <label class="clone-option">
               <input #option type="checkbox" [checked]="selected().includes(section)"

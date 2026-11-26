@@ -1,36 +1,25 @@
-<section class="inspector" [attr.aria-label]="'agents.inspector.heading' | transloco">
+<section class="inspector panel" [attr.aria-label]="'agents.inspector.heading' | transloco">
   <div class="tabs" role="tablist" [attr.aria-label]="'agents.inspector.heading' | transloco">
-    <button type="button" role="tab" id="insp-tab-node" aria-controls="insp-panel-node" [attr.aria-selected]="tab() === 'node'" (click)="tab.set('node')">
+    <button type="button" class="tab" role="tab" id="insp-tab-node" aria-controls="insp-panel-node" [attr.aria-selected]="tab() === 'node'" (click)="tab.set('node')">
       {{ 'agents.inspector.tabNode' | transloco }}
     </button>
-    <button type="button" role="tab" id="insp-tab-flow" aria-controls="insp-panel-flow" [attr.aria-selected]="tab() === 'flow'" (click)="tab.set('flow')">
+    <button type="button" class="tab" role="tab" id="insp-tab-flow" aria-controls="insp-panel-flow" [attr.aria-selected]="tab() === 'flow'" (click)="tab.set('flow')">
       {{ 'agents.inspector.tabFlow' | transloco }}
     </button>
   </div>
 
   @if (tab() === 'node') {
-    <div role="tabpanel" id="insp-panel-node" aria-labelledby="insp-tab-node" class="panel">
+    <div role="tabpanel" id="insp-panel-node" aria-labelledby="insp-tab-node" class="body">
       @if (node(); as n) {
-        <header class="panel__head">
+        <header class="head">
           <div>
             <h2>{{ profile()?.name ?? ('agents.kinds.' + n.kind | transloco) }}</h2>
-            <p class="muted mono">{{ n.id }} · {{ 'agents.kinds.' + n.kind | transloco }}</p>
+            <p class="mono">{{ n.id }} · {{ 'agents.kinds.' + n.kind | transloco }}</p>
           </div>
-          <button type="button" class="btn btn--danger" (click)="removeNode.emit(n.id)">
+          <button type="button" class="saio-button saio-button--small remove" (click)="removeNode.emit(n.id)">
             {{ 'agents.inspector.remove' | transloco }}
           </button>
         </header>
-
-        @if (nodeIssues().length > 0) {
-          <ul class="problems" [attr.aria-label]="'agents.inspector.problems' | transloco">
-            @for (issue of nodeIssues(); track $index) {
-              <li [class]="'problem problem--' + issue.severity">
-                <span class="problem__tag">{{ 'agents.canvas.severity.' + issue.severity | transloco }}</span>
-                {{ 'agents.issues.' + issue.code | transloco: issue.params }}
-              </li>
-            }
-          </ul>
-        }
 
         @if (n.kind === 'agent') {
           <div class="field">
@@ -67,17 +56,17 @@
               <div class="field">
                 <label for="insp-min">{{ 'agents.inspector.spawn.min' | transloco }}</label>
                 <div class="stepper">
-                  <button type="button" class="btn" [attr.aria-label]="'agents.inspector.spawn.minLess' | transloco" (click)="step(n, 'min_instances', -1)" [disabled]="n.spawn.min_instances <= 1">−</button>
+                  <button type="button" class="saio-button" [attr.aria-label]="'agents.inspector.spawn.minLess' | transloco" (click)="step(n, 'min_instances', -1)" [disabled]="n.spawn.min_instances <= 1">−</button>
                   <input id="insp-min" class="control" type="number" min="1" [value]="n.spawn.min_instances" (change)="setSpawn(n, 'min_instances', num($event, n.spawn.min_instances))" />
-                  <button type="button" class="btn" [attr.aria-label]="'agents.inspector.spawn.minMore' | transloco" (click)="step(n, 'min_instances', 1)">+</button>
+                  <button type="button" class="saio-button" [attr.aria-label]="'agents.inspector.spawn.minMore' | transloco" (click)="step(n, 'min_instances', 1)">+</button>
                 </div>
               </div>
               <div class="field">
                 <label for="insp-max">{{ 'agents.inspector.spawn.max' | transloco }}</label>
                 <div class="stepper">
-                  <button type="button" class="btn" [attr.aria-label]="'agents.inspector.spawn.maxLess' | transloco" (click)="step(n, 'max_instances', -1)" [disabled]="n.spawn.max_instances <= 1">−</button>
+                  <button type="button" class="saio-button" [attr.aria-label]="'agents.inspector.spawn.maxLess' | transloco" (click)="step(n, 'max_instances', -1)" [disabled]="n.spawn.max_instances <= 1">−</button>
                   <input id="insp-max" class="control" type="number" min="1" [value]="n.spawn.max_instances" (change)="setSpawn(n, 'max_instances', num($event, n.spawn.max_instances))" />
-                  <button type="button" class="btn" [attr.aria-label]="'agents.inspector.spawn.maxMore' | transloco" (click)="step(n, 'max_instances', 1)">+</button>
+                  <button type="button" class="saio-button" [attr.aria-label]="'agents.inspector.spawn.maxMore' | transloco" (click)="step(n, 'max_instances', 1)">+</button>
                 </div>
               </div>
               <div class="field">
@@ -88,19 +77,6 @@
             <p class="help">
               {{ 'agents.inspector.spawn.limits' | transloco: { profile: profile()?.limits?.max_instances ?? 0, project: projectCap, flow: flow().settings.max_concurrency } }}
             </p>
-            <div class="preview" aria-live="polite">
-              <span class="preview__label">{{ 'agents.inspector.spawn.preview' | transloco }}</span>
-              @if (multiplied()) {
-                <ul class="chips">
-                  @for (l of spawnPreview(); track l) {
-                    <li class="chip">{{ 'agents.canvas.instanceName' | transloco: { title: profile()?.name ?? n.id, letter: l } }}</li>
-                  }
-                </ul>
-                <span class="badge badge--multi">{{ 'agents.canvas.parallel' | transloco: { count: n.spawn.max_instances } }}</span>
-              } @else {
-                <span class="muted">{{ 'agents.inspector.spawn.single' | transloco }}</span>
-              }
-            </div>
           </fieldset>
         }
 
@@ -147,13 +123,13 @@
               </p>
               @if (n.write_override) {
                 <p class="note">{{ 'agents.inspector.permissions.overridden' | transloco }}</p>
-                <button type="button" class="btn" (click)="revokeOverride(n)">{{ 'agents.inspector.permissions.revoke' | transloco }}</button>
+                <button type="button" class="saio-button" (click)="revokeOverride(n)">{{ 'agents.inspector.permissions.revoke' | transloco }}</button>
               } @else {
                 <div class="field">
                   <label for="insp-override">{{ 'agents.inspector.permissions.confirmLabel' | transloco: { word: overrideWord } }}</label>
                   <div class="inline">
                     <input id="insp-override" class="control mono" type="text" autocomplete="off" [value]="confirmText()" (input)="confirmText.set(text($event))" />
-                    <button type="button" class="btn" [disabled]="!canOverride()" (click)="confirmOverride(n)">
+                    <button type="button" class="saio-button" [disabled]="!canOverride()" (click)="confirmOverride(n)">
                       {{ 'agents.inspector.permissions.unlock' | transloco }}
                     </button>
                   </div>
@@ -189,97 +165,13 @@
             <p class="help">{{ 'agents.inspector.decision.help' | transloco }}</p>
           </div>
         }
-
-        <fieldset class="group">
-          <legend>{{ 'agents.inspector.connections.heading' | transloco }}</legend>
-          <h3>{{ 'agents.inspector.connections.waitsFor' | transloco }}</h3>
-          <ul class="list">
-            @for (id of incoming(); track id) {
-              <li>
-                <span class="mono">{{ id }}</span>
-                <span class="list__actions">
-                  <button type="button" class="btn btn--small" (click)="insertOn.emit({ from: id, to: n.id, rework: false })">
-                    {{ 'agents.inspector.connections.insert' | transloco }}
-                  </button>
-                  <button type="button" class="btn btn--small btn--danger" [attr.aria-label]="'agents.inspector.connections.removeFrom' | transloco: { id: id }" (click)="disconnect.emit({ from: id, to: n.id, rework: false })">×</button>
-                </span>
-              </li>
-            } @empty {
-              <li class="muted">{{ 'agents.inspector.connections.none' | transloco }}</li>
-            }
-          </ul>
-          <h3>{{ 'agents.inspector.connections.then' | transloco }}</h3>
-          <ul class="list">
-            @for (id of outgoing(); track id) {
-              <li>
-                <span class="mono">{{ id }}</span>
-                <span class="list__actions">
-                  <button type="button" class="btn btn--small" (click)="insertOn.emit({ from: n.id, to: id, rework: false })">
-                    {{ 'agents.inspector.connections.insert' | transloco }}
-                  </button>
-                  <button type="button" class="btn btn--small btn--danger" [attr.aria-label]="'agents.inspector.connections.removeTo' | transloco: { id: id }" (click)="disconnect.emit({ from: n.id, to: id, rework: false })">×</button>
-                </span>
-              </li>
-            } @empty {
-              <li class="muted">{{ 'agents.inspector.connections.none' | transloco }}</li>
-            }
-          </ul>
-          <h3>{{ 'agents.inspector.connections.rework' | transloco }}</h3>
-          <ul class="list">
-            @for (edge of rework(); track edge.from + edge.to) {
-              <li>
-                <span class="mono">{{ edge.from }} → {{ edge.to }}</span>
-                <span class="list__actions">
-                  <label class="inline-label">
-                    <span class="sr-only">{{ 'agents.inspector.connections.maxLoops' | transloco }}</span>
-                    <input class="control control--narrow" type="number" min="1" [max]="flow().settings.max_rework_loops" [value]="edge.max_loops" (change)="setReworkLoops.emit({ from: edge.from, to: edge.to, max_loops: num($event, edge.max_loops) })" />
-                  </label>
-                  <button type="button" class="btn btn--small btn--danger" [attr.aria-label]="'agents.inspector.connections.removeRework' | transloco: { from: edge.from, to: edge.to }" (click)="disconnect.emit({ from: edge.from, to: edge.to, rework: true })">×</button>
-                </span>
-              </li>
-            } @empty {
-              <li class="muted">{{ 'agents.inspector.connections.none' | transloco }}</li>
-            }
-          </ul>
-          <div class="field">
-            <label for="insp-connect">{{ 'agents.inspector.connections.connectTo' | transloco }}</label>
-            <div class="inline">
-              <select id="insp-connect" class="control" [value]="connectTarget()" (change)="connectTarget.set(text($event))">
-                <option value="">{{ 'agents.inspector.connections.choose' | transloco }}</option>
-                @for (other of connectOptions(); track other.id) {
-                  <option [value]="other.id">{{ other.id }}</option>
-                }
-              </select>
-              <button type="button" class="btn" [disabled]="!connectTarget()" (click)="addConnection(n, false)">
-                {{ 'agents.inspector.connections.connect' | transloco }}
-              </button>
-              <button type="button" class="btn" [disabled]="!connectTarget()" (click)="addConnection(n, true)">
-                {{ 'agents.inspector.connections.addRework' | transloco }}
-              </button>
-            </div>
-          </div>
-          <div class="inline">
-            <button type="button" class="btn" (click)="move.emit({ id: n.id, direction: -1 })">{{ 'agents.inspector.connections.moveUp' | transloco }}</button>
-            <button type="button" class="btn" (click)="move.emit({ id: n.id, direction: 1 })">{{ 'agents.inspector.connections.moveDown' | transloco }}</button>
-          </div>
-        </fieldset>
       } @else {
-        <p class="empty">{{ 'agents.inspector.nothingSelected' | transloco }}</p>
+        <p class="muted">{{ 'agents.inspector.nothingSelected' | transloco }}</p>
       }
     </div>
   } @else {
-    <div role="tabpanel" id="insp-panel-flow" aria-labelledby="insp-tab-flow" class="panel">
+    <div role="tabpanel" id="insp-panel-flow" aria-labelledby="insp-tab-flow" class="body">
       @let f = flow();
-      @if (flowIssues().length > 0) {
-        <ul class="problems" [attr.aria-label]="'agents.inspector.problems' | transloco">
-          @for (issue of flowIssues(); track $index) {
-            <li [class]="'problem problem--' + issue.severity">
-              <span class="problem__tag">{{ 'agents.canvas.severity.' + issue.severity | transloco }}</span>
-              {{ 'agents.issues.' + issue.code | transloco: issue.params }}
-            </li>
-          }
-        </ul>
-      }
       <div class="field">
         <label for="flow-name">{{ 'agents.inspector.flow.name' | transloco }}</label>
         <input id="flow-name" class="control" type="text" maxlength="80" [value]="f.name" (change)="patchFlow.emit({ name: text($event) })" />
@@ -303,7 +195,7 @@
           <div class="field">
             <label for="flow-loops">
               {{ 'agents.inspector.flow.maxLoops' | transloco }}
-              <span class="muted">{{ 'agents.form.required' | transloco }}</span>
+              <span class="help">{{ 'agents.form.required' | transloco }}</span>
             </label>
             <input id="flow-loops" class="control" type="number" min="1" max="10" aria-describedby="flow-loops-help" [value]="f.settings.max_rework_loops" (change)="patchSettings(f.settings, { max_rework_loops: num($event, f.settings.max_rework_loops) })" />
             <p id="flow-loops-help" class="help">{{ 'agents.inspector.flow.maxLoopsHelp' | transloco }}</p>

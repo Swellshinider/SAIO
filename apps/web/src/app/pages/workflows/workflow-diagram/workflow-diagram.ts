@@ -19,6 +19,7 @@ import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
 import { AgentRun, WorkflowNode, WorkflowNodeStatus } from '../../../core/models';
 import { ContextLevel, contextLevel, contextPercent, isCostReported } from '../context-usage';
 import { L, PlacedNode, dependentsOf, layoutDiagram } from '../diagram-layout';
+import { nodeTone } from '../state-tone';
 
 type ViewMode = 'diagram' | 'list';
 
@@ -91,6 +92,7 @@ export class WorkflowDiagram {
 
   protected readonly geometry = L;
   protected readonly statuses = STATUSES;
+  protected readonly tone = nodeTone;
   protected readonly legendTypes = Object.keys(TYPE_ICONS);
   protected readonly typeIcon = (type: string) => TYPE_ICONS[type] ?? 'agent';
 

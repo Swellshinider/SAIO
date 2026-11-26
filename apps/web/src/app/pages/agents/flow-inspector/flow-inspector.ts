@@ -1,6 +1,5 @@
 import { Component, computed, input, output, signal } from '@angular/core';
 import { TranslocoPipe } from '@jsverse/transloco';
-import { FlowIssue } from '../../../core/flow/flow-validation';
 import {
   AgentProfile,
   FAILURE_ACTIONS,
@@ -15,8 +14,7 @@ import {
   SpawnPolicy,
   WorkflowDefinitionInput,
 } from '../../../core/models';
-import { instanceLetter, isMultiplied, permissionSummary, profileOf } from '../agents-util';
-import { EdgeRef } from '../flow-types';
+import { permissionSummary, profileOf } from '../agents-util';
 
 type Tab = 'node' | 'flow';
 
@@ -40,35 +38,25 @@ export class FlowInspector {
   readonly flow = input.required<WorkflowDefinitionInput>();
   readonly profiles = input.required<AgentProfile[]>();
   readonly selectedId = input<string | null>(null);
-  readonly issues = input<FlowIssue[]>([]);
 
   readonly patchNode = output<{ id: string; patch: Partial<Omit<FlowNode, 'id'>> }>();
   readonly patchFlow = output<Partial<WorkflowDefinitionInput>>();
-  readonly connectNodes = output<{ from: string; to: string; rework: boolean }>();
-  readonly disconnect = output<EdgeRef>();
-  readonly insertOn = output<EdgeRef>();
-  readonly move = output<{ id: string; direction: -1 | 1 }>();
   readonly removeNode = output<string>();
-  readonly setReworkLoops = output<{ from: string; to: string; max_loops: number }>();
 
   protected readonly tab = signal<Tab>('node');
   protected readonly confirmText = signal('');
-  protected readonly connectTarget = signal('');
 
   protected readonly policies = SPAWN_POLICIES;
   protected readonly failureActions = FAILURE_ACTIONS;
   protected readonly modes = FLOW_MODES;
   protected readonly projectCap = PROJECT_CONCURRENCY_CAP;
   protected readonly overrideWord = OVERRIDE_WORD;
-  protected readonly letter = instanceLetter;
 
   protected readonly node = computed(() => this.flow().nodes.find((n) => n.id === this.selectedId()) ?? null);
   protected readonly profile = computed(() => {
     const node = this.node();
     return node ? profileOf(node, this.profiles()) : null;
   });
-  protected readonly nodeIssues = computed(() => this.issues().filter((i) => i.node_id === this.selectedId()));
-  protected readonly flowIssues = computed(() => this.issues().filter((i) => i.node_id === null));
 
   protected readonly readOnlyRole = computed(() => {
     const role = this.profile()?.role;
@@ -79,26 +67,6 @@ export class FlowInspector {
     const profile = this.profile();
     return profile ? permissionSummary(profile.permissions) : null;
   });
-
-  protected readonly spawnPreview = computed(() => {
-    const node = this.node();
-    return node ? Array.from({ length: node.spawn.max_instances }, (_, i) => instanceLetter(i)) : [];
-  });
-  protected readonly multiplied = computed(() => {
-    const node = this.node();
-    return !!node && isMultiplied(node);
-  });
-
-  protected readonly incoming = computed(() => this.node()?.depends_on ?? []);
-  protected readonly outgoing = computed(() => {
-    const id = this.selectedId();
-    return this.flow().nodes.filter((n) => n.depends_on.includes(id ?? '')).map((n) => n.id);
-  });
-  protected readonly rework = computed(() => {
-    const id = this.selectedId();
-    return this.flow().rework_edges.filter((e) => e.from === id || e.to === id);
-  });
-  protected readonly connectOptions = computed(() => this.flow().nodes.filter((n) => n.id !== this.selectedId()));
 
   protected readonly canOverride = computed(() => this.confirmText().trim() === OVERRIDE_WORD);
 
@@ -185,13 +153,6 @@ export class FlowInspector {
 
   protected setOptions(node: FlowNode, text: string): void {
     this.patchNode.emit({ id: node.id, patch: { config: { ...node.config, options: lines(text) } } });
-  }
-
-  protected addConnection(node: FlowNode, rework: boolean): void {
-    const target = this.connectTarget();
-    if (!target) return;
-    // A forward edge goes from the node to the target; a rework edge goes back to an earlier node.
-    this.connectNodes.emit({ from: node.id, to: target, rework });
   }
 
   // ---- flow ----

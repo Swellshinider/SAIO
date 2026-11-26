@@ -41,7 +41,6 @@ describe('Agent form', () => {
   it('requires a name, a model and an output schema before creating', async () => {
     const fixture = setup('solo');
     await until(fixture, () => expect(button(fixture, 'Create agent')).toBeTruthy());
-    expect(text(fixture)).toContain('Simulation');
     button(fixture, 'Create agent').click();
     await until(fixture, () => expect(root(fixture).querySelector('#agent-name-error')?.getAttribute('role')).toBe('alert'));
     expect(field(fixture, 'name').getAttribute('aria-invalid')).toBe('true');

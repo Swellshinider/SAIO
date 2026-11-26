@@ -4,7 +4,7 @@ import { Component, ResourceStatus, computed, inject, input, resource, signal } 
 import { toSignal } from '@angular/core/rxjs-interop';
 import { Router, RouterLink } from '@angular/router';
 import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
-import { AgentProfile, Model, PROVIDER_AUTH_METHODS, PROVIDER_STATUSES, Provider, asApiError } from '../../core/models';
+import { AgentProfile, Model, Provider, asApiError } from '../../core/models';
 import { SaioApi } from '../../core/saio-api';
 import { ProviderDetail } from './provider-detail/provider-detail';
 import {
@@ -13,9 +13,6 @@ import {
   billing,
   formatDate,
   formatDateTime,
-  resultIcon,
-  resultTone,
-  statusIcon,
   statusTone,
 } from './provider-view';
 
@@ -24,9 +21,6 @@ type Tab = 'connections' | 'models';
 
 /** Resource statuses that hold a value (a reload keeps showing the previous one). */
 const LOADED: readonly ResourceStatus[] = ['resolved', 'reloading', 'local'];
-
-/** Agent profiles listed on a card before the rest collapse into "+N more". */
-const SHOWN_AGENTS = 3;
 
 const TABS: readonly Tab[] = ['connections', 'models'];
 const CAPABILITIES = [
@@ -55,18 +49,11 @@ export class Providers {
   private readonly transloco = inject(TranslocoService);
   private readonly lang = toSignal(this.transloco.langChanges$);
 
-  protected readonly simulated = this.api.simulation !== null;
-  protected readonly icons = ICONS;
   protected readonly tabs = TABS;
   protected readonly capabilities = CAPABILITIES;
   protected readonly statusTone = statusTone;
-  protected readonly statusIcon = statusIcon;
-  protected readonly resultTone = resultTone;
-  protected readonly resultIcon = resultIcon;
   protected readonly modelAvailability = MODEL_AVAILABILITY;
   protected readonly billing = billing;
-  protected readonly statuses = PROVIDER_STATUSES;
-  protected readonly authMethods = PROVIDER_AUTH_METHODS;
 
   private readonly providers = resource({ params: () => this.projectId(), loader: ({ params }) => this.api.listProviders(params) });
   private readonly models = resource({ params: () => this.projectId(), loader: ({ params }) => this.api.listModels(params) });
@@ -107,14 +94,6 @@ export class Providers {
   /** Agent profiles that run on this connection: they name it in their model policy. */
   protected usedBy(provider: Provider): AgentProfile[] {
     return this.profiles().filter((a) => a.model_policy.provider === provider.name);
-  }
-
-  protected shown(provider: Provider): AgentProfile[] {
-    return this.usedBy(provider).slice(0, SHOWN_AGENTS);
-  }
-
-  protected hidden(provider: Provider): AgentProfile[] {
-    return this.usedBy(provider).slice(SHOWN_AGENTS);
   }
 
   /** The key of the singular or plural form of a counted noun. */

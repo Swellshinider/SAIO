@@ -26,11 +26,8 @@
       <header>
         <h1>{{ (editing() ? 'tasks.form.editTitle' : 'tasks.form.newTitle') | transloco }}</h1>
       </header>
-      @if (simulated) {
-        <p class="notice">{{ 'tasks.simulationNotice' | transloco }}</p>
-      }
       @if (external()) {
-        <p class="note" role="note">
+        <p class="help" role="note">
           {{ 'tasks.form.externalNote' | transloco: { source: 'tasks.sources.' + source() | transloco } }}
         </p>
       }
@@ -48,7 +45,7 @@
             [attr.aria-describedby]="titleInvalid() ? 'task-title-error' : null"
           />
           @if (titleInvalid()) {
-            <p id="task-title-error" class="field__error" role="alert">
+            <p id="task-title-error" class="error" role="alert">
               {{ 'tasks.form.titleRequired' | transloco }}
             </p>
           }
@@ -68,7 +65,7 @@
             formControlName="acceptance"
             aria-describedby="task-acceptance-help"
           ></textarea>
-          <p id="task-acceptance-help" class="field__help">{{ 'tasks.form.acceptanceHelp' | transloco }}</p>
+          <p id="task-acceptance-help" class="help">{{ 'tasks.form.acceptanceHelp' | transloco }}</p>
         </div>
 
         <div class="field">
@@ -89,7 +86,7 @@
             formControlName="labels"
             aria-describedby="task-labels-help"
           />
-          <p id="task-labels-help" class="field__help">{{ 'tasks.form.labelsHelp' | transloco }}</p>
+          <p id="task-labels-help" class="help">{{ 'tasks.form.labelsHelp' | transloco }}</p>
         </div>
 
         @if (actionError(); as error) {

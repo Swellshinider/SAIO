@@ -1,21 +1,16 @@
-<aside #panel class="panel card" aria-labelledby="agent-details-heading">
+<aside #panel class="panel" aria-labelledby="agent-details-heading">
   <h2 id="agent-details-heading">{{ 'workflows.agent.heading' | transloco }}</h2>
 
   @if (node(); as n) {
     <div class="head">
       <div class="head__title">
         <p class="head__id">
-          <svg class="ic" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+          <svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
             <path [attr.d]="typeIcon(n.node_type)" />
           </svg>
           <code>{{ n.id }}</code>
         </p>
-        <span class="badge badge--{{ n.status }}">
-          <svg class="ic" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-            <path [attr.d]="statusIcons[n.status]" />
-          </svg>
-          {{ 'workflows.nodeStatus.' + n.status | transloco }}
-        </span>
+        <span class="badge badge--{{ tone(n.status) }}">{{ 'workflows.nodeStatus.' + n.status | transloco }}</span>
       </div>
       <p class="muted">
         {{ 'workflows.agent.role' | transloco }}
@@ -30,7 +25,7 @@
       </p>
       <p class="summary">{{ n.summary }}</p>
       <div>
-        <button type="button" class="saio-button action" (click)="cleared.emit()">
+        <button type="button" class="saio-button saio-button--small" (click)="cleared.emit()">
           {{ 'workflows.agent.clear' | transloco }}
         </button>
       </div>
@@ -38,7 +33,7 @@
 
     @if (failure(); as f) {
       <section class="sec sec--flush" aria-labelledby="agent-failure-heading">
-        <div class="alert">
+        <div class="callout callout--warning">
           <h3 id="agent-failure-heading">{{ 'workflows.agent.failure.title' | transloco }}</h3>
           <dl class="kv">
             <dt>{{ 'workflows.agent.failure.category' | transloco }}</dt>
@@ -58,7 +53,7 @@
 
     @if (blockedBy(); as blocker) {
       <section class="sec sec--flush" aria-labelledby="agent-blocked-heading">
-        <div class="alert">
+        <div class="callout callout--danger">
           <h3 id="agent-blocked-heading">{{ 'workflows.agent.blocked.title' | transloco }}</h3>
           <p>{{ 'workflows.agent.blocked.body' | transloco: { node: blocker } }}</p>
         </div>
@@ -93,18 +88,13 @@
         <section class="sec" aria-labelledby="agent-context-heading">
           <h3 id="agent-context-heading">{{ 'workflows.agent.context.title' | transloco }}</h3>
           <dl class="kv">
-            <dt>{{ 'workflows.agent.context.window' | transloco }}</dt>
-            <dd>{{ 'workflows.agent.context.tokens' | transloco: { value: formatNumber(r.context_window) } }}</dd>
             <dt>{{ 'workflows.agent.context.used' | transloco }}</dt>
             <dd>{{ 'workflows.agent.context.tokens' | transloco: { value: formatNumber(r.context_used) } }}</dd>
-            <dt>{{ 'workflows.agent.context.remaining' | transloco }}</dt>
-            <dd>{{ 'workflows.agent.context.tokens' | transloco: { value: formatNumber(c.remaining) } }}</dd>
+            <dt>{{ 'workflows.agent.context.window' | transloco }}</dt>
+            <dd>{{ 'workflows.agent.context.tokens' | transloco: { value: formatNumber(r.context_window) } }}</dd>
           </dl>
           <div>
-            <span class="badge badge--{{ c.level }}">
-              <svg class="ic" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-                <path [attr.d]="levelIcons[c.level]" />
-              </svg>
+            <span class="badge badge--{{ levelTone(c.level) }}">
               {{ 'workflows.agent.level.' + c.level | transloco: { percent: c.percent } }}
             </span>
           </div>
@@ -131,10 +121,6 @@
             <b class="seg__tick seg__tick--70"></b>
             <b class="seg__tick seg__tick--90"></b>
           </div>
-          <div class="ticks" aria-hidden="true">
-            <span class="ticks__70">70%</span>
-            <span class="ticks__90">90%</span>
-          </div>
           <ul class="legend legend--{{ c.level }}">
             @for (s of c.segments; track s.key) {
               <li>
@@ -147,100 +133,15 @@
         </section>
       }
 
-      @if (usage(); as u) {
-        <section class="sec" aria-labelledby="agent-tokens-heading">
-          <h3 id="agent-tokens-heading">{{ 'workflows.agent.tokens.title' | transloco }}</h3>
-          <dl class="kv">
-            <dt>{{ 'workflows.agent.tokens.input' | transloco }}</dt>
-            <dd>{{ formatNumber(r.input_tokens) }}</dd>
-            <dt>{{ 'workflows.agent.tokens.output' | transloco }}</dt>
-            <dd>{{ formatNumber(r.output_tokens) }}</dd>
-            <dt>{{ 'workflows.agent.tokens.cached' | transloco }}</dt>
-            <dd>{{ formatNumber(r.cached_tokens) }}</dd>
-            <dt>{{ 'workflows.agent.tokens.total' | transloco }}</dt>
-            <dd>
-              <strong>{{ formatNumber(u.total) }}</strong>
-            </dd>
-          </dl>
-
-          <div class="cost" data-testid="cost">
-            @if (u.costReported) {
-              <dl class="kv">
-                <dt>{{ 'workflows.agent.tokens.estimated' | transloco }}</dt>
-                <dd>
-                  {{
-                    r.estimated_cost_usd === null
-                      ? ('workflows.agent.tokens.unavailable' | transloco)
-                      : formatMoney(r.estimated_cost_usd)
-                  }}
-                </dd>
-                <dt>
-                  {{
-                    (r.status === 'running' ? 'workflows.agent.tokens.actualSoFar' : 'workflows.agent.tokens.actual')
-                      | transloco
-                  }}
-                </dt>
-                <dd>
-                  {{
-                    r.cost_usd === null
-                      ? ('workflows.agent.tokens.unavailable' | transloco)
-                      : formatMoney(r.cost_usd)
-                  }}
-                </dd>
-              </dl>
-            } @else {
-              <p class="cost__na">{{ 'workflows.agent.tokens.notReported' | transloco }}</p>
-            }
-          </div>
-
-          <div class="share">
-            <div class="share__row">
-              <span>{{ 'workflows.agent.tokens.tokenShare' | transloco }}</span>
-              <span class="num">
-                {{
-                  'workflows.agent.tokens.shareOf'
-                    | transloco: { percent: formatPercent(u.tokenShare), max: formatNumber(budget().max_total_tokens) }
-                }}
-              </span>
-            </div>
-            <div class="meter" aria-hidden="true"><i [style.width.%]="barWidth(u.tokenShare)"></i></div>
-          </div>
-          @if (u.costReported) {
-            <div class="share">
-              <div class="share__row">
-                <span>{{ 'workflows.agent.tokens.costShare' | transloco }}</span>
-                <span class="num">
-                  @if (r.cost_usd === null) {
-                    {{ 'workflows.agent.tokens.unavailable' | transloco }}
-                  } @else {
-                    {{
-                      'workflows.agent.tokens.shareOf'
-                        | transloco: { percent: formatPercent(u.costShare), max: formatMoney(budget().max_cost_usd) }
-                    }}
-                  }
-                </span>
-              </div>
-              <div class="meter" aria-hidden="true"><i [style.width.%]="barWidth(u.costShare)"></i></div>
-            </div>
-          }
-        </section>
-      }
-
       <section class="sec" aria-labelledby="agent-timing-heading">
         <h3 id="agent-timing-heading">{{ 'workflows.agent.timing.title' | transloco }}</h3>
         <dl class="kv">
-          <dt>{{ 'workflows.agent.timing.queued' | transloco }}</dt>
-          <dd>{{ formatDate(r.queued_at) }}</dd>
           <dt>{{ 'workflows.agent.timing.started' | transloco }}</dt>
           <dd>{{ formatDate(r.started_at) }}</dd>
-          <dt>{{ 'workflows.agent.timing.finished' | transloco }}</dt>
-          <dd>
-            @if (r.finished_at; as finished) {
-              {{ formatDate(finished) }}
-            } @else {
-              {{ 'workflows.agent.timing.runningSince' | transloco: { time: formatDate(r.started_at) } }}
-            }
-          </dd>
+          @if (r.finished_at; as finished) {
+            <dt>{{ 'workflows.agent.timing.finished' | transloco }}</dt>
+            <dd>{{ formatDate(finished) }}</dd>
+          }
           @if (duration(); as d) {
             <dt>{{ 'workflows.agent.timing.duration' | transloco }}</dt>
             <dd>{{ d }}</dd>
@@ -329,55 +230,27 @@
       </section>
     }
 
-    <section class="sec" aria-labelledby="agent-deps-heading">
-      <h3 id="agent-deps-heading">{{ 'workflows.agent.deps.title' | transloco }}</h3>
-      <div>
-        <p class="muted">{{ 'workflows.agent.deps.dependsOn' | transloco }}</p>
-        <div class="chips">
-          @for (c of dependsOn(); track c.id) {
-            <button
-              type="button"
-              class="chip"
-              [attr.aria-label]="
-                'workflows.agent.deps.select'
-                  | transloco: { id: c.id, status: ('workflows.nodeStatus.' + c.status | transloco) }
-              "
-              (click)="selectNode.emit(c.id)"
-            >
-              <svg class="ic" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-                <path [attr.d]="statusIcons[c.status]" />
-              </svg>
-              {{ c.id }}
-            </button>
-          } @empty {
-            <span class="muted">{{ 'workflows.agent.deps.noneEntry' | transloco }}</span>
-          }
-        </div>
-      </div>
-      <div>
-        <p class="muted">{{ 'workflows.agent.deps.unblocks' | transloco }}</p>
-        <div class="chips">
-          @for (c of unblocks(); track c.id) {
-            <button
-              type="button"
-              class="chip"
-              [attr.aria-label]="
-                'workflows.agent.deps.select'
-                  | transloco: { id: c.id, status: ('workflows.nodeStatus.' + c.status | transloco) }
-              "
-              (click)="selectNode.emit(c.id)"
-            >
-              <svg class="ic" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-                <path [attr.d]="statusIcons[c.status]" />
-              </svg>
-              {{ c.id }}
-            </button>
-          } @empty {
-            <span class="muted">{{ 'workflows.agent.deps.noneFinal' | transloco }}</span>
-          }
-        </div>
-      </div>
-    </section>
+    @if (dependsOn().length > 0 || unblocks().length > 0) {
+      <section class="sec" aria-labelledby="agent-deps-heading">
+        <h3 id="agent-deps-heading">{{ 'workflows.agent.deps.title' | transloco }}</h3>
+        @if (dependsOn().length > 0) {
+          <div>
+            <p class="muted">{{ 'workflows.agent.deps.dependsOn' | transloco }}</p>
+            <div class="chips">
+              <ng-container *ngTemplateOutlet="dep; context: { $implicit: dependsOn() }" />
+            </div>
+          </div>
+        }
+        @if (unblocks().length > 0) {
+          <div>
+            <p class="muted">{{ 'workflows.agent.deps.unblocks' | transloco }}</p>
+            <div class="chips">
+              <ng-container *ngTemplateOutlet="dep; context: { $implicit: unblocks() }" />
+            </div>
+          </div>
+        }
+      </section>
+    }
   } @else {
     <div class="empty">
       <p>
@@ -388,3 +261,18 @@
     </div>
   }
 </aside>
+
+<ng-template #dep let-items>
+  @for (c of items; track c.id) {
+    <button
+      type="button"
+      class="chip chip--action"
+      [attr.aria-label]="
+        'workflows.agent.deps.select' | transloco: { id: c.id, status: ('workflows.nodeStatus.' + c.status | transloco) }
+      "
+      (click)="selectNode.emit(c.id)"
+    >
+      <span class="badge badge--{{ tone(c.status) }}">{{ c.id }}</span>
+    </button>
+  }
+</ng-template>

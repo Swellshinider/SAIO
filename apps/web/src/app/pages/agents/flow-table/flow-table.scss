@@ -5,57 +5,44 @@
 .wrap {
   overflow-x: auto;
   border: 1px solid var(--saio-border);
-  border-radius: var(--saio-radius);
+  border-radius: var(--saio-radius-lg);
   background: var(--saio-surface);
 }
 
 .table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: var(--saio-text-sm);
-
   caption {
     padding: var(--saio-space-3) var(--saio-space-4);
     color: var(--saio-text-muted);
     text-align: start;
   }
 
-  th,
-  td {
-    padding: var(--saio-space-2) var(--saio-space-3);
-    border-bottom: 1px solid var(--saio-border);
-    text-align: start;
-    vertical-align: middle;
-  }
-
   th {
-    color: var(--saio-text-muted);
-    font-weight: 600;
     white-space: nowrap;
   }
 
   tr.selected {
-    background: color-mix(in srgb, var(--saio-primary) 9%, var(--saio-surface));
+    background: var(--saio-raised);
   }
 }
 
-.muted {
+.help {
+  display: inline;
   margin-inline-start: var(--saio-space-1);
-  color: var(--saio-text-muted);
 }
 
 .link {
   padding: 0;
   border: 0;
   background: none;
-  color: var(--saio-primary);
+  color: var(--saio-text);
   font: inherit;
   font-family: var(--saio-font-mono);
   text-decoration: underline;
+  text-underline-offset: 0.2em;
   cursor: pointer;
 }
 
-@media (max-width: 719px) {
+@media (max-width: 44.99rem) {
   .table {
     thead {
       position: absolute;
@@ -72,7 +59,7 @@
       display: flex;
       justify-content: space-between;
       gap: var(--saio-space-3);
-      padding: 3px 0;
+      padding: var(--saio-space-1) 0;
       border: 0;
       text-align: end;
 

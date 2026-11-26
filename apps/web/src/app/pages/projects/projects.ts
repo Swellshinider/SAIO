@@ -19,8 +19,6 @@ const LOADED: readonly ResourceStatus[] = ['resolved', 'reloading', 'local'];
 export class Projects {
   private readonly api = inject(SaioApi);
 
-  protected readonly simulated = this.api.simulation !== null;
-
   private readonly projects = resource({ loader: () => this.api.listProjects() });
 
   protected readonly state = computed<ViewState>(() => {

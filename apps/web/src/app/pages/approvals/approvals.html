@@ -17,10 +17,10 @@
       <article class="card" [attr.aria-labelledby]="'approval-title-' + approval.id">
         <header class="card__header">
           <h3 [id]="'approval-title-' + approval.id">{{ 'approvals.operations.' + approval.operation | transloco }}</h3>
-          <span class="badge badge--{{ approval.risk_level }}">
+          <span class="badge badge--{{ riskTone[approval.risk_level] }}">
             {{ 'approvals.risk.' + approval.risk_level | transloco }}
           </span>
-          <span class="badge badge--{{ approval.status }}">
+          <span class="badge badge--{{ statusTone[approval.status] }}">
             {{ 'approvals.status.' + approval.status | transloco }}
           </span>
         </header>
@@ -56,9 +56,9 @@
 
         @if (approval.status === 'pending' && !finished()) {
           @if (denyingId() === approval.id) {
-            <div class="card__deny">
+            <div class="card__deny field">
               <label [for]="'reason-' + approval.id">{{ 'approvals.reasonLabel' | transloco }}</label>
-              <textarea #reason [id]="'reason-' + approval.id" rows="2" [disabled]="busy()"></textarea>
+              <textarea #reason class="control" [id]="'reason-' + approval.id" rows="2" [disabled]="busy()"></textarea>
               <div class="card__actions">
                 <button type="button" class="saio-button" [disabled]="busy()" (click)="decide(approval, 'deny', reason.value)">
                   {{ 'approvals.actions.confirmDeny' | transloco }}
@@ -94,10 +94,10 @@
       <p class="approvals__none">{{ 'approvals.nonePending' | transloco }}</p>
     }
     @if (simulated && outcome(); as result) {
-      <p class="card__simulated" role="status">{{ 'approvals.simulated.' + result | transloco }}</p>
+      <p class="help" role="status">{{ 'approvals.simulated.' + result | transloco }}</p>
     }
     @if (actionError(); as failure) {
-      <p class="card__error" role="alert">
+      <p class="error" role="alert">
         {{ 'errors.' + failure.code | transloco }}
         {{ 'errors.reference' | transloco: { id: failure.correlation_id } }}
       </p>

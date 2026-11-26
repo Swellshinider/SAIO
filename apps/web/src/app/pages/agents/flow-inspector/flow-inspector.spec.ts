@@ -10,7 +10,6 @@ interface Harness {
   flow: WorkflowDefinitionInput;
   nodePatches: { id: string; patch: Partial<FlowNode> }[];
   flowPatches: Partial<WorkflowDefinitionInput>[];
-  connections: { from: string; to: string; rework: boolean }[];
 }
 
 async function setup(selectedId: string | null): Promise<Harness> {
@@ -24,10 +23,9 @@ async function setup(selectedId: string | null): Promise<Harness> {
   fixture.componentRef.setInput('flow', definition);
   fixture.componentRef.setInput('profiles', profiles);
   fixture.componentRef.setInput('selectedId', selectedId);
-  const harness: Harness = { fixture, flow: definition, nodePatches: [], flowPatches: [], connections: [] };
+  const harness: Harness = { fixture, flow: definition, nodePatches: [], flowPatches: [] };
   fixture.componentInstance.patchNode.subscribe((p) => harness.nodePatches.push(p));
   fixture.componentInstance.patchFlow.subscribe((p) => harness.flowPatches.push(p));
-  fixture.componentInstance.connectNodes.subscribe((c) => harness.connections.push(c));
   fixture.detectChanges();
   return harness;
 }
@@ -47,12 +45,9 @@ describe('Flow inspector', () => {
     expect(text(fixture)).toContain('Select a step on the diagram to edit it.');
   });
 
-  it('shows the spawn settings of a multiplied agent with a live preview of its instances', async () => {
+  it('shows the spawn settings and limits of a multiplied agent', async () => {
     const { fixture } = await setup('worker');
     expect(input(fixture, 'insp-max').value).toBe('4');
-    const chips = [...root(fixture).querySelectorAll('.preview .chip')].map((c) => c.textContent?.trim());
-    expect(chips).toEqual(['Worker A', 'Worker B', 'Worker C', 'Worker D']);
-    expect(text(fixture)).toContain('×4 parallel');
     expect(text(fixture)).toContain('4 per profile, 6 per flow and 8 per project');
   });
 
@@ -107,17 +102,10 @@ describe('Flow inspector', () => {
     expect(nodePatches[0].patch.config).toEqual({ expiry_hours: 48 });
   });
 
-  it('lists the connections of a step and reports a requested connection', async () => {
-    const { fixture, connections } = await setup('integrator');
-    const lists = [...root(fixture).querySelectorAll('.list')].map((l) => l.textContent?.replace(/\s+/g, ' ').trim());
-    expect(lists[0]).toContain('worker');
-    expect(lists[1]).toContain('tests');
-    expect(lists[1]).toContain('test_agent');
-    expect(button(fixture, 'Connect').disabled).toBe(true);
-    change(input(fixture, 'insp-connect'), 'manager');
-    await until(fixture, () => expect(button(fixture, 'Connect').disabled).toBe(false));
-    button(fixture, 'Add as rework loop').click();
-    expect(connections).toEqual([{ from: 'integrator', to: 'manager', rework: true }]);
+  it('leaves connections to the diagram', async () => {
+    const { fixture } = await setup('integrator');
+    expect(root(fixture).querySelector('#insp-connect')).toBeNull();
+    expect(text(fixture)).not.toContain('Move up');
   });
 
   it('edits the flow settings, with the rework limit marked as required', async () => {

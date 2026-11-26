@@ -1,3 +1,4 @@
+import { NgTemplateOutlet } from '@angular/common';
 import { Component, ElementRef, computed, effect, inject, input, output, viewChild } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { RouterLink } from '@angular/router';
@@ -10,7 +11,8 @@ import {
   WorkflowNode,
   WorkflowNodeStatus,
 } from '../../../core/models';
-import { ContextLevel, contextLevel, contextPercent, isCostReported } from '../context-usage';
+import { contextLevel, contextPercent } from '../context-usage';
+import { levelTone, nodeTone } from '../state-tone';
 
 /** Node types whose "no agent" note has its own text; any other agent-less node gets a generic one. */
 const NO_AGENT_NOTES: readonly string[] = ['human_approval', 'test_pipeline', 'review_pipeline', 'source_control'];
@@ -22,16 +24,6 @@ const SEGMENTS: readonly { key: keyof ContextBreakdown; opacity: number }[] = [
   { key: 'tool_results', opacity: 0.5 },
   { key: 'conversation', opacity: 0.3 },
 ];
-
-/** 16x16 stroke icons. Status is always shown with an icon and a text, never by colour alone. */
-const STATUS_ICONS: Record<WorkflowNodeStatus, string> = {
-  pending: 'M8 2a6 6 0 1 0 0 12A6 6 0 0 0 8 2z',
-  running: 'M5 3l8 5-8 5z',
-  waiting: 'M8 2a6 6 0 1 0 0 12A6 6 0 0 0 8 2zM8 5v3.5l2 1.5',
-  succeeded: 'M3 8.5l3.2 3.2L13 5',
-  failed: 'M4 4l8 8M12 4l-8 8',
-  skipped: 'M3 3l6 5-6 5zM12 3v10',
-};
 
 const TYPE_ICONS: Record<string, string> = {
   agent: 'M3 5h10v7H3zM8 5V3M6 8.5h.01M10 8.5h.01',
@@ -46,12 +38,6 @@ const TYPE_ICONS: Record<string, string> = {
   source_control: 'M2 8h4M10 8h4M8 6a2 2 0 1 0 0 4 2 2 0 0 0 0-4z',
 };
 
-const LEVEL_ICONS: Record<ContextLevel, string> = {
-  ok: STATUS_ICONS.succeeded,
-  warn: 'M8 2l6.5 11.5h-13zM8 7v3M8 12h.01',
-  crit: 'M8 2l6.5 11.5h-13zM8 7v3M8 12h.01',
-};
-
 interface ActivityBox {
   key: 'filesRead' | 'filesWritten' | 'commands';
   count: number;
@@ -60,7 +46,7 @@ interface ActivityBox {
 
 @Component({
   selector: 'saio-agent-details',
-  imports: [RouterLink, TranslocoPipe],
+  imports: [NgTemplateOutlet, RouterLink, TranslocoPipe],
   templateUrl: './agent-details.html',
   styleUrl: './agent-details.scss',
 })
@@ -69,7 +55,6 @@ export class AgentDetails {
   readonly nodes = input.required<WorkflowNode[]>();
   readonly agentRuns = input.required<AgentRun[]>();
   readonly failures = input.required<WorkflowFailure[]>();
-  readonly budget = input.required<{ max_cost_usd: number; max_total_tokens: number }>();
   readonly artifacts = input<Artifact[]>([]);
   readonly artifactPath = input<string[]>([]);
 
@@ -82,8 +67,8 @@ export class AgentDetails {
   private readonly lang = toSignal(this.transloco.langChanges$);
   private readonly panel = viewChild<ElementRef<HTMLElement>>('panel');
 
-  protected readonly statusIcons = STATUS_ICONS;
-  protected readonly levelIcons = LEVEL_ICONS;
+  protected readonly tone = nodeTone;
+  protected readonly levelTone = levelTone;
 
   constructor() {
     // A new selection starts at the top of the panel.
@@ -152,26 +137,12 @@ export class AgentDetails {
     return {
       percent,
       level,
-      remaining: Math.max(0, window - run.context_used),
       segments: SEGMENTS.map(({ key, opacity }) => ({
         key,
         opacity,
         tokens: run.context_breakdown[key],
         width: window > 0 ? Math.min(100, (run.context_breakdown[key] / window) * 100) : 0,
       })),
-    };
-  });
-
-  protected readonly usage = computed(() => {
-    const run = this.run();
-    if (!run) return null;
-    const budget = this.budget();
-    const total = run.input_tokens + run.output_tokens;
-    return {
-      total,
-      costReported: isCostReported(run),
-      tokenShare: budget.max_total_tokens > 0 ? total / budget.max_total_tokens : 0,
-      costShare: budget.max_cost_usd > 0 ? (run.cost_usd ?? 0) / budget.max_cost_usd : 0,
     };
   });
 
@@ -199,19 +170,6 @@ export class AgentDetails {
 
   protected formatNumber(value: number): string {
     return new Intl.NumberFormat(this.lang()).format(value);
-  }
-
-  protected formatMoney(value: number): string {
-    return new Intl.NumberFormat(this.lang(), { style: 'currency', currency: 'USD' }).format(value);
-  }
-
-  /** `ratio` is 0..1. */
-  protected formatPercent(ratio: number): string {
-    return new Intl.NumberFormat(this.lang(), { style: 'percent', maximumFractionDigits: 1 }).format(ratio);
-  }
-
-  protected barWidth(ratio: number): number {
-    return Math.min(100, Math.max(0, ratio * 100));
   }
 
   private chips(ids: string[]): { id: string; status: WorkflowNodeStatus }[] {

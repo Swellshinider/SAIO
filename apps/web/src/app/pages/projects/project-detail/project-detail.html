@@ -1,7 +1,7 @@
 @if (project.hasValue()) {
   <div class="project-context">
     <strong>{{ project.value().name }}</strong>
-    <code>{{ project.value().repository_path }}</code>
+    <span class="mono">{{ project.value().repository_path }}</span>
   </div>
   <router-outlet />
 } @else if (project.error()) {

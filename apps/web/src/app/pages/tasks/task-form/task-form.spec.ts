@@ -64,7 +64,6 @@ describe('Task form', () => {
     const fixture = setup('solo');
     await until(fixture, () => expect(button(fixture, 'Save')).toBeTruthy());
     expect(field(fixture, 'project')).toBeNull();
-    expect(text(fixture)).toContain('Task changes are simulated');
 
     type(field(fixture, 'title'), '  Ship the beta  ');
     type(field(fixture, 'acceptance'), 'First\n\n  Second  \n');

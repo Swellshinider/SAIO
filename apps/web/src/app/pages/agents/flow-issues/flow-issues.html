@@ -1,11 +1,11 @@
-<section class="issues" aria-labelledby="issues-heading">
+<section class="issues panel" aria-labelledby="issues-heading">
   <h2 id="issues-heading" class="issues__head">
     <button type="button" class="issues__toggle" [attr.aria-expanded]="open()" aria-controls="issues-body" (click)="open.set(!open())">
       {{ 'agents.issues.heading' | transloco }}
-      <span class="count" [class.count--error]="errors() > 0">
+      <span class="badge" [class.badge--danger]="errors() > 0" [class.badge--neutral]="errors() === 0">
         {{ 'agents.issues.errors' | transloco: { count: errors() } }}
       </span>
-      <span class="count" [class.count--warn]="warnings() > 0">
+      <span class="badge" [class.badge--warning]="warnings() > 0" [class.badge--neutral]="warnings() === 0">
         {{ 'agents.issues.warnings' | transloco: { count: warnings() } }}
       </span>
     </button>
@@ -13,15 +13,17 @@
 
   <div id="issues-body" role="status" aria-live="polite" [hidden]="!open()">
     @if (issues().length === 0) {
-      <p class="ok">{{ 'agents.issues.none' | transloco }}</p>
+      <p class="help">{{ 'agents.issues.none' | transloco }}</p>
     } @else {
       <ul class="list">
         @for (issue of issues(); track $index) {
           <li [class]="'item item--' + issue.severity">
-            <span class="item__tag">{{ 'agents.canvas.severity.' + issue.severity | transloco }}</span>
+            <span class="badge" [class.badge--danger]="issue.severity === 'error'" [class.badge--warning]="issue.severity === 'warning'">
+              {{ 'agents.canvas.severity.' + issue.severity | transloco }}
+            </span>
             <span class="item__text">{{ 'agents.issues.' + issue.code | transloco: issue.params }}</span>
             @if (issue.node_id; as id) {
-              <button type="button" class="btn" (click)="goToNode.emit(id)">
+              <button type="button" class="saio-button saio-button--small" (click)="goToNode.emit(id)">
                 {{ 'agents.issues.goTo' | transloco: { id: id } }}
               </button>
             }

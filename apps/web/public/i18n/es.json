@@ -109,8 +109,6 @@
     }
   },
   "projects": {
-    "intro": "Abre un proyecto o configura uno nuevo para un repositorio Git local.",
-    "simulationNotice": "Los cambios en los proyectos se simulan y se descartan al recargar la página.",
     "back": "Todos los proyectos",
     "loadError": "No se pudieron cargar los proyectos",
     "viewAudit": "Ver auditoría",
@@ -131,7 +129,6 @@
     },
     "search": {
       "label": "Buscar proyectos",
-      "placeholder": "Buscar por nombre o descripción",
       "match": "{{shown}} de {{total}} coinciden con “{{query}}”",
       "clear": "Borrar búsqueda"
     },
@@ -170,8 +167,6 @@
     }
   },
   "tasks": {
-    "intro": "Sigue el trabajo de tus proyectos e inicia un flujo de trabajo desde cualquier tarea.",
-    "simulationNotice": "Los cambios en las tareas son simulados. Solo modifican datos simulados locales y no ejecutan ninguna operación real.",
     "back": "Todas las tareas",
     "empty": {
       "title": "Aún no hay tareas",
@@ -231,8 +226,6 @@
       "start": "Iniciar flujo de trabajo",
       "startFor": "Iniciar flujo de trabajo para “{{title}}”",
       "moveTo": "Mover a…",
-      "moveCard": "Mover “{{title}}” a",
-      "current": "(actual)",
       "edit": "Editar",
       "sync": "Sincronizar desde el origen",
       "save": "Guardar",
@@ -278,7 +271,6 @@
       "neverSynced": "Nunca",
       "createdInSaio": "Creada en SAIO",
       "externalNote": "Los campos de {{source}} son de solo lectura en SAIO. Cámbialos allí y luego sincroniza.",
-      "saioNote": "Esta tarea se creó en SAIO, por lo que sus campos se pueden editar aquí.",
       "runs": "Ejecuciones del flujo de trabajo",
       "noLabels": "Sin etiquetas"
     },
@@ -293,7 +285,6 @@
     }
   },
   "workflows": {
-    "intro": "Ejecuciones del flujo de trabajo en los proyectos que puedes ver, desde la clasificación hasta la solicitud de extracción.",
     "agent": {
       "heading": "Detalles del agente",
       "empty": {
@@ -334,7 +325,6 @@
         "title": "Contexto",
         "window": "Ventana de contexto",
         "used": "Contexto usado",
-        "remaining": "Restante",
         "tokens": "{{value}} tokens",
         "barLabel": "Contexto usado: {{used}} de {{window}} tokens ({{percent}}%). Instrucciones del sistema {{system}}, contexto del repositorio {{repository}}, resultados de herramientas {{tools}}, conversación {{conversation}}.",
         "segments": {
@@ -349,27 +339,10 @@
         "warn": "{{percent}}% - cerca del límite",
         "crit": "{{percent}}% - crítico"
       },
-      "tokens": {
-        "title": "Tokens y costo",
-        "input": "Entrada (sin caché)",
-        "output": "Salida",
-        "cached": "Lecturas en caché",
-        "total": "Total (entrada + salida)",
-        "estimated": "Costo estimado",
-        "actual": "Costo real",
-        "actualSoFar": "Real hasta ahora",
-        "unavailable": "No disponible",
-        "notReported": "No informado por el proveedor (suscripción nativa)",
-        "tokenShare": "Parte del presupuesto de tokens",
-        "costShare": "Parte del presupuesto de costos",
-        "shareOf": "{{percent}} de {{max}}"
-      },
       "timing": {
         "title": "Tiempos",
-        "queued": "En cola",
         "started": "Iniciado",
         "finished": "Finalizado",
-        "runningSince": "En ejecución desde {{time}}",
         "duration": "Duración",
         "attempt": "Intento",
         "attemptValue": "{{attempt}} de {{max}}",
@@ -398,12 +371,9 @@
         "title": "Dependencias",
         "dependsOn": "Depende de",
         "unblocks": "Desbloquea",
-        "noneEntry": "Nada. Este es un nodo de entrada.",
-        "noneFinal": "Nada. Este es el paso final.",
         "select": "Seleccionar {{id}}, {{status}}"
       }
     },
-    "simulationNotice": "Los comandos de esta página son simulados. Solo modifican datos simulados locales y no ejecutan ninguna operación real.",
     "back": "Todas las ejecuciones del flujo de trabajo",
     "runTitle": "Ejecución del flujo de trabajo {{id}}",
     "empty": {
@@ -472,8 +442,6 @@
       "zoomOutHint": "Alejar (-)",
       "zoomIn": "Acercar",
       "zoomInHint": "Acercar (+)",
-      "reset": "Restablecer",
-      "resetHint": "Restablecer vista (0)",
       "fit": "Ajustar",
       "showStages": "Mostrar etapas",
       "view": "Vista",
@@ -514,7 +482,8 @@
       "legendStatus": "Estado",
       "legendType": "Tipo de nodo",
       "legendEdges": "Aristas",
-      "edgeDone": "Completada"
+      "edgeDone": "Completada",
+      "legend": "Leyenda"
     },
     "nodeTypes": {
       "agent": "Agente",
@@ -606,8 +575,6 @@
     }
   },
   "agents": {
-    "intro": "Perfiles de agente organizados en flujos, en orden de ejecución. Abre un agente para ver su configuración o crea tu propio flujo.",
-    "simulationNotice": "Simulación. Los perfiles, flujos y ejecuciones son datos simulados locales. No se guarda nada en el backend ni se ejecuta ningún agente.",
     "loadError": "No se pudieron cargar los agentes.",
     "back": "Volver a los agentes",
     "version": "v{{version}}",
@@ -719,7 +686,6 @@
     },
     "flow": {
       "select": "Flujo",
-      "selectHelp": "Elige un flujo para verlo.",
       "selectLocked": "Guarda o descarta los cambios antes de cambiar de flujo.",
       "template": "Plantilla",
       "unsaved": "Cambios sin guardar",
@@ -794,7 +760,6 @@
       "tabFlow": "Flujo",
       "nothingSelected": "Selecciona un paso del diagrama para editarlo.",
       "remove": "Quitar paso",
-      "problems": "Problemas de este paso",
       "profile": "Perfil del agente",
       "chooseProfile": "Elegir un perfil",
       "spawn": {
@@ -819,9 +784,7 @@
         "minMore": "Más instancias mínimas",
         "maxLess": "Menos instancias máximas",
         "maxMore": "Más instancias máximas",
-        "limits": "El límite es de {{profile}} por perfil, {{flow}} por flujo y {{project}} por proyecto.",
-        "preview": "Vista previa de creación",
-        "single": "Una sola instancia."
+        "limits": "El límite es de {{profile}} por perfil, {{flow}} por flujo y {{project}} por proyecto."
       },
       "reliability": {
         "heading": "Fiabilidad",
@@ -855,24 +818,6 @@
       "decision": {
         "options": "Opciones",
         "help": "Una opción por línea."
-      },
-      "connections": {
-        "heading": "Conexiones",
-        "waitsFor": "Espera a",
-        "then": "Después",
-        "rework": "Bucles de retrabajo",
-        "none": "Ninguno",
-        "insert": "Insertar paso",
-        "removeFrom": "Quitar la conexión desde {{id}}",
-        "removeTo": "Quitar la conexión hacia {{id}}",
-        "removeRework": "Quitar el bucle de retrabajo de {{from}} a {{to}}",
-        "maxLoops": "Máximo de bucles",
-        "connectTo": "Conectar con…",
-        "choose": "Elegir un paso",
-        "connect": "Conectar",
-        "addRework": "Añadir como bucle de retrabajo",
-        "moveUp": "Subir en la etapa",
-        "moveDown": "Bajar en la etapa"
       },
       "flow": {
         "name": "Nombre del flujo",
@@ -986,7 +931,6 @@
     },
     "outside": {
       "heading": "Fuera de este flujo",
-      "help": "Perfiles que este flujo no usa.",
       "none": "Todos los perfiles se usan en este flujo."
     },
     "detail": {
@@ -1068,7 +1012,6 @@
       "title": "Nuevo agente",
       "duplicateTitle": "Duplicar agente",
       "editTitle": "Editar agente",
-      "intro": "Define el rol, la política del modelo, los permisos y los límites de un perfil de agente.",
       "versionHelp": "Al guardar se crea una nueva versión de este perfil.",
       "copyName": "{{name}} (copia)",
       "required": "(obligatorio)",
@@ -1112,11 +1055,10 @@
       "limitsInvalid": "Los límites deben ser números enteros a partir de 1.",
       "outputSchema": "Esquema de salida",
       "schemaRequired": "El esquema de salida es obligatorio."
-    }
+    },
+    "more": "Más"
   },
   "providers": {
-    "intro": "Conexiones con proveedores de modelos y los modelos que exponen. SAIO guarda solo referencias de secretos, nunca los valores de los secretos.",
-    "simulationNotice": "Los ajustes de los proveedores y las pruebas de conexión se simulan.",
     "loadError": "No se pudieron cargar los proveedores",
     "enabled": "Activado",
     "disabled": "Desactivado",
@@ -1159,8 +1101,7 @@
       "models": {
         "one": "{{count}} modelo",
         "other": "{{count}} modelos"
-      },
-      "more": "+{{count}} más"
+      }
     },
     "actions": {
       "details": "Detalles y diagnósticos de {{name}}",
@@ -1232,7 +1173,6 @@
       "heading": "Detalles de la conexión",
       "loadError": "No se pudo cargar esta conexión",
       "notFound": "Conexión no encontrada",
-      "simulation": "Simulación. Este panel no llama a ningún proveedor. Los resultados son datos simulados con guion.",
       "outcome": {
         "test": "Prueba finalizada para {{name}}: {{status}}. No se llamó a ningún proveedor; el resultado son datos simulados con guion.",
         "enabled": "{{name}} está activado. Solo cambiaron datos simulados locales.",
@@ -1266,7 +1206,6 @@
   },
   "artifacts": {
     "intro": "Salidas versionadas que los agentes producen en una ejecución del flujo de trabajo. Cada versión es inmutable una vez finalizada.",
-    "simulationNotice": "Todo en esta página son datos simulados locales. Nada aquí ejecuta una operación real.",
     "loadError": "No se pudieron cargar los artefactos",
     "caption": "Versiones de artefactos, de la más reciente a la más antigua",
     "versions": "{{count}} versiones",
@@ -1313,7 +1252,6 @@
       "copied": "Hash del contenido copiado al portapapeles.",
       "copyFailed": "No se pudo copiar el hash del contenido. Selecciónalo en la página.",
       "immutable": "Inmutable una vez finalizado",
-      "finalized": "Finalizado",
       "exportJson": "Exportar JSON",
       "exportMarkdown": "Exportar Markdown",
       "exported": "{{name}} exportado.",
@@ -1353,8 +1291,6 @@
     }
   },
   "platform": {
-    "intro": "Define los límites de presupuesto y la política de herramientas de este proyecto.",
-    "simulationNotice": "Los límites y la política de herramientas del proyecto se simulan.",
     "simulated": "Cambio simulado. Se guarda en esta pestaña hasta que recargues la página.",
     "loading": "Cargando la configuración de la plataforma…",
     "loadError": "No se pudo cargar la configuración de la plataforma",
@@ -1491,8 +1427,6 @@
       },
       "save": "Guardar política",
       "reset": "Restablecer",
-      "statusDirty": "Tienes cambios sin guardar en la política.",
-      "statusSaved": "La política está guardada.",
       "errors": {
         "empty": "Introduce un valor para añadir.",
         "length": "Usa 120 caracteres como máximo.",

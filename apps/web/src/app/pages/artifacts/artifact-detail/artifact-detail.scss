@@ -3,17 +3,6 @@
   gap: var(--saio-space-4);
 }
 
-.icon {
-  flex: none;
-  width: 1rem;
-  height: 1rem;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.5;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
-
 .visually-hidden {
   position: absolute;
   width: 1px;
@@ -32,137 +21,40 @@
   font-size: var(--saio-text-sm);
 }
 
-.notice {
-  margin: 0;
-  padding: var(--saio-space-2) var(--saio-space-3);
-  border-inline-start: 4px solid var(--saio-sim-border);
-  background: var(--saio-sim-bg);
-  color: var(--saio-sim-text);
-  font-size: var(--saio-text-sm);
-}
-
 .saio-button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: var(--saio-space-2);
   text-decoration: none;
 }
 
-.help {
-  margin: 0;
-  color: var(--saio-text-muted);
-  font-size: var(--saio-text-sm);
-}
-
-.state {
-  display: grid;
-  justify-items: start;
-  gap: var(--saio-space-3);
-  padding: var(--saio-space-6);
-  border: 1px dashed var(--saio-border);
-  border-radius: var(--saio-radius);
-  background: var(--saio-surface);
-
-  h1 {
-    font-size: var(--saio-text-lg);
-  }
-
-  p {
-    margin: 0;
-  }
-
-  &--error {
-    border-style: solid;
-    border-color: var(--saio-danger);
-    background: var(--saio-danger-bg);
-    color: var(--saio-danger);
-  }
-
-  &__reference {
-    display: block;
-    font-size: var(--saio-text-sm);
-  }
-}
-
-.skeleton {
-  height: 16rem;
-  border: 1px dashed var(--saio-border);
-  border-radius: var(--saio-radius);
-  background: var(--saio-surface);
-}
-
+// Two lines: the title with its status, then version, hash and exports.
 .head {
   display: grid;
   gap: var(--saio-space-3);
-}
 
-.row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
-  gap: var(--saio-space-3) var(--saio-space-4);
-}
+  &__title {
+    display: grid;
+    gap: var(--saio-space-1);
+  }
 
-.field {
-  display: grid;
-  gap: var(--saio-space-1);
-  font-size: var(--saio-text-sm);
-  font-weight: 600;
-}
+  &__name {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--saio-space-1) var(--saio-space-3);
+  }
 
-.control {
-  min-height: 2.25rem;
-  padding: 0 var(--saio-space-2);
-  border: 1px solid var(--saio-border);
-  border-radius: var(--saio-radius-sm);
-  background: var(--saio-bg);
-  color: var(--saio-text);
-  font: inherit;
-  font-size: var(--saio-text-sm);
+  &__exports {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--saio-space-2);
+    margin-inline-start: auto;
+  }
 }
 
 .hashbox {
   display: flex;
   align-items: center;
   gap: var(--saio-space-2);
-}
-
-.note-lock {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--saio-space-1);
-  align-self: center;
-  color: var(--saio-text-muted);
-  font-size: var(--saio-text-sm);
-}
-
-.badge {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--saio-space-1);
-  padding: 0 var(--saio-space-2);
-  border-radius: 999px;
-  background: var(--saio-info-bg);
-  color: var(--saio-info);
-  font-size: var(--saio-text-sm);
-  font-weight: 600;
-  white-space: nowrap;
-
-  .icon {
-    width: 0.875rem;
-    height: 0.875rem;
-  }
-
-  &--success {
-    background: var(--saio-success-bg);
-    color: var(--saio-success);
-  }
-
-  &--danger {
-    background: var(--saio-danger-bg);
-    color: var(--saio-danger);
-  }
+  min-height: var(--saio-control-h);
 }
 
 .layout {
@@ -173,42 +65,7 @@
 }
 
 .panel {
-  display: grid;
-  gap: var(--saio-space-3);
   min-width: 0;
-  padding: var(--saio-space-4);
-  border: 1px solid var(--saio-border);
-  border-radius: var(--saio-radius);
-  background: var(--saio-surface);
-}
-
-.tabs {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--saio-space-1);
-  border-bottom: 1px solid var(--saio-border);
-}
-
-.tab {
-  min-height: 2.75rem;
-  margin-bottom: -1px;
-  padding: 0 var(--saio-space-4);
-  border: 0;
-  border-bottom: 3px solid transparent;
-  background: none;
-  color: var(--saio-text);
-  font: inherit;
-  font-weight: 600;
-  cursor: pointer;
-
-  &:hover {
-    background: var(--saio-bg);
-  }
-
-  &[aria-selected='true'] {
-    border-bottom-color: var(--saio-primary);
-    color: var(--saio-primary);
-  }
 }
 
 .tabpanel {
@@ -227,7 +84,7 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--saio-space-2);
+  gap: var(--saio-space-2) var(--saio-space-3);
   margin: 0;
 }
 
@@ -238,8 +95,13 @@
   border: 1px solid var(--saio-border);
   border-radius: var(--saio-radius-sm);
   background: var(--saio-bg);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: var(--saio-font-mono);
   font-size: var(--saio-text-sm);
+
+  &:focus-visible {
+    outline: 2px solid var(--saio-focus);
+    outline-offset: 2px;
+  }
 }
 
 .cl,
@@ -250,6 +112,7 @@
   padding-inline-end: var(--saio-space-3);
 
   code {
+    font: inherit;
     white-space: pre;
   }
 }
@@ -266,7 +129,6 @@
 .gut {
   flex: none;
   width: 1rem;
-  font-weight: 700;
   text-align: center;
 }
 
@@ -287,32 +149,22 @@
 
 .prov {
   h2 {
-    font-size: var(--saio-text-lg);
-  }
-}
-
-.kv {
-  display: grid;
-  gap: var(--saio-space-1);
-  margin: 0;
-  font-size: var(--saio-text-sm);
-
-  dt {
-    margin-top: var(--saio-space-2);
-    color: var(--saio-text-muted);
-    font-weight: 600;
+    font-size: var(--saio-text-md);
+    font-weight: 500;
   }
 
-  dd {
-    display: grid;
+  .kv {
+    grid-template-columns: minmax(0, 1fr);
     gap: 0;
-    margin: 0;
-    overflow-wrap: anywhere;
-  }
-}
 
-.role {
-  text-transform: capitalize;
+    dt {
+      margin-top: var(--saio-space-3);
+    }
+
+    dd {
+      display: grid;
+    }
+  }
 }
 
 .chips {
@@ -324,20 +176,13 @@
   list-style: none;
 }
 
-.chip {
-  display: inline-flex;
-  align-items: center;
-  min-height: 1.5rem;
-  padding: 0 var(--saio-space-2);
-  border: 1px solid var(--saio-border);
-  border-radius: var(--saio-radius-sm);
-  background: var(--saio-surface);
-  color: var(--saio-text);
-  font-size: var(--saio-text-sm);
+a.chip {
   text-decoration: none;
+  transition: border-color var(--saio-fast) var(--saio-ease);
 
   &:hover {
-    border-color: var(--saio-primary);
+    border-color: var(--saio-text-muted);
+    color: var(--saio-text);
   }
 }
 
@@ -348,14 +193,17 @@
 }
 
 @media (max-width: 47.99rem) {
-  .saio-button,
-  .control,
-  .tab {
-    min-height: 2.75rem;
+  .tabs {
+    overflow-x: auto;
   }
 
   .tab {
     flex: 1;
+    min-height: var(--saio-touch-h);
+  }
+
+  .head__exports {
+    margin-inline-start: 0;
   }
 
   .state {

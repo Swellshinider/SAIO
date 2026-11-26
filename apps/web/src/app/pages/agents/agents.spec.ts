@@ -1,4 +1,5 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { By } from '@angular/platform-browser';
 import { Router, provideRouter } from '@angular/router';
 import { vi } from 'vitest';
 import { ApiError } from '../../core/models';
@@ -6,6 +7,7 @@ import { SaioApi, ScenarioId } from '../../core/saio-api';
 import { provideTestTransloco } from '../../../testing/transloco';
 import { button, provideMockApi, root, text, until } from '../../../testing/page';
 import { Agents } from './agents';
+import { FlowCanvas } from './flow-canvas/flow-canvas';
 
 function setup(scenario: ScenarioId, prepare?: (api: SaioApi) => void): ComponentFixture<Agents> {
   TestBed.configureTestingModule({
@@ -60,10 +62,9 @@ describe('Agents flow', () => {
     expect(all(fixture, '.node').length).toBe(0);
   });
 
-  it('draws the default flow in execution order, marked as a simulation', async () => {
+  it('draws the default flow in execution order', async () => {
     const fixture = setup('solo');
     await ready(fixture);
-    expect(text(fixture)).toContain('Simulation. Profiles, flows and runs are local mock data.');
     const ids = all<HTMLElement>(fixture, '.node').map((n) => n.dataset['nodeId']);
     expect(ids[0]).toBe('manager');
     expect(ids.at(-1)).toBe('pull_request');
@@ -203,7 +204,9 @@ describe('Agents flow editor', () => {
     const saved = await TestBed.inject(SaioApi).getWorkflowDefinition('p-solo', 'wf-hotfix');
     expect(saved.version).toBe(4);
     expect(saved.nodes).toHaveLength(6);
-    expect(text(fixture)).toContain('Simulated. Only local mock data changed');
+    await until(fixture, () =>
+      expect(document.querySelector('.cdk-live-announcer-element')?.textContent).toContain('Simulated. Only local mock data changed'),
+    );
   });
 
   it('explains a rejected flow save in flow words, not the generic validation message', async () => {
@@ -245,11 +248,8 @@ describe('Agents flow editor', () => {
   it('refuses a connection that would loop, and offers a bounded rework loop instead', async () => {
     const fixture = setup('solo');
     await editHotfix(fixture);
-    main(fixture, 'integrator').click();
-    await until(fixture, () => expect(one(fixture, '#insp-connect')).not.toBeNull());
-    choose(one(fixture, '#insp-connect'), 'manager');
-    await until(fixture, () => expect(button(fixture, 'Connect').disabled).toBe(false));
-    button(fixture, 'Connect').click();
+    // Connections are drawn on the canvas ports; the canvas reports the request.
+    fixture.debugElement.query(By.directive(FlowCanvas)).componentInstance.connectNodes.emit({ from: 'integrator', to: 'manager', rework: false });
     await until(fixture, () => expect(text(fixture)).toContain('would make steps wait for each other in a loop'));
     expect(all(fixture, '.node')).toHaveLength(5);
     button(fixture, 'Add as a rework loop').click();
@@ -312,13 +312,14 @@ describe('Agents simulated run', () => {
   it('resets drafts and simulation state when switching to another project', async () => {
     const fixture = setup('solo');
     await editHotfix(fixture);
-    button(fixture, 'Simulate run').click();
-    await until(fixture, () => expect(one(fixture, 'saio-run-bar')).not.toBeNull());
-
     fixture.componentRef.setInput('projectId', 'p-beacon');
     await until(fixture, () => expect(button(fixture, 'Simulate run')).toBeTruthy());
-    expect(one(fixture, 'saio-run-bar')).toBeNull();
     expect(one(fixture, 'saio-flow-palette')).toBeNull();
+
+    button(fixture, 'Simulate run').click();
+    await until(fixture, () => expect(one(fixture, 'saio-run-bar')).not.toBeNull());
+    fixture.componentRef.setInput('projectId', 'p-solo');
+    await until(fixture, () => expect(one(fixture, 'saio-run-bar')).toBeNull());
   });
 
   it('starts a simulated run on a task and logs it', async () => {

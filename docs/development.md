@@ -43,6 +43,13 @@ Transloco catalogs under `apps/web/public/i18n`. The catalog check validates
 keys, values and placeholders. Fixture names and other record content stand
 in for user data.
 
+Shared building blocks (buttons, controls, cards, tabs, tables and the status
+badge) live in `apps/web/src/styles/_components.scss`. A page stylesheet keeps
+only its own layout. A status is a dot and a label, so use `.badge` with a
+`--success`, `--warning`, `--danger`, `--info` or `--neutral` tone instead of a
+colored fill. The simulation banner is the only place that says data is
+simulated; pages do not repeat it.
+
 ## Testing SAIO
 
 Run `task check` before submitting changes. Tests use mock data and require
