@@ -327,7 +327,7 @@
         <details>
           <summary>
             <h2 id="events-heading">{{ 'workflows.events.heading' | transloco }}</h2>
-            <span class="muted num">{{ events().length }}</span>
+            <span class="muted num">({{ events().length }})</span>
           </summary>
           <ul class="list">
             @for (event of events(); track event.id) {
@@ -343,19 +343,19 @@
       </section>
 
       <section class="panel" aria-labelledby="errors-heading">
-        <details>
+        <details [open]="run.failures.length > 0">
           <summary>
             <h2 id="errors-heading">{{ 'workflows.errors.heading' | transloco }}</h2>
-            <span class="muted num">{{ run.failures.length }}</span>
+            <span class="muted num">({{ run.failures.length }})</span>
           </summary>
           @for (failure of run.failures; track failure.correlation_id) {
             <article class="failure">
               <h3>{{ 'workflows.failureCategories.' + failure.category | transloco }}</h3>
               <p>{{ failure.summary }}</p>
               <p class="muted">
-                {{ 'workflows.errors.node' | transloco }} <code>{{ failure.node_id }}</code> ·
+                {{ 'workflows.errors.node' | transloco }} <code>{{ failure.node_id }}</code> ï¿½
                 {{ (failure.retryable ? 'workflows.errors.retryable' : 'workflows.errors.notRetryable') | transloco }}
-                · {{ 'errors.reference' | transloco: { id: failure.correlation_id } }}
+                ï¿½ {{ 'errors.reference' | transloco: { id: failure.correlation_id } }}
               </p>
             </article>
           } @empty {

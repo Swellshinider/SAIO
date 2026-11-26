@@ -44,6 +44,8 @@
   --saio-text-secondary: #525252;
   --saio-text-muted: #6b6b6b;
   --saio-border: color-mix(in srgb, var(--saio-text) 12%, transparent);
+  // Form field boundaries need 3:1 against the surface; blocks use the hairline above.
+  --saio-border-strong: color-mix(in srgb, var(--saio-text) 50%, transparent);
   --saio-primary: #2447c8;
   --saio-primary-text: #ffffff;
   --saio-focus: #2447c8;

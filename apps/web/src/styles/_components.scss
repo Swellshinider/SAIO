@@ -132,6 +132,13 @@
     }
   }
 
+  // A toggled-on button needs more than a background step: the accent border carries it.
+  &[aria-pressed='true'] {
+    border-color: var(--saio-primary);
+    background: var(--saio-raised);
+    color: var(--saio-text);
+  }
+
   &--ghost {
     border-color: transparent;
     background: transparent;
@@ -183,7 +190,7 @@
   width: 100%;
   min-height: var(--saio-control-h);
   padding: 0 var(--saio-space-2);
-  border: 1px solid var(--saio-border);
+  border: 1px solid var(--saio-border-strong);
   border-radius: var(--saio-radius);
   background: var(--saio-surface);
   color: var(--saio-text);

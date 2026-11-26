@@ -165,6 +165,23 @@
             <p class="help">{{ 'agents.inspector.decision.help' | transloco }}</p>
           </div>
         }
+        <div class="field">
+          <label for="insp-connect">{{ 'agents.inspector.connections.connectTo' | transloco }}</label>
+          <div class="inline">
+            <select id="insp-connect" class="control" [value]="connectTarget()" (change)="connectTarget.set(text($event))">
+              <option value="">{{ 'agents.inspector.connections.choose' | transloco }}</option>
+              @for (other of connectOptions(); track other.id) {
+                <option [value]="other.id">{{ other.id }}</option>
+              }
+            </select>
+            <button type="button" class="saio-button saio-button--small" [disabled]="!connectTarget()" (click)="addConnection(n, false)">
+              {{ 'agents.inspector.connections.connect' | transloco }}
+            </button>
+            <button type="button" class="saio-button saio-button--small" [disabled]="!connectTarget()" (click)="addConnection(n, true)">
+              {{ 'agents.inspector.connections.addRework' | transloco }}
+            </button>
+          </div>
+        </div>
       } @else {
         <p class="muted">{{ 'agents.inspector.nothingSelected' | transloco }}</p>
       }

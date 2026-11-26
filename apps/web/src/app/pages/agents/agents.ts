@@ -62,7 +62,7 @@ const blankDraft = (name: string): FlowDraft => ({
   imports: [RouterLink, TranslocoPipe, FlowCanvas, FlowInspector, FlowIssues, FlowPalette, FlowTable, RunBar],
   templateUrl: './agents.html',
   styleUrl: './agents.scss',
-  host: { '(keydown.escape)': 'closeMore()' },
+  host: { '(keydown.escape)': 'closeMore()', '(document:click)': 'closeMoreOutside($event)' },
 })
 export class Agents {
   readonly projectId = input.required<string>();
@@ -201,6 +201,12 @@ export class Agents {
   protected closeMore(): void {
     const menu = this.more()?.nativeElement;
     if (menu) menu.open = false;
+  }
+
+  /** A click anywhere outside the open menu closes it. */
+  protected closeMoreOutside(event: Event): void {
+    const menu = this.more()?.nativeElement;
+    if (menu?.open && !menu.contains(event.target as Node)) menu.open = false;
   }
 
   protected retry(): void {

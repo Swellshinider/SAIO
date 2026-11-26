@@ -261,6 +261,14 @@ export class WorkflowDiagram {
     if (placed) this.reveal(placed);
   }
 
+  /** Esc closes the open legend and returns focus to its button, without clearing the selection. */
+  protected closeLegend(legend: HTMLDetailsElement, event: Event): void {
+    if (!legend.open) return;
+    event.stopPropagation();
+    legend.open = false;
+    legend.querySelector('summary')?.focus();
+  }
+
   protected onEscape(event: Event): void {
     const target = event.target as Element | null;
     if (this.selectedId() !== null && !target?.closest?.('select, input, textarea')) this.selectedId.set(null);

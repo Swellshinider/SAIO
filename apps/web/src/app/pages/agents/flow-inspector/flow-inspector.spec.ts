@@ -102,10 +102,22 @@ describe('Flow inspector', () => {
     expect(nodePatches[0].patch.config).toEqual({ expiry_hours: 48 });
   });
 
-  it('leaves connections to the diagram', async () => {
-    const { fixture } = await setup('integrator');
-    expect(root(fixture).querySelector('#insp-connect')).toBeNull();
-    expect(text(fixture)).not.toContain('Move up');
+  it('connects the selected step to another one without the pointer', async () => {
+    const { fixture, flow } = await setup('integrator');
+    const requests: { from: string; to: string; rework: boolean }[] = [];
+    fixture.componentInstance.connectNodes.subscribe((r) => requests.push(r));
+    const target = flow.nodes.find((n) => n.id !== 'integrator')!.id;
+    const select = root(fixture).querySelector('#insp-connect') as HTMLSelectElement;
+    expect(select.options.length).toBe(flow.nodes.length);
+    expect((button(fixture, 'Connect') as HTMLButtonElement).disabled).toBe(true);
+    change(select, target);
+    fixture.detectChanges();
+    button(fixture, 'Connect').click();
+    button(fixture, 'Add as rework loop').click();
+    expect(requests).toEqual([
+      { from: 'integrator', to: target, rework: false },
+      { from: 'integrator', to: target, rework: true },
+    ]);
   });
 
   it('edits the flow settings, with the rework limit marked as required', async () => {

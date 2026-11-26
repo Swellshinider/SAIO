@@ -62,6 +62,18 @@ describe('Agents flow', () => {
     expect(all(fixture, '.node').length).toBe(0);
   });
 
+  it('closes the More menu with Escape and with a click outside it', async () => {
+    const fixture = setup('solo');
+    await ready(fixture);
+    const menu = one<HTMLDetailsElement>(fixture, 'details.more');
+    menu.open = true;
+    fixture.nativeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(menu.open).toBe(false);
+    menu.open = true;
+    document.body.click();
+    expect(menu.open).toBe(false);
+  });
+
   it('draws the default flow in execution order', async () => {
     const fixture = setup('solo');
     await ready(fixture);

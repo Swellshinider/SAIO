@@ -152,6 +152,8 @@ describe('WorkflowDiagram', () => {
     toggle.click();
     expect(legend.open).toBe(true);
     expect(legend.textContent).toContain('Node type');
+    toggle.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(legend.open).toBe(false);
   });
 
   it('zooms with the buttons and the keyboard', async () => {

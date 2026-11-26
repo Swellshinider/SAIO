@@ -840,6 +840,12 @@
         },
         "defaultFailure": "Comportamiento predeterminado en caso de fallo",
         "projectCap": "El límite del proyecto es de {{count}} agentes."
+      },
+      "connections": {
+        "connectTo": "Conectar con…",
+        "choose": "Elegir un paso",
+        "connect": "Conectar",
+        "addRework": "Añadir como bucle de retrabajo"
       }
     },
     "issues": {

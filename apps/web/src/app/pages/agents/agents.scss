@@ -67,6 +67,7 @@
     color: var(--saio-text-secondary);
 
     &[aria-pressed='true'] {
+      border-color: var(--saio-primary);
       background: var(--saio-raised);
       color: var(--saio-text);
     }

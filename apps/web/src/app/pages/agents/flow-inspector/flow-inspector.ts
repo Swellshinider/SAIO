@@ -42,9 +42,11 @@ export class FlowInspector {
   readonly patchNode = output<{ id: string; patch: Partial<Omit<FlowNode, 'id'>> }>();
   readonly patchFlow = output<Partial<WorkflowDefinitionInput>>();
   readonly removeNode = output<string>();
+  readonly connectNodes = output<{ from: string; to: string; rework: boolean }>();
 
   protected readonly tab = signal<Tab>('node');
   protected readonly confirmText = signal('');
+  protected readonly connectTarget = signal('');
 
   protected readonly policies = SPAWN_POLICIES;
   protected readonly failureActions = FAILURE_ACTIONS;
@@ -69,6 +71,14 @@ export class FlowInspector {
   });
 
   protected readonly canOverride = computed(() => this.confirmText().trim() === OVERRIDE_WORD);
+  protected readonly connectOptions = computed(() => this.flow().nodes.filter((n) => n.id !== this.selectedId()));
+
+  protected addConnection(node: FlowNode, rework: boolean): void {
+    const target = this.connectTarget();
+    if (!target) return;
+    // A forward edge goes from the node to the target; a rework edge goes back to an earlier node.
+    this.connectNodes.emit({ from: node.id, to: target, rework });
+  }
 
   protected num(event: Event, fallback: number): number {
     const value = Number((event.target as HTMLInputElement).value);

@@ -223,9 +223,10 @@
         </svg>
       </div>
     </div>
-    <details class="legend">
+    <details class="legend" #legend>
       <summary
         class="icon-button"
+        (keydown.escape)="closeLegend(legend, $event)"
         [attr.aria-label]="'workflows.diagram.legend' | transloco"
         [title]="'workflows.diagram.legend' | transloco"
       >

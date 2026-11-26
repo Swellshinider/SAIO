@@ -840,6 +840,12 @@
         },
         "defaultFailure": "Default failure behavior",
         "projectCap": "Project ceiling: {{count}} agents."
+      },
+      "connections": {
+        "connectTo": "Connect to…",
+        "choose": "Choose a step",
+        "connect": "Connect",
+        "addRework": "Add as rework loop"
       }
     },
     "issues": {
