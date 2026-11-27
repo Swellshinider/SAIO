@@ -54,5 +54,9 @@
   "error.node_not_runnable": "El flujo usa un paso o una política de creación que aún no puede ejecutarse.",
   "error.agent_disabled": "El flujo usa un agente deshabilitado. Habilítalo primero.",
   "error.approval_decided": "Esa aprobación ya fue decidida.",
-  "error.approval_expired": "Esa aprobación venció y cuenta como rechazada."
+  "error.approval_expired": "Esa aprobación venció y cuenta como rechazada.",
+  "error.not_a_git_repo": "Esta carpeta no es un repositorio Git con al menos un commit. Ejecuta git init y haz un primer commit.",
+  "error.git_missing": "No se encontró Git en el PATH. Instala Git para ejecutar flujos.",
+  "error.gh_missing": "El flujo abre un pull request, y no se encontró el GitHub CLI (gh) en el PATH.",
+  "error.merge_conflict": "Las ramas de los agentes de trabajo entran en conflicto y no se pudieron fusionar. No se cambió nada en tu rama."
 }

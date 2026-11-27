@@ -4,11 +4,14 @@
 //! sends it `Command`s and reads `Notice`s, and everything it decides is stored,
 //! so a screen only ever reads runs, events and approvals from the `Store`.
 //! What touches the outside world (agents, test commands, the clock) goes
-//! through `Backend`, so the engine is tested with a fake and no provider.
+//! through `Backend` (and its `Vcs`, for Git and `gh`), so the engine is tested with a
+//! fake and no provider. In the engine Git only runs on worker threads, and `prepare`
+//! asks it before it opens its transaction.
 
 mod engine;
+pub mod git;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, OnceLock};
@@ -35,6 +38,9 @@ pub struct AgentJob {
     pub node_id: String,
     pub instance: u32,
     pub profile: AgentProfile,
+    /// The agent's worktree. It exists when `run_agent` is called, and the
+    /// client must run here and nowhere else.
+    pub workdir: PathBuf,
     /// The lower of the node timeout and the profile's runtime limit.
     pub timeout_seconds: u32,
     /// Set when the run is cancelled or interrupted. The backend must then
@@ -55,12 +61,85 @@ pub struct TestJob {
     pub run_id: String,
     pub node_id: String,
     pub commands: Vec<String>,
+    /// A worktree holding the work under test. It exists when `run_tests` is called.
+    pub workdir: PathBuf,
     pub timeout_seconds: u32,
     pub cancel: Arc<AtomicBool>,
 }
 
+/// What `prepare` learns about the project's repository.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Repo {
+    /// The commit `HEAD` points at.
+    pub head: String,
+    /// The working tree has uncommitted changes.
+    pub dirty: bool,
+}
+
+/// Who a commit is made as. The email is never a real one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Author {
+    pub name: String,
+    pub email: String,
+}
+
+/// A worktree to make under `.saio/worktrees/<run_id>/<name>`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TreeSpec {
+    pub run_id: String,
+    /// `<node>-<n>`
+    pub name: String,
+    /// The branch the worktree is on, created (or reset) at the start point.
+    /// `None` for a detached worktree that nothing is committed to.
+    pub branch: Option<String>,
+    /// The branch to start from, when it exists.
+    pub start: Option<String>,
+    /// The commit to start from otherwise, the run's base commit.
+    pub base: String,
+    /// Branches merged in after the start, in order. Missing ones are skipped.
+    pub merge: Vec<String>,
+}
+
+/// Git and `gh`, for one project. Every call blocks, so the engine only calls
+/// them from worker threads, and `prepare` before it opens its transaction.
+pub trait Vcs: Send + Sync {
+    /// `git_missing`, or `not_a_git_repo` for a folder that is not a repository
+    /// with a commit.
+    fn inspect(&self) -> std::result::Result<Repo, Failure>;
+    /// `gh` is on the PATH. Looks at the PATH only and starts nothing.
+    fn gh_available(&self) -> bool;
+    fn head(&self) -> std::result::Result<String, Failure>;
+    /// Makes the worktree, replacing a stale one of the same name. A conflict
+    /// while merging fails with `merge_conflict` and leaves nothing half merged.
+    fn worktree(&self, spec: &TreeSpec) -> std::result::Result<PathBuf, Failure>;
+    /// Commits what changed in `dir`. Nothing changed, nothing committed.
+    fn commit(
+        &self,
+        dir: &Path,
+        author: &Author,
+        message: &str,
+    ) -> std::result::Result<(), Failure>;
+    /// Throws away what changed in `dir`.
+    fn discard(&self, dir: &Path) -> std::result::Result<(), Failure>;
+    /// The remote has `branch` at the same commit as the local branch.
+    fn remote_has(&self, branch: &str) -> std::result::Result<bool, Failure>;
+    fn push(&self, branch: &str) -> std::result::Result<(), Failure>;
+    /// An open pull request exists for `branch`.
+    fn pull_request_exists(&self, branch: &str) -> std::result::Result<bool, Failure>;
+    fn open_pull_request(
+        &self,
+        branch: &str,
+        title: &str,
+        body: &str,
+    ) -> std::result::Result<(), Failure>;
+    /// Removes the run's worktrees. Branches stay. Returns whether none is left.
+    fn remove_worktrees(&self, run_id: &str) -> bool;
+}
+
 /// What the engine needs from the outside world. Called from worker threads.
 pub trait Backend: Send + Sync {
+    /// Git and `gh` for the project.
+    fn vcs(&self) -> &dyn Vcs;
     fn run_agent(&self, job: &AgentJob) -> std::result::Result<AgentResult, Failure>;
     /// `Ok(true)` when every command passed, `Ok(false)` when a test failed,
     /// `Err` when the commands could not run.
@@ -120,6 +199,24 @@ pub struct Finished {
 pub enum Outcome {
     Agent(std::result::Result<AgentResult, Failure>),
     Tests(std::result::Result<bool, Failure>),
+    /// Integration merged the worker branches. `true` when the project's `HEAD`
+    /// had moved off the base commit.
+    Integration(std::result::Result<bool, Failure>),
+    /// What the source control step found on the remote before acting.
+    Remote(std::result::Result<Remote, Failure>),
+    Push(std::result::Result<(), Failure>),
+    PullRequest(std::result::Result<(), Failure>),
+}
+
+/// The state of the remote when the source control step reaches it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Remote {
+    /// The project's `HEAD` is not the base commit.
+    pub drift: bool,
+    /// The run branch is on the remote at the same commit.
+    pub pushed: bool,
+    /// An open pull request exists for the run branch.
+    pub pull_request: bool,
 }
 
 /// The engine thread, seen from the UI.
@@ -163,8 +260,11 @@ impl Drop for Runner {
 }
 
 /// Checks that `flow_id` can run on `task_id` and creates the run, queued.
-/// Nothing is created when it is refused.
-pub fn prepare(store: &Store, task_id: &str, flow_id: &str) -> Result<Run> {
+/// Nothing is created when it is refused. Git is asked before the transaction
+/// opens, so a slow repository never holds the database.
+pub fn prepare(store: &Store, vcs: &dyn Vcs, task_id: &str, flow_id: &str) -> Result<Run> {
+    let repo = vcs.inspect().map_err(Error::Validation)?;
+    let gh = vcs.gh_available();
     store.atomic(|store| {
         if store.active_run()?.is_some() {
             return Err(Error::Validation("run_active"));
@@ -180,10 +280,26 @@ pub fn prepare(store: &Store, task_id: &str, flow_id: &str) -> Result<Run> {
         for node in &flow.nodes {
             let kind_runs = matches!(
                 node.kind,
-                NodeKind::Agent | NodeKind::HumanApproval | NodeKind::TestPipeline | NodeKind::Join
+                NodeKind::Agent
+                    | NodeKind::HumanApproval
+                    | NodeKind::TestPipeline
+                    | NodeKind::Join
+                    | NodeKind::Integration
+                    | NodeKind::SourceControl
             );
             if !kind_runs || node.spawn.policy != SpawnPolicy::Fixed {
                 return Err(Error::Validation("node_not_runnable"));
+            }
+            // The id becomes part of a branch name and a path.
+            let makes_tree = matches!(
+                node.kind,
+                NodeKind::Agent | NodeKind::TestPipeline | NodeKind::Integration
+            );
+            if makes_tree && !git::is_safe_name(&node.id) {
+                return Err(Error::Validation("node_not_runnable"));
+            }
+            if node.kind == NodeKind::SourceControl && !gh {
+                return Err(Error::Validation("gh_missing"));
             }
             if node.kind != NodeKind::Agent {
                 continue;
@@ -210,8 +326,12 @@ pub fn prepare(store: &Store, task_id: &str, flow_id: &str) -> Result<Run> {
         }
 
         let now = store.now()?;
+        let id = store.new_id("run")?;
+        let branch = git::run_branch(&task.id, &id).ok_or(Error::Validation("invalid_state"))?;
         let run = Run {
-            id: store.new_id("run")?,
+            id,
+            branch,
+            base_commit: repo.head.clone(),
             task,
             nodes: flow.nodes.iter().map(|n| NodeState::new(&n.id)).collect(),
             rework_loops: vec![0; flow.rework_edges.len()],
@@ -231,6 +351,11 @@ pub fn prepare(store: &Store, task_id: &str, flow_id: &str) -> Result<Run> {
         store.save_run(&run)?;
         store.set_task_status(&run.task.id, TaskStatus::InProgress)?;
         store.add_event(&run.id, Actor::Operator, EventKind::RunCreated, None, None)?;
+        if repo.dirty {
+            // Agents work from the base commit, so this does not stop the run.
+            let detail = Some("uncommitted_changes");
+            store.add_event(&run.id, Actor::System, EventKind::Warning, None, detail)?;
+        }
         Ok(run)
     })
 }

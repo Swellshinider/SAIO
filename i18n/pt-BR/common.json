@@ -54,5 +54,9 @@
   "error.node_not_runnable": "O fluxo usa uma etapa ou uma política de criação que ainda não pode executar.",
   "error.agent_disabled": "O fluxo usa um agente desabilitado. Habilite-o primeiro.",
   "error.approval_decided": "Essa aprovação já foi decidida.",
-  "error.approval_expired": "Essa aprovação expirou e conta como rejeitada."
+  "error.approval_expired": "Essa aprovação expirou e conta como rejeitada.",
+  "error.not_a_git_repo": "Esta pasta não é um repositório Git com pelo menos um commit. Execute git init e faça um primeiro commit.",
+  "error.git_missing": "O Git não foi encontrado no PATH. Instale o Git para executar fluxos.",
+  "error.gh_missing": "O fluxo abre um pull request, e o GitHub CLI (gh) não foi encontrado no PATH.",
+  "error.merge_conflict": "As branches dos agentes de trabalho entram em conflito e não puderam ser mescladas. Nada foi alterado na sua branch."
 }

@@ -842,6 +842,12 @@ pub struct Run {
     pub budget: Budget,
     pub tool_policy: ToolPolicy,
     pub status: RunStatus,
+    /// `HEAD` of the project when the run started. Agents work from this commit.
+    #[serde(default)]
+    pub base_commit: String,
+    /// The run branch, `saio/<task>-<run>`, which integration creates.
+    #[serde(default)]
+    pub branch: String,
     pub nodes: Vec<NodeState>,
     /// Loops used by each entry of `flow.rework_edges`, in the same order.
     pub rework_loops: Vec<u32>,
@@ -903,6 +909,14 @@ pub enum EventKind {
     ApprovalWithdrawn,
     BudgetWarning,
     BudgetExceeded,
+    /// Something the operator should know that does not stop the run. The detail is a code.
+    Warning,
+    /// The project's `HEAD` moved off the base commit. The detail is where it was noticed.
+    Drift,
+    /// An external effect was already done on the remote and was skipped.
+    Reconciled,
+    BranchPushed,
+    PullRequestOpened,
 }
 
 /// One entry of a run's audit trail. Append-only.
@@ -927,6 +941,10 @@ pub enum ApprovalAction {
     Gate,
     /// Keep going after the budget threshold.
     Budget,
+    /// Push the run branch. Asked in every approval mode.
+    Push,
+    /// Open the pull request. Asked in every approval mode, apart from the push.
+    OpenPullRequest,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
