@@ -69,6 +69,12 @@ impl Fake {
     fn launched(&self) -> Vec<String> {
         self.launched.lock().unwrap().clone()
     }
+
+    /// Agents whose thread has run far enough to register its stop signal.
+    /// Starting is asynchronous, so wait for this before reading `cancels`.
+    fn started(&self) -> usize {
+        self.cancels.lock().unwrap().len()
+    }
 }
 
 impl Backend for Fake {
@@ -1019,6 +1025,7 @@ fn running_out_of_time_stops_the_agents() {
     assert_eq!(rig.engine.stopping(), 1);
     rig.pump();
     assert_eq!(rig.engine.in_flight(), 0);
+    rig.until(|rig| rig.fake.started() == 1);
     assert!(rig.fake.cancels.lock().unwrap()[0].load(Ordering::SeqCst));
 }
 
@@ -1081,6 +1088,7 @@ fn shutting_down_interrupts_the_run_and_stops_the_agents() {
     let run = rig.run(&id);
     assert_eq!(run.status, RunStatus::Interrupted);
     assert_eq!(run.node("a").unwrap().status, NodeStatus::Pending);
+    rig.until(|rig| rig.fake.started() == 1);
     assert!(rig.fake.cancels.lock().unwrap()[0].load(Ordering::SeqCst));
 }
 
@@ -1407,6 +1415,7 @@ fn an_agent_that_never_reports_is_timed_out_by_the_engine() {
     let node = rig.node(&id, "a");
     assert_eq!(node.status, NodeStatus::Blocked);
     assert_eq!(node.failure.as_deref(), Some("timeout"));
+    rig.until(|rig| rig.fake.started() == 1);
     assert!(rig.fake.cancels.lock().unwrap()[0].load(Ordering::SeqCst));
     assert_eq!(rig.engine.in_flight(), 0);
 }
