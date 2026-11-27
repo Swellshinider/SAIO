@@ -3,7 +3,7 @@
 SAIO helps one developer coordinate AI workflows on local software projects. It is a
 native desktop app written in Rust. [ADR-0008](adr/0008-native-rust-desktop-app.md)
 records the choice and [ADR-0007](adr/0007-local-solo-projects.md) the local, one-project
-direction. The workflow runner is built up to its clients and not wired into a screen yet.
+direction. The workflow runner is wired into the Runs screen and runs on the native clients.
 
 ## Process model
 
@@ -20,8 +20,8 @@ validation run in one process.
 
 ```text
 src/main.rs       arguments, startup errors, window
-src/app.rs        shell: header, navigation, active screen
-src/ui/           one module per screen, plus shared widgets
+src/app.rs        shell: header, navigation, active screen, the project's runner, close guard
+src/ui/           one module per screen, plus shared widgets (runs.rs is the Runs screen)
 src/model.rs      domain types, serialized as the stored JSON
 src/store.rs      SQLite access, validation and version history
 src/flow.rs       workflow definition validation
@@ -30,6 +30,7 @@ src/run/git.rs    the real Git and gh layer: worktrees, commits, merges, push, p
 src/run/backend.rs the real backend: Claude Code and Codex clients, test commands, Git
 src/run/agent.rs   what each client can enforce, its command line, prompt and event stream
 src/run/report.rs  the versioned report formats and their schemas
+src/run/logs.rs    reads the end of a run's redacted logs back, bounded and without following links
 src/run/process.rs finding and starting programs: PATH search, timeout, stop, process tree
 src/run/redact.rs  takes secret-looking values out of logs and reports
 src/project.rs    .saio/ directory, lock, copy-from, recent projects
@@ -104,10 +105,18 @@ the engine removes its worktrees on a thread, and every branch stays. A job work
 a worktree SAIO made, and checks before it commits that the worktree is still the one it
 made. `prepare` is the one place Git is asked outside a job:
 it starts `git` on its caller's thread, before its transaction, and waits up to a minute
-for each answer, so the Runs screen must call it off the UI thread, and it also refuses
-a workflow whose permissions the agent's client cannot enforce.
+for each answer, so the app never calls it on the UI thread: `Runner::start` runs it on a
+worker thread with its own `Store` connection, and a refusal comes back as a notice. It also
+refuses a workflow whose permissions the agent's client cannot enforce.
 
-`RealBackend` (`src/run/backend.rs`) is the `Backend` the app will use: an agent job runs
+The shell (`src/app.rs`) builds one `Runner` for the open project from a backend factory
+(`RealBackend::new(root)` in `main`, a fake in the tests), takes its notices on every frame
+and shuts it down when it drops it, which interrupts an active run. Closing the window with
+a run active is held back and asked about first. `src/ui/runs.rs` reads runs, events,
+approvals and the log tail from the `Store` and `run::logs` when a notice says something
+changed and about once a second while a run is live, and sends the runner `Command`s.
+
+`RealBackend` (`src/run/backend.rs`) is the `Backend` the app uses: an agent job runs
 the Claude Code or Codex client found on the PATH (`src/run/agent.rs` decides what the
 client can enforce and builds its command line), in the agent's worktree, with the prompt
 on standard input and an environment allowlist. Its output is read line by line on a
@@ -119,8 +128,7 @@ kept on the run (`rework_notes`) for the prompts of the nodes that run again. Cl
 start-up event is checked against the plan, and a client that does not look as asked is
 stopped. Test commands run the same way without a shell. `src/run/process.rs`
 is the one place programs are found and started, shared with the Git layer. It is tested
-with a fake client, a small program compiled by the test run, never a provider. The Runs
-screen is phase 5.
+with a fake client, a small program compiled by the test run, never a provider.
 
 ## Providers
 
@@ -130,13 +138,14 @@ providers. A project enables the ones it uses. Testing a native client runs
 stops it, with what it started, at a timeout. It proves the client is installed and nothing about
 sign-in or quota. API providers are never contacted, so they stay "not checked".
 
-## Future runtime
+## Agent execution
 
-Agent execution will use project-enabled native clients through adapters, with tools and
-environment constrained by the runtime. Planner, Explorer and Reviewer profiles are
-read-only by default. Every agent instance gets its own Git worktree from a recorded base
-commit, and integration merges the workers into a run branch, failing on a conflict and
-recording drift, before a run ends on a local branch. Pushing and opening a pull request
-each require their own approval. Machine-read outputs will use
-versioned schemas validated before they drive workflow state. See the
-[security model](security.md) and the [development guide](development.md).
+Dynamic nodes and spawn policies (phase 6 of the runner) are not built, and a workflow that
+uses them is refused at start. Agent execution otherwise works as described above: the
+project-enabled native clients through adapters, with tools and environment constrained by
+the runtime. Planner, Explorer and Reviewer profiles are read-only by default. Every agent
+instance gets its own Git worktree from a recorded base commit, and integration merges the
+workers into a run branch, failing on a conflict and recording drift, before a run ends on a
+local branch. Pushing and opening a pull request each require their own approval.
+Machine-read outputs use versioned schemas validated before they drive workflow state. See
+the [security model](security.md) and the [development guide](development.md).

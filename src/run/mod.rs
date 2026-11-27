@@ -12,12 +12,13 @@ pub mod agent;
 pub mod backend;
 mod engine;
 pub mod git;
+pub mod logs;
 pub mod process;
 mod redact;
 pub mod report;
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
@@ -31,6 +32,8 @@ use crate::store::{self, Store};
 
 pub use engine::Engine;
 
+#[cfg(test)]
+pub(crate) mod fake;
 #[cfg(test)]
 mod tests;
 
@@ -112,7 +115,11 @@ pub struct TestResult {
 
 /// The commands of one `TestPipeline` node, already checked against the tool policy.
 pub struct TestJob {
+    // They name the job, as in `AgentJob`. Only a backend that keeps a record of its jobs
+    // reads them, and the real one does not.
+    #[allow(dead_code)]
     pub run_id: String,
+    #[allow(dead_code)]
     pub node_id: String,
     pub commands: Vec<String>,
     /// The tool policy's denied commands. The engine checks the text of a command before it
@@ -284,7 +291,21 @@ pub struct Remote {
 pub struct Runner {
     tx: Sender<Msg>,
     notices: Receiver<Notice>,
+    notice_tx: Sender<Notice>,
     thread: Option<JoinHandle<()>>,
+    database: PathBuf,
+    backend: Arc<dyn Backend>,
+    /// A `start` is still preparing its run.
+    starting: Arc<AtomicBool>,
+}
+
+/// Clears the flag of a start when its thread ends, however it ends.
+struct Starting(Arc<AtomicBool>);
+
+impl Drop for Starting {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
 }
 
 impl Runner {
@@ -292,17 +313,61 @@ impl Runner {
         let store = Store::open(database)?;
         let (tx, rx) = mpsc::channel();
         let (notice_tx, notices) = mpsc::channel();
-        let engine = Engine::new(store, backend, tx.clone(), notice_tx);
+        let engine = Engine::new(store, backend.clone(), tx.clone(), notice_tx.clone());
         let thread = std::thread::spawn(move || engine.run_loop(rx));
         Ok(Self {
             tx,
             notices,
+            notice_tx,
             thread: Some(thread),
+            database: database.to_path_buf(),
+            backend,
+            starting: Arc::default(),
         })
     }
 
     pub fn send(&self, command: Command) {
         let _ = self.tx.send(Msg::Command(command));
+    }
+
+    /// Starts a run of `flow_id` on `task_id` without blocking the caller: `prepare`
+    /// waits on Git, so it runs on its own thread with its own connection. A run it
+    /// makes is begun, and a refusal arrives as `Notice::Failed` with the code. Only one
+    /// start prepares at a time, and a second is refused with `run_active`.
+    pub fn start(&self, task_id: &str, flow_id: &str) -> Result<()> {
+        let free = Ordering::SeqCst;
+        if self
+            .starting
+            .compare_exchange(false, true, free, free)
+            .is_err()
+        {
+            return Err(Error::Validation("run_active"));
+        }
+        let guard = Starting(self.starting.clone());
+        let (database, backend) = (self.database.clone(), self.backend.clone());
+        let (tx, notices) = (self.tx.clone(), self.notice_tx.clone());
+        let (task_id, flow_id) = (task_id.to_owned(), flow_id.to_owned());
+        std::thread::spawn(move || {
+            let _guard = guard;
+            let made = Store::open(&database)
+                .and_then(|store| prepare(&store, backend.vcs(), &task_id, &flow_id));
+            // The notice goes first: a caller that sees the flag clear has it already.
+            match made {
+                Ok(run) => {
+                    let _ = tx.send(Msg::Command(Command::Begin(run.id.clone())));
+                    let _ = notices.send(Notice::Changed(run.id));
+                }
+                Err(error) => {
+                    let _ = notices.send(Notice::Failed(error));
+                }
+            }
+        });
+        Ok(())
+    }
+
+    /// A start is still preparing its run, so the run is not in the store yet.
+    pub fn starting(&self) -> bool {
+        self.starting.load(Ordering::SeqCst)
     }
 
     /// What happened since the last call.

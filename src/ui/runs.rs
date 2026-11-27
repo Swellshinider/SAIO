@@ -1,0 +1,1097 @@
+//! Runs: start a workflow on a task, follow it, and answer what it waits for.
+//!
+//! A screen only reads runs, events and approvals from the `Store`, and sends the
+//! runner commands. The engine decides everything and stores it, so what this draws is
+//! always what happened. Reads happen when the runner announces a change and about once
+//! a second while a run is live, never every frame.
+
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use eframe::egui::{self, Align, Layout, RichText, Sense, Stroke, StrokeKind, vec2};
+
+use super::{Ctx, widgets};
+use crate::error::{Error, Result};
+use crate::flow;
+use crate::i18n::Locale;
+use crate::model::*;
+use crate::run::logs::{self, LogFile, Tail};
+use crate::run::{Command, Runner};
+use crate::store::Store;
+use crate::theme::{self, Tone};
+
+const LIST_WIDTH: f32 = 320.0;
+/// How often a live run is read again.
+const REFRESH: Duration = Duration::from_secs(1);
+/// The most events and log lines drawn.
+const MAX_EVENTS: usize = 500;
+
+#[derive(Default)]
+pub struct State {
+    data: Option<Data>,
+    /// A change was announced, or the screen must read again.
+    stale: bool,
+    read_at: Option<Instant>,
+    /// The run the operator picked. Without one, the newest.
+    selected: Option<String>,
+    /// The step whose log is shown. Without one, the step that needs attention.
+    node: Option<String>,
+    log_file: Option<LogFile>,
+    task: Option<String>,
+    flow: Option<String>,
+    confirm_cancel: bool,
+    /// The code of the last refusal or failure, until it is dismissed.
+    problem: Option<String>,
+    /// Select the next run that appears: the operator just started it.
+    follow: bool,
+}
+
+impl State {
+    /// The runner says a run changed. Read it again; a run the operator just started opens.
+    pub fn changed(&mut self, run_id: &str) {
+        self.stale = true;
+        if self.follow {
+            self.follow = false;
+            self.selected = Some(run_id.to_owned());
+            self.node = None;
+        }
+    }
+
+    /// The next run to appear is the one the operator asked for, so it opens.
+    pub fn follow_next(&mut self) {
+        self.follow = true;
+    }
+
+    /// Something failed. It stays on screen until dismissed, because a toast is gone in seconds.
+    pub fn problem(&mut self, code: &str) {
+        self.problem = Some(code.to_owned());
+    }
+
+    #[cfg(test)]
+    pub fn has_problem(&self, code: &str) -> bool {
+        self.problem.as_deref() == Some(code)
+    }
+}
+
+/// Everything one read of the store gives.
+struct Data {
+    runs: Vec<Run>,
+    tasks: Vec<Task>,
+    /// Workflows that can start, and how many cannot.
+    flows: Vec<WorkflowDefinition>,
+    hidden_flows: usize,
+    /// The run shown: the picked one, else the newest.
+    shown: Option<String>,
+    events: Vec<RunEvent>,
+    approvals: Vec<Approval>,
+    node: Option<String>,
+    log: Log,
+}
+
+#[derive(Default)]
+struct Log {
+    files: Vec<LogFile>,
+    shown: Option<LogFile>,
+    tail: Option<Tail>,
+}
+
+impl Data {
+    fn run(&self) -> Option<&Run> {
+        let id = self.shown.as_deref()?;
+        self.runs.iter().find(|r| r.id == id)
+    }
+
+    fn live(&self) -> bool {
+        self.runs.iter().any(|r| r.status.is_active())
+    }
+}
+
+// ---- What the operator may do ------------------------------------------------
+
+/// The engine acts on a run that is running or waiting. Queued and interrupted ones are not live.
+fn is_live(run: &Run) -> bool {
+    matches!(run.status, RunStatus::Running | RunStatus::AwaitingApproval)
+}
+
+pub fn can_cancel(run: &Run) -> bool {
+    run.status.is_active() || run.status == RunStatus::Interrupted
+}
+
+/// Another active run keeps the project, so an interrupted one waits.
+pub fn can_resume(run: &Run, other_active: bool) -> bool {
+    run.status == RunStatus::Interrupted && !other_active
+}
+
+pub fn can_decide(run: &Run, approval: &Approval) -> bool {
+    is_live(run) && approval.status == ApprovalStatus::Pending
+}
+
+pub fn can_retry(run: &Run, node: &str) -> bool {
+    is_live(run)
+        && run
+            .node(node)
+            .is_some_and(|n| n.status == NodeStatus::Blocked)
+}
+
+/// Only a node whose failure action is `await_decision` can be left out.
+pub fn can_skip(run: &Run, node: &str) -> bool {
+    can_retry(run, node)
+        && run
+            .flow_node(node)
+            .is_some_and(|n| n.on_failure.action == FailureAction::AwaitDecision)
+}
+
+/// Why a workflow cannot start, before Git or any provider is asked. The rest is
+/// decided by `run::prepare`, and its refusal is shown when the start is tried.
+pub fn start_refusal(flow: &WorkflowDefinition, agents: &[AgentProfile]) -> Option<&'static str> {
+    if flow::has_errors(&flow::validate(&FlowInput::from_definition(flow), agents)) {
+        return Some("flow_invalid");
+    }
+    let runs = |node: &FlowNode| {
+        matches!(
+            node.kind,
+            NodeKind::Agent
+                | NodeKind::HumanApproval
+                | NodeKind::TestPipeline
+                | NodeKind::Join
+                | NodeKind::Integration
+                | NodeKind::SourceControl
+        ) && node.spawn.policy == SpawnPolicy::Fixed
+    };
+    (!flow.nodes.iter().all(runs)).then_some("node_not_runnable")
+}
+
+/// A task can take a new run unless it is done.
+pub fn startable(task: &Task) -> bool {
+    task.status != TaskStatus::Done
+}
+
+/// The workflows that can start, and how many cannot.
+pub fn startable_flows(store: &Store) -> Result<(Vec<WorkflowDefinition>, usize)> {
+    let agents = store.agents()?;
+    let (ok, no): (Vec<_>, Vec<_>) = store
+        .flows()?
+        .into_iter()
+        .partition(|flow| start_refusal(flow, &agents).is_none());
+    Ok((ok, no.len()))
+}
+
+// ---- Words -----------------------------------------------------------------
+
+fn status_key(status: RunStatus) -> &'static str {
+    match status {
+        RunStatus::Queued => "queued",
+        RunStatus::Running => "running",
+        RunStatus::AwaitingApproval => "awaiting_approval",
+        RunStatus::Interrupted => "interrupted",
+        RunStatus::Succeeded => "succeeded",
+        RunStatus::Failed => "failed",
+        RunStatus::Cancelled => "cancelled",
+    }
+}
+
+fn node_status_key(status: NodeStatus) -> &'static str {
+    match status {
+        NodeStatus::Pending => "pending",
+        NodeStatus::Ready => "ready",
+        NodeStatus::Running => "running",
+        NodeStatus::AwaitingApproval => "awaiting_approval",
+        NodeStatus::Succeeded => "succeeded",
+        NodeStatus::Failed => "failed",
+        NodeStatus::Skipped => "skipped",
+        NodeStatus::Blocked => "blocked",
+    }
+}
+
+fn actor_key(actor: Actor) -> &'static str {
+    match actor {
+        Actor::Operator => "operator",
+        Actor::Agent => "agent",
+        Actor::System => "system",
+    }
+}
+
+fn event_key(kind: EventKind) -> &'static str {
+    match kind {
+        EventKind::RunCreated => "run_created",
+        EventKind::RunStarted => "run_started",
+        EventKind::RunResumed => "run_resumed",
+        EventKind::RunInterrupted => "run_interrupted",
+        EventKind::RunSucceeded => "run_succeeded",
+        EventKind::RunFailed => "run_failed",
+        EventKind::RunCancelled => "run_cancelled",
+        EventKind::NodeStarted => "node_started",
+        EventKind::NodeSucceeded => "node_succeeded",
+        EventKind::NodeFailed => "node_failed",
+        EventKind::NodeRetried => "node_retried",
+        EventKind::NodeBlocked => "node_blocked",
+        EventKind::NodeSkipped => "node_skipped",
+        EventKind::Rework => "rework",
+        EventKind::ApprovalRequested => "approval_requested",
+        EventKind::ApprovalApproved => "approval_approved",
+        EventKind::ApprovalRejected => "approval_rejected",
+        EventKind::ApprovalExpired => "approval_expired",
+        EventKind::ApprovalWithdrawn => "approval_withdrawn",
+        EventKind::BudgetWarning => "budget_warning",
+        EventKind::BudgetExceeded => "budget_exceeded",
+        EventKind::Warning => "warning",
+        EventKind::Drift => "drift",
+        EventKind::Reconciled => "reconciled",
+        EventKind::BranchPushed => "branch_pushed",
+        EventKind::PullRequestOpened => "pull_request_opened",
+    }
+}
+
+/// The translation of `<prefix>.<code>`, or the code itself for one this version does not
+/// know, such as a code a newer SAIO wrote to the project.
+fn lookup(locale: Locale, prefix: &str, code: &str) -> String {
+    let key = format!("{prefix}.{code}");
+    let text = locale.text(&key);
+    if text == key {
+        code.to_owned()
+    } else {
+        text.to_owned()
+    }
+}
+
+/// What an event's detail says: a code to translate, or a number the kind gives a meaning.
+fn event_detail(locale: Locale, kind: EventKind, detail: &str) -> String {
+    if detail.parse::<u32>().is_ok() {
+        let key = match kind {
+            EventKind::NodeRetried => "runs.note.attempt",
+            EventKind::Rework => "runs.note.loop",
+            EventKind::NodeFailed => "runs.note.command",
+            _ => return detail.to_owned(),
+        };
+        return locale.format(key, &[("n", detail)]);
+    }
+    match kind {
+        EventKind::ApprovalRequested => lookup(locale, "runs.approval", detail),
+        EventKind::NodeFailed
+        | EventKind::NodeBlocked
+        | EventKind::RunFailed
+        | EventKind::RunCancelled => lookup(locale, "runs.code", detail),
+        _ => lookup(locale, "runs.note", detail),
+    }
+}
+
+fn run_tone(status: RunStatus) -> Tone {
+    match status {
+        RunStatus::Queued | RunStatus::Cancelled => Tone::Neutral,
+        RunStatus::Running => Tone::Info,
+        RunStatus::AwaitingApproval | RunStatus::Interrupted => Tone::Warning,
+        RunStatus::Succeeded => Tone::Success,
+        RunStatus::Failed => Tone::Danger,
+    }
+}
+
+fn node_tone(status: NodeStatus) -> Tone {
+    match status {
+        NodeStatus::Pending | NodeStatus::Skipped => Tone::Neutral,
+        NodeStatus::Ready | NodeStatus::Running => Tone::Info,
+        NodeStatus::AwaitingApproval => Tone::Warning,
+        NodeStatus::Succeeded => Tone::Success,
+        NodeStatus::Failed | NodeStatus::Blocked => Tone::Danger,
+    }
+}
+
+/// `2026-05-01T12:30:45Z` as `2026-05-01 12:30`.
+fn minute(iso: &str) -> String {
+    iso.get(..16).unwrap_or(iso).replace('T', " ")
+}
+
+/// `2026-05-01T12:30:45Z` as `12:30:45`.
+fn clock(iso: &str) -> String {
+    iso.get(11..19).unwrap_or(iso).to_owned()
+}
+
+fn money(usd: f64) -> String {
+    format!("${usd:.2}")
+}
+
+fn duration(seconds: u64) -> String {
+    match (seconds / 3600, seconds / 60 % 60, seconds % 60) {
+        (0, 0, s) => format!("{s}s"),
+        (0, m, s) => format!("{m}m {s:02}s"),
+        (h, m, _) => format!("{h}h {m:02}m"),
+    }
+}
+
+/// The cost a run may reach: the flow's own budget can only tighten the project's.
+fn cost_limit(run: &Run) -> f64 {
+    run.budget
+        .max_cost_per_task
+        .min(run.flow.settings.budget_usd)
+}
+
+/// A client other than Claude Code does not report its cost.
+fn reports_cost(provider: &str) -> bool {
+    provider == "claude-code"
+}
+
+fn cost_unreported(run: &Run) -> bool {
+    run.flow
+        .nodes
+        .iter()
+        .filter(|n| n.kind == NodeKind::Agent)
+        .filter_map(|n| {
+            run.profiles
+                .iter()
+                .find(|p| Some(&p.id) == n.profile_id.as_ref())
+        })
+        .any(|p| !reports_cost(&p.model_policy.provider))
+}
+
+/// The step to show a log for when the operator has not picked one: the one that is
+/// running, else one that needs attention, else the last that finished.
+fn default_node(run: &Run) -> Option<String> {
+    let first = |status| run.nodes.iter().find(|n| n.status == status);
+    first(NodeStatus::Running)
+        .or_else(|| first(NodeStatus::Blocked))
+        .or_else(|| first(NodeStatus::AwaitingApproval))
+        .or_else(|| {
+            run.nodes
+                .iter()
+                .rev()
+                .find(|n| n.round > 0 || n.launched > 0)
+        })
+        .map(|n| n.node_id.clone())
+}
+
+// ---- Reading ---------------------------------------------------------------
+
+fn load(store: &Store, root: &Path, state: &State) -> Result<Data> {
+    let (mut data, hidden) = store.snapshot(|store| {
+        let mut runs = store.runs()?;
+        runs.reverse();
+        let shown = state
+            .selected
+            .as_ref()
+            .filter(|id| runs.iter().any(|r| r.id == **id))
+            .or_else(|| runs.first().map(|r| &r.id))
+            .cloned();
+        let (events, approvals) = match &shown {
+            Some(id) => (store.events(id)?, store.approvals(id)?),
+            None => Default::default(),
+        };
+        let (flows, hidden) = startable_flows(store)?;
+        let data = Data {
+            runs,
+            tasks: store.tasks()?,
+            flows,
+            hidden_flows: 0,
+            shown,
+            events,
+            approvals,
+            node: None,
+            log: Log::default(),
+        };
+        Ok((data, hidden))
+    })?;
+    data.hidden_flows = hidden;
+    if let Some(run) = data.run() {
+        let node = state
+            .node
+            .clone()
+            .filter(|id| run.node(id).is_some())
+            .or_else(|| default_node(run));
+        let log = match &node {
+            Some(node) => read_log(root, &run.id, node, state.log_file.as_ref()),
+            None => Log::default(),
+        };
+        data.node = node;
+        data.log = log;
+    }
+    Ok(data)
+}
+
+fn read_log(root: &Path, run_id: &str, node: &str, wanted: Option<&LogFile>) -> Log {
+    let files = logs::files(root, run_id, node);
+    let shown = wanted
+        .filter(|f| files.contains(f))
+        .or_else(|| files.last())
+        .cloned();
+    let tail = shown
+        .as_ref()
+        .and_then(|file| logs::tail(root, run_id, node, file));
+    Log { files, shown, tail }
+}
+
+impl State {
+    /// Reads the store when something changed, and about once a second while a run is live.
+    fn refresh(&mut self, ctx: &egui::Context, cx: &mut Ctx) {
+        let due = match (&self.data, self.read_at) {
+            (None, _) | (_, None) => true,
+            (Some(data), Some(at)) => data.live() && at.elapsed() >= REFRESH,
+        };
+        if self.stale || due {
+            self.stale = false;
+            self.read_at = Some(Instant::now());
+            if let Some(data) = cx.handle(load(&cx.ws.store, cx.root, self)) {
+                self.data = Some(data);
+            }
+        }
+        if self.data.as_ref().is_some_and(Data::live) {
+            ctx.request_repaint_after(REFRESH);
+        }
+    }
+}
+
+// ---- Screen ----------------------------------------------------------------
+
+/// What a frame asked for; applied once everything is drawn.
+#[derive(Debug, PartialEq)]
+pub enum Act {
+    Select(String),
+    Node(String),
+    Log(LogFile),
+    Start,
+    Send(Command),
+    AskCancel,
+    KeepRun,
+    Dismiss,
+}
+
+pub fn show(state: &mut State, ui: &mut egui::Ui, cx: &mut Ctx) {
+    state.refresh(ui.ctx(), cx);
+    let Some(data) = state.data.take() else {
+        return;
+    };
+    let mut act = None;
+    theme::heading(ui, cx.t("runs.title"));
+    ui.add_space(8.0);
+    if let Some(code) = state.problem.clone() {
+        ui.horizontal(|ui| {
+            let text = cx
+                .locale
+                .format("runs.problem", &[("error", cx.t(&format!("error.{code}")))]);
+            theme::notice(ui, Tone::Danger, &text);
+            if ui.button(cx.t("runs.dismiss")).clicked() {
+                act = Some(Act::Dismiss);
+            }
+        });
+        ui.add_space(8.0);
+    }
+    if let Some(next) = start_card(state, &data, ui, cx) {
+        act = Some(next);
+    }
+    ui.add_space(8.0);
+    if data.runs.is_empty() {
+        theme::card(ui).show(ui, |ui| {
+            ui.set_max_width(560.0);
+            ui.label(RichText::new(cx.t("runs.empty.title")).strong());
+            ui.label(theme::muted(ui, cx.t("runs.empty.body")));
+        });
+    } else {
+        ui.horizontal_top(|ui| {
+            let height = ui.available_height();
+            ui.allocate_ui_with_layout(
+                vec2(LIST_WIDTH, height),
+                Layout::top_down(Align::LEFT),
+                |ui| {
+                    if let Some(next) = list(&data, ui, cx) {
+                        act = Some(next);
+                    }
+                },
+            );
+            ui.separator();
+            ui.vertical(|ui| {
+                if let Some(next) = detail(state, &data, ui, cx) {
+                    act = Some(next);
+                }
+            });
+        });
+    }
+    state.data = Some(data);
+    if let Some(act) = act {
+        apply(state, cx, act);
+        ui.ctx().request_repaint();
+    }
+}
+
+/// Makes a pick valid: the stored id if it is still in `options`, else the first.
+pub(super) fn pick(current: &Option<String>, options: &[(String, String)]) -> usize {
+    options
+        .iter()
+        .position(|(id, _)| Some(id) == current.as_ref())
+        .unwrap_or(0)
+}
+
+fn start_card(state: &mut State, data: &Data, ui: &mut egui::Ui, cx: &Ctx) -> Option<Act> {
+    let tasks: Vec<(String, String)> = data
+        .tasks
+        .iter()
+        .filter(|t| startable(t))
+        .map(|t| (t.id.clone(), t.title.clone()))
+        .collect();
+    let flows: Vec<(String, String)> = data
+        .flows
+        .iter()
+        .map(|f| (f.id.clone(), f.name.clone()))
+        .collect();
+    let starting = cx.runner.is_some_and(Runner::starting);
+    let reason = if cx.runner.is_none() {
+        Some("runs.start.unavailable")
+    } else if starting || data.live() {
+        Some("runs.start.busy")
+    } else if tasks.is_empty() {
+        Some("runs.start.no_tasks")
+    } else if flows.is_empty() {
+        Some("runs.start.no_flows")
+    } else {
+        None
+    };
+    let mut act = None;
+    theme::card(ui).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(RichText::new(cx.t("runs.start.title")).strong());
+        ui.horizontal_top(|ui| {
+            for (label, id, options, current) in [
+                ("runs.start.task", "run-task", &tasks, &mut state.task),
+                ("runs.start.workflow", "run-flow", &flows, &mut state.flow),
+            ] {
+                if options.is_empty() {
+                    continue;
+                }
+                let mut index = pick(current, options);
+                let shown: Vec<(usize, &str)> = options
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (_, name))| (i, name.as_str()))
+                    .collect();
+                ui.vertical(|ui| widgets::select(ui, cx.t(label), id, &mut index, &shown));
+                *current = Some(options[index].0.clone());
+            }
+            ui.vertical(|ui| {
+                ui.label("");
+                let button = ui.add_enabled(
+                    reason.is_none(),
+                    theme::primary_button(ui, cx.t("runs.start.button")),
+                );
+                if button.clicked() {
+                    act = Some(Act::Start);
+                }
+            });
+        });
+        if starting {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(cx.t("runs.starting"));
+            });
+        } else if let Some(reason) = reason {
+            ui.label(theme::muted(ui, cx.t(reason)));
+        }
+        if data.hidden_flows > 0 {
+            let count = data.hidden_flows.to_string();
+            let text = cx.locale.format("runs.start.hidden", &[("count", &count)]);
+            ui.label(theme::muted(ui, text));
+        }
+    });
+    act
+}
+
+fn list(data: &Data, ui: &mut egui::Ui, cx: &Ctx) -> Option<Act> {
+    let mut act = None;
+    ui.label(RichText::new(cx.t("runs.list.title")).strong());
+    egui::ScrollArea::vertical()
+        .id_salt("run-list")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            for run in &data.runs {
+                let selected = data.shown.as_deref() == Some(run.id.as_str());
+                if let Some(next) = row(ui, cx, run, selected) {
+                    act = Some(next);
+                }
+            }
+        });
+    act
+}
+
+/// A clickable, focusable card. Click or Enter opens the run.
+fn row(ui: &mut egui::Ui, cx: &Ctx, run: &Run, selected: bool) -> Option<Act> {
+    let p = theme::palette(ui);
+    let inner = theme::card(ui).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.add(egui::Label::new(RichText::new(&run.task.title).strong()).selectable(false));
+        theme::badge(
+            ui,
+            run_tone(run.status),
+            &lookup(cx.locale, "runs.status", status_key(run.status)),
+        );
+        let meta = cx.locale.format(
+            "runs.list.meta",
+            &[
+                ("workflow", &run.flow.name),
+                ("cost", &money(run.totals.cost_usd)),
+                ("started", &minute(&run.created_at)),
+            ],
+        );
+        ui.add(egui::Label::new(RichText::new(meta).color(p.muted)).selectable(false));
+    });
+    let rect = inner.response.rect;
+    let response = ui
+        .interact(rect, egui::Id::unique(("run-row", &run.id)), Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let label = format!(
+        "{}, {}",
+        run.task.title,
+        lookup(cx.locale, "runs.status", status_key(run.status))
+    );
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, &label));
+    if selected || response.has_focus() {
+        let width = if response.has_focus() { 2.0 } else { 1.5 };
+        ui.painter()
+            .rect_stroke(rect, 8.0, Stroke::new(width, p.primary), StrokeKind::Inside);
+    }
+    ui.add_space(2.0);
+    response.clicked().then(|| Act::Select(run.id.clone()))
+}
+
+fn detail(state: &State, data: &Data, ui: &mut egui::Ui, cx: &Ctx) -> Option<Act> {
+    let Some(run) = data.run() else {
+        ui.label(theme::muted(ui, cx.t("runs.select")));
+        return None;
+    };
+    let mut act = None;
+    egui::ScrollArea::vertical()
+        .id_salt("run-detail")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            let others = data
+                .runs
+                .iter()
+                .any(|r| r.id != run.id && r.status.is_active());
+            header(state, ui, cx, run, others, &mut act);
+            approvals(data, run, ui, cx, &mut act);
+            totals(ui, cx, run);
+            nodes(data, run, ui, cx, &mut act);
+            log(data, ui, cx, &mut act);
+            trail(data, ui, cx);
+        });
+    act
+}
+
+fn section(ui: &mut egui::Ui, text: &str) {
+    ui.add_space(10.0);
+    ui.label(RichText::new(text).strong().size(15.0));
+}
+
+fn header(
+    state: &State,
+    ui: &mut egui::Ui,
+    cx: &Ctx,
+    run: &Run,
+    other_active: bool,
+    act: &mut Option<Act>,
+) {
+    ui.add(egui::Label::new(RichText::new(&run.task.title).heading().strong()).wrap());
+    ui.label(theme::muted(ui, &run.flow.name));
+    theme::badge(
+        ui,
+        run_tone(run.status),
+        &lookup(cx.locale, "runs.status", status_key(run.status)),
+    );
+    if let Some(cause) = &run.cause {
+        let text = cx.locale.format(
+            "runs.meta.cause",
+            &[("cause", &lookup(cx.locale, "runs.code", cause))],
+        );
+        theme::notice(ui, Tone::Danger, &text);
+    }
+    ui.add_space(4.0);
+    let mut line = |label: &str, value: String, mono: bool| {
+        ui.horizontal(|ui| {
+            ui.label(theme::muted(ui, format!("{label}:")));
+            if mono {
+                ui.label(RichText::new(value).monospace());
+            } else {
+                ui.label(value);
+            }
+        });
+    };
+    line(cx.t("runs.meta.started"), minute(&run.created_at), false);
+    if let Some(at) = &run.finished_at {
+        line(cx.t("runs.meta.finished"), minute(at), false);
+    }
+    if !run.branch.is_empty() {
+        line(cx.t("runs.meta.branch"), run.branch.clone(), true);
+    }
+    if !run.base_commit.is_empty() {
+        let base = run.base_commit.chars().take(10).collect();
+        line(cx.t("runs.meta.base"), base, true);
+    }
+
+    ui.add_space(6.0);
+    if state.confirm_cancel && can_cancel(run) {
+        theme::notice(ui, Tone::Danger, cx.t("runs.cancel.confirm"));
+        ui.horizontal(|ui| {
+            if ui
+                .add(theme::danger_button(ui, cx.t("runs.action.cancel_confirm")))
+                .clicked()
+            {
+                *act = Some(Act::Send(Command::Cancel(run.id.clone())));
+            }
+            if ui.button(cx.t("runs.action.keep")).clicked() {
+                *act = Some(Act::KeepRun);
+            }
+        });
+        return;
+    }
+    ui.horizontal(|ui| {
+        if run.status == RunStatus::Interrupted {
+            let resume = ui.add_enabled(
+                can_resume(run, other_active),
+                theme::primary_button(ui, cx.t("runs.action.resume")),
+            );
+            if resume.clicked() {
+                *act = Some(Act::Send(Command::Resume(run.id.clone())));
+            }
+            if other_active {
+                resume.on_disabled_hover_text(cx.t("runs.start.busy"));
+            }
+        }
+        if can_cancel(run)
+            && ui
+                .add(theme::danger_button(ui, cx.t("runs.action.cancel")))
+                .clicked()
+        {
+            *act = Some(Act::AskCancel);
+        }
+    });
+}
+
+fn approvals(data: &Data, run: &Run, ui: &mut egui::Ui, cx: &Ctx, act: &mut Option<Act>) {
+    let pending: Vec<&Approval> = data
+        .approvals
+        .iter()
+        .filter(|a| a.status == ApprovalStatus::Pending)
+        .collect();
+    if pending.is_empty() {
+        return;
+    }
+    section(ui, cx.t("runs.approvals.title"));
+    for approval in pending {
+        theme::card(ui).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let action = lookup(cx.locale, "runs.approval", approval.action.key());
+            let text = match &approval.node_id {
+                Some(node) => cx.locale.format(
+                    "runs.approvals.for_node",
+                    &[("action", &action), ("node", node)],
+                ),
+                None => action,
+            };
+            ui.label(RichText::new(text).strong());
+            if let Some(branch) = &approval.branch {
+                let text = cx
+                    .locale
+                    .format("runs.approvals.branch", &[("branch", branch)]);
+                ui.label(theme::muted(ui, text));
+            }
+            if let Some(at) = &approval.expires_at {
+                let text = cx
+                    .locale
+                    .format("runs.approvals.expires", &[("at", &minute(at))]);
+                ui.label(theme::muted(ui, text));
+            }
+            ui.horizontal(|ui| {
+                let allowed = can_decide(run, approval);
+                let approve = ui.add_enabled(
+                    allowed,
+                    theme::primary_button(ui, cx.t("runs.action.approve")),
+                );
+                if approve.clicked() {
+                    *act = Some(Act::Send(Command::Approve(approval.id.clone())));
+                }
+                if ui
+                    .add_enabled(allowed, egui::Button::new(cx.t("runs.action.reject")))
+                    .clicked()
+                {
+                    *act = Some(Act::Send(Command::Reject(approval.id.clone())));
+                }
+            });
+        });
+    }
+}
+
+fn totals(ui: &mut egui::Ui, cx: &Ctx, run: &Run) {
+    section(ui, cx.t("runs.totals.title"));
+    let (totals, budget) = (&run.totals, &run.budget);
+    let of = |used: String, limit: String| {
+        cx.locale
+            .format("runs.totals.of", &[("used", &used), ("limit", &limit)])
+    };
+    let rows = [
+        (
+            "runs.totals.cost",
+            of(money(totals.cost_usd), money(cost_limit(run))),
+        ),
+        (
+            "runs.totals.tokens",
+            of(
+                totals.tokens.to_string(),
+                budget.max_total_tokens.to_string(),
+            ),
+        ),
+        (
+            "runs.totals.agent_runs",
+            of(
+                totals.agent_runs.to_string(),
+                budget.max_agent_runs.to_string(),
+            ),
+        ),
+        (
+            "runs.totals.runtime",
+            of(
+                duration(totals.runtime_seconds),
+                duration(u64::from(budget.max_runtime_minutes) * 60),
+            ),
+        ),
+    ];
+    egui::Grid::new("run-totals").num_columns(2).show(ui, |ui| {
+        for (key, value) in rows {
+            ui.label(theme::muted(ui, cx.t(key)));
+            ui.label(value);
+            ui.end_row();
+        }
+    });
+    if cost_unreported(run) {
+        ui.label(theme::muted(ui, cx.t("runs.totals.unreported")));
+    }
+}
+
+fn nodes(data: &Data, run: &Run, ui: &mut egui::Ui, cx: &Ctx, act: &mut Option<Act>) {
+    section(ui, cx.t("runs.nodes.title"));
+    egui::Grid::new("run-nodes")
+        .num_columns(7)
+        .striped(true)
+        .spacing([14.0, 6.0])
+        .show(ui, |ui| {
+            for key in [
+                "runs.nodes.node",
+                "runs.nodes.kind",
+                "runs.nodes.status",
+                "runs.nodes.attempts",
+                "runs.nodes.instances",
+                "runs.nodes.failure",
+                "runs.nodes.actions",
+            ] {
+                ui.label(RichText::new(cx.t(key)).strong());
+            }
+            ui.end_row();
+            for node in &run.nodes {
+                let flow_node = run.flow_node(&node.node_id);
+                let picked = data.node.as_deref() == Some(node.node_id.as_str());
+                if ui.selectable_label(picked, &node.node_id).clicked() {
+                    *act = Some(Act::Node(node.node_id.clone()));
+                }
+                let kind = flow_node.map_or("", |n| n.kind.key());
+                ui.label(lookup(cx.locale, "workflows.kind", kind));
+                theme::badge(
+                    ui,
+                    node_tone(node.status),
+                    &lookup(cx.locale, "runs.node_status", node_status_key(node.status)),
+                );
+                let retries = flow_node
+                    .filter(|n| n.on_failure.action == FailureAction::Retry)
+                    .map(|n| n.on_failure.max_retries);
+                ui.label(match retries {
+                    Some(max) => cx.locale.format(
+                        "runs.nodes.attempts_of",
+                        &[
+                            ("used", &node.attempts.to_string()),
+                            ("max", &max.to_string()),
+                        ],
+                    ),
+                    None => node.attempts.to_string(),
+                });
+                ui.label(if node.instances > 0 {
+                    format!("{}/{}", node.finished, node.instances)
+                } else {
+                    "-".to_owned()
+                });
+                ui.label(match &node.failure {
+                    Some(code) => lookup(cx.locale, "runs.code", code),
+                    None => "-".to_owned(),
+                });
+                ui.horizontal(|ui| {
+                    if can_retry(run, &node.node_id)
+                        && ui.button(cx.t("runs.action.retry")).clicked()
+                    {
+                        *act = Some(Act::Send(Command::Retry {
+                            run: run.id.clone(),
+                            node: node.node_id.clone(),
+                        }));
+                    }
+                    if can_skip(run, &node.node_id) && ui.button(cx.t("runs.action.skip")).clicked()
+                    {
+                        *act = Some(Act::Send(Command::Skip {
+                            run: run.id.clone(),
+                            node: node.node_id.clone(),
+                        }));
+                    }
+                });
+                ui.end_row();
+            }
+        });
+}
+
+fn log(data: &Data, ui: &mut egui::Ui, cx: &Ctx, act: &mut Option<Act>) {
+    section(ui, cx.t("runs.log.title"));
+    let Some(node) = &data.node else {
+        ui.label(theme::muted(ui, cx.t("runs.log.choose")));
+        return;
+    };
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(node).monospace());
+        if data.log.files.len() > 1 {
+            let shown = data.log.shown.as_ref();
+            let name = |file: &LogFile| {
+                cx.locale.format(
+                    "runs.log.file",
+                    &[
+                        ("instance", &file.instance.to_string()),
+                        ("round", &file.round.to_string()),
+                    ],
+                )
+            };
+            egui::ComboBox::from_id_salt("run-log-file")
+                .selected_text(shown.map(&name).unwrap_or_default())
+                .show_ui(ui, |ui| {
+                    for file in &data.log.files {
+                        if ui
+                            .selectable_label(shown == Some(file), name(file))
+                            .clicked()
+                        {
+                            *act = Some(Act::Log(file.clone()));
+                        }
+                    }
+                });
+        }
+    });
+    let Some(tail) = &data.log.tail else {
+        let key = if data.log.files.is_empty() {
+            "runs.log.empty"
+        } else {
+            "runs.log.unreadable"
+        };
+        ui.label(theme::muted(ui, cx.t(key)));
+        return;
+    };
+    if tail.cut {
+        ui.label(theme::muted(ui, cx.t("runs.log.cut")));
+    }
+    if tail.lines.is_empty() {
+        ui.label(theme::muted(ui, cx.t("runs.log.empty")));
+        return;
+    }
+    egui::Frame::new()
+        .fill(theme::palette(ui).raised)
+        .corner_radius(6.0)
+        .inner_margin(8.0)
+        .show(ui, |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("run-log")
+                .max_height(220.0)
+                .stick_to_bottom(true)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    for line in &tail.lines {
+                        ui.add(egui::Label::new(RichText::new(line).monospace().small()).wrap());
+                    }
+                });
+        });
+}
+
+fn trail(data: &Data, ui: &mut egui::Ui, cx: &Ctx) {
+    section(ui, cx.t("runs.events.title"));
+    if data.events.is_empty() {
+        ui.label(theme::muted(ui, cx.t("runs.events.none")));
+        return;
+    }
+    egui::Grid::new("run-events")
+        .num_columns(5)
+        .striped(true)
+        .spacing([14.0, 4.0])
+        .show(ui, |ui| {
+            for key in [
+                "runs.events.time",
+                "runs.events.actor",
+                "runs.events.event",
+                "runs.events.node",
+                "runs.events.detail",
+            ] {
+                ui.label(RichText::new(cx.t(key)).strong());
+            }
+            ui.end_row();
+            for event in data.events.iter().rev().take(MAX_EVENTS) {
+                ui.label(RichText::new(clock(&event.at)).monospace());
+                ui.label(lookup(cx.locale, "runs.actor", actor_key(event.actor)));
+                ui.label(lookup(cx.locale, "runs.event", event_key(event.kind)));
+                ui.label(event.node_id.as_deref().unwrap_or("-"));
+                ui.label(match &event.detail {
+                    Some(detail) => event_detail(cx.locale, event.kind, detail),
+                    None => "-".to_owned(),
+                });
+                ui.end_row();
+            }
+        });
+}
+
+/// Applies what a frame asked for. Commands go to the runner, which answers with notices.
+pub fn apply(state: &mut State, cx: &mut Ctx, act: Act) {
+    match act {
+        Act::Select(id) => {
+            state.selected = Some(id);
+            state.node = None;
+            state.log_file = None;
+            state.confirm_cancel = false;
+            state.stale = true;
+        }
+        Act::Node(id) => {
+            state.node = Some(id);
+            state.log_file = None;
+            state.stale = true;
+        }
+        Act::Log(file) => {
+            state.log_file = Some(file);
+            state.stale = true;
+        }
+        Act::Dismiss => state.problem = None,
+        Act::AskCancel => state.confirm_cancel = true,
+        Act::KeepRun => state.confirm_cancel = false,
+        Act::Send(command) => {
+            state.confirm_cancel = false;
+            state.stale = true;
+            match cx.runner {
+                Some(runner) => runner.send(command),
+                None => cx.fail(&Error::Validation("invalid_state")),
+            }
+        }
+        Act::Start => {
+            let (Some(task), Some(flow)) = (state.task.clone(), state.flow.clone()) else {
+                return;
+            };
+            let started = match cx.runner {
+                Some(runner) => runner.start(&task, &flow),
+                None => Err(Error::Validation("invalid_state")),
+            };
+            match started {
+                Ok(()) => {
+                    state.problem = None;
+                    state.follow = true;
+                }
+                Err(error) => {
+                    cx.fail(&error);
+                    state.problem(error.code());
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod testkit;
+#[cfg(test)]
+mod tests;

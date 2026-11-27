@@ -508,7 +508,6 @@ impl Store {
         self.put(RUN_EVENT, &event.id, &event)
     }
 
-    #[allow(dead_code)] // read by the Runs screen
     pub fn events(&self, run_id: &str) -> Result<Vec<RunEvent>> {
         let all: Vec<RunEvent> = self.list(RUN_EVENT)?;
         Ok(all.into_iter().filter(|e| e.run_id == run_id).collect())

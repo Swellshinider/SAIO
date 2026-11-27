@@ -2,8 +2,9 @@
 
 ## Intent
 
-Let a solo developer open a project folder, keep its tasks, and configure how AI agents
-will work on it. The data is real and local. Agents do not run yet.
+Let a solo developer open a project folder, keep its tasks, configure how AI agents work
+on it, and run a workflow on a task with the native clients they already use. The data is
+real and local.
 
 ## Launch
 
@@ -34,6 +35,11 @@ copied. The copy has its own ID and folder and changes independently of its sour
   a title, description, acceptance criteria, priority and labels. Drag a card to another
   column, or select it and change its status, which is the keyboard path. Delete asks for
   confirmation.
+- **Runs.** Start a workflow on a task, follow the run (steps, approvals, totals against the
+  budget, the end of each step's log and the event trail), and approve, reject, cancel,
+  resume, retry or skip. The task editor has a Run button too. Closing the window with a run
+  active asks first. A run needs `git` on the PATH and the `claude` or `codex` client the
+  workflow's agents use. The [workflow runner](runner.md#screens) specifies the screen.
 - **Agents.** Profiles with role, provider and model, instructions, permissions and limits.
   A change that alters something creates a new version. A profile can be disabled or
   duplicated.
@@ -52,11 +58,14 @@ copied. The copy has its own ID and folder and changes independently of its sour
   tasks and check results, and leaves source and copy independent.
 - A save that changes nothing creates no version.
 - A workflow with a cycle, an unbounded rework edge or an unknown agent cannot be saved.
+- Starting a run never freezes the window, even while Git is slow, and a second start
+  while one is under way is refused.
+- A run that is waiting on an approval shows it with Approve and Reject, and a run left
+  active by a closed window comes back as interrupted and can be resumed or cancelled.
 - Every visible string exists in all three catalogs, and the tests check key and
   placeholder parity.
 
 ## Not in this slice
 
-Agent execution, runs, approvals, artifacts, external task sources, provider sign-in and
-quota checks, and a visual flow canvas. Execution is specified in the
-[workflow runner](runner.md).
+Dynamic workflow nodes (phase 6 of the [workflow runner](runner.md)), artifacts, external
+task sources, provider sign-in and quota checks, and a visual flow canvas.

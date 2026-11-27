@@ -25,14 +25,19 @@ before changing files.
 
 SAIO is a local workflow tool for a solo developer. The target is one process per
 project. The current deliverable is a native Rust desktop app drawn with egui, with
-real local storage in `<project>/.saio/`. Agent execution is not built yet, so keep
-provider calls, agent processes and network listeners out until the runner slice.
+real local storage in `<project>/.saio/`. Workflows run on the native Claude Code and Codex
+clients through `src/run/` and the Runs screen. Keep provider calls and network listeners out
+of the app itself, start agent processes only through the runner's `Backend`, and never call
+a real client from a test (use the fakes in `src/run/fake.rs` and `src/run/tests.rs`).
+Dynamic nodes are the one runner phase not built yet.
 
 - `src/store.rs` owns data access and validation, `src/project.rs` the `.saio/`
   directory, lock and copy-from, and `src/model.rs` the domain types. Screens live
   in `src/ui/`, use `Store`, and never open the database themselves.
 - `src/run/` is the workflow runner. The engine thread talks to the outside world only
-  through `Backend`, so it is tested with a fake. Screens read runs from `Store`.
+  through `Backend`, so it is tested with a fake. Screens read runs from `Store` and send
+  `Runner` commands. `Runner::start` is the one worker that opens its own connection,
+  because `prepare` waits on Git and must never run on the UI thread.
 - Style with `src/theme.rs` and the shared form helpers in `src/ui/widgets.rs`.
 - Put user-facing text in `i18n/<language>/<area>.json` for `en`, `pt-BR` and `es`.
   Errors are machine-readable codes translated as `error.<code>`. `cargo test`

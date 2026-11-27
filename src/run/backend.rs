@@ -185,7 +185,7 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 // ---- The files of a run ---------------------------------------------------------------
 
 /// A folder, and not a link to one.
-fn real_dir(path: &Path) -> bool {
+pub(super) fn real_dir(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
 }
 

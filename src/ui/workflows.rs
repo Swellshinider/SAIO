@@ -1137,6 +1137,8 @@ mod tests {
                     ws,
                     locale,
                     toasts: &mut toasts,
+                    root: std::path::Path::new(""),
+                    runner: None,
                 };
                 let mut output = ctx.run_ui(input, |ui| show(state, ui, &mut cx));
                 output.textures_delta.clear();

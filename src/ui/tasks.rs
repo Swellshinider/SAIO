@@ -3,7 +3,8 @@
 
 use eframe::egui::{self, Align, Id, Layout, RichText, Sense, Stroke, StrokeKind, vec2};
 
-use super::{Ctx, widgets};
+use super::{Ctx, runs, widgets};
+use crate::error::Error;
 use crate::i18n::Locale;
 use crate::model::{Priority, Task, TaskInput, TaskStatus};
 use crate::theme::{self, Tone, icon};
@@ -17,6 +18,26 @@ pub struct State {
     /// The delete confirmation is showing in the detail dialog.
     confirm_delete: bool,
     form: Option<Form>,
+    /// What the Run button offers. Read when a task opens and again after a run changes.
+    run: Option<RunInfo>,
+    /// The workflow picked for the Run button.
+    flow: Option<String>,
+    /// A run was started from here: the shell shows the Runs screen.
+    pub go_to_runs: bool,
+}
+
+impl State {
+    /// A run changed, and with it the status of its task. Read the board again.
+    pub fn refresh(&mut self) {
+        self.tasks = None;
+        self.run = None;
+    }
+}
+
+/// The workflows a run can start with, as (id, name), and whether a run is active.
+struct RunInfo {
+    flows: Vec<(String, String)>,
+    active: bool,
 }
 
 /// Unsaved edits of the task form.
@@ -76,6 +97,8 @@ enum Act {
     Delete(String),
     Save,
     Cancel,
+    /// Start a run of this workflow on this task.
+    Run(String, String),
 }
 
 // ---- Pure logic ------------------------------------------------------------
@@ -163,7 +186,16 @@ pub fn show(state: &mut State, ui: &mut egui::Ui, cx: &mut Ctx) {
         .as_ref()
         .and_then(|id| tasks.iter().find(|t| t.id == *id))
     {
-        if let Some(next) = detail_dialog(&ctx, cx, task, &mut state.confirm_delete) {
+        let run = state.run.get_or_insert_with(|| run_info(cx));
+        let dialog = detail_dialog(
+            &ctx,
+            cx,
+            task,
+            &mut state.confirm_delete,
+            run,
+            &mut state.flow,
+        );
+        if let Some(next) = dialog {
             act = Some(next);
         }
     } else {
@@ -212,6 +244,19 @@ pub fn show(state: &mut State, ui: &mut egui::Ui, cx: &mut Ctx) {
             }
         }
         Some(Act::Cancel) => state.form = None,
+        Some(Act::Run(task_id, flow_id)) => {
+            let started = match cx.runner {
+                Some(runner) => runner.start(&task_id, &flow_id),
+                None => Err(Error::Validation("invalid_state")),
+            };
+            match started {
+                Ok(()) => {
+                    state.selected = None;
+                    state.go_to_runs = true;
+                }
+                Err(error) => cx.fail(&error),
+            }
+        }
     }
     if !dirty {
         state.tasks = Some(tasks);
@@ -324,11 +369,87 @@ fn card(ui: &mut egui::Ui, cx: &Ctx, task: &Task) -> Option<Act> {
     response.clicked().then(|| Act::Select(task.id.clone()))
 }
 
+fn run_info(cx: &mut Ctx) -> RunInfo {
+    let flows = cx
+        .handle(runs::startable_flows(&cx.ws.store))
+        .map(|(flows, _)| flows.into_iter().map(|f| (f.id, f.name)).collect())
+        .unwrap_or_default();
+    let active = cx
+        .handle(cx.ws.store.active_run())
+        .is_some_and(|run| run.is_some());
+    RunInfo { flows, active }
+}
+
+/// Why the Run button is off, as a catalog key.
+fn run_blocked(cx: &Ctx, task: &Task, run: &RunInfo) -> Option<&'static str> {
+    if cx.runner.is_none() {
+        Some("runs.start.unavailable")
+    } else if run.active || cx.runner.is_some_and(|r| r.starting()) {
+        Some("runs.start.busy")
+    } else if !runs::startable(task) {
+        Some("runs.task.done")
+    } else if run.flows.is_empty() {
+        Some("runs.task.no_workflow")
+    } else {
+        None
+    }
+}
+
+/// The workflow chooser (when there are several) and the Run button.
+fn run_controls(
+    ui: &mut egui::Ui,
+    cx: &Ctx,
+    task: &Task,
+    run: &RunInfo,
+    choice: &mut Option<String>,
+    act: &mut Option<Act>,
+) {
+    let blocked = run_blocked(cx, task, run);
+    let index = runs::pick(choice, &run.flows);
+    let Some((flow_id, _)) = run.flows.get(index) else {
+        ui.add_enabled(false, egui::Button::new(cx.t("runs.task.run")));
+        if let Some(reason) = blocked {
+            ui.label(theme::muted(ui, cx.t(reason)));
+        }
+        return;
+    };
+    if run.flows.len() > 1 {
+        let shown: Vec<(usize, &str)> = run
+            .flows
+            .iter()
+            .enumerate()
+            .map(|(i, (_, name))| (i, name.as_str()))
+            .collect();
+        let mut picked = index;
+        widgets::select(
+            ui,
+            cx.t("runs.start.workflow"),
+            "task-run-flow",
+            &mut picked,
+            &shown,
+        );
+        *choice = Some(run.flows[picked].0.clone());
+    }
+    let button = ui.add_enabled(
+        blocked.is_none(),
+        theme::primary_button(ui, cx.t("runs.task.run")),
+    );
+    if button.clicked() {
+        *act = Some(Act::Run(task.id.clone(), flow_id.clone()));
+    }
+    if let Some(reason) = blocked {
+        button.on_disabled_hover_text(cx.t(reason));
+        ui.label(theme::muted(ui, cx.t(reason)));
+    }
+}
+
 fn detail_dialog(
     ctx: &egui::Context,
     cx: &Ctx,
     task: &Task,
     confirm_delete: &mut bool,
+    run: &RunInfo,
+    choice: &mut Option<String>,
 ) -> Option<Act> {
     let mut act = None;
     let modal = egui::Modal::new(Id::unique("task-detail")).show(ctx, |ui| {
@@ -432,6 +553,8 @@ fn detail_dialog(
                     *confirm_delete = true;
                 }
             });
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| run_controls(ui, cx, task, run, choice, &mut act));
         }
     });
     if modal.should_close() {
@@ -608,7 +731,13 @@ mod tests {
                 ..Default::default()
             },
             |ui| {
-                let mut cx = Ctx { ws, locale, toasts };
+                let mut cx = Ctx {
+                    ws,
+                    locale,
+                    toasts,
+                    root: std::path::Path::new(""),
+                    runner: None,
+                };
                 egui::CentralPanel::default().show(ui, |ui| show(state, ui, &mut cx));
             },
         );
