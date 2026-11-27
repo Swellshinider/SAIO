@@ -16,6 +16,12 @@ SAIO is a single Rust crate. Cargo is the command interface.
   `gh`. `cargo test` therefore needs `git` installed, and it ignores your own Git
   configuration (`GIT_CONFIG_GLOBAL` and `GIT_CONFIG_SYSTEM` point at empty files). Tests
   that create links skip themselves when the account may not.
+- The client adapters are tested against a fake client: a few lines of Rust that the test
+  run compiles with the `rustc` beside `cargo` (once, into
+  `saio-fake-client-<hash>` beside the test binary in `target`, where later runs find it) and puts on a
+  temporary PATH under the name `claude`, `codex` or a test command. It reads standard input
+  and prints what a scenario says, so the real process path runs on Linux and Windows. The
+  installed `claude` and `codex` are never started, and no test makes a provider call.
 
 ## Run from source
 

@@ -3,7 +3,7 @@
 SAIO helps one developer coordinate AI workflows on local software projects. It is a
 native desktop app written in Rust. [ADR-0008](adr/0008-native-rust-desktop-app.md)
 records the choice and [ADR-0007](adr/0007-local-solo-projects.md) the local, one-project
-direction. Agent execution is planned and not built yet.
+direction. The workflow runner is built up to its clients and not wired into a screen yet.
 
 ## Process model
 
@@ -27,6 +27,11 @@ src/store.rs      SQLite access, validation and version history
 src/flow.rs       workflow definition validation
 src/run/          the runner: scheduler thread, backend boundary, run start checks
 src/run/git.rs    the real Git and gh layer: worktrees, commits, merges, push, pull request
+src/run/backend.rs the real backend: Claude Code and Codex clients, test commands, Git
+src/run/agent.rs   what each client can enforce, its command line, prompt and event stream
+src/run/report.rs  the versioned report formats and their schemas
+src/run/process.rs finding and starting programs: PATH search, timeout, stop, process tree
+src/run/redact.rs  takes secret-looking values out of logs and reports
 src/project.rs    .saio/ directory, lock, copy-from, recent projects
 src/providers.rs  provider catalog and the client check
 src/i18n.rs       catalogs; the text lives in i18n/<language>/<area>.json
@@ -99,8 +104,23 @@ the engine removes its worktrees on a thread, and every branch stays. A job work
 a worktree SAIO made, and checks before it commits that the worktree is still the one it
 made. `prepare` is the one place Git is asked outside a job:
 it starts `git` on its caller's thread, before its transaction, and waits up to a minute
-for each answer, so the Runs screen must call it off the UI thread. The Claude Code and
-Codex clients and the report formats arrive in phase 4, and the Runs screen in phase 5.
+for each answer, so the Runs screen must call it off the UI thread, and it also refuses
+a workflow whose permissions the agent's client cannot enforce.
+
+`RealBackend` (`src/run/backend.rs`) is the `Backend` the app will use: an agent job runs
+the Claude Code or Codex client found on the PATH (`src/run/agent.rs` decides what the
+client can enforce and builds its command line), in the agent's worktree, with the prompt
+on standard input and an environment allowlist. Its output is read line by line on a
+thread, redacted, logged to `.saio/runs/<run>/` and read for cost, tokens and the report
+(`src/run/report.rs`), which is validated before the engine stores it on the node and the
+next prompt uses it. A failed agent job still carries what it spent (`AgentFailure`), which the
+engine adds to the run's totals on every path, and what a reviewer asked for at a rework is
+kept on the run (`rework_notes`) for the prompts of the nodes that run again. Claude Code's
+start-up event is checked against the plan, and a client that does not look as asked is
+stopped. Test commands run the same way without a shell. `src/run/process.rs`
+is the one place programs are found and started, shared with the Git layer. It is tested
+with a fake client, a small program compiled by the test run, never a provider. The Runs
+screen is phase 5.
 
 ## Providers
 

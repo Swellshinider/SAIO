@@ -5,6 +5,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Instant;
 
 use super::*;
 use crate::project::tests::Scratch;
@@ -1361,11 +1362,12 @@ fn what_went_wrong_is_told_apart_a_missing_git_a_setup_problem_a_timeout_and_a_f
         timeout: Some(Duration::from_millis(300)),
         ..Opts::default()
     };
-    // An alias that sleeps for five seconds is stopped at the deadline.
-    let nap = ["-c", "alias.nap=!sleep 5", "nap"];
+    // An alias that sleeps for a minute is stopped at the deadline, well before that, even
+    // when the machine is too busy to be quick about it.
+    let nap = ["-c", "alias.nap=!sleep 60", "nap"];
     let started = Instant::now();
     let slow = fx.git.try_git(&fx.root.0, &nap, stop);
-    assert!(started.elapsed() < Duration::from_secs(4));
+    assert!(started.elapsed() < Duration::from_secs(40));
     assert_eq!(slow.err(), Some(Why::Timeout));
     assert_eq!(Why::Timeout.code(), "git_timeout");
 

@@ -214,12 +214,21 @@ pub(crate) fn kill_tree(child: &mut Child) {
     if cfg!(windows) {
         let system = std::env::var_os("SystemRoot")
             .map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
-        let _ = Command::new(system.join("System32").join("taskkill.exe"))
-            .args(["/T", "/F", "/PID", &child.id().to_string()])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .current_dir(&system)
-            .status();
+        // A busy machine can make `taskkill` fail to start or to finish, and what it does not
+        // kill is left running when only the child is, so it is tried again while the child lives.
+        for _ in 0..5 {
+            let killed = Command::new(system.join("System32").join("taskkill.exe"))
+                .args(["/T", "/F", "/PID", &child.id().to_string()])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .current_dir(&system)
+                .status()
+                .is_ok_and(|status| status.success());
+            if killed || child.try_wait().ok().flatten().is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
     }
     let _ = child.kill();
     let _ = child.wait();

@@ -387,8 +387,14 @@ pub(crate) mod tests {
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos();
-            let dir = std::env::temp_dir()
-                .join(format!("saio-test-{label}-{}-{nanos}", std::process::id()));
+            // Tests that start together can read the same clock tick, and a folder shared by
+            // two of them is removed under the one that finishes last.
+            static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!(
+                "saio-test-{label}-{}-{nanos}-{n}",
+                std::process::id()
+            ));
             fs::create_dir_all(&dir).unwrap();
             Self(canonical(&dir).unwrap())
         }
