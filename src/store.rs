@@ -25,6 +25,9 @@ pub const AGENT: &str = "agent";
 pub const FLOW: &str = "flow";
 pub const PROVIDER: &str = "provider";
 pub const SETTINGS: &str = "settings";
+pub const RUN: &str = "run";
+pub const RUN_EVENT: &str = "run_event";
+pub const APPROVAL: &str = "approval";
 const BUDGET_ID: &str = "budget";
 const POLICY_ID: &str = "tool_policy";
 
@@ -103,6 +106,20 @@ impl Store {
                 Err(error)
             }
         }
+    }
+
+    /// Opens a transaction for a caller that cannot run its work inside a
+    /// closure. Pair it with `commit` or `rollback`, and never nest it in `atomic`.
+    pub fn begin(&self) -> Result<()> {
+        Ok(self.conn.execute_batch("BEGIN IMMEDIATE")?)
+    }
+
+    pub fn commit(&self) -> Result<()> {
+        Ok(self.conn.execute_batch("COMMIT")?)
+    }
+
+    pub fn rollback(&self) -> Result<()> {
+        Ok(self.conn.execute_batch("ROLLBACK")?)
     }
 
     /// Runs read-only `read` against one consistent view of the database, so
@@ -438,6 +455,128 @@ impl Store {
         provider.last_checked_at = Some(self.now()?);
         self.put(PROVIDER, id, &provider)?;
         Ok(provider)
+    }
+
+    // ---- Runs ----------------------------------------------------------------
+    //
+    // ponytail: runs, events and approvals are listed whole and filtered in Rust.
+    // One project holds a handful of runs; add a column or an index if that changes.
+
+    pub fn runs(&self) -> Result<Vec<Run>> {
+        self.list(RUN)
+    }
+
+    pub fn run(&self, id: &str) -> Result<Run> {
+        self.get(RUN, id)
+    }
+
+    pub fn save_run(&self, run: &Run) -> Result<()> {
+        self.put(RUN, &run.id, run)
+    }
+
+    /// The run that owns the project right now, if any.
+    pub fn active_run(&self) -> Result<Option<Run>> {
+        Ok(self.runs()?.into_iter().find(|r| r.status.is_active()))
+    }
+
+    /// Time `hours` from now, in the same format as `now`.
+    pub fn now_plus_hours(&self, hours: u32) -> Result<Iso8601> {
+        Ok(self.conn.query_row(
+            "SELECT strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?1)",
+            params![format!("+{hours} hours")],
+            |row| row.get(0),
+        )?)
+    }
+
+    pub fn add_event(
+        &self,
+        run_id: &str,
+        actor: Actor,
+        kind: EventKind,
+        node_id: Option<&str>,
+        detail: Option<&str>,
+    ) -> Result<()> {
+        let event = RunEvent {
+            id: self.new_id("ev")?,
+            run_id: run_id.to_owned(),
+            at: self.now()?,
+            actor,
+            kind,
+            node_id: node_id.map(str::to_owned),
+            detail: detail.map(str::to_owned),
+        };
+        self.put(RUN_EVENT, &event.id, &event)
+    }
+
+    #[allow(dead_code)] // read by the Runs screen
+    pub fn events(&self, run_id: &str) -> Result<Vec<RunEvent>> {
+        let all: Vec<RunEvent> = self.list(RUN_EVENT)?;
+        Ok(all.into_iter().filter(|e| e.run_id == run_id).collect())
+    }
+
+    pub fn approval(&self, id: &str) -> Result<Approval> {
+        self.get(APPROVAL, id)
+    }
+
+    pub fn save_approval(&self, approval: &Approval) -> Result<()> {
+        self.put(APPROVAL, &approval.id, approval)
+    }
+
+    pub fn approvals(&self, run_id: &str) -> Result<Vec<Approval>> {
+        let all: Vec<Approval> = self.list(APPROVAL)?;
+        Ok(all.into_iter().filter(|a| a.run_id == run_id).collect())
+    }
+
+    /// Marks every active run `interrupted`. A run is active only while its
+    /// process is alive, so this runs when a project opens, and on shutdown.
+    /// Work in flight is gone: its nodes start over (keeping the retries they
+    /// used) and open approvals are withdrawn. A budget hold is raised again when
+    /// the run resumes, because the threshold fires again.
+    pub fn interrupt_runs(&self) -> Result<Vec<String>> {
+        self.atomic(|store| {
+            let mut changed = Vec::new();
+            for mut run in store.runs()? {
+                if !run.status.is_active() {
+                    continue;
+                }
+                for node in &mut run.nodes {
+                    if !node.status.satisfies_dependents() && node.status != NodeStatus::Blocked {
+                        let attempts = node.attempts;
+                        node.reset();
+                        node.attempts = attempts;
+                    }
+                }
+                if run.budget_approval.take().is_some() {
+                    run.budget_noticed = false;
+                }
+                run.status = RunStatus::Interrupted;
+                run.updated_at = store.now()?;
+                for mut approval in store.approvals(&run.id)? {
+                    if approval.status == ApprovalStatus::Pending {
+                        approval.status = ApprovalStatus::Withdrawn;
+                        store.save_approval(&approval)?;
+                        let node = approval.node_id.as_deref();
+                        store.add_event(
+                            &run.id,
+                            Actor::System,
+                            EventKind::ApprovalWithdrawn,
+                            node,
+                            None,
+                        )?;
+                    }
+                }
+                store.save_run(&run)?;
+                store.add_event(
+                    &run.id,
+                    Actor::System,
+                    EventKind::RunInterrupted,
+                    None,
+                    None,
+                )?;
+                changed.push(run.id);
+            }
+            Ok(changed)
+        })
     }
 
     // ---- Project settings --------------------------------------------------

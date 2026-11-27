@@ -5,6 +5,9 @@ mod i18n;
 mod model;
 mod project;
 mod providers;
+// Built in phases and not wired into a screen yet; remove the allow with the Runs screen.
+#[allow(dead_code)]
+mod run;
 mod store;
 mod theme;
 mod ui;

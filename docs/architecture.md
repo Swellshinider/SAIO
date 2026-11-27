@@ -25,6 +25,7 @@ src/ui/           one module per screen, plus shared widgets
 src/model.rs      domain types, serialized as the stored JSON
 src/store.rs      SQLite access, validation and version history
 src/flow.rs       workflow definition validation
+src/run/          the runner: scheduler thread, backend boundary, run start checks
 src/project.rs    .saio/ directory, lock, copy-from, recent projects
 src/providers.rs  provider catalog and the client check
 src/i18n.rs       catalogs; the text lives in i18n/<language>/<area>.json
@@ -72,10 +73,19 @@ a final step, bounded rework, stage concurrency within limits, read-only roles t
 write, workers preceded by a planner and an approval, and valid spawn settings. A
 definition with errors cannot be saved.
 
-The workflow engine that runs definitions is planned. It will record the configuration a
-run used, its transitions, agent activity, artifacts and decisions. It will keep retries
-and rework bounded, block on a deterministic test failure, and reconcile unknown outcomes
-after a crash before repeating external side effects.
+The workflow engine that runs definitions is specified in the
+[workflow runner](agents/runner.md), with the decisions in
+[ADR-0009](adr/0009-workflow-runner.md). It runs on its own thread in this process, with
+its own database connection, and talks to the screens through channels: `Command`s in,
+`Notice`s out. A screen reads runs, events and approvals from the `Store`. A run snapshots
+the configuration it used, and its transitions, decisions and approvals are stored as
+`run`, `run_event` and `approval` records. The engine keeps retries and rework bounded,
+blocks on a deterministic test failure, and marks a run cut short as `interrupted` when
+the project opens. `src/run/mod.rs` holds `prepare`, which checks that a workflow can
+run and creates the run, and the `Backend` trait for everything outside the process:
+agents, test commands and the clock. `src/run/engine.rs` is the scheduler. The engine is
+tested with a fake backend. The real backend (worktrees, Git, the Claude Code and Codex
+clients and the report formats) arrives in phases 3 and 4, and the Runs screen in phase 5.
 
 ## Providers
 
@@ -87,10 +97,10 @@ sign-in or quota. API providers are never contacted, so they stay "not checked".
 
 ## Future runtime
 
-Agent execution will use project-enabled providers through adapters, with tools and
+Agent execution will use project-enabled native clients through adapters, with tools and
 environment constrained by the runtime. Planner, Explorer and Reviewer profiles are
-read-only by default. Running agents need isolated workspaces, recorded base commits and
-conflict checks before applying work. Concurrent writers use separate Git worktrees.
-Creating and merging pull requests and other sensitive effects require approval. Machine
-read outputs will use versioned schemas validated before they drive workflow state. See
-the [security model](security.md) and the [development guide](development.md).
+read-only by default. Every agent instance gets its own Git worktree from a recorded base
+commit, and integration checks for conflicts and drift before a run ends on a local
+branch. Pushing and opening a pull request require approval. Machine-read outputs will use
+versioned schemas validated before they drive workflow state. See the
+[security model](security.md) and the [development guide](development.md).

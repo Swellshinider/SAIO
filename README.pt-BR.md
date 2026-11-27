@@ -65,6 +65,7 @@ Os documentos listados abaixo estão em inglês.
 - [Desenvolvimento local](docs/development.md)
 - [Decisões de arquitetura](docs/adr/README.md)
 - [Especificações para agentes](docs/agents/specification.md)
+- [Executor de workflows](docs/agents/runner.md), especificado e ainda não implementado
 
 ## Políticas do projeto
 

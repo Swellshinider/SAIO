@@ -20,8 +20,10 @@ providers, budget and tool policy. Agents do not run yet. The
   ([ADR-0008](../adr/0008-native-rust-desktop-app.md)).
 - Project configuration starts from defaults or from settings copied from another
   project. Each copy changes independently.
-- Execution, provider sign-in, Git effects and external task sources belong to future
-  runtime work.
+- Agents run in the app process, each in its own Git worktree under the client's own
+  sandbox. A run ends on a local branch, and pushing needs an approval
+  ([ADR-0009](../adr/0009-workflow-runner.md)).
+- Provider sign-in and external task sources belong to future work.
 
 See the [architecture](../architecture.md), [security model](../security.md) and
 [local solo projects decision](../adr/0007-local-solo-projects.md).
@@ -31,10 +33,11 @@ See the [architecture](../architecture.md), [security model](../security.md) and
 | Specification | Status |
 | --- | --- |
 | [Desktop app](desktop-app.md) | Current |
+| [Workflow runner](runner.md) | Specified, built in phases |
 | [Team platform contracts](contracts.md) | Historical |
 
 ## Open questions
 
-- The first real workflow, and its runner and provider adapters.
-- How a run is started, observed and recovered after a crash.
+- Which first real workflow to ship as a template.
+- Container isolation as an option beside the client sandbox.
 - Packaging and installation beyond `cargo install --path .`.

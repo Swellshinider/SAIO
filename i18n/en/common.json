@@ -46,5 +46,13 @@
   "error.sections_required": "Choose at least one setting to copy.",
   "error.agents_required": "Copying workflows also requires copying agents.",
   "error.source_is_self": "A project cannot copy from itself.",
-  "error.unsafe_path": "The project folder contains a link where SAIO needs a file. Remove the link and try again."
+  "error.unsafe_path": "The project folder contains a link where SAIO needs a file. Remove the link and try again.",
+  "error.run_active": "Another run is still active in this project. Finish or cancel it first.",
+  "error.invalid_state": "That action is not available for the run in its current state.",
+  "error.provider_not_runnable": "An agent uses a provider that cannot run yet. Only native clients, such as Claude Code and Codex, run.",
+  "error.provider_not_checked": "An agent's provider is disabled or its client was not found. Enable it and run its test under Providers.",
+  "error.node_not_runnable": "The workflow uses a step or spawn policy that cannot run yet.",
+  "error.agent_disabled": "The workflow uses a disabled agent. Enable it first.",
+  "error.approval_decided": "That approval was already decided.",
+  "error.approval_expired": "That approval expired and counts as rejected."
 }
