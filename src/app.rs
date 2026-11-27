@@ -1039,7 +1039,7 @@ mod tests {
         let run = crate::run::prepare(&seed.ws.store, &fake.git, &seed.task, &seed.flow).unwrap();
         // The app was closed with the run active, and its worktrees could not all be removed.
         drop(seed.ws);
-        let ws = project::open(&seed.dir.0).unwrap();
+        let ws = project::tests::open_when_free(&seed.dir.0);
         assert_eq!(
             ws.store.run(&run.id).unwrap().status,
             RunStatus::Interrupted

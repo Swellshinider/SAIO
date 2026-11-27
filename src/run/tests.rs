@@ -1776,7 +1776,7 @@ fn an_interrupted_run_resumes_after_a_restart_without_repeating_finished_nodes()
     drop(workspace);
 
     // Second process: opening the project finds the run cut short.
-    let workspace = project::open(&dir.0).unwrap();
+    let workspace = project::tests::open_when_free(&dir.0);
     let run = workspace.store.run(&id).unwrap();
     assert_eq!(run.status, RunStatus::Interrupted);
     assert_eq!(run.node("a").unwrap().status, NodeStatus::Succeeded);

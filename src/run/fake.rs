@@ -366,7 +366,7 @@ mod runner_tests {
         let run = crate::run::prepare(&ws.store, &ScriptedGit::default(), &task, &flow).unwrap();
         assert_eq!(ws.store.run(&run.id).unwrap().status, RunStatus::Queued);
         drop(ws);
-        let reopened = project::open(&dir.0).unwrap();
+        let reopened = project::tests::open_when_free(&dir.0);
         assert_eq!(
             reopened.store.run(&run.id).unwrap().status,
             RunStatus::Interrupted
