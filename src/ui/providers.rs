@@ -6,14 +6,12 @@ use std::time::Duration;
 
 use eframe::egui::{self, RichText};
 
-use super::Ctx;
+use super::{Ctx, error_text};
 use crate::error::Result;
 use crate::model::{Provider, ProviderKind, ProviderStatus};
 use crate::providers::{self, CheckResult};
 use crate::store::Store;
 use crate::theme::{self, Tone};
-
-const COLUMN: f32 = 640.0;
 
 #[derive(Default)]
 pub struct State {
@@ -78,30 +76,35 @@ pub fn tick(state: &mut State, ctx: &egui::Context, cx: &mut Ctx) {
 }
 
 pub fn show(state: &mut State, ui: &mut egui::Ui, cx: &mut Ctx) {
-    let ws = cx.ws;
-    let Some(providers) = cx.handle(ws.store.providers()) else {
-        return;
-    };
-    egui::ScrollArea::vertical()
-        .auto_shrink([false; 2])
-        .show(ui, |ui| {
-            ui.set_max_width(COLUMN);
-            theme::heading(ui, cx.t("settings.providers"));
-            ui.label(theme::muted(ui, cx.t("providers.intro")));
-            ui.add_space(8.0);
-            for provider in &providers {
-                row(state, ui, cx, provider);
-                ui.add_space(8.0);
+    let (title, intro) = (
+        cx.t("settings.providers").to_owned(),
+        cx.t("providers.intro").to_owned(),
+    );
+    theme::page(
+        ui,
+        theme::PAGE_FORM,
+        &title,
+        Some(&intro),
+        |_| {},
+        |ui| {
+            // Drawn in place: a toast here would repeat on every frame.
+            match cx.ws.store.providers() {
+                Ok(providers) => {
+                    for provider in &providers {
+                        row(state, ui, cx, provider);
+                    }
+                }
+                Err(e) => theme::notice(ui, Tone::Danger, &error_text(cx.locale, &e)),
             }
-        });
+        },
+    );
 }
 
 fn row(state: &mut State, ui: &mut egui::Ui, cx: &mut Ctx, provider: &Provider) {
     let ws = cx.ws;
-    theme::card(ui).show(ui, |ui| {
-        ui.set_width(ui.available_width());
+    theme::section(ui, "", None, |ui| {
         ui.horizontal(|ui| {
-            ui.label(RichText::new(&provider.name).strong());
+            ui.label(theme::semibold(&provider.name, 17.0));
             ui.label(theme::muted(ui, cx.t(kind_key(provider.kind))));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let mut enabled = provider.enabled;
@@ -110,37 +113,50 @@ fn row(state: &mut State, ui: &mut egui::Ui, cx: &mut Ctx, provider: &Provider) 
                 } else {
                     "common.disabled"
                 });
-                if ui.checkbox(&mut enabled, label).changed() {
+                if theme::switch(ui, label, &mut enabled).changed() {
                     cx.handle(ws.store.set_provider_enabled(&provider.id, enabled));
                 }
             });
         });
-        ui.horizontal(|ui| {
-            let status = provider.status;
-            theme::badge(
-                ui,
-                status_tone(status),
-                cx.t(&format!("providers.status.{}", status.key())),
-            );
-            if let Some(version) = &provider.version {
-                ui.label(RichText::new(version).monospace());
-            }
-        });
-        let checked = match &provider.last_checked_at {
-            Some(at) => cx
-                .locale
-                .format("providers.last_checked", &[("date", &minute(at))]),
-            None => cx.t("providers.never_checked").to_owned(),
-        };
-        ui.label(theme::muted(ui, checked));
+        ui.add_space(4.0);
 
+        let muted = theme::palette(ui).muted;
+        egui::Grid::new(("provider_facts", &provider.id))
+            .num_columns(2)
+            .spacing([24.0, 8.0])
+            .show(ui, |ui| {
+                ui.label(RichText::new(cx.t("providers.status_label")).color(muted));
+                let status = provider.status;
+                theme::badge(
+                    ui,
+                    status_tone(status),
+                    cx.t(&format!("providers.status.{}", status.key())),
+                );
+                ui.end_row();
+                if let Some(version) = &provider.version {
+                    ui.label(RichText::new(cx.t("providers.version")).color(muted));
+                    ui.label(RichText::new(version).monospace());
+                    ui.end_row();
+                }
+                ui.label(RichText::new(cx.t("providers.checked_label")).color(muted));
+                ui.label(match &provider.last_checked_at {
+                    Some(at) => minute(at),
+                    None => cx.t("providers.never_checked").to_owned(),
+                });
+                ui.end_row();
+            });
+
+        ui.add_space(8.0);
         if provider.kind == ProviderKind::NativeClient {
             if state.is_checking(&provider.id) {
                 ui.horizontal(|ui| {
                     ui.spinner();
                     ui.label(cx.t("providers.checking"));
                 });
-            } else if ui.button(cx.t("providers.test")).clicked() {
+            } else if ui
+                .add(theme::secondary_button(cx.t("providers.test")))
+                .clicked()
+            {
                 state
                     .pending
                     .push((provider.id.clone(), providers::spawn_check(&provider.id)));
@@ -150,18 +166,19 @@ fn row(state: &mut State, ui: &mut egui::Ui, cx: &mut Ctx, provider: &Provider) 
             ui.label(theme::muted(ui, cx.t("providers.api_note")));
         }
 
-        ui.add_space(4.0);
-        ui.label(RichText::new(cx.t("providers.models")).strong());
+        theme::subheading(ui, cx.t("providers.models"));
         let models = providers::models_for(&provider.id);
         if models.is_empty() {
             ui.label(theme::muted(ui, cx.t("providers.models_none")));
         } else {
-            let names: Vec<_> = models.iter().map(|m| m.name).collect();
-            ui.label(RichText::new(names.join(", ")).monospace());
+            ui.horizontal_wrapped(|ui| {
+                for m in models {
+                    theme::chip(ui, m.name);
+                }
+            });
         }
     });
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

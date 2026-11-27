@@ -22,6 +22,8 @@ pub type BackendFactory = Box<dyn Fn(&Path) -> Arc<dyn Backend>>;
 const LIVE_REPAINT: Duration = Duration::from_millis(500);
 const STARTING_REPAINT: Duration = Duration::from_millis(100);
 
+const SIDEBAR_WIDTH: f32 = 248.0;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
     Tasks,
@@ -270,11 +272,12 @@ impl App {
             theme::heading(ui, self.locale.text("runs.close.title"));
             if asking {
                 ui.label(self.locale.text("runs.close.body"));
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    stay = ui.button(self.locale.text("runs.close.stay")).clicked();
+                theme::dialog_actions(ui, |ui| {
                     let quit = theme::danger_button(ui, self.locale.text("runs.close.quit"));
                     stop = ui.add(quit).clicked();
+                    stay = ui
+                        .add(theme::secondary_button(self.locale.text("runs.close.stay")))
+                        .clicked();
                 });
             } else {
                 ui.horizontal(|ui| {
@@ -314,59 +317,92 @@ impl App {
         });
     }
 
-    fn header(&mut self, ui: &mut egui::Ui) {
-        let p = theme::palette(ui);
-        ui.horizontal(|ui| {
-            if let Mode::Project(ws) = &self.mode {
-                ui.label(RichText::new(&ws.info.name).strong().size(16.0));
-                ui.label(
-                    RichText::new(&ws.info.path)
-                        .monospace()
-                        .small()
-                        .color(p.muted),
-                );
-                ui.add_space(12.0);
-                ui.selectable_value(&mut self.tab, Tab::Tasks, self.locale.text("nav.tasks"));
-                ui.selectable_value(&mut self.tab, Tab::Runs, self.locale.text("runs.title"));
-                ui.selectable_value(
-                    &mut self.tab,
-                    Tab::Settings,
-                    self.locale.text("nav.settings"),
-                );
-            } else {
-                ui.label(RichText::new("SAIO").strong().size(16.0));
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let before = self.locale;
-                egui::ComboBox::from_id_salt("language")
-                    .selected_text(self.locale.label())
-                    .show_ui(ui, |ui| {
-                        for locale in Locale::ALL {
-                            ui.selectable_value(&mut self.locale, locale, locale.label());
-                        }
-                    })
-                    .response
-                    .on_hover_text(before.text("header.language"));
-                if self.locale != before {
-                    self.registry.locale = Some(self.locale.code().to_owned());
-                    self.registry.save();
+    /// The language menu, shared by the sidebar and the setup bar.
+    fn language_menu(&mut self, ui: &mut egui::Ui) {
+        let before = self.locale;
+        egui::ComboBox::from_id_salt("language")
+            .selected_text(theme::labeled(theme::icon::GLOBE, self.locale.label()))
+            .width(ui.available_width() - 24.0)
+            .show_ui(ui, |ui| {
+                for locale in Locale::ALL {
+                    ui.selectable_value(&mut self.locale, locale, locale.label());
                 }
+            })
+            .response
+            .on_hover_text(before.text("header.language"));
+        if self.locale != before {
+            self.registry.locale = Some(self.locale.code().to_owned());
+            self.registry.save();
+        }
+    }
+
+    /// Before a project is open there is nothing to navigate: the name of the app, and the
+    /// language.
+    fn setup_bar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label(theme::semibold("SAIO", 18.0));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.set_width(180.0);
+                self.language_menu(ui);
             });
         });
     }
 
-    fn settings_nav(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            for (tab, key) in [
-                (SettingsTab::Agents, "settings.agents"),
-                (SettingsTab::Workflows, "settings.workflows"),
-                (SettingsTab::Providers, "settings.providers"),
-                (SettingsTab::Policies, "settings.policies"),
-            ] {
-                ui.selectable_value(&mut self.settings_tab, tab, self.locale.text(key));
+    /// The project, its screens and the language, down the left edge.
+    fn sidebar(&mut self, ui: &mut egui::Ui) {
+        let p = theme::palette(ui);
+        if let Mode::Project(ws) = &self.mode {
+            ui.add(egui::Label::new(theme::semibold(&ws.info.name, 18.0)).truncate());
+            ui.add(
+                egui::Label::new(RichText::new(&ws.info.path).small().color(p.muted)).truncate(),
+            )
+            .on_hover_text(&ws.info.path);
+        }
+        ui.add_space(20.0);
+        ui.spacing_mut().item_spacing.y = 2.0;
+        let text = |key| self.locale.text(key);
+        let (tasks, runs) = (text("nav.tasks"), text("runs.title"));
+        let live = self.live;
+        let mut go = |ui: &mut egui::Ui, tab, settings_tab, icon, label, live| {
+            let selected =
+                self.tab == tab && (tab != Tab::Settings || self.settings_tab == settings_tab);
+            if theme::nav_item(ui, icon, label, selected, live).clicked() {
+                self.tab = tab;
+                self.settings_tab = settings_tab;
             }
+        };
+        use theme::icon;
+        go(
+            ui,
+            Tab::Tasks,
+            SettingsTab::Agents,
+            icon::CHECK_CIRCLE,
+            tasks,
+            false,
+        );
+        go(ui, Tab::Runs, SettingsTab::Agents, icon::PLAY, runs, live);
+        ui.add_space(18.0);
+        ui.label(theme::muted(ui, self.locale.text("nav.settings")).small());
+        ui.add_space(4.0);
+        for (tab, key, glyph) in [
+            (SettingsTab::Agents, "settings.agents", icon::ROBOT),
+            (
+                SettingsTab::Workflows,
+                "settings.workflows",
+                icon::ARROW_CLOCKWISE,
+            ),
+            (SettingsTab::Providers, "settings.providers", icon::PLUG),
+            (
+                SettingsTab::Policies,
+                "settings.policies",
+                icon::SHIELD_CHECK,
+            ),
+        ] {
+            go(ui, Tab::Settings, tab, glyph, self.locale.text(key), false);
+        }
+        ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+            self.language_menu(ui);
         });
-        ui.separator();
     }
 
     fn body(&mut self, ui: &mut egui::Ui) {
@@ -383,9 +419,6 @@ impl App {
                 self.open(workspace);
             }
             return;
-        }
-        if self.tab == Tab::Settings {
-            self.settings_nav(ui);
         }
         if self.drawn != Some(self.tab) {
             // What the Runs screen lists (tasks, workflows and what they need) may have changed
@@ -445,14 +478,30 @@ impl App {
                 .send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
             self.title = title;
         }
-        egui::Panel::top("header")
-            .frame(
-                egui::Frame::side_top_panel(ui.style())
-                    .inner_margin(egui::Margin::symmetric(16, 10)),
-            )
-            .show(ui, |ui| self.header(ui));
+        let p = theme::palette(ui);
+        if matches!(self.mode, Mode::Setup) {
+            egui::Panel::top("header")
+                .frame(
+                    egui::Frame::side_top_panel(ui.style())
+                        .inner_margin(egui::Margin::symmetric(24, 14)),
+                )
+                .show(ui, |ui| self.setup_bar(ui));
+        } else {
+            egui::Panel::left("nav")
+                .resizable(false)
+                .exact_size(SIDEBAR_WIDTH)
+                .frame(
+                    egui::Frame::new()
+                        .fill(p.sidebar)
+                        .inner_margin(egui::Margin::symmetric(14, 20)),
+                )
+                .show(ui, |ui| self.sidebar(ui));
+        }
         egui::CentralPanel::default()
-            .frame(egui::Frame::central_panel(ui.style()).inner_margin(16))
+            .frame(
+                egui::Frame::central_panel(ui.style())
+                    .inner_margin(egui::Margin::symmetric(32, 28)),
+            )
             .show(ui, |ui| self.body(ui));
         self.close_dialog(ui.ctx());
         self.toasts.show(ui.ctx());

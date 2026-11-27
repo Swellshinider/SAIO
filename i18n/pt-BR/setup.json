@@ -12,5 +12,7 @@
   "setup.section.flows": "Fluxos de trabalho (exigem os perfis de agentes)",
   "setup.section.providers": "Provedores habilitados",
   "setup.section.budget": "Limites de orçamento",
-  "setup.section.tool_policy": "Política de ferramentas"
+  "setup.section.tool_policy": "Política de ferramentas",
+  "setup.project": "Projeto",
+  "setup.copy_title": "Começar a partir de outro projeto"
 }

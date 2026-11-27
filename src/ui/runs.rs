@@ -8,7 +8,7 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Align, Layout, RichText, Sense, Stroke, StrokeKind, vec2};
+use eframe::egui::{self, Align, Layout, RichText, Sense, Stroke, StrokeKind};
 
 use super::{Ctx, widgets};
 use crate::error::{Error, Result};
@@ -56,6 +56,10 @@ pub struct State {
     failed: bool,
     /// The run shown by the last read, to tell when the screen moves to another.
     last_shown: Option<String>,
+    /// The part of the run's detail on screen.
+    tab: Tab,
+    /// The start dialog is open.
+    start_open: bool,
 }
 
 impl Default for State {
@@ -76,6 +80,8 @@ impl Default for State {
             limit: HISTORY,
             failed: false,
             last_shown: None,
+            tab: Tab::default(),
+            start_open: false,
         }
     }
 }
@@ -629,18 +635,58 @@ pub enum Act {
     Dismiss,
 }
 
+/// The part of a run's detail that is shown under its header.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Tab {
+    #[default]
+    Overview,
+    Log,
+    Events,
+}
+
+impl Tab {
+    const ALL: [Tab; 3] = [Tab::Overview, Tab::Log, Tab::Events];
+
+    fn key(self) -> &'static str {
+        match self {
+            Tab::Overview => "runs.tab.overview",
+            Tab::Log => "runs.tab.log",
+            Tab::Events => "runs.tab.events",
+        }
+    }
+}
+
+/// The tasks and workflows the start form offers, as (id, name).
+type Options = Vec<(String, String)>;
+
 pub fn show(state: &mut State, ui: &mut egui::Ui, cx: &mut Ctx) {
     state.refresh(ui.ctx(), cx);
     let data = state.data.take();
     let mut act = None;
-    theme::heading(ui, cx.t("runs.title"));
-    ui.add_space(8.0);
+    let starting = cx.runner.is_some_and(Runner::starting);
+    ui.horizontal(|ui| {
+        theme::heading(ui, cx.t("runs.title"));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if data.is_some()
+                && ui
+                    .add(theme::primary_button(ui, cx.t("runs.start.button")))
+                    .clicked()
+            {
+                state.start_open = true;
+            }
+            if starting {
+                ui.add(egui::Label::new(cx.t("runs.starting")).truncate());
+                ui.spinner();
+            }
+        });
+    });
+    ui.add_space(theme::SECTION_GAP - ui.spacing().item_spacing.y);
     if let Some(key) = state.problem.clone() {
         ui.horizontal(|ui| {
             let why = cx.locale.format(&key, &[("node", &state.problem_node)]);
             let text = cx.locale.format("runs.problem", &[("error", &why)]);
             theme::notice(ui, Tone::Danger, &text);
-            if ui.button(cx.t("runs.dismiss")).clicked() {
+            if ui.add(theme::ghost_button(cx.t("runs.dismiss"))).clicked() {
                 act = Some(Act::Dismiss);
             }
         });
@@ -659,35 +705,43 @@ pub fn show(state: &mut State, ui: &mut egui::Ui, cx: &mut Ctx) {
         theme::notice(ui, Tone::Warning, &text);
         ui.add_space(8.0);
     }
-    if let Some(next) = start_card(state, &data, ui, cx) {
-        act = Some(next);
-    }
-    ui.add_space(8.0);
+    let (tasks, flows) = start_options(state, &data);
     if data.runs.is_empty() {
-        theme::card(ui).show(ui, |ui| {
-            ui.set_max_width(560.0);
-            ui.label(RichText::new(cx.t("runs.empty.title")).strong());
-            ui.label(theme::muted(ui, cx.t("runs.empty.body")));
-        });
+        theme::empty_state(
+            ui,
+            theme::icon::PLAY,
+            cx.t("runs.empty.title"),
+            cx.t("runs.empty.body"),
+        );
     } else {
-        ui.horizontal_top(|ui| {
-            let height = ui.available_height();
-            ui.allocate_ui_with_layout(
-                vec2(LIST_WIDTH, height),
-                Layout::top_down(Align::LEFT),
-                |ui| {
-                    if let Some(next) = list(&data, ui, cx) {
-                        act = Some(next);
-                    }
-                },
-            );
-            ui.separator();
-            ui.vertical(|ui| {
+        egui::Panel::left("runs-list")
+            .resizable(true)
+            .default_size(LIST_WIDTH)
+            .size_range(260.0..=480.0)
+            .frame(egui::Frame::new().inner_margin(egui::Margin {
+                right: 16,
+                ..Default::default()
+            }))
+            .show(ui, |ui| {
+                if let Some(next) = list(&data, ui, cx) {
+                    act = Some(next);
+                }
+            });
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().inner_margin(egui::Margin {
+                left: 16,
+                ..Default::default()
+            }))
+            .show(ui, |ui| {
                 if let Some(next) = detail(state, &data, ui, cx) {
                     act = Some(next);
                 }
             });
-        });
+    }
+    if state.start_open
+        && let Some(next) = start_dialog(state, &data, (&tasks, &flows), ui, cx)
+    {
+        act = Some(next);
     }
     state.data = Some(data);
     if let Some(act) = act {
@@ -704,18 +758,38 @@ pub(super) fn pick(current: &Option<String>, options: &[(String, String)]) -> us
         .unwrap_or(0)
 }
 
-fn start_card(state: &mut State, data: &Data, ui: &mut egui::Ui, cx: &Ctx) -> Option<Act> {
-    let tasks: Vec<(String, String)> = data
+/// What the start form offers. The picks are made valid every frame, so a start that comes
+/// from the form always has a task and a workflow that still exist.
+fn start_options(state: &mut State, data: &Data) -> (Options, Options) {
+    let tasks: Options = data
         .tasks
         .iter()
         .filter(|t| startable(t))
         .map(|t| (t.id.clone(), t.title.clone()))
         .collect();
-    let flows: Vec<(String, String)> = data
+    let flows: Options = data
         .flows
         .iter()
         .map(|f| (f.id.clone(), f.name.clone()))
         .collect();
+    for (current, options) in [(&mut state.task, &tasks), (&mut state.flow, &flows)] {
+        if !options.is_empty() {
+            *current = Some(options[pick(current, options)].0.clone());
+        }
+    }
+    (tasks, flows)
+}
+
+/// The start form, in a dialog the header's button opens. When a start cannot happen the
+/// dialog says why and its button stays disabled.
+fn start_dialog(
+    state: &mut State,
+    data: &Data,
+    (tasks, flows): (&Options, &Options),
+    ui: &egui::Ui,
+    cx: &Ctx,
+) -> Option<Act> {
+    let modal_id = ui.make_persistent_id("runs-start");
     let starting = cx.runner.is_some_and(Runner::starting);
     let reason = if cx.runner.is_none() {
         Some("runs.start.unavailable")
@@ -729,44 +803,34 @@ fn start_card(state: &mut State, data: &Data, ui: &mut egui::Ui, cx: &Ctx) -> Op
         None
     };
     let mut act = None;
-    theme::card(ui).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.label(RichText::new(cx.t("runs.start.title")).strong());
-        ui.horizontal_top(|ui| {
-            for (label, id, options, current) in [
-                ("runs.start.task", "run-task", &tasks, &mut state.task),
-                ("runs.start.workflow", "run-flow", &flows, &mut state.flow),
-            ] {
-                if options.is_empty() {
-                    continue;
-                }
-                let mut index = pick(current, options);
-                let shown: Vec<(usize, &str)> = options
-                    .iter()
-                    .enumerate()
-                    .map(|(i, (_, name))| (i, name.as_str()))
-                    .collect();
-                ui.vertical(|ui| widgets::select(ui, cx.t(label), id, &mut index, &shown));
-                *current = Some(options[index].0.clone());
+    let mut close = false;
+    let modal = egui::Modal::new(modal_id).show(ui.ctx(), |ui| {
+        ui.set_width(460.0);
+        ui.label(theme::semibold(cx.t("runs.start.title"), 20.0));
+        ui.add_space(4.0);
+        for (label, id, options, current) in [
+            ("runs.start.task", "run-task", tasks, &mut state.task),
+            ("runs.start.workflow", "run-flow", flows, &mut state.flow),
+        ] {
+            if options.is_empty() {
+                continue;
             }
-            ui.vertical(|ui| {
-                ui.label("");
-                let button = ui.add_enabled(
-                    reason.is_none(),
-                    theme::primary_button(ui, cx.t("runs.start.button")),
-                );
-                if button.clicked() {
-                    act = Some(Act::Start);
-                }
-            });
-        });
+            let mut index = pick(current, options);
+            let shown: Vec<(usize, &str)> = options
+                .iter()
+                .enumerate()
+                .map(|(i, (_, name))| (i, name.as_str()))
+                .collect();
+            widgets::select(ui, cx.t(label), id, &mut index, &shown);
+            *current = Some(options[index].0.clone());
+        }
         if starting {
             ui.horizontal(|ui| {
                 ui.spinner();
                 ui.label(cx.t("runs.starting"));
             });
         } else if let Some(reason) = reason {
-            ui.label(theme::muted(ui, cx.t(reason)));
+            theme::notice(ui, Tone::Warning, cx.t(reason));
         }
         if data.hidden_flows > 0 {
             let count = data.hidden_flows.to_string();
@@ -780,16 +844,36 @@ fn start_card(state: &mut State, data: &Data, ui: &mut egui::Ui, cx: &Ctx) -> Op
                 ui.label(theme::muted(ui, text));
             }
         }
+        theme::dialog_actions(ui, |ui| {
+            let start = ui.add_enabled(
+                reason.is_none(),
+                theme::primary_button(ui, cx.t("runs.start.button")),
+            );
+            if start.clicked() {
+                act = Some(Act::Start);
+            }
+            if ui
+                .add(theme::secondary_button(cx.t("common.cancel")))
+                .clicked()
+            {
+                close = true;
+            }
+        });
     });
+    if act.is_some() || close || modal.should_close() {
+        state.start_open = false;
+    }
     act
 }
 
 /// The height of a history row, so the list draws only the rows in view.
-const ROW_HEIGHT: f32 = 92.0;
+const ROW_HEIGHT: f32 = 108.0;
+/// What a card adds around its content: two margins of 18 and two strokes of 1.
+const CARD_CHROME: f32 = 38.0;
 
 fn list(data: &Data, ui: &mut egui::Ui, cx: &Ctx) -> Option<Act> {
     let mut act = None;
-    ui.label(RichText::new(cx.t("runs.list.title")).strong());
+    ui.label(theme::semibold(cx.t("runs.list.title"), 17.0));
     if data.total > data.runs.len() + data.skipped_runs {
         let text = cx.locale.format(
             "runs.list.count",
@@ -799,10 +883,14 @@ fn list(data: &Data, ui: &mut egui::Ui, cx: &Ctx) -> Option<Act> {
             ],
         );
         ui.label(theme::muted(ui, text));
-        if ui.button(cx.t("runs.list.older")).clicked() {
+        if ui
+            .add(theme::secondary_button(cx.t("runs.list.older")))
+            .clicked()
+        {
             act = Some(Act::Older);
         }
     }
+    ui.add_space(4.0);
     let shown = data.shown_id();
     egui::ScrollArea::vertical()
         .id_salt("run-list")
@@ -820,18 +908,16 @@ fn list(data: &Data, ui: &mut egui::Ui, cx: &Ctx) -> Option<Act> {
 
 /// A clickable, focusable card of `ROW_HEIGHT`. Click or Enter opens the run.
 fn row(ui: &mut egui::Ui, cx: &Ctx, run: &Run, selected: bool) -> Option<Act> {
-    let p = theme::palette(ui);
-    let inner = theme::card(ui).show(ui, |ui| {
-        ui.set_width(ui.available_width());
+    let id = ui.make_persistent_id(("run-row", &run.id));
+    let status = lookup(cx.locale, "runs.status", status_key(run.status));
+    let ((), response) = theme::selectable_card(ui, id, selected, Sense::click(), |ui| {
+        ui.spacing_mut().item_spacing.y = 4.0;
+        ui.spacing_mut().interact_size.y = 20.0;
         // The card's margin and stroke take the rest of the row.
-        ui.set_height(ROW_HEIGHT - 26.0);
-        let title = RichText::new(&run.task.title).strong();
+        ui.set_height(ROW_HEIGHT - CARD_CHROME);
+        let title = theme::semibold(run.task.title.clone(), 15.0);
         ui.add(egui::Label::new(title).truncate().selectable(false));
-        theme::badge(
-            ui,
-            run_tone(run.status),
-            &lookup(cx.locale, "runs.status", status_key(run.status)),
-        );
+        theme::badge(ui, run_tone(run.status), &status);
         let meta = cx.locale.format(
             "runs.list.meta",
             &[
@@ -840,53 +926,53 @@ fn row(ui: &mut egui::Ui, cx: &Ctx, run: &Run, selected: bool) -> Option<Act> {
                 ("started", &minute(&run.created_at)),
             ],
         );
-        let meta = RichText::new(meta).color(p.muted);
+        let meta = theme::muted(ui, meta);
         ui.add(egui::Label::new(meta).truncate().selectable(false));
     });
-    let rect = inner.response.rect;
-    let response = ui
-        .interact(rect, egui::Id::unique(("run-row", &run.id)), Sense::click())
-        .on_hover_cursor(egui::CursorIcon::PointingHand);
-    let label = format!(
-        "{}, {}",
-        run.task.title,
-        lookup(cx.locale, "runs.status", status_key(run.status))
-    );
+    let label = format!("{}, {status}", run.task.title);
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, &label));
-    if selected || response.has_focus() {
-        let width = if response.has_focus() { 2.0 } else { 1.5 };
+    if response.has_focus() {
+        let stroke = Stroke::new(2.0, theme::palette(ui).primary);
+        let radius = egui::CornerRadius::same(theme::CARD_RADIUS);
         ui.painter()
-            .rect_stroke(rect, 8.0, Stroke::new(width, p.primary), StrokeKind::Inside);
+            .rect_stroke(response.rect, radius, stroke, StrokeKind::Inside);
     }
     response.clicked().then(|| Act::Select(run.id.clone()))
 }
 
-fn detail(state: &State, data: &Data, ui: &mut egui::Ui, cx: &Ctx) -> Option<Act> {
+fn detail(state: &mut State, data: &Data, ui: &mut egui::Ui, cx: &Ctx) -> Option<Act> {
     let Some(run) = data.run() else {
-        ui.label(theme::muted(ui, cx.t("runs.select")));
+        theme::empty_state(
+            ui,
+            theme::icon::INFO,
+            cx.t("runs.select.title"),
+            cx.t("runs.select"),
+        );
         return None;
     };
     let mut act = None;
-    egui::ScrollArea::vertical()
-        .id_salt("run-detail")
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            let starting = cx.runner.is_some_and(Runner::starting);
-            let others = other_active(data.active.as_deref(), run, starting);
-            header(state, ui, cx, run, others, &mut act);
-            approvals(data, run, ui, cx, &mut act);
-            totals(ui, cx, run);
-            nodes(data, run, ui, cx, &mut act);
-            dynamic_steps(run, ui, cx);
-            log(data, ui, cx, &mut act);
-            trail(data, ui, cx);
-        });
+    let starting = cx.runner.is_some_and(Runner::starting);
+    let others = other_active(data.active.as_deref(), run, starting);
+    header(state, ui, cx, run, others, &mut act);
+    approvals(data, run, ui, cx, &mut act);
+    gap(ui);
+    ui.horizontal(|ui| {
+        for tab in Tab::ALL {
+            ui.selectable_value(&mut state.tab, tab, cx.t(tab.key()));
+        }
+    });
+    ui.add_space(4.0);
+    match state.tab {
+        Tab::Overview => overview(data, run, ui, cx, &mut act),
+        Tab::Log => log(data, ui, cx, &mut act),
+        Tab::Events => trail(data, ui, cx),
+    }
     act
 }
 
-fn section(ui: &mut egui::Ui, text: &str) {
-    ui.add_space(10.0);
-    ui.label(RichText::new(text).strong().size(15.0));
+/// Starts a block of the detail with the page's gap above it.
+fn gap(ui: &mut egui::Ui) {
+    ui.add_space(theme::SECTION_GAP - ui.spacing().item_spacing.y);
 }
 
 fn header(
@@ -897,138 +983,152 @@ fn header(
     other_active: bool,
     act: &mut Option<Act>,
 ) {
-    ui.add(egui::Label::new(RichText::new(&run.task.title).heading().strong()).wrap());
-    ui.label(theme::muted(ui, &run.flow.name));
-    theme::badge(
-        ui,
-        run_tone(run.status),
-        &lookup(cx.locale, "runs.status", status_key(run.status)),
-    );
-    if let Some(cause) = &run.cause {
-        let text = cx.locale.format(
-            "runs.meta.cause",
-            &[("cause", &lookup(cx.locale, "runs.code", cause))],
-        );
-        theme::notice(ui, Tone::Danger, &text);
-    }
-    ui.add_space(4.0);
-    let mut line = |label: &str, value: String, mono: bool| {
+    theme::card(ui).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        let title = theme::semibold(run.task.title.clone(), 20.0);
+        ui.add(egui::Label::new(title).wrap());
         ui.horizontal(|ui| {
-            ui.label(theme::muted(ui, format!("{label}:")));
-            if mono {
-                ui.label(RichText::new(value).monospace());
-            } else {
-                ui.label(value);
-            }
+            let status = lookup(cx.locale, "runs.status", status_key(run.status));
+            theme::badge(ui, run_tone(run.status), &status);
+            ui.label(theme::muted(ui, &run.flow.name));
         });
-    };
-    line(cx.t("runs.meta.started"), minute(&run.created_at), false);
-    if let Some(at) = &run.finished_at {
-        line(cx.t("runs.meta.finished"), minute(at), false);
-    }
-    if !run.branch.is_empty() {
-        line(cx.t("runs.meta.branch"), run.branch.clone(), true);
-    }
-    if !run.base_commit.is_empty() {
-        let base = run.base_commit.chars().take(10).collect();
-        line(cx.t("runs.meta.base"), base, true);
-    }
-
-    ui.add_space(6.0);
-    if state.confirm_cancel && can_cancel(run) {
-        theme::notice(ui, Tone::Danger, cx.t("runs.cancel.confirm"));
-        ui.horizontal(|ui| {
-            if ui
-                .add(theme::danger_button(ui, cx.t("runs.action.cancel_confirm")))
-                .clicked()
-            {
-                *act = Some(Act::Send(Command::Cancel(run.id.clone())));
-            }
-            if ui.button(cx.t("runs.action.keep")).clicked() {
-                *act = Some(Act::KeepRun);
-            }
-        });
-        return;
-    }
-    ui.horizontal(|ui| {
-        if run.status == RunStatus::Interrupted {
-            let resume = ui.add_enabled(
-                can_resume(run, other_active),
-                theme::primary_button(ui, cx.t("runs.action.resume")),
+        if let Some(cause) = &run.cause {
+            let text = cx.locale.format(
+                "runs.meta.cause",
+                &[("cause", &lookup(cx.locale, "runs.code", cause))],
             );
-            if resume.clicked() {
-                *act = Some(Act::Send(Command::Resume(run.id.clone())));
-            }
-            if other_active {
-                resume.on_disabled_hover_text(cx.t("runs.start.busy"));
-            }
+            theme::notice(ui, Tone::Danger, &text);
         }
-        if can_cancel(run)
-            && ui
+        let mut meta = vec![(cx.t("runs.meta.started"), minute(&run.created_at))];
+        if let Some(at) = &run.finished_at {
+            meta.push((cx.t("runs.meta.finished"), minute(at)));
+        }
+        if !run.branch.is_empty() {
+            meta.push((cx.t("runs.meta.branch"), run.branch.clone()));
+        }
+        if !run.base_commit.is_empty() {
+            let base = run.base_commit.chars().take(10).collect();
+            meta.push((cx.t("runs.meta.base"), base));
+        }
+        theme::kv_grid(ui, "run-meta", &meta);
+        if !can_cancel(run) {
+            return;
+        }
+        ui.add_space(4.0);
+        if state.confirm_cancel {
+            theme::notice(ui, Tone::Danger, cx.t("runs.cancel.confirm"));
+            ui.horizontal(|ui| {
+                let confirm = theme::danger_button(ui, cx.t("runs.action.cancel_confirm"));
+                if ui.add(confirm).clicked() {
+                    *act = Some(Act::Send(Command::Cancel(run.id.clone())));
+                }
+                if ui
+                    .add(theme::secondary_button(cx.t("runs.action.keep")))
+                    .clicked()
+                {
+                    *act = Some(Act::KeepRun);
+                }
+            });
+            return;
+        }
+        ui.horizontal(|ui| {
+            if run.status == RunStatus::Interrupted {
+                let resume = ui.add_enabled(
+                    can_resume(run, other_active),
+                    theme::primary_button(ui, cx.t("runs.action.resume")),
+                );
+                if resume.clicked() {
+                    *act = Some(Act::Send(Command::Resume(run.id.clone())));
+                }
+                if other_active {
+                    resume.on_disabled_hover_text(cx.t("runs.start.busy"));
+                }
+            }
+            if ui
                 .add(theme::danger_button(ui, cx.t("runs.action.cancel")))
                 .clicked()
-        {
-            *act = Some(Act::AskCancel);
-        }
+            {
+                *act = Some(Act::AskCancel);
+            }
+        });
     });
 }
 
+/// What waits for the operator, in the warning tone so it is not missed.
 fn approvals(data: &Data, run: &Run, ui: &mut egui::Ui, cx: &Ctx, act: &mut Option<Act>) {
     let pending: Vec<&Approval> = data
         .approvals
         .iter()
         .filter(|a| a.status == ApprovalStatus::Pending)
         .collect();
-    if pending.is_empty() {
-        return;
-    }
-    section(ui, cx.t("runs.approvals.title"));
+    let p = theme::palette(ui);
     for approval in pending {
-        theme::card(ui).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            let action = lookup(cx.locale, "runs.approval", approval.action.key());
-            let text = match &approval.node_id {
-                Some(node) => cx.locale.format(
-                    "runs.approvals.for_node",
-                    &[("action", &action), ("node", node)],
-                ),
-                None => action,
-            };
-            ui.label(RichText::new(text).strong());
-            if let Some(branch) = &approval.branch {
-                let text = cx
-                    .locale
-                    .format("runs.approvals.branch", &[("branch", branch)]);
-                ui.label(theme::muted(ui, text));
-            }
-            if let Some(at) = &approval.expires_at {
-                let text = cx
-                    .locale
-                    .format("runs.approvals.expires", &[("at", &minute(at))]);
-                ui.label(theme::muted(ui, text));
-            }
-            ui.horizontal(|ui| {
-                let allowed = can_decide(run, approval);
-                let approve = ui.add_enabled(
-                    allowed,
-                    theme::primary_button(ui, cx.t("runs.action.approve")),
-                );
-                if approve.clicked() {
-                    *act = Some(Act::Send(Command::Approve(approval.id.clone())));
+        gap(ui);
+        egui::Frame::new()
+            .fill(p.warning_bg)
+            .stroke(Stroke::new(1.0, p.warning.gamma_multiply(0.5)))
+            .corner_radius(egui::CornerRadius::same(theme::CARD_RADIUS))
+            .inner_margin(egui::Margin::same(18))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let title = theme::labeled(theme::icon::WARNING, cx.t("runs.approvals.title"));
+                ui.label(theme::semibold(title, 15.0).color(p.warning));
+                let action = lookup(cx.locale, "runs.approval", approval.action.key());
+                let text = match &approval.node_id {
+                    Some(node) => cx.locale.format(
+                        "runs.approvals.for_node",
+                        &[("action", &action), ("node", node)],
+                    ),
+                    None => action,
+                };
+                ui.label(theme::semibold(text, 17.0));
+                // The muted color is too faint on the warning fill.
+                if let Some(branch) = &approval.branch {
+                    let text = cx
+                        .locale
+                        .format("runs.approvals.branch", &[("branch", branch)]);
+                    ui.label(RichText::new(text).color(p.secondary));
                 }
-                if ui
-                    .add_enabled(allowed, egui::Button::new(cx.t("runs.action.reject")))
-                    .clicked()
-                {
-                    *act = Some(Act::Send(Command::Reject(approval.id.clone())));
+                if let Some(at) = &approval.expires_at {
+                    let text = cx
+                        .locale
+                        .format("runs.approvals.expires", &[("at", &minute(at))]);
+                    ui.label(RichText::new(text).color(p.secondary));
                 }
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    let allowed = can_decide(run, approval);
+                    let approve = ui.add_enabled(
+                        allowed,
+                        theme::primary_button(ui, cx.t("runs.action.approve")),
+                    );
+                    if approve.clicked() {
+                        *act = Some(Act::Send(Command::Approve(approval.id.clone())));
+                    }
+                    let reject = ui.add_enabled(
+                        allowed,
+                        theme::danger_button(ui, cx.t("runs.action.reject")),
+                    );
+                    if reject.clicked() {
+                        *act = Some(Act::Send(Command::Reject(approval.id.clone())));
+                    }
+                });
             });
-        });
     }
 }
 
+fn overview(data: &Data, run: &Run, ui: &mut egui::Ui, cx: &Ctx, act: &mut Option<Act>) {
+    egui::ScrollArea::vertical()
+        .id_salt("run-overview")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            totals(ui, cx, run);
+            nodes(data, run, ui, cx, act);
+            dynamic_steps(run, ui, cx);
+        });
+}
+
 fn totals(ui: &mut egui::Ui, cx: &Ctx, run: &Run) {
-    section(ui, cx.t("runs.totals.title"));
     let (totals, budget) = (&run.totals, &run.budget);
     let of = |used: String, limit: String| {
         cx.locale
@@ -1036,117 +1136,129 @@ fn totals(ui: &mut egui::Ui, cx: &Ctx, run: &Run) {
     };
     let rows = [
         (
-            "runs.totals.cost",
+            cx.t("runs.totals.cost"),
             of(money(totals.cost_usd), money(cost_limit(run))),
         ),
         (
-            "runs.totals.tokens",
+            cx.t("runs.totals.tokens"),
             of(
                 totals.tokens.to_string(),
                 budget.max_total_tokens.to_string(),
             ),
         ),
         (
-            "runs.totals.agent_runs",
+            cx.t("runs.totals.agent_runs"),
             of(
                 totals.agent_runs.to_string(),
                 budget.max_agent_runs.to_string(),
             ),
         ),
         (
-            "runs.totals.runtime",
+            cx.t("runs.totals.runtime"),
             of(
                 duration(totals.runtime_seconds),
                 duration(u64::from(budget.max_runtime_minutes) * 60),
             ),
         ),
     ];
-    egui::Grid::new("run-totals").num_columns(2).show(ui, |ui| {
-        for (key, value) in rows {
-            ui.label(theme::muted(ui, cx.t(key)));
-            ui.label(value);
-            ui.end_row();
+    theme::section(ui, cx.t("runs.totals.title"), None, |ui| {
+        theme::kv_grid(ui, "run-totals", &rows);
+        if cost_unreported(run) {
+            ui.label(theme::muted(ui, cx.t("runs.totals.unreported")));
         }
     });
-    if cost_unreported(run) {
-        ui.label(theme::muted(ui, cx.t("runs.totals.unreported")));
-    }
 }
 
 fn nodes(data: &Data, run: &Run, ui: &mut egui::Ui, cx: &Ctx, act: &mut Option<Act>) {
-    section(ui, cx.t("runs.nodes.title"));
-    egui::Grid::new("run-nodes")
-        .num_columns(7)
-        .striped(true)
-        .spacing([14.0, 6.0])
-        .show(ui, |ui| {
-            for key in [
-                "runs.nodes.node",
-                "runs.nodes.kind",
-                "runs.nodes.status",
-                "runs.nodes.attempts",
-                "runs.nodes.instances",
-                "runs.nodes.failure",
-                "runs.nodes.actions",
-            ] {
-                ui.label(RichText::new(cx.t(key)).strong());
-            }
-            ui.end_row();
-            for node in &run.nodes {
-                let flow_node = run.flow_node(&node.node_id);
-                let picked = data.node.as_deref() == Some(node.node_id.as_str());
-                if ui.selectable_label(picked, &node.node_id).clicked() {
-                    *act = Some(Act::Node(node.node_id.clone()));
+    theme::section(ui, cx.t("runs.nodes.title"), None, |ui| {
+        egui::Grid::new("run-nodes")
+            .num_columns(7)
+            .striped(true)
+            .spacing([20.0, 10.0])
+            .show(ui, |ui| {
+                for key in [
+                    "runs.nodes.node",
+                    "runs.nodes.kind",
+                    "runs.nodes.status",
+                    "runs.nodes.attempts",
+                    "runs.nodes.instances",
+                    "runs.nodes.failure",
+                    "runs.nodes.actions",
+                ] {
+                    ui.label(theme::semibold(cx.t(key), 14.0));
                 }
-                let kind = flow_node.map_or("", |n| n.kind.key());
-                ui.label(lookup(cx.locale, "workflows.kind", kind));
-                theme::badge(
-                    ui,
-                    node_tone(node.status),
-                    &lookup(cx.locale, "runs.node_status", node_status_key(node.status)),
-                );
-                let retries = flow_node
-                    .filter(|n| n.on_failure.action == FailureAction::Retry)
-                    .map(|n| n.on_failure.max_retries);
-                ui.label(match retries {
-                    Some(max) => cx.locale.format(
-                        "runs.nodes.attempts_of",
-                        &[
-                            ("used", &node.attempts.to_string()),
-                            ("max", &max.to_string()),
-                        ],
-                    ),
-                    None => node.attempts.to_string(),
-                });
-                ui.label(if node.instances > 0 {
-                    format!("{}/{}", node.finished, node.instances)
-                } else {
-                    "-".to_owned()
-                });
-                ui.label(match &node.failure {
-                    Some(code) => lookup(cx.locale, "runs.code", code),
-                    None => "-".to_owned(),
-                });
-                ui.horizontal(|ui| {
-                    if can_retry(run, &node.node_id)
-                        && ui.button(cx.t("runs.action.retry")).clicked()
-                    {
-                        *act = Some(Act::Send(Command::Retry {
-                            run: run.id.clone(),
-                            node: node.node_id.clone(),
-                        }));
-                    }
-                    if can_skip(run, &node.node_id) && ui.button(cx.t("runs.action.skip")).clicked()
-                    {
-                        *act = Some(Act::Send(Command::Skip {
-                            run: run.id.clone(),
-                            node: node.node_id.clone(),
-                        }));
-                    }
-                });
                 ui.end_row();
-            }
-        });
+                for node in &run.nodes {
+                    let flow_node = run.flow_node(&node.node_id);
+                    let picked = data.node.as_deref() == Some(node.node_id.as_str());
+                    if ui.selectable_label(picked, &node.node_id).clicked() {
+                        *act = Some(Act::Node(node.node_id.clone()));
+                    }
+                    let kind = flow_node.map_or("", |n| n.kind.key());
+                    ui.label(lookup(cx.locale, "workflows.kind", kind));
+                    theme::badge(
+                        ui,
+                        node_tone(node.status),
+                        &lookup(cx.locale, "runs.node_status", node_status_key(node.status)),
+                    );
+                    let retries = flow_node
+                        .filter(|n| n.on_failure.action == FailureAction::Retry)
+                        .map(|n| n.on_failure.max_retries);
+                    ui.label(match retries {
+                        Some(max) => cx.locale.format(
+                            "runs.nodes.attempts_of",
+                            &[
+                                ("used", &node.attempts.to_string()),
+                                ("max", &max.to_string()),
+                            ],
+                        ),
+                        None => node.attempts.to_string(),
+                    });
+                    ui.label(if node.instances > 0 {
+                        format!("{}/{}", node.finished, node.instances)
+                    } else {
+                        "-".to_owned()
+                    });
+                    match &node.failure {
+                        Some(code) => {
+                            let text = lookup(cx.locale, "runs.code", code);
+                            ui.add(egui::Label::new(&text).truncate())
+                                .on_hover_text(text);
+                        }
+                        None => {
+                            ui.label("-");
+                        }
+                    }
+                    ui.horizontal(|ui| {
+                        if can_retry(run, &node.node_id)
+                            && theme::icon_button(
+                                ui,
+                                theme::icon::ARROW_CLOCKWISE,
+                                cx.t("runs.action.retry"),
+                                true,
+                            )
+                            .clicked()
+                        {
+                            *act = Some(Act::Send(Command::Retry {
+                                run: run.id.clone(),
+                                node: node.node_id.clone(),
+                            }));
+                        }
+                        if can_skip(run, &node.node_id)
+                            && ui
+                                .add(theme::ghost_button(cx.t("runs.action.skip")))
+                                .clicked()
+                        {
+                            *act = Some(Act::Send(Command::Skip {
+                                run: run.id.clone(),
+                                node: node.node_id.clone(),
+                            }));
+                        }
+                    });
+                    ui.end_row();
+                }
+            });
+    });
 }
 
 /// The most plan items listed for a fan-out, and the most characters of a title.
@@ -1167,75 +1279,83 @@ fn dynamic_steps(run: &Run, ui: &mut egui::Ui, cx: &Ctx) {
     if steps.is_empty() {
         return;
     }
-    section(ui, cx.t("runs.dynamic.title"));
-    for node in steps {
-        ui.label(RichText::new(&node.node_id).strong());
-        if let Some(decision) = &node.decision {
-            let choice = shown(&decision.choice, SHOWN_TITLE);
-            ui.label(match decision.count {
-                Some(count) => cx.locale.format(
-                    "runs.dynamic.decision_count",
-                    &[("choice", &choice), ("count", &count.to_string())],
-                ),
-                None => cx
+    theme::section(ui, cx.t("runs.dynamic.title"), None, |ui| {
+        for node in steps {
+            ui.label(theme::semibold(node.node_id.clone(), 15.0));
+            if let Some(decision) = &node.decision {
+                let choice = shown(&decision.choice, SHOWN_TITLE);
+                ui.label(match decision.count {
+                    Some(count) => cx.locale.format(
+                        "runs.dynamic.decision_count",
+                        &[("choice", &choice), ("count", &count.to_string())],
+                    ),
+                    None => cx
+                        .locale
+                        .format("runs.dynamic.decision", &[("choice", &choice)]),
+                });
+            }
+            if !node.items.is_empty() {
+                let count = node.items.len().to_string();
+                ui.label(cx.locale.format("runs.dynamic.items", &[("count", &count)]));
+                for (n, item) in node.items.iter().take(SHOWN_ITEMS).enumerate() {
+                    ui.label(format!("{}. {}", n + 1, shown(&item.title, SHOWN_TITLE)));
+                }
+                let more = node.items.len().saturating_sub(SHOWN_ITEMS);
+                if more > 0 {
+                    let more = more.to_string();
+                    let text = cx.locale.format("runs.dynamic.more", &[("count", &more)]);
+                    ui.label(theme::muted(ui, &text));
+                }
+            }
+            if let Some(reason) = &node.skip_reason {
+                let reason = lookup(cx.locale, "runs.code", reason);
+                let text = cx
                     .locale
-                    .format("runs.dynamic.decision", &[("choice", &choice)]),
-            });
-        }
-        if !node.items.is_empty() {
-            let count = node.items.len().to_string();
-            ui.label(cx.locale.format("runs.dynamic.items", &[("count", &count)]));
-            for (n, item) in node.items.iter().take(SHOWN_ITEMS).enumerate() {
-                ui.label(format!("{}. {}", n + 1, shown(&item.title, SHOWN_TITLE)));
+                    .format("runs.dynamic.skipped", &[("reason", &reason)]);
+                ui.label(text);
             }
-            let more = node.items.len().saturating_sub(SHOWN_ITEMS);
-            if more > 0 {
-                let more = more.to_string();
-                let text = cx.locale.format("runs.dynamic.more", &[("count", &more)]);
-                ui.label(theme::muted(ui, &text));
-            }
+            ui.add_space(6.0);
         }
-        if let Some(reason) = &node.skip_reason {
-            let reason = lookup(cx.locale, "runs.code", reason);
-            let text = cx
-                .locale
-                .format("runs.dynamic.skipped", &[("reason", &reason)]);
-            ui.label(text);
-        }
-    }
+    });
 }
 
 fn log(data: &Data, ui: &mut egui::Ui, cx: &Ctx, act: &mut Option<Act>) {
-    section(ui, cx.t("runs.log.title"));
     let Some(node) = &data.node else {
-        ui.label(theme::muted(ui, cx.t("runs.log.choose")));
+        theme::empty_state(
+            ui,
+            theme::icon::INFO,
+            cx.t("runs.log.title"),
+            cx.t("runs.log.choose"),
+        );
         return;
     };
     ui.horizontal(|ui| {
         ui.label(RichText::new(node).monospace());
         if data.log.files.len() > 1 {
-            let shown = data.log.shown.as_ref();
-            let name = |file: &LogFile| {
-                cx.locale.format(
-                    "runs.log.file",
-                    &[
-                        ("instance", &file.instance.to_string()),
-                        ("round", &file.round.to_string()),
-                    ],
-                )
-            };
-            egui::ComboBox::from_id_salt("run-log-file")
-                .selected_text(shown.map(&name).unwrap_or_default())
-                .show_ui(ui, |ui| {
-                    for file in &data.log.files {
-                        if ui
-                            .selectable_label(shown == Some(file), name(file))
-                            .clicked()
-                        {
-                            *act = Some(Act::Log(file.clone()));
-                        }
-                    }
-                });
+            let key = |file: &LogFile| format!("{}-{}", file.round, file.instance);
+            let options: Vec<(String, String)> = data
+                .log
+                .files
+                .iter()
+                .map(|file| {
+                    let name = cx.locale.format(
+                        "runs.log.file",
+                        &[
+                            ("instance", &file.instance.to_string()),
+                            ("round", &file.round.to_string()),
+                        ],
+                    );
+                    (key(file), name)
+                })
+                .collect();
+            let shown = data.log.shown.as_ref().map(key).unwrap_or_default();
+            let mut picked = shown.clone();
+            widgets::pick_id(ui, "run-log-file", &mut picked, &options, "");
+            if picked != shown
+                && let Some(file) = data.log.files.iter().find(|f| key(f) == picked)
+            {
+                *act = Some(Act::Log(file.clone()));
+            }
         }
     });
     let Some(tail) = &data.log.tail else {
@@ -1256,14 +1376,13 @@ fn log(data: &Data, ui: &mut egui::Ui, cx: &Ctx, act: &mut Option<Act>) {
     }
     egui::Frame::new()
         .fill(theme::palette(ui).raised)
-        .corner_radius(6.0)
-        .inner_margin(8.0)
+        .corner_radius(egui::CornerRadius::same(theme::WIDGET_RADIUS))
+        .inner_margin(egui::Margin::same(12))
         .show(ui, |ui| {
             egui::ScrollArea::vertical()
                 .id_salt("run-log")
-                .max_height(220.0)
                 .stick_to_bottom(true)
-                .auto_shrink([false, true])
+                .auto_shrink([false, false])
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     for line in &tail.lines {
@@ -1274,37 +1393,48 @@ fn log(data: &Data, ui: &mut egui::Ui, cx: &Ctx, act: &mut Option<Act>) {
 }
 
 fn trail(data: &Data, ui: &mut egui::Ui, cx: &Ctx) {
-    section(ui, cx.t("runs.events.title"));
     if data.events.is_empty() {
-        ui.label(theme::muted(ui, cx.t("runs.events.none")));
+        theme::empty_state(
+            ui,
+            theme::icon::INFO,
+            cx.t("runs.events.title"),
+            cx.t("runs.events.none"),
+        );
         return;
     }
-    egui::Grid::new("run-events")
-        .num_columns(5)
-        .striped(true)
-        .spacing([14.0, 4.0])
+    egui::ScrollArea::vertical()
+        .id_salt("run-events-scroll")
+        .auto_shrink([false, false])
         .show(ui, |ui| {
-            for key in [
-                "runs.events.time",
-                "runs.events.actor",
-                "runs.events.event",
-                "runs.events.node",
-                "runs.events.detail",
-            ] {
-                ui.label(RichText::new(cx.t(key)).strong());
-            }
-            ui.end_row();
-            for event in data.events.iter().rev().take(MAX_EVENTS) {
-                ui.label(RichText::new(clock(&event.at)).monospace());
-                ui.label(lookup(cx.locale, "runs.actor", actor_key(event.actor)));
-                ui.label(lookup(cx.locale, "runs.event", event_key(event.kind)));
-                ui.label(event.node_id.as_deref().unwrap_or("-"));
-                ui.label(match &event.detail {
-                    Some(detail) => event_detail(cx.locale, event.kind, detail),
-                    None => "-".to_owned(),
-                });
-                ui.end_row();
-            }
+            theme::section(ui, "", None, |ui| {
+                egui::Grid::new("run-events")
+                    .num_columns(5)
+                    .striped(true)
+                    .spacing([20.0, 8.0])
+                    .show(ui, |ui| {
+                        for key in [
+                            "runs.events.time",
+                            "runs.events.actor",
+                            "runs.events.event",
+                            "runs.events.node",
+                            "runs.events.detail",
+                        ] {
+                            ui.label(theme::semibold(cx.t(key), 14.0));
+                        }
+                        ui.end_row();
+                        for event in data.events.iter().rev().take(MAX_EVENTS) {
+                            ui.label(RichText::new(clock(&event.at)).monospace());
+                            ui.label(lookup(cx.locale, "runs.actor", actor_key(event.actor)));
+                            ui.label(lookup(cx.locale, "runs.event", event_key(event.kind)));
+                            ui.label(event.node_id.as_deref().unwrap_or("-"));
+                            ui.label(match &event.detail {
+                                Some(detail) => event_detail(cx.locale, event.kind, detail),
+                                None => "-".to_owned(),
+                            });
+                            ui.end_row();
+                        }
+                    });
+            });
         });
 }
 
@@ -1319,6 +1449,8 @@ pub fn apply(state: &mut State, cx: &mut Ctx, act: Act) {
             state.stale = true;
         }
         Act::Node(id) => {
+            // Picking a step is asking for its log.
+            state.tab = Tab::Log;
             state.node = Some(id);
             state.log_file = None;
             state.stale = true;

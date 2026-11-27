@@ -5,6 +5,8 @@ use std::ops::RangeInclusive;
 
 use eframe::egui::{self, Response, TextEdit, Ui};
 
+use crate::i18n::Locale;
+
 fn labelled(ui: &mut Ui, label: &str, field: impl FnOnce(&mut Ui) -> Response) -> Response {
     let name = ui.label(label);
     let response = field(ui);
@@ -78,6 +80,54 @@ pub fn select<T: Copy + PartialEq>(
             })
             .response
     })
+}
+
+/// A drop-down over the values of an enum, shown as the catalog text `<prefix>.<key>`.
+/// `label_key` is the catalog key of the label and doubles as the id of the drop-down.
+pub fn enum_select<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    locale: Locale,
+    label_key: &str,
+    current: &mut T,
+    (all, prefix, key): (&[T], &str, fn(T) -> &'static str),
+) -> Response {
+    let texts: Vec<(T, String)> = all
+        .iter()
+        .map(|v| (*v, locale.text(&format!("{prefix}.{}", key(*v))).to_owned()))
+        .collect();
+    let options: Vec<(T, &str)> = texts.iter().map(|(v, t)| (*v, t.as_str())).collect();
+    select(ui, locale.text(label_key), label_key, current, &options)
+}
+
+/// A drop-down over (id, shown text) pairs that edits an id. An id that is not among the
+/// options is shown as it is, and an empty one shows `placeholder`.
+pub fn pick_id(
+    ui: &mut Ui,
+    salt: &str,
+    current: &mut String,
+    options: &[(String, String)],
+    placeholder: &str,
+) -> Response {
+    let shown = options
+        .iter()
+        .find(|(value, _)| value == current)
+        .map_or(
+            if current.is_empty() {
+                placeholder
+            } else {
+                current.as_str()
+            },
+            |(_, text)| text.as_str(),
+        )
+        .to_owned();
+    egui::ComboBox::from_id_salt(salt)
+        .selected_text(shown)
+        .show_ui(ui, |ui| {
+            for (value, text) in options {
+                ui.selectable_value(current, value.clone(), text.as_str());
+            }
+        })
+        .response
 }
 
 /// A checkbox with its label.

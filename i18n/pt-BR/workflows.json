@@ -76,6 +76,7 @@
   "workflows.rework_loops": "Máx. de laços",
   "workflows.validation": "Validação",
   "workflows.no_issues": "Nenhum problema encontrado.",
+  "workflows.validation_warnings": "Validação · {count} para revisar",
   "workflows.go_to": "Ir para {id}",
   "workflows.missing.both": "um planejador e uma aprovação do plano",
   "workflows.missing.approval": "uma aprovação do plano",

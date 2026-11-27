@@ -10,6 +10,7 @@ use crate::model::Section;
 use crate::project::{self, CopyRequest, CreateRequest, Registry, Workspace};
 use crate::theme::{self, Tone};
 
+/// Width of the welcome column.
 const COLUMN: f32 = 560.0;
 
 pub struct State {
@@ -92,72 +93,99 @@ pub fn show(
         state.source = None;
     }
     let mut created = None;
-    egui::ScrollArea::vertical()
-        .auto_shrink([false; 2])
-        .show(ui, |ui| {
-            ui.set_max_width(COLUMN);
-            theme::heading(ui, locale.text("setup.title"));
-            ui.add_space(8.0);
-            ui.label(locale.text("setup.folder"));
-            ui.label(egui::RichText::new(root.display().to_string()).monospace());
-            ui.label(theme::muted(ui, locale.text("setup.explain")));
-            ui.add_space(8.0);
-            widgets::text_field(ui, locale.text("setup.name"), &mut state.name);
-            widgets::text_area(
-                ui,
-                locale.text("setup.description"),
-                &mut state.description,
-                3,
-            );
-            ui.add_space(8.0);
+    ui.add_space((ui.available_height() * 0.06).min(56.0));
+    theme::page(
+        ui,
+        COLUMN,
+        locale.text("setup.title"),
+        Some(locale.text("setup.explain")),
+        |_| {},
+        |ui| {
+            let p = theme::palette(ui);
+            ui.horizontal(|ui| {
+                ui.label(theme::muted(ui, locale.text("setup.folder")));
+                egui::Frame::new()
+                    .fill(p.raised)
+                    .corner_radius(egui::CornerRadius::same(255))
+                    .inner_margin(egui::Margin::symmetric(10, 3))
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(root.display().to_string())
+                                    .monospace()
+                                    .color(p.secondary),
+                            )
+                            .truncate(),
+                        );
+                    });
+            });
+            ui.add_space(theme::SECTION_GAP - ui.spacing().item_spacing.y);
 
-            if others.is_empty() {
-                ui.label(theme::muted(ui, locale.text("setup.no_others")));
-            } else {
-                let mut options = vec![(None, locale.text("common.none").to_owned())];
-                options.extend(
-                    others
-                        .iter()
-                        .enumerate()
-                        .map(|(i, p)| (Some(i), format!("{} - {}", p.name, p.path))),
-                );
-                let options: Vec<_> = options.iter().map(|(i, t)| (*i, t.as_str())).collect();
-                widgets::select(
+            theme::section(ui, locale.text("setup.project"), None, |ui| {
+                widgets::text_field(ui, locale.text("setup.name"), &mut state.name);
+                widgets::text_area(
                     ui,
-                    locale.text("setup.copy_from"),
-                    "setup-copy-from",
-                    &mut state.source,
-                    &options,
+                    locale.text("setup.description"),
+                    &mut state.description,
+                    3,
                 );
-            }
-            if state.source.is_some() {
-                ui.add_space(4.0);
-                ui.label(locale.text("setup.copy_sections"));
-                for (section, on) in Section::ALL.into_iter().zip(&mut state.sections) {
-                    let key = format!("setup.section.{}", section.key());
-                    widgets::check(ui, locale.text(&key), on);
-                }
-                ui.label(theme::muted(ui, locale.text("setup.excluded")));
-            }
+            });
 
-            ui.add_space(12.0);
+            let hint = state
+                .source
+                .is_some()
+                .then(|| locale.text("setup.excluded"));
+            theme::section(ui, locale.text("setup.copy_title"), hint, |ui| {
+                if others.is_empty() {
+                    ui.label(theme::muted(ui, locale.text("setup.no_others")));
+                } else {
+                    let mut options = vec![(None, locale.text("common.none").to_owned())];
+                    options.extend(
+                        others
+                            .iter()
+                            .enumerate()
+                            .map(|(i, p)| (Some(i), format!("{} - {}", p.name, p.path))),
+                    );
+                    let options: Vec<_> = options.iter().map(|(i, t)| (*i, t.as_str())).collect();
+                    widgets::select(
+                        ui,
+                        locale.text("setup.copy_from"),
+                        "setup-copy-from",
+                        &mut state.source,
+                        &options,
+                    );
+                }
+                if state.source.is_some() {
+                    theme::subheading(ui, locale.text("setup.copy_sections"));
+                    ui.columns(2, |columns| {
+                        let sections = Section::ALL.into_iter().zip(&mut state.sections);
+                        for (i, (section, on)) in sections.enumerate() {
+                            let key = format!("setup.section.{}", section.key());
+                            widgets::check(&mut columns[i % 2], locale.text(&key), on);
+                        }
+                    });
+                }
+            });
+
             let issue = state.issue();
             if let Some(code) = issue {
                 theme::notice(ui, Tone::Danger, locale.text(&format!("error.{code}")));
-                ui.add_space(8.0);
             }
-            let button = theme::primary_button(ui, locale.text("common.create"));
-            if ui.add_enabled(issue.is_none(), button).clicked() {
-                let source = state
-                    .source
-                    .and_then(|i| others.get(i))
-                    .map(|p| PathBuf::from(&p.path));
-                match project::create(root, state.request(source.as_deref())) {
-                    Ok(workspace) => created = Some(workspace),
-                    Err(error) => toasts.push(error_text(locale, &error), Tone::Danger),
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let button = theme::primary_button(ui, locale.text("common.create"));
+                if ui.add_enabled(issue.is_none(), button).clicked() {
+                    let source = state
+                        .source
+                        .and_then(|i| others.get(i))
+                        .map(|p| PathBuf::from(&p.path));
+                    match project::create(root, state.request(source.as_deref())) {
+                        Ok(workspace) => created = Some(workspace),
+                        Err(error) => toasts.push(error_text(locale, &error), Tone::Danger),
+                    }
                 }
-            }
-        });
+            });
+        },
+    );
     created
 }
 

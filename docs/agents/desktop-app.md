@@ -13,9 +13,15 @@ real and local.
 - A folder without `.saio/` shows setup. Creating the project writes `.saio/` with the
   database, a lock file and a `.gitignore` containing `*`.
 - A project open in another process is refused with a message, and nothing changes.
-- The window title is the project name. The header shows the name and folder.
+- The window title is the project name. A sidebar on the left shows the project name and
+  folder, then Tasks and Runs, then the settings screens (Agents, Workflows, Providers,
+  Limits and tools), with the language menu at its foot. Before a project is open, a slim
+  bar shows the app name and the language menu instead.
 - The language menu switches between English, Brazilian Portuguese and Spanish and the
   choice is remembered.
+- Screens share one visual language (`src/theme.rs`): a warm neutral palette in light and
+  dark, one cobalt accent, titled cards, a page column centered in the window, and the same
+  button order everywhere (secondary, then primary; destructive actions apart).
 
 ## Setup
 
