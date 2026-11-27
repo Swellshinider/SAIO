@@ -33,6 +33,13 @@ const POLICY_ID: &str = "tool_policy";
 
 const MAX_ENTRY: usize = 120;
 
+/// The newest runs of a project, see `Store::recent_runs`.
+pub struct RecentRuns {
+    pub runs: Vec<Run>,
+    pub total: usize,
+    pub skipped: usize,
+}
+
 pub struct Store {
     conn: Connection,
 }
@@ -146,6 +153,23 @@ impl Store {
         Ok(items)
     }
 
+    /// Like `list`, but a document that cannot be read (damaged, or written by a newer
+    /// SAIO) is skipped and counted instead of failing the whole listing.
+    pub fn list_lenient<T: DeserializeOwned>(&self, kind: &str) -> Result<(Vec<T>, usize)> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT data FROM docs WHERE kind = ?1 ORDER BY rowid")?;
+        let rows = statement.query_map(params![kind], |row| row.get::<_, String>(0))?;
+        let (mut items, mut skipped) = (Vec::new(), 0);
+        for row in rows {
+            match serde_json::from_str(&row?) {
+                Ok(item) => items.push(item),
+                Err(_) => skipped += 1,
+            }
+        }
+        Ok((items, skipped))
+    }
+
     pub fn find<T: DeserializeOwned>(&self, kind: &str, id: &str) -> Result<Option<T>> {
         let data: Option<String> = self
             .conn
@@ -171,6 +195,17 @@ impl Store {
             params![kind, id, serde_json::to_string(value)?],
         )?;
         Ok(())
+    }
+
+    /// Stores text as it is, even if it is not JSON, to test what a damaged project does.
+    #[cfg(test)]
+    pub fn put_raw(&self, kind: &str, id: &str, data: &str) {
+        self.conn
+            .execute(
+                "INSERT INTO docs (kind, id, data) VALUES (?1, ?2, ?3)",
+                params![kind, id, data],
+            )
+            .unwrap();
     }
 
     pub fn remove(&self, kind: &str, id: &str) -> Result<()> {
@@ -462,6 +497,8 @@ impl Store {
     // ponytail: runs, events and approvals are listed whole and filtered in Rust.
     // One project holds a handful of runs; add a column or an index if that changes.
 
+    /// Every run, for tests: the app reads `recent_runs` and `active_run`.
+    #[cfg(test)]
     pub fn runs(&self) -> Result<Vec<Run>> {
         self.list(RUN)
     }
@@ -474,9 +511,49 @@ impl Store {
         self.put(RUN, &run.id, run)
     }
 
-    /// The run that owns the project right now, if any.
+    /// Runs the project has, readable or not, newest first, capped at `limit`. The runs that
+    /// cannot be read are counted in `skipped`, and `total` counts every run document.
+    pub fn recent_runs(&self, limit: usize) -> Result<RecentRuns> {
+        let total: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM docs WHERE kind = ?1",
+            params![RUN],
+            |row| row.get(0),
+        )?;
+        let mut statement = self
+            .conn
+            .prepare("SELECT data FROM docs WHERE kind = ?1 ORDER BY rowid DESC LIMIT ?2")?;
+        let rows =
+            statement.query_map(params![RUN, limit as i64], |row| row.get::<_, String>(0))?;
+        let (mut runs, mut skipped) = (Vec::new(), 0);
+        for row in rows {
+            match serde_json::from_str(&row?) {
+                Ok(run) => runs.push(run),
+                Err(_) => skipped += 1,
+            }
+        }
+        Ok(RecentRuns {
+            runs,
+            total: usize::try_from(total).unwrap_or(0),
+            skipped,
+        })
+    }
+
+    /// The run that owns the project right now, if any. The status is looked at in SQL, so
+    /// only a run that is active is read, however many runs there are. An active run that
+    /// cannot be read is an error, never "no run": something may own the project.
     pub fn active_run(&self) -> Result<Option<Run>> {
-        Ok(self.runs()?.into_iter().find(|r| r.status.is_active()))
+        let data: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT data FROM docs WHERE kind = ?1 AND CASE WHEN json_valid(data)
+                 THEN json_extract(data, '$.status') IN ('queued', 'running', 'awaiting_approval')
+                 ELSE 0 END ORDER BY rowid LIMIT 1",
+                params![RUN],
+                |row| row.get(0),
+            )
+            .optional()?;
+        data.map(|data| serde_json::from_str(&data).map_err(Error::from))
+            .transpose()
     }
 
     /// Time `hours` from now, in the same format as `now`.
@@ -508,9 +585,36 @@ impl Store {
         self.put(RUN_EVENT, &event.id, &event)
     }
 
+    /// The documents of `kind` that belong to `run_id` (events and approvals), found in SQL so
+    /// the other runs' are not read. One that cannot be read is skipped and counted.
+    fn of_run<T: DeserializeOwned>(&self, kind: &str, run_id: &str) -> Result<(Vec<T>, usize)> {
+        let mut statement = self.conn.prepare(
+            "SELECT data FROM docs WHERE kind = ?1 AND CASE WHEN json_valid(data)
+             THEN json_extract(data, '$.run_id') = ?2 ELSE 0 END ORDER BY rowid",
+        )?;
+        let rows = statement.query_map(params![kind, run_id], |row| row.get::<_, String>(0))?;
+        let (mut items, mut skipped) = (Vec::new(), 0);
+        for row in rows {
+            match serde_json::from_str(&row?) {
+                Ok(item) => items.push(item),
+                Err(_) => skipped += 1,
+            }
+        }
+        Ok((items, skipped))
+    }
+
+    /// The events of a run, for tests: the app reads `events_lenient`.
+    #[cfg(test)]
     pub fn events(&self, run_id: &str) -> Result<Vec<RunEvent>> {
-        let all: Vec<RunEvent> = self.list(RUN_EVENT)?;
-        Ok(all.into_iter().filter(|e| e.run_id == run_id).collect())
+        match self.of_run(RUN_EVENT, run_id)? {
+            (events, 0) => Ok(events),
+            _ => Err(Error::Storage("an event cannot be read".into())),
+        }
+    }
+
+    /// The events of a run that can be read, and how many could not.
+    pub fn events_lenient(&self, run_id: &str) -> Result<(Vec<RunEvent>, usize)> {
+        self.of_run(RUN_EVENT, run_id)
     }
 
     pub fn approval(&self, id: &str) -> Result<Approval> {
@@ -522,8 +626,15 @@ impl Store {
     }
 
     pub fn approvals(&self, run_id: &str) -> Result<Vec<Approval>> {
-        let all: Vec<Approval> = self.list(APPROVAL)?;
-        Ok(all.into_iter().filter(|a| a.run_id == run_id).collect())
+        match self.of_run(APPROVAL, run_id)? {
+            (approvals, 0) => Ok(approvals),
+            _ => Err(Error::Storage("an approval cannot be read".into())),
+        }
+    }
+
+    /// The approvals of a run that can be read, and how many could not.
+    pub fn approvals_lenient(&self, run_id: &str) -> Result<(Vec<Approval>, usize)> {
+        self.of_run(APPROVAL, run_id)
     }
 
     /// Marks every active run `interrupted`. A run is active only while its
@@ -534,7 +645,8 @@ impl Store {
     pub fn interrupt_runs(&self) -> Result<Vec<String>> {
         self.atomic(|store| {
             let mut changed = Vec::new();
-            for mut run in store.runs()? {
+            // A run this version cannot read is left as it is, so the project still opens.
+            for mut run in store.list_lenient::<Run>(RUN)?.0 {
                 if !run.status.is_active() {
                     continue;
                 }

@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use eframe::egui::{self, RichText};
@@ -42,6 +43,8 @@ enum Quit {
     Idle,
     /// The close was held back and the operator is being asked.
     Asking,
+    /// The operator chose to stop: the runner is shutting down off the UI thread.
+    Stopping,
     /// The operator chose to stop the run and quit, so the next close goes through.
     Leaving,
 }
@@ -88,6 +91,12 @@ pub struct App {
     quit: Quit,
     /// A run was active at the last change, so frames keep coming to show what it does.
     live: bool,
+    /// The runner repaints the window when it has a notice.
+    wired: bool,
+    /// Set by the thread that shuts the runner down, when it is done.
+    stopped: Option<Arc<AtomicBool>>,
+    /// The tab drawn last, to tell when one is entered.
+    drawn: Option<Tab>,
 }
 
 impl App {
@@ -113,6 +122,9 @@ impl App {
             title: String::new(),
             quit: Quit::Idle,
             live: false,
+            wired: false,
+            stopped: None,
+            drawn: None,
         };
         if let Some(workspace) = workspace {
             app.open(workspace);
@@ -139,7 +151,10 @@ impl App {
         let database = project::db_path(&self.root);
         let backend = (self.backend)(&self.root);
         match Runner::spawn(&database, backend) {
-            Ok(runner) => self.runner = Some(runner),
+            Ok(runner) => {
+                self.runner = Some(runner);
+                self.wired = false;
+            }
             Err(error) => self
                 .toasts
                 .push(ui::error_text(self.locale, &error), Tone::Danger),
@@ -147,12 +162,32 @@ impl App {
         self.mode = Mode::Project(Box::new(workspace));
     }
 
-    /// A run is active or a start is preparing one.
+    /// A run is active or a start is preparing one. When the store cannot say, it counts as
+    /// active, so the close guard asks instead of letting a run be cut off unasked.
     fn run_in_progress(&self) -> bool {
         let (Some(runner), Mode::Project(ws)) = (&self.runner, &self.mode) else {
             return false;
         };
-        runner.starting() || ws.store.active_run().is_ok_and(|run| run.is_some())
+        runner.starting() || ws.store.active_run().map_or(true, |run| run.is_some())
+    }
+
+    /// What happens on every pass, drawn or not: the runner's notices and the window's close
+    /// request. eframe calls it also while the window is minimized or hidden, when no screen
+    /// is drawn, so a run is never cut off by a close nobody was asked about.
+    pub fn logic(&mut self, ctx: &egui::Context) {
+        self.wire(ctx);
+        self.tick(ctx);
+        self.close_request(ctx);
+    }
+
+    /// Has the runner repaint the window when it has something to say, so the result of a
+    /// command shows at once even when no run is live and nothing else would draw.
+    fn wire(&mut self, ctx: &egui::Context) {
+        if let (false, Some(runner)) = (self.wired, &self.runner) {
+            let ctx = ctx.clone();
+            runner.on_notice(Arc::new(move || ctx.request_repaint()));
+            self.wired = true;
+        }
     }
 
     /// Takes what the runner reports: refresh the screens, and say what went wrong.
@@ -160,7 +195,8 @@ impl App {
         let Some(runner) = &self.runner else {
             return;
         };
-        // Read before the notices are taken: a start puts its notice out before it clears.
+        // A start's notice can still be on its way when its flag clears: the waker repaints
+        // when it arrives, so it is taken on the next pass.
         let starting = runner.starting();
         let mut changed = false;
         for notice in runner.notices() {
@@ -174,6 +210,7 @@ impl App {
                     let text = ui::error_text(self.locale, &error);
                     self.toasts.push(text, Tone::Danger);
                     self.screens.runs.problem(error.code());
+                    self.screens.runs.refused();
                 }
             }
         }
@@ -187,36 +224,68 @@ impl App {
         }
     }
 
-    /// Holds back the window's close while a run is active, and asks.
-    fn close_guard(&mut self, ctx: &egui::Context) {
+    /// Holds back the window's close while a run is active, and asks. A second request while
+    /// the question is open, or while the run is being stopped, is held back too.
+    fn close_request(&mut self, ctx: &egui::Context) {
         let requested = ctx.input(|i| i.viewport().close_requested());
-        if requested && self.quit == Quit::Idle && self.run_in_progress() {
+        let hold = match self.quit {
+            Quit::Idle => requested && self.run_in_progress(),
+            Quit::Asking | Quit::Stopping => requested,
+            Quit::Leaving => false,
+        };
+        if hold {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.quit = Quit::Asking;
+            if self.quit == Quit::Idle {
+                self.quit = Quit::Asking;
+            }
         }
-        if self.quit != Quit::Asking {
-            return;
-        }
-        if !self.run_in_progress() {
+        match self.quit {
             // It ended while the question was open: nothing is left to stop.
-            return self.leave(ctx);
+            Quit::Asking if !self.run_in_progress() => self.leave(ctx),
+            // The runner is down: the window may close now.
+            Quit::Stopping
+                if self
+                    .stopped
+                    .as_ref()
+                    .is_some_and(|s| s.load(Ordering::SeqCst)) =>
+            {
+                self.quit = Quit::Leaving;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                ctx.request_repaint();
+            }
+            _ => {}
         }
-        let mut stay = false;
-        let mut stop = false;
+    }
+
+    /// The question, or the wait while the run stops.
+    fn close_dialog(&mut self, ctx: &egui::Context) {
+        let (mut stay, mut stop) = (false, false);
+        let asking = match self.quit {
+            Quit::Asking => true,
+            Quit::Stopping => false,
+            Quit::Idle | Quit::Leaving => return,
+        };
         let modal = egui::Modal::new(egui::Id::unique("quit-guard")).show(ctx, |ui| {
             ui.set_width(440.0);
             theme::heading(ui, self.locale.text("runs.close.title"));
-            ui.label(self.locale.text("runs.close.body"));
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                stay = ui.button(self.locale.text("runs.close.stay")).clicked();
-                let quit = theme::danger_button(ui, self.locale.text("runs.close.quit"));
-                stop = ui.add(quit).clicked();
-            });
+            if asking {
+                ui.label(self.locale.text("runs.close.body"));
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    stay = ui.button(self.locale.text("runs.close.stay")).clicked();
+                    let quit = theme::danger_button(ui, self.locale.text("runs.close.quit"));
+                    stop = ui.add(quit).clicked();
+                });
+            } else {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(self.locale.text("runs.close.stopping"));
+                });
+            }
         });
         if stop {
             self.answer(ctx, Answer::Stop);
-        } else if stay || modal.should_close() {
+        } else if asking && (stay || modal.should_close()) {
             self.answer(ctx, Answer::Stay);
         }
     }
@@ -228,12 +297,21 @@ impl App {
         }
     }
 
-    /// Stops the runner, which stops the agents and marks the run interrupted, and closes.
+    /// Stops the runner, which stops the agents and marks the run interrupted. That can wait
+    /// on Git, so it happens on its own thread while the window shows that it is stopping,
+    /// and the window closes when it is done.
     fn leave(&mut self, ctx: &egui::Context) {
-        self.runner = None;
+        let runner = self.runner.take();
         self.live = false;
-        self.quit = Quit::Leaving;
-        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        self.quit = Quit::Stopping;
+        let done = Arc::new(AtomicBool::new(false));
+        self.stopped = Some(done.clone());
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            drop(runner);
+            done.store(true, Ordering::SeqCst);
+            ctx.request_repaint();
+        });
     }
 
     fn header(&mut self, ui: &mut egui::Ui) {
@@ -309,6 +387,14 @@ impl App {
         if self.tab == Tab::Settings {
             self.settings_nav(ui);
         }
+        if self.drawn != Some(self.tab) {
+            // What the Runs screen lists (tasks, workflows and what they need) may have changed
+            // under the other tabs, so entering it reads again.
+            if self.tab == Tab::Runs {
+                self.screens.runs.entered();
+            }
+            self.drawn = Some(self.tab);
+        }
         let Mode::Project(ws) = &self.mode else {
             return;
         };
@@ -345,10 +431,14 @@ impl App {
         }
     }
 
-    /// One frame. Separate from `eframe::App::ui` so tests can drive it without a window.
+    /// One drawn pass, as eframe does it: `logic`, then `draw`. Tests drive it without a window.
+    #[cfg(test)]
     pub fn frame(&mut self, ui: &mut egui::Ui) {
-        self.tick(ui.ctx());
-        self.close_guard(ui.ctx());
+        self.logic(ui.ctx());
+        self.draw(ui);
+    }
+
+    fn draw(&mut self, ui: &mut egui::Ui) {
         let title = self.window_title();
         if title != self.title {
             ui.ctx()
@@ -364,13 +454,18 @@ impl App {
         egui::CentralPanel::default()
             .frame(egui::Frame::central_panel(ui.style()).inner_margin(16))
             .show(ui, |ui| self.body(ui));
+        self.close_dialog(ui.ctx());
         self.toasts.show(ui.ctx());
     }
 }
 
 impl eframe::App for App {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        App::logic(self, ctx);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        self.frame(ui);
+        self.draw(ui);
     }
 }
 
@@ -418,12 +513,20 @@ mod tests {
         }
     }
 
-    /// Draws frames until `done` holds, as the window does while a run is live.
-    fn until(app: &mut App, ctx: &egui::Context, what: &str, done: impl Fn(&App) -> bool) {
+    /// Draws frames until `done` holds, as the window does while a run is live. Returns what
+    /// the app asked the window to do meanwhile.
+    fn until(
+        app: &mut App,
+        ctx: &egui::Context,
+        what: &str,
+        done: impl Fn(&App) -> bool,
+    ) -> Vec<egui::ViewportCommand> {
+        let mut seen = Vec::new();
         wait(what, || {
-            frame(app, ctx, false);
+            seen.extend(frame(app, ctx, false));
             done(app)
         });
+        seen
     }
 
     fn context() -> egui::Context {
@@ -693,11 +796,14 @@ mod tests {
 
         // Stopping stops the agents, interrupts the run and lets the window close.
         app.answer(&ctx, Answer::Stop);
+        assert_eq!(app.quit, Quit::Stopping);
         assert!(app.runner.is_none(), "the engine is shut down");
+        let seen = until(&mut app, &ctx, "the window to be told to close", |app| {
+            app.quit == Quit::Leaving
+        });
+        assert!(seen.contains(&egui::ViewportCommand::Close));
         assert_eq!(first_run(&app).unwrap().status, RunStatus::Interrupted);
-        assert_eq!(app.quit, Quit::Leaving);
         let commands = frame(&mut app, &ctx, true);
-        assert!(commands.contains(&egui::ViewportCommand::Close));
         assert!(!commands.contains(&egui::ViewportCommand::CancelClose));
         // The run can be resumed the next time the project opens.
         assert!(ui::runs::can_cancel(&first_run(&app).unwrap()));
@@ -722,5 +828,246 @@ mod tests {
         until(&mut app, &ctx, "the window to be told to close", |app| {
             app.quit == Quit::Leaving
         });
+    }
+
+    /// The window is minimized or hidden: eframe runs only `logic`, with no pass drawn.
+    fn hidden_pass(app: &mut App, ctx: &egui::Context, close: bool) -> Vec<egui::ViewportCommand> {
+        let mut raw = egui::RawInput::default();
+        if close {
+            let root = raw.viewports.get_mut(&egui::ViewportId::ROOT).unwrap();
+            root.events.push(egui::ViewportEvent::Close);
+        }
+        let output = ctx.run_logic(&raw, |ctx| app.logic(ctx));
+        output
+            .viewport_commands
+            .get(&egui::ViewportId::ROOT)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Starts a run whose agent is held, and waits until it is running.
+    fn running(label: &str, fake: &Arc<Scripted>) -> (Scratch, App, egui::Context) {
+        fake.hold_agent.store(true, Ordering::SeqCst);
+        let (dir, mut app, ..) = app_on(label, fake);
+        let ctx = context();
+        app.tab = Tab::Runs;
+        run_frames(&mut app, &ctx, 2);
+        act(&mut app, ui::runs::Act::Start);
+        until(&mut app, &ctx, "the run to be running", |app| {
+            first_run(app).is_some_and(|r| r.status == RunStatus::Running)
+        });
+        (dir, app, ctx)
+    }
+
+    #[test]
+    fn a_second_close_request_while_asked_is_held_back_too() {
+        let fake = Scripted::shared();
+        let (_dir, mut app, ctx) = running("close-twice", &fake);
+        assert!(frame(&mut app, &ctx, true).contains(&egui::ViewportCommand::CancelClose));
+        assert_eq!(app.quit, Quit::Asking);
+        // The operator closes again instead of answering: the window still stays.
+        for _ in 0..3 {
+            let commands = frame(&mut app, &ctx, true);
+            assert!(commands.contains(&egui::ViewportCommand::CancelClose));
+            assert_eq!(app.quit, Quit::Asking);
+        }
+        assert_eq!(first_run(&app).unwrap().status, RunStatus::Running);
+    }
+
+    #[test]
+    fn a_minimized_window_still_holds_the_close_and_asks() {
+        let fake = Scripted::shared();
+        let (_dir, mut app, ctx) = running("close-hidden", &fake);
+        // No screen is drawn, and the close request is still seen and held back.
+        let commands = hidden_pass(&mut app, &ctx, true);
+        assert!(commands.contains(&egui::ViewportCommand::CancelClose));
+        assert_eq!(app.quit, Quit::Asking);
+        assert_eq!(first_run(&app).unwrap().status, RunStatus::Running);
+        // And again while it is still hidden.
+        assert!(hidden_pass(&mut app, &ctx, true).contains(&egui::ViewportCommand::CancelClose));
+        // The question is waiting when the window comes back.
+        run_frames(&mut app, &ctx, 2);
+        assert_eq!(app.quit, Quit::Asking);
+        // A hidden window with no run closes at once.
+        let fake = Scripted::shared();
+        let (_dir2, mut idle, ..) = app_on("close-hidden-idle", &fake);
+        let ctx2 = context();
+        assert!(!hidden_pass(&mut idle, &ctx2, true).contains(&egui::ViewportCommand::CancelClose));
+    }
+
+    #[test]
+    fn the_runners_notices_are_taken_while_the_window_is_hidden() {
+        let fake = Scripted::shared();
+        *fake.git.repo.lock().unwrap() = Err("not_a_git_repo");
+        let (_dir, mut app, ..) = app_on("hidden-notices", &fake);
+        let ctx = context();
+        app.tab = Tab::Runs;
+        run_frames(&mut app, &ctx, 2);
+        act(&mut app, ui::runs::Act::Start);
+        wait("the refusal to be taken", || {
+            hidden_pass(&mut app, &ctx, false);
+            !app.toasts.is_empty()
+        });
+    }
+
+    #[test]
+    fn the_close_guard_asks_when_the_store_cannot_say_whether_a_run_is_active() {
+        let fake = Scripted::shared();
+        let (_dir, mut app, ..) = app_on("close-unknown", &fake);
+        let ctx = context();
+        assert!(!app.run_in_progress());
+        // A run record that cannot be read, and may be a run another SAIO version started.
+        store(&app)
+            .put(
+                crate::store::RUN,
+                "alien",
+                &serde_json::json!({"status": "running"}),
+            )
+            .unwrap();
+        assert!(store(&app).active_run().is_err());
+        assert!(app.run_in_progress(), "it fails closed");
+        assert!(frame(&mut app, &ctx, true).contains(&egui::ViewportCommand::CancelClose));
+        assert_eq!(app.quit, Quit::Asking);
+    }
+
+    #[test]
+    fn stopping_the_run_does_not_freeze_the_window() {
+        let fake = Scripted::shared();
+        let (_dir, mut app, ctx) = running("close-stopping", &fake);
+        frame(&mut app, &ctx, true);
+        // Git is busy removing worktrees, and the runner is shut down on its own thread.
+        fake.git.hold_remove.store(true, Ordering::SeqCst);
+        let started = std::time::Instant::now();
+        app.answer(&ctx, Answer::Stop);
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "answering returned at once"
+        );
+        assert_eq!(app.quit, Quit::Stopping);
+        assert!(app.runner.is_none());
+
+        // The window keeps drawing and shows that it is stopping, in every language, and a
+        // close request meanwhile is held back too.
+        for locale in Locale::ALL {
+            app.locale = locale;
+            let commands = frame(&mut app, &ctx, true);
+            assert!(commands.contains(&egui::ViewportCommand::CancelClose));
+            assert_eq!(app.quit, Quit::Stopping);
+        }
+        for locale in Locale::ALL {
+            assert_ne!(locale.text("runs.close.stopping"), "runs.close.stopping");
+        }
+
+        // Git lets go, the runner is down, and only then is the window told to close.
+        fake.git.hold_remove.store(false, Ordering::SeqCst);
+        let mut seen = Vec::new();
+        wait("the window to be told to close", || {
+            seen.extend(frame(&mut app, &ctx, false));
+            app.quit == Quit::Leaving
+        });
+        seen.extend(frame(&mut app, &ctx, false));
+        assert!(seen.contains(&egui::ViewportCommand::Close));
+        assert_eq!(first_run(&app).unwrap().status, RunStatus::Interrupted);
+        assert!(!frame(&mut app, &ctx, true).contains(&egui::ViewportCommand::CancelClose));
+    }
+
+    #[test]
+    fn a_damaged_run_record_does_not_make_the_window_toast_every_frame() {
+        let fake = Scripted::shared();
+        let seed = seeded("damaged", flow_nodes);
+        seed_runs(&seed.ws.store, &seed.task, &seed.flow);
+        seed.ws
+            .store
+            .put_raw(crate::store::RUN, "broken", "{ not json");
+        let mut app = App::new(
+            seed.dir.0.clone(),
+            Some(seed.ws),
+            Locale::English,
+            Registry::default(),
+            factory(&fake),
+        );
+        let ctx = context();
+        app.tab = Tab::Runs;
+        run_frames(&mut app, &ctx, 30);
+        assert!(app.toasts.is_empty(), "30 frames, no toast");
+        // The same through the other tabs and back.
+        for tab in [Tab::Tasks, Tab::Runs, Tab::Settings, Tab::Runs] {
+            app.tab = tab;
+            run_frames(&mut app, &ctx, 3);
+        }
+        assert!(app.toasts.is_empty());
+    }
+
+    #[test]
+    fn entering_the_runs_tab_reads_what_it_lists_again() {
+        let fake = Scripted::shared();
+        let (_dir, mut app, task, flow) = app_on("entered", &fake);
+        let ctx = context();
+        app.tab = Tab::Runs;
+        run_frames(&mut app, &ctx, 2);
+        assert_eq!(app.screens.runs.offered(), (1, 1));
+
+        // On another tab a workflow is broken and a task is added.
+        app.tab = Tab::Tasks;
+        run_frames(&mut app, &ctx, 2);
+        let s = store(&app);
+        let mut input = crate::model::FlowInput::from_definition(&s.flow(&flow).unwrap());
+        input.settings.max_concurrency = 0;
+        s.put(
+            crate::store::FLOW,
+            &flow,
+            &WorkflowDefinition {
+                settings: input.settings,
+                ..s.flow(&flow).unwrap()
+            },
+        )
+        .unwrap();
+        s.create_task(crate::store::tests::task_input("Another"))
+            .unwrap();
+        assert_eq!(s.tasks().unwrap().len(), 2);
+        let _ = task;
+
+        app.tab = Tab::Runs;
+        run_frames(&mut app, &ctx, 2);
+        assert_eq!(app.screens.runs.offered(), (2, 0));
+    }
+
+    #[test]
+    fn opening_the_project_cleans_what_an_interrupted_run_left_behind() {
+        let fake = Scripted::shared();
+        let seed = seeded("open-sweep", flow_nodes);
+        let run = crate::run::prepare(&seed.ws.store, &fake.git, &seed.task, &seed.flow).unwrap();
+        // The app was closed with the run active, and its worktrees could not all be removed.
+        drop(seed.ws);
+        let ws = project::open(&seed.dir.0).unwrap();
+        assert_eq!(
+            ws.store.run(&run.id).unwrap().status,
+            RunStatus::Interrupted
+        );
+        let _app = App::new(
+            seed.dir.0.clone(),
+            Some(ws),
+            Locale::English,
+            Registry::default(),
+            factory(&fake),
+        );
+        wait("the leftovers to be removed", || {
+            fake.git.removed.lock().unwrap().contains(&run.id)
+        });
+    }
+
+    #[test]
+    fn the_runner_repaints_the_window_when_it_has_a_notice() {
+        let fake = Scripted::shared();
+        *fake.git.repo.lock().unwrap() = Err("not_a_git_repo");
+        let (_dir, mut app, ..) = app_on("repaint", &fake);
+        let ctx = context();
+        app.tab = Tab::Runs;
+        run_frames(&mut app, &ctx, 2);
+        assert!(app.wired);
+        // Nothing is live and no frame is coming: only the wake-up can show the refusal.
+        let _ = ctx.run_ui(egui::RawInput::default(), |_| {});
+        act(&mut app, ui::runs::Act::Start);
+        wait("a repaint to be requested", || ctx.has_requested_repaint());
     }
 }

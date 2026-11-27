@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::agent;
 use super::git::{is_safe_name, one_line, tree_name, worker_branch};
@@ -49,6 +49,12 @@ const WATCHDOG_GRACE_SECONDS: u64 = 5;
 /// yet, because a stopped process still holds a file.
 const CLEANUP_TRIES: u32 = 5;
 const CLEANUP_PAUSE: Duration = Duration::from_secs(2);
+/// On shutdown, how long agents that were told to stop are given to end before their worktrees
+/// are removed (a client whose working folder is a worktree holds it), and how long the removal
+/// is waited for (Git may be busy for minutes). Whatever is left is removed when the project is
+/// opened again, or when the run resumes or is cancelled.
+const STOP_GRACE: Duration = Duration::from_secs(3);
+const REMOVE_WAIT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum JobKind {
@@ -251,6 +257,8 @@ pub struct Engine {
     pub(super) cleanup_pause: Duration,
     /// Clean ups that ran to their end.
     pub(super) cleanups_done: Arc<AtomicUsize>,
+    pub(super) stop_grace: Duration,
+    pub(super) remove_wait: Duration,
 }
 
 impl Engine {
@@ -273,12 +281,15 @@ impl Engine {
             epochs: Arc::default(),
             cleanup_pause: CLEANUP_PAUSE,
             cleanups_done: Arc::default(),
+            stop_grace: STOP_GRACE,
+            remove_wait: REMOVE_WAIT,
         }
     }
 
     /// Handles messages until shutdown. A quiet second counts as a tick, which
     /// is how expiring approvals, the runtime budget and lost jobs are noticed.
     pub fn run_loop(mut self, rx: Receiver<Msg>) {
+        self.sweep();
         loop {
             match rx.recv_timeout(Duration::from_secs(1)) {
                 Ok(Msg::Command(Command::Shutdown)) | Err(RecvTimeoutError::Disconnected) => break,
@@ -286,7 +297,7 @@ impl Engine {
                 Err(RecvTimeoutError::Timeout) => self.handle(Msg::Tick),
             }
         }
-        self.shutdown();
+        self.shutdown_waiting(Some(&rx));
     }
 
     pub fn handle(&mut self, msg: Msg) {
@@ -300,16 +311,75 @@ impl Engine {
         }
     }
 
+    /// Removes what runs that were interrupted earlier left behind: the worktrees of a run
+    /// that could not be removed when the window closed (a client still held one, or Git was
+    /// busy) or that a crash left. A run that resumes meanwhile is left alone. Branches stay.
+    fn sweep(&mut self) {
+        let ids: Vec<String> = self
+            .store
+            .list_lenient::<Run>(crate::store::RUN)
+            .map(|(runs, _)| runs)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|run| run.status == RunStatus::Interrupted)
+            .map(|run| run.id)
+            .collect();
+        if ids.is_empty() {
+            return;
+        }
+        let epochs: Vec<(String, u64)> =
+            ids.iter().map(|id| (id.clone(), self.epoch(id))).collect();
+        let (backend, shared) = (self.backend.clone(), self.epochs.clone());
+        thread::spawn(move || {
+            for (id, epoch) in epochs {
+                let current = || {
+                    let map = shared.lock().unwrap_or_else(|e| e.into_inner());
+                    map.get(&id).copied().unwrap_or(0) == epoch
+                };
+                backend.vcs().remove_worktrees(&id, &current);
+            }
+        });
+    }
+
     /// Stops every agent and leaves the active run interrupted.
     fn shutdown(&mut self) {
+        self.shutdown_waiting(None);
+    }
+
+    /// Stops every agent, gives them a bounded time to end (`inbox` is where they report),
+    /// leaves the active run interrupted and removes its worktrees, waiting for that for a
+    /// bounded time too. What is left is removed by the next `sweep`.
+    pub(super) fn shutdown_waiting(&mut self, inbox: Option<&Receiver<Msg>>) {
+        let mut running = self.flights.len();
         for flight in self.flights.drain(..) {
             flight.cancel.store(true, Ordering::SeqCst);
         }
         self.staged.clear();
         self.active = None;
-        for id in self.store.interrupt_runs().unwrap_or_default() {
-            // The app is closing: remove them now, once, rather than on a thread.
-            self.backend.vcs().remove_worktrees(&id, &|| true);
+        if let Some(inbox) = inbox {
+            let deadline = Instant::now() + self.stop_grace;
+            while running > 0 {
+                let left = deadline.saturating_duration_since(Instant::now());
+                match inbox.recv_timeout(left) {
+                    Ok(Msg::Finished(_)) => running -= 1,
+                    Ok(_) => {}
+                    Err(_) => break,
+                }
+            }
+        }
+        let ids = self.store.interrupt_runs().unwrap_or_default();
+        if !ids.is_empty() {
+            let (backend, list) = (self.backend.clone(), ids.clone());
+            let (done, finished) = std::sync::mpsc::channel();
+            thread::spawn(move || {
+                for id in &list {
+                    backend.vcs().remove_worktrees(id, &|| true);
+                }
+                let _ = done.send(());
+            });
+            let _ = finished.recv_timeout(self.remove_wait);
+        }
+        for id in ids {
             let _ = self.notices.send(Notice::Changed(id));
         }
     }
@@ -367,18 +437,22 @@ impl Engine {
                 run.status = RunStatus::Running;
                 me.event(run, Actor::Operator, EventKind::RunStarted, None, None)
             }),
-            Command::Resume(id) => {
-                if self.store.active_run()?.is_some() {
+            Command::Resume(id) => self.update(&id, |me, run| {
+                if run.status != RunStatus::Interrupted {
+                    return Err(invalid());
+                }
+                // Inside the transaction: a start on another connection may have committed a
+                // queued run since the command was sent.
+                if me
+                    .store
+                    .active_run()?
+                    .is_some_and(|other| other.id != run.id)
+                {
                     return Err(Error::Validation("run_active"));
                 }
-                self.update(&id, |me, run| {
-                    if run.status != RunStatus::Interrupted {
-                        return Err(invalid());
-                    }
-                    run.status = RunStatus::Running;
-                    me.event(run, Actor::Operator, EventKind::RunResumed, None, None)
-                })
-            }
+                run.status = RunStatus::Running;
+                me.event(run, Actor::Operator, EventKind::RunResumed, None, None)
+            }),
             Command::Cancel(id) => self.update(&id, |me, run| {
                 if !run.status.is_active() && run.status != RunStatus::Interrupted {
                     return Err(invalid());

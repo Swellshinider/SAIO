@@ -374,21 +374,18 @@ fn the_newest_run_opens_first_and_a_pick_is_remembered() {
     assert_eq!(data.runs.len(), RUN_STATUSES.len());
     // Newest first.
     assert_eq!(data.runs[0].id, "run-seed6");
-    assert_eq!(data.shown.as_deref(), Some("run-seed6"));
+    assert_eq!(data.shown_id(), Some("run-seed6"));
     assert_eq!(data.events.len(), EVENT_KINDS.len());
 
     apply(&mut state, &mut cx, Act::Select("run-seed2".into()));
     frame(&ctx, &mut state, &mut cx);
     let data = state.data.as_ref().unwrap();
-    assert_eq!(data.shown.as_deref(), Some("run-seed2"));
+    assert_eq!(data.shown_id(), Some("run-seed2"));
     assert_eq!(data.approvals.len(), APPROVAL_ACTIONS.len());
     // A pick of a run that is gone falls back to the newest.
     apply(&mut state, &mut cx, Act::Select("run-gone".into()));
     frame(&ctx, &mut state, &mut cx);
-    assert_eq!(
-        state.data.as_ref().unwrap().shown.as_deref(),
-        Some("run-seed6")
-    );
+    assert_eq!(state.data.as_ref().unwrap().shown_id(), Some("run-seed6"));
 }
 
 #[test]
@@ -418,7 +415,7 @@ fn a_change_is_read_at_once_and_the_run_it_started_opens() {
     frame(&ctx, &mut state, &mut cx);
     let data = state.data.as_ref().unwrap();
     assert_eq!(data.runs.len(), before + 1);
-    assert_eq!(data.shown.as_deref(), Some("run-new"));
+    assert_eq!(data.shown_id(), Some("run-new"));
     // Only the run asked for is followed.
     state.changed("run-seed1");
     assert_eq!(state.selected.as_deref(), Some("run-new"));
@@ -439,7 +436,7 @@ fn the_screen_without_a_runner_reports_instead_of_acting() {
             Act::Send(Command::Cancel("run-seed1".into())),
         );
         apply(&mut state, &mut cx, Act::Start);
-        assert_eq!(state.problem.as_deref(), Some("invalid_state"));
+        assert!(state.has_problem("invalid_state"));
         apply(&mut state, &mut cx, Act::Dismiss);
         assert_eq!(state.problem, None);
         apply(&mut state, &mut cx, Act::AskCancel);
@@ -504,4 +501,466 @@ fn the_start_form_picks_the_first_task_and_workflow() {
     assert_eq!(state.task.as_deref(), Some(s.task.as_str()));
     assert_eq!(state.flow.as_deref(), Some(s.flow.as_str()));
     assert_eq!(pick(&Some("b".into()), &[("a".into(), "A".into())]), 0);
+}
+
+// ---- The store the screen reads ---------------------------------------------------
+
+use crate::store::{FLOW, RUN, RUN_EVENT};
+
+#[test]
+fn the_active_run_is_found_by_its_status_and_never_hidden_by_other_documents() {
+    let s = seed("runs-active");
+    let store = &s.ws.store;
+    assert_eq!(store.active_run().unwrap().unwrap().id, "run-seed0");
+
+    // Records that are not readable runs, and are not active, are not read at all.
+    store.put_raw(RUN, "broken", "{ not json");
+    store
+        .put(
+            RUN,
+            "newer",
+            &serde_json::json!({"id": "newer", "status": "paused"}),
+        )
+        .unwrap();
+    assert_eq!(store.active_run().unwrap().unwrap().id, "run-seed0");
+    for id in ["run-seed0", "run-seed1", "run-seed2"] {
+        let mut run = store.run(id).unwrap();
+        run.status = RunStatus::Succeeded;
+        store.save_run(&run).unwrap();
+    }
+    assert!(store.active_run().unwrap().is_none());
+
+    // An active run that cannot be read is an error, never "no run".
+    store
+        .put(RUN, "alien", &serde_json::json!({"status": "running"}))
+        .unwrap();
+    assert!(store.active_run().is_err());
+}
+
+#[test]
+fn recent_runs_are_newest_first_bounded_and_count_what_cannot_be_read() {
+    let s = seed("runs-recent");
+    let store = &s.ws.store;
+    store.put_raw(RUN, "broken", "{ not json");
+    let all = store.recent_runs(100).unwrap();
+    assert_eq!((all.runs.len(), all.total, all.skipped), (7, 8, 1));
+    assert_eq!(all.runs[0].id, "run-seed6");
+
+    // The broken one is the newest, so it takes a place in the window.
+    let some = store.recent_runs(3).unwrap();
+    assert_eq!((some.runs.len(), some.total, some.skipped), (2, 8, 1));
+    assert_eq!(some.runs[1].id, "run-seed5");
+    let none = store.recent_runs(0).unwrap();
+    assert_eq!((none.runs.len(), none.total), (0, 8));
+}
+
+#[test]
+fn events_and_approvals_are_found_by_run_and_a_damaged_one_is_counted() {
+    let s = seed("runs-events");
+    let store = &s.ws.store;
+    assert_eq!(store.events("run-seed1").unwrap().len(), EVENT_KINDS.len());
+    assert!(store.events("run-nope").unwrap().is_empty());
+    assert_eq!(
+        store.approvals("run-seed2").unwrap().len(),
+        APPROVAL_ACTIONS.len()
+    );
+    assert!(store.approvals("run-seed1").unwrap().is_empty());
+
+    store
+        .put(
+            RUN_EVENT,
+            "ev-alien",
+            &serde_json::json!({"id": "ev-alien", "run_id": "run-seed1", "kind": "from_the_future"}),
+        )
+        .unwrap();
+    assert!(store.events("run-seed1").is_err());
+    let (events, skipped) = store.events_lenient("run-seed1").unwrap();
+    assert_eq!((events.len(), skipped), (EVENT_KINDS.len(), 1));
+    // Another run's events are not touched by it.
+    assert_eq!(store.events("run-seed2").unwrap().len(), EVENT_KINDS.len());
+}
+
+#[test]
+fn a_project_with_an_unreadable_run_still_interrupts_the_others_when_it_opens() {
+    let s = seed("runs-interrupt");
+    let store = &s.ws.store;
+    store.put_raw(RUN, "broken", "{ not json");
+    let changed = store.interrupt_runs().unwrap();
+    assert_eq!(changed.len(), 3, "the queued, running and waiting runs");
+    assert!(store.active_run().unwrap().is_none());
+}
+
+// ---- Stale lists -------------------------------------------------------------------
+
+#[test]
+fn the_start_form_is_read_again_when_the_screen_is_entered() {
+    let s = seeded("runs-entered", one_agent);
+    let store = &s.ws.store;
+    let mut state = State::default();
+    let mut toasts = Toasts::default();
+    let ctx = context();
+    let mut cx = ctx_of(&s, &mut toasts);
+    frame(&ctx, &mut state, &mut cx);
+    assert_eq!(state.data.as_ref().unwrap().flows.len(), 1);
+
+    // A workflow is edited to use a step that cannot run yet (on another screen).
+    let flow = store.flow(&s.flow).unwrap();
+    let mut input = FlowInput::from_definition(&flow);
+    let mut fan = FlowNode::new("fan", NodeKind::DynamicFanout);
+    fan.depends_on = vec!["a".into()];
+    input.nodes.push(fan);
+    store.save_flow(&s.flow, input).unwrap();
+    // Nothing announced it, and no run is live: the screen keeps what it had...
+    frame(&ctx, &mut state, &mut cx);
+    assert_eq!(state.data.as_ref().unwrap().flows.len(), 1);
+    // ...until it is entered again, which is what the shell does on every visit.
+    state.entered();
+    frame(&ctx, &mut state, &mut cx);
+    let data = state.data.as_ref().unwrap();
+    assert_eq!((data.flows.len(), data.hidden_flows), (0, 1));
+
+    // Fixed again, and a task added and finished: the same.
+    let mut input = FlowInput::from_definition(&store.flow(&s.flow).unwrap());
+    input.nodes.pop();
+    store.save_flow(&s.flow, input).unwrap();
+    let extra = store
+        .create_task(crate::store::tests::task_input("Second"))
+        .unwrap();
+    state.entered();
+    frame(&ctx, &mut state, &mut cx);
+    let data = state.data.as_ref().unwrap();
+    assert_eq!((data.flows.len(), data.hidden_flows), (1, 0));
+    assert!(data.tasks.iter().any(|t| t.id == extra.id));
+}
+
+#[test]
+fn a_start_is_checked_again_at_the_click_and_refused_clearly() {
+    let s = seeded("runs-click", one_agent);
+    let store = &s.ws.store;
+    let fake = Scripted::shared();
+    let runner =
+        crate::run::Runner::spawn(&crate::project::db_path(&s.dir.0), fake.clone()).unwrap();
+    let mut state = State::default();
+    let mut toasts = Toasts::default();
+    let ctx = context();
+    let mut cx = Ctx {
+        ws: &s.ws,
+        locale: Locale::English,
+        toasts: &mut toasts,
+        root: &s.dir.0,
+        runner: Some(&runner),
+    };
+    frame(&ctx, &mut state, &mut cx);
+    assert_eq!(check_start(store, &s.task, &s.flow), None);
+
+    // The workflow is gone after the form was drawn: a refusal that says so, not not_found.
+    let flow = store.flow(&s.flow).unwrap();
+    store.remove(FLOW, &s.flow).unwrap();
+    apply(&mut state, &mut cx, Act::Start);
+    assert!(state.problem.as_deref() == Some("runs.refusal.flow_gone"));
+    assert!(!runner.starting(), "nothing was started");
+    assert!(!fake.git.entered.load(std::sync::atomic::Ordering::SeqCst));
+    assert_eq!(cx.toasts.len(), 1);
+    // The form reads again, and no longer offers it.
+    frame(&ctx, &mut state, &mut cx);
+    assert!(state.data.as_ref().unwrap().flows.is_empty());
+
+    // A workflow that cannot run, a task that is done and a task that is gone.
+    store.put(FLOW, &s.flow, &flow).unwrap();
+    let mut input = FlowInput::from_definition(&flow);
+    input.settings.max_concurrency = 0;
+    assert_eq!(check_start(store, &s.task, &s.flow), None);
+    let mut broken = flow.clone();
+    broken.settings = input.settings;
+    store.put(FLOW, &s.flow, &broken).unwrap();
+    assert_eq!(
+        check_start(store, &s.task, &s.flow),
+        Some("runs.refusal.flow_invalid")
+    );
+    store.put(FLOW, &s.flow, &flow).unwrap();
+    store.set_task_status(&s.task, TaskStatus::Done).unwrap();
+    assert_eq!(check_start(store, &s.task, &s.flow), Some("runs.task.done"));
+    store.delete_task(&s.task).unwrap();
+    assert_eq!(
+        check_start(store, &s.task, &s.flow),
+        Some("runs.refusal.task_gone")
+    );
+    // Every key a refusal can use exists in every language.
+    for locale in Locale::ALL {
+        for key in [
+            "runs.refusal.task_gone",
+            "runs.refusal.flow_gone",
+            "runs.refusal.flow_invalid",
+            "runs.refusal.flow_unrunnable",
+            "runs.refusal.unreadable",
+            "runs.task.done",
+        ] {
+            assert_ne!(locale.text(key), key, "{key} in {}", locale.code());
+        }
+    }
+}
+
+// ---- Stale flags ---------------------------------------------------------------------
+
+#[test]
+fn a_pending_cancel_and_a_chosen_log_do_not_go_with_the_selection() {
+    let mut state = State {
+        confirm_cancel: true,
+        log_file: Some(LogFile {
+            round: 1,
+            instance: 2,
+        }),
+        selected: Some("run-a".into()),
+        node: Some("a".into()),
+        ..State::default()
+    };
+    // Another run changes and nothing was asked to follow it: what is pending stays.
+    state.changed("run-b");
+    assert!(state.confirm_cancel && state.log_file.is_some());
+    assert_eq!(state.selected.as_deref(), Some("run-a"));
+
+    // A start the operator made opens its run, and brings nothing of the other one.
+    state.follow_next();
+    state.changed("run-b");
+    assert_eq!(state.selected.as_deref(), Some("run-b"));
+    assert!(!state.confirm_cancel);
+    assert!(state.log_file.is_none() && state.node.is_none());
+}
+
+#[test]
+fn a_refused_start_does_not_leave_the_next_change_to_take_the_selection() {
+    let mut state = State {
+        selected: Some("run-a".into()),
+        ..State::default()
+    };
+    state.follow_next();
+    state.refused();
+    state.changed("run-unrelated");
+    assert_eq!(state.selected.as_deref(), Some("run-a"));
+}
+
+#[test]
+fn a_cancel_asked_for_one_run_is_not_asked_of_the_run_that_takes_its_place() {
+    let s = seed("runs-cancel-flag");
+    let mut state = State::default();
+    let mut toasts = Toasts::default();
+    let ctx = context();
+    let mut cx = ctx_of(&s, &mut toasts);
+    state.selected = Some("run-seed1".into());
+    frame(&ctx, &mut state, &mut cx);
+    apply(&mut state, &mut cx, Act::AskCancel);
+    // The same run changing keeps the question.
+    state.changed("run-seed1");
+    frame(&ctx, &mut state, &mut cx);
+    assert!(state.confirm_cancel);
+    // The run on screen disappears and the newest takes its place: the question goes.
+    s.ws.store.remove(RUN, "run-seed1").unwrap();
+    state.stale = true;
+    frame(&ctx, &mut state, &mut cx);
+    assert_eq!(state.data.as_ref().unwrap().shown_id(), Some("run-seed6"));
+    assert!(!state.confirm_cancel);
+}
+
+// ---- Damaged records -------------------------------------------------------------------
+
+#[test]
+fn a_damaged_run_record_is_left_out_and_said_once_not_every_frame() {
+    let s = seed("runs-damaged");
+    let store = &s.ws.store;
+    store.put_raw(RUN, "broken", "{ not json");
+    store
+        .put(
+            RUN,
+            "newer",
+            &serde_json::json!({"id": "newer", "status": "paused"}),
+        )
+        .unwrap();
+    let mut state = State::default();
+    let mut toasts = Toasts::default();
+    let ctx = context();
+    for locale in Locale::ALL {
+        for _ in 0..10 {
+            state.stale = true;
+            let mut cx = ctx_of(&s, &mut toasts);
+            cx.locale = locale;
+            frame(&ctx, &mut state, &mut cx);
+        }
+    }
+    assert!(
+        toasts.is_empty(),
+        "no toast for a record that is only left out"
+    );
+    let data = state.data.as_ref().unwrap();
+    assert_eq!(data.skipped, 2);
+    assert_eq!(data.runs.len(), RUN_STATUSES.len());
+    // The notice is a catalog entry in every language.
+    for locale in Locale::ALL {
+        assert_ne!(locale.text("runs.skipped"), "runs.skipped");
+    }
+}
+
+#[test]
+fn a_read_that_fails_is_said_once_and_tried_again_later() {
+    let s = seed("runs-unreadable");
+    let store = &s.ws.store;
+    // An active run that cannot be read makes the read itself fail.
+    for id in ["run-seed0", "run-seed1", "run-seed2"] {
+        let mut run = store.run(id).unwrap();
+        run.status = RunStatus::Succeeded;
+        store.save_run(&run).unwrap();
+    }
+    store
+        .put(RUN, "alien", &serde_json::json!({"status": "running"}))
+        .unwrap();
+    let mut state = State::default();
+    let mut toasts = Toasts::default();
+    let ctx = context();
+    for _ in 0..30 {
+        state.stale = true;
+        let mut cx = ctx_of(&s, &mut toasts);
+        frame(&ctx, &mut state, &mut cx);
+    }
+    assert_eq!(toasts.len(), 1, "once, not once per frame");
+    assert!(state.data.is_none() && state.has_problem("storage"));
+
+    // Without a push, the next try waits for its time.
+    store.remove(RUN, "alien").unwrap();
+    let mut cx = ctx_of(&s, &mut toasts);
+    frame(&ctx, &mut state, &mut cx);
+    assert!(state.data.is_none(), "not read again at once");
+    // A change announced or the time passed reads it, and the next failure is said again.
+    state.stale = true;
+    frame(&ctx, &mut state, &mut cx);
+    assert!(state.data.is_some() && !state.failed);
+}
+
+// ---- Many runs --------------------------------------------------------------------------
+
+#[test]
+fn hundreds_of_runs_read_only_the_newest_and_show_older_ones_on_request() {
+    let s = seed("runs-many");
+    let store = &s.ws.store;
+    let template = store.run("run-seed4").unwrap();
+    // An old record that could not be read is not in the window, so it costs nothing.
+    store.put_raw(RUN, "broken", "{ not json");
+    for i in 0..410 {
+        let mut run = template.clone();
+        run.id = format!("run-many{i:03}");
+        store.save_run(&run).unwrap();
+    }
+    let mut state = State::default();
+    let mut toasts = Toasts::default();
+    let ctx = context();
+    let mut cx = ctx_of(&s, &mut toasts);
+
+    let started = Instant::now();
+    frame(&ctx, &mut state, &mut cx);
+    let data = state.data.as_ref().unwrap();
+    assert_eq!(data.runs.len(), HISTORY);
+    assert_eq!(data.runs[0].id, "run-many409", "newest first");
+    assert_eq!(data.total, RUN_STATUSES.len() + 410 + 1);
+    assert_eq!(data.shown_id(), Some("run-many409"));
+    // Seeded and read in a debug build: a read of the window and a frame are fast.
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
+    let started = Instant::now();
+    state.stale = true;
+    frame(&ctx, &mut state, &mut cx);
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
+
+    apply(&mut state, &mut cx, Act::Older);
+    frame(&ctx, &mut state, &mut cx);
+    assert_eq!(state.data.as_ref().unwrap().runs.len(), 2 * HISTORY);
+    // A run older than the window can still be picked and read by its id.
+    state.selected = Some("run-seed1".into());
+    state.stale = true;
+    frame(&ctx, &mut state, &mut cx);
+    assert_eq!(state.data.as_ref().unwrap().shown_id(), Some("run-seed1"));
+    assert!(cx.toasts.is_empty());
+}
+
+// ---- The log on screen --------------------------------------------------------------------
+
+#[test]
+fn the_log_tail_its_chooser_and_its_cut_notice_render_in_every_language_and_theme() {
+    let s = seed("runs-log-render");
+    let dir = s.dir.0.join(".saio").join("runs").join("run-seed1");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut long = String::new();
+    for i in 0..(crate::run::logs::TAIL_LINES * 3) {
+        long.push_str(&format!("{{\"n\":{i},\"text\":\"line {i}\"}}\n"));
+    }
+    std::fs::write(dir.join("a-0-0.jsonl"), long).unwrap();
+    std::fs::write(dir.join("a-1-0.jsonl"), "a\u{202e}b\nsecond instance\n").unwrap();
+    let mut state = State::default();
+    let mut toasts = Toasts::default();
+    for theme in [egui::Theme::Light, egui::Theme::Dark] {
+        let ctx = context();
+        ctx.set_theme(theme);
+        for locale in Locale::ALL {
+            for file in [
+                None,
+                Some(LogFile {
+                    round: 0,
+                    instance: 0,
+                }),
+            ] {
+                state.selected = Some("run-seed1".into());
+                state.node = Some("a".into());
+                state.log_file = file;
+                state.stale = true;
+                let mut cx = ctx_of(&s, &mut toasts);
+                cx.locale = locale;
+                frame(&ctx, &mut state, &mut cx);
+                frame(&ctx, &mut state, &mut cx);
+            }
+        }
+    }
+    let data = state.data.as_ref().unwrap();
+    assert_eq!(data.log.files.len(), 2);
+    let tail = data.log.tail.as_ref().unwrap();
+    // The first file was picked last: it is cut, and what a client printed is plain text.
+    assert!(tail.cut && tail.lines.len() == crate::run::logs::TAIL_LINES);
+    let ctx = context();
+    state.log_file = None;
+    state.stale = true;
+    let mut cx = ctx_of(&s, &mut toasts);
+    frame(&ctx, &mut state, &mut cx);
+    let second = state.data.as_ref().unwrap().log.tail.as_ref().unwrap();
+    assert_eq!(second.lines, ["ab", "second instance"]);
+    assert!(toasts.is_empty());
+    for locale in Locale::ALL {
+        for key in [
+            "runs.log.cut",
+            "runs.log.file",
+            "runs.list.count",
+            "runs.list.older",
+        ] {
+            assert_ne!(locale.text(key), key);
+        }
+    }
+}
+
+#[test]
+fn resume_waits_while_another_run_is_active_or_a_start_is_preparing() {
+    let s = seed("runs-resume-wait");
+    let run = s.ws.store.run("run-seed3").unwrap();
+    assert_eq!(run.status, RunStatus::Interrupted);
+    for (active, starting, waits) in [
+        (None, false, false),
+        (Some("run-seed3"), false, false),
+        (Some("run-seed1"), false, true),
+        (None, true, true),
+    ] {
+        let others = other_active(active, &run, starting);
+        assert_eq!(others, waits, "{active:?} {starting}");
+        assert_eq!(can_resume(&run, others), !waits);
+    }
 }

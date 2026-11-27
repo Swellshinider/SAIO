@@ -20,7 +20,7 @@ pub mod report;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
@@ -287,16 +287,25 @@ pub struct Remote {
     pub pull_request: bool,
 }
 
+/// What the app does when a notice arrives, so a screen shows the result of a command
+/// at once, even when nothing else would draw a frame. It runs on a runner thread.
+pub type Waker = Arc<dyn Fn() + Send + Sync>;
+
 /// The engine thread, seen from the UI.
 pub struct Runner {
     tx: Sender<Msg>,
     notices: Receiver<Notice>,
+    /// Where the engine and a start send notices. A forwarding thread passes them on to
+    /// `notices` and then calls the waker.
     notice_tx: Sender<Notice>,
+    waker: Arc<Mutex<Option<Waker>>>,
     thread: Option<JoinHandle<()>>,
     database: PathBuf,
     backend: Arc<dyn Backend>,
     /// A `start` is still preparing its run.
     starting: Arc<AtomicBool>,
+    /// The runner is being dropped, so a start that finishes now must not begin its run.
+    closing: Arc<AtomicBool>,
 }
 
 /// Clears the flag of a start when its thread ends, however it ends.
@@ -312,18 +321,39 @@ impl Runner {
     pub fn spawn(database: &Path, backend: Arc<dyn Backend>) -> Result<Self> {
         let store = Store::open(database)?;
         let (tx, rx) = mpsc::channel();
-        let (notice_tx, notices) = mpsc::channel();
+        let (notice_tx, engine_notices) = mpsc::channel();
+        let (out_tx, notices) = mpsc::channel();
+        let waker: Arc<Mutex<Option<Waker>>> = Arc::default();
+        let wake = waker.clone();
+        std::thread::spawn(move || {
+            for notice in engine_notices {
+                if out_tx.send(notice).is_err() {
+                    break;
+                }
+                let wake = wake.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                if let Some(wake) = wake {
+                    wake();
+                }
+            }
+        });
         let engine = Engine::new(store, backend.clone(), tx.clone(), notice_tx.clone());
         let thread = std::thread::spawn(move || engine.run_loop(rx));
         Ok(Self {
             tx,
             notices,
             notice_tx,
+            waker,
             thread: Some(thread),
             database: database.to_path_buf(),
             backend,
             starting: Arc::default(),
+            closing: Arc::default(),
         })
+    }
+
+    /// Calls `wake` whenever a notice is sent, from the thread that sent it.
+    pub fn on_notice(&self, wake: Waker) {
+        *self.waker.lock().unwrap_or_else(|e| e.into_inner()) = Some(wake);
     }
 
     pub fn send(&self, command: Command) {
@@ -333,7 +363,9 @@ impl Runner {
     /// Starts a run of `flow_id` on `task_id` without blocking the caller: `prepare`
     /// waits on Git, so it runs on its own thread with its own connection. A run it
     /// makes is begun, and a refusal arrives as `Notice::Failed` with the code. Only one
-    /// start prepares at a time, and a second is refused with `run_active`.
+    /// start prepares at a time, and a second is refused with `run_active`. A start that
+    /// panics reports `invalid_state`, and one that finishes while the runner is being
+    /// dropped leaves its run `interrupted` instead of beginning it.
     pub fn start(&self, task_id: &str, flow_id: &str) -> Result<()> {
         let free = Ordering::SeqCst;
         if self
@@ -346,17 +378,30 @@ impl Runner {
         let guard = Starting(self.starting.clone());
         let (database, backend) = (self.database.clone(), self.backend.clone());
         let (tx, notices) = (self.tx.clone(), self.notice_tx.clone());
+        let closing = self.closing.clone();
         let (task_id, flow_id) = (task_id.to_owned(), flow_id.to_owned());
         std::thread::spawn(move || {
             let _guard = guard;
-            let made = Store::open(&database)
-                .and_then(|store| prepare(&store, backend.vcs(), &task_id, &flow_id));
-            // The notice goes first: a caller that sees the flag clear has it already.
+            let work = std::panic::AssertUnwindSafe(|| {
+                let store = Store::open(&database)?;
+                let run = prepare(&store, backend.vcs(), &task_id, &flow_id)?;
+                if closing.load(Ordering::SeqCst) {
+                    // Nobody is left to run it. It is not left queued, which would be active.
+                    store.interrupt_runs()?;
+                    return Ok(None);
+                }
+                Ok(Some(run))
+            });
+            let made =
+                std::panic::catch_unwind(work).unwrap_or(Err(Error::Validation("invalid_state")));
+            // The notice goes out before the flag clears. It still reaches `notices` through the
+            // forwarding thread, so a caller waits for the notice (or the waker), not for the flag.
             match made {
-                Ok(run) => {
+                Ok(Some(run)) => {
                     let _ = tx.send(Msg::Command(Command::Begin(run.id.clone())));
                     let _ = notices.send(Notice::Changed(run.id));
                 }
+                Ok(None) => {}
                 Err(error) => {
                     let _ = notices.send(Notice::Failed(error));
                 }
@@ -378,6 +423,7 @@ impl Runner {
 
 impl Drop for Runner {
     fn drop(&mut self) {
+        self.closing.store(true, Ordering::SeqCst);
         self.send(Command::Shutdown);
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();

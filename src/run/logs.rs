@@ -137,15 +137,59 @@ fn lines_of(bytes: &[u8], from_middle: bool) -> Tail {
     Tail { lines, cut }
 }
 
-/// A line as text a label can show: control characters become spaces, and it is cut.
+/// A line as text a label can show. Terminal escape sequences are dropped, control characters
+/// and line or paragraph separators become spaces, invisible format characters (zero-width and
+/// bidirectional controls, the byte order mark) are dropped so they cannot hide or reorder
+/// text, and the line is cut.
 fn plain(line: &str) -> String {
-    let text: String = line
-        .trim_end()
-        .chars()
-        .take(LINE_CHARS)
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect();
+    let mut text = String::new();
+    let mut count = 0;
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        if count >= LINE_CHARS {
+            break;
+        }
+        count += 1;
+        match c {
+            // CSI (`ESC [` or the single character U+009B): up to a final byte `@` to `~`.
+            '\u{1b}' | '\u{9b}' => {
+                let csi = c == '\u{9b}' || chars.next_if_eq(&'[').is_some();
+                if csi {
+                    for next in chars.by_ref() {
+                        if ('@'..='~').contains(&next) {
+                            break;
+                        }
+                    }
+                } else if chars.next_if_eq(&']').is_some() {
+                    // OSC: up to BEL, or `ESC \`.
+                    while let Some(next) = chars.next() {
+                        if next == '\u{7}'
+                            || (next == '\u{1b}' && chars.next_if_eq(&'\\').is_some())
+                        {
+                            break;
+                        }
+                    }
+                } else {
+                    chars.next();
+                }
+            }
+            '\u{2028}' | '\u{2029}' => text.push(' '),
+            c if c.is_control() => text.push(' '),
+            c if is_format(c) => {}
+            c => text.push(c),
+        }
+    }
     text.trim_end().to_owned()
+}
+
+/// Unicode format characters (general category Cf): they draw nothing and can reorder or hide text.
+fn is_format(c: char) -> bool {
+    matches!(c,
+        '\u{ad}' | '\u{600}'..='\u{605}' | '\u{61c}' | '\u{6dd}' | '\u{70f}' | '\u{8e2}'
+        | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+        | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206f}' | '\u{feff}'
+        | '\u{fff9}'..='\u{fffb}' | '\u{110bd}' | '\u{110cd}' | '\u{13430}'..='\u{1343f}'
+        | '\u{1bca0}'..='\u{1bca3}' | '\u{1d173}'..='\u{1d17a}' | '\u{e0001}' | '\u{e0020}'..='\u{e007f}')
 }
 
 #[cfg(test)]
@@ -246,11 +290,60 @@ mod tests {
         let tail = lines_of(b"ok \xff\xfe bad\n\x1b[31mred\x07\x00\n", false);
         assert_eq!(tail.lines.len(), 2);
         assert!(tail.lines[0].contains('\u{FFFD}'));
-        assert_eq!(tail.lines[1], " [31mred");
+        assert_eq!(tail.lines[1], "red");
         let long = format!("{}\n", "y".repeat(LINE_CHARS * 3));
         assert_eq!(
             lines_of(long.as_bytes(), false).lines[0].chars().count(),
             LINE_CHARS
+        );
+    }
+
+    /// Whatever a client prints, a label only ever gets visible text in reading order.
+    #[test]
+    fn escape_sequences_and_invisible_characters_never_reach_the_screen() {
+        // Terminal sequences: colors, cursor moves, a title set with an OSC, and a lone ESC.
+        assert_eq!(plain("\u{1b}[1;31mred\u{1b}[0m ok"), "red ok");
+        assert_eq!(plain("a\u{1b}[2Jb\u{1b}[10;20Hc"), "abc");
+        assert_eq!(plain("x\u{1b}]0;evil title\u{7}y"), "xy");
+        assert_eq!(
+            plain("x\u{1b}]8;;http://a\u{1b}\\link\u{1b}]8;;\u{1b}\\"),
+            "xlink"
+        );
+        assert_eq!(plain("a\u{9b}31mb"), "ab");
+        assert_eq!(plain("a\u{1b}"), "a");
+        assert_eq!(plain("a\u{1b}[31"), "a");
+        // Separators become spaces, so one line stays one line.
+        assert_eq!(plain("a\u{2028}b\u{2029}c"), "a b c");
+        // Bidirectional controls, zero-width characters, soft hyphen and the byte order mark
+        // are dropped: they draw nothing and can reorder or hide what is around them.
+        for hidden in [
+            '\u{202a}',
+            '\u{202b}',
+            '\u{202c}',
+            '\u{202d}',
+            '\u{202e}',
+            '\u{2066}',
+            '\u{2067}',
+            '\u{2068}',
+            '\u{2069}',
+            '\u{200e}',
+            '\u{200f}',
+            '\u{200b}',
+            '\u{200c}',
+            '\u{200d}',
+            '\u{2060}',
+            '\u{feff}',
+            '\u{ad}',
+            '\u{61c}',
+            '\u{180e}',
+            '\u{e0041}',
+        ] {
+            assert_eq!(plain(&format!("a{hidden}b")), "ab", "{hidden:?}");
+        }
+        // Ordinary text, including other scripts and emoji joiners' neighbours, is kept.
+        assert_eq!(
+            plain("caf\u{e9} \u{65e5}\u{672c} \u{1f600}"),
+            "caf\u{e9} \u{65e5}\u{672c} \u{1f600}"
         );
     }
 
@@ -283,6 +376,42 @@ mod tests {
             std::os::windows::fs::symlink_file(target, at)
         };
         made.is_ok()
+    }
+
+    /// A junction is the link a Windows account can make without administrator rights.
+    #[cfg(windows)]
+    #[test]
+    fn a_junction_is_never_followed() {
+        let junction = |target: &Path, at: &Path| {
+            std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(at)
+                .arg(target)
+                .output()
+                .is_ok_and(|out| out.status.success())
+        };
+        let (root, outside) = (Scratch::new("logs-junction"), Scratch::new("logs-jout"));
+        fs::write(outside.0.join("b-0-0.jsonl"), "secret\n").unwrap();
+        let file = LogFile {
+            round: 0,
+            instance: 0,
+        };
+        let runs = root.0.join(".saio").join("runs");
+        fs::create_dir_all(&runs).unwrap();
+        // A run folder that is a junction hides every log in it.
+        if !junction(&outside.0, &runs.join("r2")) {
+            return; // this account may not create junctions here
+        }
+        assert!(files(&root.0, "r2", "b").is_empty());
+        assert!(tail(&root.0, "r2", "b", &file).is_none());
+        // So does a junction in place of the runs folder.
+        fs::remove_dir(runs.join("r2")).unwrap();
+        fs::remove_dir(&runs).unwrap();
+        if junction(&outside.0, &runs) {
+            assert!(files(&root.0, "r2", "b").is_empty());
+            assert!(tail(&root.0, "r2", "b", &file).is_none());
+        }
+        let _ = fs::remove_dir(&runs);
     }
 
     #[test]

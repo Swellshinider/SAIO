@@ -25,8 +25,9 @@ const LIST_WIDTH: f32 = 320.0;
 const REFRESH: Duration = Duration::from_secs(1);
 /// The most events and log lines drawn.
 const MAX_EVENTS: usize = 500;
+/// How long a read that failed waits before it is tried again.
+const RETRY: Duration = Duration::from_secs(5);
 
-#[derive(Default)]
 pub struct State {
     data: Option<Data>,
     /// A change was announced, or the screen must read again.
@@ -40,21 +41,63 @@ pub struct State {
     task: Option<String>,
     flow: Option<String>,
     confirm_cancel: bool,
-    /// The code of the last refusal or failure, until it is dismissed.
+    /// The catalog key of the last refusal or failure, until it is dismissed.
     problem: Option<String>,
     /// Select the next run that appears: the operator just started it.
     follow: bool,
+    /// How many of the newest runs the history reads.
+    limit: usize,
+    /// The last read failed, so it is not said again until one works.
+    failed: bool,
+    /// The run shown by the last read, to tell when the screen moves to another.
+    last_shown: Option<String>,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            data: None,
+            stale: false,
+            read_at: None,
+            selected: None,
+            node: None,
+            log_file: None,
+            task: None,
+            flow: None,
+            confirm_cancel: false,
+            problem: None,
+            follow: false,
+            limit: HISTORY,
+            failed: false,
+            last_shown: None,
+        }
+    }
 }
 
 impl State {
-    /// The runner says a run changed. Read it again; a run the operator just started opens.
+    /// The runner says a run changed. Read it again; a run the operator just started opens,
+    /// and nothing the operator was doing to another run (a pending cancel, a chosen log)
+    /// goes with it.
     pub fn changed(&mut self, run_id: &str) {
         self.stale = true;
         if self.follow {
             self.follow = false;
             self.selected = Some(run_id.to_owned());
             self.node = None;
+            self.log_file = None;
+            self.confirm_cancel = false;
         }
+    }
+
+    /// A command or a start failed, so no run is coming for the start that was waiting.
+    pub fn refused(&mut self) {
+        self.follow = false;
+    }
+
+    /// The screen is shown again. What it lists (tasks, workflows and what they need) may
+    /// have changed under other tabs, so it is read again.
+    pub fn entered(&mut self) {
+        self.stale = true;
     }
 
     /// The next run to appear is the one the operator asked for, so it opens.
@@ -64,24 +107,53 @@ impl State {
 
     /// Something failed. It stays on screen until dismissed, because a toast is gone in seconds.
     pub fn problem(&mut self, code: &str) {
-        self.problem = Some(code.to_owned());
+        self.problem = Some(format!("error.{code}"));
+    }
+
+    /// A start was refused before it was sent, with the catalog key of the reason.
+    fn refusal(&mut self, key: &str) {
+        self.problem = Some(key.to_owned());
+        self.stale = true;
+    }
+
+    /// How many tasks and workflows the start form offers, for tests.
+    #[cfg(test)]
+    pub fn offered(&self) -> (usize, usize) {
+        self.data.as_ref().map_or((0, 0), |d| {
+            (
+                d.tasks.iter().filter(|t| startable(t)).count(),
+                d.flows.len(),
+            )
+        })
     }
 
     #[cfg(test)]
     pub fn has_problem(&self, code: &str) -> bool {
-        self.problem.as_deref() == Some(code)
+        self.problem.as_deref() == Some(format!("error.{code}").as_str())
     }
 }
 
+/// How many of the newest runs the history reads, and how many more "show older" adds.
+const HISTORY: usize = 50;
+
 /// Everything one read of the store gives.
 struct Data {
+    /// The newest runs, newest first, at most `State::limit`.
     runs: Vec<Run>,
+    /// Every run document, and how many of all could not be read (damaged, or written by a
+    /// newer SAIO). Those are left out and said so once.
+    total: usize,
+    skipped: usize,
+    /// How many of `skipped` are among the runs read (the rest are events and approvals).
+    skipped_runs: usize,
     tasks: Vec<Task>,
     /// Workflows that can start, and how many cannot.
     flows: Vec<WorkflowDefinition>,
     hidden_flows: usize,
+    /// The run that owns the project, if any.
+    active: Option<String>,
     /// The run shown: the picked one, else the newest.
-    shown: Option<String>,
+    shown: Option<Run>,
     events: Vec<RunEvent>,
     approvals: Vec<Approval>,
     node: Option<String>,
@@ -97,12 +169,15 @@ struct Log {
 
 impl Data {
     fn run(&self) -> Option<&Run> {
-        let id = self.shown.as_deref()?;
-        self.runs.iter().find(|r| r.id == id)
+        self.shown.as_ref()
+    }
+
+    fn shown_id(&self) -> Option<&str> {
+        self.shown.as_ref().map(|run| run.id.as_str())
     }
 
     fn live(&self) -> bool {
-        self.runs.iter().any(|r| r.status.is_active())
+        self.active.is_some()
     }
 }
 
@@ -115,6 +190,12 @@ fn is_live(run: &Run) -> bool {
 
 pub fn can_cancel(run: &Run) -> bool {
     run.status.is_active() || run.status == RunStatus::Interrupted
+}
+
+/// Whether something else owns the project, so an interrupted run has to wait: another run
+/// is active, or a start is preparing one that is not in the store yet.
+pub fn other_active(active: Option<&str>, run: &Run, starting: bool) -> bool {
+    starting || active.is_some_and(|id| id != run.id)
 }
 
 /// Another active run keeps the project, so an interrupted one waits.
@@ -159,6 +240,31 @@ pub fn start_refusal(flow: &WorkflowDefinition, agents: &[AgentProfile]) -> Opti
         ) && node.spawn.policy == SpawnPolicy::Fixed
     };
     (!flow.nodes.iter().all(runs)).then_some("node_not_runnable")
+}
+
+/// Why a run of `flow_id` on `task_id` cannot start now, as a catalog key, looking at the
+/// project as it is at this moment. `None` when nothing stands in the way that can be seen
+/// without Git: the rest is decided by `run::prepare`.
+pub fn check_start(store: &Store, task_id: &str, flow_id: &str) -> Option<&'static str> {
+    let task = match store.find::<Task>(crate::store::TASK, task_id) {
+        Ok(Some(task)) => task,
+        Ok(None) => return Some("runs.refusal.task_gone"),
+        Err(_) => return Some("runs.refusal.unreadable"),
+    };
+    if !startable(&task) {
+        return Some("runs.task.done");
+    }
+    let flow = match store.find::<WorkflowDefinition>(crate::store::FLOW, flow_id) {
+        Ok(Some(flow)) => flow,
+        Ok(None) => return Some("runs.refusal.flow_gone"),
+        Err(_) => return Some("runs.refusal.unreadable"),
+    };
+    let agents = store.agents().ok()?;
+    match start_refusal(&flow, &agents) {
+        Some("node_not_runnable") => Some("runs.refusal.flow_unrunnable"),
+        Some(_) => Some("runs.refusal.flow_invalid"),
+        None => None,
+    }
 }
 
 /// A task can take a new run unless it is done.
@@ -362,24 +468,31 @@ fn default_node(run: &Run) -> Option<String> {
 
 fn load(store: &Store, root: &Path, state: &State) -> Result<Data> {
     let (mut data, hidden) = store.snapshot(|store| {
-        let mut runs = store.runs()?;
-        runs.reverse();
-        let shown = state
-            .selected
-            .as_ref()
-            .filter(|id| runs.iter().any(|r| r.id == **id))
-            .or_else(|| runs.first().map(|r| &r.id))
-            .cloned();
-        let (events, approvals) = match &shown {
-            Some(id) => (store.events(id)?, store.approvals(id)?),
-            None => Default::default(),
-        };
+        let recent = store.recent_runs(state.limit)?;
+        let active = store.active_run()?.map(|run| run.id);
+        // The picked run may be older than the history reads, so it is read by its id.
+        let picked = state.selected.as_ref().and_then(|id| {
+            let listed = recent.runs.iter().find(|r| r.id == *id).cloned();
+            listed.or_else(|| store.find::<Run>(crate::store::RUN, id).ok().flatten())
+        });
+        let shown = picked.or_else(|| recent.runs.first().cloned());
+        let (mut skipped, mut events, mut approvals) = (recent.skipped, Vec::new(), Vec::new());
+        if let Some(run) = &shown {
+            let (found, bad) = store.events_lenient(&run.id)?;
+            (events, skipped) = (found, skipped + bad);
+            let (found, bad) = store.approvals_lenient(&run.id)?;
+            (approvals, skipped) = (found, skipped + bad);
+        }
         let (flows, hidden) = startable_flows(store)?;
         let data = Data {
-            runs,
+            runs: recent.runs,
+            total: recent.total,
+            skipped,
+            skipped_runs: recent.skipped,
             tasks: store.tasks()?,
             flows,
             hidden_flows: 0,
+            active,
             shown,
             events,
             approvals,
@@ -419,20 +532,49 @@ fn read_log(root: &Path, run_id: &str, node: &str, wanted: Option<&LogFile>) -> 
 
 impl State {
     /// Reads the store when something changed, and about once a second while a run is live.
+    /// A read that fails is said once and tried again every few seconds, not every frame.
     fn refresh(&mut self, ctx: &egui::Context, cx: &mut Ctx) {
-        let due = match (&self.data, self.read_at) {
-            (None, _) | (_, None) => true,
-            (Some(data), Some(at)) => data.live() && at.elapsed() >= REFRESH,
+        let live = self.data.as_ref().is_some_and(Data::live);
+        let wait = match (&self.data, live) {
+            (None, _) => Some(RETRY),
+            (_, true) => Some(REFRESH),
+            _ => None,
+        };
+        let due = match (self.read_at, wait) {
+            (None, _) => true,
+            (Some(at), Some(wait)) => at.elapsed() >= wait,
+            (Some(_), None) => false,
         };
         if self.stale || due {
             self.stale = false;
             self.read_at = Some(Instant::now());
-            if let Some(data) = cx.handle(load(&cx.ws.store, cx.root, self)) {
-                self.data = Some(data);
+            match load(&cx.ws.store, cx.root, self) {
+                Ok(data) => {
+                    self.failed = false;
+                    let shown = data.shown_id().map(str::to_owned);
+                    if shown != self.last_shown {
+                        // Another run is on screen: what was pending for the last one is not
+                        // for this one.
+                        self.confirm_cancel = false;
+                        self.log_file = None;
+                        self.node = None;
+                        self.last_shown = shown;
+                    }
+                    self.data = Some(data);
+                }
+                Err(error) => {
+                    if !self.failed {
+                        cx.fail(&error);
+                        self.problem(error.code());
+                    }
+                    self.failed = true;
+                }
             }
         }
-        if self.data.as_ref().is_some_and(Data::live) {
+        if live {
             ctx.request_repaint_after(REFRESH);
+        } else if self.data.is_none() {
+            ctx.request_repaint_after(RETRY);
         }
     }
 }
@@ -446,6 +588,8 @@ pub enum Act {
     Node(String),
     Log(LogFile),
     Start,
+    /// Read more of the older runs.
+    Older,
     Send(Command),
     AskCancel,
     KeepRun,
@@ -454,22 +598,31 @@ pub enum Act {
 
 pub fn show(state: &mut State, ui: &mut egui::Ui, cx: &mut Ctx) {
     state.refresh(ui.ctx(), cx);
-    let Some(data) = state.data.take() else {
-        return;
-    };
+    let data = state.data.take();
     let mut act = None;
     theme::heading(ui, cx.t("runs.title"));
     ui.add_space(8.0);
-    if let Some(code) = state.problem.clone() {
+    if let Some(key) = state.problem.clone() {
         ui.horizontal(|ui| {
-            let text = cx
-                .locale
-                .format("runs.problem", &[("error", cx.t(&format!("error.{code}")))]);
+            let text = cx.locale.format("runs.problem", &[("error", cx.t(&key))]);
             theme::notice(ui, Tone::Danger, &text);
             if ui.button(cx.t("runs.dismiss")).clicked() {
                 act = Some(Act::Dismiss);
             }
         });
+        ui.add_space(8.0);
+    }
+    // Nothing could be read yet: the problem above says why, and the read is tried again.
+    let Some(data) = data else {
+        if let Some(act) = act {
+            apply(state, cx, act);
+        }
+        return;
+    };
+    if data.skipped > 0 {
+        let count = data.skipped.to_string();
+        let text = cx.locale.format("runs.skipped", &[("count", &count)]);
+        theme::notice(ui, Tone::Warning, &text);
         ui.add_space(8.0);
     }
     if let Some(next) = start_card(state, &data, ui, cx) {
@@ -590,15 +743,32 @@ fn start_card(state: &mut State, data: &Data, ui: &mut egui::Ui, cx: &Ctx) -> Op
     act
 }
 
+/// The height of a history row, so the list draws only the rows in view.
+const ROW_HEIGHT: f32 = 92.0;
+
 fn list(data: &Data, ui: &mut egui::Ui, cx: &Ctx) -> Option<Act> {
     let mut act = None;
     ui.label(RichText::new(cx.t("runs.list.title")).strong());
+    if data.total > data.runs.len() + data.skipped_runs {
+        let text = cx.locale.format(
+            "runs.list.count",
+            &[
+                ("shown", &data.runs.len().to_string()),
+                ("total", &data.total.to_string()),
+            ],
+        );
+        ui.label(theme::muted(ui, text));
+        if ui.button(cx.t("runs.list.older")).clicked() {
+            act = Some(Act::Older);
+        }
+    }
+    let shown = data.shown_id();
     egui::ScrollArea::vertical()
         .id_salt("run-list")
         .auto_shrink([false, false])
-        .show(ui, |ui| {
-            for run in &data.runs {
-                let selected = data.shown.as_deref() == Some(run.id.as_str());
+        .show_rows(ui, ROW_HEIGHT, data.runs.len(), |ui, range| {
+            for run in &data.runs[range] {
+                let selected = shown == Some(run.id.as_str());
                 if let Some(next) = row(ui, cx, run, selected) {
                     act = Some(next);
                 }
@@ -607,12 +777,15 @@ fn list(data: &Data, ui: &mut egui::Ui, cx: &Ctx) -> Option<Act> {
     act
 }
 
-/// A clickable, focusable card. Click or Enter opens the run.
+/// A clickable, focusable card of `ROW_HEIGHT`. Click or Enter opens the run.
 fn row(ui: &mut egui::Ui, cx: &Ctx, run: &Run, selected: bool) -> Option<Act> {
     let p = theme::palette(ui);
     let inner = theme::card(ui).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.add(egui::Label::new(RichText::new(&run.task.title).strong()).selectable(false));
+        // The card's margin and stroke take the rest of the row.
+        ui.set_height(ROW_HEIGHT - 26.0);
+        let title = RichText::new(&run.task.title).strong();
+        ui.add(egui::Label::new(title).truncate().selectable(false));
         theme::badge(
             ui,
             run_tone(run.status),
@@ -626,7 +799,8 @@ fn row(ui: &mut egui::Ui, cx: &Ctx, run: &Run, selected: bool) -> Option<Act> {
                 ("started", &minute(&run.created_at)),
             ],
         );
-        ui.add(egui::Label::new(RichText::new(meta).color(p.muted)).selectable(false));
+        let meta = RichText::new(meta).color(p.muted);
+        ui.add(egui::Label::new(meta).truncate().selectable(false));
     });
     let rect = inner.response.rect;
     let response = ui
@@ -643,7 +817,6 @@ fn row(ui: &mut egui::Ui, cx: &Ctx, run: &Run, selected: bool) -> Option<Act> {
         ui.painter()
             .rect_stroke(rect, 8.0, Stroke::new(width, p.primary), StrokeKind::Inside);
     }
-    ui.add_space(2.0);
     response.clicked().then(|| Act::Select(run.id.clone()))
 }
 
@@ -657,10 +830,8 @@ fn detail(state: &State, data: &Data, ui: &mut egui::Ui, cx: &Ctx) -> Option<Act
         .id_salt("run-detail")
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            let others = data
-                .runs
-                .iter()
-                .any(|r| r.id != run.id && r.status.is_active());
+            let starting = cx.runner.is_some_and(Runner::starting);
+            let others = other_active(data.active.as_deref(), run, starting);
             header(state, ui, cx, run, others, &mut act);
             approvals(data, run, ui, cx, &mut act);
             totals(ui, cx, run);
@@ -1059,6 +1230,10 @@ pub fn apply(state: &mut State, cx: &mut Ctx, act: Act) {
             state.stale = true;
         }
         Act::Dismiss => state.problem = None,
+        Act::Older => {
+            state.limit += HISTORY;
+            state.stale = true;
+        }
         Act::AskCancel => state.confirm_cancel = true,
         Act::KeepRun => state.confirm_cancel = false,
         Act::Send(command) => {
@@ -1073,6 +1248,12 @@ pub fn apply(state: &mut State, cx: &mut Ctx, act: Act) {
             let (Some(task), Some(flow)) = (state.task.clone(), state.flow.clone()) else {
                 return;
             };
+            // What the form shows may be older than the project: look again at the click.
+            if let Some(reason) = check_start(&cx.ws.store, &task, &flow) {
+                cx.toasts.push(cx.t(reason), Tone::Danger);
+                state.refusal(reason);
+                return;
+            }
             let started = match cx.runner {
                 Some(runner) => runner.start(&task, &flow),
                 None => Err(Error::Validation("invalid_state")),
@@ -1085,6 +1266,7 @@ pub fn apply(state: &mut State, cx: &mut Ctx, act: Act) {
                 Err(error) => {
                     cx.fail(&error);
                     state.problem(error.code());
+                    state.stale = true;
                 }
             }
         }

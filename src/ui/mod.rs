@@ -38,6 +38,11 @@ impl Toasts {
         self.0.is_empty()
     }
 
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
     pub fn show(&mut self, ctx: &egui::Context) {
         let now = Instant::now();
         self.0.retain(|(_, _, until)| *until > now);

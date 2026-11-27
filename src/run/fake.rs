@@ -10,8 +10,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use super::{
-    AgentFailure, AgentJob, AgentResult, Author, Backend, Failure, Repo, TestJob, TestResult,
-    TreeSpec, Vcs,
+    AgentFailure, AgentJob, AgentResult, Author, Backend, Failure, Notice, Repo, Runner, TestJob,
+    TestResult, TreeSpec, Vcs,
 };
 use crate::model::*;
 use crate::project::{self, Workspace, tests::Scratch};
@@ -36,6 +36,12 @@ pub struct ScriptedGit {
     /// `inspect` was called.
     pub entered: AtomicBool,
     pub repo: Mutex<Result<Repo, Failure>>,
+    /// `remove_worktrees` waits while this is set, as Git does when it is busy.
+    pub hold_remove: AtomicBool,
+    /// `inspect` panics while this is set.
+    pub panic_inspect: AtomicBool,
+    /// The runs whose worktrees were asked to be removed, in order.
+    pub removed: Mutex<Vec<String>>,
 }
 
 impl Default for ScriptedGit {
@@ -43,6 +49,9 @@ impl Default for ScriptedGit {
         Self {
             hold: AtomicBool::new(false),
             entered: AtomicBool::new(false),
+            hold_remove: AtomicBool::new(false),
+            panic_inspect: AtomicBool::new(false),
+            removed: Mutex::default(),
             repo: Mutex::new(Ok(Repo {
                 head: BASE.into(),
                 dirty: false,
@@ -60,6 +69,7 @@ impl Scripted {
 impl Vcs for ScriptedGit {
     fn inspect(&self) -> Result<Repo, Failure> {
         self.entered.store(true, Ordering::SeqCst);
+        assert!(!self.panic_inspect.load(Ordering::SeqCst), "scripted panic");
         // A test that forgets to release does not hang the suite.
         let until = Instant::now() + Duration::from_secs(30);
         while self.hold.load(Ordering::SeqCst) && Instant::now() < until {
@@ -104,7 +114,12 @@ impl Vcs for ScriptedGit {
         Ok(())
     }
 
-    fn remove_worktrees(&self, _: &str, _: &dyn Fn() -> bool) -> bool {
+    fn remove_worktrees(&self, run_id: &str, _: &dyn Fn() -> bool) -> bool {
+        let until = Instant::now() + Duration::from_secs(30);
+        while self.hold_remove.load(Ordering::SeqCst) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        self.removed.lock().unwrap().push(run_id.to_owned());
         true
     }
 }
@@ -187,6 +202,32 @@ pub fn one_agent(profile: &str) -> Vec<FlowNode> {
     vec![node]
 }
 
+/// Waits for the runner to report a failure and returns its code. A notice reaches `notices`
+/// through the runner's forwarding thread, so it is waited for, not assumed once a start ended.
+pub fn failure(runner: &Runner) -> &'static str {
+    let mut code = None;
+    wait("a failure notice", || {
+        for notice in runner.notices() {
+            if let Notice::Failed(error) = notice {
+                code = Some(error.code());
+            }
+        }
+        code.is_some()
+    });
+    code.unwrap_or_default()
+}
+
+/// Waits for the runner to report that a run changed.
+pub fn changed(runner: &Runner) {
+    let mut seen = false;
+    wait("a change notice", || {
+        seen |= runner
+            .notices()
+            .any(|notice| matches!(notice, Notice::Changed(_)));
+        seen
+    });
+}
+
 /// Waits for `done` to hold, never longer than ten seconds.
 pub fn wait(what: &str, mut done: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -200,7 +241,6 @@ pub fn wait(what: &str, mut done: impl FnMut() -> bool) {
 mod tests {
     use super::*;
     use crate::error::Error;
-    use crate::run::{Notice, Runner};
 
     #[test]
     fn a_start_does_not_wait_for_git_and_a_second_one_is_refused() {
@@ -229,7 +269,7 @@ mod tests {
                 .is_some_and(|r| r.status == RunStatus::Succeeded)
         });
         wait("the start to end", || !runner.starting());
-        assert!(runner.notices().any(|n| matches!(n, Notice::Changed(_))));
+        changed(&runner);
         assert_eq!(fake.launched.lock().unwrap().as_slice(), ["a"]);
         assert_eq!(store.tasks().unwrap()[0].status, TaskStatus::InProgress);
     }
@@ -241,18 +281,142 @@ mod tests {
         *fake.git.repo.lock().unwrap() = Err("not_a_git_repo");
         let runner = Runner::spawn(&project::db_path(&seed.dir.0), fake).unwrap();
         runner.start(&seed.task, &seed.flow).unwrap();
+        assert_eq!(failure(&runner), "not_a_git_repo");
         wait("the start to end", || !runner.starting());
-        let failed: Vec<_> = runner
+        assert!(seed.ws.store.runs().unwrap().is_empty());
+        // The flag is clear, so the operator can try again.
+        assert!(runner.start(&seed.task, &seed.flow).is_ok());
+        wait("the second start to end", || !runner.starting());
+    }
+}
+
+#[cfg(test)]
+mod runner_tests {
+    use super::*;
+    use crate::run::Command;
+    use std::sync::atomic::AtomicUsize;
+
+    fn codes(runner: &Runner) -> Vec<&'static str> {
+        runner
             .notices()
             .filter_map(|n| match n {
                 Notice::Failed(error) => Some(error.code()),
                 Notice::Changed(_) => None,
             })
-            .collect();
-        assert_eq!(failed, ["not_a_git_repo"]);
+            .collect()
+    }
+
+    #[test]
+    fn a_start_that_panics_still_reports_and_clears_its_flag() {
+        let seed = seeded("start-panic", one_agent);
+        let fake = Scripted::shared();
+        fake.git.panic_inspect.store(true, Ordering::SeqCst);
+        let runner = Runner::spawn(&project::db_path(&seed.dir.0), fake.clone()).unwrap();
+        runner.start(&seed.task, &seed.flow).unwrap();
+        assert_eq!(failure(&runner), "invalid_state");
+        wait("the start to end", || !runner.starting());
         assert!(seed.ws.store.runs().unwrap().is_empty());
-        // The flag is clear, so the operator can try again.
-        assert!(runner.start(&seed.task, &seed.flow).is_ok());
-        wait("the second start to end", || !runner.starting());
+
+        // The operator can try again.
+        fake.git.panic_inspect.store(false, Ordering::SeqCst);
+        runner.start(&seed.task, &seed.flow).unwrap();
+        wait("the run to succeed", || {
+            seed.ws
+                .store
+                .runs()
+                .unwrap()
+                .first()
+                .is_some_and(|r| r.status == RunStatus::Succeeded)
+        });
+    }
+
+    #[test]
+    fn a_start_that_ends_while_the_runner_closes_leaves_its_run_interrupted() {
+        let seed = seeded("start-closing", one_agent);
+        let fake = Scripted::shared();
+        fake.git.hold.store(true, Ordering::SeqCst);
+        let runner = Runner::spawn(&project::db_path(&seed.dir.0), fake.clone()).unwrap();
+        runner.start(&seed.task, &seed.flow).unwrap();
+        wait("git was asked", || fake.git.entered.load(Ordering::SeqCst));
+        // The app closes while Git is still being asked: the engine is gone when it answers.
+        drop(runner);
+        fake.git.hold.store(false, Ordering::SeqCst);
+        wait("the run to be interrupted", || {
+            seed.ws
+                .store
+                .runs()
+                .unwrap()
+                .first()
+                .is_some_and(|r| r.status == RunStatus::Interrupted)
+        });
+        assert!(seed.ws.store.active_run().unwrap().is_none());
+        assert!(fake.launched.lock().unwrap().is_empty(), "it never began");
+    }
+
+    #[test]
+    fn a_run_left_queued_by_a_closed_app_is_interrupted_when_the_project_opens() {
+        let Seed {
+            dir,
+            ws,
+            task,
+            flow,
+            ..
+        } = seeded("queued-reopen", one_agent);
+        // What a close in the instant between a start and its begin leaves behind.
+        let run = crate::run::prepare(&ws.store, &ScriptedGit::default(), &task, &flow).unwrap();
+        assert_eq!(ws.store.run(&run.id).unwrap().status, RunStatus::Queued);
+        drop(ws);
+        let reopened = project::open(&dir.0).unwrap();
+        assert_eq!(
+            reopened.store.run(&run.id).unwrap().status,
+            RunStatus::Interrupted
+        );
+        assert!(reopened.store.active_run().unwrap().is_none());
+    }
+
+    #[test]
+    fn the_worktrees_an_interrupted_run_left_are_removed_when_the_project_opens_again() {
+        let seed = seeded("sweep", one_agent);
+        let store = &seed.ws.store;
+        let fake = Scripted::shared();
+        let left = crate::run::prepare(store, &fake.git, &seed.task, &seed.flow).unwrap();
+        store.interrupt_runs().unwrap();
+        let mut done = store.run(&left.id).unwrap();
+        done.id = "run-finished".into();
+        done.status = RunStatus::Succeeded;
+        store.save_run(&done).unwrap();
+
+        let runner = Runner::spawn(&project::db_path(&seed.dir.0), fake.clone()).unwrap();
+        wait("the sweep", || {
+            fake.git.removed.lock().unwrap().contains(&left.id)
+        });
+        // Only the interrupted run is swept: a finished run's leftovers are not a recovery.
+        assert_eq!(*fake.git.removed.lock().unwrap(), vec![left.id.clone()]);
+        drop(runner);
+    }
+
+    #[test]
+    fn the_waker_is_called_for_every_notice() {
+        let seed = seeded("waker", one_agent);
+        let fake = Scripted::shared();
+        *fake.git.repo.lock().unwrap() = Err("not_a_git_repo");
+        let runner = Runner::spawn(&project::db_path(&seed.dir.0), fake).unwrap();
+        let count = Arc::new(AtomicUsize::new(0));
+        let seen = count.clone();
+        runner.on_notice(Arc::new(move || {
+            seen.fetch_add(1, Ordering::SeqCst);
+        }));
+
+        runner.start(&seed.task, &seed.flow).unwrap();
+        wait("the refusal's wake-up", || {
+            count.load(Ordering::SeqCst) == 1
+        });
+        assert_eq!(codes(&runner), ["not_a_git_repo"]);
+        // A command the engine answers is a notice too, with nothing else going on.
+        runner.send(Command::Cancel("run-nope".into()));
+        wait("the command's wake-up", || {
+            count.load(Ordering::SeqCst) == 2
+        });
+        assert_eq!(codes(&runner), ["not_found"]);
     }
 }

@@ -110,11 +110,16 @@ worker thread with its own `Store` connection, and a refusal comes back as a not
 refuses a workflow whose permissions the agent's client cannot enforce.
 
 The shell (`src/app.rs`) builds one `Runner` for the open project from a backend factory
-(`RealBackend::new(root)` in `main`, a fake in the tests), takes its notices on every frame
-and shuts it down when it drops it, which interrupts an active run. Closing the window with
-a run active is held back and asked about first. `src/ui/runs.rs` reads runs, events,
+(`RealBackend::new(root)` in `main`, a fake in the tests), takes its notices in eframe's `logic`
+hook (which also runs while the window is hidden) and shuts it down when it drops it, which
+interrupts an active run. The runner repaints the window through a wake-up the shell installs.
+Closing the window with a run active is held back and asked about first, and the runner is
+shut down on a thread so the window does not freeze. The engine bounds what it waits for on
+shutdown and removes the worktrees of interrupted runs again when a project opens. `src/ui/runs.rs` reads runs, events,
 approvals and the log tail from the `Store` and `run::logs` when a notice says something
-changed and about once a second while a run is live, and sends the runner `Command`s.
+changed, when the tab is entered and about once a second while a run is live, and sends the
+runner `Command`s. It reads only the newest runs and finds the active one with an SQL filter, and
+a record it cannot decode is skipped and counted.
 
 `RealBackend` (`src/run/backend.rs`) is the `Backend` the app uses: an agent job runs
 the Claude Code or Codex client found on the PATH (`src/run/agent.rs` decides what the
