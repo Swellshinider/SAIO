@@ -794,6 +794,11 @@ pub struct NodeState {
     /// Code of the last failure or of the reason the node is blocked.
     pub failure: Option<String>,
     pub verdict: Option<Verdict>,
+    /// The validated reports of this start of the node: one per instance that finished,
+    /// or the test report. Compact JSON (or text, for a free-form profile), bounded
+    /// and redacted. Later steps read them in their prompts.
+    #[serde(default)]
+    pub reports: Vec<String>,
 }
 
 impl NodeState {
@@ -810,6 +815,7 @@ impl NodeState {
             approval_id: None,
             failure: None,
             verdict: None,
+            reports: Vec::new(),
         }
     }
 

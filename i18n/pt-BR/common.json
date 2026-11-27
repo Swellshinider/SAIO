@@ -61,5 +61,6 @@
   "error.merge_conflict": "As branches dos agentes de trabalho entram em conflito e não puderam ser mescladas. Nada foi alterado na sua branch.",
   "error.git_failed": "Não foi possível iniciar o Git. Verifique se ele está instalado e funciona, e tente novamente.",
   "error.git_timeout": "O Git demorou demais para responder. Verifique o repositório e tente novamente.",
-  "error.git_setup_unsafe": "O SAIO não conseguiu configurar o Git com segurança: a pasta de hooks vazia dele tem algo dentro ou é um link simbólico, ou o repositório define mais configurações do que o SAIO consegue verificar."
+  "error.git_setup_unsafe": "O SAIO não conseguiu configurar o Git com segurança: a pasta de hooks vazia dele tem algo dentro ou é um link simbólico, ou o repositório define mais configurações do que o SAIO consegue verificar.",
+  "error.permission_not_enforceable": "O cliente de um agente não consegue impor uma permissão que o agente ou a política de ferramentas pede, como uma lista de hosts permitidos, uma lista de caminhos, segredos, push ou um shell que ele não consegue confinar, então a execução não foi iniciada. Altere o agente ou a política de ferramentas."
 }

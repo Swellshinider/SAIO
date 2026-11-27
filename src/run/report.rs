@@ -1,0 +1,462 @@
+//! The machine-readable reports agents return and test pipelines produce. See
+//! `docs/agents/runner.md`.
+//!
+//! A report is validated by reading it into its type: `deny_unknown_fields`
+//! rejects extra fields, and the `version` field must be the report's own name.
+//! The JSON schema handed to a client sits next to the type it describes, so a
+//! report has one definition. Every field is required (the clients' structured
+//! output modes demand it), so "nothing" is an empty string or list.
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+
+use crate::model::Verdict;
+
+/// The most bytes a report may have, as the client sent it and as it is stored.
+pub const MAX_REPORT_BYTES: usize = 64 * 1024;
+
+pub const PLAN: &str = "PlanReport.v1";
+pub const WORKER: &str = "WorkerReport.v1";
+pub const REVIEW: &str = "ReviewReport.v1";
+pub const TEST: &str = "TestReport.v1";
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlanReport {
+    pub version: String,
+    pub summary: String,
+    /// In the order they are to be done.
+    pub items: Vec<PlanItem>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlanItem {
+    pub title: String,
+    pub description: String,
+    /// The paths the item touches.
+    pub paths: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkerReport {
+    pub version: String,
+    pub summary: String,
+    pub changed_paths: Vec<String>,
+    pub notes: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewReport {
+    pub version: String,
+    pub verdict: Verdict,
+    pub findings: Vec<Finding>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Finding {
+    /// Empty when the finding is about the change as a whole.
+    pub path: String,
+    pub message: String,
+}
+
+/// What a `TestPipeline` node records. SAIO writes it, no client does.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TestReport {
+    pub version: String,
+    pub passed: bool,
+    pub results: Vec<CommandResult>,
+    /// Commands after the first failure, which did not run.
+    pub not_run: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CommandResult {
+    /// As configured, redacted and cut short.
+    pub command: String,
+    /// `None` when the command did not end by itself (stopped or timed out).
+    pub exit_code: Option<i32>,
+    pub passed: bool,
+    /// The end of the output, redacted and bounded.
+    pub output: String,
+}
+
+impl TestReport {
+    pub fn new(results: Vec<CommandResult>, not_run: u32) -> Self {
+        Self {
+            version: TEST.into(),
+            passed: not_run == 0 && results.iter().all(|r| r.passed),
+            results,
+            not_run,
+        }
+    }
+}
+
+/// A report a client returned, validated.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Report {
+    Plan(PlanReport),
+    Worker(WorkerReport),
+    Review(ReviewReport),
+}
+
+impl Report {
+    /// What a reviewer concluded. `None` for the reports that carry no verdict.
+    pub fn verdict(&self) -> Option<Verdict> {
+        match self {
+            Self::Review(review) => Some(review.verdict),
+            _ => None,
+        }
+    }
+
+    /// The report as stored: compact JSON, in the order of the type.
+    pub fn to_json(&self) -> String {
+        let text = match self {
+            Self::Plan(r) => serde_json::to_string(r),
+            Self::Worker(r) => serde_json::to_string(r),
+            Self::Review(r) => serde_json::to_string(r),
+        };
+        text.unwrap_or_default()
+    }
+}
+
+/// Whether `name` is a report an agent can be asked for. Any other
+/// `output_schema` is free-form: the client is given no schema and its final
+/// message is kept as text.
+pub fn known(name: &str) -> bool {
+    [PLAN, WORKER, REVIEW].contains(&name)
+}
+
+/// The text of a report, without the code fence a model sometimes wraps it in.
+fn unfenced(text: &str) -> &str {
+    let text = text.trim();
+    let Some(rest) = text.strip_prefix("```") else {
+        return text;
+    };
+    let body = rest.split_once('\n').map_or("", |(_, body)| body);
+    body.trim_end().strip_suffix("```").unwrap_or(body).trim()
+}
+
+/// Reads `text` as the report `name`. It fails when the text is too long, is
+/// not JSON, has a field the report does not, lacks one it has, or says it is
+/// another version. `name` must be `known`.
+pub fn validate(name: &str, text: &str) -> Result<Report, &'static str> {
+    const INVALID: &str = "invalid_report";
+    let text = unfenced(text);
+    if text.len() > MAX_REPORT_BYTES {
+        return Err(INVALID);
+    }
+    fn read<'a, T: Deserialize<'a>>(text: &'a str) -> Result<T, &'static str> {
+        serde_json::from_str(text).map_err(|_| INVALID)
+    }
+    let report = match name {
+        PLAN => Report::Plan(read(text)?),
+        WORKER => Report::Worker(read(text)?),
+        REVIEW => Report::Review(read(text)?),
+        _ => return Err(INVALID),
+    };
+    let version = match &report {
+        Report::Plan(r) => &r.version,
+        Report::Worker(r) => &r.version,
+        Report::Review(r) => &r.version,
+    };
+    if version == name {
+        Ok(report)
+    } else {
+        Err(INVALID)
+    }
+}
+
+/// A free-form final message, kept as text and cut at the limit.
+pub fn free_text(text: &str) -> String {
+    let mut end = text.len().min(MAX_REPORT_BYTES);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].to_owned()
+}
+
+// ---- Schemas ---------------------------------------------------------------
+
+fn string() -> Value {
+    json!({"type": "string"})
+}
+
+fn strings() -> Value {
+    json!({"type": "array", "items": {"type": "string"}})
+}
+
+fn list(item: Value) -> Value {
+    json!({"type": "array", "items": item})
+}
+
+/// An object whose fields are all required, and that allows no other.
+fn object(fields: Vec<(&str, Value)>) -> Value {
+    let required: Vec<&str> = fields.iter().map(|(name, _)| *name).collect();
+    let properties: Map<String, Value> = fields
+        .into_iter()
+        .map(|(name, schema)| (name.to_owned(), schema))
+        .collect();
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": required,
+        "properties": properties,
+    })
+}
+
+fn version(name: &str) -> Value {
+    json!({"type": "string", "enum": [name]})
+}
+
+/// The JSON schema of report `name`, for the client's structured output.
+pub fn schema(name: &str) -> Option<Value> {
+    Some(match name {
+        PLAN => object(vec![
+            ("version", version(PLAN)),
+            ("summary", string()),
+            (
+                "items",
+                list(object(vec![
+                    ("title", string()),
+                    ("description", string()),
+                    ("paths", strings()),
+                ])),
+            ),
+        ]),
+        WORKER => object(vec![
+            ("version", version(WORKER)),
+            ("summary", string()),
+            ("changed_paths", strings()),
+            ("notes", string()),
+        ]),
+        REVIEW => object(vec![
+            ("version", version(REVIEW)),
+            (
+                "verdict",
+                json!({"type": "string", "enum": ["approved", "changes_requested"]}),
+            ),
+            (
+                "findings",
+                list(object(vec![("path", string()), ("message", string())])),
+            ),
+        ]),
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn plan() -> PlanReport {
+        PlanReport {
+            version: PLAN.into(),
+            summary: "Do it".into(),
+            items: vec![PlanItem {
+                title: "One".into(),
+                description: "First".into(),
+                paths: vec!["src/a.rs".into()],
+            }],
+        }
+    }
+
+    fn worker() -> WorkerReport {
+        WorkerReport {
+            version: WORKER.into(),
+            summary: "Done".into(),
+            changed_paths: vec!["a.txt".into()],
+            notes: String::new(),
+        }
+    }
+
+    fn review(verdict: Verdict) -> ReviewReport {
+        ReviewReport {
+            version: REVIEW.into(),
+            verdict,
+            findings: vec![Finding {
+                path: String::new(),
+                message: "Too long".into(),
+            }],
+        }
+    }
+
+    /// Whether `value` fits `schema`, for the few keywords the schemas use.
+    fn conforms(schema: &Value, value: &Value) -> bool {
+        let Some(kind) = schema["type"].as_str() else {
+            return false;
+        };
+        if let Some(allowed) = schema.get("enum")
+            && !allowed.as_array().is_some_and(|a| a.contains(value))
+        {
+            return false;
+        }
+        match kind {
+            "string" => value.is_string(),
+            "array" => value
+                .as_array()
+                .is_some_and(|items| items.iter().all(|i| conforms(&schema["items"], i))),
+            "object" => {
+                let (Some(fields), Some(props)) =
+                    (value.as_object(), schema["properties"].as_object())
+                else {
+                    return false;
+                };
+                let required = schema["required"].as_array().unwrap();
+                required
+                    .iter()
+                    .all(|k| fields.contains_key(k.as_str().unwrap()))
+                    && schema["additionalProperties"] == json!(false)
+                    && fields
+                        .iter()
+                        .all(|(k, v)| props.get(k).is_some_and(|s| conforms(s, v)))
+            }
+            _ => false,
+        }
+    }
+
+    #[test]
+    fn the_schema_and_the_type_agree_on_a_sample() {
+        let samples = [
+            (PLAN, serde_json::to_value(plan()).unwrap()),
+            (WORKER, serde_json::to_value(worker()).unwrap()),
+            (
+                REVIEW,
+                serde_json::to_value(review(Verdict::ChangesRequested)).unwrap(),
+            ),
+        ];
+        for (name, sample) in samples {
+            let schema = schema(name).unwrap();
+            assert!(conforms(&schema, &sample), "{name}");
+            // Every field the type writes is in the schema, and every one the schema
+            // lists is required, so the two lists are the same.
+            let mut written: Vec<&String> = sample.as_object().unwrap().keys().collect();
+            let mut listed: Vec<String> = schema["required"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|k| k.as_str().unwrap().to_owned())
+                .collect();
+            written.sort();
+            listed.sort();
+            assert_eq!(written, listed.iter().collect::<Vec<_>>(), "{name}");
+            // A sample that breaks the schema is caught by the checker itself.
+            let mut extra = sample.clone();
+            extra["unexpected"] = json!(1);
+            assert!(!conforms(&schema, &extra), "{name}");
+            // And the type refuses what the schema refuses.
+            assert!(validate(name, &extra.to_string()).is_err(), "{name}");
+        }
+        assert!(schema("ManagerAnalysis.v1").is_none());
+        assert!(schema(TEST).is_none());
+    }
+
+    #[test]
+    fn a_valid_report_is_read_and_stored_compactly() {
+        let text = serde_json::to_string_pretty(&review(Verdict::Approved)).unwrap();
+        let report = validate(REVIEW, &text).unwrap();
+        assert_eq!(report.verdict(), Some(Verdict::Approved));
+        assert!(!report.to_json().contains('\n'));
+        assert_eq!(validate(REVIEW, &report.to_json()), Ok(report));
+        let worker = validate(WORKER, &serde_json::to_string(&worker()).unwrap()).unwrap();
+        assert_eq!(worker.verdict(), None);
+    }
+
+    #[test]
+    fn a_code_fence_around_the_report_is_accepted() {
+        let text = serde_json::to_string(&worker()).unwrap();
+        for wrapped in [
+            format!("```json\n{text}\n```"),
+            format!("```\n{text}\n```\n"),
+            format!("  {text}  "),
+        ] {
+            assert!(validate(WORKER, &wrapped).is_ok(), "{wrapped}");
+        }
+    }
+
+    #[test]
+    fn what_does_not_fit_is_rejected_with_one_code() {
+        let good = serde_json::to_value(worker()).unwrap();
+        let mut unknown = good.clone();
+        unknown["extra"] = json!("x");
+        let mut version = good.clone();
+        version["version"] = json!("WorkerReport.v2");
+        let mut wrong_name = good.clone();
+        wrong_name["version"] = json!(PLAN);
+        let mut missing = good.clone();
+        missing.as_object_mut().unwrap().remove("notes");
+        let mut bad_type = good.clone();
+        bad_type["changed_paths"] = json!("a.txt");
+        for bad in [unknown, version, wrong_name, missing, bad_type] {
+            assert_eq!(validate(WORKER, &bad.to_string()), Err("invalid_report"));
+        }
+        for text in ["", "not json", "[]", "null", "{\"a\":1}", "```json\n```"] {
+            assert_eq!(validate(WORKER, text), Err("invalid_report"), "{text}");
+        }
+        // The right report for another name is refused as well.
+        let text = serde_json::to_string(&worker()).unwrap();
+        assert_eq!(validate(PLAN, &text), Err("invalid_report"));
+        assert_eq!(validate("ManagerAnalysis.v1", &text), Err("invalid_report"));
+    }
+
+    #[test]
+    fn a_verdict_is_one_of_two_words() {
+        let mut bad = serde_json::to_value(review(Verdict::Approved)).unwrap();
+        for word in ["maybe", "Approved", "approve", ""] {
+            bad["verdict"] = json!(word);
+            assert!(validate(REVIEW, &bad.to_string()).is_err(), "{word}");
+        }
+        bad["verdict"] = json!("changes_requested");
+        assert_eq!(
+            validate(REVIEW, &bad.to_string()).unwrap().verdict(),
+            Some(Verdict::ChangesRequested)
+        );
+    }
+
+    #[test]
+    fn a_report_over_the_limit_is_rejected() {
+        let mut big = worker();
+        big.notes = "x".repeat(MAX_REPORT_BYTES);
+        let text = serde_json::to_string(&big).unwrap();
+        assert!(text.len() > MAX_REPORT_BYTES);
+        assert_eq!(validate(WORKER, &text), Err("invalid_report"));
+        big.notes = "x".repeat(MAX_REPORT_BYTES - 200);
+        assert!(validate(WORKER, &serde_json::to_string(&big).unwrap()).is_ok());
+    }
+
+    #[test]
+    fn free_text_is_cut_on_a_character_boundary() {
+        let text = "é".repeat(MAX_REPORT_BYTES);
+        let kept = free_text(&text);
+        assert!(kept.len() <= MAX_REPORT_BYTES);
+        assert!(kept.chars().all(|c| c == 'é'));
+        assert_eq!(free_text("short"), "short");
+    }
+
+    #[test]
+    fn a_test_report_passes_only_when_every_command_ran_and_passed() {
+        let ok = CommandResult {
+            command: "cargo test".into(),
+            exit_code: Some(0),
+            passed: true,
+            output: String::new(),
+        };
+        let bad = CommandResult {
+            exit_code: Some(1),
+            passed: false,
+            ..ok.clone()
+        };
+        assert!(TestReport::new(vec![ok.clone()], 0).passed);
+        assert!(!TestReport::new(vec![ok.clone(), bad], 1).passed);
+        assert!(!TestReport::new(vec![ok], 1).passed);
+        let report = TestReport::new(vec![], 0);
+        let text = serde_json::to_string(&report).unwrap();
+        assert_eq!(serde_json::from_str::<TestReport>(&text).unwrap(), report);
+        assert_eq!(report.version, TEST);
+    }
+}

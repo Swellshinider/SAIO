@@ -61,5 +61,6 @@
   "error.merge_conflict": "The worker branches conflict and could not be merged. Nothing was changed in your branch.",
   "error.git_failed": "Git could not be started. Check that it is installed and runs, then try again.",
   "error.git_timeout": "Git took too long to answer. Check the repository and try again.",
-  "error.git_setup_unsafe": "SAIO could not set Git up safely: its empty hooks folder has something in it or is a link, or the repository defines more settings than SAIO can check."
+  "error.git_setup_unsafe": "SAIO could not set Git up safely: its empty hooks folder has something in it or is a link, or the repository defines more settings than SAIO can check.",
+  "error.permission_not_enforceable": "The client of an agent cannot enforce a permission that the agent or the tool policy asks for, such as a host allowlist, a list of paths, secrets, pushing, or a shell it cannot confine, so the run was not started. Change the agent or the tool policy."
 }

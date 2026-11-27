@@ -8,8 +8,13 @@
 //! fake and no provider. In the engine Git only runs on worker threads, and `prepare`
 //! asks it before it opens its transaction.
 
+pub mod agent;
+pub mod backend;
 mod engine;
 pub mod git;
+pub mod process;
+mod redact;
+pub mod report;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -37,7 +42,16 @@ pub struct AgentJob {
     pub run_id: String,
     pub node_id: String,
     pub instance: u32,
+    /// Which start of the node this is. It is part of the log's name.
+    pub round: u32,
     pub profile: AgentProfile,
+    /// The project's tool policy, as the run took it.
+    pub policy: ToolPolicy,
+    /// What the agent is told, for standard input. Built from the task, the
+    /// profile and the reports of the steps before it.
+    pub prompt: String,
+    /// What the run may still spend, for a client that can cap its own cost.
+    pub budget_left_usd: Option<f64>,
     /// The agent's worktree. It exists when `run_agent` is called, and the
     /// client must run here and nowhere else.
     pub workdir: PathBuf,
@@ -54,6 +68,18 @@ pub struct AgentResult {
     /// `None` when the client does not report it. The run then counts runs and time only.
     pub cost_usd: Option<f64>,
     pub tokens: Option<u64>,
+    /// The agent's validated report, as compact JSON (or its final message as text,
+    /// for a profile without a known `output_schema`). Bounded, and redacted.
+    pub report: Option<String>,
+}
+
+/// What a `TestPipeline` node's commands came to.
+#[derive(Clone, Debug, Default)]
+pub struct TestResult {
+    /// Every command passed.
+    pub passed: bool,
+    /// The `TestReport.v1` as compact JSON.
+    pub report: Option<String>,
 }
 
 /// The commands of one `TestPipeline` node, already checked against the tool policy.
@@ -143,9 +169,9 @@ pub trait Backend: Send + Sync {
     /// Git and `gh` for the project.
     fn vcs(&self) -> &dyn Vcs;
     fn run_agent(&self, job: &AgentJob) -> std::result::Result<AgentResult, Failure>;
-    /// `Ok(true)` when every command passed, `Ok(false)` when a test failed,
-    /// `Err` when the commands could not run.
-    fn run_tests(&self, job: &TestJob) -> std::result::Result<bool, Failure>;
+    /// `passed` when every command passed, not when a test failed, and `Err`
+    /// when the commands could not run.
+    fn run_tests(&self, job: &TestJob) -> std::result::Result<TestResult, Failure>;
     /// A clock that only moves forward, for the runtime budget.
     fn seconds(&self) -> u64 {
         static START: OnceLock<Instant> = OnceLock::new();
@@ -200,7 +226,7 @@ pub struct Finished {
 
 pub enum Outcome {
     Agent(std::result::Result<AgentResult, Failure>),
-    Tests(std::result::Result<bool, Failure>),
+    Tests(std::result::Result<TestResult, Failure>),
     /// Integration merged the worker branches. `true` when the project's `HEAD`
     /// had moved off the base commit.
     Integration(std::result::Result<bool, Failure>),
@@ -277,6 +303,7 @@ pub fn prepare(store: &Store, vcs: &dyn Vcs, task_id: &str, flow_id: &str) -> Re
         let task: Task = store.get(store::TASK, task_id)?;
         let flow = store.flow(flow_id)?;
         let agents = store.agents()?;
+        let policy = store.tool_policy()?;
         if flow::has_errors(&flow::validate(&FlowInput::from_definition(&flow), &agents)) {
             return Err(Error::Validation("flow_invalid"));
         }
@@ -339,6 +366,10 @@ pub fn prepare(store: &Store, vcs: &dyn Vcs, task_id: &str, flow_id: &str) -> Re
             if !provider.enabled || provider.status != ProviderStatus::Available {
                 return Err(Error::Validation("provider_not_checked"));
             }
+            // What the client cannot enforce is refused now, never dropped later.
+            let client = agent::Client::for_provider(&provider.id)
+                .ok_or(Error::Validation("provider_not_runnable"))?;
+            agent::runnable(client, profile, &policy).map_err(Error::Validation)?;
             if !profiles.iter().any(|p| p.id == profile.id) {
                 profiles.push(profile.clone());
             }
@@ -357,7 +388,7 @@ pub fn prepare(store: &Store, vcs: &dyn Vcs, task_id: &str, flow_id: &str) -> Re
             flow,
             profiles,
             budget: store.budget()?,
-            tool_policy: store.tool_policy()?,
+            tool_policy: policy,
             status: RunStatus::Queued,
             totals: RunTotals::default(),
             budget_noticed: false,

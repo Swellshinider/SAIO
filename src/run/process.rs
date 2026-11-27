@@ -1,0 +1,348 @@
+//! Starting programs for the runner. `git`, `gh`, the clients and the test
+//! commands all go through here: found only on the PATH, started directly (no
+//! shell) with an environment the caller spells out, run with a timeout and a
+//! stop signal, and stopped with everything they started.
+
+use std::ffi::{OsStr, OsString};
+use std::fs;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use crate::providers::kill_tree;
+
+/// A path to compare with another: links resolved, no `\\?\` prefix, and on
+/// Windows lower case, because that file system ignores case.
+pub fn normal(path: &Path) -> PathBuf {
+    let resolved = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let text = resolved.to_string_lossy().into_owned();
+    let text = match text.strip_prefix(r"\\?\") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => rest.to_owned(),
+        _ => text,
+    };
+    PathBuf::from(if cfg!(windows) {
+        text.to_lowercase()
+    } else {
+        text
+    })
+}
+
+/// The entries of `path` a program may be taken from or started with:
+/// absolute, and not inside the project (`root_key`, as `normal` makes it).
+pub fn safe_dirs(path: &OsStr, root_key: &Path) -> Vec<PathBuf> {
+    std::env::split_paths(path)
+        .filter(|dir| dir.is_absolute() && !normal(dir).starts_with(root_key))
+        .collect()
+}
+
+/// The `PATH` a child starts with: `path` less the entries that are relative
+/// or inside the project.
+pub fn clean_path(path: &OsStr, root_key: &Path) -> Option<OsString> {
+    std::env::join_paths(safe_dirs(path, root_key)).ok()
+}
+
+pub fn is_program(path: &Path) -> bool {
+    let Ok(meta) = fs::metadata(path) else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.is_file() && meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        meta.is_file()
+    }
+}
+
+/// A program found on the PATH.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Program {
+    pub path: PathBuf,
+    /// A `.cmd` shim (an npm-installed client). Windows starts it through
+    /// `cmd.exe`, whose quoting cannot be trusted with arbitrary text, so only
+    /// plain arguments may be passed to it.
+    pub shim: bool,
+}
+
+/// `name` in `dirs`, in order. A bare name only: a name with a separator, or
+/// that names a folder, is never looked up. On Windows a real `.exe` anywhere
+/// on the PATH wins over a `.cmd` shim.
+pub fn find_program(dirs: &[PathBuf], name: &str) -> Option<Program> {
+    let plain = !name.is_empty()
+        && name != "."
+        && name != ".."
+        && !name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|', '\0']);
+    if !plain {
+        return None;
+    }
+    let find = |file: &str, shim: bool| {
+        dirs.iter()
+            .map(|dir| dir.join(file))
+            .find(|candidate| is_program(candidate))
+            .map(|path| Program { path, shim })
+    };
+    if !cfg!(windows) {
+        return find(name, false);
+    }
+    let lower = name.to_ascii_lowercase();
+    if lower.ends_with(".exe") {
+        return find(name, false);
+    }
+    if lower.ends_with(".cmd") {
+        return find(name, true);
+    }
+    find(&format!("{name}.exe"), false).or_else(|| find(&format!("{name}.cmd"), true))
+}
+
+/// The variables of `names` that the parent has, as a child's environment.
+pub fn inherit(
+    names: &[&str],
+    lookup: &dyn Fn(&str) -> Option<OsString>,
+) -> Vec<(OsString, OsString)> {
+    names
+        .iter()
+        .filter_map(|name| Some(((*name).into(), lookup(name)?)))
+        .collect()
+}
+
+/// Everything about one run of a program.
+pub struct Spec<'a> {
+    pub program: &'a Path,
+    pub args: &'a [OsString],
+    pub dir: &'a Path,
+    /// The whole environment of the child. Nothing else is inherited.
+    pub env: &'a [(OsString, OsString)],
+    /// Written to standard input, which is then closed. Without it, input is null.
+    pub input: Option<&'a str>,
+    /// Standard error goes into the same stream as standard output. Otherwise it is dropped.
+    pub merge_stderr: bool,
+    pub timeout: Duration,
+    /// How long to wait for the output once the program has ended. `None`: the
+    /// time that is left, and at least half a second.
+    pub drain: Option<Duration>,
+    /// Polled while the program runs. A reason stops the program and its tree.
+    pub stop: &'a dyn Fn() -> Option<&'static str>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum End {
+    Exit(Option<i32>),
+    Timeout,
+    Stopped(&'static str),
+    /// It could not be started.
+    NotStarted,
+}
+
+pub struct Ran {
+    pub end: End,
+    /// All the output was read. When a grandchild holds the pipe open, it was not.
+    pub drained: bool,
+}
+
+/// Runs the program. The output arrives in chunks on a reader thread, which
+/// may still be running after this returns if a grandchild holds the pipe, so
+/// `on_chunk` must be safe to call late.
+pub fn run(spec: &Spec, mut on_chunk: impl FnMut(&[u8]) + Send + 'static) -> Ran {
+    let ended = |end| Ran { end, drained: true };
+    if let Some(reason) = (spec.stop)() {
+        return ended(End::Stopped(reason));
+    }
+    // A program that was just installed or updated can be held for a moment by a
+    // scanner or the updater. That is worth a few tries, and nothing else is.
+    let mut tries = 0;
+    let (mut child, mut reader) = loop {
+        match start(spec) {
+            Ok(started) => break started,
+            Err(e) if tries < 20 && transient(&e) && (spec.stop)().is_none() => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Err(_) => return ended(End::NotStarted),
+        }
+    };
+    if let (Some(text), Some(mut stdin)) = (spec.input, child.stdin.take()) {
+        let text = text.to_owned();
+        std::thread::spawn(move || {
+            let _ = stdin.write_all(text.as_bytes());
+        });
+    }
+    let (done, finished) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buffer = [0u8; 16 * 1024];
+        loop {
+            match reader.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(n) => on_chunk(&buffer[..n]),
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => break,
+            }
+        }
+        let _ = done.send(());
+    });
+
+    let deadline = Instant::now() + spec.timeout;
+    let end = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break End::Exit(status.code()),
+            Ok(None) => {}
+            Err(_) => break End::Exit(None),
+        }
+        if let Some(reason) = (spec.stop)() {
+            stop_tree(&mut child);
+            break End::Stopped(reason);
+        }
+        if Instant::now() >= deadline {
+            stop_tree(&mut child);
+            break End::Timeout;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    #[cfg(unix)]
+    kill_group(child.id());
+    let wait = match (end, spec.drain) {
+        (End::Exit(_), Some(drain)) => drain,
+        (End::Exit(_), None) => deadline
+            .saturating_duration_since(Instant::now())
+            .max(Duration::from_millis(500)),
+        // Stopped by force: what is left in the pipe is read, briefly.
+        _ => Duration::from_secs(2),
+    };
+    let drained = finished.recv_timeout(wait).is_ok();
+    Ran { end, drained }
+}
+
+/// Starts the program, with the read end of the pipe its output goes into.
+fn start(spec: &Spec) -> std::io::Result<(std::process::Child, std::io::PipeReader)> {
+    let (reader, writer) = std::io::pipe()?;
+    let mut process = Command::new(spec.program);
+    process
+        .args(spec.args)
+        .current_dir(spec.dir)
+        .env_clear()
+        .envs(spec.env.iter().map(|(k, v)| (k, v)));
+    process.stdin(if spec.input.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    });
+    process.stdout(writer.try_clone()?);
+    process.stderr(if spec.merge_stderr {
+        Stdio::from(writer)
+    } else {
+        drop(writer);
+        Stdio::null()
+    });
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        process.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    #[cfg(unix)]
+    {
+        // Its own process group, so the whole tree can be stopped.
+        use std::os::unix::process::CommandExt;
+        process.process_group(0);
+    }
+    let child = process.spawn()?;
+    // Our copies of the write end go with the command, or the reader never sees the end.
+    drop(process);
+    Ok((child, reader))
+}
+
+/// A failure to start that passes: the program is busy (an update writes it, `ETXTBSY`) or
+/// a scanner holds it (Windows `ERROR_SHARING_VIOLATION`).
+fn transient(error: &std::io::Error) -> bool {
+    error.kind() == std::io::ErrorKind::ExecutableFileBusy
+        || (cfg!(windows) && error.raw_os_error() == Some(32))
+}
+
+/// Stops the child and everything it started.
+fn stop_tree(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    kill_group(child.id());
+    // On Windows this is `taskkill /T`, which needs the child still alive.
+    kill_tree(child);
+}
+
+/// Kills the child's process group: its own, because it was made the leader.
+/// Also reaps what a client that exited left behind. A group that is already
+/// gone is not an error.
+#[cfg(unix)]
+fn kill_group(pid: u32) {
+    let kill = ["/bin/kill", "/usr/bin/kill"]
+        .into_iter()
+        .map(Path::new)
+        .find(|path| path.exists());
+    if let Some(kill) = kill {
+        let _ = Command::new(kill)
+            .args(["-9", "--"])
+            .arg(format!("-{pid}"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::project::tests::Scratch;
+
+    #[test]
+    fn a_program_is_found_only_in_the_dirs_given_and_by_a_bare_name() {
+        let dir = Scratch::new("find");
+        let name = if cfg!(windows) { "tool.exe" } else { "tool" };
+        fs::write(dir.0.join(name), "x").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut mode = fs::metadata(dir.0.join(name)).unwrap().permissions();
+            mode.set_mode(0o755);
+            fs::set_permissions(dir.0.join(name), mode).unwrap();
+        }
+        let dirs = vec![dir.0.clone()];
+        let found = find_program(&dirs, "tool").unwrap();
+        assert_eq!(found.path, dir.0.join(name));
+        assert!(!found.shim);
+        for odd in [
+            "", ".", "..", "../tool", "a/tool", "a\\tool", "tool:x", "t*",
+        ] {
+            assert!(find_program(&dirs, odd).is_none(), "{odd:?}");
+        }
+        assert!(find_program(&[], "tool").is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_real_executable_wins_over_a_shim_even_in_a_later_dir() {
+        let (first, second) = (Scratch::new("shim-a"), Scratch::new("shim-b"));
+        fs::write(first.0.join("tool.cmd"), "x").unwrap();
+        fs::write(second.0.join("tool.exe"), "x").unwrap();
+        let dirs = vec![first.0.clone(), second.0.clone()];
+        let found = find_program(&dirs, "tool").unwrap();
+        assert_eq!(found.path, second.0.join("tool.exe"));
+        let only = find_program(&dirs[..1], "tool").unwrap();
+        assert!(only.shim);
+    }
+
+    #[test]
+    fn the_path_loses_relative_and_project_entries() {
+        let (root, other) = (Scratch::new("path-root"), Scratch::new("path-other"));
+        let inside = root.0.join("bin");
+        fs::create_dir_all(&inside).unwrap();
+        let path = std::env::join_paths([
+            PathBuf::from("relative"),
+            inside,
+            other.0.clone(),
+            root.0.clone(),
+        ])
+        .unwrap();
+        let dirs = safe_dirs(&path, &normal(&root.0));
+        assert_eq!(dirs, vec![other.0.clone()]);
+    }
+}

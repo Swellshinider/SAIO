@@ -1,0 +1,1333 @@
+//! The real backend, against a fake client: a tiny program, compiled once, that
+//! is put on a temporary PATH under the client's name. It reads standard input,
+//! prints what a scenario says, and exits, so the real process path (stdin,
+//! streamed output, redaction on disk, timeout and stop with a child tree) runs
+//! on every platform. Nothing here needs a provider, an account or a network.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::OnceLock;
+use std::sync::atomic::AtomicBool;
+
+use serde_json::json;
+
+use super::*;
+use crate::model::*;
+use crate::project::tests::Scratch;
+use crate::run::{Command as RunCommand, Runner, prepare};
+use crate::store::Store;
+use crate::store::tests::{agent_input, memory};
+
+/// What the fake client does, line by line, for each call (sections are
+/// separated by `---`): `stdin`, `argv`, `env` and `cwd` write what it saw to
+/// files next to it, `say` and `raw` print, `err` writes to standard error,
+/// `hex` writes bytes, `flood <lines> <width>` prints a lot, `write <file> <text>`
+/// creates a file in its working directory, `child` starts a process that
+/// outlives it, `sleep <ms>`, `hang` and `exit <code>`.
+const FAKE: &str = r#"
+use std::io::{Read, Write};
+use std::process::Stdio;
+
+fn main() {
+    let exe = std::env::current_exe().unwrap();
+    let dir = exe.parent().unwrap().to_path_buf();
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("__sleep") {
+        for _ in 0..1200 {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        return;
+    }
+    let calls = dir.join("calls.txt");
+    let n: usize = std::fs::read_to_string(&calls)
+        .ok()
+        .and_then(|t| t.trim().parse().ok())
+        .unwrap_or(0);
+    std::fs::write(&calls, (n + 1).to_string()).unwrap();
+    let scenario = std::fs::read_to_string(dir.join("scenario.txt")).unwrap_or_default();
+    let sections: Vec<&str> = scenario.split("\n---\n").collect();
+    let section = sections[n.min(sections.len() - 1)];
+    let stdout = std::io::stdout();
+    let mut out = stdout.lock();
+    for line in section.lines() {
+        let (word, rest) = line.split_once(' ').unwrap_or((line, ""));
+        match word {
+            "stdin" => {
+                let mut text = Vec::new();
+                let _ = std::io::stdin().read_to_end(&mut text);
+                std::fs::write(dir.join(format!("stdin-{n}.txt")), text).unwrap();
+            }
+            "argv" => std::fs::write(dir.join(format!("argv-{n}.txt")), args[1..].join("\n")).unwrap(),
+            "env" => {
+                let names: Vec<String> = std::env::vars_os()
+                    .map(|(k, _)| k.to_string_lossy().into_owned())
+                    .collect();
+                std::fs::write(dir.join(format!("env-{n}.txt")), names.join("\n")).unwrap();
+            }
+            "cwd" => {
+                let cwd = std::env::current_dir().unwrap();
+                std::fs::write(dir.join(format!("cwd-{n}.txt")), cwd.to_string_lossy().as_bytes()).unwrap();
+            }
+            "say" => {
+                writeln!(out, "{rest}").unwrap();
+                out.flush().unwrap();
+            }
+            "raw" => {
+                write!(out, "{rest}").unwrap();
+                out.flush().unwrap();
+            }
+            "err" => eprintln!("{rest}"),
+            "hex" => {
+                let bytes: Vec<u8> = rest
+                    .split_whitespace()
+                    .map(|h| u8::from_str_radix(h, 16).unwrap())
+                    .collect();
+                out.write_all(&bytes).unwrap();
+                out.flush().unwrap();
+            }
+            "flood" => {
+                let mut it = rest.split_whitespace();
+                let lines: usize = it.next().unwrap().parse().unwrap();
+                let width: usize = it.next().unwrap().parse().unwrap();
+                let text = "x".repeat(width);
+                for _ in 0..lines {
+                    writeln!(out, "{text}").unwrap();
+                }
+                out.flush().unwrap();
+            }
+            "write" => {
+                let (file, text) = rest.split_once(' ').unwrap_or((rest, ""));
+                std::fs::write(file, text).unwrap();
+            }
+            "child" => {
+                let child = std::process::Command::new(&exe)
+                    .arg("__sleep")
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .unwrap();
+                std::fs::write(dir.join("child.pid"), child.id().to_string()).unwrap();
+            }
+            "sleep" => std::thread::sleep(std::time::Duration::from_millis(rest.trim().parse().unwrap())),
+            "hang" => loop {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            },
+            "exit" => std::process::exit(rest.trim().parse().unwrap_or(0)),
+            _ => {}
+        }
+    }
+}
+"#;
+
+/// The fake client, compiled once and kept in a folder named for its source, so
+/// every test process (and every later run) shares it.
+fn fake_exe() -> &'static Path {
+    static EXE: OnceLock<PathBuf> = OnceLock::new();
+    EXE.get_or_init(|| {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        FAKE.hash(&mut hasher);
+        let dir = std::env::temp_dir().join(format!("saio-fake-client-{:x}", hasher.finish()));
+        let name = if cfg!(windows) { "fake.exe" } else { "fake" };
+        let exe = dir.join(name);
+        if exe.is_file() {
+            return exe;
+        }
+        fs::create_dir_all(&dir).unwrap();
+        let source = dir.join(format!("fake-{}.rs", std::process::id()));
+        let partial = dir.join(format!("partial-{}-{name}", std::process::id()));
+        fs::write(&source, FAKE).unwrap();
+        // `cargo test` sets CARGO, and rustc is beside it.
+        let cargo = std::env::var_os("CARGO").map(PathBuf::from);
+        let rustc = cargo.map_or_else(|| "rustc".into(), |c| c.with_file_name("rustc"));
+        let built = Command::new(rustc)
+            .args(["--edition", "2021", "-C", "opt-level=0", "-o"])
+            .arg(&partial)
+            .arg(&source)
+            .output()
+            .expect("rustc runs");
+        assert!(
+            built.status.success(),
+            "{}",
+            String::from_utf8_lossy(&built.stderr)
+        );
+        // Another test process may have won the race, which is fine.
+        let _ = fs::rename(&partial, &exe);
+        let _ = fs::remove_file(&source);
+        let _ = fs::remove_file(&partial);
+        assert!(exe.is_file());
+        exe
+    })
+}
+
+/// Puts the fake client at `to`, as a hard link when it can. A file that was just
+/// written and is run at once can fail to start on Linux (`text file busy`) when
+/// another test forks in between, and a link writes nothing.
+fn put_fake(to: &Path) {
+    // A scanner can hold a new file for a moment, so this tries again for a while.
+    eventually("the fake client is in place", || {
+        fs::hard_link(fake_exe(), to).is_ok() || fs::copy(fake_exe(), to).is_ok()
+    });
+}
+
+/// A project, a PATH folder holding the fake client, and the backend over them.
+struct Fx {
+    root: Scratch,
+    bin: Scratch,
+    work: PathBuf,
+    backend: RealBackend,
+}
+
+impl Fx {
+    /// `program` is the name the fake answers to, `scenario` what it does.
+    fn new(program: &str, scenario: &str) -> Self {
+        let (root, bin) = (Scratch::new("agent-root"), Scratch::new("agent-bin"));
+        let name = if cfg!(windows) {
+            format!("{program}.exe")
+        } else {
+            program.to_owned()
+        };
+        put_fake(&bin.0.join(name));
+        fs::write(bin.0.join("scenario.txt"), scenario).unwrap();
+        let work = root.0.join(".saio/worktrees/run-1/a-0");
+        fs::create_dir_all(&work).unwrap();
+        let backend = RealBackend::new(&root.0).with_path(bin.0.clone().into_os_string());
+        Self {
+            root,
+            bin,
+            work,
+            backend,
+        }
+    }
+
+    fn claude(scenario: &str) -> Self {
+        Self::new("claude", scenario)
+    }
+
+    fn job(&self, profile: AgentProfile) -> AgentJob {
+        AgentJob {
+            run_id: "run-1".into(),
+            node_id: "a".into(),
+            instance: 0,
+            round: 1,
+            profile,
+            policy: ToolPolicy::default(),
+            prompt: "PROMPT-CANARY-123 do the thing".into(),
+            budget_left_usd: Some(2.5),
+            workdir: self.work.clone(),
+            timeout_seconds: 60,
+            cancel: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    fn saw(&self, name: &str) -> String {
+        fs::read_to_string(self.bin.0.join(name)).unwrap_or_default()
+    }
+
+    fn log(&self) -> String {
+        let path = self.root.0.join(".saio/runs/run-1/a-0-1.jsonl");
+        fs::read_to_string(path).unwrap_or_default()
+    }
+}
+
+fn profile(role: &str, edit: impl FnOnce(&mut crate::model::AgentInput)) -> AgentProfile {
+    let mut input = agent_input("Tester", role);
+    edit(&mut input);
+    memory().create_agent(input).unwrap()
+}
+
+/// A Claude Code profile that only reads, with the free-form schema.
+fn reader() -> AgentProfile {
+    profile("worker", |_| {})
+}
+
+fn with_schema(schema: &str) -> AgentProfile {
+    profile("worker", |i| i.output_schema = schema.into())
+}
+
+fn codex_profile(edit: impl FnOnce(&mut crate::model::AgentInput)) -> AgentProfile {
+    profile("worker", |i| {
+        i.model_policy.provider = "codex".into();
+        i.model_policy.model = "default".into();
+        edit(i)
+    })
+}
+
+/// A policy with nothing to deny, which Codex needs because it can express none of it.
+fn open_policy() -> ToolPolicy {
+    ToolPolicy {
+        denied_paths: vec![],
+        denied_commands: vec![],
+        ..ToolPolicy::default()
+    }
+}
+
+fn worker_report(summary: &str) -> String {
+    json!({"version": "WorkerReport.v1", "summary": summary, "changed_paths": ["a.txt"], "notes": ""})
+        .to_string()
+}
+
+fn review_report(verdict: &str) -> String {
+    json!({"version": "ReviewReport.v1", "verdict": verdict, "findings": []}).to_string()
+}
+
+/// A Claude Code `result` event.
+fn claude_result(text: &str) -> String {
+    let event = json!({
+        "type": "result", "subtype": "success", "is_error": false, "result": text,
+        "total_cost_usd": 0.25,
+        "usage": {"input_tokens": 10, "output_tokens": 5,
+                  "cache_creation_input_tokens": 1, "cache_read_input_tokens": 1000},
+    });
+    format!("say {event}")
+}
+
+fn codex_result(text: &str) -> String {
+    let message =
+        json!({"type": "item.completed", "item": {"type": "agent_message", "text": text}});
+    let done = json!({"type": "turn.completed",
+        "usage": {"input_tokens": 100, "cached_input_tokens": 50, "output_tokens": 20}});
+    format!("say {message}\nsay {done}")
+}
+
+fn eventually(what: &str, done: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !done() {
+        assert!(Instant::now() < deadline, "never held: {what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn pid_alive(pid: u32) -> bool {
+    if cfg!(windows) {
+        let out = Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).contains(&format!("\"{pid}\""))
+    } else if Path::new("/proc").exists() {
+        // A zombie is gone for our purposes: it only waits for its parent to reap it.
+        match fs::read_to_string(format!("/proc/{pid}/stat")) {
+            Ok(stat) => !stat
+                .rsplit(')')
+                .next()
+                .unwrap_or("")
+                .trim_start()
+                .starts_with('Z'),
+            Err(_) => false,
+        }
+    } else {
+        Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+}
+
+// ---- Running a client -------------------------------------------------------------------
+
+#[test]
+fn a_client_runs_in_the_worktree_and_the_prompt_is_on_stdin_only() {
+    let report = worker_report("Did it");
+    let fx = Fx::claude(&format!(
+        "stdin\nargv\ncwd\nsay {{\"type\":\"system\",\"subtype\":\"init\"}}\n{}\nexit 0",
+        claude_result(&report)
+    ));
+    let mut profile = with_schema("WorkerReport.v1");
+    profile.model_policy.model = "sonnet".into();
+    let result = fx.backend.run_agent(&fx.job(profile)).unwrap();
+
+    assert!(fx.saw("stdin-0.txt").contains("PROMPT-CANARY-123"));
+    let argv = fx.saw("argv-0.txt");
+    assert!(!argv.contains("PROMPT-CANARY"), "{argv}");
+    assert!(!argv.contains("do the thing"), "{argv}");
+    assert!(argv.lines().any(|a| a == "stream-json"));
+    assert_eq!(
+        normal(Path::new(fx.saw("cwd-0.txt").trim())),
+        normal(&fx.work)
+    );
+    // Cost and tokens are what the client reported. Cache reads are not counted.
+    assert_eq!(result.cost_usd, Some(0.25));
+    assert_eq!(result.tokens, Some(16));
+    assert_eq!(result.verdict, None);
+    let stored = result.report.unwrap();
+    assert!(stored.contains("Did it") && !stored.contains('\n'));
+    // The log has what the client printed, one JSON value per line.
+    let log = fx.log();
+    assert_eq!(log.lines().count(), 2, "{log}");
+    assert!(
+        log.lines()
+            .all(|l| serde_json::from_str::<serde_json::Value>(l).is_ok())
+    );
+    // And the files the client was told to read are SAIO's, next to the log.
+    let settings =
+        fs::read_to_string(fx.root.0.join(".saio/runs/run-1/a-0-1.claude.json")).unwrap();
+    assert!(settings.contains("\"permissions\""));
+}
+
+#[test]
+fn a_review_report_sets_the_verdict() {
+    let fx = Fx::claude(&format!(
+        "{}\nexit 0",
+        claude_result(&review_report("changes_requested"))
+    ));
+    let profile = profile("reviewer", |i| i.output_schema = "ReviewReport.v1".into());
+    let result = fx.backend.run_agent(&fx.job(profile)).unwrap();
+    assert_eq!(result.verdict, Some(Verdict::ChangesRequested));
+}
+
+#[test]
+fn structured_output_from_the_client_is_the_report() {
+    let event = json!({"type": "result", "subtype": "success", "is_error": false,
+        "result": "", "structured_output": serde_json::from_str::<serde_json::Value>(&worker_report("S")).unwrap(),
+        "total_cost_usd": 0.1, "usage": {"input_tokens": 1, "output_tokens": 1}});
+    let fx = Fx::claude(&format!("say {event}\nexit 0"));
+    let result = fx
+        .backend
+        .run_agent(&fx.job(with_schema("WorkerReport.v1")))
+        .unwrap();
+    assert!(result.report.unwrap().contains("\"summary\":\"S\""));
+}
+
+#[test]
+fn a_free_form_profile_keeps_the_final_message_as_text() {
+    let fx = Fx::claude(&format!(
+        "{}\nexit 0",
+        claude_result("All done. Nothing to report.")
+    ));
+    let result = fx.backend.run_agent(&fx.job(reader())).unwrap();
+    assert_eq!(
+        result.report.as_deref(),
+        Some("All done. Nothing to report.")
+    );
+    assert_eq!(result.verdict, None);
+}
+
+#[test]
+fn a_report_that_does_not_fit_fails_the_node_with_invalid_report() {
+    let wrong_version = worker_report("x").replace("WorkerReport.v1", "WorkerReport.v2");
+    let extra = worker_report("x").replace('}', ",\"extra\":1}");
+    for text in [
+        "not json at all",
+        wrong_version.as_str(),
+        extra.as_str(),
+        "{}",
+    ] {
+        let fx = Fx::claude(&format!("{}\nexit 0", claude_result(text)));
+        let result = fx
+            .backend
+            .run_agent(&fx.job(with_schema("WorkerReport.v1")));
+        assert_eq!(result.unwrap_err(), "invalid_report", "{text}");
+    }
+    // No final message at all is the same.
+    let fx =
+        Fx::claude("say {\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false}\nexit 0");
+    let result = fx
+        .backend
+        .run_agent(&fx.job(with_schema("WorkerReport.v1")));
+    assert_eq!(result.unwrap_err(), "invalid_report");
+    // A reviewer that is not asked for a review report cannot gate the run.
+    let fx = Fx::claude(&format!("{}\nexit 0", claude_result("approved")));
+    let result = fx.backend.run_agent(&fx.job(profile("reviewer", |_| {})));
+    assert_eq!(result.unwrap_err(), "invalid_report");
+    assert_eq!(fx.saw("calls.txt"), "", "the client was not even started");
+}
+
+#[test]
+fn a_client_that_fails_is_client_failed() {
+    for scenario in [
+        "exit 3".to_owned(),
+        // `is_error` with the subtype `success`, as an expired sign-in answers.
+        "say {\"type\":\"result\",\"subtype\":\"success\",\"is_error\":true,\"result\":\"Not logged in\"}\nexit 1".to_owned(),
+        // Exit 0 without ever saying it finished.
+        "say {\"type\":\"system\"}\nexit 0".to_owned(),
+        format!("{}\nexit 2", claude_result("fine")),
+    ] {
+        let fx = Fx::claude(&scenario);
+        let result = fx.backend.run_agent(&fx.job(reader()));
+        assert_eq!(result.unwrap_err(), "client_failed", "{scenario}");
+    }
+}
+
+#[test]
+fn the_client_budget_cap_is_its_own_failure() {
+    let fx = Fx::claude(
+        "say {\"type\":\"result\",\"subtype\":\"error_max_budget_usd\",\"is_error\":true}\nexit 1",
+    );
+    let result = fx.backend.run_agent(&fx.job(reader()));
+    assert_eq!(result.unwrap_err(), "budget_exceeded");
+}
+
+#[test]
+fn codex_is_started_with_its_own_flags_and_read() {
+    let report = worker_report("Codex did it");
+    let fx = Fx::new(
+        "codex",
+        &format!("stdin\nargv\n{}\nexit 0", codex_result(&report)),
+    );
+    let mut job = fx.job(codex_profile(|i| {
+        i.output_schema = "WorkerReport.v1".into()
+    }));
+    job.policy = open_policy();
+    let result = fx.backend.run_agent(&job).unwrap();
+    assert!(fx.saw("stdin-0.txt").contains("PROMPT-CANARY-123"));
+    let argv = fx.saw("argv-0.txt");
+    assert!(argv.lines().next() == Some("exec"));
+    assert!(argv.lines().any(|a| a == "--output-schema"));
+    assert!(!argv.contains("PROMPT-CANARY"));
+    // Input and output tokens. Cached input is part of the input.
+    assert_eq!((result.tokens, result.cost_usd), (Some(120), None));
+    assert!(result.report.unwrap().contains("Codex did it"));
+    let schema = fs::read_to_string(fx.root.0.join(".saio/runs/run-1/a-0-1.schema.json")).unwrap();
+    assert!(schema.contains("WorkerReport.v1"));
+    // A retry of the connection is not a failure. A failed turn is.
+    let fx = Fx::new(
+        "codex",
+        "say {\"type\":\"error\",\"message\":\"Reconnecting... 1/5\"}\nsay {\"type\":\"turn.failed\",\"error\":{\"message\":\"x\"}}\nexit 1",
+    );
+    let mut job = fx.job(codex_profile(|_| {}));
+    job.policy = open_policy();
+    assert_eq!(fx.backend.run_agent(&job).unwrap_err(), "client_failed");
+}
+
+#[test]
+fn what_the_client_cannot_enforce_is_not_started_at_all() {
+    let fx = Fx::claude("stdin\nexit 0");
+    let secrets = profile("worker", |i| i.permissions.secrets = SecretsMode::Selected);
+    assert_eq!(
+        fx.backend.run_agent(&fx.job(secrets)).unwrap_err(),
+        "permission_not_enforceable"
+    );
+    // Codex cannot express the default policy's denied paths.
+    let fx = Fx::new("codex", "stdin\nexit 0");
+    let result = fx.backend.run_agent(&fx.job(codex_profile(|_| {})));
+    assert_eq!(result.unwrap_err(), "permission_not_enforceable");
+    assert_eq!(fx.saw("calls.txt"), "");
+}
+
+#[test]
+fn the_environment_is_the_allowlist_and_nothing_else() {
+    let fx = Fx::claude(&format!("env\n{}\nexit 0", claude_result("ok")));
+    fx.backend.run_agent(&fx.job(reader())).unwrap();
+    let names: Vec<String> = fx.saw("env-0.txt").lines().map(str::to_owned).collect();
+    assert!(!names.is_empty());
+    let allowed: Vec<String> = INHERIT
+        .iter()
+        .chain(INHERIT_CLAUDE)
+        .chain(&["PATH", "NoDefaultCurrentDirectoryInExePath", "NO_COLOR"])
+        .map(|n| n.to_ascii_lowercase())
+        .collect();
+    for name in &names {
+        assert!(
+            allowed.contains(&name.to_ascii_lowercase()),
+            "{name} is not on the allowlist"
+        );
+    }
+    for banned in [
+        "GH_TOKEN",
+        "GITHUB_TOKEN",
+        "ANTHROPIC_API_KEY",
+        "OPENAI_API_KEY",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "NODE_OPTIONS",
+        "SSH_AUTH_SOCK",
+    ] {
+        assert!(
+            !names.iter().any(|n| n.eq_ignore_ascii_case(banned)),
+            "{banned}"
+        );
+    }
+    assert!(
+        !names
+            .iter()
+            .any(|n| n.to_ascii_uppercase().starts_with("GIT_"))
+    );
+}
+
+#[test]
+fn the_environment_builder_drops_what_is_not_listed() {
+    let parent = [
+        ("HOME", "/home/me"),
+        ("GH_TOKEN", "ghp_canary"),
+        ("GITHUB_TOKEN", "canary"),
+        ("ANTHROPIC_API_KEY", "sk-ant-canary"),
+        ("OPENAI_API_KEY", "sk-canary"),
+        ("GIT_CONFIG_COUNT", "1"),
+        ("GIT_SSH_COMMAND", "evil"),
+        ("NODE_OPTIONS", "--require evil.js"),
+        ("LD_PRELOAD", "evil.so"),
+        ("SAIO_CANARY_SECRET", "canary"),
+        ("CLAUDE_CONFIG_DIR", "/home/me/.claude"),
+        ("CODEX_HOME", "/home/me/.codex"),
+        ("HTTPS_PROXY", "http://user:proxy-password@proxy:3128"),
+    ];
+    let lookup = |name: &str| {
+        parent
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, v)| OsString::from(v))
+    };
+    let names = |env: Vec<(OsString, OsString)>| -> Vec<String> {
+        env.into_iter()
+            .map(|(n, _)| n.to_string_lossy().into_owned())
+            .collect()
+    };
+    let claude = names(child_env(
+        &lookup,
+        Some("/usr/bin".into()),
+        Some(Client::ClaudeCode),
+    ));
+    assert!(claude.contains(&"CLAUDE_CONFIG_DIR".to_owned()));
+    assert!(!claude.contains(&"CODEX_HOME".to_owned()));
+    let codex = names(child_env(&lookup, None, Some(Client::Codex)));
+    assert!(codex.contains(&"CODEX_HOME".to_owned()));
+    assert!(!codex.contains(&"CLAUDE_CONFIG_DIR".to_owned()));
+    assert!(
+        !codex.contains(&"PATH".to_owned()),
+        "no PATH when there is none"
+    );
+    let plain = names(child_env(&lookup, None, None));
+    for kept in [
+        "HOME",
+        "HTTPS_PROXY",
+        "NO_COLOR",
+        "NoDefaultCurrentDirectoryInExePath",
+    ] {
+        assert!(plain.contains(&kept.to_owned()), "{kept}");
+    }
+    for dropped in [
+        "GH_TOKEN",
+        "GITHUB_TOKEN",
+        "ANTHROPIC_API_KEY",
+        "OPENAI_API_KEY",
+        "GIT_CONFIG_COUNT",
+        "GIT_SSH_COMMAND",
+        "NODE_OPTIONS",
+        "LD_PRELOAD",
+        "SAIO_CANARY_SECRET",
+        "CLAUDE_CONFIG_DIR",
+        "CODEX_HOME",
+    ] {
+        assert!(!plain.contains(&dropped.to_owned()), "{dropped}");
+    }
+    // A proxy address with a password is a value the log must never hold.
+    let env = child_env(&lookup, None, None);
+    assert_eq!(
+        secret_values(&env),
+        vec!["http://user:proxy-password@proxy:3128".to_owned()]
+    );
+}
+
+#[test]
+fn nothing_secret_looking_reaches_the_log_or_the_stored_report() {
+    let secret_report = json!({"version": "WorkerReport.v1", "changed_paths": [],
+        "summary": "key sk-ant-api03-CanaryCanaryCanary1234 and password=hunter2hunter2",
+        "notes": "Authorization: Bearer canarycanarycanary"})
+    .to_string();
+    let fx = Fx::claude(&format!(
+        "say {{\"type\":\"assistant\",\"message\":{{\"content\":[{{\"type\":\"text\",\"text\":\"token=abcdef1234567890 and ghp_abcdefghijklmnopqrstuvwxyz0123456789\"}}]}}}}\n\
+         say {{\"api_key\":\"sk-ant-api03-CanaryCanaryCanary1234\"}}\n\
+         say plain text with Authorization: Bearer canarycanarycanary in it\n\
+         err stderr says password: hunter2hunter2\n\
+         {}\nexit 0",
+        claude_result(&secret_report)
+    ));
+    let result = fx
+        .backend
+        .run_agent(&fx.job(with_schema("WorkerReport.v1")))
+        .unwrap();
+    let log = fx.log();
+    for canary in [
+        "CanaryCanaryCanary1234",
+        "hunter2hunter2",
+        "canarycanarycanary",
+        "abcdef1234567890",
+        "abcdefghijklmnopqrstuvwxyz0123456789",
+    ] {
+        assert!(!log.contains(canary), "{canary} is in the log: {log}");
+        assert!(
+            !result.report.as_ref().unwrap().contains(canary),
+            "{canary}"
+        );
+    }
+    assert!(log.contains("[redacted]"));
+    // Still one JSON value per line, with the lines that are not JSON wrapped.
+    assert!(
+        log.lines()
+            .all(|l| serde_json::from_str::<serde_json::Value>(l).is_ok()),
+        "{log}"
+    );
+    assert!(log.contains("\"saio\":\"text\""));
+    // And the cost is still read, because events are read before they are redacted.
+    assert_eq!(result.cost_usd, Some(0.25));
+}
+
+#[test]
+fn partial_lines_invalid_utf8_and_huge_lines_are_survived() {
+    let report = worker_report("end");
+    let result_event = claude_result(&report).replacen("say ", "", 1);
+    // The result is the last line and has no line break; before it, bytes that are
+    // not UTF-8 and one line of three million characters.
+    let fx = Fx::claude(&format!(
+        "hex ff fe 41 0a\nflood 1 3000000\nflood 3 100\nraw {result_event}"
+    ));
+    let result = fx
+        .backend
+        .run_agent(&fx.job(with_schema("WorkerReport.v1")))
+        .unwrap();
+    assert!(result.report.unwrap().contains("end"));
+    let log = fx.log();
+    assert!(log.len() < 100_000, "{} bytes", log.len());
+    assert!(log.contains("\"cut\":true"));
+    assert!(log.contains('\u{fffd}'));
+}
+
+#[test]
+fn a_client_that_never_reads_its_input_is_not_waited_on() {
+    // A prompt far larger than a pipe, and a client that exits at once.
+    let fx = Fx::claude(&format!("{}\nexit 0", claude_result("ok")));
+    let mut job = fx.job(reader());
+    job.prompt = "p".repeat(4 * 1024 * 1024);
+    assert!(fx.backend.run_agent(&job).is_ok());
+}
+
+#[test]
+fn a_client_that_hangs_is_stopped_at_the_timeout() {
+    let fx = Fx::claude("hang");
+    let mut job = fx.job(reader());
+    job.timeout_seconds = 1;
+    let started = Instant::now();
+    assert_eq!(fx.backend.run_agent(&job).unwrap_err(), "timeout");
+    assert!(started.elapsed() < Duration::from_secs(30));
+}
+
+#[test]
+fn a_stop_ends_the_client_and_everything_it_started() {
+    let fx = Fx::claude("child\nsay {\"type\":\"system\"}\nhang");
+    let job = fx.job(reader());
+    let cancel = job.cancel.clone();
+    let backend = Arc::new(fx.backend);
+    let runner = {
+        let backend = backend.clone();
+        std::thread::spawn(move || backend.run_agent(&job))
+    };
+    let pid_file = fx.bin.0.join("child.pid");
+    eventually("the client started its child", || {
+        assert!(!runner.is_finished(), "the client ended early");
+        fs::read_to_string(&pid_file).is_ok_and(|t| t.trim().parse::<u32>().is_ok())
+    });
+    let pid: u32 = fs::read_to_string(&pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(pid_alive(pid));
+    cancel.store(true, Ordering::SeqCst);
+    assert_eq!(runner.join().unwrap().unwrap_err(), "cancelled");
+    eventually("the child is gone", || !pid_alive(pid));
+}
+
+#[test]
+fn a_stop_that_came_first_starts_nothing() {
+    let fx = Fx::claude("stdin\nexit 0");
+    let job = fx.job(reader());
+    job.cancel.store(true, Ordering::SeqCst);
+    assert_eq!(fx.backend.run_agent(&job).unwrap_err(), "cancelled");
+    assert_eq!(fx.saw("calls.txt"), "");
+}
+
+#[test]
+fn the_profile_limits_stop_a_client_that_goes_on_calling_tools() {
+    let tool =
+        r#"say {"type":"assistant","message":{"content":[{"type":"tool_use","name":"Read"}]}}"#;
+    let fx = Fx::claude(&format!("{tool}\n{tool}\n{tool}\n{tool}\nhang"));
+    let mut profile = reader();
+    profile.limits.max_tool_calls = 2;
+    let started = Instant::now();
+    assert_eq!(
+        fx.backend.run_agent(&fx.job(profile)).unwrap_err(),
+        "limit_exceeded"
+    );
+    assert!(started.elapsed() < Duration::from_secs(30));
+}
+
+#[test]
+fn a_client_planted_in_the_project_is_never_used() {
+    let fx = Fx::claude("stdin\nexit 0");
+    // The PATH names a folder inside the project, and a relative one.
+    let inside = fx.root.0.join("tools");
+    fs::create_dir_all(&inside).unwrap();
+    let name = if cfg!(windows) {
+        "claude.exe"
+    } else {
+        "claude"
+    };
+    put_fake(&inside.join(name));
+    let path = std::env::join_paths([inside, PathBuf::from("tools")]).unwrap();
+    let backend = RealBackend::new(&fx.root.0).with_path(path);
+    assert_eq!(
+        backend.run_agent(&fx.job(reader())).unwrap_err(),
+        "client_missing"
+    );
+    assert_eq!(fx.saw("calls.txt"), "");
+}
+
+#[test]
+fn a_link_where_the_logs_go_is_refused() {
+    let fx = Fx::claude("stdin\nexit 0");
+    let elsewhere = Scratch::new("agent-elsewhere");
+    let runs = fx.root.0.join(".saio/runs");
+    #[cfg(unix)]
+    let linked = std::os::unix::fs::symlink(&elsewhere.0, &runs).is_ok();
+    #[cfg(windows)]
+    let linked = std::os::windows::fs::symlink_dir(&elsewhere.0, &runs).is_ok();
+    if !linked {
+        return; // this account may not make links
+    }
+    assert_eq!(
+        fx.backend.run_agent(&fx.job(reader())).unwrap_err(),
+        "log_failed"
+    );
+    assert_eq!(fs::read_dir(&elsewhere.0).unwrap().count(), 0);
+    assert_eq!(fx.saw("calls.txt"), "");
+}
+
+#[test]
+fn a_log_is_never_written_through_a_link_planted_at_its_name() {
+    let fx = Fx::claude(&format!("{}\nexit 0", claude_result("ok")));
+    let target = Scratch::new("agent-target");
+    let secret = target.0.join("precious.txt");
+    fs::write(&secret, "keep").unwrap();
+    let dir = fx.root.0.join(".saio/runs/run-1");
+    fs::create_dir_all(&dir).unwrap();
+    let log = dir.join("a-0-1.jsonl");
+    #[cfg(unix)]
+    let linked = std::os::unix::fs::symlink(&secret, &log).is_ok();
+    #[cfg(windows)]
+    let linked = std::os::windows::fs::symlink_file(&secret, &log).is_ok();
+    if !linked {
+        return;
+    }
+    // A link at the file's name is not followed: the start fails, the file is untouched.
+    assert!(fx.backend.run_agent(&fx.job(reader())).is_err());
+    assert_eq!(fs::read_to_string(&secret).unwrap(), "keep");
+}
+
+#[test]
+fn a_log_left_by_an_earlier_start_of_the_same_number_is_replaced() {
+    let fx = Fx::claude(&format!("{}\nexit 0", claude_result("ok")));
+    let dir = fx.root.0.join(".saio/runs/run-1");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("a-0-1.jsonl"), "old\n").unwrap();
+    fx.backend.run_agent(&fx.job(reader())).unwrap();
+    assert!(!fx.log().contains("old"));
+}
+
+#[test]
+fn a_worktree_outside_the_layout_is_refused() {
+    let fx = Fx::claude("stdin\nexit 0");
+    let mut job = fx.job(reader());
+    job.workdir = fx.root.0.clone();
+    assert_eq!(fx.backend.run_agent(&job).unwrap_err(), "worktree_failed");
+    let mut job = fx.job(reader());
+    job.run_id = "other".into();
+    assert_eq!(fx.backend.run_agent(&job).unwrap_err(), "worktree_failed");
+    for bad in ["../x", "a b", "A", "a&b"] {
+        let mut job = fx.job(reader());
+        job.node_id = bad.into();
+        assert_eq!(
+            fx.backend.run_agent(&job).unwrap_err(),
+            "client_unsafe",
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn a_model_name_with_shell_syntax_never_reaches_a_client() {
+    let fx = Fx::claude("stdin\nexit 0");
+    for model in [
+        "x&calc",
+        "x\"y",
+        "%PATH%",
+        "a^b",
+        "a\nb",
+        "a|b",
+        "a b",
+        "a;b",
+        "$(x)",
+        "`x`",
+        "",
+        "a>b",
+        "x'y",
+        "..\\x",
+        &"m".repeat(65),
+    ] {
+        let mut profile = reader();
+        profile.model_policy.model = model.into();
+        let result = fx.backend.run_agent(&fx.job(profile));
+        assert_eq!(result.unwrap_err(), "client_unsafe", "{model:?}");
+        assert!(!agent::safe_model(model), "{model:?}");
+    }
+    assert_eq!(fx.saw("calls.txt"), "");
+}
+
+#[cfg(windows)]
+#[test]
+fn an_npm_shim_gets_plain_arguments_only_and_still_runs() {
+    // Only a `.cmd` on the PATH, as with an npm-installed client.
+    let (root, bin) = (Scratch::new("shim-root"), Scratch::new("shim-bin"));
+    put_fake(&bin.0.join("fake.exe"));
+    fs::write(
+        bin.0.join("claude.cmd"),
+        "@ECHO off\r\n\"%~dp0fake.exe\" %*\r\n",
+    )
+    .unwrap();
+    let report = worker_report("via shim");
+    fs::write(
+        bin.0.join("scenario.txt"),
+        format!("stdin\nargv\n{}\nexit 0", claude_result(&report)),
+    )
+    .unwrap();
+    let work = root.0.join(".saio/worktrees/run-1/a-0");
+    fs::create_dir_all(&work).unwrap();
+    let backend = RealBackend::new(&root.0).with_path(bin.0.clone().into_os_string());
+    let fx = Fx {
+        root,
+        bin,
+        work,
+        backend,
+    };
+    let result = fx
+        .backend
+        .run_agent(&fx.job(with_schema("WorkerReport.v1")))
+        .unwrap();
+    assert!(result.report.unwrap().contains("via shim"));
+    assert!(fx.saw("stdin-0.txt").contains("PROMPT-CANARY-123"));
+    let argv = fx.saw("argv-0.txt");
+    // The inline schema needs quotes, which a shim cannot be trusted with.
+    assert!(!argv.contains("--json-schema"), "{argv}");
+    assert!(argv.lines().all(agent::shim_safe), "{argv}");
+}
+
+// ---- Test commands ---------------------------------------------------------------------
+
+fn cargo_dir() -> OsString {
+    let cargo = std::env::var("CARGO").expect("run through cargo test");
+    Path::new(&cargo).parent().unwrap().as_os_str().to_owned()
+}
+
+fn test_job(commands: &[&str], dir: &Path) -> TestJob {
+    TestJob {
+        run_id: "run-1".into(),
+        node_id: "t".into(),
+        commands: commands.iter().map(|c| c.to_string()).collect(),
+        workdir: dir.to_path_buf(),
+        timeout_seconds: 120,
+        cancel: Arc::new(AtomicBool::new(false)),
+    }
+}
+
+fn test_report(result: &TestResult) -> TestReport {
+    serde_json::from_str(result.report.as_ref().unwrap()).unwrap()
+}
+
+#[test]
+fn test_commands_run_without_a_shell_and_make_a_report() {
+    let root = Scratch::new("tests-root");
+    let backend = RealBackend::new(&root.0).with_path(cargo_dir());
+    let result = backend
+        .run_tests(&test_job(
+            &[
+                "cargo --version",
+                "cargo --definitely-not-a-flag",
+                "cargo --version",
+            ],
+            &root.0,
+        ))
+        .unwrap();
+    assert!(!result.passed);
+    let report = test_report(&result);
+    assert_eq!(report.version, "TestReport.v1");
+    assert_eq!(
+        report.results.len(),
+        2,
+        "the run stops at the first failure"
+    );
+    assert_eq!(report.not_run, 1);
+    assert!(report.results[0].passed && report.results[0].output.contains("cargo"));
+    assert!(!report.results[1].passed);
+    assert_ne!(report.results[1].exit_code, Some(0));
+    // Standard error is part of what is kept: that is where a failure says why.
+    assert!(!report.results[1].output.is_empty());
+
+    let ok = backend
+        .run_tests(&test_job(&["cargo --version"], &root.0))
+        .unwrap();
+    assert!(ok.passed && test_report(&ok).passed);
+}
+
+#[test]
+fn a_test_command_that_needs_a_shell_is_refused_and_nothing_runs() {
+    let root = Scratch::new("tests-shell");
+    let marker = root.0.join("marker.txt");
+    let backend = RealBackend::new(&root.0).with_path(cargo_dir());
+    for command in [
+        "cargo --version | more",
+        "cargo --version && cargo --version",
+        "cargo --version; cargo --version",
+        "cargo --version & cargo --version",
+        "cargo --version > marker.txt",
+        "cargo --version < marker.txt",
+        "cargo $(echo x)",
+        "cargo `echo x`",
+        "cargo $HOME",
+        "cargo --version\ncargo --version",
+        "(cargo --version)",
+        "FOO=1 cargo --version",
+        "cargo \"unterminated",
+        "",
+        "   ",
+    ] {
+        let job = test_job(&["cargo --version", command], &root.0);
+        let result = backend.run_tests(&job);
+        assert_eq!(result.unwrap_err(), "command_unsupported", "{command:?}");
+    }
+    assert!(!marker.exists());
+    // A program that is not on the PATH, or is named by a path, is not run.
+    for command in [
+        "definitely-not-installed",
+        "./cargo",
+        "..\\cargo",
+        "/usr/bin/env x",
+    ] {
+        let result = backend.run_tests(&test_job(&[command], &root.0));
+        assert_eq!(result.unwrap_err(), "command_missing", "{command}");
+    }
+}
+
+#[test]
+fn quotes_group_words_and_what_is_quoted_is_not_syntax() {
+    let (root, bin) = (Scratch::new("tests-quote"), Scratch::new("tests-quote-bin"));
+    let name = if cfg!(windows) {
+        "printer.exe"
+    } else {
+        "printer"
+    };
+    put_fake(&bin.0.join(name));
+    fs::write(bin.0.join("scenario.txt"), "argv\nexit 0").unwrap();
+    let backend = RealBackend::new(&root.0).with_path(bin.0.clone().into_os_string());
+    let job = test_job(&["printer \"a|b && c\" 'd e'  plain \"\""], &root.0);
+    assert!(backend.run_tests(&job).unwrap().passed);
+    let argv = fs::read_to_string(bin.0.join("argv-0.txt")).unwrap();
+    assert_eq!(
+        argv.split('\n').collect::<Vec<_>>(),
+        ["a|b && c", "d e", "plain", ""]
+    );
+}
+
+#[test]
+fn a_test_commands_output_is_bounded_and_redacted() {
+    let (root, bin) = (Scratch::new("tests-out"), Scratch::new("tests-bin"));
+    let name = if cfg!(windows) {
+        "printer.exe"
+    } else {
+        "printer"
+    };
+    put_fake(&bin.0.join(name));
+    fs::write(
+        bin.0.join("scenario.txt"),
+        "flood 2000 100\nsay password=hunter2hunter2 and sk-ant-api03-CanaryCanaryCanary1234\nerr tail line\nexit 1",
+    )
+    .unwrap();
+    let backend = RealBackend::new(&root.0).with_path(bin.0.clone().into_os_string());
+    let result = backend
+        .run_tests(&test_job(&["printer password=hunter2hunter2"], &root.0))
+        .unwrap();
+    assert!(!result.passed);
+    let report = test_report(&result);
+    let output = &report.results[0].output;
+    assert!(output.len() <= EXCERPT, "{}", output.len());
+    assert!(output.contains("tail line"), "the end is what is kept");
+    assert!(!output.contains("hunter2hunter2") && !output.contains("CanaryCanaryCanary1234"));
+    assert!(!report.results[0].command.contains("hunter2hunter2"));
+    assert!(result.report.unwrap().len() < MAX_REPORT_BYTES);
+}
+
+#[test]
+fn a_test_command_is_stopped_at_the_timeout_and_on_cancel() {
+    let (root, bin) = (Scratch::new("tests-hang"), Scratch::new("tests-hang-bin"));
+    let name = if cfg!(windows) {
+        "hanger.exe"
+    } else {
+        "hanger"
+    };
+    put_fake(&bin.0.join(name));
+    fs::write(bin.0.join("scenario.txt"), "hang").unwrap();
+    let backend = RealBackend::new(&root.0).with_path(bin.0.clone().into_os_string());
+    let mut job = test_job(&["hanger"], &root.0);
+    job.timeout_seconds = 1;
+    assert_eq!(backend.run_tests(&job).unwrap_err(), "timeout");
+    // Stopped before it starts, it never does.
+    let job = test_job(&["hanger"], &root.0);
+    job.cancel.store(true, Ordering::SeqCst);
+    assert_eq!(backend.run_tests(&job).unwrap_err(), "cancelled");
+
+    // Stopped while it runs, it takes the processes it started with it.
+    fs::write(bin.0.join("scenario.txt"), "child\nhang").unwrap();
+    let job = test_job(&["hanger"], &root.0);
+    let cancel = job.cancel.clone();
+    let backend = Arc::new(backend);
+    let running = {
+        let backend = backend.clone();
+        std::thread::spawn(move || backend.run_tests(&job))
+    };
+    let pid_file = bin.0.join("child.pid");
+    eventually("the command started its child", || {
+        assert!(!running.is_finished(), "the command ended early");
+        fs::read_to_string(&pid_file).is_ok_and(|t| t.trim().parse::<u32>().is_ok())
+    });
+    let pid: u32 = fs::read_to_string(&pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    cancel.store(true, Ordering::SeqCst);
+    assert_eq!(running.join().unwrap().unwrap_err(), "cancelled");
+    eventually("the child is gone", || !pid_alive(pid));
+}
+
+#[cfg(windows)]
+#[test]
+fn a_test_command_that_is_a_shim_gets_plain_arguments_only() {
+    let (root, bin) = (Scratch::new("tests-shim"), Scratch::new("tests-shim-bin"));
+    fs::write(bin.0.join("tool.cmd"), "@ECHO off\r\necho ran %*\r\n").unwrap();
+    let backend = RealBackend::new(&root.0).with_path(bin.0.clone().into_os_string());
+    let report = test_report(
+        &backend
+            .run_tests(&test_job(&["tool plain-arg a=b:c"], &root.0))
+            .unwrap(),
+    );
+    let output = &report.results[0].output;
+    assert!(
+        output.contains("ran plain-arg") && output.contains("a=b:c"),
+        "{report:?}"
+    );
+    for command in [
+        "tool \"a b\"",
+        "tool 'a&b'",
+        "tool \"%PATH%\"",
+        "tool \"a^b\"",
+        "tool \"(x)\"",
+    ] {
+        let result = backend.run_tests(&test_job(&[command], &root.0));
+        assert_eq!(result.unwrap_err(), "command_unsupported", "{command}");
+    }
+}
+
+// ---- Arguments for a shim ------------------------------------------------------------------
+
+#[test]
+fn only_plain_arguments_pass_for_a_shim() {
+    for good in [
+        "--tools",
+        "Read,Grep,Glob",
+        "approval_policy=never",
+        "../../../runs/run-1/a-0-1.claude.json",
+        "1.5000",
+        "-",
+    ] {
+        assert!(agent::shim_safe(good), "{good}");
+    }
+    for bad in [
+        "",
+        "a&b",
+        "a|b",
+        "a<b",
+        "a>b",
+        "a^b",
+        "%PATH%",
+        "a\"b",
+        "a b",
+        "a\nb",
+        "a\rb",
+        "(x)",
+        "!x!",
+        "a;b",
+        "a'b",
+        "a`b",
+        "$x",
+        "{\"a\":1}",
+        "a\tb",
+        "a\\b",
+        "é",
+    ] {
+        assert!(!agent::shim_safe(bad), "{bad:?}");
+    }
+    assert!(shim_path_safe(Path::new(
+        r"C:\Users\me\AppData\Roaming\npm\claude.cmd"
+    )));
+    for bad in [
+        r"C:\a&b\claude.cmd",
+        r"C:\100%\claude.cmd",
+        "C:\\a^b\\c.cmd",
+        r"C:\a(1)\c.cmd",
+    ] {
+        assert!(!shim_path_safe(Path::new(bad)), "{bad}");
+    }
+}
+
+// ---- Everything together -----------------------------------------------------------------------
+
+#[test]
+fn a_run_with_the_real_backend_and_a_fake_client_reworks_until_the_review_approves() {
+    let (dir, home) = (Scratch::new("e2e"), Scratch::new("e2e-home"));
+    fs::write(home.0.join("gitconfig"), "").unwrap();
+    fs::write(home.0.join("gitconfig-system"), "").unwrap();
+    let git = |args: &[&str]| -> String {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(&dir.0)
+            .env("GIT_CONFIG_GLOBAL", home.0.join("gitconfig"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_AUTHOR_NAME", "Fixture")
+            .env("GIT_AUTHOR_EMAIL", "fixture@example.invalid")
+            .env("GIT_COMMITTER_NAME", "Fixture")
+            .env("GIT_COMMITTER_EMAIL", "fixture@example.invalid")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}");
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+    git(&["init", "-q", "-b", "main"]);
+    fs::write(dir.0.join("a.txt"), "base\n").unwrap();
+    let workspace = crate::project::create(&dir.0, crate::project::tests::plain("Demo")).unwrap();
+    let store = &workspace.store;
+    store.set_provider_enabled("claude-code", true).unwrap();
+    store
+        .record_check("claude-code", ProviderStatus::Available, Some("1".into()))
+        .unwrap();
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "base"]);
+    let head = git(&["rev-parse", "HEAD"]);
+
+    // A worker that writes a file, and a reviewer that asks for changes once.
+    let mut worker = agent_input("Wanda Worker", "worker");
+    worker.permissions.filesystem.write = true;
+    worker.output_schema = "WorkerReport.v1".into();
+    let worker = store.create_agent(worker).unwrap();
+    let mut reviewer = agent_input("Rex Reviewer", "reviewer");
+    reviewer.output_schema = "ReviewReport.v1".into();
+    let reviewer = store.create_agent(reviewer).unwrap();
+    let mut work = FlowNode::new("work", NodeKind::Agent);
+    work.profile_id = Some(worker.id.clone());
+    let mut review = FlowNode::new("review", NodeKind::Agent);
+    review.profile_id = Some(reviewer.id.clone());
+    review.depends_on = vec!["work".into()];
+    let flow = store
+        .create_flow(FlowInput {
+            name: "Flow".into(),
+            description: String::new(),
+            nodes: vec![work, review],
+            rework_edges: vec![ReworkEdge {
+                from: "review".into(),
+                to: "work".into(),
+                max_loops: 2,
+            }],
+            settings: FlowSettings::default(),
+        })
+        .unwrap();
+    let task = store
+        .create_task(crate::store::tests::task_input("Add a file"))
+        .unwrap();
+
+    // The client is called four times: worker, reviewer, worker, reviewer.
+    let bin = Scratch::new("e2e-bin");
+    let name = if cfg!(windows) {
+        "claude.exe"
+    } else {
+        "claude"
+    };
+    put_fake(&bin.0.join(name));
+    let scenario = [
+        format!(
+            "stdin\nwrite done-1.txt one\n{}\nexit 0",
+            claude_result(&worker_report("first try"))
+        ),
+        format!(
+            "stdin\n{}\nexit 0",
+            claude_result(&review_report("changes_requested"))
+        ),
+        format!(
+            "stdin\nwrite done-2.txt two\n{}\nexit 0",
+            claude_result(&worker_report("second try"))
+        ),
+        format!(
+            "stdin\n{}\nexit 0",
+            claude_result(&review_report("approved"))
+        ),
+    ]
+    .join("\n---\n");
+    fs::write(bin.0.join("scenario.txt"), scenario).unwrap();
+
+    let real = Git::with_hooks(&dir.0, home.0.join("hooks"))
+        .with_env("GIT_CONFIG_GLOBAL", home.0.join("gitconfig"))
+        .with_env("GIT_CONFIG_SYSTEM", home.0.join("gitconfig-system"))
+        .with_env("GIT_CONFIG_NOSYSTEM", "1");
+    let backend = Arc::new(
+        RealBackend::new(&dir.0)
+            .with_git(real)
+            .with_path(bin.0.clone().into_os_string()),
+    );
+    let run = prepare(store, backend.vcs(), &task.id, &flow.id).unwrap();
+    let id = run.id.clone();
+    let runner = Runner::spawn(&crate::project::db_path(&dir.0), backend.clone()).unwrap();
+    runner.send(RunCommand::Begin(id.clone()));
+    let reader = Store::open(&crate::project::db_path(&dir.0)).unwrap();
+    eventually("the run ends", || {
+        !reader.run(&id).unwrap().status.is_active()
+    });
+    let run = reader.run(&id).unwrap();
+    let trail: Vec<_> = reader
+        .events(&id)
+        .unwrap()
+        .into_iter()
+        .map(|e| (e.kind, e.node_id, e.detail))
+        .collect();
+    assert_eq!(run.status, RunStatus::Succeeded, "{trail:?}");
+    assert_eq!(run.rework_loops, vec![1]);
+    assert_eq!(run.totals.agent_runs, 4);
+
+    // The last attempt's work is committed on the worker's branch, by the profile.
+    let files = git(&["ls-tree", "-r", "--name-only", &format!("saio/{id}/work-0")]);
+    assert_eq!(files.lines().collect::<Vec<_>>(), ["a.txt", "done-2.txt"]);
+    assert_eq!(
+        git(&["log", "-1", "--format=%an", &format!("saio/{id}/work-0")]),
+        "Wanda Worker"
+    );
+    // The reports are stored, validated, on the nodes.
+    let reviewed = run.node("review").unwrap();
+    assert_eq!(reviewed.verdict, Some(Verdict::Approved));
+    assert!(reviewed.reports[0].contains("approved"));
+    assert!(run.node("work").unwrap().reports[0].contains("second try"));
+    // The reviewer was told what the worker reported.
+    let first_review = fs::read_to_string(bin.0.join("stdin-1.txt")).unwrap();
+    assert!(first_review.contains("first try"), "{first_review}");
+    assert!(first_review.contains("Add a file"));
+    // Every start has its log and the files the client read.
+    let logs: Vec<String> = fs::read_dir(dir.0.join(".saio/runs").join(&id))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        logs.iter().filter(|n| n.ends_with(".jsonl")).count() >= 4,
+        "{logs:?}"
+    );
+    // The project is exactly as it was.
+    assert_eq!(git(&["rev-parse", "HEAD"]), head);
+    assert_eq!(git(&["status", "--porcelain"]), "");
+    assert!(!dir.0.join("done-1.txt").exists() && !dir.0.join("done-2.txt").exists());
+    drop(runner);
+}

@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
+use super::agent;
 use super::git::{is_safe_name, one_line, tree_name, worker_branch};
 use super::{
     AgentJob, Author, Backend, Command, Failure, Finished, Msg, Notice, Outcome, Remote, TestJob,
@@ -823,6 +824,7 @@ impl Engine {
                 state.finished = 0;
                 state.failure = None;
                 state.verdict = None;
+                state.reports.clear();
                 self.event(
                     run,
                     Actor::System,
@@ -879,8 +881,12 @@ impl Engine {
                 run_id: run.id.clone(),
                 node_id: node.id.clone(),
                 instance,
+                round: run.nodes[i].round,
                 workdir: PathBuf::new(),
                 timeout_seconds,
+                policy: run.tool_policy.clone(),
+                prompt: agent::prompt(&run.task, &profile, &upstream_reports(run, &node.id)),
+                budget_left_usd: budget_left(run),
                 profile,
                 cancel: cancel.clone(),
             };
@@ -910,6 +916,7 @@ impl Engine {
         (state.instances, state.launched, state.finished) = (1, 1, 0);
         state.failure = None;
         state.verdict = None;
+        state.reports.clear();
         let round = state.round;
         self.event(
             run,
@@ -1035,6 +1042,7 @@ impl Engine {
                 if result.verdict == Some(Verdict::ChangesRequested) || state.verdict.is_none() {
                     state.verdict = result.verdict.or(state.verdict);
                 }
+                state.reports.extend(result.report);
                 state.finished += 1;
             }
             Outcome::Agent(Err(code)) => {
@@ -1042,8 +1050,12 @@ impl Engine {
                 state.failure.get_or_insert_with(|| code.to_owned());
                 state.finished += 1;
             }
-            Outcome::Tests(Ok(true)) => run.nodes[i].finished += 1,
-            Outcome::Tests(Ok(false)) => {
+            Outcome::Tests(Ok(result)) if result.passed => {
+                run.nodes[i].reports.extend(result.report);
+                run.nodes[i].finished += 1;
+            }
+            Outcome::Tests(Ok(result)) => {
+                run.nodes[i].reports.extend(result.report);
                 // A failing test is deterministic: never retried.
                 self.event(
                     run,
@@ -1596,6 +1608,28 @@ pub(super) fn upstream<'a>(nodes: &'a [FlowNode], from: &str) -> Vec<&'a FlowNod
             return nodes.iter().filter(|n| wanted.contains(&n.id)).collect();
         }
     }
+}
+
+/// The reports of the steps `id` comes after, in flow order, for its prompt.
+fn upstream_reports(run: &Run, id: &str) -> Vec<(String, Vec<String>)> {
+    ancestors(run, id)
+        .iter()
+        .filter_map(|node| {
+            let reports = &run.node(&node.id)?.reports;
+            (!reports.is_empty()).then(|| (node.id.clone(), reports.clone()))
+        })
+        .collect()
+}
+
+/// What the run may still spend, when it is above nothing: the cap of a client
+/// that can limit its own cost.
+fn budget_left(run: &Run) -> Option<f64> {
+    let limit = run
+        .budget
+        .max_cost_per_task
+        .min(run.flow.settings.budget_usd);
+    let left = limit - run.totals.cost_usd;
+    (left.is_finite() && left > 0.0).then_some(left)
 }
 
 /// An integration comes before this node, so the run branch exists for it.

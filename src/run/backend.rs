@@ -1,0 +1,517 @@
+//! The real backend: the Claude Code and Codex clients, the test commands, and
+//! Git. See `docs/agents/runner.md` and `docs/security.md`.
+//!
+//! The project folder, the task text and what an agent prints are untrusted.
+//! A client is found only on the PATH, started directly with an environment
+//! allowlist, in the agent's worktree, and the prompt goes on its standard input.
+//! What it prints is redacted before it is written down.
+
+use std::ffi::OsString;
+use std::fs::{self, File, OpenOptions};
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use super::agent::{self, Client, Paths, Stream};
+use super::git::{Git, is_safe_name, one_line};
+use super::process::{self, End, Program, Spec, normal};
+use super::redact::Redactor;
+use super::report::{CommandResult, MAX_REPORT_BYTES, TestReport};
+use super::{AgentJob, AgentResult, Backend, Failure, TestJob, TestResult, Vcs};
+
+/// What a client or a test command inherits from SAIO, and nothing else:
+/// the system and temporary folders, the home and `XDG_*` variables a program
+/// uses to find its own configuration and sign-in, the locale, the proxy and
+/// certificate variables. No `GIT_*` variable, no token and no provider key.
+const INHERIT: &[&str] = &[
+    "SystemRoot",
+    "windir",
+    "SystemDrive",
+    "ComSpec",
+    "PATHEXT",
+    "ProgramFiles",
+    "ProgramFiles(x86)",
+    "ProgramW6432",
+    "ProgramData",
+    "PROCESSOR_ARCHITECTURE",
+    "NUMBER_OF_PROCESSORS",
+    "OS",
+    "USERNAME",
+    "USERDOMAIN",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "HOME",
+    "USERPROFILE",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "TEMP",
+    "TMP",
+    "TMPDIR",
+    "XDG_CONFIG_HOME",
+    "XDG_CACHE_HOME",
+    "XDG_DATA_HOME",
+    "XDG_STATE_HOME",
+    "XDG_RUNTIME_DIR",
+    "DBUS_SESSION_BUS_ADDRESS",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "TZ",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+    "no_proxy",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "NODE_EXTRA_CA_CERTS",
+];
+
+/// Where a client keeps its own sign-in and settings, and where Claude Code
+/// finds a Git Bash on Windows.
+const INHERIT_CLAUDE: &[&str] = &["CLAUDE_CONFIG_DIR", "CLAUDE_CODE_GIT_BASH_PATH"];
+const INHERIT_CODEX: &[&str] = &["CODEX_HOME"];
+
+/// The most of a test command's output kept, and the longest command text in a report.
+const EXCERPT: usize = 4096;
+const COMMAND_TEXT: usize = 200;
+/// How long a client that ended is given to flush what it printed: long enough for a slow
+/// machine to read a lot of output, short enough that a process it left holding the pipe
+/// does not hold the run.
+const DRAIN: Duration = Duration::from_secs(10);
+
+/// The clients, the test commands and Git for the project at `root`.
+pub struct RealBackend {
+    root: PathBuf,
+    /// `root` as `normal` makes it.
+    root_key: PathBuf,
+    git: Git,
+    /// Looked up instead of the `PATH` variable. Tests use it.
+    path: Option<OsString>,
+}
+
+impl RealBackend {
+    pub fn new(root: &Path) -> Self {
+        Self {
+            root: root.to_path_buf(),
+            root_key: normal(root),
+            git: Git::new(root),
+            path: None,
+        }
+    }
+
+    #[cfg(test)]
+    fn with_git(mut self, git: Git) -> Self {
+        self.git = git;
+        self
+    }
+
+    #[cfg(test)]
+    fn with_path(mut self, path: OsString) -> Self {
+        self.path = Some(path);
+        self
+    }
+
+    fn path_var(&self) -> Option<OsString> {
+        self.path.clone().or_else(|| std::env::var_os("PATH"))
+    }
+
+    /// Where programs are looked for: absolute entries outside the project.
+    fn dirs(&self) -> Vec<PathBuf> {
+        self.path_var()
+            .map(|path| process::safe_dirs(&path, &self.root_key))
+            .unwrap_or_default()
+    }
+
+    /// The whole environment of a client (or, without one, of a test command).
+    fn env(&self, client: Option<Client>) -> Vec<(OsString, OsString)> {
+        let path = self
+            .path_var()
+            .and_then(|path| process::clean_path(&path, &self.root_key));
+        child_env(&|name| std::env::var_os(name), path, client)
+    }
+}
+
+/// The environment a client or a test command starts with: the allowlist, the
+/// `PATH` rebuilt without the project, and a few variables SAIO sets.
+fn child_env(
+    lookup: &dyn Fn(&str) -> Option<OsString>,
+    path: Option<OsString>,
+    client: Option<Client>,
+) -> Vec<(OsString, OsString)> {
+    let extra: &[&str] = match client {
+        Some(Client::ClaudeCode) => INHERIT_CLAUDE,
+        Some(Client::Codex) => INHERIT_CODEX,
+        None => &[],
+    };
+    let mut env = process::inherit(&[INHERIT, extra].concat(), lookup);
+    env.extend(path.map(|path| ("PATH".into(), path)));
+    env.push(("NoDefaultCurrentDirectoryInExePath".into(), "1".into()));
+    env.push(("NO_COLOR".into(), "1".into()));
+    env
+}
+
+/// The values passed on that look secret by their name, or carry a password
+/// in a proxy address. The log never holds them.
+fn secret_values(env: &[(OsString, OsString)]) -> Vec<String> {
+    env.iter()
+        .filter_map(|(name, value)| {
+            let name = name.to_string_lossy().to_ascii_lowercase();
+            let value = value.to_string_lossy().into_owned();
+            let named = ["token", "secret", "password", "key", "auth"]
+                .iter()
+                .any(|word| name.contains(word));
+            let proxy = name.ends_with("_proxy") && value.contains('@');
+            (named || proxy).then_some(value)
+        })
+        .collect()
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+// ---- The files of a run ---------------------------------------------------------------
+
+/// `.saio/runs/<run>/`, where a run's logs and the files its clients read live.
+struct RunFiles {
+    dir: PathBuf,
+    /// `<node>-<instance>-<round>`, which every file's name starts with.
+    stem: String,
+    run_id: String,
+}
+
+impl RunFiles {
+    /// The folder of the job's run, made if it is missing. A link anywhere on the
+    /// way is refused: the project is untrusted, and must not redirect a write.
+    fn new(root: &Path, job: &AgentJob) -> Result<Self, Failure> {
+        if !is_safe_name(&job.run_id) || !is_safe_name(&job.node_id) {
+            return Err("client_unsafe");
+        }
+        // The worktree is `.saio/worktrees/<run>/<name>`, and the client reaches the
+        // files by a path relative to it, made of checked names only.
+        let saio = root.join(crate::project::DIR);
+        let layout = job.workdir.parent().and_then(|run| {
+            let worktrees = run.parent()?;
+            let dir = worktrees.parent()?;
+            let named = run.file_name()? == job.run_id.as_str()
+                && worktrees.file_name()? == "worktrees"
+                && normal(dir) == normal(&saio);
+            named.then_some(())
+        });
+        if layout.is_none() {
+            return Err("worktree_failed");
+        }
+        let runs = saio.join("runs");
+        let dir = runs.join(&job.run_id);
+        for folder in [&saio, &runs, &dir] {
+            match fs::symlink_metadata(folder) {
+                Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => {
+                    return Err("log_failed");
+                }
+                Ok(_) => {}
+                Err(_) if folder != &saio => fs::create_dir(folder).map_err(|_| "log_failed")?,
+                Err(_) => return Err("log_failed"),
+            }
+        }
+        Ok(Self {
+            dir,
+            stem: format!("{}-{}-{}", job.node_id, job.instance, job.round),
+            run_id: job.run_id.clone(),
+        })
+    }
+
+    fn name(&self, kind: &str) -> String {
+        format!("{}.{kind}", self.stem)
+    }
+
+    /// How the client names the file, from its working directory.
+    fn relative_path(&self, kind: &str) -> String {
+        format!("../../../runs/{}/{}", self.run_id, self.name(kind))
+    }
+
+    /// A new file. One a start of the same number left is replaced, but never a
+    /// link or a folder, and never followed.
+    fn create(&self, kind: &str) -> Result<File, Failure> {
+        let path = self.dir.join(self.name(kind));
+        let open = || OpenOptions::new().write(true).create_new(true).open(&path);
+        match open() {
+            Ok(file) => Ok(file),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+                let plain = fs::symlink_metadata(&path)
+                    .is_ok_and(|m| m.is_file() && !m.file_type().is_symlink());
+                if plain && fs::remove_file(&path).is_ok() {
+                    open().map_err(|_| "log_failed")
+                } else {
+                    Err("log_failed")
+                }
+            }
+            Err(_) => Err("log_failed"),
+        }
+    }
+
+    fn write(&self, kind: &str, text: &str) -> Result<(), Failure> {
+        use std::io::Write;
+        let mut file = self.create(kind)?;
+        file.write_all(text.as_bytes()).map_err(|_| "log_failed")
+    }
+}
+
+/// A shim's path is something `cmd.exe` takes whole, or it is not used.
+fn shim_path_safe(path: &Path) -> bool {
+    path.to_str().is_some_and(|text| {
+        text.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || matches!(b, b'.' | b'_' | b'-' | b':' | b'\\' | b'/' | b' ')
+        })
+    })
+}
+
+impl Backend for RealBackend {
+    fn vcs(&self) -> &dyn Vcs {
+        &self.git
+    }
+
+    fn run_agent(&self, job: &AgentJob) -> Result<AgentResult, Failure> {
+        let profile = &job.profile;
+        let client =
+            Client::for_provider(&profile.model_policy.provider).ok_or("client_missing")?;
+        // A reviewer's verdict gates the run, so it has to be one SAIO can read.
+        if agent::needs_review_report(profile) {
+            return Err("invalid_report");
+        }
+        let controls = agent::controls(client, profile, &job.policy)
+            .map_err(|_| "permission_not_enforceable")?;
+        let program =
+            process::find_program(&self.dirs(), client.program()).ok_or("client_missing")?;
+        if program.shim && !shim_path_safe(&program.path) {
+            return Err("client_unsafe");
+        }
+        let files = RunFiles::new(&self.root, job)?;
+        let (settings, schema) = (
+            files.relative_path("claude.json"),
+            files.relative_path("schema.json"),
+        );
+        let paths = Paths {
+            settings: &settings,
+            schema: &schema,
+        };
+        let plan = agent::plan(
+            client,
+            &controls,
+            profile,
+            job.budget_left_usd,
+            &paths,
+            !program.shim,
+        )?;
+        // A shim goes through `cmd.exe`: only plain arguments, or nothing runs.
+        if program.shim && !plan.args.iter().all(|arg| agent::shim_safe(arg)) {
+            return Err("client_unsafe");
+        }
+        if let Some(text) = &plan.settings {
+            files.write("claude.json", text)?;
+        }
+        if let Some(text) = &plan.schema {
+            files.write("schema.json", text)?;
+        }
+        let log = files.create("jsonl")?;
+
+        let env = self.env(Some(client));
+        let redactor = Arc::new(Redactor::new(secret_values(&env)));
+        let over_limit = Arc::new(AtomicBool::new(false));
+        let limits = (profile.limits.max_turns, profile.limits.max_tool_calls);
+        let stream = Arc::new(Mutex::new(Stream::new(
+            client,
+            redactor.clone(),
+            Some(log),
+            limits,
+            over_limit.clone(),
+        )));
+        let args: Vec<OsString> = plan.args.iter().map(OsString::from).collect();
+        let cancel = job.cancel.clone();
+        let stop = move || {
+            if cancel.load(Ordering::SeqCst) {
+                Some("cancelled")
+            } else if over_limit.load(Ordering::SeqCst) {
+                Some("limit_exceeded")
+            } else {
+                None
+            }
+        };
+        let spec = Spec {
+            program: &program.path,
+            args: &args,
+            dir: &job.workdir,
+            env: &env,
+            input: Some(&job.prompt),
+            merge_stderr: true,
+            timeout: Duration::from_secs(job.timeout_seconds.into()),
+            drain: Some(DRAIN),
+            stop: &stop,
+        };
+        let sink = stream.clone();
+        let ran = process::run(&spec, move |chunk| lock(&sink).feed(chunk));
+        let mut stream = lock(&stream);
+        stream.close().result(ran.end, profile, &redactor)
+    }
+
+    fn run_tests(&self, job: &TestJob) -> Result<TestResult, Failure> {
+        let dirs = self.dirs();
+        // Every command is checked before the first runs: one that cannot run
+        // without a shell fails the node, and nothing is half done.
+        let commands = job
+            .commands
+            .iter()
+            .map(|text| parse_command(text, &dirs))
+            .collect::<Result<Vec<_>, _>>()?;
+        let env = self.env(None);
+        let redactor = Redactor::new(secret_values(&env));
+        let started = Instant::now();
+        let total = Duration::from_secs(job.timeout_seconds.into());
+        let cancel = job.cancel.clone();
+        let stop = move || cancel.load(Ordering::SeqCst).then_some("cancelled");
+
+        let mut results = Vec::new();
+        for (index, (text, program, args)) in commands.iter().enumerate() {
+            let left = total
+                .checked_sub(started.elapsed())
+                .filter(|left| !left.is_zero())
+                .ok_or("timeout")?;
+            let tail = Arc::new(Mutex::new(Vec::<u8>::new()));
+            let sink = tail.clone();
+            let spec = Spec {
+                program: &program.path,
+                args,
+                dir: &job.workdir,
+                env: &env,
+                input: None,
+                merge_stderr: true,
+                timeout: left,
+                drain: Some(DRAIN),
+                stop: &stop,
+            };
+            let ran = process::run(&spec, move |chunk| {
+                let mut kept = lock(&sink);
+                kept.extend_from_slice(chunk);
+                // Only the end is wanted, and a command may print for a long time.
+                if kept.len() > 2 * EXCERPT {
+                    let extra = kept.len() - EXCERPT;
+                    kept.drain(..extra);
+                }
+            });
+            let code = match ran.end {
+                End::Exit(code) => code,
+                End::Timeout => return Err("timeout"),
+                End::Stopped(reason) => return Err(reason),
+                End::NotStarted => return Err("command_missing"),
+            };
+            let bytes = std::mem::take(&mut *lock(&tail));
+            let from = bytes.len().saturating_sub(EXCERPT);
+            let output = redactor.text(&String::from_utf8_lossy(&bytes[from..]));
+            let passed = code == Some(0);
+            results.push(CommandResult {
+                command: redactor.text(&one_line(text, COMMAND_TEXT)),
+                exit_code: code,
+                passed,
+                output,
+            });
+            if !passed {
+                let not_run = (commands.len() - index - 1) as u32;
+                return Ok(finish(results, not_run));
+            }
+        }
+        Ok(finish(results, 0))
+    }
+}
+
+/// The test report, cut down to the limit if the commands printed a lot.
+fn finish(mut results: Vec<CommandResult>, not_run: u32) -> TestResult {
+    let mut report = TestReport::new(results.clone(), not_run);
+    let mut text = serde_json::to_string(&report).unwrap_or_default();
+    if text.len() > MAX_REPORT_BYTES {
+        for result in &mut results {
+            result.output.clear();
+        }
+        report = TestReport::new(results, not_run);
+        text = serde_json::to_string(&report).unwrap_or_default();
+    }
+    TestResult {
+        passed: report.passed,
+        report: Some(text),
+    }
+}
+
+// ---- Test commands ----------------------------------------------------------------------
+
+/// A test command: the text, the program found on the PATH, and its arguments.
+type Parsed = (String, Program, Vec<OsString>);
+
+/// Splits `text` into words the way a shell would for plain commands (single
+/// and double quotes group, nothing is expanded) and finds the program. Anything
+/// that needs a shell to mean what it says is refused: pipes, redirection,
+/// `&`, `;`, substitution, grouping, line breaks, an assignment before the program.
+fn parse_command(text: &str, dirs: &[PathBuf]) -> Result<Parsed, Failure> {
+    const UNSUPPORTED: Failure = "command_unsupported";
+    let mut words: Vec<String> = Vec::new();
+    let mut word = String::new();
+    let mut quote: Option<char> = None;
+    let mut open = false;
+    for c in text.chars() {
+        // Nothing is expanded here, so a `$` or a backtick would not mean what it says.
+        if c == '$' || c == '`' || c == '\n' || c == '\r' || c == '\0' {
+            return Err(UNSUPPORTED);
+        }
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => word.push(c),
+            None if c == '\'' || c == '"' => {
+                quote = Some(c);
+                open = true;
+            }
+            None if c.is_whitespace() => {
+                if open || !word.is_empty() {
+                    words.push(std::mem::take(&mut word));
+                    open = false;
+                }
+            }
+            None if "|&;<>()".contains(c) => return Err(UNSUPPORTED),
+            None => word.push(c),
+        }
+    }
+    if quote.is_some() {
+        return Err(UNSUPPORTED);
+    }
+    if open || !word.is_empty() {
+        words.push(word);
+    }
+    let (name, args) = words.split_first().ok_or(UNSUPPORTED)?;
+    // `NAME=value program` sets a variable for a shell. There is none.
+    let assignment = name.split_once('=').is_some_and(|(var, _)| {
+        !var.is_empty() && var.chars().all(|c| c.is_alphanumeric() || c == '_')
+    });
+    if assignment {
+        return Err(UNSUPPORTED);
+    }
+    let program = process::find_program(dirs, name).ok_or("command_missing")?;
+    if program.shim && (!shim_path_safe(&program.path) || !args.iter().all(|a| agent::shim_safe(a)))
+    {
+        return Err(UNSUPPORTED);
+    }
+    Ok((
+        text.to_owned(),
+        program,
+        args.iter().map(OsString::from).collect(),
+    ))
+}
+
+#[cfg(test)]
+#[path = "backend_tests.rs"]
+mod tests;

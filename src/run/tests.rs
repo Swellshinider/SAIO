@@ -57,6 +57,8 @@ struct Fake {
     tests: Mutex<HashMap<String, VecDeque<std::result::Result<bool, Failure>>>>,
     /// Node ids in the order their agents started.
     launched: Mutex<Vec<String>>,
+    /// What each agent was told and could still spend: (node id, prompt, budget left).
+    briefed: Mutex<Vec<(String, String, Option<f64>)>>,
     /// Test jobs that ran, as (node id, commands).
     tested: Mutex<Vec<(String, Vec<String>)>>,
     cancels: Mutex<Vec<Arc<std::sync::atomic::AtomicBool>>>,
@@ -108,6 +110,11 @@ impl Backend for Fake {
             hook(job);
         }
         self.launched.lock().unwrap().push(job.node_id.clone());
+        self.briefed.lock().unwrap().push((
+            job.node_id.clone(),
+            job.prompt.clone(),
+            job.budget_left_usd,
+        ));
         self.cancels.lock().unwrap().push(job.cancel.clone());
         let now = self.running.fetch_add(1, Ordering::SeqCst) + 1;
         self.most_running.fetch_max(now, Ordering::SeqCst);
@@ -158,7 +165,7 @@ impl Backend for Fake {
         outcome
     }
 
-    fn run_tests(&self, job: &TestJob) -> std::result::Result<bool, Failure> {
+    fn run_tests(&self, job: &TestJob) -> std::result::Result<TestResult, Failure> {
         self.workdirs
             .lock()
             .unwrap()
@@ -173,6 +180,10 @@ impl Backend for Fake {
             .get_mut(&job.node_id)
             .and_then(VecDeque::pop_front)
             .unwrap_or(Ok(true))
+            .map(|passed| TestResult {
+                passed,
+                report: Some(format!("tests of {}", job.node_id)),
+            })
     }
 
     fn seconds(&self) -> u64 {
@@ -603,6 +614,80 @@ fn a_run_is_refused_when_it_cannot_run_and_nothing_is_created() {
 }
 
 #[test]
+fn a_run_is_refused_when_the_client_cannot_enforce_a_permission() {
+    let rig = Rig::new();
+    let store = rig.store();
+    let task = store.create_task(task_input("T")).unwrap();
+    let flow_of = |profile: &str| {
+        store
+            .create_flow(FlowInput {
+                name: "F".into(),
+                description: String::new(),
+                nodes: vec![agent("a", profile, &[])],
+                rework_edges: vec![],
+                settings: FlowSettings::default(),
+            })
+            .unwrap()
+            .id
+    };
+    let make = |provider: &str, edit: &dyn Fn(&mut crate::model::AgentInput)| {
+        let mut input = agent_input("Picky", "worker");
+        input.model_policy.provider = provider.into();
+        if provider == "codex" {
+            input.model_policy.model = "default".into();
+        }
+        edit(&mut input);
+        flow_of(&store.create_agent(input).unwrap().id)
+    };
+    let prepare_it = |flow: &str| prepare(store, rig.fake.vcs(), &task.id, flow);
+    let not_enforceable = Error::Validation("permission_not_enforceable");
+    // The project allows the network, so what a profile asks for is what counts.
+    let mut policy = store.tool_policy().unwrap();
+    policy.network_mode = NetworkMode::Unrestricted;
+    store.save_tool_policy(&policy).unwrap();
+
+    for edit in [
+        (&|i: &mut crate::model::AgentInput| i.permissions.secrets = SecretsMode::Selected)
+            as &dyn Fn(&mut crate::model::AgentInput),
+        &|i| i.permissions.git.push = true,
+        &|i| i.permissions.filesystem.allowed_paths = vec!["src/**".into()],
+        &|i| i.permissions.network = NetworkMode::Allowlist,
+        // The shell tool is not confined, so it needs a profile that may do anything.
+        &|i| i.permissions.shell_execute = true,
+    ] {
+        let flow = make("claude-code", edit);
+        assert_eq!(prepare_it(&flow).unwrap_err(), not_enforceable);
+    }
+    // A model name that is not plain text is never put on a command line.
+    let flow = make("claude-code", &|i| {
+        i.model_policy.model = "opus&calc".into()
+    });
+    assert_eq!(
+        prepare_it(&flow).unwrap_err(),
+        Error::Validation("node_not_runnable")
+    );
+    assert!(store.runs().unwrap().is_empty());
+    assert_eq!(store.tasks().unwrap()[0].status, TaskStatus::Open);
+
+    // Codex has no rules for the default policy's denied paths, so it is refused
+    // until the operator takes them out of the policy.
+    store.set_provider_enabled("codex", true).unwrap();
+    store
+        .record_check("codex", ProviderStatus::Available, Some("1".into()))
+        .unwrap();
+    let flow = make("codex", &|_| {});
+    assert_eq!(prepare_it(&flow).unwrap_err(), not_enforceable);
+    let mut policy = store.tool_policy().unwrap();
+    policy.denied_paths.clear();
+    policy.denied_commands.clear();
+    store.save_tool_policy(&policy).unwrap();
+    let run = prepare_it(&flow).unwrap();
+    assert_eq!(run.status, RunStatus::Queued);
+    // The run took the policy it was checked against.
+    assert!(run.tool_policy.denied_paths.is_empty());
+}
+
+#[test]
 fn a_run_keeps_the_agents_and_flow_it_started_with() {
     let mut rig = Rig::new();
     let profile = worker(rig.store());
@@ -855,6 +940,75 @@ fn pipeline(id: &str, deps: &[&str], commands: &[&str]) -> FlowNode {
     let mut node = plain(id, NodeKind::TestPipeline, deps);
     node.config.commands = commands.iter().map(|c| c.to_string()).collect();
     node
+}
+
+// ---- Reports and prompts ------------------------------------------------------------------
+
+fn reporting(text: &str) -> Step {
+    Step::Ok(AgentResult {
+        report: Some(text.into()),
+        ..AgentResult::default()
+    })
+}
+
+#[test]
+fn a_nodes_report_is_stored_and_told_to_the_steps_after_it() {
+    let mut rig = Rig::new();
+    let p = worker(rig.store());
+    rig.fake.script("plan", vec![reporting("REPORT-OF-PLAN")]);
+    let id = rig.start(
+        vec![
+            agent("plan", &p, &[]),
+            agent("work", &p, &["plan"]),
+            agent("review", &p, &["work"]),
+            pipeline("tests", &["review"], &["cargo test"]),
+        ],
+        vec![],
+    );
+    assert_eq!(rig.run(&id).status, RunStatus::Succeeded);
+    assert_eq!(rig.node(&id, "plan").reports, ["REPORT-OF-PLAN"]);
+    assert!(rig.node(&id, "work").reports.is_empty());
+    // The pipeline's report is stored too.
+    assert_eq!(rig.node(&id, "tests").reports, ["tests of tests"]);
+
+    let briefed = rig.fake.briefed.lock().unwrap().clone();
+    let prompt = |node: &str| briefed.iter().find(|b| b.0 == node).unwrap().1.clone();
+    // The task is in every prompt, and a report only in the prompts of what comes after it.
+    assert!(prompt("plan").contains("Do it"));
+    assert!(!prompt("plan").contains("REPORT-OF-PLAN"));
+    assert!(prompt("work").contains("REPORT-OF-PLAN"));
+    assert!(prompt("review").contains("REPORT-OF-PLAN"));
+}
+
+#[test]
+fn a_blocked_test_pipeline_keeps_its_report_and_a_retry_starts_without_it() {
+    let mut rig = Rig::new();
+    rig.fake.script_tests("tests", vec![Ok(false), Ok(true)]);
+    let id = rig.start(vec![pipeline("tests", &[], &["cargo test"])], vec![]);
+    let node = rig.node(&id, "tests");
+    assert_eq!(node.status, NodeStatus::Blocked);
+    assert_eq!(node.reports, ["tests of tests"]);
+    rig.send(Command::Retry {
+        run: id.clone(),
+        node: "tests".into(),
+    });
+    let node = rig.node(&id, "tests");
+    assert_eq!(node.status, NodeStatus::Succeeded);
+    assert_eq!(node.reports.len(), 1, "the second start's, not both");
+}
+
+#[test]
+fn an_agent_is_told_what_the_run_may_still_spend() {
+    let mut rig = Rig::new();
+    let p = worker(rig.store());
+    rig.fake.script("a", vec![spent(4.0, 10)]);
+    let id = rig.start(vec![agent("a", &p, &[]), agent("b", &p, &["a"])], vec![]);
+    assert_eq!(rig.run(&id).status, RunStatus::Succeeded);
+    let briefed = rig.fake.briefed.lock().unwrap().clone();
+    let left = |node: &str| briefed.iter().find(|b| b.0 == node).unwrap().2.unwrap();
+    // The project's limit is 10, and the flow's 25 can only tighten it.
+    assert!((left("a") - 10.0).abs() < 1e-9);
+    assert!((left("b") - 6.0).abs() < 1e-9);
 }
 
 #[test]
@@ -2446,6 +2600,10 @@ fn a_job_told_to_stop_before_its_thread_runs_makes_no_worktree() {
         run_id: id.clone(),
         node_id: "a".into(),
         instance: 0,
+        round: 1,
+        policy: run.tool_policy.clone(),
+        prompt: String::new(),
+        budget_left_usd: None,
         profile: run.profiles[0].clone(),
         workdir: std::path::PathBuf::new(),
         timeout_seconds: 10,

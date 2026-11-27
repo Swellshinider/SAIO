@@ -11,15 +11,12 @@
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::mpsc;
-use std::sync::{Mutex, MutexGuard, OnceLock};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::time::Duration;
 
+use super::process::{self, End, Spec, normal};
 use super::{Author, Failure, Repo, TreeSpec, Vcs};
-use crate::providers::kill_tree;
 
 /// The one remote SAIO pushes to.
 const REMOTE: &str = "origin";
@@ -149,22 +146,6 @@ pub fn one_line(text: &str, max: usize) -> String {
         .collect()
 }
 
-/// A path to compare with another: links resolved, no `\\?\` prefix, and on
-/// Windows lower case, because that file system ignores case.
-fn normal(path: &Path) -> PathBuf {
-    let resolved = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let text = resolved.to_string_lossy().into_owned();
-    let text = match text.strip_prefix(r"\\?\") {
-        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => rest.to_owned(),
-        _ => text,
-    };
-    PathBuf::from(if cfg!(windows) {
-        text.to_lowercase()
-    } else {
-        text
-    })
-}
-
 // ---- Running programs ------------------------------------------------------
 
 struct Done {
@@ -286,16 +267,13 @@ impl Git {
     /// The entries of `path` a program may be taken from or started with:
     /// absolute, and not inside the project.
     fn safe_dirs(&self, path: &OsStr) -> Vec<PathBuf> {
-        std::env::split_paths(path)
-            .filter(|dir| dir.is_absolute() && !normal(dir).starts_with(&self.root_key))
-            .collect()
+        process::safe_dirs(path, &self.root_key)
     }
 
     /// The `PATH` children start with: what the operator's PATH holds, less
     /// the entries that are relative or inside the project.
     fn clean_path(&self) -> Option<OsString> {
-        let path = std::env::var_os("PATH")?;
-        std::env::join_paths(self.safe_dirs(&path)).ok()
+        process::clean_path(&std::env::var_os("PATH")?, &self.root_key)
     }
 
     /// `git` or `gh` on the PATH. Relative entries, and entries inside the
@@ -310,7 +288,7 @@ impl Git {
         self.safe_dirs(&path)
             .into_iter()
             .map(|dir| dir.join(&file))
-            .find(|candidate| is_program(candidate))
+            .find(|candidate| process::is_program(candidate))
     }
 
     /// The settings that would let the repository run code, overridden. `None`
@@ -359,75 +337,53 @@ impl Git {
         input: Option<&str>,
         timeout: Duration,
     ) -> Result<Done, Why> {
-        let mut process = Command::new(program);
-        process.args(args).current_dir(dir).env_clear();
         let gh = program.file_stem().is_some_and(|name| name == "gh");
         let extra: &[&str] = if gh { INHERIT_GH } else { &[] };
-        for name in INHERIT.iter().chain(extra) {
-            if let Some(value) = std::env::var_os(name) {
-                process.env(name, value);
-            }
-        }
+        let mut vars = process::inherit(&[INHERIT, extra].concat(), &|name| std::env::var_os(name));
         if let Some(path) = self.clean_path() {
-            process.env("PATH", path);
+            vars.push(("PATH".into(), path));
         }
-        process.env("NoDefaultCurrentDirectoryInExePath", "1");
-        process.envs(self.env.iter().map(|(k, v)| (k, v)));
-        process.envs(env.iter().map(|(k, v)| (k, v)));
-        process
-            .stdin(if input.is_some() {
-                Stdio::piped()
-            } else {
-                Stdio::null()
-            })
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            process.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-        }
-        let mut child = process.spawn().map_err(|_| Why::Spawn)?;
-        if let (Some(text), Some(mut stdin)) = (input, child.stdin.take()) {
-            let text = text.to_owned();
-            std::thread::spawn(move || {
-                let _ = stdin.write_all(text.as_bytes());
-            });
-        }
-        // Read on a thread, so a grandchild that keeps the pipe open cannot stall us.
-        let (sender, output) = mpsc::channel();
-        if let Some(stdout) = child.stdout.take() {
-            std::thread::spawn(move || {
-                let mut bytes = Vec::new();
-                let mut stdout = stdout;
-                let _ = (&mut stdout).take(OUTPUT_LIMIT).read_to_end(&mut bytes);
-                let rest = std::io::copy(&mut stdout, &mut std::io::sink()).unwrap_or(0);
-                let text = String::from_utf8_lossy(&bytes).into_owned();
-                let _ = sender.send((text, rest > 0));
-            });
-        }
-        let deadline = Instant::now() + timeout;
-        let exit = loop {
-            match child.try_wait() {
-                Ok(Some(exit)) => break exit,
-                Ok(None) if Instant::now() < deadline => {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                _ => {
-                    kill_tree(&mut child);
-                    return Err(Why::Timeout);
-                }
-            }
+        vars.push(("NoDefaultCurrentDirectoryInExePath".into(), "1".into()));
+        vars.extend(self.env.iter().cloned());
+        vars.extend(env.iter().cloned());
+        // Only the first `OUTPUT_LIMIT` bytes are kept, and what is past them is noted.
+        let kept = Arc::new(Mutex::new((Vec::<u8>::new(), false)));
+        let sink = kept.clone();
+        let spec = Spec {
+            program,
+            args,
+            dir,
+            env: &vars,
+            input,
+            merge_stderr: false,
+            timeout,
+            drain: None,
+            stop: &|| None,
         };
-        let wait = deadline
-            .saturating_duration_since(Instant::now())
-            .max(Duration::from_millis(500));
-        let (stdout, truncated) = output.recv_timeout(wait).unwrap_or_default();
-        Ok(Done {
-            code: exit.code(),
-            stdout,
-            truncated,
-        })
+        let ran = process::run(&spec, move |chunk| {
+            let mut state = sink.lock().unwrap_or_else(|e| e.into_inner());
+            let room = (OUTPUT_LIMIT as usize).saturating_sub(state.0.len());
+            let take = room.min(chunk.len());
+            state.0.extend_from_slice(&chunk[..take]);
+            state.1 |= take < chunk.len();
+        });
+        match ran.end {
+            End::NotStarted => Err(Why::Spawn),
+            End::Timeout | End::Stopped(_) => Err(Why::Timeout),
+            End::Exit(code) => {
+                // Output that never ended (a grandchild holds the pipe) is not trusted.
+                let (bytes, truncated) = if ran.drained {
+                    std::mem::take(&mut *kept.lock().unwrap_or_else(|e| e.into_inner()))
+                } else {
+                    Default::default()
+                };
+                Ok(Done {
+                    code,
+                    stdout: String::from_utf8_lossy(&bytes).into_owned(),
+                    truncated,
+                })
+            }
+        }
     }
 
     /// The settings and variables every `git` starts with.
@@ -920,21 +876,6 @@ fn repo_pairs(keys: &[String], driver: &str) -> Vec<(String, String)> {
         pairs.push((key.clone(), value.to_owned()));
     }
     pairs
-}
-
-fn is_program(path: &Path) -> bool {
-    let Ok(meta) = fs::metadata(path) else {
-        return false;
-    };
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        meta.is_file() && meta.permissions().mode() & 0o111 != 0
-    }
-    #[cfg(not(unix))]
-    {
-        meta.is_file()
-    }
 }
 
 /// `gh pr list` answers with a JSON array, empty when there is no pull request.
