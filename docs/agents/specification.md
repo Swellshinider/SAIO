@@ -42,8 +42,9 @@ See the [architecture](../architecture.md), [security model](../security.md) and
 
 - Which first real workflow to ship as a template.
 - Whether a plan with more items than a per-item node's maximum should run in waves instead
-  of blocking the node (it blocks with `too_many_items` today), and whether a plan with no
-  item should let the per-item nodes after it be skipped instead of blocking the fan-out.
+  of blocking the node (it blocks with `too_many_items` today, and a Retry plans again), and
+  whether a plan with no item should let the per-item nodes after it be skipped instead of
+  blocking the fan-out.
 - Whether the cost of each step, not only the run's total, should be recorded and shown.
 - Container isolation as an option beside the client sandbox.
 - Packaging and installation beyond `cargo install --path .`.

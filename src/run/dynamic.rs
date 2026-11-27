@@ -22,8 +22,37 @@ const MAX_DESCRIPTION: usize = 8 * 1024;
 const MAX_PATHS: usize = 16;
 const MAX_PATH: usize = 300;
 
-/// Refusal of a start whose dynamic steps cannot work as wired.
-const REFUSED: &str = "node_not_runnable";
+/// Why a node was left out without anyone asking: the decision did not choose it, or the step
+/// it reads from was left out.
+pub const NOT_CHOSEN: &str = "not_chosen";
+pub const SOURCE_SKIPPED: &str = "source_skipped";
+
+/// The option a decision may offer to say that none of the nodes it chooses between is wanted.
+pub const NONE_OPTION: &str = "none";
+
+/// The rules a workflow's dynamic steps can break, and the node that breaks one. The Runs
+/// screen has a message for each, so the operator is told which step to change and how.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Refusal {
+    pub node: String,
+    pub rule: &'static str,
+}
+
+/// Every rule `check` can refuse a workflow for.
+#[cfg(test)]
+pub const RULES: [&str; 11] = [
+    "policy_not_agent",
+    "per_item_fanout",
+    "orchestrated_decision",
+    "conditional_decision",
+    "conditional_option",
+    "fanout_source",
+    "decision_source",
+    "decision_options",
+    "decision_unread",
+    "decision_option_unread",
+    "decision_shared",
+];
 
 /// The node nearest upstream of `from` that `wanted` accepts: by the fewest dependency
 /// steps, and in flow order among those equally near. `from` itself is never a candidate.
@@ -99,51 +128,109 @@ fn options_fit(options: &[String]) -> bool {
         })
 }
 
-/// A decision that nothing reads is meaningless: some node must take its count or be
-/// chosen by it.
-fn consumed(nodes: &[FlowNode], decision: &str) -> bool {
-    nodes.iter().any(|n| {
+/// The agent nodes that read the decision `decision` with the policy `policy`.
+fn readers<'a>(
+    nodes: &'a [FlowNode],
+    decision: &str,
+    policy: SpawnPolicy,
+) -> impl Iterator<Item = &'a FlowNode> {
+    let decision = decision.to_owned();
+    nodes.iter().filter(move |n| {
         n.kind == NodeKind::Agent
-            && matches!(
-                n.spawn.policy,
-                SpawnPolicy::Orchestrator | SpawnPolicy::Conditional
-            )
+            && n.spawn.policy == policy
             && decision_of(nodes, &n.id).is_some_and(|d| d.id == decision)
     })
 }
 
-/// Whether every dynamic step of a workflow is wired so it can run, as the code that
-/// refuses the start (`node_not_runnable`). Nothing else about a workflow is looked at.
+fn same_options(a: &[String], b: &[String]) -> bool {
+    a.len() == b.len() && a.iter().all(|o| b.contains(o))
+}
+
+/// Whether every dynamic step of a workflow is wired so it can run. Nothing else about a
+/// workflow is looked at. The rule that fails is named, with the node that breaks it.
 ///
-/// - A spawn policy other than `fixed` is for agent nodes only.
-/// - `per_plan_item` needs a fan-out upstream, `orchestrator` a decision, and `conditional`
-///   a decision whose options include the node's own id (or it could never run).
-/// - A fan-out needs an agent upstream whose profile returns `PlanReport.v1`.
-/// - A decision needs one to return `DecisionReport.v1`, plain, distinct options (at most
-///   32 of 64 characters) and an agent that follows it with the `orchestrator` or
-///   `conditional` policy.
-pub fn check(nodes: &[FlowNode], profiles: &[AgentProfile]) -> Result<(), &'static str> {
+/// - A spawn policy other than `fixed` is for agent nodes only (`policy_not_agent`).
+/// - `per_plan_item` needs a fan-out upstream (`per_item_fanout`), `orchestrator` a decision
+///   (`orchestrated_decision`), and `conditional` a decision (`conditional_decision`) whose
+///   options include the node's own id, or it could never run (`conditional_option`).
+/// - A fan-out needs an agent upstream whose profile has the output schema exactly
+///   `PlanReport.v1` (`fanout_source`).
+/// - A decision needs one with exactly `DecisionReport.v1` (`decision_source`), plain,
+///   distinct options, at most 32 of 64 characters (`decision_options`), and an agent after
+///   it with the `orchestrator` or `conditional` policy (`decision_unread`).
+/// - When conditional nodes read a decision, each of its options must be the id of one of
+///   them or `none` (`decision_option_unread`), so a choice never leaves every one of them
+///   out by accident.
+/// - Two decisions that read the same agent must offer the same options
+///   (`decision_shared`), because the agent gives one `choice` for both.
+pub fn check(nodes: &[FlowNode], profiles: &[AgentProfile]) -> Result<(), Refusal> {
     for node in nodes {
         let policy = node.spawn.policy;
-        let fits = match (node.kind, policy) {
-            (NodeKind::Agent, SpawnPolicy::PerPlanItem) => fanout_of(nodes, &node.id).is_some(),
-            (NodeKind::Agent, SpawnPolicy::Orchestrator) => decision_of(nodes, &node.id).is_some(),
-            (NodeKind::Agent, SpawnPolicy::Conditional) => {
-                decision_of(nodes, &node.id).is_some_and(|d| d.config.options.contains(&node.id))
-            }
-            (_, SpawnPolicy::Fixed) => match node.kind {
-                NodeKind::DynamicFanout => plan_source(nodes, profiles, &node.id).is_some(),
-                NodeKind::OrchestratorDecision => {
-                    options_fit(&node.config.options)
-                        && decision_source(nodes, profiles, &node.id).is_some()
-                        && consumed(nodes, &node.id)
-                }
-                _ => true,
-            },
-            _ => false,
+        let refuse = |rule| {
+            Err(Refusal {
+                node: node.id.clone(),
+                rule,
+            })
         };
-        if !fits {
-            return Err(REFUSED);
+        match (node.kind, policy) {
+            (NodeKind::Agent, SpawnPolicy::PerPlanItem) => {
+                if fanout_of(nodes, &node.id).is_none() {
+                    return refuse("per_item_fanout");
+                }
+            }
+            (NodeKind::Agent, SpawnPolicy::Orchestrator) => {
+                if decision_of(nodes, &node.id).is_none() {
+                    return refuse("orchestrated_decision");
+                }
+            }
+            (NodeKind::Agent, SpawnPolicy::Conditional) => match decision_of(nodes, &node.id) {
+                None => return refuse("conditional_decision"),
+                Some(d) if !d.config.options.contains(&node.id) => {
+                    return refuse("conditional_option");
+                }
+                Some(_) => {}
+            },
+            (_, SpawnPolicy::Fixed) => match node.kind {
+                NodeKind::DynamicFanout => {
+                    if plan_source(nodes, profiles, &node.id).is_none() {
+                        return refuse("fanout_source");
+                    }
+                }
+                NodeKind::OrchestratorDecision => {
+                    let options = &node.config.options;
+                    if !options_fit(options) {
+                        return refuse("decision_options");
+                    }
+                    let Some(source) = decision_source(nodes, profiles, &node.id) else {
+                        return refuse("decision_source");
+                    };
+                    let orchestrated = readers(nodes, &node.id, SpawnPolicy::Orchestrator);
+                    let chosen: Vec<&FlowNode> =
+                        readers(nodes, &node.id, SpawnPolicy::Conditional).collect();
+                    if orchestrated.count() + chosen.len() == 0 {
+                        return refuse("decision_unread");
+                    }
+                    if !chosen.is_empty()
+                        && options
+                            .iter()
+                            .any(|o| o != NONE_OPTION && !chosen.iter().any(|n| n.id == *o))
+                    {
+                        return refuse("decision_option_unread");
+                    }
+                    let shared = nodes.iter().any(|other| {
+                        other.id != node.id
+                            && other.kind == NodeKind::OrchestratorDecision
+                            && decision_source(nodes, profiles, &other.id)
+                                .is_some_and(|s| s.id == source.id)
+                            && !same_options(&other.config.options, options)
+                    });
+                    if shared {
+                        return refuse("decision_shared");
+                    }
+                }
+                _ => {}
+            },
+            _ => return refuse("policy_not_agent"),
         }
     }
     Ok(())
@@ -151,14 +238,61 @@ pub fn check(nodes: &[FlowNode], profiles: &[AgentProfile]) -> Result<(), &'stat
 
 // ---- Deciding at run time ----------------------------------------------------
 
-/// How many instances an agent node starts with, or why it does not start.
+/// How many instances an agent node starts with, or why it cannot start.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Instances {
     Run(u32),
-    /// The node is left out because the decision did not choose it.
-    Skip,
     /// The node cannot start, with the code that blocks it.
     Block(&'static str),
+}
+
+/// Why a node is left out of the run, as the code to record, or `None` when it goes on. This
+/// is asked before anything else about the node, so a node that is left out asks for no
+/// approval and starts no agent.
+///
+/// - A fan-out or a decision whose source (the planner or orchestrator it reads) was skipped
+///   is skipped itself, with `source_skipped`, and so are the `per_plan_item`, `orchestrator`
+///   and `conditional` nodes that read one that was, so a path that was not taken ends
+///   cleanly instead of blocking on a report that never came.
+/// - A `conditional` node the decision did not choose is skipped with `not_chosen`.
+pub fn left_out(run: &Run, node: &FlowNode) -> Option<&'static str> {
+    let nodes = &run.flow.nodes;
+    let state = |n: Option<&FlowNode>| n.and_then(|n| run.node(&n.id));
+    let skipped = |n: Option<&FlowNode>| state(n).is_some_and(|s| s.status == NodeStatus::Skipped);
+    let because_of_source = |n: Option<&FlowNode>| {
+        state(n).is_some_and(|s| s.skip_reason.as_deref() == Some(SOURCE_SKIPPED))
+    };
+    match node.kind {
+        NodeKind::DynamicFanout => {
+            skipped(plan_source(nodes, &run.profiles, &node.id)).then_some(SOURCE_SKIPPED)
+        }
+        NodeKind::OrchestratorDecision => {
+            skipped(decision_source(nodes, &run.profiles, &node.id)).then_some(SOURCE_SKIPPED)
+        }
+        NodeKind::Agent => {
+            let decision = decision_of(nodes, &node.id);
+            match node.spawn.policy {
+                SpawnPolicy::Fixed => None,
+                SpawnPolicy::PerPlanItem => {
+                    because_of_source(fanout_of(nodes, &node.id)).then_some(SOURCE_SKIPPED)
+                }
+                SpawnPolicy::Orchestrator => because_of_source(decision).then_some(SOURCE_SKIPPED),
+                SpawnPolicy::Conditional => {
+                    let chosen = state(decision)
+                        .and_then(|s| s.decision.as_ref())
+                        .is_some_and(|d| d.choice == node.id);
+                    if because_of_source(decision) {
+                        Some(SOURCE_SKIPPED)
+                    } else if chosen {
+                        None
+                    } else {
+                        Some(NOT_CHOSEN)
+                    }
+                }
+            }
+        }
+        _ => None,
+    }
 }
 
 /// The instances of an agent node, from its policy and the states of the nodes upstream.
@@ -170,36 +304,24 @@ pub enum Instances {
 ///   a requirement here: a smaller plan runs fewer.
 /// - `orchestrator`: the decision's count, between `min_instances` and `max_instances`, and
 ///   `min_instances` when it gave none.
-/// - `conditional`: `min_instances` when the decision chose this node's id, else the node is
-///   skipped.
+/// - `conditional`: `min_instances` (the node was chosen, see `left_out`).
 pub fn instances(run: &Run, node: &FlowNode) -> Instances {
     let nodes = &run.flow.nodes;
     let min = node.spawn.min_instances.max(1);
     let max = node.spawn.max_instances.max(min);
-    let decision = || {
-        decision_of(nodes, &node.id)
-            .and_then(|d| run.node(&d.id))
-            .and_then(|state| state.decision.as_ref())
-    };
     match node.spawn.policy {
-        SpawnPolicy::Fixed => Instances::Run(min),
+        SpawnPolicy::Fixed | SpawnPolicy::Conditional => Instances::Run(min),
         SpawnPolicy::PerPlanItem => match items_of(run, node).len() {
             0 => Instances::Block("no_plan_items"),
             n if n > max as usize => Instances::Block("too_many_items"),
             n => Instances::Run(n as u32),
         },
-        SpawnPolicy::Orchestrator => Instances::Run(
-            decision()
-                .and_then(|d| d.count)
-                .unwrap_or(min)
-                .clamp(min, max),
-        ),
-        SpawnPolicy::Conditional => {
-            if decision().is_some_and(|d| d.choice == node.id) {
-                Instances::Run(min)
-            } else {
-                Instances::Skip
-            }
+        SpawnPolicy::Orchestrator => {
+            let asked = decision_of(nodes, &node.id)
+                .and_then(|d| run.node(&d.id))
+                .and_then(|state| state.decision.as_ref())
+                .and_then(|d| d.count);
+            Instances::Run(asked.unwrap_or(min).clamp(min, max))
         }
     }
 }
@@ -214,11 +336,68 @@ pub fn items_of<'a>(run: &'a Run, node: &FlowNode) -> &'a [WorkItem] {
         .map_or(&[], |state| &state.items)
 }
 
-/// The agent that planned the items of a `per_plan_item` node. Its report holds every item,
-/// so an instance, which is only to know its own, is not shown it.
-pub fn planner_of(run: &Run, node: &FlowNode) -> Option<String> {
-    let fanout = fanout_of(&run.flow.nodes, &node.id)?;
-    plan_source(&run.flow.nodes, &run.profiles, &fanout.id).map(|n| n.id.clone())
+/// The nodes whose reports a `per_plan_item` instance is not shown: the agent that planned
+/// the items, whose report holds every one, and the other `per_plan_item` nodes before it,
+/// whose reports belong to items that are not tied to this instance's.
+pub fn hidden_from_item(run: &Run, node: &FlowNode) -> Vec<String> {
+    let nodes = &run.flow.nodes;
+    let mut hidden: Vec<String> = fanout_of(nodes, &node.id)
+        .and_then(|fanout| plan_source(nodes, &run.profiles, &fanout.id))
+        .map(|n| n.id.clone())
+        .into_iter()
+        .collect();
+    let before = super::engine::upstream(nodes, &node.id);
+    hidden.extend(
+        before
+            .iter()
+            .filter(|n| n.id != node.id && n.spawn.policy == SpawnPolicy::PerPlanItem)
+            .map(|n| n.id.clone()),
+    );
+    hidden
+}
+
+/// The nodes a Retry of the blocked node `blocked` makes start over with it, so the plan or
+/// the decision it could not use is made again: the planner behind a fan-out, the
+/// orchestrator behind a decision, and, for a per-item node that has too many items or none,
+/// its fan-out and that fan-out's planner. Only for a block these can mend (`invalid_report`,
+/// `empty_plan`, `too_many_items`, `invalid_decision`, `no_plan_items`), and only a source that
+/// finished or was skipped.
+pub fn sources_to_reset(run: &Run, blocked: &str) -> Vec<String> {
+    let nodes = &run.flow.nodes;
+    let (Some(node), Some(state)) = (run.flow_node(blocked), run.node(blocked)) else {
+        return Vec::new();
+    };
+    let code = state.failure.as_deref().unwrap_or_default();
+    let mut ids: Vec<&FlowNode> = Vec::new();
+    match node.kind {
+        NodeKind::DynamicFanout
+            if ["invalid_report", "empty_plan", "too_many_items"].contains(&code) =>
+        {
+            ids.extend(plan_source(nodes, &run.profiles, &node.id));
+        }
+        NodeKind::OrchestratorDecision
+            if ["invalid_report", "invalid_decision"].contains(&code) =>
+        {
+            ids.extend(decision_source(nodes, &run.profiles, &node.id));
+        }
+        NodeKind::Agent
+            if node.spawn.policy == SpawnPolicy::PerPlanItem
+                && ["too_many_items", "no_plan_items"].contains(&code) =>
+        {
+            if let Some(fanout) = fanout_of(nodes, &node.id) {
+                ids.push(fanout);
+                ids.extend(plan_source(nodes, &run.profiles, &fanout.id));
+            }
+        }
+        _ => {}
+    }
+    ids.into_iter()
+        .filter(|n| {
+            run.node(&n.id)
+                .is_some_and(|s| matches!(s.status, NodeStatus::Succeeded | NodeStatus::Skipped))
+        })
+        .map(|n| n.id.clone())
+        .collect()
 }
 
 /// What the agent `node` may answer as `choice`: the options of the decision nodes that read
@@ -378,6 +557,15 @@ mod tests {
         assert!(nearest(&nodes, "nobody", planner).is_none());
     }
 
+    /// The rule a workflow breaks and the step that breaks it, or `None`.
+    fn broken(nodes: &[FlowNode]) -> Option<(String, &'static str)> {
+        check(nodes, &profiles()).err().map(|r| (r.node, r.rule))
+    }
+
+    fn rule(nodes: &[FlowNode]) -> Option<&'static str> {
+        broken(nodes).map(|(_, rule)| rule)
+    }
+
     #[test]
     fn every_dynamic_step_needs_what_it_reads() {
         let plan = node("plan", NodeKind::Agent, Some("planner"), &[]);
@@ -387,28 +575,63 @@ mod tests {
             SpawnPolicy::PerPlanItem,
         );
         let flow = vec![plan.clone(), fan.clone(), each.clone()];
-        assert_eq!(check(&flow, &profiles()), Ok(()));
-        // No planner upstream of the fan-out, or one that answers another report.
+        assert_eq!(broken(&flow), None);
+        // No planner upstream of the fan-out, or one whose schema is another report: the
+        // refusal names the fan-out.
         assert_eq!(
-            check(&[fan.clone(), each.clone()], &profiles()),
-            Err(REFUSED)
+            broken(&[fan.clone(), each.clone()]),
+            Some(("fan".into(), "fanout_source"))
         );
         let mut other = plan.clone();
         other.profile_id = Some("worker".into());
         assert_eq!(
-            check(&[other, fan.clone(), each.clone()], &profiles()),
-            Err(REFUSED)
+            broken(&[other, fan.clone(), each.clone()]),
+            Some(("fan".into(), "fanout_source"))
         );
         // A per-item node with no fan-out.
         let lone = policy(
             node("lone", NodeKind::Agent, Some("worker"), &["plan"]),
             SpawnPolicy::PerPlanItem,
         );
-        assert_eq!(check(&[plan.clone(), lone], &profiles()), Err(REFUSED));
+        assert_eq!(
+            broken(&[plan.clone(), lone]),
+            Some(("lone".into(), "per_item_fanout"))
+        );
         // A spawn policy on a node that is not an agent.
         let mut gate = node("gate", NodeKind::Join, None, &["plan"]);
         gate.spawn.policy = SpawnPolicy::Conditional;
-        assert_eq!(check(&[plan, gate], &profiles()), Err(REFUSED));
+        assert_eq!(
+            broken(&[plan, gate]),
+            Some(("gate".into(), "policy_not_agent"))
+        );
+    }
+
+    #[test]
+    fn every_rule_has_a_message_in_every_language() {
+        for locale in crate::i18n::Locale::ALL {
+            for rule in RULES {
+                let key = format!("runs.refusal.rule.{rule}");
+                let text = locale.text(&key);
+                assert_ne!(text, key, "{key} in {}", locale.code());
+                assert!(text.contains("{node}"), "{key} names the step");
+            }
+        }
+        // And the code of each rule that `check` gives is in the list.
+        for rule in [
+            "policy_not_agent",
+            "per_item_fanout",
+            "orchestrated_decision",
+            "conditional_decision",
+            "conditional_option",
+            "fanout_source",
+            "decision_source",
+            "decision_options",
+            "decision_unread",
+            "decision_option_unread",
+            "decision_shared",
+        ] {
+            assert!(RULES.contains(&rule), "{rule}");
+        }
     }
 
     #[test]
@@ -420,24 +643,31 @@ mod tests {
                 policy_of,
             )
         };
-        let good = |options: &[&str], reader: FlowNode| {
-            check(
-                &[boss.clone(), decide(options, &["boss"]), reader],
-                &profiles(),
-            )
+        let flow = |options: &[&str], reader: FlowNode| {
+            vec![boss.clone(), decide(options, &["boss"]), reader]
         };
         assert_eq!(
-            good(&["small", "big"], reader(SpawnPolicy::Conditional)),
-            Ok(())
+            rule(&flow(&["small", "none"], reader(SpawnPolicy::Conditional))),
+            None
         );
-        assert_eq!(good(&["x"], reader(SpawnPolicy::Orchestrator)), Ok(()));
-        // The conditional node is not among the options: it could never run.
+        assert_eq!(rule(&flow(&["x"], reader(SpawnPolicy::Orchestrator))), None);
+        // The conditional node is not among the options: it could never run. (Read in flow
+        // order, so the conditional node is listed before its decision to be found first.)
+        let mut listed_first = flow(&["big"], reader(SpawnPolicy::Conditional));
+        listed_first.swap(1, 2);
         assert_eq!(
-            good(&["big"], reader(SpawnPolicy::Conditional)),
-            Err(REFUSED)
+            broken(&listed_first),
+            Some(("small".into(), "conditional_option"))
+        );
+        assert_eq!(
+            broken(&flow(&["big"], reader(SpawnPolicy::Conditional))),
+            Some(("decide".into(), "decision_option_unread"))
         );
         // Nothing reads the decision.
-        assert_eq!(good(&["small"], reader(SpawnPolicy::Fixed)), Err(REFUSED));
+        assert_eq!(
+            broken(&flow(&["small"], reader(SpawnPolicy::Fixed))),
+            Some(("decide".into(), "decision_unread"))
+        );
         // Options that are empty, repeated, padded, too long, too many, or hold a control.
         let long = "x".repeat(MAX_OPTION_CHARS + 1);
         let many: Vec<String> = (0..=MAX_OPTIONS).map(|i| format!("o{i}")).collect();
@@ -452,14 +682,16 @@ mod tests {
             vec!["sm\nall"],
         ] {
             assert_eq!(
-                good(&bad, reader(SpawnPolicy::Orchestrator)),
-                Err(REFUSED),
+                rule(&flow(&bad, reader(SpawnPolicy::Orchestrator))),
+                Some("decision_options"),
                 "{bad:?}"
             );
         }
         // A decision with no orchestrator upstream.
-        let no_boss = [decide(&["small"], &[]), reader(SpawnPolicy::Conditional)];
-        assert_eq!(check(&no_boss, &profiles()), Err(REFUSED));
+        assert_eq!(
+            rule(&[decide(&["small"], &[]), reader(SpawnPolicy::Conditional)]),
+            Some("decision_source")
+        );
         // The nearest decision is the one a node reads, so it is checked against that one.
         let second = {
             let mut second = decide(&["other"], &["decide"]);
@@ -475,7 +707,91 @@ mod tests {
                 SpawnPolicy::Conditional,
             ),
         ];
-        assert_eq!(check(&chained, &profiles()), Err(REFUSED));
+        assert!(rule(&chained).is_some());
+    }
+
+    #[test]
+    fn a_choice_that_names_no_conditional_node_is_refused_unless_it_is_none() {
+        let boss = node("boss", NodeKind::Agent, Some("boss"), &[]);
+        let conditional = |id: &str| {
+            policy(
+                node(id, NodeKind::Agent, Some("worker"), &["decide"]),
+                SpawnPolicy::Conditional,
+            )
+        };
+        let flow = |options: &[&str]| {
+            vec![
+                boss.clone(),
+                decide(options, &["boss"]),
+                conditional("small"),
+                conditional("big"),
+            ]
+        };
+        assert_eq!(rule(&flow(&["small", "big"])), None);
+        assert_eq!(rule(&flow(&["small", "big", "none"])), None);
+        // `huge` would leave both conditional nodes out and the run would still succeed.
+        assert_eq!(
+            broken(&flow(&["small", "big", "huge"])),
+            Some(("decide".into(), "decision_option_unread"))
+        );
+        // The same holds with a count reader next to them: the conditional ones still depend
+        // on the choice.
+        let mut mixed = flow(&["small", "big", "huge"]);
+        mixed.push(policy(
+            node("sized", NodeKind::Agent, Some("worker"), &["decide"]),
+            SpawnPolicy::Orchestrator,
+        ));
+        assert_eq!(rule(&mixed), Some("decision_option_unread"));
+        // With only count readers, any option is fine.
+        let counted = vec![
+            boss.clone(),
+            decide(&["one", "many"], &["boss"]),
+            policy(
+                node("sized", NodeKind::Agent, Some("worker"), &["decide"]),
+                SpawnPolicy::Orchestrator,
+            ),
+        ];
+        assert_eq!(rule(&counted), None);
+    }
+
+    #[test]
+    fn decisions_that_share_an_orchestrator_must_offer_the_same_options() {
+        let boss = node("boss", NodeKind::Agent, Some("boss"), &[]);
+        let mut first = decide(&["a", "none"], &["boss"]);
+        first.id = "d1".into();
+        let mut second = decide(&["c", "none"], &["boss"]);
+        second.id = "d2".into();
+        let reader = |id: &str, dep: &str| {
+            policy(
+                node(id, NodeKind::Agent, Some("worker"), &[dep]),
+                SpawnPolicy::Conditional,
+            )
+        };
+        let nodes = vec![
+            boss.clone(),
+            first.clone(),
+            second.clone(),
+            reader("a", "d1"),
+            reader("c", "d2"),
+        ];
+        assert_eq!(
+            broken(&nodes),
+            Some(("d1".into(), "decision_shared")),
+            "one choice cannot serve both"
+        );
+        // The same set in another order is the same, and a decision of another orchestrator
+        // is not compared.
+        let mut same = nodes.clone();
+        same[2].config.options = vec!["none".into(), "a".into()];
+        same[4] = policy(
+            node("sized", NodeKind::Agent, Some("worker"), &["d2"]),
+            SpawnPolicy::Orchestrator,
+        );
+        assert_eq!(rule(&same), None);
+        let mut other_boss = nodes.clone();
+        other_boss.push(node("boss2", NodeKind::Agent, Some("boss"), &[]));
+        other_boss[2].depends_on = vec!["boss2".into()];
+        assert_eq!(rule(&other_boss), None);
     }
 
     fn run_of(nodes: Vec<FlowNode>) -> Run {
@@ -659,10 +975,11 @@ mod tests {
         assert_eq!(instances(&run, &each), Instances::Block("too_many_items"));
         assert_eq!(items_of(&run, &each).len(), 5);
         assert!(items_of(&run, &sized).is_empty());
-        assert_eq!(planner_of(&run, &each).as_deref(), Some("plan"));
+        assert_eq!(hidden_from_item(&run, &each), ["plan"]);
         // No decision: the minimum, and a conditional node is left out.
         assert_eq!(instances(&run, &sized), Instances::Run(2));
-        assert_eq!(instances(&run, &small), Instances::Skip);
+        assert_eq!(left_out(&run, &small), Some(NOT_CHOSEN));
+        assert_eq!(left_out(&run, &sized), None);
         // The count is clamped to the node's own range.
         for (count, wanted) in [
             (None, 2),
@@ -678,12 +995,13 @@ mod tests {
             assert_eq!(instances(&run, &sized), Instances::Run(wanted), "{count:?}");
         }
         // A conditional node runs its minimum when it is the choice, and not otherwise.
+        assert_eq!(left_out(&run, &small), None);
         assert_eq!(instances(&run, &small), Instances::Run(1));
         state(&mut run, "decide").decision = Some(NodeDecision {
             choice: "big".into(),
             count: None,
         });
-        assert_eq!(instances(&run, &small), Instances::Skip);
+        assert_eq!(left_out(&run, &small), Some(NOT_CHOSEN));
         // The orchestrator is told its options.
         assert_eq!(options_for(&run, &run.flow.nodes[3].clone()), ["small"]);
         assert!(options_for(&run, &each).is_empty());

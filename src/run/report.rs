@@ -23,6 +23,8 @@ pub const TEST: &str = "TestReport.v1";
 
 /// The most instances a decision may ask for. A bigger number is an invalid report.
 pub const MAX_DECISION_COUNT: u32 = 32;
+/// The most characters the `reason` of a decision may have.
+pub const MAX_DECISION_REASON: usize = 512;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -229,7 +231,10 @@ pub fn validate(name: &str, text: &str) -> Result<Report, &'static str> {
         Report::Plan(r) => (&r.version, true),
         Report::Worker(r) => (&r.version, true),
         Report::Review(r) => (&r.version, true),
-        Report::Decision(r) => (&r.version, r.count <= MAX_DECISION_COUNT),
+        Report::Decision(r) => (
+            &r.version,
+            r.count <= MAX_DECISION_COUNT && r.reason.chars().count() <= MAX_DECISION_REASON,
+        ),
     };
     if version == name && in_bounds {
         Ok(report)
@@ -323,7 +328,10 @@ pub fn schema(name: &str) -> Option<Value> {
                 "count",
                 integer("How many instances to run: 0 for none, at most 32."),
             ),
-            ("reason", string()),
+            (
+                "reason",
+                json!({"type": "string", "description": "Why, in at most 512 characters."}),
+            ),
         ]),
         _ => return None,
     })
@@ -472,6 +480,20 @@ mod tests {
             validate(DECISION, &serde_json::to_string(&edge).unwrap()),
             Err("invalid_report")
         );
+        // The reason is short: 512 characters fit, 513 do not, counted as characters.
+        let mut long = decision();
+        long.reason = "é".repeat(MAX_DECISION_REASON);
+        assert!(validate(DECISION, &serde_json::to_string(&long).unwrap()).is_ok());
+        long.reason.push('x');
+        assert_eq!(
+            validate(DECISION, &serde_json::to_string(&long).unwrap()),
+            Err("invalid_report")
+        );
+        let schema = schema(DECISION).unwrap();
+        let said = schema["properties"]["reason"]["description"]
+            .as_str()
+            .unwrap();
+        assert!(said.contains("512"), "{said}");
         // A count that is negative, fractional or not a number does not parse.
         for bad in [json!(-1), json!(1.5), json!("2"), json!(null)] {
             let mut value = serde_json::to_value(decision()).unwrap();

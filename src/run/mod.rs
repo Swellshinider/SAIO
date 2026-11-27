@@ -454,7 +454,7 @@ pub fn prepare(store: &Store, vcs: &dyn Vcs, task_id: &str, flow_id: &str) -> Re
         }
 
         // The dynamic steps need what they read, and a policy other than `fixed` is for agents.
-        dynamic::check(&flow.nodes, &agents).map_err(Error::Validation)?;
+        dynamic::check(&flow.nodes, &agents).map_err(|_| Error::Validation("node_not_runnable"))?;
 
         let mut profiles: Vec<AgentProfile> = Vec::new();
         for node in &flow.nodes {

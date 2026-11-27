@@ -464,6 +464,22 @@ impl Engine {
             Command::Reject(id) => self.decide(&id, false),
             Command::Retry { run, node } => self.update(&run, |me, run| {
                 let i = blocked_node(run, &node)?;
+                // A plan or a decision that could not be used is made again, so the planner
+                // or orchestrator behind it starts over too. They ask for approval again if
+                // they need one, and retries, budget and limits apply as for any start.
+                for id in dynamic::sources_to_reset(run, &node) {
+                    if let Some(j) = run.node_index(&id) {
+                        me.withdraw_approvals(run, Some(&id))?;
+                        run.nodes[j].reset();
+                        me.event(
+                            run,
+                            Actor::Operator,
+                            EventKind::NodeRetried,
+                            Some(&id),
+                            None,
+                        )?;
+                    }
+                }
                 run.nodes[i].reset();
                 me.event(
                     run,
@@ -881,24 +897,24 @@ impl Engine {
             self.request_node_approval(run, i, ApprovalAction::Gate, node.config.expiry_hours)?;
             return Ok(true);
         }
-        // What a dynamic agent node runs is settled before it asks for anything: a node that is
-        // left out or cannot start does not ask for an approval.
+        // What a dynamic node does is settled before it asks for anything: a node that is left
+        // out or cannot start does not ask for an approval.
+        if let Some(reason) = dynamic::left_out(run, &node) {
+            run.nodes[i].status = NodeStatus::Skipped;
+            run.nodes[i].skip_reason = Some(reason.to_owned());
+            self.event(
+                run,
+                Actor::System,
+                EventKind::NodeSkipped,
+                Some(&node.id),
+                Some(reason),
+            )?;
+            return Ok(true);
+        }
         let mut count = 0;
         if node.kind == NodeKind::Agent {
             match dynamic::instances(run, &node) {
                 Instances::Run(n) => count = n,
-                Instances::Skip => {
-                    run.nodes[i].status = NodeStatus::Skipped;
-                    run.nodes[i].skip_reason = Some("not_chosen".to_owned());
-                    self.event(
-                        run,
-                        Actor::System,
-                        EventKind::NodeSkipped,
-                        Some(&node.id),
-                        Some("not_chosen"),
-                    )?;
-                    return Ok(true);
-                }
                 Instances::Block(code) => {
                     self.block(run, i, code)?;
                     return Ok(true);
@@ -1028,8 +1044,9 @@ impl Engine {
                 .map(|i| (instance as usize + 1, items.len(), i));
             let options = dynamic::options_for(run, &node);
             let mut upstream = upstream_reports(run, &node.id);
-            if let (Some(_), Some(planner)) = (item, dynamic::planner_of(run, &node)) {
-                upstream.retain(|(id, _)| *id != planner);
+            if item.is_some() {
+                let hidden = dynamic::hidden_from_item(run, &node);
+                upstream.retain(|(id, _)| !hidden.contains(id));
             }
             let job = AgentJob {
                 run_id: run.id.clone(),
@@ -1047,6 +1064,7 @@ impl Engine {
                     &agent::Dynamic {
                         item,
                         options: &options,
+                        nonce: None,
                     },
                 ),
                 budget_left_usd: budget_left(run),
