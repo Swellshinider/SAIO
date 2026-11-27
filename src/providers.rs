@@ -210,7 +210,7 @@ fn run_version(process: &mut Command, timeout: Duration) -> (ProviderStatus, Opt
 
 /// Stops the child and what it started. On Windows the shell runs the client as its own
 /// process, so killing only the shell would leave the client behind.
-fn kill_tree(child: &mut Child) {
+pub(crate) fn kill_tree(child: &mut Child) {
     if cfg!(windows) {
         let system = std::env::var_os("SystemRoot")
             .map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);

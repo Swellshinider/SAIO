@@ -54,5 +54,12 @@
   "error.node_not_runnable": "The workflow uses a step or spawn policy that cannot run yet.",
   "error.agent_disabled": "The workflow uses a disabled agent. Enable it first.",
   "error.approval_decided": "That approval was already decided.",
-  "error.approval_expired": "That approval expired and counts as rejected."
+  "error.approval_expired": "That approval expired and counts as rejected.",
+  "error.not_a_git_repo": "This folder is not a Git repository with at least one commit. Run git init and make a first commit.",
+  "error.git_missing": "Git was not found on the PATH. Install Git to run workflows.",
+  "error.gh_missing": "The workflow opens a pull request, and the GitHub CLI (gh) was not found on the PATH.",
+  "error.merge_conflict": "The worker branches conflict and could not be merged. Nothing was changed in your branch.",
+  "error.git_failed": "Git could not be started. Check that it is installed and runs, then try again.",
+  "error.git_timeout": "Git took too long to answer. Check the repository and try again.",
+  "error.git_setup_unsafe": "SAIO could not set Git up safely: its empty hooks folder has something in it or is a link, or the repository defines more settings than SAIO can check."
 }

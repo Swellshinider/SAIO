@@ -842,6 +842,12 @@ pub struct Run {
     pub budget: Budget,
     pub tool_policy: ToolPolicy,
     pub status: RunStatus,
+    /// `HEAD` of the project when the run started. Agents work from this commit.
+    #[serde(default)]
+    pub base_commit: String,
+    /// The run branch, `saio/<task>-<run>`, which integration creates.
+    #[serde(default)]
+    pub branch: String,
     pub nodes: Vec<NodeState>,
     /// Loops used by each entry of `flow.rework_edges`, in the same order.
     pub rework_loops: Vec<u32>,
@@ -903,6 +909,14 @@ pub enum EventKind {
     ApprovalWithdrawn,
     BudgetWarning,
     BudgetExceeded,
+    /// Something the operator should know that does not stop the run. The detail is a code.
+    Warning,
+    /// The project's `HEAD` moved off the base commit. The detail is where it was noticed.
+    Drift,
+    /// An external effect was already done on the remote and was skipped.
+    Reconciled,
+    BranchPushed,
+    PullRequestOpened,
 }
 
 /// One entry of a run's audit trail. Append-only.
@@ -927,6 +941,23 @@ pub enum ApprovalAction {
     Gate,
     /// Keep going after the budget threshold.
     Budget,
+    /// Push the run branch. Asked in every approval mode.
+    Push,
+    /// Open the pull request. Asked in every approval mode, apart from the push.
+    OpenPullRequest,
+}
+
+impl ApprovalAction {
+    /// The code the event trail records for it.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::StartNode => "start_node",
+            Self::Gate => "gate",
+            Self::Budget => "budget",
+            Self::Push => "push",
+            Self::OpenPullRequest => "open_pull_request",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -947,6 +978,9 @@ pub struct Approval {
     pub run_id: String,
     pub node_id: Option<String>,
     pub action: ApprovalAction,
+    /// The branch a push or a pull request is for: the action's scope.
+    #[serde(default)]
+    pub branch: Option<String>,
     pub status: ApprovalStatus,
     pub requested_at: Iso8601,
     pub expires_at: Option<Iso8601>,

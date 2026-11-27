@@ -61,7 +61,15 @@ fn acquire_lock(root: &Path) -> Result<File> {
 /// is untrusted input) cannot redirect SAIO's writes to somewhere else.
 fn check_links(root: &Path) -> Result<()> {
     let dir = root.join(DIR);
-    let names = [DB, "saio.db-wal", "saio.db-shm", LOCK, ".gitignore"];
+    let names = [
+        DB,
+        "saio.db-wal",
+        "saio.db-shm",
+        LOCK,
+        ".gitignore",
+        "runs",
+        "worktrees",
+    ];
     let paths = std::iter::once(dir.clone()).chain(names.iter().map(|name| dir.join(name)));
     for path in paths {
         if fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_symlink()) {
@@ -754,6 +762,29 @@ pub(crate) mod tests {
         );
         assert_eq!(open(&dir.0).err(), Some(Error::Validation("unsafe_path")));
         assert_eq!(fs::read_to_string(&target).unwrap(), "keep");
+    }
+
+    #[test]
+    fn a_link_where_runs_and_worktrees_are_kept_is_refused() {
+        for name in ["runs", "worktrees"] {
+            let (dir, outside) = (Scratch::new("runlink"), Scratch::new("outside"));
+            fs::create_dir_all(dir.0.join(DIR)).unwrap();
+            let at = dir.0.join(DIR).join(name);
+            #[cfg(unix)]
+            let made = std::os::unix::fs::symlink(&outside.0, &at);
+            #[cfg(windows)]
+            let made = std::os::windows::fs::symlink_dir(&outside.0, &at);
+            if made.is_err() {
+                return; // this account may not create links here; the Linux run covers it
+            }
+            assert_eq!(
+                create(&dir.0, plain("x")).err(),
+                Some(Error::Validation("unsafe_path")),
+                "{name}"
+            );
+            assert_eq!(open(&dir.0).err(), Some(Error::Validation("unsafe_path")));
+            assert_eq!(fs::read_dir(&outside.0).unwrap().count(), 0);
+        }
     }
 
     #[test]

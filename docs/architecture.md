@@ -26,6 +26,7 @@ src/model.rs      domain types, serialized as the stored JSON
 src/store.rs      SQLite access, validation and version history
 src/flow.rs       workflow definition validation
 src/run/          the runner: scheduler thread, backend boundary, run start checks
+src/run/git.rs    the real Git and gh layer: worktrees, commits, merges, push, pull request
 src/project.rs    .saio/ directory, lock, copy-from, recent projects
 src/providers.rs  provider catalog and the client check
 src/i18n.rs       catalogs; the text lives in i18n/<language>/<area>.json
@@ -83,9 +84,23 @@ the configuration it used, and its transitions, decisions and approvals are stor
 blocks on a deterministic test failure, and marks a run cut short as `interrupted` when
 the project opens. `src/run/mod.rs` holds `prepare`, which checks that a workflow can
 run and creates the run, and the `Backend` trait for everything outside the process:
-agents, test commands and the clock. `src/run/engine.rs` is the scheduler. The engine is
-tested with a fake backend. The real backend (worktrees, Git, the Claude Code and Codex
-clients and the report formats) arrives in phases 3 and 4, and the Runs screen in phase 5.
+agents, test commands, the clock and, through `Backend::vcs`, the `Vcs` trait for Git and
+`gh`. `src/run/engine.rs` is the scheduler. The engine is tested with a fake backend and a
+fake `Vcs`, and `src/run/git.rs`, the real `Vcs`, is tested against temporary repositories
+and a local bare repository as the remote.
+
+Git never runs inside the engine's transaction. A job is a worker thread that makes the
+agent's worktree, runs the agent and commits (or discards) its changes, and an Integration
+or SourceControl node is a job too. It reports back through the same `Finished` message as
+an agent, and the engine records what it found (a drift event, what the remote already has)
+in a transaction of its own. Pushing and opening a pull request are separate jobs the engine
+starts only after the operator approved that one action. When a run ends or is interrupted
+the engine removes its worktrees on a thread, and every branch stays. A job works only on
+a worktree SAIO made, and checks before it commits that the worktree is still the one it
+made. `prepare` is the one place Git is asked outside a job:
+it starts `git` on its caller's thread, before its transaction, and waits up to a minute
+for each answer, so the Runs screen must call it off the UI thread. The Claude Code and
+Codex clients and the report formats arrive in phase 4, and the Runs screen in phase 5.
 
 ## Providers
 
@@ -100,7 +115,8 @@ sign-in or quota. API providers are never contacted, so they stay "not checked".
 Agent execution will use project-enabled native clients through adapters, with tools and
 environment constrained by the runtime. Planner, Explorer and Reviewer profiles are
 read-only by default. Every agent instance gets its own Git worktree from a recorded base
-commit, and integration checks for conflicts and drift before a run ends on a local
-branch. Pushing and opening a pull request require approval. Machine-read outputs will use
+commit, and integration merges the workers into a run branch, failing on a conflict and
+recording drift, before a run ends on a local branch. Pushing and opening a pull request
+each require their own approval. Machine-read outputs will use
 versioned schemas validated before they drive workflow state. See the
 [security model](security.md) and the [development guide](development.md).

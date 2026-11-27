@@ -6,14 +6,20 @@
 //! and the running agents agreeing. The stored run is the truth, so a crash
 //! loses nothing but the agents that were running.
 
+use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use super::{AgentJob, Backend, Command, Finished, Msg, Notice, Outcome, TestJob};
+use super::git::{is_safe_name, one_line, tree_name, worker_branch};
+use super::{
+    AgentJob, Author, Backend, Command, Failure, Finished, Msg, Notice, Outcome, Remote, TestJob,
+    TreeSpec,
+};
 use crate::error::{Error, Result};
 use crate::flow::PROJECT_CONCURRENCY_CAP;
 use crate::model::*;
@@ -23,13 +29,42 @@ use crate::store::{Store, actor};
 /// the engine stops waiting for the backend and treats it as gone.
 const WATCHDOG_GRACE_SECONDS: u64 = 5;
 
+/// Tries and the pause between them when a run's worktrees cannot be removed
+/// yet, because a stopped process still holds a file.
+const CLEANUP_TRIES: u32 = 5;
+const CLEANUP_PAUSE: Duration = Duration::from_secs(2);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum JobKind {
+    Agent,
+    Tests,
+    Integration,
+    Remote,
+    Push,
+    PullRequest,
+}
+
+impl JobKind {
+    /// What a job that did not report back is recorded as.
+    fn failed(self, code: Failure) -> Outcome {
+        match self {
+            Self::Agent => Outcome::Agent(Err(code)),
+            Self::Tests => Outcome::Tests(Err(code)),
+            Self::Integration => Outcome::Integration(Err(code)),
+            Self::Remote => Outcome::Remote(Err(code)),
+            Self::Push => Outcome::Push(Err(code)),
+            Self::PullRequest => Outcome::PullRequest(Err(code)),
+        }
+    }
+}
+
 /// One job running on a worker thread.
 struct Flight {
     run_id: String,
     node_id: String,
     round: u32,
     instance: u32,
-    agent: bool,
+    kind: JobKind,
     cancel: Arc<AtomicBool>,
     /// Backend clock second after which the job counts as lost.
     deadline: u64,
@@ -38,9 +73,129 @@ struct Flight {
     stopping: bool,
 }
 
-enum Launch {
-    Agent(Box<AgentJob>),
-    Tests(TestJob),
+/// What a worker thread does. Git work happens here, never in a transaction.
+pub(super) enum Launch {
+    /// A worktree, the agent, then a commit (a writer) or a discard (the rest).
+    Agent {
+        job: Box<AgentJob>,
+        tree: TreeSpec,
+        commit: Option<Author>,
+    },
+    Tests {
+        job: TestJob,
+        tree: TreeSpec,
+    },
+    /// The run branch with the worker branches merged into it.
+    Integration {
+        tree: TreeSpec,
+        base: String,
+    },
+    /// What the remote already has, before anything is pushed.
+    Remote {
+        branch: String,
+        base: String,
+    },
+    Push {
+        branch: String,
+    },
+    PullRequest {
+        branch: String,
+        title: String,
+        body: String,
+    },
+}
+
+impl Launch {
+    fn kind(&self) -> JobKind {
+        match self {
+            Self::Agent { .. } => JobKind::Agent,
+            Self::Tests { .. } => JobKind::Tests,
+            Self::Integration { .. } => JobKind::Integration,
+            Self::Remote { .. } => JobKind::Remote,
+            Self::Push { .. } => JobKind::Push,
+            Self::PullRequest { .. } => JobKind::PullRequest,
+        }
+    }
+}
+
+/// Runs one job to its outcome.
+pub(super) fn execute(backend: &dyn Backend, launch: Launch, cancel: &AtomicBool) -> Outcome {
+    let vcs = backend.vcs();
+    let moved = |base: &str| -> std::result::Result<bool, Failure> {
+        Ok(!base.is_empty() && vcs.head()? != base)
+    };
+    let stopped = || cancel.load(Ordering::SeqCst);
+    match launch {
+        Launch::Agent {
+            mut job,
+            tree,
+            commit,
+        } => Outcome::Agent((|| {
+            // A stop that came before this thread started leaves nothing behind.
+            if stopped() {
+                return Err("cancelled");
+            }
+            job.workdir = vcs.worktree(&tree)?;
+            // The backend sees the stop signal at once, so once it is made it is called.
+            let result = backend.run_agent(&job)?;
+            match commit {
+                Some(author) => {
+                    let message = format!("saio: {} {}", tree.run_id, tree.name);
+                    vcs.commit(&job.workdir, &author, &message)?;
+                }
+                None => vcs.discard(&job.workdir)?,
+            }
+            Ok(result)
+        })()),
+        Launch::Tests { mut job, tree } => Outcome::Tests((|| {
+            if stopped() {
+                return Err("cancelled");
+            }
+            job.workdir = vcs.worktree(&tree)?;
+            backend.run_tests(&job)
+        })()),
+        Launch::Integration { tree, base } => Outcome::Integration((|| {
+            let drift = moved(&base)?;
+            if stopped() {
+                return Err("cancelled");
+            }
+            vcs.worktree(&tree)?;
+            Ok(drift)
+        })()),
+        Launch::Remote { branch, base } => Outcome::Remote((|| {
+            let drift = moved(&base)?;
+            let pushed = vcs.remote_has(&branch)?;
+            let pull_request = pushed && vcs.pull_request_exists(&branch)?;
+            Ok(Remote {
+                drift,
+                pushed,
+                pull_request,
+            })
+        })()),
+        Launch::Push { branch } => Outcome::Push((|| {
+            if stopped() {
+                return Err("cancelled");
+            }
+            // Repeating it after an interruption must not push twice.
+            if !vcs.remote_has(&branch)? {
+                vcs.push(&branch)?;
+            }
+            Ok(())
+        })()),
+        Launch::PullRequest {
+            branch,
+            title,
+            body,
+        } => Outcome::PullRequest((|| {
+            if stopped() {
+                return Err("cancelled");
+            }
+            if !vcs.pull_request_exists(&branch)? {
+                vcs.open_pull_request(&branch, &title, &body)?;
+            }
+            Ok(())
+        })()),
+    }
 }
 
 /// A job decided on during an update. It starts only if the update commits.
@@ -67,6 +222,13 @@ pub struct Engine {
     /// The run that is running or waiting for the operator.
     active: Option<String>,
     last_clock: u64,
+    /// Bumped each time a run goes live again, so a clean up that was already
+    /// under way for its earlier stop knows it must leave the new worktrees alone.
+    epochs: Arc<Mutex<HashMap<String, u64>>>,
+    /// The pause between two tries to remove a run's worktrees.
+    pub(super) cleanup_pause: Duration,
+    /// Clean ups that ran to their end.
+    pub(super) cleanups_done: Arc<AtomicUsize>,
 }
 
 impl Engine {
@@ -86,6 +248,9 @@ impl Engine {
             staged: Vec::new(),
             active: None,
             last_clock,
+            epochs: Arc::default(),
+            cleanup_pause: CLEANUP_PAUSE,
+            cleanups_done: Arc::default(),
         }
     }
 
@@ -121,8 +286,51 @@ impl Engine {
         self.staged.clear();
         self.active = None;
         for id in self.store.interrupt_runs().unwrap_or_default() {
+            // The app is closing: remove them now, once, rather than on a thread.
+            self.backend.vcs().remove_worktrees(&id, &|| true);
             let _ = self.notices.send(Notice::Changed(id));
         }
+    }
+
+    /// Removes the worktrees of a run that ended or was interrupted, off the
+    /// engine's thread. Branches stay. A process that is still stopping may hold
+    /// a file, so it tries again a few times, and it stops trying as soon as the
+    /// run is live again: its new worktrees are not for this clean up to remove.
+    fn clean_up(&self, run_id: &str) {
+        let epoch = self.epoch(run_id);
+        let (backend, epochs, pause) = (
+            self.backend.clone(),
+            self.epochs.clone(),
+            self.cleanup_pause,
+        );
+        let run_id = run_id.to_owned();
+        let done = self.cleanups_done.clone();
+        thread::spawn(move || {
+            let current = || {
+                let map = epochs.lock().unwrap_or_else(|e| e.into_inner());
+                map.get(&run_id).copied().unwrap_or(0) == epoch
+            };
+            for attempt in 0..CLEANUP_TRIES {
+                if attempt > 0 {
+                    thread::sleep(pause);
+                }
+                if !current() || backend.vcs().remove_worktrees(&run_id, &current) {
+                    break;
+                }
+            }
+            done.fetch_add(1, Ordering::SeqCst);
+        });
+    }
+
+    fn epoch(&self, run_id: &str) -> u64 {
+        let map = self.epochs.lock().unwrap_or_else(|e| e.into_inner());
+        map.get(run_id).copied().unwrap_or(0)
+    }
+
+    /// The run is live again: a clean up for its earlier stop must give up.
+    fn renew(&self, run_id: &str) {
+        let mut map = self.epochs.lock().unwrap_or_else(|e| e.into_inner());
+        *map.entry(run_id.to_owned()).or_insert(0) += 1;
     }
 
     // ---- Commands --------------------------------------------------------------
@@ -235,7 +443,7 @@ impl Engine {
         let now = self.backend.seconds();
         // Jobs that were told to stop and never ended are given up on.
         self.flights.retain(|f| !(f.stopping && f.deadline <= now));
-        let overdue: Vec<(String, String, u32, u32, bool)> = self
+        let overdue: Vec<(String, String, u32, u32, JobKind)> = self
             .flights
             .iter()
             .filter(|f| f.deadline <= now)
@@ -245,12 +453,12 @@ impl Engine {
                     f.node_id.clone(),
                     f.round,
                     f.instance,
-                    f.agent,
+                    f.kind,
                 )
             })
             .collect();
         let mut first_error = Ok(());
-        for (run_id, node_id, round, instance, agent) in overdue {
+        for (run_id, node_id, round, instance, kind) in overdue {
             for flight in &self.flights {
                 if flight.run_id == run_id
                     && flight.node_id == node_id
@@ -260,17 +468,12 @@ impl Engine {
                     flight.cancel.store(true, Ordering::SeqCst);
                 }
             }
-            let outcome = if agent {
-                Outcome::Agent(Err("timeout"))
-            } else {
-                Outcome::Tests(Err("timeout"))
-            };
             let result = self.finished(Finished {
                 run_id,
                 node_id,
                 round,
                 instance,
-                outcome,
+                outcome: kind.failed("timeout"),
             });
             first_error = first_error.and(result);
         }
@@ -288,9 +491,19 @@ impl Engine {
             return Ok(()); // given up on, or from before a restart
         };
         if self.flights[position].stopping {
-            // It was told to stop and has now ended. Its result no longer matters.
+            // It was told to stop and has now ended. Its result no longer changes the
+            // run, but an effect that reached the outside is still written down.
             self.flights.remove(position);
-            return Ok(());
+            let kind = match done.outcome {
+                Outcome::Push(Ok(())) => EventKind::BranchPushed,
+                Outcome::PullRequest(Ok(())) => EventKind::PullRequestOpened,
+                _ => return Ok(()),
+            };
+            let node = Some(done.node_id.as_str());
+            let detail = Some("after_stop");
+            return self
+                .store
+                .add_event(&done.run_id, Actor::System, kind, node, detail);
         }
         let run_id = done.run_id.clone();
         let result = self.update(&run_id, move |me, run| {
@@ -359,6 +572,9 @@ impl Engine {
             return Err(error);
         }
 
+        if live(&run) && !live(&before) {
+            self.renew(&run.id);
+        }
         self.start_staged();
         if ours {
             self.last_clock = now;
@@ -370,6 +586,9 @@ impl Engine {
         }
         if run != before {
             let _ = self.notices.send(Notice::Changed(run.id.clone()));
+        }
+        if over(run.status) && !over(before.status) {
+            self.clean_up(&run.id);
         }
         Ok(())
     }
@@ -394,6 +613,7 @@ impl Engine {
             self.active = None;
         }
         let _ = self.store.interrupt_runs();
+        self.clean_up(run_id);
         let _ = self.notices.send(Notice::Changed(run_id.to_owned()));
     }
 
@@ -403,18 +623,12 @@ impl Engine {
             let (backend, inbox) = (self.backend.clone(), self.inbox.clone());
             let (run_id, node_id) = (flight.run_id.clone(), flight.node_id.clone());
             let (round, instance) = (flight.round, flight.instance);
+            let (kind, cancel) = (flight.kind, flight.cancel.clone());
             self.flights.push(flight);
             thread::spawn(move || {
-                let outcome = match launch {
-                    Launch::Agent(job) => Outcome::Agent(
-                        catch_unwind(AssertUnwindSafe(|| backend.run_agent(&job)))
-                            .unwrap_or(Err("crashed")),
-                    ),
-                    Launch::Tests(job) => Outcome::Tests(
-                        catch_unwind(AssertUnwindSafe(|| backend.run_tests(&job)))
-                            .unwrap_or(Err("crashed")),
-                    ),
-                };
+                let outcome =
+                    catch_unwind(AssertUnwindSafe(|| execute(&*backend, launch, &cancel)))
+                        .unwrap_or_else(|_| kind.failed("crashed"));
                 let _ = inbox.send(Msg::Finished(Finished {
                     run_id,
                     node_id,
@@ -434,7 +648,7 @@ impl Engine {
     }
 
     fn agent_jobs(&self) -> usize {
-        self.jobs().filter(|f| f.agent).count()
+        self.jobs().filter(|f| f.kind == JobKind::Agent).count()
     }
 
     fn stage(&mut self, flight: Flight, launch: Launch) {
@@ -455,7 +669,7 @@ impl Engine {
             node_id: node_id.to_owned(),
             round,
             instance,
-            agent: matches!(launch, Launch::Agent(_)),
+            kind: launch.kind(),
             cancel,
             deadline: self.backend.seconds() + u64::from(timeout_seconds) + WATCHDOG_GRACE_SECONDS,
             stopping: false,
@@ -591,6 +805,8 @@ impl Engine {
                 Ok(true)
             }
             NodeKind::TestPipeline => self.launch_tests(run, i, &node),
+            NodeKind::Integration => self.launch_integration(run, i, &node),
+            NodeKind::SourceControl => self.launch_remote(run, i, &node),
             NodeKind::Agent => {
                 if self.agent_jobs() >= concurrency_limit(run)
                     || run.totals.agent_runs >= run.budget.max_agent_runs
@@ -632,7 +848,7 @@ impl Engine {
         {
             let on_node = self
                 .jobs()
-                .filter(|f| f.agent && f.run_id == run.id && f.node_id == node.id)
+                .filter(|f| f.kind == JobKind::Agent && f.run_id == run.id && f.node_id == node.id)
                 .count();
             if on_node >= node.spawn.concurrency_cap.max(1) as usize
                 || self.agent_jobs() >= concurrency_limit(run)
@@ -648,17 +864,33 @@ impl Engine {
                 .ok_or(Error::Validation("flow_invalid"))?;
             let cancel = Arc::new(AtomicBool::new(false));
             let timeout_seconds = node.timeout_seconds.min(profile.limits.max_runtime_seconds);
+            let instance = run.nodes[i].launched;
+            let tree = TreeSpec {
+                run_id: run.id.clone(),
+                name: tree_name(&node.id, instance),
+                branch: Some(worker_branch(&run.id, &node.id, instance)),
+                // Later stages build on the run branch, the first on the base commit.
+                start: after_integration(run, &node.id).then(|| run.branch.clone()),
+                base: run.base_commit.clone(),
+                merge: Vec::new(),
+            };
+            let commit = writes(&profile, &node).then(|| author(&profile));
             let job = AgentJob {
                 run_id: run.id.clone(),
                 node_id: node.id.clone(),
-                instance: run.nodes[i].launched,
+                instance,
+                workdir: PathBuf::new(),
                 timeout_seconds,
                 profile,
                 cancel: cancel.clone(),
             };
             run.totals.agent_runs += 1;
             run.nodes[i].launched += 1;
-            let launch = Launch::Agent(Box::new(job));
+            let launch = Launch::Agent {
+                job: Box::new(job),
+                tree,
+                commit,
+            };
             let key = (run.nodes[i].round, run.nodes[i].launched - 1);
             let flight = self.new_flight(run, &node.id, key, &launch, timeout_seconds, cancel);
             self.stage(flight, launch);
@@ -667,7 +899,9 @@ impl Engine {
         Ok(staged_any)
     }
 
-    fn launch_tests(&mut self, run: &mut Run, i: usize, node: &FlowNode) -> Result<bool> {
+    /// Starts a node that runs one job: a test pipeline, integration or source
+    /// control. Returns the round its job reports under.
+    fn begin_single(&mut self, run: &mut Run, i: usize, node: &FlowNode) -> Result<u32> {
         let state = &mut run.nodes[i];
         state.status = NodeStatus::Running;
         state.round += 1;
@@ -684,6 +918,54 @@ impl Engine {
             Some(&node.id),
             None,
         )?;
+        Ok(round)
+    }
+
+    /// Stages the one job of a node that runs one.
+    fn stage_single(&mut self, run: &Run, node: &FlowNode, round: u32, launch: Launch) {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let flight = self.new_flight(
+            run,
+            &node.id,
+            (round, 0),
+            &launch,
+            node.timeout_seconds,
+            cancel,
+        );
+        self.stage(flight, launch);
+    }
+
+    /// The run branch, built in its own worktree from the base commit with every
+    /// upstream writer's branch merged in, in node order.
+    fn launch_integration(&mut self, run: &mut Run, i: usize, node: &FlowNode) -> Result<bool> {
+        let round = self.begin_single(run, i, node)?;
+        let tree = TreeSpec {
+            run_id: run.id.clone(),
+            name: tree_name(&node.id, 0),
+            branch: Some(run.branch.clone()),
+            start: None,
+            base: run.base_commit.clone(),
+            merge: writer_branches(run, &node.id),
+        };
+        let base = run.base_commit.clone();
+        self.stage_single(run, node, round, Launch::Integration { tree, base });
+        Ok(true)
+    }
+
+    /// First look at the remote, so a push or pull request that already
+    /// happened is not asked for again.
+    fn launch_remote(&mut self, run: &mut Run, i: usize, node: &FlowNode) -> Result<bool> {
+        let round = self.begin_single(run, i, node)?;
+        let launch = Launch::Remote {
+            branch: run.branch.clone(),
+            base: run.base_commit.clone(),
+        };
+        self.stage_single(run, node, round, launch);
+        Ok(true)
+    }
+
+    fn launch_tests(&mut self, run: &mut Run, i: usize, node: &FlowNode) -> Result<bool> {
+        let round = self.begin_single(run, i, node)?;
         let denied = &run.tool_policy.denied_commands;
         if let Some(index) = node
             .config
@@ -707,10 +989,21 @@ impl Engine {
             run_id: run.id.clone(),
             node_id: node.id.clone(),
             commands: node.config.commands.clone(),
+            workdir: PathBuf::new(),
             timeout_seconds: node.timeout_seconds,
             cancel: cancel.clone(),
         };
-        let launch = Launch::Tests(job);
+        // The tests run on the work they follow: the run branch when there is
+        // one, with every upstream writer's branch merged in. They never commit.
+        let tree = TreeSpec {
+            run_id: run.id.clone(),
+            name: tree_name(&node.id, 0),
+            branch: None,
+            start: after_integration(run, &node.id).then(|| run.branch.clone()),
+            base: run.base_commit.clone(),
+            merge: writer_branches(run, &node.id),
+        };
+        let launch = Launch::Tests { job, tree };
         let flight = self.new_flight(
             run,
             &node.id,
@@ -763,10 +1056,32 @@ impl Engine {
             }
             // The tests could not run at all (a timeout, a crash). That is the
             // runtime failing, not the tests, so the node's failure action applies.
-            Outcome::Tests(Err(code)) => {
+            Outcome::Tests(Err(code))
+            | Outcome::Integration(Err(code))
+            | Outcome::Remote(Err(code))
+            | Outcome::Push(Err(code))
+            | Outcome::PullRequest(Err(code)) => {
                 let state = &mut run.nodes[i];
                 state.failure = Some(code.to_owned());
                 state.finished += 1;
+            }
+            Outcome::Integration(Ok(drift)) => {
+                if drift {
+                    self.drift(run, &done.node_id, "integration")?;
+                }
+                run.nodes[i].finished += 1;
+            }
+            Outcome::Remote(Ok(remote)) => return self.after_remote(run, i, remote),
+            Outcome::Push(Ok(())) => {
+                let node = Some(done.node_id.as_str());
+                self.event(run, Actor::System, EventKind::BranchPushed, node, None)?;
+                // The pull request is its own action with its own approval.
+                return self.ask(run, i, ApprovalAction::OpenPullRequest);
+            }
+            Outcome::PullRequest(Ok(())) => {
+                let node = Some(done.node_id.as_str());
+                self.event(run, Actor::System, EventKind::PullRequestOpened, node, None)?;
+                run.nodes[i].finished += 1;
             }
         }
         // The node ends when its last instance does, so retries rerun it whole.
@@ -786,19 +1101,80 @@ impl Engine {
         }
         run.nodes[i].status = NodeStatus::Succeeded;
         let id = run.nodes[i].node_id.clone();
-        self.event(run, Actor::Agent, EventKind::NodeSucceeded, Some(&id), None)
+        let by = node_actor(run, i);
+        self.event(run, by, EventKind::NodeSucceeded, Some(&id), None)
+    }
+
+    /// The project's `HEAD` is not the base commit. Recorded, never fixed: the
+    /// run works from the base commit and does not rebase.
+    fn drift(&mut self, run: &Run, node_id: &str, at: &str) -> Result<()> {
+        self.event(
+            run,
+            Actor::System,
+            EventKind::Drift,
+            Some(node_id),
+            Some(at),
+        )
+    }
+
+    /// What the source control step found on the remote decides what it asks.
+    fn after_remote(&mut self, run: &mut Run, i: usize, remote: Remote) -> Result<()> {
+        let id = run.nodes[i].node_id.clone();
+        if remote.drift {
+            self.drift(run, &id, "push")?;
+        }
+        for (done, what) in [
+            (remote.pushed, "push"),
+            (remote.pull_request, "pull_request"),
+        ] {
+            if done {
+                let kind = EventKind::Reconciled;
+                self.event(run, Actor::System, kind, Some(&id), Some(what))?;
+            }
+        }
+        if !remote.pushed {
+            self.ask(run, i, ApprovalAction::Push)
+        } else if !remote.pull_request {
+            self.ask(run, i, ApprovalAction::OpenPullRequest)
+        } else {
+            run.nodes[i].finished += 1;
+            self.node_succeeded(run, i)
+        }
+    }
+
+    /// Waits for the operator before an external effect. This is asked in every mode.
+    fn ask(&mut self, run: &mut Run, i: usize, action: ApprovalAction) -> Result<()> {
+        let expiry = flow_node(run, i)?.config.expiry_hours;
+        self.request_node_approval(run, i, action, expiry)
+    }
+
+    /// The operator approved a push or a pull request: do just that.
+    fn start_effect(&mut self, run: &mut Run, i: usize, action: ApprovalAction) -> Result<()> {
+        let node = flow_node(run, i)?;
+        let launch = match action {
+            ApprovalAction::Push => Launch::Push {
+                branch: run.branch.clone(),
+            },
+            _ => {
+                let description: String = run.task.description.chars().take(4000).collect();
+                Launch::PullRequest {
+                    branch: run.branch.clone(),
+                    title: run.task.title.clone(),
+                    body: format!("{description}\n\nSAIO run {}", run.id),
+                }
+            }
+        };
+        run.nodes[i].status = NodeStatus::Running;
+        let round = run.nodes[i].round;
+        self.stage_single(run, &node, round, launch);
+        Ok(())
     }
 
     fn node_failed(&mut self, run: &mut Run, i: usize) -> Result<()> {
         let id = run.nodes[i].node_id.clone();
         let code = run.nodes[i].failure.clone().unwrap_or_default();
-        self.event(
-            run,
-            Actor::Agent,
-            EventKind::NodeFailed,
-            Some(&id),
-            Some(&code),
-        )?;
+        let by = node_actor(run, i);
+        self.event(run, by, EventKind::NodeFailed, Some(&id), Some(&code))?;
         let on_failure = flow_node(run, i)?.on_failure;
         if on_failure.action == FailureAction::Retry
             && run.nodes[i].attempts < on_failure.max_retries
@@ -894,6 +1270,11 @@ impl Engine {
             run_id: run.id.clone(),
             node_id: node_id.map(str::to_owned),
             action,
+            branch: matches!(
+                action,
+                ApprovalAction::Push | ApprovalAction::OpenPullRequest
+            )
+            .then(|| run.branch.clone()),
             status: ApprovalStatus::Pending,
             requested_at: self.store.now()?,
             expires_at: expiry_hours
@@ -908,7 +1289,7 @@ impl Engine {
             Actor::System,
             EventKind::ApprovalRequested,
             node_id,
-            None,
+            Some(action.key()),
         )?;
         Ok(approval.id)
     }
@@ -983,6 +1364,9 @@ impl Engine {
                     Some(&id),
                     None,
                 )
+            }
+            ApprovalAction::Push | ApprovalAction::OpenPullRequest => {
+                self.start_effect(run, i, approval.action)
             }
             _ => {
                 run.nodes[i].cleared = true;
@@ -1167,6 +1551,101 @@ impl Engine {
 
 fn live(run: &Run) -> bool {
     matches!(run.status, RunStatus::Running | RunStatus::AwaitingApproval)
+}
+
+/// The run ended for good.
+fn over(status: RunStatus) -> bool {
+    matches!(
+        status,
+        RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled
+    )
+}
+
+/// Who a node's transitions are recorded as: the runner for its own steps.
+fn node_actor(run: &Run, i: usize) -> Actor {
+    match run.flow_node(&run.nodes[i].node_id).map(|n| n.kind) {
+        Some(NodeKind::Integration | NodeKind::SourceControl) => Actor::System,
+        _ => Actor::Agent,
+    }
+}
+
+/// Every node `id` waits for, directly or not, in flow order.
+fn ancestors<'a>(run: &'a Run, id: &str) -> Vec<&'a FlowNode> {
+    let mut found = upstream(&run.flow.nodes, id);
+    found.retain(|node| node.id != id);
+    found
+}
+
+/// `from` and the nodes it depends on, directly or not.
+pub(super) fn upstream<'a>(nodes: &'a [FlowNode], from: &str) -> Vec<&'a FlowNode> {
+    let mut wanted = vec![from.to_owned()];
+    loop {
+        let before = wanted.len();
+        let deps: Vec<&String> = nodes
+            .iter()
+            .filter(|n| wanted.contains(&n.id))
+            .flat_map(|n| &n.depends_on)
+            .collect();
+        let new: Vec<String> = deps
+            .into_iter()
+            .filter(|d| !wanted.contains(*d))
+            .cloned()
+            .collect();
+        wanted.extend(new);
+        if wanted.len() == before {
+            return nodes.iter().filter(|n| wanted.contains(&n.id)).collect();
+        }
+    }
+}
+
+/// An integration comes before this node, so the run branch exists for it.
+fn after_integration(run: &Run, id: &str) -> bool {
+    ancestors(run, id)
+        .iter()
+        .any(|n| n.kind == NodeKind::Integration)
+}
+
+/// A writer's changes are kept. A read-only role's are discarded, unless the
+/// node confirms that it may write.
+fn writes(profile: &AgentProfile, node: &FlowNode) -> bool {
+    let files = &profile.permissions.filesystem;
+    let read_only_role = READ_ONLY_ROLES.contains(&profile.role.as_str());
+    (files.write || files.delete) && (!read_only_role || node.write_override)
+}
+
+/// The profile's name as author, with an address that cannot be a real one.
+fn author(profile: &AgentProfile) -> Author {
+    let name = one_line(&profile.name, 100).replace(['<', '>'], "");
+    let local = if is_safe_name(&profile.id) {
+        profile.id.as_str()
+    } else {
+        "agent"
+    };
+    Author {
+        name: if name.is_empty() {
+            local.to_owned()
+        } else {
+            name
+        },
+        email: format!("{local}@saio.invalid"),
+    }
+}
+
+/// Branches of the writing instances upstream of `id`, in flow order.
+fn writer_branches(run: &Run, id: &str) -> Vec<String> {
+    let mut branches = Vec::new();
+    for node in ancestors(run, id) {
+        let profile = run
+            .profiles
+            .iter()
+            .find(|p| Some(&p.id) == node.profile_id.as_ref());
+        let writer = node.kind == NodeKind::Agent && profile.is_some_and(|p| writes(p, node));
+        let instances = run.node(&node.id).map_or(0, |n| n.instances);
+        if writer {
+            branches.extend((0..instances).map(|n| worker_branch(&run.id, &node.id, n)));
+        }
+    }
+    branches
 }
 
 fn flow_node(run: &Run, i: usize) -> Result<FlowNode> {
