@@ -15,6 +15,7 @@ use crate::error::{Error, Result};
 use crate::flow;
 use crate::i18n::Locale;
 use crate::model::*;
+use crate::run::dynamic;
 use crate::run::logs::{self, LogFile, Tail};
 use crate::run::{Command, Runner};
 use crate::store::Store;
@@ -228,18 +229,8 @@ pub fn start_refusal(flow: &WorkflowDefinition, agents: &[AgentProfile]) -> Opti
     if flow::has_errors(&flow::validate(&FlowInput::from_definition(flow), agents)) {
         return Some("flow_invalid");
     }
-    let runs = |node: &FlowNode| {
-        matches!(
-            node.kind,
-            NodeKind::Agent
-                | NodeKind::HumanApproval
-                | NodeKind::TestPipeline
-                | NodeKind::Join
-                | NodeKind::Integration
-                | NodeKind::SourceControl
-        ) && node.spawn.policy == SpawnPolicy::Fixed
-    };
-    (!flow.nodes.iter().all(runs)).then_some("node_not_runnable")
+    // The dynamic steps need what they read, which `run::prepare` checks the same way.
+    dynamic::check(&flow.nodes, agents).err()
 }
 
 /// Why a run of `flow_id` on `task_id` cannot start now, as a catalog key, looking at the
@@ -375,6 +366,7 @@ fn event_detail(locale: Locale, kind: EventKind, detail: &str) -> String {
         EventKind::ApprovalRequested => lookup(locale, "runs.approval", detail),
         EventKind::NodeFailed
         | EventKind::NodeBlocked
+        | EventKind::NodeSkipped
         | EventKind::RunFailed
         | EventKind::RunCancelled => lookup(locale, "runs.code", detail),
         _ => lookup(locale, "runs.note", detail),
@@ -836,6 +828,7 @@ fn detail(state: &State, data: &Data, ui: &mut egui::Ui, cx: &Ctx) -> Option<Act
             approvals(data, run, ui, cx, &mut act);
             totals(ui, cx, run);
             nodes(data, run, ui, cx, &mut act);
+            dynamic_steps(run, ui, cx);
             log(data, ui, cx, &mut act);
             trail(data, ui, cx);
         });
@@ -1105,6 +1098,62 @@ fn nodes(data: &Data, run: &Run, ui: &mut egui::Ui, cx: &Ctx, act: &mut Option<A
                 ui.end_row();
             }
         });
+}
+
+/// The most plan items listed for a fan-out, and the most characters of a title.
+const SHOWN_ITEMS: usize = 8;
+const SHOWN_TITLE: usize = 120;
+
+/// What the dynamic steps decided: a fan-out's plan items, a decision's choice and count, and
+/// a step left out because it was not chosen. The text is what an agent wrote, so it is shown
+/// as plain text, cut short.
+fn dynamic_steps(run: &Run, ui: &mut egui::Ui, cx: &Ctx) {
+    let shown =
+        |text: &str, max: usize| -> String { logs::plain(text).chars().take(max).collect() };
+    let steps: Vec<&NodeState> = run
+        .nodes
+        .iter()
+        .filter(|n| n.decision.is_some() || !n.items.is_empty() || n.skip_reason.is_some())
+        .collect();
+    if steps.is_empty() {
+        return;
+    }
+    section(ui, cx.t("runs.dynamic.title"));
+    for node in steps {
+        ui.label(RichText::new(&node.node_id).strong());
+        if let Some(decision) = &node.decision {
+            let choice = shown(&decision.choice, SHOWN_TITLE);
+            ui.label(match decision.count {
+                Some(count) => cx.locale.format(
+                    "runs.dynamic.decision_count",
+                    &[("choice", &choice), ("count", &count.to_string())],
+                ),
+                None => cx
+                    .locale
+                    .format("runs.dynamic.decision", &[("choice", &choice)]),
+            });
+        }
+        if !node.items.is_empty() {
+            let count = node.items.len().to_string();
+            ui.label(cx.locale.format("runs.dynamic.items", &[("count", &count)]));
+            for (n, item) in node.items.iter().take(SHOWN_ITEMS).enumerate() {
+                ui.label(format!("{}. {}", n + 1, shown(&item.title, SHOWN_TITLE)));
+            }
+            let more = node.items.len().saturating_sub(SHOWN_ITEMS);
+            if more > 0 {
+                let more = more.to_string();
+                let text = cx.locale.format("runs.dynamic.more", &[("count", &more)]);
+                ui.label(theme::muted(ui, &text));
+            }
+        }
+        if let Some(reason) = &node.skip_reason {
+            let reason = lookup(cx.locale, "runs.code", reason);
+            let text = cx
+                .locale
+                .format("runs.dynamic.skipped", &[("reason", &reason)]);
+            ui.label(text);
+        }
+    }
 }
 
 fn log(data: &Data, ui: &mut egui::Ui, cx: &Ctx, act: &mut Option<Act>) {

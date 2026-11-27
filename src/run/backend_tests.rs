@@ -1443,6 +1443,178 @@ fn a_run_with_the_real_backend_and_a_fake_client_reworks_until_the_review_approv
 }
 
 #[test]
+fn a_planned_run_fans_out_to_one_worker_per_item_and_integrates_them() {
+    let (dir, home) = (Scratch::new("e2e-fan"), Scratch::new("e2e-fan-home"));
+    fs::write(home.0.join("gitconfig"), "").unwrap();
+    fs::write(home.0.join("gitconfig-system"), "").unwrap();
+    let git = |args: &[&str]| -> String {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(&dir.0)
+            .env("GIT_CONFIG_GLOBAL", home.0.join("gitconfig"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_AUTHOR_NAME", "Fixture")
+            .env("GIT_AUTHOR_EMAIL", "fixture@example.invalid")
+            .env("GIT_COMMITTER_NAME", "Fixture")
+            .env("GIT_COMMITTER_EMAIL", "fixture@example.invalid")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}");
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+    git(&["init", "-q", "-b", "main"]);
+    fs::write(dir.0.join("a.txt"), "base\n").unwrap();
+    let workspace = crate::project::create(&dir.0, crate::project::tests::plain("Demo")).unwrap();
+    let store = &workspace.store;
+    store.set_provider_enabled("claude-code", true).unwrap();
+    store
+        .record_check("claude-code", ProviderStatus::Available, Some("1".into()))
+        .unwrap();
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "base"]);
+    let head = git(&["rev-parse", "HEAD"]);
+
+    // A planner whose report is the plan, and workers that each write a file.
+    let mut planner = agent_input("Pia Planner", "planner");
+    planner.output_schema = "PlanReport.v1".into();
+    let planner = store.create_agent(planner).unwrap();
+    let mut worker = agent_input("Wanda Worker", "worker");
+    worker.permissions.filesystem.write = true;
+    worker.output_schema = "WorkerReport.v1".into();
+    worker.limits.max_instances = 2;
+    let worker = store.create_agent(worker).unwrap();
+    let mut plan = FlowNode::new("plan", NodeKind::Agent);
+    plan.profile_id = Some(planner.id.clone());
+    let mut fan = FlowNode::new("fan", NodeKind::DynamicFanout);
+    fan.depends_on = vec!["plan".into()];
+    let mut each = FlowNode::new("each", NodeKind::Agent);
+    each.profile_id = Some(worker.id.clone());
+    each.depends_on = vec!["fan".into()];
+    // One at a time, so the fake client is called in a known order.
+    each.spawn = Spawn {
+        policy: SpawnPolicy::PerPlanItem,
+        min_instances: 1,
+        max_instances: 2,
+        concurrency_cap: 1,
+    };
+    let mut merge = FlowNode::new("merge", NodeKind::Integration);
+    merge.depends_on = vec!["each".into()];
+    let flow = store
+        .create_flow(FlowInput {
+            name: "Flow".into(),
+            description: String::new(),
+            nodes: vec![plan, fan, each, merge],
+            rework_edges: vec![],
+            settings: FlowSettings::default(),
+        })
+        .unwrap();
+    let task = store
+        .create_task(crate::store::tests::task_input("Add two files"))
+        .unwrap();
+
+    let bin = Scratch::new("e2e-fan-bin");
+    let name = if cfg!(windows) {
+        "claude.exe"
+    } else {
+        "claude"
+    };
+    put_fake(&bin.0.join(name));
+    let plan_report = json!({
+        "version": "PlanReport.v1", "summary": "PLAN-SUMMARY-CANARY",
+        "items": [
+            {"title": "MAKE-ONE", "description": "write one", "paths": ["item-one.txt"]},
+            {"title": "MAKE-TWO", "description": "write two", "paths": ["item-two.txt"]},
+        ],
+    })
+    .to_string();
+    let scenario = [
+        format!("init\nstdin\n{}\nexit 0", claude_result(&plan_report)),
+        format!(
+            "init\nstdin\nwrite item-one.txt one\n{}\nexit 0",
+            claude_result(&worker_report("one"))
+        ),
+        format!(
+            "init\nstdin\nwrite item-two.txt two\n{}\nexit 0",
+            claude_result(&worker_report("two"))
+        ),
+    ]
+    .join("\n---\n");
+    fs::write(bin.0.join("scenario.txt"), scenario).unwrap();
+
+    let real = Git::with_hooks(&dir.0, home.0.join("hooks"))
+        .with_env("GIT_CONFIG_GLOBAL", home.0.join("gitconfig"))
+        .with_env("GIT_CONFIG_SYSTEM", home.0.join("gitconfig-system"))
+        .with_env("GIT_CONFIG_NOSYSTEM", "1");
+    let backend = Arc::new(
+        RealBackend::new(&dir.0)
+            .with_git(real)
+            .with_path(bin.0.clone().into_os_string()),
+    );
+    let run = prepare(store, backend.vcs(), &task.id, &flow.id).unwrap();
+    let id = run.id.clone();
+    let runner = Runner::spawn(&crate::project::db_path(&dir.0), backend.clone()).unwrap();
+    runner.send(RunCommand::Begin(id.clone()));
+    let reader = Store::open(&crate::project::db_path(&dir.0)).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(180);
+    while reader.run(&id).unwrap().status.is_active() {
+        assert!(
+            Instant::now() < deadline,
+            "the run never ended: {:?}",
+            reader.events(&id).unwrap()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let run = reader.run(&id).unwrap();
+    let trail: Vec<_> = reader
+        .events(&id)
+        .unwrap()
+        .into_iter()
+        .map(|e| (e.kind, e.node_id, e.detail))
+        .collect();
+    assert_eq!(run.status, RunStatus::Succeeded, "{trail:?}");
+    assert_eq!(run.nodes.len(), 4, "no node was added");
+    assert_eq!(run.totals.agent_runs, 3);
+    let fan = run.node("fan").unwrap();
+    assert_eq!(fan.items.len(), 2);
+    assert_eq!(fan.items[1].title, "MAKE-TWO");
+    let each = run.node("each").unwrap();
+    assert_eq!((each.instances, each.finished), (2, 2));
+
+    // The run branch holds the base and both workers' files, merged in item order.
+    let files = git(&["ls-tree", "-r", "--name-only", &run.branch]);
+    assert_eq!(
+        files.lines().collect::<Vec<_>>(),
+        ["a.txt", "item-one.txt", "item-two.txt"]
+    );
+    for n in 0..2 {
+        let branch = format!("saio/{id}/each-{n}");
+        assert_eq!(git(&["log", "-1", "--format=%an", &branch]), "Wanda Worker");
+    }
+    // The planner was not told about items, and each worker was told its own and no other.
+    let told = |n: usize| fs::read_to_string(bin.0.join(format!("stdin-{n}.txt"))).unwrap();
+    assert!(!told(0).contains("Your plan item"));
+    for (n, mine, other) in [(1, "MAKE-ONE", "MAKE-TWO"), (2, "MAKE-TWO", "MAKE-ONE")] {
+        let prompt = told(n);
+        assert!(prompt.contains("# Your plan item"), "{prompt}");
+        assert!(prompt.contains(mine) && !prompt.contains(other), "{prompt}");
+        assert!(!prompt.contains("PLAN-SUMMARY-CANARY"), "{prompt}");
+    }
+    // Every instance has its own log.
+    let logs: Vec<String> = fs::read_dir(dir.0.join(".saio/runs").join(&id))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    for log in ["plan-0-1.jsonl", "each-0-1.jsonl", "each-1-1.jsonl"] {
+        assert!(logs.iter().any(|n| n == log), "{log} in {logs:?}");
+    }
+    // The project is exactly as it was.
+    assert_eq!(git(&["rev-parse", "HEAD"]), head);
+    assert_eq!(git(&["status", "--porcelain"]), "");
+    assert!(!dir.0.join("item-one.txt").exists());
+    drop(runner);
+}
+
+#[test]
 fn the_policy_is_applied_to_the_program_that_will_run() {
     let (root, bin) = (Scratch::new("tests-deny"), Scratch::new("tests-deny-bin"));
     let name = if cfg!(windows) {

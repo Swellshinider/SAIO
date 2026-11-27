@@ -16,6 +16,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::agent;
+use super::dynamic::{self, Instances};
 use super::git::{is_safe_name, one_line, tree_name, worker_branch};
 use super::report;
 use super::{
@@ -880,6 +881,30 @@ impl Engine {
             self.request_node_approval(run, i, ApprovalAction::Gate, node.config.expiry_hours)?;
             return Ok(true);
         }
+        // What a dynamic agent node runs is settled before it asks for anything: a node that is
+        // left out or cannot start does not ask for an approval.
+        let mut count = 0;
+        if node.kind == NodeKind::Agent {
+            match dynamic::instances(run, &node) {
+                Instances::Run(n) => count = n,
+                Instances::Skip => {
+                    run.nodes[i].status = NodeStatus::Skipped;
+                    run.nodes[i].skip_reason = Some("not_chosen".to_owned());
+                    self.event(
+                        run,
+                        Actor::System,
+                        EventKind::NodeSkipped,
+                        Some(&node.id),
+                        Some("not_chosen"),
+                    )?;
+                    return Ok(true);
+                }
+                Instances::Block(code) => {
+                    self.block(run, i, code)?;
+                    return Ok(true);
+                }
+            }
+        }
         let executes = matches!(node.kind, NodeKind::Agent | NodeKind::TestPipeline);
         let manual = run.flow.settings.mode == FlowMode::Manual;
         if (node.approval_required || (executes && manual)) && !run.nodes[i].cleared {
@@ -892,15 +917,25 @@ impl Engine {
             return Ok(true);
         }
         match node.kind {
-            NodeKind::Join => {
-                run.nodes[i].status = NodeStatus::Succeeded;
-                self.event(
-                    run,
-                    Actor::System,
-                    EventKind::NodeSucceeded,
-                    Some(&node.id),
-                    None,
-                )?;
+            NodeKind::Join => self.succeed(run, i),
+            NodeKind::DynamicFanout => {
+                match dynamic::plan_items(run, &node) {
+                    Ok(items) => {
+                        run.nodes[i].items = items;
+                        self.succeed(run, i)?;
+                    }
+                    Err(code) => self.block(run, i, code)?,
+                }
+                Ok(true)
+            }
+            NodeKind::OrchestratorDecision => {
+                match dynamic::decision(run, &node) {
+                    Ok(decision) => {
+                        run.nodes[i].decision = Some(decision);
+                        self.succeed(run, i)?;
+                    }
+                    Err(code) => self.block(run, i, code)?,
+                }
                 Ok(true)
             }
             NodeKind::TestPipeline => self.launch_tests(run, i, &node),
@@ -917,7 +952,7 @@ impl Engine {
                 state.round += 1;
                 state.cleared = false;
                 state.approval_id = None;
-                state.instances = node.spawn.min_instances.max(1);
+                state.instances = count;
                 state.launched = 0;
                 state.finished = 0;
                 state.failure = None;
@@ -935,6 +970,16 @@ impl Engine {
             }
             _ => Err(Error::Validation("node_not_runnable")),
         }
+    }
+
+    /// A node that ends the moment it starts: a join, or a fan-out or decision that read its
+    /// upstream report.
+    fn succeed(&mut self, run: &mut Run, i: usize) -> Result<bool> {
+        run.nodes[i].status = NodeStatus::Succeeded;
+        let id = run.nodes[i].node_id.clone();
+        let event = EventKind::NodeSucceeded;
+        self.event(run, Actor::System, event, Some(&id), None)?;
+        Ok(true)
     }
 
     /// Stages the instances of a running agent node that fit under the limits.
@@ -975,6 +1020,17 @@ impl Engine {
                 merge: Vec::new(),
             };
             let commit = writes(&profile, &node).then(|| author(&profile));
+            // A plan item goes to its own instance, which is not shown the others, and an
+            // agent that a decision reads is told what it may choose.
+            let items = dynamic::items_of(run, &node);
+            let item = items
+                .get(instance as usize)
+                .map(|i| (instance as usize + 1, items.len(), i));
+            let options = dynamic::options_for(run, &node);
+            let mut upstream = upstream_reports(run, &node.id);
+            if let (Some(_), Some(planner)) = (item, dynamic::planner_of(run, &node)) {
+                upstream.retain(|(id, _)| *id != planner);
+            }
             let job = AgentJob {
                 run_id: run.id.clone(),
                 node_id: node.id.clone(),
@@ -986,8 +1042,12 @@ impl Engine {
                 prompt: agent::prompt(
                     &run.task,
                     &profile,
-                    &upstream_reports(run, &node.id),
+                    &upstream,
                     &feedback_for(run, &node.id),
+                    &agent::Dynamic {
+                        item,
+                        options: &options,
+                    },
                 ),
                 budget_left_usd: budget_left(run),
                 profile,

@@ -18,7 +18,11 @@ pub const MAX_REPORT_BYTES: usize = 64 * 1024;
 pub const PLAN: &str = "PlanReport.v1";
 pub const WORKER: &str = "WorkerReport.v1";
 pub const REVIEW: &str = "ReviewReport.v1";
+pub const DECISION: &str = "DecisionReport.v1";
 pub const TEST: &str = "TestReport.v1";
+
+/// The most instances a decision may ask for. A bigger number is an invalid report.
+pub const MAX_DECISION_COUNT: u32 = 32;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -63,6 +67,19 @@ pub struct Finding {
     pub message: String,
 }
 
+/// What an orchestrator answers for an `OrchestratorDecision` node.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DecisionReport {
+    pub version: String,
+    /// One of the options of the decision node.
+    pub choice: String,
+    /// How many instances to run, for a node whose policy is `orchestrator`. `0` asks for none.
+    pub count: u32,
+    /// Why, in a few words.
+    pub reason: String,
+}
+
 /// What a `TestPipeline` node records. SAIO writes it, no client does.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -103,6 +120,7 @@ pub enum Report {
     Plan(PlanReport),
     Worker(WorkerReport),
     Review(ReviewReport),
+    Decision(DecisionReport),
 }
 
 impl Report {
@@ -150,6 +168,12 @@ impl Report {
                     })
                     .collect(),
             }),
+            Self::Decision(r) => Self::Decision(DecisionReport {
+                version: r.version.clone(),
+                choice: f(&r.choice),
+                count: r.count,
+                reason: f(&r.reason),
+            }),
         }
     }
 
@@ -159,6 +183,7 @@ impl Report {
             Self::Plan(r) => serde_json::to_string(r),
             Self::Worker(r) => serde_json::to_string(r),
             Self::Review(r) => serde_json::to_string(r),
+            Self::Decision(r) => serde_json::to_string(r),
         };
         text.unwrap_or_default()
     }
@@ -168,7 +193,7 @@ impl Report {
 /// `output_schema` is free-form: the client is given no schema and its final
 /// message is kept as text.
 pub fn known(name: &str) -> bool {
-    [PLAN, WORKER, REVIEW].contains(&name)
+    [PLAN, WORKER, REVIEW, DECISION].contains(&name)
 }
 
 /// The text of a report, without the code fence a model sometimes wraps it in.
@@ -197,14 +222,16 @@ pub fn validate(name: &str, text: &str) -> Result<Report, &'static str> {
         PLAN => Report::Plan(read(text)?),
         WORKER => Report::Worker(read(text)?),
         REVIEW => Report::Review(read(text)?),
+        DECISION => Report::Decision(read(text)?),
         _ => return Err(INVALID),
     };
-    let version = match &report {
-        Report::Plan(r) => &r.version,
-        Report::Worker(r) => &r.version,
-        Report::Review(r) => &r.version,
+    let (version, in_bounds) = match &report {
+        Report::Plan(r) => (&r.version, true),
+        Report::Worker(r) => (&r.version, true),
+        Report::Review(r) => (&r.version, true),
+        Report::Decision(r) => (&r.version, r.count <= MAX_DECISION_COUNT),
     };
-    if version == name {
+    if version == name && in_bounds {
         Ok(report)
     } else {
         Err(INVALID)
@@ -228,6 +255,10 @@ fn string() -> Value {
 
 fn strings() -> Value {
     json!({"type": "array", "items": {"type": "string"}})
+}
+
+fn integer(what: &str) -> Value {
+    json!({"type": "integer", "description": what})
 }
 
 fn list(item: Value) -> Value {
@@ -285,6 +316,15 @@ pub fn schema(name: &str) -> Option<Value> {
                 list(object(vec![("path", string()), ("message", string())])),
             ),
         ]),
+        DECISION => object(vec![
+            ("version", version(DECISION)),
+            ("choice", string()),
+            (
+                "count",
+                integer("How many instances to run: 0 for none, at most 32."),
+            ),
+            ("reason", string()),
+        ]),
         _ => return None,
     })
 }
@@ -314,6 +354,15 @@ mod tests {
         }
     }
 
+    fn decision() -> DecisionReport {
+        DecisionReport {
+            version: DECISION.into(),
+            choice: "split".into(),
+            count: 3,
+            reason: "Three parts".into(),
+        }
+    }
+
     fn review(verdict: Verdict) -> ReviewReport {
         ReviewReport {
             version: REVIEW.into(),
@@ -337,6 +386,7 @@ mod tests {
         }
         match kind {
             "string" => value.is_string(),
+            "integer" => value.is_u64(),
             "array" => value
                 .as_array()
                 .is_some_and(|items| items.iter().all(|i| conforms(&schema["items"], i))),
@@ -368,6 +418,7 @@ mod tests {
                 REVIEW,
                 serde_json::to_value(review(Verdict::ChangesRequested)).unwrap(),
             ),
+            (DECISION, serde_json::to_value(decision()).unwrap()),
         ];
         for (name, sample) in samples {
             let schema = schema(name).unwrap();
@@ -404,6 +455,38 @@ mod tests {
         assert_eq!(validate(REVIEW, &report.to_json()), Ok(report));
         let worker = validate(WORKER, &serde_json::to_string(&worker()).unwrap()).unwrap();
         assert_eq!(worker.verdict(), None);
+    }
+
+    #[test]
+    fn a_decision_is_read_and_its_count_is_bounded() {
+        let text = serde_json::to_string(&decision()).unwrap();
+        let report = validate(DECISION, &text).unwrap();
+        assert_eq!(report, Report::Decision(decision()));
+        assert_eq!(report.verdict(), None);
+        assert_eq!(validate(DECISION, &report.to_json()), Ok(report));
+        let mut edge = decision();
+        edge.count = MAX_DECISION_COUNT;
+        assert!(validate(DECISION, &serde_json::to_string(&edge).unwrap()).is_ok());
+        edge.count = MAX_DECISION_COUNT + 1;
+        assert_eq!(
+            validate(DECISION, &serde_json::to_string(&edge).unwrap()),
+            Err("invalid_report")
+        );
+        // A count that is negative, fractional or not a number does not parse.
+        for bad in [json!(-1), json!(1.5), json!("2"), json!(null)] {
+            let mut value = serde_json::to_value(decision()).unwrap();
+            value["count"] = bad;
+            assert!(validate(DECISION, &value.to_string()).is_err());
+        }
+        // Strings are redacted, the count and the version are not.
+        let Report::Decision(redacted) = validate(DECISION, &text)
+            .unwrap()
+            .redacted(&|s: &str| s.to_uppercase())
+        else {
+            panic!("a decision");
+        };
+        assert_eq!((redacted.choice.as_str(), redacted.count), ("SPLIT", 3));
+        assert_eq!(redacted.version, DECISION);
     }
 
     #[test]

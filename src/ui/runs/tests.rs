@@ -130,6 +130,7 @@ fn every_failure_code_in_the_run_module_is_in_the_list() {
         "engine.rs",
         "backend.rs",
         "agent.rs",
+        "dynamic.rs",
         "git.rs",
         "report.rs",
         "mod.rs",
@@ -603,7 +604,7 @@ fn the_start_form_is_read_again_when_the_screen_is_entered() {
     frame(&ctx, &mut state, &mut cx);
     assert_eq!(state.data.as_ref().unwrap().flows.len(), 1);
 
-    // A workflow is edited to use a step that cannot run yet (on another screen).
+    // A workflow is edited to use a fan-out with no planner before it (on another screen).
     let flow = store.flow(&s.flow).unwrap();
     let mut input = FlowInput::from_definition(&flow);
     let mut fan = FlowNode::new("fan", NodeKind::DynamicFanout);
@@ -963,4 +964,110 @@ fn resume_waits_while_another_run_is_active_or_a_start_is_preparing() {
         assert_eq!(others, waits, "{active:?} {starting}");
         assert_eq!(can_resume(&run, others), !waits);
     }
+}
+
+// ---- Dynamic steps ------------------------------------------------------------------------
+
+#[test]
+fn a_dynamic_workflow_can_start_once_its_steps_are_wired() {
+    use crate::store::tests::agent_input;
+    let s = seed("runs-dynamic-start");
+    let store = &s.ws.store;
+    let mut input = agent_input("Pia Planner", "planner");
+    input.output_schema = crate::run::report::PLAN.into();
+    let planner = store.create_agent(input).unwrap().id;
+    let mut plan = FlowNode::new("plan", NodeKind::Agent);
+    plan.profile_id = Some(planner);
+    let mut fan = FlowNode::new("fan", NodeKind::DynamicFanout);
+    fan.depends_on = vec!["plan".into()];
+    let mut each = FlowNode::new("each", NodeKind::Agent);
+    each.profile_id = Some(s.profile.clone());
+    each.depends_on = vec!["fan".into()];
+    each.spawn = Spawn {
+        policy: SpawnPolicy::PerPlanItem,
+        min_instances: 1,
+        max_instances: 2,
+        concurrency_cap: 2,
+    };
+    let make = |nodes: Vec<FlowNode>| {
+        store
+            .create_flow(FlowInput {
+                name: format!("Dynamic {}", nodes.len()),
+                description: String::new(),
+                nodes,
+                rework_edges: vec![],
+                settings: FlowSettings::default(),
+            })
+            .unwrap()
+    };
+    let wired = make(vec![plan.clone(), fan.clone(), each.clone()]);
+    let agents = store.agents().unwrap();
+    assert_eq!(start_refusal(&wired, &agents), None);
+    assert_eq!(check_start(store, &s.task, &wired.id), None);
+
+    // The per-item step reads the plan of a step that is not a fan-out: it cannot run.
+    each.depends_on = vec!["plan".into()];
+    let unwired = make(vec![plan, each]);
+    assert_eq!(start_refusal(&unwired, &agents), Some("node_not_runnable"));
+    assert_eq!(
+        check_start(store, &s.task, &unwired.id),
+        Some("runs.refusal.flow_unrunnable")
+    );
+    let (offered, hidden) = startable_flows(store).unwrap();
+    assert!(offered.iter().any(|f| f.id == wired.id));
+    assert!(!offered.iter().any(|f| f.id == unwired.id));
+    assert!(hidden >= 1);
+}
+
+#[test]
+fn the_plan_items_the_decisions_and_the_skipped_steps_render_in_every_language_and_theme() {
+    let s = seed("runs-dynamic-render");
+    let mut run = s.ws.store.run("run-seed1").unwrap();
+    let item = |n: usize| WorkItem {
+        title: format!("Item {n} \u{202e}reversed\u{1b}[31m {}", "long ".repeat(80)),
+        description: "text".into(),
+        paths: vec!["src/a.rs".into()],
+    };
+    run.nodes[0].items = (0..MAX_PLAN_ITEMS).map(item).collect();
+    run.nodes[1].decision = Some(NodeDecision {
+        choice: "small".into(),
+        count: Some(3),
+    });
+    run.nodes[2].decision = Some(NodeDecision {
+        choice: "big".into(),
+        count: None,
+    });
+    run.nodes[3].skip_reason = Some("not_chosen".into());
+    run.nodes[3].status = NodeStatus::Skipped;
+    s.ws.store.save_run(&run).unwrap();
+
+    let mut state = State::default();
+    let mut toasts = Toasts::default();
+    for theme in [egui::Theme::Light, egui::Theme::Dark] {
+        let ctx = context();
+        ctx.set_theme(theme);
+        for locale in Locale::ALL {
+            state.selected = Some("run-seed1".into());
+            state.stale = true;
+            let mut cx = ctx_of(&s, &mut toasts);
+            cx.locale = locale;
+            frame(&ctx, &mut state, &mut cx);
+            frame(&ctx, &mut state, &mut cx);
+            for key in [
+                "runs.dynamic.title",
+                "runs.dynamic.decision",
+                "runs.dynamic.decision_count",
+                "runs.dynamic.items",
+                "runs.dynamic.more",
+                "runs.dynamic.skipped",
+            ] {
+                assert_ne!(locale.text(key), key, "{key} in {}", locale.code());
+            }
+        }
+    }
+    assert!(toasts.is_empty());
+    // The section shows a bounded number of items, as plain text on one line.
+    let shown = |text: &str| crate::run::logs::plain(text);
+    assert!(!shown(&run.nodes[0].items[0].title).contains(['\u{202e}', '\u{1b}']));
+    const { assert!(SHOWN_ITEMS < MAX_PLAN_ITEMS) };
 }

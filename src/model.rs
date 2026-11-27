@@ -774,6 +774,26 @@ pub enum Verdict {
     ChangesRequested,
 }
 
+/// The most plan items a `DynamicFanout` node records.
+pub const MAX_PLAN_ITEMS: usize = 16;
+
+/// One item of a plan, as a `DynamicFanout` node recorded it: untrusted text, cut to bounds,
+/// that a `PerPlanItem` node hands to one instance.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct WorkItem {
+    pub title: String,
+    pub description: String,
+    pub paths: Vec<String>,
+}
+
+/// What an `OrchestratorDecision` node decided: one of its options and, when the report asked
+/// for one, how many instances.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct NodeDecision {
+    pub choice: String,
+    pub count: Option<u32>,
+}
+
 /// The progress of one flow node inside a run.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct NodeState {
@@ -799,6 +819,15 @@ pub struct NodeState {
     /// and redacted. Later steps read them in their prompts.
     #[serde(default)]
     pub reports: Vec<String>,
+    /// The plan items a `DynamicFanout` node recorded, in order. Empty for every other kind.
+    #[serde(default)]
+    pub items: Vec<WorkItem>,
+    /// What an `OrchestratorDecision` node decided.
+    #[serde(default)]
+    pub decision: Option<NodeDecision>,
+    /// Why the node was left out without anyone asking, as a code (`not_chosen`).
+    #[serde(default)]
+    pub skip_reason: Option<String>,
 }
 
 impl NodeState {
@@ -816,6 +845,9 @@ impl NodeState {
             failure: None,
             verdict: None,
             reports: Vec::new(),
+            items: Vec::new(),
+            decision: None,
+            skip_reason: None,
         }
     }
 

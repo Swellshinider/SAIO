@@ -242,6 +242,16 @@ What remains exposed, and is not neutralized:
 - **A race on the logs folder.** SAIO checks that `.saio/runs` and the run's folder are not
   links and creates files new, but a process that can write into `.saio` between the check
   and the creation, such as an agent whose shell is not confined, could swap a folder.
+- **Plan items and decisions are untrusted text.** A fan-out takes at most 16 items (more block
+  the step, they are never cut), each cut to 200 characters (title), 8,192 (description) and
+  16 paths of 300, redacted with the report that held them. A decision's choice must equal one
+  of the options the operator wrote, and its count is a number up to 32 that is then kept
+  between the node's own `min_instances` and `max_instances`, so an agent cannot start more
+  instances than the workflow allows, and the concurrency and budget limits still apply. An
+  item reaches only the prompt of its own instance, between markers it cannot close, and the
+  Runs screen as plain text. It never becomes a path, a branch name (those come from the node
+  id and the instance number), an argument or a command. What a model does with an item once
+  it reads it is bounded only by its permissions, like any other prompt text.
 - **Orphans.** On Windows only the tree of a client that is still running is stopped. What a
   client left behind after it ended itself keeps running. On Unix the whole process group
   is stopped, when `/bin/kill` or `/usr/bin/kill` exists.

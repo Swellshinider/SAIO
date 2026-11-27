@@ -10,6 +10,7 @@
 
 pub mod agent;
 pub mod backend;
+pub mod dynamic;
 mod engine;
 pub mod git;
 pub mod logs;
@@ -452,20 +453,11 @@ pub fn prepare(store: &Store, vcs: &dyn Vcs, task_id: &str, flow_id: &str) -> Re
             return Err(Error::Validation("flow_invalid"));
         }
 
+        // The dynamic steps need what they read, and a policy other than `fixed` is for agents.
+        dynamic::check(&flow.nodes, &agents).map_err(Error::Validation)?;
+
         let mut profiles: Vec<AgentProfile> = Vec::new();
         for node in &flow.nodes {
-            let kind_runs = matches!(
-                node.kind,
-                NodeKind::Agent
-                    | NodeKind::HumanApproval
-                    | NodeKind::TestPipeline
-                    | NodeKind::Join
-                    | NodeKind::Integration
-                    | NodeKind::SourceControl
-            );
-            if !kind_runs || node.spawn.policy != SpawnPolicy::Fixed {
-                return Err(Error::Validation("node_not_runnable"));
-            }
             // The id becomes part of a branch name and a path.
             let makes_tree = matches!(
                 node.kind,

@@ -10,8 +10,9 @@ leaves the machine.
 This specification was written ahead of the code and is delivered in phases. A phase that
 is not merged yet is not behavior of the app. The engine, the Git layer and the client
 adapters of phases 2 to 4 live in `src/run/` and are covered by tests (with a fake client,
-never a provider), and the Runs screen of phase 5 starts and follows runs on the real
-backend. Only the dynamic nodes of phase 6 are missing.
+never a provider), the Runs screen of phase 5 starts and follows runs on the real backend,
+and the dynamic nodes and spawn policies of phase 6 run on the same engine. All six phases
+are delivered.
 
 | Phase | Delivers | State |
 | --- | --- | --- |
@@ -20,7 +21,7 @@ backend. Only the dynamic nodes of phase 6 are missing.
 | 3 | Worktrees, commits, integration, drift, the source control step and remote reconciliation, on real Git. | Delivered |
 | 4 | The Claude Code and Codex adapters, the report formats, redacted logs and the real backend. | Delivered |
 | 5 | The Runs screen. Runs become usable end to end. | Delivered |
-| 6 | Dynamic nodes and spawn policies. | Planned |
+| 6 | Dynamic nodes and spawn policies: the fan-out, the decision, and the `per_plan_item`, `orchestrator` and `conditional` policies. | Delivered |
 
 ## Starting a run
 
@@ -52,6 +53,9 @@ checks:
   can have. Each is at most 64 characters, so a node id of 63 or 64 characters is refused
   with `node_not_runnable` (62 is the longest for one instance). It becomes part of a branch
   and a folder.
+- Every dynamic step is wired so it can run, or the run is refused with `node_not_runnable`.
+  The rules are under [Dynamic nodes](#dynamic-nodes), and they only look at the workflow's
+  graph and profiles, so the Runs screen applies the same ones before it offers the workflow.
 - No other run of this project is active. This slice runs one workflow at a time per
   project. Concurrency happens inside the run.
 
@@ -85,9 +89,6 @@ Each node has its own status: `pending`, `ready`, `running`, `awaiting_approval`
 
 ## Nodes
 
-Phases 2 to 5 run the static kinds. Phase 6 adds the dynamic ones, which the Runs screen
-does not offer to start until then.
-
 | Kind | Behavior |
 | --- | --- |
 | Agent | Runs the profile's client in a worktree and validates its report. |
@@ -96,12 +97,85 @@ does not offer to start until then.
 | Join | Succeeds when all dependencies have. |
 | Integration | Builds the run branch from the base commit and merges the worker branches into it. |
 | SourceControl | Pushes the run branch and opens a pull request with `gh`, each after its own approval. |
-| DynamicFanout, OrchestratorDecision | Phase 6. |
+| DynamicFanout | Reads the plan of the planner before it, validates it and records its items on the node, in order. It starts no agent and ends at once, like Join. |
+| OrchestratorDecision | Reads the decision of the orchestrator before it, checks it against its options and records the choice (and a count). It starts no agent and ends at once. |
 
-The spawn policies `Orchestrator`, `PerPlanItem` and `Conditional` are phase 6. Before then,
-a workflow that uses them is refused at start with `node_not_runnable`. A node with a
-`Fixed` policy runs exactly `min_instances` instances. `max_instances` is the ceiling the
-dynamic policies use, and what the flow validation counts against the concurrency limit.
+A node with the `Fixed` policy runs exactly `min_instances` instances (at least one).
+`max_instances` is the ceiling the dynamic policies use, and what the flow validation counts
+against the concurrency limit. The other policies, `Orchestrator`, `PerPlanItem` and
+`Conditional`, are for Agent nodes only, and a node of another kind with one is refused at start.
+
+### Dynamic nodes
+
+The run's node set is fixed. Nothing is added to a run while it runs: a fan-out or a decision
+records its result on its own state, and the Agent nodes after it start more or fewer
+instances (`<node>-<n>`, as ever), or none. So the table of steps, the choice of a step and
+the names of the logs (`<node>-<instance>-<round>`) hold as they are. Instances count against
+`max_agent_runs`, the budget and `max_concurrency`, and a node's `concurrency_cap` still limits
+how many of them run at once, so a node with more instances than its cap runs them in waves.
+
+- **Nearest upstream.** Every rule below reads "the nearest upstream node" of some kind: the
+  node of that kind that is the fewest dependency steps away (through `depends_on`, directly or
+  not), and in flow order among nodes equally near. The node itself is never one.
+- **`DynamicFanout`.** The step reads the first report to arrive of the agent nearest upstream whose
+  profile has `output_schema` `PlanReport.v1` (a planner that ran several instances is read at
+  the first report to arrive). The report is validated again here. It has no profile of its own, so it is not
+  asked for an approval in `manual` mode, only when its `approval_required` is set. Failures
+  block the step at once, whatever its failure action, with no retry:
+  `invalid_report` (no report, or one that is not a valid plan), `empty_plan` (a plan with no
+  item: a plan that says nothing to do is a planner that failed, not a result) and
+  `too_many_items` (more than 16 items, which are never cut down). On success the step records
+  the items on its state. Each item's title is cut to 200 characters on one line, its
+  description to 8,192 characters and its paths to 16 paths of 300 characters.
+- **`PerPlanItem`.** The node runs one instance for each item of the fan-out nearest upstream,
+  and instance `n` is told item `n` and no other: its prompt has a delimited plan item section
+  (the item's place and the number of items, its title, description and paths), and the
+  planner's own report, which holds every item, is left out of it. `min_instances` is not a
+  requirement for this policy: a plan with fewer items runs fewer instances. A plan with more
+  items than `max_instances` blocks the node with `too_many_items` before any agent starts,
+  because `max_instances` is what the flow validation counted against the concurrency limit,
+  and the node is not cut down or run over it. A fan-out with no items (skipped by the operator
+  when its failure action is `await_decision`) blocks the node with `no_plan_items`.
+- **`OrchestratorDecision`.** The step reads the first report to arrive of the agent nearest upstream
+  whose profile has `output_schema` `DecisionReport.v1` (any role: the usual one is
+  `orchestrator`) and compares its `choice` with the step's `config.options`, exactly. No
+  report, or one that is not valid, is `invalid_report`. A choice that is not an option is
+  `invalid_decision`. Both block the step at once. On success the step records the choice and
+  the count (a count of 0 in the report is no count), and the run goes on. The agent that
+  answers is told its options in a delimited section of its prompt.
+- **`Orchestrator` policy.** The node runs as many instances as the count of the decision
+  nearest upstream, kept between `min_instances` and `max_instances`. Without a decision or
+  without a count it runs `min_instances`.
+- **`Conditional` policy.** The node runs `min_instances` instances when the choice of the
+  decision nearest upstream is the node's own id. Otherwise it is `skipped` with the reason
+  `not_chosen`, which satisfies the nodes after it like any skipped node. This is settled
+  before the node asks for an approval, so a node that is left out never asks, and it does
+  not use up an agent run. A decision the operator skipped chose nothing, so the conditional
+  nodes after it are left out.
+- **Refused at start (`node_not_runnable`).** A spawn policy other than `fixed` on a node that
+  is not an Agent. A fan-out with no agent upstream whose profile returns `PlanReport.v1`. A
+  `per_plan_item` node with no fan-out upstream. An `orchestrator` or `conditional` node with
+  no decision upstream, or a `conditional` node whose id is not among the options of its
+  decision (it could never run). A decision with no agent upstream whose profile returns
+  `DecisionReport.v1`; with options that are empty, more than 32, longer than 64 characters,
+  padded with spaces, holding a control character or repeated; or that no `orchestrator` or
+  `conditional` node reads, which makes it meaningless. A fan-out that nothing reads is
+  allowed, because it only records items. The workflow validation (`flow::validate`) is not
+  changed: these are checks of `prepare`, which the Runs screen also applies.
+- **With the rest of the engine.** Approvals work as for any node: in `manual` mode every
+  Agent node asks once before its instances start, whatever their number, and
+  `approval_required` applies to any node. A retry runs the whole node again and works out its
+  instances again. A rework resets the nodes after its target, which clears their items,
+  decisions and skip reasons, and they are worked out again from what comes upstream (a
+  reviewer's findings still reach them). An interruption keeps the items and decisions of the
+  nodes that finished and starts the others over, and resume works them out again, so a
+  finished fan-out or decision is not run again. Integration merges the branches of a node's
+  instances in instance order, and a node that was left out has none. A failed attempt's cost
+  counts as everywhere else.
+- **Untrusted text.** Plan items, choices and reports are text an agent wrote. They are
+  bounded as above, redacted with the report that held them, delimited in prompts (a marker
+  inside the text is defused), shown on the Runs screen as plain text, and never become a
+  path, a branch name, an argument or a command.
 
 ### Scheduling
 
@@ -137,7 +211,9 @@ dynamic policies use, and what the flow validation counts against the concurrenc
 - **Deterministic failures.** A failure the same start would only repeat is not retried, and
   blocks the node at once, whatever its failure action: `invalid_report`,
   `permission_not_enforceable`, `client_missing`, `client_unsafe`, `client_mismatch`,
-  `command_unsupported` and `command_denied`.
+  `command_unsupported` and `command_denied`. The codes of the dynamic steps (`empty_plan`,
+  `too_many_items`, `invalid_decision` and `no_plan_items`, and `invalid_report` on a fan-out
+  or a decision) block their step at once in the same way.
 - **What a failed attempt spent.** A failure carries the cost and tokens the client reported or
   was seen to use, and the run's totals (and so its budget) get them on every path: a retry, a
   block, a stop, a late result of a run that has since ended. A watchdog timeout, made up by the
@@ -188,6 +264,7 @@ types and their schemas are in `src/run/report.rs`.
 | `PlanReport.v1` | Planner | `summary` and ordered `items`, each with `title`, `description` and the `paths` it touches. |
 | `WorkerReport.v1` | Worker | `summary`, `changed_paths` and `notes`. |
 | `ReviewReport.v1` | Reviewer | A `verdict` (`approved` or `changes_requested`) and `findings`, each with a `path` (empty for the change as a whole) and a `message`. |
+| `DecisionReport.v1` | Orchestrator | A `choice` (one of the options of the decision step after it), a `count` (a whole number from 0 to 32, the instances to run, where 0 is no count) and a short `reason`. |
 | `TestReport.v1` | TestPipeline | `passed`, one result per command (`command`, `exit_code`, `passed` and a bounded `output` excerpt) and `not_run`, the commands after the first failure. SAIO writes it, no client does. |
 
 A report has a `version` field that holds the report's own name, and no unknown fields.
@@ -199,8 +276,8 @@ is built next to the type, so there is one definition, and a test checks that th
 
 The profile's `output_schema` names the report the agent returns:
 
-- `PlanReport.v1`, `WorkerReport.v1` and `ReviewReport.v1` are validated, and the schema is
-  handed to the client (Claude Code `--json-schema`, Codex `--output-schema`).
+- `PlanReport.v1`, `WorkerReport.v1`, `ReviewReport.v1` and `DecisionReport.v1` are validated,
+  and the schema is handed to the client (Claude Code `--json-schema`, Codex `--output-schema`).
 - Any other name, including an empty one, is **free-form**. Nothing is refused at start,
   because profiles with names such as `ManagerAnalysis.v1` already exist. The client is
   asked for a short summary and its final message is kept as text. No verdict can be read
@@ -222,8 +299,10 @@ policy are translated into the client's own controls, and anything the client ca
 express is refused at start with `permission_not_enforceable`, instead of being dropped.
 
 - **Prompt.** Task title, description and acceptance criteria, the profile's instructions,
-  the reports of the steps before it, what reviewers asked for at earlier reworks and the
-  report to return. It is sent on standard input,
+  the plan item of a `per_plan_item` instance, the options of an agent that a decision step
+  reads, the reports of the steps before it, what reviewers asked for at earlier reworks and
+  the report to return. The plan item and the options are delimited sections, and text in a
+  plan item cannot close its markers. It is sent on standard input,
   never as an argument, so no task text reaches a shell command line. It is at most 256 KiB.
 - **Working directory.** The agent's worktree. Read-only roles get a worktree too and their
   changes are discarded.
@@ -515,7 +594,8 @@ resuming asks again, a budget hold included. Nodes that did not finish start ove
 the retries they used. Only one run can be active, so a run cannot resume while another is.
 Resume re-runs the nodes that did not finish, in
 fresh worktrees from the recorded base (a worktree left over from the interrupted attempt is
-replaced), and keeps finished nodes, their reports and their branches. A node
+replaced), and keeps finished nodes, their reports, the plan items and decisions of finished
+dynamic steps, and their branches. A node
 with an external effect (push, pull request) is reconciled first, as described in
 [Git](#git). Closing the window with an active run asks for confirmation (Stay, or Stop the
 run and quit), then stops the agents, gives them up to 3 seconds to end (a client whose working
@@ -562,7 +642,9 @@ is marked `interrupted`, so a run is never left half applied. The operator can r
 New record kinds in the existing database, so no schema migration:
 
 - `run`: the task, base commit, branch, the workflow and profile snapshots, the status, the
-  state of each node (attempts, loops, instances, reports) and the totals.
+  state of each node (attempts, loops, instances, reports, and for the dynamic steps the plan
+  items, the decision and the reason it was left out) and the totals. A run stored before the
+  dynamic steps loads with none of them.
 - `run_event`: append-only transitions, decisions, approvals, external effects and warnings,
   each with its actor (operator, agent or system). It is the audit trail.
 - `approval`: as above.
@@ -600,8 +682,8 @@ was sent.
 A top-level tab, after Tasks.
 
 - **Start a run.** Pick a task (any that is not done) and a workflow, and start. Only
-  workflows that can start are listed: no validation errors, and only steps that run in this
-  phase. The count of the others is shown. When a start cannot happen the form says why (no
+  workflows that can start are listed: no validation errors, and every dynamic step wired so
+  it can run. The count of the others is shown. When a start cannot happen the form says why (no
   runner, a run already active or starting, nothing to pick). The lists are read again every
   time the tab is entered, because tasks, workflows, agents and providers change under the
   other tabs, and the choice is checked again at the click: a task or workflow that is gone,
@@ -634,6 +716,11 @@ A top-level tab, after Tasks.
     failure action is retry), finished and total instances, the failure code and the actions.
     Choosing a step shows its log. Without a choice the log is that of the step that is
     running, else one that needs attention.
+  - *Dynamic steps.* Below the steps, for each step that has one: the items a fan-out
+    recorded (the first 8, with how many more there are), the choice and count of a decision,
+    and the reason a step was left out (`not_chosen`). They are text an agent wrote, so they
+    are shown as plain text, cut short, with the same cleaning as the log. The instances of a
+    step are the finished and total count in its row, and each has its own log.
   - *Log.* The end of the redacted `.saio/runs/<run>/<step>-<instance>-<round>.jsonl`: at
     most 64 KiB and 200 lines of it, each cut at 2000 characters and shown as plain text.
     Terminal escape sequences (CSI and OSC) are dropped, control characters and the line and
@@ -682,7 +769,9 @@ Machine-readable codes, translated as `error.<code>`: `provider_not_runnable`,
 Node failures and blocks carry codes too, such as `timeout`, `cancelled`, `invalid_report`,
 `client_failed`, `client_missing`, `client_unsafe`, `limit_exceeded`, `log_failed`,
 `command_unsupported`, `command_missing`, `tests_failed`,
-`command_denied`, `approval_rejected`, `rework_exhausted` and `changes_requested`. They are
+`command_denied`, `approval_rejected`, `rework_exhausted`, `changes_requested`, and for the
+dynamic steps `empty_plan`, `too_many_items`, `invalid_decision`, `no_plan_items` and
+`not_chosen` (the reason a step was left out). They are
 stored on the node and in the event trail, never as prose, and the Runs screen translates
 each one as `runs.code.<code>`, showing a code it does not know as it is.
 
@@ -690,8 +779,8 @@ each one as `runs.code.<code>`, showing a code it does not know as it is.
 
 - A run uses only the snapshot taken at start, however agents and workflows change.
 - A second run starts only after the first has ended. Another project is unaffected.
-- A workflow with an API provider, an unenforceable permission or an unsupported node kind
-  is refused at start and creates nothing.
+- A workflow with an API provider, an unenforceable permission or a dynamic step that is not
+  wired so it can run is refused at start and creates nothing.
 - Read-only profiles cannot change the repository, and a worker without a shell, or on
   Codex, never writes outside its worktree. Claude Code's shell is not confined, which is
   why a profile gets it only with every permission.
@@ -704,6 +793,11 @@ each one as `runs.code.<code>`, showing a code it does not know as it is.
 - After a restart, an interrupted run resumes without repeating finished nodes, a push or a
   pull request.
 - A merge conflict fails integration and leaves the project's branch and files untouched.
+- A fan-out gives each instance of a `per_plan_item` node its own item and no other, and
+  never more instances than the node's maximum. A decision outside its options, or a plan
+  that is missing, empty, invalid or too long, blocks the step with its code and starts
+  nothing. A node the decision did not choose is skipped with its reason, and a rework or a
+  resume works the items and decisions out again without adding a node to the run.
 - No test needs a provider account or a paid call. A fake agent covers the engine.
 
 ## Not in this slice

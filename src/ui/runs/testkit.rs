@@ -63,7 +63,7 @@ pub const APPROVAL_ACTIONS: [ApprovalAction; 5] = [
 
 /// Every code a run's steps and causes can carry: the failure codes of the backend, the
 /// engine and Git. `every_failure_code_in_the_run_module_is_in_the_list` keeps it whole.
-pub const CODES: [&str; 35] = [
+pub const CODES: [&str; 40] = [
     "timeout",
     "cancelled",
     "limit_exceeded",
@@ -99,6 +99,11 @@ pub const CODES: [&str; 35] = [
     "crashed",
     "node_not_runnable",
     "flow_invalid",
+    "empty_plan",
+    "too_many_items",
+    "invalid_decision",
+    "no_plan_items",
+    "not_chosen",
 ];
 
 /// What an event's detail can be, besides a code or a number.

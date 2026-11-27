@@ -141,7 +141,7 @@ fn lines_of(bytes: &[u8], from_middle: bool) -> Tail {
 /// and line or paragraph separators become spaces, invisible format characters (zero-width and
 /// bidirectional controls, the byte order mark) are dropped so they cannot hide or reorder
 /// text, and the line is cut.
-fn plain(line: &str) -> String {
+pub fn plain(line: &str) -> String {
     let mut text = String::new();
     let mut count = 0;
     let mut chars = line.chars().peekable();
