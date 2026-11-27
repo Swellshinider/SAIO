@@ -71,7 +71,7 @@ Phases 2 to 5 run the static kinds. Phase 6 adds the dynamic ones.
 | --- | --- |
 | Agent | Runs the profile's client in a worktree and validates its report. |
 | HumanApproval | Waits for the operator, with the optional expiry in hours. |
-| TestPipeline | Runs each configured command in the worktree of the upstream work and records a `TestReport`. A command that matches the tool policy's denied commands is not run and fails the node. |
+| TestPipeline | Runs each configured command in the worktree of the upstream work and records a `TestReport`. A command that matches the tool policy's denied commands is not run and blocks the node, see [Denied commands](#denied-commands). |
 | Join | Succeeds when all dependencies have. |
 | Integration | Merges the worker branches into the run branch. |
 | SourceControl | After approval, pushes the run branch and opens a pull request with `gh`. |
@@ -91,16 +91,23 @@ dynamic policies use, and what the flow validation counts against the concurrenc
 - A node with several instances ends when its last instance does. If any failed, the node
   failed and a retry runs it whole.
 - A node's timeout is the lower of its `timeout_seconds` and the profile's
-  `max_runtime_seconds`. A timeout stops the process tree and counts as a failure.
+  `max_runtime_seconds`. A timeout stops the process tree and counts as a failure. The
+  backend enforces it, and the engine watches too: a job still running 5 seconds after its
+  timeout is told to stop and counted as a `timeout`, and a job that was told to stop and
+  does not end within 5 seconds is given up on. A job being stopped still counts against the
+  concurrency limit, because its process still exists.
 - **Failure.** `on_failure` applies: `Retry` runs again up to `max_retries` and then blocks,
   `Block` stops the node and the run waits for the operator, and `AwaitDecision` also
   lets the operator skip the node. The operator can always retry a blocked node, which
-  starts it fresh, or cancel the run. A failed `TestPipeline` is deterministic. It is never
-  retried automatically and always blocks the node.
+  starts it fresh, or cancel the run. A `TestPipeline` whose tests fail is deterministic. It is never
+  retried automatically and always blocks the node. One whose commands could not run (a
+  timeout, a crash) is a runtime failure and follows the node's failure action.
 - **Rework.** When a `ReviewReport` says `changes_requested`, the run follows the rework
   edge from that node. It resets the target and every node downstream of it to `pending`
   and counts one loop. At the edge's `max_loops` the review blocks the run instead. With
-  no rework edge, a request for changes blocks the node as `changes_requested`.
+  no rework edge, a request for changes blocks the node as `changes_requested`. When a
+  node has several rework edges, the first with loops left is used. Every loop starts its
+  nodes fresh, retries included.
 - **Approval mode.** In `manual` mode the operator approves before every Agent and TestPipeline node starts. In
   `recommended` and `automatic` mode only configured gates ask: `HumanApproval` nodes and
   nodes with `approval_required`. In every mode, pushing and opening a pull request need an
@@ -110,7 +117,8 @@ dynamic policies use, and what the flow validation counts against the concurrenc
 
 An approval records the action, its scope (run, node, branch), the operator's decision and
 the time. It covers that one action. A retry, a rework loop or a resume that repeats the
-action asks again. An approval that passes its expiry is treated as rejected. A rejection
+action asks again. An approval that passes its expiry is treated as rejected. An approval that is withdrawn
+(the run ended or was interrupted) is recorded in the event trail. A rejection
 blocks the node. The operator can then retry it, which asks again, or cancel the run.
 
 ## Budget
@@ -126,7 +134,10 @@ against it:
   ends the run as `failed`.
 - At a hard limit (cost, `max_total_tokens`, `max_runtime_minutes`) running agents are
   stopped and the run is `failed`. `max_agent_runs` is checked when an agent would start,
-  so the last allowed run completes and the next one is refused.
+  so agents already running finish. The run fails once nothing is running and an agent
+  still waits for a run to spend.
+- A run with nothing left to start is never failed for what it spent. A budget hold raised
+  for nodes that then did not need to start is withdrawn when the run succeeds.
 - A client that reports cost and tokens is trusted for them. One that does not is counted
   by runs and runtime only, and the screen says so.
 
@@ -193,12 +204,34 @@ working directory.
 
 On opening a project, a run left `queued`, `running` or `awaiting_approval` becomes
 `interrupted`, and the agents that were running are gone. Open approvals are withdrawn, so
-resuming asks again. Only one run can be active, so a run cannot resume while another is.
+resuming asks again, a budget hold included. Nodes that did not finish start over but keep
+the retries they used. Only one run can be active, so a run cannot resume while another is.
 Resume re-runs the nodes that did not finish, in
 fresh worktrees from the recorded base, and keeps finished nodes and their reports. A node
 with an external effect (push, pull request) is reconciled first, as described in
 [Git](#git). Closing the window with an active run asks for confirmation, then stops the
 agents and marks the run `interrupted`.
+
+## Denied commands
+
+A `TestPipeline` command is checked against the tool policy's denied commands before it
+runs. The command is split at `;`, `&`, `|` and line breaks. In each part, leading
+`NAME=value` words and wrappers such as `env` are skipped, the program is reduced to its
+file name, and quotes and extra spaces are ignored. A part is denied when it equals an
+entry, continues it after a space, or starts with an entry that ends in `*`. Command or
+process substitution (`$(...)`, backticks) hides what runs, so a policy with denied
+commands refuses it.
+
+This is text matching, not a shell parser, and a determined author can still disguise a
+command. The client's sandbox is the barrier that holds, see
+[Agent execution](#agent-execution). The event trail records the position of a denied
+command, never its text, because a command may carry a secret.
+
+## Consistency
+
+Every change to a run (its state, events and approvals) is one transaction, and agents start
+only after it commits. An update that fails in an unexpected way is rolled back and the run
+is marked `interrupted`, so a run is never left half applied. The operator can resume it.
 
 ## Storage
 

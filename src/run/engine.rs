@@ -1,8 +1,10 @@
 //! The scheduler. One engine owns one project's runs, one active run at a time.
 //!
 //! Every change goes through `update`: load the run, apply the change, let
-//! `advance` start whatever is ready, save. The stored run is the truth, so a
-//! crash loses nothing but the agents that were running.
+//! `advance` start whatever is ready, and save, all in one transaction. Jobs
+//! are only started after it commits, so a failed update leaves the stored run
+//! and the running agents agreeing. The stored run is the truth, so a crash
+//! loses nothing but the agents that were running.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
@@ -17,13 +19,34 @@ use crate::flow::PROJECT_CONCURRENCY_CAP;
 use crate::model::*;
 use crate::store::{Store, actor};
 
+/// Seconds a job gets past its timeout, or after it was told to stop, before
+/// the engine stops waiting for the backend and treats it as gone.
+const WATCHDOG_GRACE_SECONDS: u64 = 5;
+
 /// One job running on a worker thread.
 struct Flight {
     run_id: String,
     node_id: String,
     round: u32,
+    instance: u32,
     agent: bool,
     cancel: Arc<AtomicBool>,
+    /// Backend clock second after which the job counts as lost.
+    deadline: u64,
+    /// The engine told it to stop and only waits for it to end. It still
+    /// counts against the concurrency limit, because the process still exists.
+    stopping: bool,
+}
+
+enum Launch {
+    Agent(Box<AgentJob>),
+    Tests(TestJob),
+}
+
+/// A job decided on during an update. It starts only if the update commits.
+struct Staged {
+    flight: Flight,
+    launch: Launch,
 }
 
 /// How an approval ended.
@@ -40,6 +63,7 @@ pub struct Engine {
     inbox: Sender<Msg>,
     notices: Sender<Notice>,
     flights: Vec<Flight>,
+    staged: Vec<Staged>,
     /// The run that is running or waiting for the operator.
     active: Option<String>,
     last_clock: u64,
@@ -59,13 +83,14 @@ impl Engine {
             inbox,
             notices,
             flights: Vec::new(),
+            staged: Vec::new(),
             active: None,
             last_clock,
         }
     }
 
     /// Handles messages until shutdown. A quiet second counts as a tick, which
-    /// is how expiring approvals and the runtime budget are noticed.
+    /// is how expiring approvals, the runtime budget and lost jobs are noticed.
     pub fn run_loop(mut self, rx: Receiver<Msg>) {
         loop {
             match rx.recv_timeout(Duration::from_secs(1)) {
@@ -93,6 +118,7 @@ impl Engine {
         for flight in self.flights.drain(..) {
             flight.cancel.store(true, Ordering::SeqCst);
         }
+        self.staged.clear();
         self.active = None;
         for id in self.store.interrupt_runs().unwrap_or_default() {
             let _ = self.notices.send(Notice::Changed(id));
@@ -179,7 +205,7 @@ impl Engine {
         }
         let run_id = approval.run_id.clone();
         self.update(&run_id, move |me, run| {
-            if !matches!(run.status, RunStatus::Running | RunStatus::AwaitingApproval) {
+            if !live(run) {
                 return Err(Error::Validation("invalid_state"));
             }
             let decision = if approve {
@@ -191,31 +217,108 @@ impl Engine {
         })
     }
 
+    /// Once a second: look at the active run (expiry, runtime budget), then
+    /// give up on jobs the backend never ended.
     fn tick(&mut self) -> Result<()> {
-        match self.active.clone() {
+        let looked = match self.active.clone() {
             Some(id) => self.update(&id, |_, _| Ok(())),
             None => Ok(()),
+        };
+        let reaped = self.reap();
+        looked.and(reaped)
+    }
+
+    /// The backend is meant to enforce timeouts and honor a stop. When it does
+    /// not, a job past its deadline is reported as a `timeout`, or dropped when
+    /// it was only being stopped, so a hung backend cannot wedge the run.
+    fn reap(&mut self) -> Result<()> {
+        let now = self.backend.seconds();
+        // Jobs that were told to stop and never ended are given up on.
+        self.flights.retain(|f| !(f.stopping && f.deadline <= now));
+        let overdue: Vec<(String, String, u32, u32, bool)> = self
+            .flights
+            .iter()
+            .filter(|f| f.deadline <= now)
+            .map(|f| {
+                (
+                    f.run_id.clone(),
+                    f.node_id.clone(),
+                    f.round,
+                    f.instance,
+                    f.agent,
+                )
+            })
+            .collect();
+        let mut first_error = Ok(());
+        for (run_id, node_id, round, instance, agent) in overdue {
+            for flight in &self.flights {
+                if flight.run_id == run_id
+                    && flight.node_id == node_id
+                    && flight.round == round
+                    && flight.instance == instance
+                {
+                    flight.cancel.store(true, Ordering::SeqCst);
+                }
+            }
+            let outcome = if agent {
+                Outcome::Agent(Err("timeout"))
+            } else {
+                Outcome::Tests(Err("timeout"))
+            };
+            let result = self.finished(Finished {
+                run_id,
+                node_id,
+                round,
+                instance,
+                outcome,
+            });
+            first_error = first_error.and(result);
         }
+        first_error
     }
 
     fn finished(&mut self, done: Finished) -> Result<()> {
+        let matches = |f: &Flight| {
+            f.run_id == done.run_id
+                && f.node_id == done.node_id
+                && f.round == done.round
+                && f.instance == done.instance
+        };
+        let Some(position) = self.flights.iter().position(matches) else {
+            return Ok(()); // given up on, or from before a restart
+        };
+        if self.flights[position].stopping {
+            // It was told to stop and has now ended. Its result no longer matters.
+            self.flights.remove(position);
+            return Ok(());
+        }
         let run_id = done.run_id.clone();
-        self.update(&run_id, move |me, run| {
-            let position = me.flights.iter().position(|f| {
-                f.run_id == done.run_id && f.node_id == done.node_id && f.round == done.round
+        let result = self.update(&run_id, move |me, run| {
+            // One job ended. Its siblings, if any, share the same key.
+            let ended = me.flights.iter().position(|f| {
+                f.run_id == done.run_id
+                    && f.node_id == done.node_id
+                    && f.round == done.round
+                    && f.instance == done.instance
             });
-            if let Some(position) = position {
-                me.flights.remove(position);
+            if let Some(ended) = ended {
+                me.flights.remove(ended);
             }
-            if !matches!(run.status, RunStatus::Running | RunStatus::AwaitingApproval) {
+            if !live(run) {
                 return Ok(());
             }
             me.apply_outcome(run, done)
-        })
+        });
+        if result.is_err() {
+            self.interrupt_after_failure(&run_id);
+        }
+        result
     }
 
-    /// Loads a run, applies `change`, advances it and saves it. A change that
-    /// returns an error is dropped whole, so check before you write.
+    /// Loads a run, applies `change`, advances it and saves it, in one
+    /// transaction. `change` may only refuse (a validation error) before it
+    /// writes anything. Any other failure rolls back and interrupts the run, so
+    /// it is never left half applied.
     fn update(
         &mut self,
         run_id: &str,
@@ -223,26 +326,140 @@ impl Engine {
     ) -> Result<()> {
         let mut run = self.store.run(run_id)?;
         let before = run.clone();
-        self.account_runtime(&mut run);
-        change(self, &mut run)?;
-        self.advance(&mut run)?;
+        let now = self.backend.seconds();
+        // A late result of another run must not touch the active run's clock.
+        let ours = self.active.as_deref().is_none_or(|id| id == run.id);
+        let ran = self.flights.iter().any(|f| f.run_id == run.id);
+        let elapsed = if ours && ran {
+            now.saturating_sub(self.last_clock)
+        } else {
+            0
+        };
+
+        self.staged.clear();
+        self.store.begin()?;
+        if let Err(error) = change(self, &mut run) {
+            self.roll_back();
+            if !matches!(error, Error::Validation(_) | Error::NotFound) {
+                self.interrupt_after_failure(run_id);
+            }
+            return Err(error);
+        }
+        run.totals.runtime_seconds += elapsed;
+        let saved = self.advance(&mut run).and_then(|()| {
+            if run != before {
+                run.updated_at = self.store.now()?;
+                self.store.save_run(&run)?;
+            }
+            self.store.commit()
+        });
+        if let Err(error) = saved {
+            self.roll_back();
+            self.interrupt_after_failure(run_id);
+            return Err(error);
+        }
+
+        self.start_staged();
+        if ours {
+            self.last_clock = now;
+        }
+        if live(&run) {
+            self.active = Some(run.id.clone());
+        } else if self.active.as_deref() == Some(run.id.as_str()) {
+            self.active = None;
+        }
         if run != before {
-            run.updated_at = self.store.now()?;
-            self.store.save_run(&run)?;
             let _ = self.notices.send(Notice::Changed(run.id.clone()));
         }
-        self.active = matches!(run.status, RunStatus::Running | RunStatus::AwaitingApproval)
-            .then(|| run.id.clone());
         Ok(())
     }
 
-    /// Adds the time since the last look, when something was running.
-    fn account_runtime(&mut self, run: &mut Run) {
-        let now = self.backend.seconds();
-        if self.flights.iter().any(|f| f.run_id == run.id) {
-            run.totals.runtime_seconds += now.saturating_sub(self.last_clock);
+    fn roll_back(&mut self) {
+        let _ = self.store.rollback();
+        self.staged.clear();
+    }
+
+    /// An update failed in a way that may have lost part of what it decided.
+    /// Stop the run's jobs and mark it interrupted, so the operator can resume it.
+    fn interrupt_after_failure(&mut self, run_id: &str) {
+        self.flights.retain(|f| {
+            let ours = f.run_id == run_id;
+            if ours {
+                f.cancel.store(true, Ordering::SeqCst);
+            }
+            !ours
+        });
+        self.staged.clear();
+        if self.active.as_deref() == Some(run_id) {
+            self.active = None;
         }
-        self.last_clock = now;
+        let _ = self.store.interrupt_runs();
+        let _ = self.notices.send(Notice::Changed(run_id.to_owned()));
+    }
+
+    /// Starts the jobs an update staged, now that it is saved.
+    fn start_staged(&mut self) {
+        for Staged { flight, launch } in std::mem::take(&mut self.staged) {
+            let (backend, inbox) = (self.backend.clone(), self.inbox.clone());
+            let (run_id, node_id) = (flight.run_id.clone(), flight.node_id.clone());
+            let (round, instance) = (flight.round, flight.instance);
+            self.flights.push(flight);
+            thread::spawn(move || {
+                let outcome = match launch {
+                    Launch::Agent(job) => Outcome::Agent(
+                        catch_unwind(AssertUnwindSafe(|| backend.run_agent(&job)))
+                            .unwrap_or(Err("crashed")),
+                    ),
+                    Launch::Tests(job) => Outcome::Tests(
+                        catch_unwind(AssertUnwindSafe(|| backend.run_tests(&job)))
+                            .unwrap_or(Err("crashed")),
+                    ),
+                };
+                let _ = inbox.send(Msg::Finished(Finished {
+                    run_id,
+                    node_id,
+                    round,
+                    instance,
+                    outcome,
+                }));
+            });
+        }
+    }
+
+    /// Jobs running and jobs about to start.
+    fn jobs(&self) -> impl Iterator<Item = &Flight> {
+        self.flights
+            .iter()
+            .chain(self.staged.iter().map(|s| &s.flight))
+    }
+
+    fn agent_jobs(&self) -> usize {
+        self.jobs().filter(|f| f.agent).count()
+    }
+
+    fn stage(&mut self, flight: Flight, launch: Launch) {
+        self.staged.push(Staged { flight, launch });
+    }
+
+    fn new_flight(
+        &self,
+        run: &Run,
+        node_id: &str,
+        (round, instance): (u32, u32),
+        launch: &Launch,
+        timeout_seconds: u32,
+        cancel: Arc<AtomicBool>,
+    ) -> Flight {
+        Flight {
+            run_id: run.id.clone(),
+            node_id: node_id.to_owned(),
+            round,
+            instance,
+            agent: matches!(launch, Launch::Agent(_)),
+            cancel,
+            deadline: self.backend.seconds() + u64::from(timeout_seconds) + WATCHDOG_GRACE_SECONDS,
+            stopping: false,
+        }
     }
 
     // ---- Scheduling ------------------------------------------------------------
@@ -275,7 +492,27 @@ impl Engine {
                 break;
             }
         }
+        self.check_run_limit(run)?;
         self.settle(run)
+    }
+
+    /// The run limit never stops an agent that is already running. It fails the
+    /// run once nothing is running and an agent still waits for a run to spend.
+    fn check_run_limit(&mut self, run: &mut Run) -> Result<()> {
+        let waiting = run.nodes.iter().any(|n| {
+            n.status == NodeStatus::Ready
+                || (n.status == NodeStatus::Running && n.launched < n.instances)
+        });
+        let idle = !self.jobs().any(|f| f.run_id == run.id);
+        if live(run)
+            && run.budget_approval.is_none()
+            && run.totals.agent_runs >= run.budget.max_agent_runs
+            && idle
+            && waiting
+        {
+            return self.budget_exceeded(run);
+        }
+        Ok(())
     }
 
     /// Derives the run's status from its nodes and mirrors it on the task.
@@ -301,6 +538,9 @@ impl Engine {
         let previous = run.status;
         run.status = next;
         if next == RunStatus::Succeeded {
+            // A budget hold raised for nodes that then did not need to start is moot.
+            self.withdraw_approvals(run, None)?;
+            run.budget_approval = None;
             run.finished_at = Some(self.store.now()?);
             self.event(run, Actor::System, EventKind::RunSucceeded, None, None)?;
         }
@@ -352,7 +592,9 @@ impl Engine {
             }
             NodeKind::TestPipeline => self.launch_tests(run, i, &node),
             NodeKind::Agent => {
-                if self.agent_flights() >= concurrency_limit(run) {
+                if self.agent_jobs() >= concurrency_limit(run)
+                    || run.totals.agent_runs >= run.budget.max_agent_runs
+                {
                     return Ok(false);
                 }
                 let state = &mut run.nodes[i];
@@ -379,28 +621,24 @@ impl Engine {
         }
     }
 
-    /// Launches the instances of a running agent node that fit under the limits.
+    /// Stages the instances of a running agent node that fit under the limits.
     fn top_up(&mut self, run: &mut Run, i: usize) -> Result<bool> {
         let node = flow_node(run, i)?;
-        let mut launched_any = false;
+        let mut staged_any = false;
         while live(run)
             && run.budget_approval.is_none()
             && run.nodes[i].status == NodeStatus::Running
             && run.nodes[i].launched < run.nodes[i].instances
         {
             let on_node = self
-                .flights
-                .iter()
+                .jobs()
                 .filter(|f| f.agent && f.run_id == run.id && f.node_id == node.id)
                 .count();
             if on_node >= node.spawn.concurrency_cap.max(1) as usize
-                || self.agent_flights() >= concurrency_limit(run)
+                || self.agent_jobs() >= concurrency_limit(run)
+                || run.totals.agent_runs >= run.budget.max_agent_runs
             {
                 break;
-            }
-            if run.totals.agent_runs >= run.budget.max_agent_runs {
-                self.budget_exceeded(run)?;
-                return Ok(true);
             }
             let profile = run
                 .profiles
@@ -409,38 +647,24 @@ impl Engine {
                 .cloned()
                 .ok_or(Error::Validation("flow_invalid"))?;
             let cancel = Arc::new(AtomicBool::new(false));
+            let timeout_seconds = node.timeout_seconds.min(profile.limits.max_runtime_seconds);
             let job = AgentJob {
                 run_id: run.id.clone(),
                 node_id: node.id.clone(),
                 instance: run.nodes[i].launched,
-                timeout_seconds: node.timeout_seconds.min(profile.limits.max_runtime_seconds),
+                timeout_seconds,
                 profile,
                 cancel: cancel.clone(),
             };
             run.totals.agent_runs += 1;
             run.nodes[i].launched += 1;
-            let round = run.nodes[i].round;
-            self.flights.push(Flight {
-                run_id: run.id.clone(),
-                node_id: node.id.clone(),
-                round,
-                agent: true,
-                cancel,
-            });
-            let (backend, inbox) = (self.backend.clone(), self.inbox.clone());
-            thread::spawn(move || {
-                let result = catch_unwind(AssertUnwindSafe(|| backend.run_agent(&job)))
-                    .unwrap_or(Err("crashed"));
-                let _ = inbox.send(Msg::Finished(Finished {
-                    run_id: job.run_id,
-                    node_id: job.node_id,
-                    round,
-                    outcome: Outcome::Agent(result),
-                }));
-            });
-            launched_any = true;
+            let launch = Launch::Agent(Box::new(job));
+            let key = (run.nodes[i].round, run.nodes[i].launched - 1);
+            let flight = self.new_flight(run, &node.id, key, &launch, timeout_seconds, cancel);
+            self.stage(flight, launch);
+            staged_any = true;
         }
-        Ok(launched_any)
+        Ok(staged_any)
     }
 
     fn launch_tests(&mut self, run: &mut Run, i: usize, node: &FlowNode) -> Result<bool> {
@@ -460,19 +684,20 @@ impl Engine {
             Some(&node.id),
             None,
         )?;
-        if let Some(denied) = node
+        let denied = &run.tool_policy.denied_commands;
+        if let Some(index) = node
             .config
             .commands
             .iter()
-            .find(|c| is_denied(c, &run.tool_policy.denied_commands))
+            .position(|c| is_denied(c, denied))
         {
-            let detail = denied.clone();
+            // The position, not the text: a command may carry a secret.
             self.event(
                 run,
                 Actor::System,
                 EventKind::NodeFailed,
                 Some(&node.id),
-                Some(&detail),
+                Some(&index.to_string()),
             )?;
             self.block(run, i, "command_denied")?;
             return Ok(true);
@@ -485,29 +710,17 @@ impl Engine {
             timeout_seconds: node.timeout_seconds,
             cancel: cancel.clone(),
         };
-        self.flights.push(Flight {
-            run_id: run.id.clone(),
-            node_id: node.id.clone(),
-            round,
-            agent: false,
+        let launch = Launch::Tests(job);
+        let flight = self.new_flight(
+            run,
+            &node.id,
+            (round, 0),
+            &launch,
+            node.timeout_seconds,
             cancel,
-        });
-        let (backend, inbox) = (self.backend.clone(), self.inbox.clone());
-        thread::spawn(move || {
-            let result = catch_unwind(AssertUnwindSafe(|| backend.run_tests(&job)))
-                .unwrap_or(Err("crashed"));
-            let _ = inbox.send(Msg::Finished(Finished {
-                run_id: job.run_id,
-                node_id: job.node_id,
-                round,
-                outcome: Outcome::Tests(result),
-            }));
-        });
+        );
+        self.stage(flight, launch);
         Ok(true)
-    }
-
-    fn agent_flights(&self) -> usize {
-        self.flights.iter().filter(|f| f.agent).count()
     }
 
     // ---- Results ---------------------------------------------------------------
@@ -548,6 +761,8 @@ impl Engine {
                 )?;
                 return self.block(run, i, "tests_failed");
             }
+            // The tests could not run at all (a timeout, a crash). That is the
+            // runtime failing, not the tests, so the node's failure action applies.
             Outcome::Tests(Err(code)) => {
                 let state = &mut run.nodes[i];
                 state.failure = Some(code.to_owned());
@@ -616,17 +831,23 @@ impl Engine {
         )
     }
 
-    /// A reviewer asked for changes: send the run back along the node's rework
-    /// edge, within its bound.
+    /// A reviewer asked for changes: send the run back along one of the node's
+    /// rework edges that has loops left. Each loop starts its nodes fresh.
     fn rework(&mut self, run: &mut Run, i: usize) -> Result<()> {
         let id = run.nodes[i].node_id.clone();
-        let Some(e) = run.flow.rework_edges.iter().position(|e| e.from == id) else {
+        let from_here: Vec<usize> = (0..run.flow.rework_edges.len())
+            .filter(|&e| run.flow.rework_edges[e].from == id)
+            .collect();
+        if from_here.is_empty() {
             return self.block(run, i, "changes_requested");
+        }
+        let Some(&e) = from_here
+            .iter()
+            .find(|&&e| run.rework_loops[e] < run.flow.rework_edges[e].max_loops)
+        else {
+            return self.block(run, i, "rework_exhausted");
         };
         let edge = run.flow.rework_edges[e].clone();
-        if run.rework_loops[e] >= edge.max_loops {
-            return self.block(run, i, "rework_exhausted");
-        }
         run.rework_loops[e] += 1;
         for node_id in downstream(&run.flow.nodes, &edge.to) {
             if let Some(j) = run.node_index(&node_id) {
@@ -788,6 +1009,13 @@ impl Engine {
             if approval.status == ApprovalStatus::Pending && wanted {
                 approval.status = ApprovalStatus::Withdrawn;
                 self.store.save_approval(&approval)?;
+                self.event(
+                    run,
+                    Actor::System,
+                    EventKind::ApprovalWithdrawn,
+                    approval.node_id.as_deref(),
+                    None,
+                )?;
             }
         }
         Ok(())
@@ -796,6 +1024,10 @@ impl Engine {
     // ---- Budget ----------------------------------------------------------------
 
     fn check_budget(&mut self, run: &mut Run) -> Result<()> {
+        // A run with nothing left to start has nothing left to spend on.
+        if run.nodes.iter().all(|n| n.status.satisfies_dependents()) {
+            return Ok(());
+        }
         let budget = &run.budget;
         let totals = &run.totals;
         let share = |used: f64, limit: f64| if limit > 0.0 { used / limit } else { 1.0 };
@@ -811,7 +1043,7 @@ impl Engine {
             f64::from(totals.agent_runs),
             f64::from(budget.max_agent_runs),
         );
-        // Using the last allowed run is fine. Starting one more is checked at launch.
+        // The run count is a limit on starting an agent, see `check_run_limit`.
         if cost >= 1.0 || tokens >= 1.0 || time >= 1.0 {
             return self.budget_exceeded(run);
         }
@@ -891,14 +1123,17 @@ impl Engine {
         Ok(())
     }
 
+    /// Tells the jobs to stop. They stay listed until they end, or the watchdog
+    /// gives up on them, so the concurrency limit sees the processes that exist.
     fn cancel_flights(&mut self, run_id: &str, node_id: Option<&str>) {
-        self.flights.retain(|flight| {
-            let hit = flight.run_id == run_id && node_id.is_none_or(|id| flight.node_id == id);
-            if hit {
-                flight.cancel.store(true, Ordering::SeqCst);
-            }
-            !hit
-        });
+        let hit = |f: &Flight| f.run_id == run_id && node_id.is_none_or(|id| f.node_id == id);
+        let deadline = self.backend.seconds() + WATCHDOG_GRACE_SECONDS;
+        for flight in self.flights.iter_mut().filter(|f| hit(f)) {
+            flight.cancel.store(true, Ordering::SeqCst);
+            flight.stopping = true;
+            flight.deadline = deadline;
+        }
+        self.staged.retain(|s| !hit(&s.flight));
     }
 
     fn event(
@@ -919,9 +1154,14 @@ impl Engine {
         &self.store
     }
 
-    /// Jobs started and not yet reported back.
+    /// Jobs started and not yet ended.
     pub fn in_flight(&self) -> usize {
         self.flights.len()
+    }
+
+    /// Jobs the engine asked to stop that have not ended yet.
+    pub fn stopping(&self) -> usize {
+        self.flights.iter().filter(|f| f.stopping).count()
     }
 }
 
@@ -953,9 +1193,8 @@ fn dependencies_done(run: &Run, i: usize) -> bool {
 }
 
 fn blocked_node(run: &Run, node_id: &str) -> Result<usize> {
-    let live = matches!(run.status, RunStatus::Running | RunStatus::AwaitingApproval);
     match run.node_index(node_id) {
-        Some(i) if live && run.nodes[i].status == NodeStatus::Blocked => Ok(i),
+        Some(i) if live(run) && run.nodes[i].status == NodeStatus::Blocked => Ok(i),
         _ => Err(Error::Validation("invalid_state")),
     }
 }
@@ -977,22 +1216,84 @@ fn downstream(nodes: &[FlowNode], from: &str) -> Vec<String> {
     }
 }
 
-/// A command is denied when it equals a denied entry, continues it after a
-/// space, or starts with an entry that ends in `*` (`sudo *` matches `sudo ls`).
-// ponytail: prefix match on the text, no shell parsing. Real isolation is the
-// client's sandbox; this only stops a workflow from asking for what the policy forbids.
+/// Words that run another command without changing which one it is.
+const WRAPPERS: [&str; 7] = ["env", "command", "exec", "nohup", "time", "nice", "builtin"];
+
+/// Whether `command` runs something the tool policy denies.
+///
+/// The command is split at `;`, `&`, `|` and newlines. In each part, leading
+/// `NAME=value` words and wrappers such as `env` are skipped, the program is
+/// reduced to its file name, and quotes and extra spaces are removed. A part is
+/// denied when it equals an entry, continues it after a space, or starts with an
+/// entry that ends in `*` (`sudo *` matches `sudo ls` and `sudo`). Command or
+/// process substitution hides what runs, so with a policy in force it is denied.
+// ponytail: this is text matching, not a shell parser, and a determined author can
+// still disguise a command (`su\do`, an alias, a script that calls it). Real
+// isolation is the client's sandbox in phase 4; this stops a workflow from asking
+// for what the policy forbids in plain words.
 pub(super) fn is_denied(command: &str, denied: &[String]) -> bool {
-    let command = command.trim();
-    denied
-        .iter()
-        .any(|entry| match entry.trim().strip_suffix('*') {
-            Some(prefix) => command.starts_with(prefix),
-            None => {
-                let entry = entry.trim();
-                command == entry
-                    || command
-                        .strip_prefix(entry)
-                        .is_some_and(|rest| rest.starts_with(' '))
-            }
-        })
+    if denied.is_empty() {
+        return false;
+    }
+    if ["$(", "`", "<(", ">("].iter().any(|s| command.contains(s)) {
+        return true;
+    }
+    command
+        .split([';', '&', '|', '\n', '\r'])
+        .map(normalize)
+        .filter(|part| !part.is_empty())
+        .any(|part| denied.iter().any(|entry| matches_entry(&part, entry)))
+}
+
+fn normalize(part: &str) -> String {
+    let text: String = part.chars().filter(|c| !matches!(c, '\'' | '"')).collect();
+    let mut words = text.split_whitespace().peekable();
+    let mut wrapped = false;
+    while let Some(word) = words.peek() {
+        let assignment = word.contains('=') && !word.starts_with('-');
+        let wrapper = WRAPPERS.contains(&file_name(word));
+        if wrapper {
+            wrapped = true;
+        }
+        if assignment || wrapper || (wrapped && word.starts_with('-')) {
+            words.next();
+        } else {
+            break;
+        }
+    }
+    let mut out = String::new();
+    for (position, word) in words.enumerate() {
+        if position == 0 {
+            out.push_str(file_name(word));
+        } else {
+            out.push(' ');
+            out.push_str(word);
+        }
+    }
+    out
+}
+
+/// The last path segment, without a `.exe`.
+fn file_name(word: &str) -> &str {
+    let name = word.rsplit(['/', '\\']).next().unwrap_or(word);
+    match name.len().checked_sub(4) {
+        Some(at) if name.is_char_boundary(at) && name[at..].eq_ignore_ascii_case(".exe") => {
+            &name[..at]
+        }
+        _ => name,
+    }
+}
+
+fn matches_entry(command: &str, entry: &str) -> bool {
+    let entry = entry.trim();
+    match entry.strip_suffix('*') {
+        Some(prefix) => command.starts_with(prefix) || command == prefix.trim_end(),
+        None => {
+            command == entry
+                || command.strip_prefix(entry).is_some_and(|rest| {
+                    // `rm -rf /` also forbids `rm -rf /*` and `rm -rf //`, not `rm -rf /tmp/x`.
+                    rest.starts_with(' ') || (entry.ends_with('/') && rest.starts_with(['*', '/']))
+                })
+        }
+    }
 }

@@ -112,6 +112,8 @@ pub struct Finished {
     pub run_id: String,
     pub node_id: String,
     pub round: u32,
+    /// Which instance of the node, `0` for a test pipeline.
+    pub instance: u32,
     pub outcome: Outcome,
 }
 

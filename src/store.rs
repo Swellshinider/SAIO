@@ -108,6 +108,20 @@ impl Store {
         }
     }
 
+    /// Opens a transaction for a caller that cannot run its work inside a
+    /// closure. Pair it with `commit` or `rollback`, and never nest it in `atomic`.
+    pub fn begin(&self) -> Result<()> {
+        Ok(self.conn.execute_batch("BEGIN IMMEDIATE")?)
+    }
+
+    pub fn commit(&self) -> Result<()> {
+        Ok(self.conn.execute_batch("COMMIT")?)
+    }
+
+    pub fn rollback(&self) -> Result<()> {
+        Ok(self.conn.execute_batch("ROLLBACK")?)
+    }
+
     /// Runs read-only `read` against one consistent view of the database, so
     /// records that reference each other are read together even if another
     /// process writes in between.
@@ -515,38 +529,54 @@ impl Store {
 
     /// Marks every active run `interrupted`. A run is active only while its
     /// process is alive, so this runs when a project opens, and on shutdown.
-    /// Work in flight is gone: its nodes start over and open approvals are withdrawn.
+    /// Work in flight is gone: its nodes start over (keeping the retries they
+    /// used) and open approvals are withdrawn. A budget hold is raised again when
+    /// the run resumes, because the threshold fires again.
     pub fn interrupt_runs(&self) -> Result<Vec<String>> {
-        let mut changed = Vec::new();
-        for mut run in self.runs()? {
-            if !run.status.is_active() {
-                continue;
-            }
-            for node in &mut run.nodes {
-                if !node.status.satisfies_dependents() && node.status != NodeStatus::Blocked {
-                    node.reset();
+        self.atomic(|store| {
+            let mut changed = Vec::new();
+            for mut run in store.runs()? {
+                if !run.status.is_active() {
+                    continue;
                 }
-            }
-            run.budget_approval = None;
-            run.status = RunStatus::Interrupted;
-            run.updated_at = self.now()?;
-            for mut approval in self.approvals(&run.id)? {
-                if approval.status == ApprovalStatus::Pending {
-                    approval.status = ApprovalStatus::Withdrawn;
-                    self.save_approval(&approval)?;
+                for node in &mut run.nodes {
+                    if !node.status.satisfies_dependents() && node.status != NodeStatus::Blocked {
+                        let attempts = node.attempts;
+                        node.reset();
+                        node.attempts = attempts;
+                    }
                 }
+                if run.budget_approval.take().is_some() {
+                    run.budget_noticed = false;
+                }
+                run.status = RunStatus::Interrupted;
+                run.updated_at = store.now()?;
+                for mut approval in store.approvals(&run.id)? {
+                    if approval.status == ApprovalStatus::Pending {
+                        approval.status = ApprovalStatus::Withdrawn;
+                        store.save_approval(&approval)?;
+                        let node = approval.node_id.as_deref();
+                        store.add_event(
+                            &run.id,
+                            Actor::System,
+                            EventKind::ApprovalWithdrawn,
+                            node,
+                            None,
+                        )?;
+                    }
+                }
+                store.save_run(&run)?;
+                store.add_event(
+                    &run.id,
+                    Actor::System,
+                    EventKind::RunInterrupted,
+                    None,
+                    None,
+                )?;
+                changed.push(run.id);
             }
-            self.save_run(&run)?;
-            self.add_event(
-                &run.id,
-                Actor::System,
-                EventKind::RunInterrupted,
-                None,
-                None,
-            )?;
-            changed.push(run.id);
-        }
-        Ok(changed)
+            Ok(changed)
+        })
     }
 
     // ---- Project settings --------------------------------------------------

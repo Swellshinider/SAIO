@@ -900,6 +900,7 @@ pub enum EventKind {
     ApprovalApproved,
     ApprovalRejected,
     ApprovalExpired,
+    ApprovalWithdrawn,
     BudgetWarning,
     BudgetExceeded,
 }
