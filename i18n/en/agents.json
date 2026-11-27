@@ -8,6 +8,7 @@
   "agents.disable": "Disable",
   "agents.duplicate": "Duplicate",
   "agents.versions_note": "Saving creates a new version of this profile.",
+  "agents.identity": "Identity",
   "agents.name": "Name",
   "agents.description": "Description",
   "agents.role": "Role",

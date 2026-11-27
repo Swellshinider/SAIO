@@ -20,7 +20,7 @@ validation run in one process.
 
 ```text
 src/main.rs       arguments, startup errors, window
-src/app.rs        shell: header, navigation, active screen, the project's runner, close guard
+src/app.rs        shell: sidebar navigation, active screen, the project's runner, close guard
 src/ui/           one module per screen, plus shared widgets (runs.rs is the Runs screen)
 src/model.rs      domain types, serialized as the stored JSON
 src/store.rs      SQLite access, validation and version history

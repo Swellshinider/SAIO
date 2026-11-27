@@ -5,7 +5,9 @@
 use eframe::egui::{self, Align, RichText};
 
 use super::Ctx;
-use super::widgets::{check, float_field, int_field, join, lines, select, text_area, text_field};
+use super::widgets::{
+    check, enum_select, float_field, int_field, join, lines, pick_id, text_area, text_field,
+};
 use crate::flow::{self, FlowIssue, PROJECT_CONCURRENCY_CAP, Severity};
 use crate::i18n::Locale;
 use crate::model::{
@@ -256,15 +258,10 @@ pub struct State {
 }
 
 pub fn show(state: &mut State, ui: &mut egui::Ui, cx: &mut Ctx) {
-    egui::ScrollArea::vertical()
-        .auto_shrink(false)
-        .show(ui, |ui| {
-            ui.set_max_width(920.0);
-            match &mut state.editing {
-                None => list(state, ui, cx),
-                Some(_) => editor(state, ui, cx),
-            }
-        });
+    match &mut state.editing {
+        None => list(state, ui, cx),
+        Some(_) => editor(state, ui, cx),
+    }
 }
 
 /// `2026-05-01T12:30:00Z` as `2026-05-01 12:30`.
@@ -272,48 +269,68 @@ fn date(iso: &str) -> String {
     iso.chars().take(16).collect::<String>().replace('T', " ")
 }
 
+/// Space between the cells of a grid of labeled fields.
+const FIELD_SPACING: [f32; 2] = [24.0, 12.0];
+
 // ---- List ------------------------------------------------------------------
 
 fn list(state: &mut State, ui: &mut egui::Ui, cx: &mut Ctx) {
-    let flows = cx.ws.store.flows().unwrap_or_default();
-    let mut open = None;
-    ui.horizontal(|ui| {
-        theme::heading(ui, cx.t("workflows.title"));
-        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-            if ui
-                .add(theme::primary_button(ui, cx.t("workflows.new")))
-                .clicked()
-            {
-                state.editing = Some(Editing::blank());
+    let loc = cx.locale;
+    let flows = cx.ws.store.flows();
+    let (mut open, mut create) = (None, false);
+    theme::page(
+        ui,
+        theme::PAGE_WIDE,
+        loc.text("workflows.title"),
+        None,
+        |ui| {
+            let new = theme::labeled(icon::PLUS, loc.text("workflows.new"));
+            create = ui.add(theme::primary_button(ui, new)).clicked();
+        },
+        |ui| match &flows {
+            Err(error) => {
+                theme::notice(ui, Tone::Danger, &super::error_text(loc, error));
             }
-        });
-    });
-    ui.add_space(8.0);
-    if flows.is_empty() {
-        theme::notice(ui, Tone::Info, cx.t("workflows.empty"));
-        return;
-    }
-    egui::Grid::new("workflows-list")
-        .num_columns(4)
-        .spacing([24.0, 8.0])
-        .striped(true)
-        .show(ui, |ui| {
-            for key in ["name", "steps", "version", "updated"] {
-                ui.label(theme::muted(ui, cx.t(&format!("workflows.col.{key}"))));
+            Ok(flows) if flows.is_empty() => theme::empty_state(
+                ui,
+                icon::ARROW_CLOCKWISE,
+                loc.text("workflows.title"),
+                loc.text("workflows.empty"),
+            ),
+            Ok(flows) => {
+                theme::card(ui).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    egui::Grid::new("workflows-list")
+                        .num_columns(4)
+                        .min_col_width(120.0)
+                        .spacing([28.0, 12.0])
+                        .striped(true)
+                        .show(ui, |ui| {
+                            for key in ["name", "steps", "version", "updated"] {
+                                ui.label(theme::muted(
+                                    ui,
+                                    loc.text(&format!("workflows.col.{key}")),
+                                ));
+                            }
+                            ui.end_row();
+                            for flow in flows {
+                                if ui.link(&flow.name).clicked() {
+                                    open = Some(flow);
+                                }
+                                ui.label(flow.nodes.len().to_string());
+                                ui.label(format!("v{}", flow.version));
+                                ui.label(date(&flow.updated_at));
+                                ui.end_row();
+                            }
+                        });
+                });
             }
-            ui.end_row();
-            for flow in &flows {
-                if ui.link(&flow.name).clicked() {
-                    open = Some(flow);
-                }
-                ui.label(flow.nodes.len().to_string());
-                ui.label(format!("v{}", flow.version));
-                ui.label(date(&flow.updated_at));
-                ui.end_row();
-            }
-        });
+        },
+    );
     if let Some(flow) = open {
         state.editing = Some(Editing::from_definition(flow));
+    } else if create {
+        state.editing = Some(Editing::blank());
     }
 }
 
@@ -332,12 +349,36 @@ enum Move {
     Remove,
 }
 
+/// A scrolling column of at most `width`, centered, like `theme::page` but with the caller's
+/// own header row.
+fn centered(ui: &mut egui::Ui, width: f32, body: impl FnOnce(&mut egui::Ui)) {
+    egui::ScrollArea::vertical()
+        .auto_shrink(false)
+        .show(ui, |ui| {
+            let column = ui.available_width().min(width);
+            let side = (ui.available_width() - column) / 2.0;
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                ui.add_space(side);
+                ui.vertical(|ui| {
+                    ui.set_width(column);
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    body(ui);
+                    ui.add_space(theme::SECTION_GAP);
+                });
+            });
+        });
+}
+
 fn editor(state: &mut State, ui: &mut egui::Ui, cx: &mut Ctx) {
     let Some(ed) = state.editing.as_mut() else {
         return;
     };
     let loc = cx.locale;
-    let agents = cx.ws.store.agents().unwrap_or_default();
+    let (agents, agents_error) = match cx.ws.store.agents() {
+        Ok(agents) => (agents, None),
+        Err(error) => (vec![], Some(super::error_text(loc, &error))),
+    };
     let input = ed.form.to_input();
     let issues = flow::validate(&input, &agents);
     let has_errors = flow::has_errors(&issues);
@@ -346,59 +387,50 @@ fn editor(state: &mut State, ui: &mut egui::Ui, cx: &mut Ctx) {
         !has_errors && ed.form.ids_valid() && !input.name.is_empty() && (dirty || ed.id.is_none());
     let (mut back, mut save, mut revert) = (false, false, false);
 
-    ui.horizontal(|ui| {
-        back = ui.button(loc.text("common.back")).clicked();
-        let title = if input.name.is_empty() {
-            loc.text("workflows.new_title")
-        } else {
-            &input.name
-        };
-        theme::heading(ui, title);
-    });
-    ui.horizontal(|ui| {
-        if let Some((version, updated)) = &ed.saved {
-            let (version, updated) = (version.to_string(), date(updated));
-            ui.label(theme::muted(
-                ui,
-                loc.format(
+    centered(ui, theme::PAGE_WIDE, |ui| {
+        ui.horizontal(|ui| {
+            let label = theme::labeled(icon::ARROW_LEFT, loc.text("common.back"));
+            back = ui.add(theme::ghost_button(label)).clicked();
+            let title = if input.name.is_empty() {
+                loc.text("workflows.new_title")
+            } else {
+                &input.name
+            };
+            ui.label(theme::semibold(title, 20.0));
+            if let Some((version, updated)) = &ed.saved {
+                let (version, updated) = (version.to_string(), date(updated));
+                let info = loc.format(
                     "workflows.version_info",
                     &[("version", &version), ("updated", &updated)],
-                ),
-            ));
+                );
+                ui.label(theme::muted(ui, info));
+            }
+            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                save = ui
+                    .add_enabled(can_save, theme::primary_button(ui, loc.text("common.save")))
+                    .clicked();
+                revert = ui
+                    .add_enabled(dirty, theme::secondary_button(loc.text("workflows.revert")))
+                    .clicked();
+                if dirty {
+                    theme::badge(ui, Tone::Warning, loc.text("workflows.unsaved"));
+                }
+                if has_errors {
+                    ui.label(theme::muted(ui, loc.text("workflows.blocked")));
+                }
+            });
+        });
+        ui.add_space(theme::SECTION_GAP - ui.spacing().item_spacing.y);
+        if let Some(text) = &agents_error {
+            theme::notice(ui, Tone::Danger, text);
+            ui.add_space(theme::SECTION_GAP - ui.spacing().item_spacing.y);
         }
-        if dirty {
-            theme::badge(ui, Tone::Warning, loc.text("workflows.unsaved"));
-        }
+        validation(ui, ed, &issues, loc);
+        general(ui, loc, &mut ed.form);
+        settings(ui, loc, &mut ed.form.settings);
+        steps(ui, ed, &agents, loc);
+        rework(ui, &mut ed.form, loc);
     });
-    ui.horizontal(|ui| {
-        save = ui
-            .add_enabled(can_save, theme::primary_button(ui, loc.text("common.save")))
-            .clicked();
-        revert = ui
-            .add_enabled(dirty, egui::Button::new(loc.text("workflows.revert")))
-            .clicked();
-        if has_errors {
-            ui.label(theme::muted(ui, loc.text("workflows.blocked")));
-        }
-    });
-    ui.add_space(8.0);
-
-    text_field(ui, loc.text("workflows.name"), &mut ed.form.name);
-    text_area(
-        ui,
-        loc.text("workflows.description"),
-        &mut ed.form.description,
-        2,
-    );
-    ui.add_space(8.0);
-    settings(ui, loc, &mut ed.form.settings);
-    ui.add_space(8.0);
-    validation(ui, ed, &issues, loc);
-    ui.add_space(8.0);
-    steps(ui, ed, &agents, loc);
-    ui.add_space(8.0);
-    rework(ui, &mut ed.form, loc);
-    ui.add_space(16.0);
 
     if revert {
         let (id, saved) = (ed.id.take(), ed.saved.take());
@@ -437,17 +469,19 @@ fn leave_dialog(ctx: &egui::Context, loc: Locale) -> Option<bool> {
     let mut choice = None;
     let modal = egui::Modal::new(egui::Id::unique("workflows-leave")).show(ctx, |ui| {
         ui.set_width(380.0);
-        theme::heading(ui, loc.text("workflows.leave_title"));
+        ui.label(theme::semibold(loc.text("workflows.leave_title"), 19.0));
         ui.label(loc.text("workflows.leave_body"));
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
+        theme::dialog_actions(ui, |ui| {
             if ui
                 .add(theme::danger_button(ui, loc.text("workflows.leave")))
                 .clicked()
             {
                 choice = Some(true);
             }
-            if ui.button(loc.text("workflows.keep_editing")).clicked() {
+            if ui
+                .add(theme::secondary_button(loc.text("workflows.keep_editing")))
+                .clicked()
+            {
                 choice = Some(false);
             }
         });
@@ -455,56 +489,77 @@ fn leave_dialog(ctx: &egui::Context, loc: Locale) -> Option<bool> {
     choice.or(modal.should_close().then_some(false))
 }
 
-fn settings(ui: &mut egui::Ui, loc: Locale, s: &mut FlowSettings) {
-    ui.label(RichText::new(loc.text("workflows.settings")).strong());
-    theme::card(ui).show(ui, |ui| {
-        ui.horizontal_wrapped(|ui| {
-            int_field(
-                ui,
-                loc.text("workflows.max_concurrency"),
-                &mut s.max_concurrency,
-                1..=PROJECT_CONCURRENCY_CAP,
-            );
-            int_field(
-                ui,
-                loc.text("workflows.max_loops"),
-                &mut s.max_rework_loops,
-                1..=10,
-            );
-            float_field(
-                ui,
-                loc.text("workflows.budget"),
-                &mut s.budget_usd,
-                0.01..=1_000_000.0,
-            );
-        });
-        ui.label(theme::muted(
+/// Name and description.
+fn general(ui: &mut egui::Ui, loc: Locale, form: &mut FlowForm) {
+    theme::section(ui, "", None, |ui| {
+        text_field(ui, loc.text("workflows.name"), &mut form.name);
+        text_area(
             ui,
-            loc.format(
-                "workflows.cap_hint",
-                &[("cap", &PROJECT_CONCURRENCY_CAP.to_string())],
-            ),
-        ));
-        ui.horizontal_wrapped(|ui| {
-            enum_select(
-                ui,
-                loc,
-                "workflows.mode",
-                &mut s.mode,
-                &FlowMode::ALL,
-                "workflows.mode",
-                FlowMode::key,
-            );
-            enum_select(
-                ui,
-                loc,
-                "workflows.default_failure",
-                &mut s.default_on_failure,
-                &FailureAction::ALL,
-                "workflows.failure",
-                FailureAction::key,
-            );
-        });
+            loc.text("workflows.description"),
+            &mut form.description,
+            2,
+        );
+    });
+}
+
+/// Ends the grid row after every second field.
+fn next_cell(ui: &mut egui::Ui, count: &mut usize) {
+    *count += 1;
+    if (*count).is_multiple_of(2) {
+        ui.end_row();
+    }
+}
+
+fn settings(ui: &mut egui::Ui, loc: Locale, s: &mut FlowSettings) {
+    theme::section(ui, loc.text("workflows.settings"), None, |ui| {
+        let mut n = 0;
+        egui::Grid::new("flow-settings")
+            .num_columns(4)
+            .spacing(FIELD_SPACING)
+            .show(ui, |ui| {
+                int_field(
+                    ui,
+                    loc.text("workflows.max_concurrency"),
+                    &mut s.max_concurrency,
+                    1..=PROJECT_CONCURRENCY_CAP,
+                );
+                next_cell(ui, &mut n);
+                int_field(
+                    ui,
+                    loc.text("workflows.max_loops"),
+                    &mut s.max_rework_loops,
+                    1..=10,
+                );
+                next_cell(ui, &mut n);
+                float_field(
+                    ui,
+                    loc.text("workflows.budget"),
+                    &mut s.budget_usd,
+                    0.01..=1_000_000.0,
+                );
+                next_cell(ui, &mut n);
+                enum_select(
+                    ui,
+                    loc,
+                    "workflows.mode",
+                    &mut s.mode,
+                    (&FlowMode::ALL, "workflows.mode", FlowMode::key),
+                );
+                next_cell(ui, &mut n);
+                enum_select(
+                    ui,
+                    loc,
+                    "workflows.default_failure",
+                    &mut s.default_on_failure,
+                    (&FailureAction::ALL, "workflows.failure", FailureAction::key),
+                );
+                next_cell(ui, &mut n);
+                if n % 2 == 1 {
+                    ui.end_row();
+                }
+            });
+        let cap = PROJECT_CONCURRENCY_CAP.to_string();
+        ui.label(theme::muted(ui, loc.format("workflows.cap_hint", &[("cap", &cap)])).small());
     });
 }
 
@@ -527,12 +582,29 @@ fn issue_text(loc: Locale, issue: &FlowIssue) -> String {
     loc.format(&format!("flow.issue.{}", issue.code.key()), &params)
 }
 
+/// Errors in a card, always open. Warnings alone in a collapsed one-line summary with their
+/// count. Nothing to report is a single badge.
 fn validation(ui: &mut egui::Ui, ed: &mut Editing, issues: &[FlowIssue], loc: Locale) {
-    ui.label(RichText::new(loc.text("workflows.validation")).strong());
     if issues.is_empty() {
         theme::badge(ui, Tone::Success, loc.text("workflows.no_issues"));
-        return;
+        ui.add_space(theme::SECTION_GAP - ui.spacing().item_spacing.y);
+    } else if flow::has_errors(issues) {
+        theme::section(ui, loc.text("workflows.validation"), None, |ui| {
+            issue_list(ui, ed, issues, loc);
+        });
+    } else {
+        let count = issues.len().to_string();
+        let title = loc.format("workflows.validation_warnings", &[("count", &count)]);
+        theme::section(ui, "", None, |ui| {
+            egui::CollapsingHeader::new(theme::semibold(title, 15.0))
+                .id_salt("flow-validation")
+                .default_open(false)
+                .show(ui, |ui| issue_list(ui, ed, issues, loc));
+        });
     }
+}
+
+fn issue_list(ui: &mut egui::Ui, ed: &mut Editing, issues: &[FlowIssue], loc: Locale) {
     for (n, issue) in issues.iter().enumerate() {
         let tone = match issue.severity {
             Severity::Error => Tone::Danger,
@@ -567,20 +639,27 @@ fn validation(ui: &mut egui::Ui, ed: &mut Editing, issues: &[FlowIssue], loc: Lo
 }
 
 fn steps(ui: &mut egui::Ui, ed: &mut Editing, agents: &[AgentProfile], loc: Locale) {
+    let mut add = false;
     ui.horizontal(|ui| {
-        ui.label(RichText::new(loc.text("workflows.steps")).strong());
-        if ui
-            .button(theme::labeled(icon::PLUS, loc.text("workflows.add_step")))
-            .clicked()
-        {
-            let profile = agents.iter().find(|a| a.enabled).map(|a| a.id.clone());
-            let id = ed.form.add_node(profile);
-            ed.scroll_to = Some(id.clone());
-            ed.highlight = Some(id);
-        }
+        ui.label(theme::semibold(loc.text("workflows.steps"), 17.0));
+        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+            let label = theme::labeled(icon::PLUS, loc.text("workflows.add_step"));
+            add = ui.add(theme::secondary_button(label)).clicked();
+        });
     });
+    if add {
+        let profile = agents.iter().find(|a| a.enabled).map(|a| a.id.clone());
+        let id = ed.form.add_node(profile);
+        ed.scroll_to = Some(id.clone());
+        ed.highlight = Some(id);
+    }
     if ed.form.nodes.is_empty() {
-        ui.label(theme::muted(ui, loc.text("workflows.steps_empty")));
+        theme::empty_state(
+            ui,
+            icon::PLUS,
+            loc.text("workflows.steps"),
+            loc.text("workflows.steps_empty"),
+        );
     }
     let ids = ed.form.ids();
     let env = Env {
@@ -630,6 +709,7 @@ fn steps(ui: &mut egui::Ui, ed: &mut Editing, agents: &[AgentProfile], loc: Loca
         Some((i, Move::Remove)) => ed.form.remove_node(i),
         None => {}
     }
+    ui.add_space(theme::SECTION_GAP - ui.spacing().item_spacing.y);
 }
 
 /// One node's fields. Returns its rect, a requested move and a committed id edit.
@@ -650,110 +730,181 @@ fn node_card(
     let (mut mv, mut rename) = (None, None);
     let rect = frame
         .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().combo_width = 200.0;
             let node = &mut form.node;
-            ui.horizontal_wrapped(|ui| {
-                ui.label(theme::muted(ui, format!("{}.", index + 1)));
-                let label = ui.label(t("workflows.step_id"));
-                let mut text = match draft {
-                    Some((i, text)) if *i == index => text.clone(),
-                    _ => node.id.clone(),
-                };
-                let field = ui
-                    .add(egui::TextEdit::singleline(&mut text).desired_width(150.0))
-                    .labelled_by(label.id);
-                let bad = text.trim().is_empty()
-                    || env
-                        .ids
-                        .iter()
-                        .enumerate()
-                        .any(|(i, id)| i != index && *id == text.trim());
-                if field.changed() {
-                    *draft = Some((index, text.clone()));
-                }
-                if field.lost_focus() {
-                    *draft = None;
-                    rename = Some(text);
-                } else if bad {
-                    ui.label(
-                        RichText::new(t("workflows.id_invalid")).color(theme::palette(ui).danger),
-                    );
-                }
 
-                let before = node.kind;
-                enum_select(
-                    ui,
-                    loc,
-                    "workflows.kind",
-                    &mut node.kind,
-                    &NodeKind::ALL,
-                    "workflows.kind",
-                    NodeKind::key,
-                );
-                if node.kind != before && node.kind != NodeKind::Agent {
-                    node.profile_id = None;
-                    node.write_override = false;
-                }
-                if node.kind == NodeKind::Agent {
-                    let options: Vec<(String, String)> = env
-                        .agents
-                        .iter()
-                        .map(|a| {
-                            let name = if a.enabled {
-                                a.name.clone()
-                            } else {
-                                loc.format("workflows.profile_disabled", &[("name", &a.name)])
-                            };
-                            (a.id.clone(), name)
-                        })
-                        .collect();
-                    let mut current = node.profile_id.clone().unwrap_or_default();
-                    let label = ui.label(t("workflows.profile"));
-                    pick(
-                        ui,
-                        "profile",
-                        &mut current,
-                        &options,
-                        t("workflows.profile_choose"),
-                    )
-                    .labelled_by(label.id);
-                    if Some(&current) != node.profile_id.as_ref() && !current.is_empty() {
-                        node.profile_id = Some(current);
-                        node.write_override = false;
-                    }
-                }
+            ui.horizontal(|ui| {
+                ui.label(theme::muted(ui, format!("{}.", index + 1)));
+                ui.label(theme::semibold(&node.id, 16.0));
+                let kind = format!("workflows.kind.{}", node.kind.key());
+                theme::chip(ui, loc.text(&kind));
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                     if theme::icon_button(ui, icon::TRASH, t("workflows.remove_step"), true)
                         .clicked()
                     {
                         mv = Some(Move::Remove);
                     }
-                    if theme::icon_button(ui, "\u{2193}", t("workflows.move_down"), true).clicked()
+                    let last = index + 1 >= env.ids.len();
+                    if theme::icon_button(ui, icon::ARROW_DOWN, t("workflows.move_down"), !last)
+                        .clicked()
                     {
                         mv = Some(Move::Down);
                     }
-                    if theme::icon_button(ui, "\u{2191}", t("workflows.move_up"), true).clicked() {
+                    if theme::icon_button(ui, icon::ARROW_UP, t("workflows.move_up"), index > 0)
+                        .clicked()
+                    {
                         mv = Some(Move::Up);
                     }
                 });
             });
+            ui.add_space(4.0);
 
-            let role = node
-                .profile_id
-                .as_ref()
-                .filter(|_| node.kind == NodeKind::Agent)
-                .and_then(|id| env.agents.iter().find(|a| a.id == *id))
-                .map(|a| a.role.as_str())
-                .filter(|role| READ_ONLY_ROLES.contains(role));
-            if let Some(role) = role {
-                check(
-                    ui,
-                    &loc.format("workflows.write_override", &[("role", role)]),
-                    &mut node.write_override,
+            let mut id_hint = false;
+            let mut n = 0;
+            egui::Grid::new("node-fields")
+                .num_columns(4)
+                .spacing(FIELD_SPACING)
+                .show(ui, |ui| {
+                    let label = ui.label(t("workflows.step_id"));
+                    let mut text = match draft {
+                        Some((i, text)) if *i == index => text.clone(),
+                        _ => node.id.clone(),
+                    };
+                    let field = ui
+                        .add(egui::TextEdit::singleline(&mut text).desired_width(200.0))
+                        .labelled_by(label.id);
+                    let bad = text.trim().is_empty()
+                        || env
+                            .ids
+                            .iter()
+                            .enumerate()
+                            .any(|(i, id)| i != index && *id == text.trim());
+                    if field.changed() {
+                        *draft = Some((index, text.clone()));
+                    }
+                    if field.lost_focus() {
+                        *draft = None;
+                        rename = Some(text);
+                    } else {
+                        id_hint = bad;
+                    }
+                    next_cell(ui, &mut n);
+
+                    let before = node.kind;
+                    enum_select(
+                        ui,
+                        loc,
+                        "workflows.kind",
+                        &mut node.kind,
+                        (&NodeKind::ALL, "workflows.kind", NodeKind::key),
+                    );
+                    if node.kind != before && node.kind != NodeKind::Agent {
+                        node.profile_id = None;
+                        node.write_override = false;
+                    }
+                    next_cell(ui, &mut n);
+
+                    if node.kind == NodeKind::Agent {
+                        let options: Vec<(String, String)> = env
+                            .agents
+                            .iter()
+                            .map(|a| {
+                                let name = if a.enabled {
+                                    a.name.clone()
+                                } else {
+                                    loc.format("workflows.profile_disabled", &[("name", &a.name)])
+                                };
+                                (a.id.clone(), name)
+                            })
+                            .collect();
+                        let mut current = node.profile_id.clone().unwrap_or_default();
+                        let label = ui.label(t("workflows.profile"));
+                        pick_id(
+                            ui,
+                            "profile",
+                            &mut current,
+                            &options,
+                            t("workflows.profile_choose"),
+                        )
+                        .labelled_by(label.id);
+                        if Some(&current) != node.profile_id.as_ref() && !current.is_empty() {
+                            node.profile_id = Some(current);
+                            node.write_override = false;
+                        }
+                        next_cell(ui, &mut n);
+                    }
+
+                    enum_select(
+                        ui,
+                        loc,
+                        "workflows.spawn_policy",
+                        &mut node.spawn.policy,
+                        (&SpawnPolicy::ALL, "workflows.spawn", SpawnPolicy::key),
+                    );
+                    next_cell(ui, &mut n);
+                    int_field(
+                        ui,
+                        t("workflows.min_instances"),
+                        &mut node.spawn.min_instances,
+                        1..=PROJECT_CONCURRENCY_CAP,
+                    );
+                    next_cell(ui, &mut n);
+                    int_field(
+                        ui,
+                        t("workflows.max_instances"),
+                        &mut node.spawn.max_instances,
+                        1..=PROJECT_CONCURRENCY_CAP,
+                    );
+                    next_cell(ui, &mut n);
+                    int_field(
+                        ui,
+                        t("workflows.concurrency_cap"),
+                        &mut node.spawn.concurrency_cap,
+                        1..=PROJECT_CONCURRENCY_CAP,
+                    );
+                    next_cell(ui, &mut n);
+                    int_field(
+                        ui,
+                        t("workflows.timeout"),
+                        &mut node.timeout_seconds,
+                        1..=86_400,
+                    );
+                    next_cell(ui, &mut n);
+                    enum_select(
+                        ui,
+                        loc,
+                        "workflows.on_failure",
+                        &mut node.on_failure.action,
+                        (&FailureAction::ALL, "workflows.failure", FailureAction::key),
+                    );
+                    next_cell(ui, &mut n);
+                    int_field(
+                        ui,
+                        t("workflows.max_retries"),
+                        &mut node.on_failure.max_retries,
+                        0..=10,
+                    );
+                    next_cell(ui, &mut n);
+                    if node.kind == NodeKind::HumanApproval {
+                        int_field(ui, t("workflows.expiry"), &mut form.expiry, 0..=720);
+                        next_cell(ui, &mut n);
+                    }
+                    if n % 2 == 1 {
+                        ui.end_row();
+                    }
+                });
+            if id_hint {
+                let danger = theme::palette(ui).danger;
+                ui.label(
+                    RichText::new(t("workflows.id_invalid"))
+                        .small()
+                        .color(danger),
                 );
             }
 
             ui.horizontal_wrapped(|ui| {
-                ui.label(t("workflows.depends_on"));
+                ui.label(theme::muted(ui, t("workflows.depends_on")));
                 let others: Vec<&String> = env.ids.iter().filter(|id| **id != node.id).collect();
                 if others.is_empty() {
                     ui.label(theme::muted(ui, t("workflows.depends_none")));
@@ -770,64 +921,25 @@ fn node_card(
                 }
             });
 
+            let role = node
+                .profile_id
+                .as_ref()
+                .filter(|_| node.kind == NodeKind::Agent)
+                .and_then(|id| env.agents.iter().find(|a| a.id == *id))
+                .map(|a| a.role.as_str())
+                .filter(|role| READ_ONLY_ROLES.contains(role));
             ui.horizontal_wrapped(|ui| {
-                enum_select(
-                    ui,
-                    loc,
-                    "workflows.spawn_policy",
-                    &mut node.spawn.policy,
-                    &SpawnPolicy::ALL,
-                    "workflows.spawn",
-                    SpawnPolicy::key,
-                );
-                int_field(
-                    ui,
-                    t("workflows.min_instances"),
-                    &mut node.spawn.min_instances,
-                    1..=PROJECT_CONCURRENCY_CAP,
-                );
-                int_field(
-                    ui,
-                    t("workflows.max_instances"),
-                    &mut node.spawn.max_instances,
-                    1..=PROJECT_CONCURRENCY_CAP,
-                );
-                int_field(
-                    ui,
-                    t("workflows.concurrency_cap"),
-                    &mut node.spawn.concurrency_cap,
-                    1..=PROJECT_CONCURRENCY_CAP,
-                );
-            });
-            ui.horizontal_wrapped(|ui| {
-                int_field(
-                    ui,
-                    t("workflows.timeout"),
-                    &mut node.timeout_seconds,
-                    1..=86_400,
-                );
-                enum_select(
-                    ui,
-                    loc,
-                    "workflows.on_failure",
-                    &mut node.on_failure.action,
-                    &FailureAction::ALL,
-                    "workflows.failure",
-                    FailureAction::key,
-                );
-                int_field(
-                    ui,
-                    t("workflows.max_retries"),
-                    &mut node.on_failure.max_retries,
-                    0..=10,
-                );
                 check(ui, t("workflows.approval"), &mut node.approval_required);
+                if let Some(role) = role {
+                    check(
+                        ui,
+                        &loc.format("workflows.write_override", &[("role", role)]),
+                        &mut node.write_override,
+                    );
+                }
             });
 
             match node.kind {
-                NodeKind::HumanApproval => {
-                    int_field(ui, t("workflows.expiry"), &mut form.expiry, 0..=720);
-                }
                 NodeKind::TestPipeline => {
                     text_area(ui, t("workflows.commands"), &mut form.commands, 3);
                 }
@@ -844,104 +956,53 @@ fn node_card(
 }
 
 fn rework(ui: &mut egui::Ui, form: &mut FlowForm, loc: Locale) {
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(loc.text("workflows.rework")).strong());
+    theme::section(ui, loc.text("workflows.rework"), None, |ui| {
+        let options: Vec<(String, String)> =
+            form.ids().into_iter().map(|id| (id.clone(), id)).collect();
+        let mut remove = None;
+        if form.edges.is_empty() {
+            ui.label(theme::muted(ui, loc.text("workflows.rework_empty")));
+        } else {
+            egui::Grid::new("flow-rework")
+                .num_columns(7)
+                .spacing([16.0, 10.0])
+                .show(ui, |ui| {
+                    for (i, edge) in form.edges.iter_mut().enumerate() {
+                        for (key, salt, value) in [
+                            ("workflows.rework_from", "from", &mut edge.from),
+                            ("workflows.rework_to", "to", &mut edge.to),
+                        ] {
+                            let label = ui.label(loc.text(key));
+                            pick_id(ui, &format!("{salt}-{i}"), value, &options, "")
+                                .labelled_by(label.id);
+                        }
+                        int_field(
+                            ui,
+                            loc.text("workflows.rework_loops"),
+                            &mut edge.max_loops,
+                            1..=10,
+                        );
+                        if theme::icon_button(ui, icon::X, loc.text("common.remove"), true)
+                            .clicked()
+                        {
+                            remove = Some(i);
+                        }
+                        ui.end_row();
+                    }
+                });
+        }
+        if let Some(i) = remove {
+            form.edges.remove(i);
+        }
+        let label = theme::labeled(icon::PLUS, loc.text("workflows.rework_add"));
         let enabled = form.nodes.len() >= 2;
         if ui
-            .add_enabled(
-                enabled,
-                egui::Button::new(theme::labeled(icon::PLUS, loc.text("workflows.rework_add"))),
-            )
+            .add_enabled(enabled, theme::secondary_button(label))
             .clicked()
         {
             form.add_edge();
         }
     });
-    if form.edges.is_empty() {
-        ui.label(theme::muted(ui, loc.text("workflows.rework_empty")));
-    }
-    let options: Vec<(String, String)> =
-        form.ids().into_iter().map(|id| (id.clone(), id)).collect();
-    let mut remove = None;
-    for (i, edge) in form.edges.iter_mut().enumerate() {
-        ui.push_id(("edge", i), |ui| {
-            ui.horizontal_wrapped(|ui| {
-                for (key, salt, value) in [
-                    ("workflows.rework_from", "from", &mut edge.from),
-                    ("workflows.rework_to", "to", &mut edge.to),
-                ] {
-                    let label = ui.label(loc.text(key));
-                    pick(ui, salt, value, &options, "").labelled_by(label.id);
-                }
-                int_field(
-                    ui,
-                    loc.text("workflows.rework_loops"),
-                    &mut edge.max_loops,
-                    1..=10,
-                );
-                if theme::icon_button(ui, icon::X, loc.text("common.remove"), true).clicked() {
-                    remove = Some(i);
-                }
-            });
-        });
-    }
-    if let Some(i) = remove {
-        form.edges.remove(i);
-    }
-}
-
-// ---- Small widgets ---------------------------------------------------------
-
-/// A drop-down over (value, shown text) string pairs. `placeholder` shows when nothing matches.
-fn pick(
-    ui: &mut egui::Ui,
-    salt: &str,
-    current: &mut String,
-    options: &[(String, String)],
-    placeholder: &str,
-) -> egui::Response {
-    let shown = options
-        .iter()
-        .find(|(value, _)| value == current)
-        .map_or(
-            if current.is_empty() {
-                placeholder
-            } else {
-                current.as_str()
-            },
-            |(_, text)| text.as_str(),
-        )
-        .to_owned();
-    egui::ComboBox::from_id_salt(salt)
-        .selected_text(shown)
-        .show_ui(ui, |ui| {
-            for (value, text) in options {
-                ui.selectable_value(current, value.clone(), text.as_str());
-            }
-        })
-        .response
-}
-
-/// A labelled drop-down over an enum; option texts are `<prefix>.<key>`.
-fn enum_select<T: Copy + PartialEq>(
-    ui: &mut egui::Ui,
-    loc: Locale,
-    label_key: &str,
-    current: &mut T,
-    all: &[T],
-    prefix: &str,
-    key: fn(T) -> &'static str,
-) {
-    let texts: Vec<String> = all
-        .iter()
-        .map(|v| loc.text(&format!("{prefix}.{}", key(*v))).to_owned())
-        .collect();
-    let options: Vec<(T, &str)> = all
-        .iter()
-        .copied()
-        .zip(texts.iter().map(String::as_str))
-        .collect();
-    select(ui, loc.text(label_key), label_key, current, &options);
 }
 
 #[cfg(test)]

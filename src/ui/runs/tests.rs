@@ -2,6 +2,7 @@ use super::testkit::*;
 use super::*;
 use crate::run::fake::{Scripted, Seed, one_agent, seeded};
 use crate::ui::Toasts;
+use eframe::egui::vec2;
 
 fn frame(ctx: &egui::Context, state: &mut State, cx: &mut Ctx) {
     let input = egui::RawInput {
@@ -346,10 +347,14 @@ fn every_status_renders_in_every_language_and_both_themes() {
                 state.node = None;
                 state.confirm_cancel = i % 2 == 0;
                 state.problem = Some("run_active".into());
-                let mut cx = ctx_of(&s, &mut toasts);
-                cx.locale = locale;
-                frame(&ctx, &mut state, &mut cx);
-                frame(&ctx, &mut state, &mut cx);
+                state.start_open = i % 3 == 0;
+                for tab in Tab::ALL {
+                    state.tab = tab;
+                    let mut cx = ctx_of(&s, &mut toasts);
+                    cx.locale = locale;
+                    frame(&ctx, &mut state, &mut cx);
+                    frame(&ctx, &mut state, &mut cx);
+                }
             }
         }
     }
@@ -937,6 +942,7 @@ fn the_log_tail_its_chooser_and_its_cut_notice_render_in_every_language_and_them
                 }),
             ] {
                 state.selected = Some("run-seed1".into());
+                state.tab = Tab::Log;
                 state.node = Some("a".into());
                 state.log_file = file;
                 state.stale = true;
@@ -1175,6 +1181,8 @@ fn a_workflow_that_cannot_start_says_why_on_the_form_and_the_text_names_the_step
         let mut cx = ctx_of(&s, &mut toasts);
         cx.locale = locale;
         state.entered();
+        // The reasons are on the start dialog, which the header's button opens.
+        state.start_open = true;
         drawn(&ctx, &mut state, &mut cx);
         let text = drawn(&ctx, &mut state, &mut cx);
         let refusal = Refusal {

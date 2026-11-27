@@ -76,6 +76,7 @@
   "workflows.rework_loops": "Máx. de bucles",
   "workflows.validation": "Validación",
   "workflows.no_issues": "No se encontraron problemas.",
+  "workflows.validation_warnings": "Validación · {count} por revisar",
   "workflows.go_to": "Ir a {id}",
   "workflows.missing.both": "un planificador y una aprobación del plan",
   "workflows.missing.approval": "una aprobación del plan",

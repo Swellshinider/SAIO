@@ -1,13 +1,19 @@
 //! Tasks: a status board. Drag a card to another column, or open it and pick a
 //! status, to move it. The same detail dialog edits and deletes.
 
-use eframe::egui::{self, Align, Id, Layout, RichText, Sense, Stroke, StrokeKind, vec2};
+use eframe::egui::{
+    self, Align, Color32, CornerRadius, FontId, Id, Layout, Margin, Sense, Stroke, StrokeKind, vec2,
+};
 
 use super::{Ctx, runs, widgets};
 use crate::error::Error;
 use crate::i18n::Locale;
 use crate::model::{Priority, Task, TaskInput, TaskStatus};
 use crate::theme::{self, Tone, icon};
+
+/// The least width of a status column; the board scrolls sideways below it.
+const COLUMN_MIN: f32 = 232.0;
+const COLUMN_GAP: f32 = 12.0;
 
 #[derive(Default)]
 pub struct State {
@@ -158,8 +164,12 @@ pub fn show(state: &mut State, ui: &mut egui::Ui, cx: &mut Ctx) {
     };
     let mut act = None;
 
+    // The board needs the full width, so the title row is drawn here instead of by `theme::page`.
     ui.horizontal(|ui| {
-        theme::heading(ui, cx.t("nav.tasks"));
+        ui.vertical(|ui| {
+            theme::heading(ui, cx.t("nav.tasks"));
+            ui.label(theme::muted(ui, cx.t("tasks.subtitle")));
+        });
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if ui
                 .add(theme::primary_button(ui, cx.t("tasks.new")))
@@ -169,7 +179,7 @@ pub fn show(state: &mut State, ui: &mut egui::Ui, cx: &mut Ctx) {
             }
         });
     });
-    ui.add_space(8.0);
+    ui.add_space(theme::SECTION_GAP);
     if tasks.is_empty() {
         empty(ui, cx);
     } else if let Some(next) = board(ui, cx, &tasks) {
@@ -249,37 +259,122 @@ pub fn show(state: &mut State, ui: &mut egui::Ui, cx: &mut Ctx) {
 }
 
 fn empty(ui: &mut egui::Ui, cx: &Ctx) {
-    theme::card(ui).show(ui, |ui| {
-        ui.set_max_width(560.0);
-        ui.label(RichText::new(cx.t("tasks.empty.title")).strong());
-        ui.label(theme::muted(ui, cx.t("tasks.empty.body")));
-    });
+    theme::empty_state(
+        ui,
+        icon::CHECK_CIRCLE,
+        cx.t("tasks.empty.title"),
+        cx.t("tasks.empty.body"),
+    );
 }
 
+/// The dot in front of a column name.
+fn status_color(p: &theme::Palette, status: TaskStatus) -> Color32 {
+    match status {
+        TaskStatus::Open => p.muted,
+        TaskStatus::InProgress => p.info,
+        TaskStatus::Blocked => p.danger,
+        TaskStatus::Done => p.success,
+    }
+}
+
+/// Something small in a card or dialog: the priority or one label.
+enum Pill<'a> {
+    Priority(Tone, &'a str),
+    Label(&'a str),
+}
+
+impl Pill<'_> {
+    fn width(&self, ui: &egui::Ui) -> f32 {
+        let (text, size, extra) = match self {
+            Self::Priority(_, text) => (text, 15.0, 14.0),
+            Self::Label(text) => (text, 13.0, 20.0),
+        };
+        let galley = ui.painter().layout_no_wrap(
+            (*text).to_owned(),
+            FontId::proportional(size),
+            Color32::PLACEHOLDER,
+        );
+        galley.size().x + extra
+    }
+
+    fn show(&self, ui: &mut egui::Ui) {
+        match self {
+            Self::Priority(tone, text) => theme::badge(ui, *tone, text),
+            Self::Label(text) => theme::chip(ui, text),
+        }
+    }
+}
+
+/// Pills in rows that fit the width. A chip is a frame and does not wrap on its own, so the
+/// rows are worked out from the measured widths.
+fn pill_rows(ui: &mut egui::Ui, pills: &[Pill]) {
+    let gap = ui.spacing().item_spacing.x;
+    let room = ui.available_width();
+    let mut rows: Vec<Vec<&Pill>> = vec![vec![]];
+    let mut used = 0.0;
+    for pill in pills {
+        let width = pill.width(ui);
+        if used > 0.0 && used + gap + width > room {
+            rows.push(vec![]);
+            used = 0.0;
+        }
+        used += width + gap;
+        rows.last_mut().expect("one row").push(pill);
+    }
+    for row in rows {
+        ui.horizontal(|ui| {
+            for pill in row {
+                pill.show(ui);
+            }
+        });
+    }
+}
+
+/// The columns, side by side. They share the width down to a minimum each, and the board
+/// scrolls sideways below that.
 fn board(ui: &mut egui::Ui, cx: &Ctx, tasks: &[Task]) -> Option<Act> {
     let groups = group(tasks);
+    let count = TaskStatus::ALL.len() as f32;
+    let width = ((ui.available_width() - COLUMN_GAP * (count - 1.0)) / count).max(COLUMN_MIN);
+    // Room for the scroll bar under the columns.
+    let height = (ui.available_height() - 16.0).max(240.0);
     let mut act = None;
-    ui.columns(TaskStatus::ALL.len(), |columns| {
-        for ((ui, status), cards) in columns.iter_mut().zip(TaskStatus::ALL).zip(&groups) {
-            if let Some(next) = column(ui, cx, status, cards) {
-                act = Some(next);
-            }
-        }
-    });
+    egui::ScrollArea::horizontal()
+        .id_salt("task-board")
+        .auto_shrink(false)
+        .show(ui, |ui| {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                for (i, (status, cards)) in TaskStatus::ALL.into_iter().zip(&groups).enumerate() {
+                    if i > 0 {
+                        ui.add_space(COLUMN_GAP);
+                    }
+                    if let Some(next) = column(ui, cx, status, cards, vec2(width, height)) {
+                        act = Some(next);
+                    }
+                }
+            });
+        });
     act
 }
 
 /// One status column: a drop target with its own scroll area.
-fn column(ui: &mut egui::Ui, cx: &Ctx, status: TaskStatus, cards: &[&Task]) -> Option<Act> {
+fn column(
+    ui: &mut egui::Ui,
+    cx: &Ctx,
+    status: TaskStatus,
+    cards: &[&Task],
+    size: egui::Vec2,
+) -> Option<Act> {
     let p = theme::palette(ui);
-    let rect = ui.available_rect_before_wrap();
+    let (_, rect) = ui.allocate_space(size);
     // Registered first so the cards inside sit above it.
     let zone = ui.interact(rect, column_id(status), Sense::hover());
     let hot = zone.dnd_hover_payload::<String>().is_some();
     ui.painter().rect(
         rect,
-        8.0,
-        p.raised,
+        CornerRadius::same(theme::CARD_RADIUS),
+        if hot { p.primary_soft } else { p.raised },
         Stroke::new(
             if hot { 2.0 } else { 1.0 },
             if hot { p.primary } else { p.border },
@@ -290,17 +385,37 @@ fn column(ui: &mut egui::Ui, cx: &Ctx, status: TaskStatus, cards: &[&Task]) -> O
         .dnd_release_payload::<String>()
         .map(|id| Act::Move((*id).clone(), status));
 
-    ui.scope_builder(egui::UiBuilder::new().max_rect(rect.shrink(8.0)), |ui| {
+    let inside = egui::UiBuilder::new()
+        .max_rect(rect.shrink(12.0))
+        .layout(Layout::top_down(Align::Min));
+    ui.scope_builder(inside, |ui| {
         ui.horizontal(|ui| {
-            ui.label(RichText::new(label(cx.locale, "tasks.status", status.key())).strong());
-            ui.label(theme::muted(ui, cards.len().to_string()));
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let (dot, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
+            ui.painter()
+                .circle_filled(dot.center(), 4.0, status_color(&p, status));
+            ui.label(theme::semibold(
+                label(cx.locale, "tasks.status", status.key()),
+                15.0,
+            ));
+            theme::chip(ui, &cards.len().to_string());
         });
+        ui.add_space(4.0);
         egui::ScrollArea::vertical()
             .id_salt(("task-scroll", status))
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 if cards.is_empty() {
-                    ui.label(theme::muted(ui, cx.t("tasks.column_empty")));
+                    egui::Frame::new()
+                        .stroke(Stroke::new(1.0, p.border_strong))
+                        .corner_radius(CornerRadius::same(theme::CARD_RADIUS))
+                        .inner_margin(Margin::same(16))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.vertical_centered(|ui| {
+                                ui.label(theme::muted(ui, cx.t("tasks.column_empty")));
+                            });
+                        });
                 }
                 for task in cards {
                     if let Some(next) = card(ui, cx, task) {
@@ -315,28 +430,32 @@ fn column(ui: &mut egui::Ui, cx: &Ctx, status: TaskStatus, cards: &[&Task]) -> O
 /// A draggable, clickable card. Click or Enter opens the detail dialog.
 fn card(ui: &mut egui::Ui, cx: &Ctx, task: &Task) -> Option<Act> {
     let p = theme::palette(ui);
-    let inner = theme::card(ui).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.add(egui::Label::new(RichText::new(&task.title).strong()).selectable(false));
-        theme::badge(
-            ui,
-            tone(task.priority),
-            &label(cx.locale, "tasks.priority", task.priority.key()),
-        );
-        if !task.labels.is_empty() {
-            ui.add(
-                egui::Label::new(RichText::new(task.labels.join(", ")).color(p.muted))
-                    .selectable(false),
-            );
-        }
-    });
-    let response = ui
-        .interact(
-            inner.response.rect,
-            card_id(&task.id),
-            Sense::click_and_drag(),
-        )
-        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let (_, response) = theme::selectable_card(
+        ui,
+        card_id(&task.id),
+        false,
+        Sense::click_and_drag(),
+        |ui| {
+            // The card claims the clicks and drags, not the text in it.
+            ui.style_mut().interaction.selectable_labels = false;
+            ui.add(egui::Label::new(theme::semibold(&task.title, 15.0)).selectable(false));
+            if !task.description.trim().is_empty() {
+                let mut job = egui::text::LayoutJob::simple(
+                    task.description.trim().to_owned(),
+                    FontId::proportional(13.0),
+                    p.muted,
+                    ui.available_width(),
+                );
+                job.wrap.max_rows = 2;
+                job.wrap.overflow_character = Some('\u{2026}');
+                ui.add(egui::Label::new(job).selectable(false));
+            }
+            let priority = label(cx.locale, "tasks.priority", task.priority.key());
+            let mut pills = vec![Pill::Priority(tone(task.priority), &priority)];
+            pills.extend(task.labels.iter().map(|l| Pill::Label(l)));
+            pill_rows(ui, &pills);
+        },
+    );
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &task.title));
     response.dnd_set_drag_payload(task.id.clone());
     if response.dragged()
@@ -350,7 +469,6 @@ fn card(ui: &mut egui::Ui, cx: &Ctx, task: &Task) -> Option<Act> {
                 theme::card(ui).show(ui, |ui| ui.label(&task.title));
             });
     }
-    ui.add_space(2.0);
     response.clicked().then(|| Act::Select(task.id.clone()))
 }
 
@@ -411,52 +529,55 @@ fn run_blocked(cx: &Ctx, task: &Task, run: &RunInfo) -> Option<&'static str> {
     }
 }
 
-/// The workflow chooser (when there are several) and the Run button.
-fn run_controls(
+/// The footer of the detail dialog: Delete on the left, then Edit, the workflow chooser (when
+/// there are several) and Run on the right. Returns nothing; it sets `act` and `confirm_delete`.
+fn detail_footer(
     ui: &mut egui::Ui,
     cx: &Ctx,
     task: &Task,
     run: &RunInfo,
     choice: &mut Option<String>,
+    confirm_delete: &mut bool,
     act: &mut Option<Act>,
 ) {
     let blocked = run_blocked(cx, task, run);
     let index = runs::pick(choice, &run.flows);
-    let Some((flow_id, _)) = run.flows.get(index) else {
-        ui.add_enabled(false, egui::Button::new(cx.t("runs.task.run")));
-        if let Some(reason) = blocked {
-            ui.label(theme::muted(ui, cx.t(reason)));
-        }
-        return;
-    };
-    if run.flows.len() > 1 {
-        let shown: Vec<(usize, &str)> = run
-            .flows
-            .iter()
-            .enumerate()
-            .map(|(i, (_, name))| (i, name.as_str()))
-            .collect();
-        let mut picked = index;
-        widgets::select(
-            ui,
-            cx.t("runs.start.workflow"),
-            "task-run-flow",
-            &mut picked,
-            &shown,
+    theme::dialog_actions(ui, |ui| {
+        let button = ui.add_enabled(
+            blocked.is_none(),
+            theme::primary_button(ui, cx.t("runs.task.run")),
         );
-        *choice = Some(run.flows[picked].0.clone());
-    }
-    let button = ui.add_enabled(
-        blocked.is_none(),
-        theme::primary_button(ui, cx.t("runs.task.run")),
-    );
-    if button.clicked() {
-        *act = Some(Act::Run(task.id.clone(), flow_id.clone()));
-    }
-    if let Some(reason) = blocked {
-        button.on_disabled_hover_text(cx.t(reason));
-        ui.label(theme::muted(ui, cx.t(reason)));
-    }
+        if button.clicked()
+            && let Some((flow_id, _)) = run.flows.get(index)
+        {
+            *act = Some(Act::Run(task.id.clone(), flow_id.clone()));
+        }
+        if let Some(reason) = blocked {
+            button.on_disabled_hover_text(cx.t(reason));
+        }
+        if let Some((current, _)) = run.flows.get(index).filter(|_| run.flows.len() > 1) {
+            let mut picked = current.clone();
+            let name = cx.t("runs.start.workflow");
+            let chooser = widgets::pick_id(ui, "task-run-flow", &mut picked, &run.flows, "");
+            chooser.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, name));
+            chooser.on_hover_text(name);
+            *choice = Some(picked);
+        }
+        if ui
+            .add(theme::secondary_button(cx.t("common.edit")))
+            .clicked()
+        {
+            *act = Some(Act::Edit(task.id.clone()));
+        }
+        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            if ui
+                .add(theme::danger_button(ui, cx.t("common.delete")))
+                .clicked()
+            {
+                *confirm_delete = true;
+            }
+        });
+    });
 }
 
 fn detail_dialog(
@@ -469,24 +590,16 @@ fn detail_dialog(
 ) -> Option<Act> {
     let mut act = None;
     let modal = egui::Modal::new(Id::unique("task-detail")).show(ctx, |ui| {
-        ui.set_width(480.0);
-        ui.horizontal(|ui| {
-            ui.add(egui::Label::new(RichText::new(&task.title).heading().strong()).wrap());
-            ui.with_layout(Layout::right_to_left(Align::TOP), |ui| {
-                if theme::icon_button(ui, icon::X, cx.t("tasks.close"), true).clicked() {
-                    act = Some(Act::Close);
-                }
+        ui.set_width(560.0);
+        ui.with_layout(Layout::right_to_left(Align::TOP), |ui| {
+            if theme::icon_button(ui, icon::X, cx.t("tasks.close"), true).clicked() {
+                act = Some(Act::Close);
+            }
+            ui.with_layout(Layout::left_to_right(Align::TOP), |ui| {
+                ui.add(egui::Label::new(theme::semibold(&task.title, 20.0)).wrap());
             });
         });
-        theme::badge(
-            ui,
-            tone(task.priority),
-            &label(cx.locale, "tasks.priority", task.priority.key()),
-        );
-        if !task.labels.is_empty() {
-            ui.label(theme::muted(ui, task.labels.join(", ")));
-        }
-        ui.add_space(6.0);
+        ui.add_space(8.0);
 
         let mut status = task.status;
         let names: Vec<String> = TaskStatus::ALL
@@ -507,38 +620,37 @@ fn detail_dialog(
         if status != task.status {
             act = Some(Act::Move(task.id.clone(), status));
         }
+        ui.add_space(4.0);
+        theme::kv_grid(
+            ui,
+            "task-meta",
+            &[
+                (
+                    cx.t("tasks.form.priority"),
+                    label(cx.locale, "tasks.priority", task.priority.key()),
+                ),
+                (cx.t("tasks.detail.created"), date(&task.created_at)),
+                (cx.t("tasks.detail.updated"), date(&task.updated_at)),
+            ],
+        );
 
-        ui.add_space(6.0);
-        ui.label(RichText::new(cx.t("tasks.form.description")).strong());
+        theme::subheading(ui, cx.t("tasks.form.description"));
         if task.description.is_empty() {
             ui.label(theme::muted(ui, cx.t("tasks.detail.no_description")));
         } else {
             ui.label(&task.description);
         }
         if !task.acceptance_criteria.is_empty() {
-            ui.add_space(6.0);
-            ui.label(RichText::new(cx.t("tasks.form.criteria")).strong());
+            theme::subheading(ui, cx.t("tasks.form.criteria"));
             for criterion in &task.acceptance_criteria {
                 ui.label(format!("\u{2022} {criterion}"));
             }
         }
-        ui.add_space(6.0);
-        ui.label(theme::muted(
-            ui,
-            format!(
-                "{}: {}",
-                cx.t("tasks.detail.created"),
-                date(&task.created_at)
-            ),
-        ));
-        ui.label(theme::muted(
-            ui,
-            format!(
-                "{}: {}",
-                cx.t("tasks.detail.updated"),
-                date(&task.updated_at)
-            ),
-        ));
+        if !task.labels.is_empty() {
+            theme::subheading(ui, cx.t("tasks.form.labels"));
+            let pills: Vec<Pill> = task.labels.iter().map(|l| Pill::Label(l)).collect();
+            pill_rows(ui, &pills);
+        }
         ui.add_space(8.0);
 
         if *confirm_delete {
@@ -546,31 +658,25 @@ fn detail_dialog(
                 .locale
                 .format("tasks.delete_confirm", &[("title", &task.title)]);
             theme::notice(ui, Tone::Danger, &message);
-            ui.horizontal(|ui| {
+            theme::dialog_actions(ui, |ui| {
                 if ui
                     .add(theme::danger_button(ui, cx.t("common.delete")))
                     .clicked()
                 {
                     act = Some(Act::Delete(task.id.clone()));
                 }
-                if ui.button(cx.t("common.cancel")).clicked() {
+                if ui
+                    .add(theme::secondary_button(cx.t("common.cancel")))
+                    .clicked()
+                {
                     *confirm_delete = false;
                 }
             });
         } else {
-            ui.horizontal(|ui| {
-                if ui.button(cx.t("common.edit")).clicked() {
-                    act = Some(Act::Edit(task.id.clone()));
-                }
-                if ui
-                    .add(theme::danger_button(ui, cx.t("common.delete")))
-                    .clicked()
-                {
-                    *confirm_delete = true;
-                }
-            });
-            ui.add_space(8.0);
-            ui.horizontal_wrapped(|ui| run_controls(ui, cx, task, run, choice, &mut act));
+            if let Some(reason) = run_blocked(cx, task, run) {
+                ui.label(theme::muted(ui, cx.t(reason)).small());
+            }
+            detail_footer(ui, cx, task, run, choice, confirm_delete, &mut act);
         }
     });
     if modal.should_close() {
@@ -588,21 +694,22 @@ fn form_dialog(ctx: &egui::Context, cx: &Ctx, form: &mut Form) -> Option<Act> {
     let mut act = None;
     let modal = egui::Modal::new(Id::unique("task-form")).show(ctx, |ui| {
         ui.set_width(520.0);
-        theme::heading(
-            ui,
+        ui.label(theme::semibold(
             cx.t(if form.id.is_some() {
                 "tasks.form.edit_title"
             } else {
                 "tasks.form.new_title"
             }),
-        );
+            20.0,
+        ));
+        ui.add_space(8.0);
         let title = widgets::text_field(ui, cx.t("tasks.form.title"), &mut form.title);
         if title.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
             act = Some(Act::Save);
         }
         widgets::text_area(ui, cx.t("tasks.form.description"), &mut form.description, 4);
         widgets::lines_field(ui, cx.t("tasks.form.criteria"), &mut form.criteria);
-        ui.label(theme::muted(ui, cx.t("tasks.form.criteria_hint")));
+        ui.label(theme::muted(ui, cx.t("tasks.form.criteria_hint")).small());
 
         let names: Vec<String> = Priority::ALL
             .iter()
@@ -612,25 +719,29 @@ fn form_dialog(ctx: &egui::Context, cx: &Ctx, form: &mut Form) -> Option<Act> {
             .into_iter()
             .zip(names.iter().map(String::as_str))
             .collect();
-        widgets::select(
-            ui,
-            cx.t("tasks.form.priority"),
-            "task-priority",
-            &mut form.priority,
-            &options,
-        );
-        widgets::text_field(ui, cx.t("tasks.form.labels"), &mut form.labels);
-        ui.label(theme::muted(ui, cx.t("tasks.form.labels_hint")));
+        ui.columns(2, |columns| {
+            widgets::select(
+                &mut columns[0],
+                cx.t("tasks.form.priority"),
+                "task-priority",
+                &mut form.priority,
+                &options,
+            );
+            widgets::text_field(&mut columns[1], cx.t("tasks.form.labels"), &mut form.labels);
+        });
+        ui.label(theme::muted(ui, cx.t("tasks.form.labels_hint")).small());
 
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
+        theme::dialog_actions(ui, |ui| {
             if ui
                 .add(theme::primary_button(ui, cx.t("common.save")))
                 .clicked()
             {
                 act = Some(Act::Save);
             }
-            if ui.button(cx.t("common.cancel")).clicked() {
+            if ui
+                .add(theme::secondary_button(cx.t("common.cancel")))
+                .clicked()
+            {
                 act = Some(Act::Cancel);
             }
         });

@@ -76,6 +76,7 @@
   "workflows.rework_loops": "Max loops",
   "workflows.validation": "Validation",
   "workflows.no_issues": "No problems found.",
+  "workflows.validation_warnings": "Validation · {count} to review",
   "workflows.go_to": "Go to {id}",
   "workflows.missing.both": "a planner and a plan approval",
   "workflows.missing.approval": "a plan approval",

@@ -715,9 +715,10 @@ was sent.
 
 ### The Runs screen
 
-A top-level tab, after Tasks.
+A sidebar item, after Tasks. The page header carries the Start run button, the history is a
+resizable list on the left, and the selected run fills the rest.
 
-- **Start a run.** Pick a task (any that is not done) and a workflow, and start. Only
+- **Start a run.** The Start run button opens a dialog. Pick a task (any that is not done) and a workflow, and start. Only
   workflows that can start are listed: no validation errors, and every dynamic step wired so
   it can run. The count of the others is shown, with the reason for the first five (the
   step, the rule and what to change), and a refused click gives the same reason. When a start cannot happen the form says why (no
@@ -735,8 +736,9 @@ A top-level tab, after Tasks.
   said once and tried again every few seconds. The project's active run is found with an SQL
   filter on the status, so listing does not depend on how many runs there are.
 - **A run.** Its header (task, workflow, status, the cause of a failure, start and end, the
-  run branch and the base commit), the actions, the pending approvals, the totals, the steps,
-  the log and the event trail, newest event first.
+  run branch and the base commit), the actions and the pending approvals, then three views
+  that scroll on their own: Overview (the totals, the steps and the dynamic steps), Log and
+  Events (the event trail, newest event first). Choosing a step opens its log.
   - *Actions.* Cancel (it asks first) while the run is active or interrupted, and Resume on
     an interrupted run (disabled while another run is active). On a blocked step of a run
     that is running or waiting: Retry, and Skip only where the step's failure action is

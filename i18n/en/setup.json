@@ -12,5 +12,7 @@
   "setup.section.flows": "Workflows (also need agent profiles)",
   "setup.section.providers": "Enabled providers",
   "setup.section.budget": "Budget limits",
-  "setup.section.tool_policy": "Tool policy"
+  "setup.section.tool_policy": "Tool policy",
+  "setup.project": "Project",
+  "setup.copy_title": "Start from another project"
 }

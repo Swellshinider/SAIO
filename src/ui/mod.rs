@@ -22,6 +22,8 @@ use crate::run::Runner;
 use crate::theme::{self, Tone};
 
 const TOAST_LIFETIME: Duration = Duration::from_secs(4);
+const TOAST_WIDTH: f32 = 360.0;
+const MAX_TOASTS: usize = 4;
 
 /// Short messages shown over the corner of the window.
 #[derive(Default)]
@@ -51,10 +53,14 @@ impl Toasts {
         }
         ctx.request_repaint_after(Duration::from_millis(250));
         egui::Area::new(egui::Id::unique("toasts"))
-            .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -16.0))
+            .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-20.0, -20.0))
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
-                for (text, tone, _) in &self.0 {
+                ui.set_width(TOAST_WIDTH);
+                ui.spacing_mut().item_spacing.y = 8.0;
+                // The newest are the ones that matter when many pile up.
+                let shown = self.0.len().saturating_sub(MAX_TOASTS);
+                for (text, tone, _) in &self.0[shown..] {
                     theme::notice(ui, *tone, text);
                 }
             });

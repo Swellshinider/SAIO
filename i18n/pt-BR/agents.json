@@ -8,6 +8,7 @@
   "agents.disable": "Desativar",
   "agents.duplicate": "Duplicar",
   "agents.versions_note": "Salvar cria uma nova versão deste perfil.",
+  "agents.identity": "Identidade",
   "agents.name": "Nome",
   "agents.description": "Descrição",
   "agents.role": "Função",

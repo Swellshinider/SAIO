@@ -1,4 +1,5 @@
 {
+  "tasks.subtitle": "Drag a card to another column to change its status.",
   "tasks.new": "New task",
   "tasks.column_empty": "No tasks",
   "tasks.close": "Close",

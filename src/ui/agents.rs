@@ -1,7 +1,8 @@
 //! Settings → Agents: the project's agent profiles. A list, a read-only detail
-//! with the version history, and one form for create, edit and duplicate.
+//! with the version history, and one form for create, edit and duplicate. The detail
+//! and the form share their sections, so reading a profile looks like editing it.
 
-use eframe::egui::{self, RichText};
+use eframe::egui;
 
 use super::{Ctx, error_text, widgets};
 use crate::error::Result;
@@ -10,9 +11,7 @@ use crate::model::{
     NetworkMode, Provider, READ_ONLY_ROLES, STANDARD_ROLES, SecretsMode,
 };
 use crate::providers;
-use crate::theme::{self, Tone};
-
-const COLUMN: f32 = 640.0;
+use crate::theme::{self, Tone, icon};
 
 #[derive(Default)]
 enum View {
@@ -198,22 +197,23 @@ fn load<T>(ui: &mut egui::Ui, cx: &Ctx, result: Result<T>) -> Option<T> {
 }
 
 pub fn show(state: &mut State, ui: &mut egui::Ui, cx: &mut Ctx) {
-    egui::ScrollArea::vertical()
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            ui.set_max_width(COLUMN);
-            match &state.view {
-                View::List => list(state, ui, cx),
-                View::Detail(id) => {
-                    let id = id.clone();
-                    detail(state, &id, ui, cx);
-                }
-                View::Form(edit) => {
-                    let edit = edit.clone();
-                    form(state, edit, ui, cx);
-                }
-            }
-        });
+    match &state.view {
+        View::List => list(state, ui, cx),
+        View::Detail(id) => {
+            let id = id.clone();
+            detail(state, &id, ui, cx);
+        }
+        View::Form(edit) => {
+            let edit = edit.clone();
+            form(state, edit, ui, cx);
+        }
+    }
+}
+
+/// The text of a catalog key as an owned string, for page titles and buttons built before
+/// the page closures borrow the context.
+fn owned(cx: &Ctx, key: &str) -> String {
+    cx.t(key).to_owned()
 }
 
 // ---- List ------------------------------------------------------------------
@@ -221,47 +221,64 @@ pub fn show(state: &mut State, ui: &mut egui::Ui, cx: &mut Ctx) {
 fn list(state: &mut State, ui: &mut egui::Ui, cx: &mut Ctx) {
     let mut open = None;
     let mut create = false;
-    ui.horizontal(|ui| {
-        theme::heading(ui, cx.t("settings.agents"));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            create = ui
-                .add(theme::primary_button(ui, cx.t("agents.new")))
-                .clicked();
-        });
-    });
-    ui.add_space(8.0);
-    let Some(agents) = load(ui, cx, cx.ws.store.agents()) else {
-        return;
-    };
-    if agents.is_empty() {
-        theme::notice(ui, Tone::Info, cx.t("agents.empty"));
-    }
-    let providers = cx.ws.store.providers().unwrap_or_default();
-    for agent in &agents {
-        theme::card(ui).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                let name = egui::Button::new(RichText::new(&agent.name).strong()).frame(false);
-                if ui.add(name).clicked() {
+    let title = owned(cx, "settings.agents");
+    let new = theme::labeled(icon::PLUS, cx.t("agents.new"));
+    let cx_ref: &Ctx = cx;
+    let providers = theme::page(
+        ui,
+        theme::PAGE_FORM,
+        &title,
+        None,
+        |ui| {
+            create = ui.add(theme::primary_button(ui, new)).clicked();
+        },
+        |ui| {
+            let agents = load(ui, cx_ref, cx_ref.ws.store.agents())?;
+            let providers = load(ui, cx_ref, cx_ref.ws.store.providers()).unwrap_or_default();
+            if agents.is_empty() {
+                theme::empty_state(
+                    ui,
+                    icon::ROBOT,
+                    cx_ref.t("settings.agents"),
+                    cx_ref.t("agents.empty"),
+                );
+            }
+            for agent in &agents {
+                let (_, response) = theme::selectable_card(
+                    ui,
+                    egui::Id::unique(("agent", &agent.id)),
+                    false,
+                    egui::Sense::click(),
+                    |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(theme::semibold(&agent.name, 16.0));
+                            enabled_badge(ui, cx_ref, agent.enabled);
+                        });
+                        ui.label(theme::muted(
+                            ui,
+                            format!(
+                                "{} · {} / {} · v{}",
+                                role_label(cx_ref, &agent.role),
+                                provider_name(&providers, &agent.model_policy.provider),
+                                agent.model_policy.model,
+                                agent.version
+                            ),
+                        ));
+                    },
+                );
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::Button, true, &agent.name)
+                });
+                if response.clicked() {
                     open = Some(agent.id.clone());
                 }
-                enabled_badge(ui, cx, agent.enabled);
-            });
-            ui.label(theme::muted(
-                ui,
-                format!(
-                    "{} · {} / {} · v{}",
-                    role_label(cx, &agent.role),
-                    provider_name(&providers, &agent.model_policy.provider),
-                    agent.model_policy.model,
-                    agent.version
-                ),
-            ));
-        });
-        ui.add_space(6.0);
-    }
+                ui.add_space(4.0);
+            }
+            Some(providers)
+        },
+    );
     if create {
-        state.form = Form::from_input(&blank_input(&providers));
+        state.form = Form::from_input(&blank_input(&providers.unwrap_or_default()));
         state.view = View::Form(None);
     } else if let Some(id) = open {
         state.view = View::Detail(id);
@@ -286,226 +303,258 @@ enum Action {
     Duplicate,
 }
 
-fn kv(ui: &mut egui::Ui, key: &str, value: impl Into<String>) {
-    ui.label(theme::muted(ui, key));
-    ui.label(value.into());
-    ui.end_row();
-}
-
-fn section(ui: &mut egui::Ui, title: &str, id: &str, rows: impl FnOnce(&mut egui::Ui)) {
-    ui.add_space(8.0);
-    theme::card(ui).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.label(RichText::new(title).strong());
-        ui.add_space(4.0);
-        egui::Grid::new(id)
-            .num_columns(2)
-            .spacing([16.0, 4.0])
-            .show(ui, rows);
-    });
+/// The ghost "Back" button that leads every detail page.
+fn back_button(ui: &mut egui::Ui, cx: &Ctx) -> bool {
+    ui.add(theme::ghost_button(theme::labeled(
+        icon::ARROW_LEFT,
+        cx.t("common.back"),
+    )))
+    .clicked()
 }
 
 fn detail(state: &mut State, id: &str, ui: &mut egui::Ui, cx: &mut Ctx) {
-    let mut action = None;
-    if ui.button(cx.t("common.back")).clicked() {
-        action = Some(Action::Back);
-    }
-    ui.add_space(8.0);
-    if let Some(agent) = load(ui, cx, cx.ws.store.agent(id)) {
-        let providers = cx.ws.store.providers().unwrap_or_default();
-        action = action.or(detail_body(ui, cx, &agent, &providers));
-        match action {
-            Some(Action::Edit) => {
-                state.form = Form::from_input(&AgentInput::from_profile(&agent));
-                state.view = View::Form(Some(agent.id));
+    let agent = match cx.ws.store.agent(id) {
+        Ok(agent) => agent,
+        Err(e) => {
+            let (title, text) = (owned(cx, "settings.agents"), error_text(cx.locale, &e));
+            let mut back = false;
+            let cx_ref: &Ctx = cx;
+            theme::page(
+                ui,
+                theme::PAGE_FORM,
+                &title,
+                None,
+                |_| {},
+                |ui| {
+                    back = back_button(ui, cx_ref);
+                    theme::notice(ui, Tone::Danger, &text);
+                },
+            );
+            if back {
+                state.view = View::List;
             }
-            Some(Action::Duplicate) => {
-                let mut input = AgentInput::from_profile(&agent);
-                input.name = copy_name(cx, &agent.name);
-                state.form = Form::from_input(&input);
-                state.view = View::Form(None);
-            }
-            Some(Action::Toggle) => {
-                if cx
-                    .handle(cx.ws.store.set_agent_enabled(&agent.id, !agent.enabled))
-                    .is_some()
-                {
-                    cx.ok("common.saved");
-                }
-            }
-            Some(Action::Back) => state.view = View::List,
-            None => {}
+            return;
         }
-    } else if action.is_some() {
-        state.view = View::List;
-    }
-}
-
-/// Draws the profile and returns the action the operator picked.
-fn detail_body(
-    ui: &mut egui::Ui,
-    cx: &Ctx,
-    agent: &AgentProfile,
-    providers: &[Provider],
-) -> Option<Action> {
-    let mut action = None;
-    ui.horizontal(|ui| {
-        theme::heading(ui, &agent.name);
-        enabled_badge(ui, cx, agent.enabled);
-    });
-    ui.label(theme::muted(
-        ui,
-        format!(
-            "{} · v{} · {}",
-            role_label(cx, &agent.role),
-            agent.version,
-            cx.locale.format(
-                "agents.updated",
-                &[("date", &short_date(&agent.updated_at))]
-            )
-        ),
-    ));
-    if !agent.description.is_empty() {
-        ui.add_space(4.0);
-        ui.label(&agent.description);
-    }
-    ui.add_space(8.0);
-    ui.horizontal(|ui| {
-        if ui
-            .add(theme::primary_button(ui, cx.t("common.edit")))
-            .clicked()
-        {
-            action = Some(Action::Edit);
-        }
-        let toggle = if agent.enabled {
+    };
+    let (mut action, mut back) = (None, false);
+    let subtitle = format!(
+        "{} · v{} · {}",
+        role_label(cx, &agent.role),
+        agent.version,
+        cx.locale.format(
+            "agents.updated",
+            &[("date", &short_date(&agent.updated_at))]
+        )
+    );
+    let (edit, duplicate) = (owned(cx, "common.edit"), owned(cx, "agents.duplicate"));
+    let toggle = owned(
+        cx,
+        if agent.enabled {
             "agents.disable"
         } else {
             "agents.enable"
-        };
-        if ui.button(cx.t(toggle)).clicked() {
-            action = Some(Action::Toggle);
+        },
+    );
+    let cx_ref: &Ctx = cx;
+    theme::page(
+        ui,
+        theme::PAGE_FORM,
+        &agent.name,
+        Some(&subtitle),
+        |ui| {
+            // Laid out right to left: the first button added is the rightmost.
+            if ui.add(theme::secondary_button(edit)).clicked() {
+                action = Some(Action::Edit);
+            }
+            if ui.add(theme::secondary_button(duplicate)).clicked() {
+                action = Some(Action::Duplicate);
+            }
+            if ui.add(theme::secondary_button(toggle)).clicked() {
+                action = Some(Action::Toggle);
+            }
+        },
+        |ui| {
+            ui.horizontal(|ui| {
+                back = back_button(ui, cx_ref);
+                enabled_badge(ui, cx_ref, agent.enabled);
+            });
+            let providers = load(ui, cx_ref, cx_ref.ws.store.providers()).unwrap_or_default();
+            detail_sections(ui, cx_ref, &agent, &providers);
+        },
+    );
+    match if back { Some(Action::Back) } else { action } {
+        Some(Action::Edit) => {
+            state.form = Form::from_input(&AgentInput::from_profile(&agent));
+            state.view = View::Form(Some(agent.id));
         }
-        if ui.button(cx.t("agents.duplicate")).clicked() {
-            action = Some(Action::Duplicate);
+        Some(Action::Duplicate) => {
+            let mut input = AgentInput::from_profile(&agent);
+            input.name = copy_name(cx, &agent.name);
+            state.form = Form::from_input(&input);
+            state.view = View::Form(None);
         }
+        Some(Action::Toggle) => {
+            if cx
+                .handle(cx.ws.store.set_agent_enabled(&agent.id, !agent.enabled))
+                .is_some()
+            {
+                cx.ok("common.saved");
+            }
+        }
+        Some(Action::Back) => state.view = View::List,
+        None => {}
+    }
+}
+
+/// The text of an optional value, or `none`.
+fn or_none(cx: &Ctx, text: &str) -> String {
+    if text.is_empty() {
+        owned(cx, "common.none")
+    } else {
+        text.to_owned()
+    }
+}
+
+/// A muted caption and a block of text under it, for values too long for a grid cell.
+fn text_block(ui: &mut egui::Ui, caption: &str, text: &str, monospace: bool) {
+    ui.add_space(8.0);
+    ui.label(theme::muted(ui, caption));
+    if monospace {
+        ui.label(egui::RichText::new(text).monospace());
+    } else {
+        ui.label(text);
+    }
+}
+
+/// Draws the profile's sections: the same ones the form edits.
+fn detail_sections(ui: &mut egui::Ui, cx: &Ctx, agent: &AgentProfile, providers: &[Provider]) {
+    theme::section(ui, cx.t("agents.identity"), None, |ui| {
+        theme::kv_grid(
+            ui,
+            "agents_identity",
+            &[
+                (cx.t("agents.name"), agent.name.clone()),
+                (cx.t("agents.role"), role_label(cx, &agent.role)),
+                (cx.t("agents.description"), or_none(cx, &agent.description)),
+            ],
+        );
     });
 
     let policy = &agent.model_policy;
-    section(ui, cx.t("agents.model_policy"), "agents_model", |ui| {
-        kv(
+    theme::section(ui, cx.t("agents.model_policy"), None, |ui| {
+        theme::kv_grid(
             ui,
-            cx.t("agents.provider"),
-            provider_name(providers, &policy.provider),
+            "agents_model",
+            &[
+                (
+                    cx.t("agents.provider"),
+                    provider_name(providers, &policy.provider),
+                ),
+                (cx.t("agents.model"), policy.model.clone()),
+                (
+                    cx.t("agents.fallbacks"),
+                    or_none(cx, &policy.fallbacks.join(", ")),
+                ),
+            ],
         );
-        kv(ui, cx.t("agents.model"), policy.model.clone());
-        let fallbacks = if policy.fallbacks.is_empty() {
-            cx.t("common.none").to_owned()
-        } else {
-            policy.fallbacks.join(", ")
-        };
-        kv(ui, cx.t("agents.fallbacks"), fallbacks);
     });
 
-    section(ui, cx.t("agents.instructions"), "agents_instr", |ui| {
-        kv(ui, cx.t("agents.preset"), agent.instructions.preset.clone());
-        let custom = agent
-            .instructions
-            .custom
-            .clone()
-            .unwrap_or_else(|| cx.t("common.none").to_owned());
-        kv(ui, cx.t("agents.custom_instructions"), custom);
+    theme::section(ui, cx.t("agents.instructions"), None, |ui| {
+        theme::kv_grid(
+            ui,
+            "agents_instr",
+            &[(cx.t("agents.preset"), agent.instructions.preset.clone())],
+        );
+        let custom = or_none(cx, agent.instructions.custom.as_deref().unwrap_or_default());
+        text_block(ui, cx.t("agents.custom_instructions"), &custom, false);
     });
 
     let perms = &agent.permissions;
-    let (allowed, denied) = (cx.t("agents.allowed"), cx.t("agents.denied"));
-    section(ui, cx.t("agents.permissions"), "agents_perms", |ui| {
+    theme::section(ui, cx.t("agents.permissions"), None, |ui| {
         let none = cx.t("common.none");
         let fs = &perms.filesystem;
-        kv(
-            ui,
-            cx.t("agents.filesystem"),
-            granted(
-                &[
-                    (fs.read, cx.t("agents.read")),
-                    (fs.write, cx.t("agents.write")),
-                    (fs.delete, cx.t("agents.delete")),
-                ],
-                none,
-            ),
-        );
-        let paths = if fs.allowed_paths.is_empty() {
-            none.to_owned()
+        let yes_no = if perms.shell_execute {
+            cx.t("agents.allowed")
         } else {
-            fs.allowed_paths.join(", ")
+            cx.t("agents.denied")
         };
-        kv(ui, cx.t("agents.paths"), paths);
-        kv(
+        theme::kv_grid(
             ui,
-            cx.t("agents.shell"),
-            if perms.shell_execute { allowed } else { denied },
-        );
-        kv(
-            ui,
-            cx.t("agents.git"),
-            granted(
-                &[
-                    (perms.git.read, cx.t("agents.read")),
-                    (perms.git.commit, cx.t("agents.commit")),
-                    (perms.git.push, cx.t("agents.push")),
-                ],
-                none,
-            ),
-        );
-        kv(
-            ui,
-            cx.t("agents.network"),
-            tr(cx, format!("network.{}", perms.network.key())),
-        );
-        kv(
-            ui,
-            cx.t("agents.secrets"),
-            tr(cx, format!("agents.secrets.{}", perms.secrets.key())),
+            "agents_perms",
+            &[
+                (
+                    cx.t("agents.filesystem"),
+                    granted(
+                        &[
+                            (fs.read, cx.t("agents.read")),
+                            (fs.write, cx.t("agents.write")),
+                            (fs.delete, cx.t("agents.delete")),
+                        ],
+                        none,
+                    ),
+                ),
+                (
+                    cx.t("agents.paths"),
+                    or_none(cx, &fs.allowed_paths.join(", ")),
+                ),
+                (cx.t("agents.shell"), yes_no.to_owned()),
+                (
+                    cx.t("agents.git"),
+                    granted(
+                        &[
+                            (perms.git.read, cx.t("agents.read")),
+                            (perms.git.commit, cx.t("agents.commit")),
+                            (perms.git.push, cx.t("agents.push")),
+                        ],
+                        none,
+                    ),
+                ),
+                (
+                    cx.t("agents.network"),
+                    tr(cx, format!("network.{}", perms.network.key())),
+                ),
+                (
+                    cx.t("agents.secrets"),
+                    tr(cx, format!("agents.secrets.{}", perms.secrets.key())),
+                ),
+            ],
         );
     });
 
     let limits = &agent.limits;
-    section(ui, cx.t("agents.limits"), "agents_limits", |ui| {
-        kv(ui, cx.t("agents.max_turns"), limits.max_turns.to_string());
+    theme::section(ui, cx.t("agents.limits"), None, |ui| {
         let seconds = limits.max_runtime_seconds.to_string();
-        kv(
+        theme::kv_grid(
             ui,
-            cx.t("agents.max_runtime"),
-            cx.locale.format("agents.seconds", &[("count", &seconds)]),
-        );
-        kv(
-            ui,
-            cx.t("agents.max_tool_calls"),
-            limits.max_tool_calls.to_string(),
-        );
-        kv(
-            ui,
-            cx.t("agents.max_instances"),
-            limits.max_instances.to_string(),
+            "agents_limits",
+            &[
+                (cx.t("agents.max_turns"), limits.max_turns.to_string()),
+                (
+                    cx.t("agents.max_runtime"),
+                    cx.locale.format("agents.seconds", &[("count", &seconds)]),
+                ),
+                (
+                    cx.t("agents.max_tool_calls"),
+                    limits.max_tool_calls.to_string(),
+                ),
+                (
+                    cx.t("agents.max_instances"),
+                    limits.max_instances.to_string(),
+                ),
+            ],
         );
     });
 
-    section(ui, cx.t("agents.output_schema"), "agents_schema", |ui| {
-        let schema = if agent.output_schema.is_empty() {
-            cx.t("common.none").to_owned()
-        } else {
-            agent.output_schema.clone()
-        };
-        kv(ui, cx.t("agents.schema"), schema);
+    theme::section(ui, cx.t("agents.output_schema"), None, |ui| {
+        let schema = or_none(cx, &agent.output_schema);
+        ui.label(egui::RichText::new(schema).monospace());
     });
 
-    ui.add_space(8.0);
-    theme::card(ui).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.label(RichText::new(cx.t("agents.versions")).strong());
-        ui.add_space(4.0);
+    theme::section(ui, cx.t("agents.versions"), None, |ui| {
         egui::Grid::new("agents_versions")
             .num_columns(4)
-            .spacing([16.0, 4.0])
+            .striped(true)
+            .spacing([24.0, 8.0])
             .show(ui, |ui| {
                 for v in agent.versions.iter().rev() {
                     ui.label(format!("v{}", v.version));
@@ -516,164 +565,41 @@ fn detail_body(
                 }
             });
     });
-    action
 }
 
 // ---- Form ------------------------------------------------------------------
 
 fn form(state: &mut State, edit: Option<String>, ui: &mut egui::Ui, cx: &mut Ctx) {
-    let providers = cx.ws.store.providers().unwrap_or_default();
+    let title = owned(
+        cx,
+        if edit.is_some() {
+            "agents.edit_title"
+        } else {
+            "agents.new"
+        },
+    );
+    let subtitle = edit.is_some().then(|| owned(cx, "agents.versions_note"));
+    let (save_label, cancel_label) = (owned(cx, "common.save"), owned(cx, "common.cancel"));
+    let (mut save, mut cancel) = (false, false);
+    let cx_ref: &Ctx = cx;
     let f = &mut state.form;
-    let title = if edit.is_some() {
-        "agents.edit_title"
-    } else {
-        "agents.new"
-    };
-    theme::heading(ui, cx.t(title));
-    if edit.is_some() {
-        ui.label(theme::muted(ui, cx.t("agents.versions_note")));
-    }
-    ui.add_space(8.0);
-
-    widgets::text_field(ui, cx.t("agents.name"), &mut f.name);
-    widgets::text_area(ui, cx.t("agents.description"), &mut f.description, 2);
-
-    let mut roles: Vec<(usize, String)> = STANDARD_ROLES
-        .iter()
-        .enumerate()
-        .map(|(i, r)| (i, tr(cx, format!("agents.role.{r}"))))
-        .collect();
-    roles.push((STANDARD_ROLES.len(), cx.t("agents.role_custom").to_owned()));
-    let roles: Vec<(usize, &str)> = roles.iter().map(|(i, s)| (*i, s.as_str())).collect();
-    widgets::select(ui, cx.t("agents.role"), "agents_role", &mut f.role, &roles);
-    if f.role == STANDARD_ROLES.len() {
-        widgets::text_field(ui, cx.t("agents.role_custom_name"), &mut f.custom_role);
-    }
-
-    ui.add_space(8.0);
-    ui.label(RichText::new(cx.t("agents.model_policy")).strong());
-    let name = ui.label(cx.t("agents.provider"));
-    egui::ComboBox::from_id_salt("agents_provider")
-        .selected_text(provider_name(&providers, &f.provider))
-        .show_ui(ui, |ui| {
-            for p in &providers {
-                ui.selectable_value(&mut f.provider, p.id.clone(), &p.name);
-            }
-        })
-        .response
-        .labelled_by(name.id);
-    widgets::text_field(ui, cx.t("agents.model"), &mut f.model);
-    let suggestions = providers::models_for(&f.provider);
-    if !suggestions.is_empty() {
-        ui.horizontal_wrapped(|ui| {
-            ui.label(theme::muted(ui, cx.t("agents.suggestions")));
-            for m in suggestions {
-                if ui.small_button(m.name).clicked() {
-                    f.model = m.name.to_owned();
-                }
-            }
-        });
-    }
-    widgets::lines_field(ui, cx.t("agents.fallbacks"), &mut f.fallbacks);
-
-    ui.add_space(8.0);
-    ui.label(RichText::new(cx.t("agents.instructions")).strong());
-    widgets::text_field(ui, cx.t("agents.preset"), &mut f.preset);
-    ui.label(theme::muted(ui, cx.t("agents.preset_hint")));
-    widgets::text_area(
+    theme::page(
         ui,
-        cx.t("agents.custom_instructions"),
-        &mut f.instructions,
-        6,
+        theme::PAGE_FORM,
+        &title,
+        subtitle.as_deref(),
+        |ui| {
+            // Laid out right to left: the primary action first, so it reads Cancel, Save.
+            save = ui.add(theme::primary_button(ui, save_label)).clicked();
+            cancel = ui.add(theme::secondary_button(cancel_label)).clicked();
+        },
+        |ui| {
+            let providers = load(ui, cx_ref, cx_ref.ws.store.providers()).unwrap_or_default();
+            form_sections(ui, cx_ref, f, &providers);
+        },
     );
-
-    ui.add_space(8.0);
-    ui.label(RichText::new(cx.t("agents.permissions")).strong());
-    let p = &mut f.permissions;
-    ui.horizontal_wrapped(|ui| {
-        widgets::check(ui, cx.t("agents.fs_read"), &mut p.filesystem.read);
-        widgets::check(ui, cx.t("agents.fs_write"), &mut p.filesystem.write);
-        widgets::check(ui, cx.t("agents.fs_delete"), &mut p.filesystem.delete);
-    });
-    widgets::lines_field(ui, cx.t("agents.paths_hint"), &mut f.paths);
-    widgets::check(ui, cx.t("agents.shell_run"), &mut p.shell_execute);
-    ui.horizontal_wrapped(|ui| {
-        widgets::check(ui, cx.t("agents.git_read"), &mut p.git.read);
-        widgets::check(ui, cx.t("agents.git_commit"), &mut p.git.commit);
-        widgets::check(ui, cx.t("agents.git_push"), &mut p.git.push);
-    });
-    let modes: Vec<(NetworkMode, String)> = NetworkMode::ALL
-        .iter()
-        .map(|m| (*m, tr(cx, format!("network.{}", m.key()))))
-        .collect();
-    let modes: Vec<(NetworkMode, &str)> = modes.iter().map(|(m, s)| (*m, s.as_str())).collect();
-    widgets::select(
-        ui,
-        cx.t("agents.network"),
-        "agents_net",
-        &mut p.network,
-        &modes,
-    );
-    let secrets: Vec<(SecretsMode, String)> = SecretsMode::ALL
-        .iter()
-        .map(|m| (*m, tr(cx, format!("agents.secrets.{}", m.key()))))
-        .collect();
-    let secrets: Vec<(SecretsMode, &str)> = secrets.iter().map(|(m, s)| (*m, s.as_str())).collect();
-    widgets::select(
-        ui,
-        cx.t("agents.secrets"),
-        "agents_sec",
-        &mut p.secrets,
-        &secrets,
-    );
-    if read_only_conflict(&f.to_input()) {
-        ui.add_space(4.0);
-        theme::notice(ui, Tone::Warning, cx.t("agents.read_only_warning"));
-    }
-
-    ui.add_space(8.0);
-    ui.label(RichText::new(cx.t("agents.limits")).strong());
-    let limits = &mut f.limits;
-    ui.horizontal_wrapped(|ui| {
-        widgets::int_field(
-            ui,
-            cx.t("agents.max_turns"),
-            &mut limits.max_turns,
-            1..=1_000_000,
-        );
-        widgets::int_field(
-            ui,
-            cx.t("agents.max_runtime"),
-            &mut limits.max_runtime_seconds,
-            1..=1_000_000,
-        );
-        widgets::int_field(
-            ui,
-            cx.t("agents.max_tool_calls"),
-            &mut limits.max_tool_calls,
-            1..=1_000_000,
-        );
-        widgets::int_field(
-            ui,
-            cx.t("agents.max_instances"),
-            &mut limits.max_instances,
-            1..=1_000_000,
-        );
-    });
-    ui.add_space(8.0);
-    widgets::text_field(ui, cx.t("agents.output_schema"), &mut f.schema);
-
-    ui.add_space(12.0);
-    let mut save = false;
-    let mut cancel = false;
-    ui.horizontal(|ui| {
-        save = ui
-            .add(theme::primary_button(ui, cx.t("common.save")))
-            .clicked();
-        cancel = ui.button(cx.t("common.cancel")).clicked();
-    });
     if save {
-        let input = f.to_input();
+        let input = state.form.to_input();
         let result = match &edit {
             Some(id) => cx.ws.store.update_agent(id, input),
             None => cx.ws.store.create_agent(input),
@@ -685,6 +611,158 @@ fn form(state: &mut State, edit: Option<String>, ui: &mut egui::Ui, cx: &mut Ctx
     } else if cancel {
         state.view = edit.map_or(View::List, View::Detail);
     }
+}
+
+/// The editable sections, in the order and with the titles of `detail_sections`.
+fn form_sections(ui: &mut egui::Ui, cx: &Ctx, f: &mut Form, providers: &[Provider]) {
+    theme::section(ui, cx.t("agents.identity"), None, |ui| {
+        widgets::text_field(ui, cx.t("agents.name"), &mut f.name);
+        let mut roles: Vec<(usize, String)> = STANDARD_ROLES
+            .iter()
+            .enumerate()
+            .map(|(i, r)| (i, tr(cx, format!("agents.role.{r}"))))
+            .collect();
+        roles.push((STANDARD_ROLES.len(), cx.t("agents.role_custom").to_owned()));
+        let roles: Vec<(usize, &str)> = roles.iter().map(|(i, s)| (*i, s.as_str())).collect();
+        widgets::select(ui, cx.t("agents.role"), "agents_role", &mut f.role, &roles);
+        if f.role == STANDARD_ROLES.len() {
+            widgets::text_field(ui, cx.t("agents.role_custom_name"), &mut f.custom_role);
+        }
+        widgets::text_area(ui, cx.t("agents.description"), &mut f.description, 2);
+    });
+
+    theme::section(ui, cx.t("agents.model_policy"), None, |ui| {
+        let name = ui.label(cx.t("agents.provider"));
+        let options: Vec<(String, String)> = providers
+            .iter()
+            .map(|p| (p.id.clone(), p.name.clone()))
+            .collect();
+        widgets::pick_id(
+            ui,
+            "agents_provider",
+            &mut f.provider,
+            &options,
+            cx.t("common.none"),
+        )
+        .labelled_by(name.id);
+        widgets::text_field(ui, cx.t("agents.model"), &mut f.model);
+        let suggestions = providers::models_for(&f.provider);
+        if !suggestions.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(theme::muted(ui, cx.t("agents.suggestions")));
+                for m in suggestions {
+                    if ui.small_button(m.name).clicked() {
+                        f.model = m.name.to_owned();
+                    }
+                }
+            });
+        }
+        widgets::lines_field(ui, cx.t("agents.fallbacks"), &mut f.fallbacks);
+    });
+
+    theme::section(ui, cx.t("agents.instructions"), None, |ui| {
+        widgets::text_field(ui, cx.t("agents.preset"), &mut f.preset);
+        ui.label(theme::muted(ui, cx.t("agents.preset_hint")).small());
+        widgets::text_area(
+            ui,
+            cx.t("agents.custom_instructions"),
+            &mut f.instructions,
+            6,
+        );
+    });
+
+    permissions_section(ui, cx, f);
+
+    theme::section(ui, cx.t("agents.limits"), None, |ui| {
+        let limits = &mut f.limits;
+        egui::Grid::new("agents_limits_form")
+            .num_columns(4)
+            .spacing([16.0, 8.0])
+            .show(ui, |ui| {
+                widgets::int_field(
+                    ui,
+                    cx.t("agents.max_turns"),
+                    &mut limits.max_turns,
+                    1..=1_000_000,
+                );
+                widgets::int_field(
+                    ui,
+                    cx.t("agents.max_runtime"),
+                    &mut limits.max_runtime_seconds,
+                    1..=1_000_000,
+                );
+                ui.end_row();
+                widgets::int_field(
+                    ui,
+                    cx.t("agents.max_tool_calls"),
+                    &mut limits.max_tool_calls,
+                    1..=1_000_000,
+                );
+                widgets::int_field(
+                    ui,
+                    cx.t("agents.max_instances"),
+                    &mut limits.max_instances,
+                    1..=1_000_000,
+                );
+                ui.end_row();
+            });
+    });
+
+    theme::section(ui, cx.t("agents.output_schema"), None, |ui| {
+        widgets::text_area(ui, cx.t("agents.schema"), &mut f.schema, 6);
+    });
+}
+
+fn permissions_section(ui: &mut egui::Ui, cx: &Ctx, f: &mut Form) {
+    theme::section(ui, cx.t("agents.permissions"), None, |ui| {
+        let p = &mut f.permissions;
+        egui::Grid::new("agents_switches")
+            .num_columns(3)
+            .spacing([24.0, 10.0])
+            .show(ui, |ui| {
+                theme::switch(ui, cx.t("agents.fs_read"), &mut p.filesystem.read);
+                theme::switch(ui, cx.t("agents.fs_write"), &mut p.filesystem.write);
+                theme::switch(ui, cx.t("agents.fs_delete"), &mut p.filesystem.delete);
+                ui.end_row();
+                theme::switch(ui, cx.t("agents.git_read"), &mut p.git.read);
+                theme::switch(ui, cx.t("agents.git_commit"), &mut p.git.commit);
+                theme::switch(ui, cx.t("agents.git_push"), &mut p.git.push);
+                ui.end_row();
+                theme::switch(ui, cx.t("agents.shell_run"), &mut p.shell_execute);
+                ui.end_row();
+            });
+        ui.add_space(4.0);
+        widgets::lines_field(ui, cx.t("agents.paths_hint"), &mut f.paths);
+        let modes: Vec<(NetworkMode, String)> = NetworkMode::ALL
+            .iter()
+            .map(|m| (*m, tr(cx, format!("network.{}", m.key()))))
+            .collect();
+        let modes: Vec<(NetworkMode, &str)> = modes.iter().map(|(m, s)| (*m, s.as_str())).collect();
+        widgets::select(
+            ui,
+            cx.t("agents.network"),
+            "agents_net",
+            &mut f.permissions.network,
+            &modes,
+        );
+        let secrets: Vec<(SecretsMode, String)> = SecretsMode::ALL
+            .iter()
+            .map(|m| (*m, tr(cx, format!("agents.secrets.{}", m.key()))))
+            .collect();
+        let secrets: Vec<(SecretsMode, &str)> =
+            secrets.iter().map(|(m, s)| (*m, s.as_str())).collect();
+        widgets::select(
+            ui,
+            cx.t("agents.secrets"),
+            "agents_sec",
+            &mut f.permissions.secrets,
+            &secrets,
+        );
+        if read_only_conflict(&f.to_input()) {
+            ui.add_space(4.0);
+            theme::notice(ui, Tone::Warning, cx.t("agents.read_only_warning"));
+        }
+    });
 }
 
 #[cfg(test)]

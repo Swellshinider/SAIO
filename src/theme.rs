@@ -1,6 +1,9 @@
-//! Visual style: a neutral graphite ramp in light and dark (following the
-//! system), one cobalt accent for the primary action, selection and focus.
-//! Color elsewhere means status, shown as a dot followed by text.
+//! Visual style: a warm neutral ramp in light and dark (following the system), one cobalt
+//! accent for the primary action, selection and focus, generous spacing and rounded
+//! surfaces. Color elsewhere means status, shown as a dot followed by text.
+//!
+//! The layout helpers every screen shares live here too: `page`, `section`, `kv_grid`,
+//! `empty_state`, `selectable_card`, `chip`, `switch`, and the button styles.
 
 use std::sync::Arc;
 
@@ -9,12 +12,36 @@ use eframe::egui::{
     Theme, Visuals, vec2,
 };
 
-/// Phosphor Regular codepoints (see `assets/fonts/Phosphor-LICENSE.txt`).
+/// Phosphor Regular codepoints (see `assets/fonts/Phosphor-LICENSE.txt`). Each one was
+/// checked by drawing its glyph from the bundled font.
 pub mod icon {
     pub const PLUS: &str = "\u{E3D4}";
     pub const TRASH: &str = "\u{E4A6}";
     pub const X: &str = "\u{E4F6}";
+    pub const ARROW_LEFT: &str = "\u{E058}";
+    pub const ARROW_UP: &str = "\u{E08E}";
+    pub const ARROW_DOWN: &str = "\u{E03E}";
+    pub const ARROW_CLOCKWISE: &str = "\u{E036}";
+    pub const CHECK_CIRCLE: &str = "\u{E184}";
+    pub const WARNING: &str = "\u{E4E0}";
+    pub const INFO: &str = "\u{E2CE}";
+    pub const GLOBE: &str = "\u{E288}";
+    pub const PLAY: &str = "\u{E3D0}";
+    pub const ROBOT: &str = "\u{E762}";
+    pub const PLUG: &str = "\u{E946}";
+    pub const SHIELD_CHECK: &str = "\u{E40C}";
 }
+
+/// Corner radii, in points: controls, cards and dialogs.
+pub const WIDGET_RADIUS: u8 = 8;
+pub const CARD_RADIUS: u8 = 12;
+pub const MODAL_RADIUS: u8 = 16;
+
+/// Widths of the column a page is centered in: forms and lists, and screens with a table.
+pub const PAGE_FORM: f32 = 720.0;
+pub const PAGE_WIDE: f32 = 1100.0;
+/// Space between sections of a page.
+pub const SECTION_GAP: f32 = 16.0;
 
 #[derive(Clone, Copy)]
 pub struct Palette {
@@ -27,7 +54,9 @@ pub struct Palette {
     pub text: Color32,
     pub secondary: Color32,
     pub muted: Color32,
+    pub sidebar: Color32,
     pub primary: Color32,
+    pub primary_soft: Color32,
     pub primary_text: Color32,
     pub success: Color32,
     pub success_bg: Color32,
@@ -59,16 +88,18 @@ const fn mix(foreground: u32, background: u32, percent: u32) -> Color32 {
 }
 
 const LIGHT: Palette = Palette {
-    bg: rgb(0xFAFAFA),
+    bg: rgb(0xF7F7F5),
     surface: rgb(0xFFFFFF),
-    raised: rgb(0xF4F4F5),
-    hover: rgb(0xEBEBED),
-    border: mix(0x171717, 0xFFFFFF, 12),
-    border_strong: mix(0x171717, 0xFFFFFF, 50),
-    text: rgb(0x171717),
-    secondary: rgb(0x525252),
-    muted: rgb(0x6B6B6B),
-    primary: rgb(0x2447C8),
+    raised: rgb(0xF1F0ED),
+    hover: rgb(0xE8E7E3),
+    border: mix(0x1A1A19, 0xFFFFFF, 10),
+    border_strong: mix(0x1A1A19, 0xFFFFFF, 50),
+    text: rgb(0x1A1A19),
+    secondary: rgb(0x52514E),
+    muted: rgb(0x6A6964),
+    sidebar: rgb(0xEFEEEA),
+    primary: rgb(0x3355D6),
+    primary_soft: mix(0x3355D6, 0xEFEEEA, 12),
     primary_text: rgb(0xFFFFFF),
     success: rgb(0x17663A),
     success_bg: rgb(0xE8F4ED),
@@ -81,16 +112,18 @@ const LIGHT: Palette = Palette {
 };
 
 const DARK: Palette = Palette {
-    bg: rgb(0x141415),
-    surface: rgb(0x19191B),
-    raised: rgb(0x232325),
-    hover: rgb(0x2C2C2F),
-    border: mix(0xEDEDED, 0x19191B, 12),
-    border_strong: mix(0xEDEDED, 0x19191B, 50),
+    bg: rgb(0x151517),
+    surface: rgb(0x1D1D20),
+    raised: rgb(0x262629),
+    hover: rgb(0x303034),
+    border: mix(0xEDEDED, 0x1D1D20, 11),
+    border_strong: mix(0xEDEDED, 0x1D1D20, 50),
     text: rgb(0xEDEDED),
     secondary: rgb(0xA1A1A6),
     muted: rgb(0x8C8C92),
-    primary: rgb(0x7C9BFF),
+    sidebar: rgb(0x101012),
+    primary: rgb(0x8AA4FF),
+    primary_soft: mix(0x8AA4FF, 0x101012, 16),
     primary_text: rgb(0x0C1020),
     success: rgb(0x6FD09A),
     success_bg: rgb(0x14281D),
@@ -125,20 +158,33 @@ fn font_definitions() -> egui::FontDefinitions {
         // Second, so the text font keeps priority for ordinary characters.
         keys.insert(keys.len().min(1), "phosphor".into());
     }
+    // Headings, section titles and navigation use this family. It is the text font until a
+    // heavier face is bundled, and then only this list changes.
+    let semibold = fonts.families[&FontFamily::Proportional].clone();
+    fonts.families.insert(semibold_family(), semibold);
     fonts
 }
 
+fn semibold_family() -> FontFamily {
+    FontFamily::Name("semibold".into())
+}
+
+/// Text for titles: the semibold family at the body size, or at `size`.
+pub fn semibold(text: impl Into<String>, size: f32) -> RichText {
+    RichText::new(text).font(FontId::new(size, semibold_family()))
+}
+
 fn style(mut visuals: Visuals, p: &Palette) -> egui::Style {
-    let radius = CornerRadius::same(6);
+    let radius = CornerRadius::same(WIDGET_RADIUS);
     let shadow_alpha = if visuals.dark_mode { 115 } else { 20 };
     visuals.panel_fill = p.bg;
     visuals.window_fill = p.surface;
     visuals.window_stroke = Stroke::new(1.0, p.border);
-    visuals.window_corner_radius = CornerRadius::same(12);
-    visuals.menu_corner_radius = CornerRadius::same(8);
+    visuals.window_corner_radius = CornerRadius::same(MODAL_RADIUS);
+    visuals.menu_corner_radius = CornerRadius::same(10);
     visuals.window_shadow = Shadow {
-        offset: [0, 8],
-        blur: 24,
+        offset: [0, 12],
+        blur: 32,
         spread: 0,
         color: Color32::from_black_alpha(shadow_alpha),
     };
@@ -148,7 +194,8 @@ fn style(mut visuals: Visuals, p: &Palette) -> egui::Style {
         spread: 0,
         color: Color32::from_black_alpha(shadow_alpha),
     };
-    visuals.extreme_bg_color = p.surface;
+    // Fields sit sunken into the cards that hold them.
+    visuals.extreme_bg_color = p.bg;
     visuals.faint_bg_color = p.raised;
     visuals.hyperlink_color = p.primary;
     visuals.error_fg_color = p.danger;
@@ -176,16 +223,16 @@ fn style(mut visuals: Visuals, p: &Palette) -> egui::Style {
         visuals,
         ..Default::default()
     };
-    style.spacing.item_spacing = vec2(8.0, 6.0);
-    style.spacing.button_padding = vec2(10.0, 5.0);
-    style.spacing.interact_size.y = 28.0;
-    style.spacing.window_margin = Margin::same(18);
-    style.spacing.menu_margin = Margin::same(6);
+    style.spacing.item_spacing = vec2(10.0, 8.0);
+    style.spacing.button_padding = vec2(14.0, 7.0);
+    style.spacing.interact_size.y = 34.0;
+    style.spacing.window_margin = Margin::same(24);
+    style.spacing.menu_margin = Margin::same(8);
+    style.spacing.combo_width = 160.0;
     for (text_style, size) in [
-        (TextStyle::Small, 12.0),
-        (TextStyle::Body, 14.0),
-        (TextStyle::Button, 14.0),
-        (TextStyle::Heading, 20.0),
+        (TextStyle::Small, 13.0),
+        (TextStyle::Body, 15.0),
+        (TextStyle::Button, 15.0),
     ] {
         style
             .text_styles
@@ -193,7 +240,10 @@ fn style(mut visuals: Visuals, p: &Palette) -> egui::Style {
     }
     style
         .text_styles
-        .insert(TextStyle::Monospace, FontId::monospace(13.0));
+        .insert(TextStyle::Heading, FontId::new(24.0, semibold_family()));
+    style
+        .text_styles
+        .insert(TextStyle::Monospace, FontId::monospace(13.5));
     style
 }
 
@@ -238,8 +288,8 @@ pub fn notice(ui: &mut egui::Ui, tone: Tone, text: &str) {
     egui::Frame::new()
         .fill(fill)
         .stroke(Stroke::new(1.0, color.gamma_multiply(0.4)))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::symmetric(12, 8))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::symmetric(14, 10))
         .show(ui, |ui| {
             ui.label(RichText::new(text).color(color));
         });
@@ -250,12 +300,13 @@ pub fn card(ui: &egui::Ui) -> egui::Frame {
     egui::Frame::new()
         .fill(p.surface)
         .stroke(Stroke::new(1.0, p.border))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::same(12))
+        .corner_radius(CornerRadius::same(CARD_RADIUS))
+        .inner_margin(Margin::same(18))
 }
 
+/// A page title.
 pub fn heading(ui: &mut egui::Ui, text: &str) {
-    ui.label(RichText::new(text).heading().strong());
+    ui.label(RichText::new(text).heading());
 }
 
 /// Secondary text for hints, paths and metadata.
@@ -281,16 +332,292 @@ pub fn danger_button(ui: &egui::Ui, text: impl Into<String>) -> egui::Button<'st
         .stroke(Stroke::new(1.0, p.danger.gamma_multiply(0.4)))
 }
 
+/// The default button: a quiet fill and a border, for the action next to a primary one.
+pub fn secondary_button(text: impl Into<String>) -> egui::Button<'static> {
+    egui::Button::new(text.into())
+}
+
+/// A button with no frame until it is hovered: Back, Dismiss and the like.
+pub fn ghost_button(text: impl Into<String>) -> egui::Button<'static> {
+    egui::Button::new(text.into()).frame_when_inactive(false)
+}
+
 /// A square, frameless icon button whose tooltip doubles as its accessible name.
 pub fn icon_button(ui: &mut egui::Ui, icon: &str, label: &str, enabled: bool) -> egui::Response {
     let response = ui.add_enabled(
         enabled,
-        egui::Button::new(RichText::new(icon).size(16.0))
+        egui::Button::new(RichText::new(icon).size(17.0))
             .frame_when_inactive(false)
-            .min_size(vec2(28.0, 28.0)),
+            .min_size(vec2(32.0, 32.0)),
     );
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
     response.on_hover_text(label).on_disabled_hover_text(label)
+}
+
+// ---- Layout ----------------------------------------------------------------
+
+/// A page: a title (with an optional subtitle) and `actions` on its right, then `body`,
+/// in a scrolling column of at most `width`, centered in the window.
+pub fn page<R>(
+    ui: &mut egui::Ui,
+    width: f32,
+    title: &str,
+    subtitle: Option<&str>,
+    actions: impl FnOnce(&mut egui::Ui),
+    body: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    egui::ScrollArea::vertical()
+        .auto_shrink(false)
+        .show(ui, |ui| {
+            let column = ui.available_width().min(width);
+            let side = (ui.available_width() - column) / 2.0;
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                ui.add_space(side);
+                ui.vertical(|ui| {
+                    ui.set_width(column);
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            heading(ui, title);
+                            if let Some(subtitle) = subtitle {
+                                ui.label(muted(ui, subtitle));
+                            }
+                        });
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), actions);
+                    });
+                    ui.add_space(SECTION_GAP);
+                    let shown = body(ui);
+                    ui.add_space(SECTION_GAP);
+                    shown
+                })
+                .inner
+            })
+            .inner
+        })
+        .inner
+}
+
+/// A titled card across the width of its parent, with an optional hint under the title.
+pub fn section<R>(
+    ui: &mut egui::Ui,
+    title: &str,
+    hint: Option<&str>,
+    body: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    let shown = card(ui)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            if !title.is_empty() {
+                ui.label(semibold(title, 17.0));
+            }
+            if let Some(hint) = hint {
+                ui.label(muted(ui, hint).small());
+            }
+            if !title.is_empty() || hint.is_some() {
+                ui.add_space(4.0);
+            }
+            body(ui)
+        })
+        .inner;
+    ui.add_space(SECTION_GAP - ui.spacing().item_spacing.y);
+    shown
+}
+
+/// The footer of a dialog: a rule, then the actions on the right. They are laid out right to
+/// left, so add the primary action first and the cancel last, and they read Cancel, Primary.
+pub fn dialog_actions<R>(ui: &mut egui::Ui, actions: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    ui.add_space(8.0);
+    ui.separator();
+    ui.add_space(4.0);
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), actions)
+        .inner
+}
+
+/// A small heading inside a card or dialog, for a group of fields.
+pub fn subheading(ui: &mut egui::Ui, text: &str) {
+    ui.add_space(4.0);
+    ui.label(semibold(text, 15.0));
+}
+
+/// Nothing to show yet: an icon, a title and a line saying what to do, centered.
+pub fn empty_state(ui: &mut egui::Ui, icon: &str, title: &str, body: &str) {
+    let p = palette(ui);
+    ui.vertical_centered(|ui| {
+        ui.set_max_width(420.0);
+        ui.add_space(24.0);
+        ui.label(RichText::new(icon).size(32.0).color(p.muted));
+        ui.add_space(4.0);
+        ui.label(semibold(title, 17.0));
+        ui.label(muted(ui, body));
+        ui.add_space(24.0);
+    });
+}
+
+/// A card that can be clicked. `add` draws what it holds, which must not be interactive
+/// itself, because the card claims the clicks. The card fills when hovered and gets the
+/// primary stroke when `selected`.
+pub fn selectable_card<R>(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    selected: bool,
+    sense: egui::Sense,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> (R, egui::Response) {
+    let p = palette(ui);
+    let mut prepared = card(ui).begin(ui);
+    prepared
+        .content_ui
+        .set_width(prepared.content_ui.available_width());
+    let shown = add(&mut prepared.content_ui);
+    let rect = prepared.allocate_space(ui).rect;
+    let response = ui
+        .interact(rect, id, sense)
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    if response.hovered() {
+        prepared.frame = prepared.frame.fill(p.raised);
+    }
+    if selected {
+        prepared.frame = prepared.frame.stroke(Stroke::new(1.5, p.primary));
+    }
+    prepared.paint(ui);
+    (shown, response)
+}
+
+/// Label and value pairs in two aligned columns.
+pub fn kv_grid(ui: &mut egui::Ui, id: &str, rows: &[(&str, String)]) {
+    let color = palette(ui).muted;
+    egui::Grid::new(id)
+        .num_columns(2)
+        .spacing([24.0, 8.0])
+        .show(ui, |ui| {
+            for (key, value) in rows {
+                ui.label(RichText::new(*key).color(color));
+                ui.label(value);
+                ui.end_row();
+            }
+        });
+}
+
+/// A small pill for a label or a tag.
+pub fn chip(ui: &mut egui::Ui, text: &str) {
+    let p = palette(ui);
+    egui::Frame::new()
+        .fill(p.raised)
+        .corner_radius(CornerRadius::same(255))
+        .inner_margin(Margin::symmetric(10, 3))
+        .show(ui, |ui| {
+            ui.label(RichText::new(text).small().color(p.secondary));
+        });
+}
+
+/// A pill toggle with its label after it. The label is its accessible name.
+pub fn switch(ui: &mut egui::Ui, label: &str, on: &mut bool) -> egui::Response {
+    let p = palette(ui);
+    let size = vec2(38.0, 22.0);
+    let mut response = ui
+        .horizontal(|ui| {
+            let (rect, mut response) = ui.allocate_exact_size(size, egui::Sense::click());
+            if response.clicked() {
+                *on = !*on;
+                response.mark_changed();
+            }
+            let t = ui.ctx().animate_bool_responsive(response.id, *on);
+            let radius = rect.height() / 2.0;
+            let track = if *on { p.primary } else { p.border_strong };
+            ui.painter()
+                .rect_filled(rect, CornerRadius::same(radius as u8), track);
+            let x = egui::lerp((rect.left() + radius)..=(rect.right() - radius), t);
+            ui.painter()
+                .circle_filled(egui::pos2(x, rect.center().y), radius - 3.0, p.surface);
+            if response.has_focus() {
+                ui.painter().rect_stroke(
+                    rect.expand(2.0),
+                    CornerRadius::same(radius as u8 + 2),
+                    Stroke::new(1.5, p.primary),
+                    egui::StrokeKind::Outside,
+                );
+            }
+            ui.label(label);
+            response
+        })
+        .inner;
+    response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let on = *on;
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Switch, true, on, label));
+    response
+}
+
+/// One item of the sidebar: an icon and a label across the width, filled when selected.
+/// `live` adds a dot after the label, for something running.
+pub fn nav_item(
+    ui: &mut egui::Ui,
+    icon: &str,
+    label: &str,
+    selected: bool,
+    live: bool,
+) -> egui::Response {
+    let p = palette(ui);
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), 38.0), egui::Sense::click());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, selected, label));
+    let (fill, ink) = if selected {
+        (p.primary_soft, p.primary)
+    } else if response.hovered() {
+        (p.hover, p.text)
+    } else {
+        (Color32::TRANSPARENT, p.secondary)
+    };
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(WIDGET_RADIUS), fill);
+    let painter = ui.painter();
+    painter.text(
+        rect.left_center() + vec2(12.0, 0.0),
+        egui::Align2::LEFT_CENTER,
+        icon,
+        FontId::proportional(18.0),
+        ink,
+    );
+    let font = if selected {
+        FontId::new(15.0, semibold_family())
+    } else {
+        FontId::proportional(15.0)
+    };
+    let text = painter.text(
+        rect.left_center() + vec2(40.0, 0.0),
+        egui::Align2::LEFT_CENTER,
+        label,
+        font,
+        ink,
+    );
+    if live {
+        painter.circle_filled(
+            egui::pos2(text.right() + 10.0, rect.center().y),
+            4.0,
+            p.success,
+        );
+    }
+    response
+}
+
+/// Save and Revert with the unsaved marker, in one row. Returns (saved, reverted).
+pub fn save_bar(
+    ui: &mut egui::Ui,
+    dirty: bool,
+    can_save: bool,
+    labels: (&str, &str, &str),
+) -> (bool, bool) {
+    let (save, revert, unsaved) = labels;
+    let (mut saved, mut reverted) = (false, false);
+    ui.horizontal(|ui| {
+        saved = ui.add_enabled(can_save, primary_button(ui, save)).clicked();
+        reverted = ui.add_enabled(dirty, secondary_button(revert)).clicked();
+        if dirty {
+            badge(ui, Tone::Warning, unsaved);
+        }
+    });
+    (saved, reverted)
 }
 
 #[cfg(test)]
