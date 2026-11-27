@@ -271,6 +271,8 @@ mod tests {
                         ws: &ws,
                         locale,
                         toasts: &mut toasts,
+                        root: std::path::Path::new(""),
+                        runner: None,
                     };
                     show(&mut state, ui, &mut cx);
                 });

@@ -809,6 +809,8 @@ mod tests {
             ws: &ws,
             locale: Locale::English,
             toasts: &mut toasts,
+            root: std::path::Path::new(""),
+            runner: None,
         };
         let mut input = AgentInput::from_profile(&original);
         input.name = copy_name(&cx, &original.name);
@@ -848,6 +850,8 @@ mod tests {
                     ws: &ws,
                     locale,
                     toasts: &mut toasts,
+                    root: std::path::Path::new(""),
+                    runner: None,
                 };
                 for _ in 0..2 {
                     let input = egui::RawInput {

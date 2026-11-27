@@ -1,10 +1,10 @@
 # Security and permission model
 
-SAIO is a native desktop app and does not run agents yet. The requirements below
-describe what the app guarantees today and what real workflows must add. The runner's Git
-layer and client adapters exist and are covered by tests ([Git and gh](#git-and-gh),
-[Agent clients and test commands](#agent-clients-and-test-commands)), but no screen starts
-them. One local
+SAIO is a native desktop app that runs workflows on the native Claude Code and Codex
+clients. The requirements below describe what the app guarantees today. The Runs screen
+starts the runner's Git layer and client adapters ([Git and gh](#git-and-gh),
+[Agent clients and test commands](#agent-clients-and-test-commands)), and the tests cover
+them with a fake client. One local
 operator controls each instance. See the [local architecture decision](adr/0007-local-solo-projects.md)
 and the [native app decision](adr/0008-native-rust-desktop-app.md).
 
@@ -163,8 +163,13 @@ What remains exposed, and is not neutralized:
 ## Agent clients and test commands
 
 The runner starts the native clients and the test commands of a workflow. The code is in
-`src/run/backend.rs`, `agent.rs`, `process.rs` and `redact.rs`, and the screens cannot
-start any of it until phase 5. These are the processes:
+`src/run/backend.rs`, `agent.rs`, `process.rs` and `redact.rs`, and the Runs screen starts
+it, only after the operator starts a run. The screen reads the logs back through
+`src/run/logs.rs`, which accepts only plain run and step names, refuses a link at every part
+of the path, reads at most 64 KiB from the end and shows the redacted text as plain text,
+without terminal escape sequences, control characters or invisible format characters (zero-width
+and bidirectional controls), so a client cannot draw over the screen or reorder what is read.
+These are the processes:
 
 | Process | When | Arguments | Constraints |
 | --- | --- | --- | --- |

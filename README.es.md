@@ -3,7 +3,9 @@
 SAIO es una herramienta local de flujos de trabajo con IA para desarrolladores
 que trabajan por su cuenta. Abre la carpeta de un proyecto en una ventana nativa,
 conserva sus tareas y configura sus agentes, flujos de trabajo, proveedores y
-límites. Los agentes todavía no se ejecutan.
+límites, y ejecuta un flujo de trabajo sobre una tarea con el cliente de Claude Code o de Codex
+que ya usas. Cada agente trabaja en su propio worktree de Git, y una ejecución termina en una
+rama local.
 
 <p align="center">
   <a href="README.md">English</a> | <a href="README.pt-BR.md">Português (Brasil)</a> | <b>Español</b>
@@ -14,6 +16,8 @@ límites. Los agentes todavía no se ejecutan.
 ### Requisitos
 
 [Rust](https://rustup.rs/) estable y una plataforma con un controlador gráfico compatible con wgpu.
+Para ejecutar flujos de trabajo también necesitas `git` en tu PATH, el
+cliente `claude` o `codex` con la sesión iniciada y `gh` para abrir pull requests.
 
 ### Instalación
 
@@ -38,12 +42,19 @@ recientes y el idioma.
 Ejecuta `saio` dentro de la carpeta de un proyecto, o `saio <path>` para abrir otra. La primera
 vez, SAIO pregunta si debe crear el proyecto y puede copiar ajustes elegidos de un proyecto que
 abriste antes. Después puedes gestionar las tareas en un tablero y, en Configuración, los agentes,
-flujos de trabajo, proveedores y límites. Cada carpeta se abre en su propia ventana, así que
-puede haber varios proyectos abiertos a la vez. Los datos del proyecto se guardan en
-`<project>/.saio/`, que Git ignora.
+flujos de trabajo, proveedores y límites. La pestaña Ejecuciones inicia un flujo de trabajo sobre
+una tarea, muestra sus pasos, registros, costo y aprobaciones, y te permite aprobar, rechazar,
+cancelar, reanudar, reintentar u omitir. Cada carpeta se abre en su propia ventana, así que puede
+haber varios proyectos abiertos a la vez. Los datos del proyecto se guardan en `<project>/.saio/`,
+que Git ignora.
 
-Probar un proveedor solo comprueba que su cliente de línea de comandos esté instalado. SAIO no
-hace llamadas a proveedores. [Decisión de arquitectura](docs/adr/0008-native-rust-desktop-app.md)
+Una ejecución inicia el cliente que elegiste, con los permisos del perfil del agente, y nada se
+envía con push ni se abre como pull request sin tu aprobación. SAIO en sí no hace llamadas a
+proveedores, y probar un proveedor solo comprueba que su cliente esté instalado. El
+[ejecutor de workflows](docs/agents/runner.md) y el [modelo de seguridad](docs/security.md) dan los
+detalles, y la [guía de desarrollo](docs/development.md#try-a-run-by-hand) muestra cómo probar una
+ejecución.
+[Decisión de arquitectura](docs/adr/0008-native-rust-desktop-app.md)
 
 ## Desarrollo
 
@@ -65,7 +76,7 @@ Los documentos enlazados a continuación están disponibles en inglés.
 - [Desarrollo local](docs/development.md)
 - [Decisiones de arquitectura](docs/adr/README.md)
 - [Especificaciones para agentes](docs/agents/specification.md)
-- [Ejecutor de workflows](docs/agents/runner.md), especificado y aún no implementado
+- [Ejecutor de workflows](docs/agents/runner.md)
 
 ## Políticas del proyecto
 

@@ -40,6 +40,33 @@ menu in the window overrides it. `SAIO_CONFIG_DIR` moves the per-user state, whi
 recent projects list and the language, away from the platform config directory. Use it to
 try SAIO without touching your own list.
 
+## Try a run by hand
+
+The tests never start a real client, so a real run is a manual check. It calls the client
+you signed in with, so it uses your subscription. Use a scratch repository:
+
+1. Have `git` on the PATH, and the `claude` or `codex` client you want, signed in. Make a
+   scratch folder, run `git init` and make one commit (a run needs a Git repository with a
+   commit, and the project folder must be its top level). Set `SAIO_CONFIG_DIR` to a scratch
+   folder so SAIO leaves your recent projects list alone, then `cargo run -- <scratch repo>`
+   and create the project.
+2. Under Settings, Providers, enable the client's provider and press Test. A run is refused
+   with `provider_not_checked` until the client was found.
+3. Under Settings, Agents, make a profile that uses it (for example a worker that may read
+   and write), and under Workflows a workflow with that agent. Add a task.
+4. Open Runs (or Run in the task editor), pick the task and the workflow and start.
+
+The default tool policy is strict on purpose (network off, paths such as `/etc/**`,
+`~/.ssh/**` and `**/.env` and commands such as `sudo *` denied). SAIO refuses to start a run
+whose client cannot enforce what the profile and the policy ask for, instead of dropping the
+control. So a Claude Code agent without a shell (read and write) runs with the defaults. An
+agent with a shell needs every permission, no denied path and an open network in the
+policy, and Codex cannot enforce denied paths or commands, so it is refused until you empty
+both lists under Limits and tools. The table in the [runner
+specification](agents/runner.md#permissions) lists what each client can enforce. The run ends
+on the local branch `saio/<task>-<run>`, and a push or a pull request waits for your
+approval. Worktrees live in `.saio/worktrees/` while the run is active.
+
 ## Commands
 
 | Command | Purpose |
@@ -55,7 +82,10 @@ CI runs the same three checks on Linux and Windows.
 
 [`docs/architecture.md`](architecture.md#code-layout) maps the modules. A new screen is a
 module under `src/ui/` with a `State` and a `show` function, called from `src/app.rs`.
-Screens use `Store` for data and never open the database themselves.
+Screens use `Store` for data and never open the database themselves. The one worker that
+does is `Runner::start`, which prepares a run off the UI thread with its own connection.
+A screen that needs the runner takes it from `Ctx`, and tests build the app on a fake
+backend (`run::fake`) so no client is started.
 
 Product text goes in `i18n/<language>/<area>.json`, one file per area, with identical keys
 and `{placeholders}` in English, Brazilian Portuguese and Spanish. The tests fail when a
@@ -67,6 +97,7 @@ form fields.
 
 Tests use temporary project folders and need no provider credentials or paid calls. The
 UI is exercised headless: tests run each screen in every language and both themes without a
-window. For UI changes also run the app and use it: create a project, copy settings from
+window, and drive the app through a run (start, approval, success, close guard) on a fake
+backend. For UI changes also run the app and use it: create a project, copy settings from
 another one, edit a task and a workflow, restart and compare. See the
 [contribution guide](../CONTRIBUTING.md) for repository workflow.

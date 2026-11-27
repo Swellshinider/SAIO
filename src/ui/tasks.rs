@@ -3,7 +3,8 @@
 
 use eframe::egui::{self, Align, Id, Layout, RichText, Sense, Stroke, StrokeKind, vec2};
 
-use super::{Ctx, widgets};
+use super::{Ctx, runs, widgets};
+use crate::error::Error;
 use crate::i18n::Locale;
 use crate::model::{Priority, Task, TaskInput, TaskStatus};
 use crate::theme::{self, Tone, icon};
@@ -17,6 +18,26 @@ pub struct State {
     /// The delete confirmation is showing in the detail dialog.
     confirm_delete: bool,
     form: Option<Form>,
+    /// What the Run button offers. Read when a task opens and again after a run changes.
+    run: Option<RunInfo>,
+    /// The workflow picked for the Run button.
+    flow: Option<String>,
+    /// A run was started from here: the shell shows the Runs screen.
+    pub go_to_runs: bool,
+}
+
+impl State {
+    /// A run changed, and with it the status of its task. Read the board again.
+    pub fn refresh(&mut self) {
+        self.tasks = None;
+        self.run = None;
+    }
+}
+
+/// The workflows a run can start with, as (id, name), and whether a run is active.
+struct RunInfo {
+    flows: Vec<(String, String)>,
+    active: bool,
 }
 
 /// Unsaved edits of the task form.
@@ -76,6 +97,8 @@ enum Act {
     Delete(String),
     Save,
     Cancel,
+    /// Start a run of this workflow on this task.
+    Run(String, String),
 }
 
 // ---- Pure logic ------------------------------------------------------------
@@ -163,7 +186,16 @@ pub fn show(state: &mut State, ui: &mut egui::Ui, cx: &mut Ctx) {
         .as_ref()
         .and_then(|id| tasks.iter().find(|t| t.id == *id))
     {
-        if let Some(next) = detail_dialog(&ctx, cx, task, &mut state.confirm_delete) {
+        let run = state.run.get_or_insert_with(|| run_info(cx));
+        let dialog = detail_dialog(
+            &ctx,
+            cx,
+            task,
+            &mut state.confirm_delete,
+            run,
+            &mut state.flow,
+        );
+        if let Some(next) = dialog {
             act = Some(next);
         }
     } else {
@@ -174,10 +206,7 @@ pub fn show(state: &mut State, ui: &mut egui::Ui, cx: &mut Ctx) {
     match act {
         None => {}
         Some(Act::New) => state.form = Some(Form::new()),
-        Some(Act::Select(id)) => {
-            state.selected = Some(id);
-            state.confirm_delete = false;
-        }
+        Some(Act::Select(id)) => open_task(state, id),
         Some(Act::Close) => state.selected = None,
         Some(Act::Move(id, target)) => {
             let current = tasks.iter().find(|t| t.id == id).map(|t| t.status);
@@ -212,6 +241,7 @@ pub fn show(state: &mut State, ui: &mut egui::Ui, cx: &mut Ctx) {
             }
         }
         Some(Act::Cancel) => state.form = None,
+        Some(Act::Run(task_id, flow_id)) => dirty = start_run(state, cx, &task_id, &flow_id),
     }
     if !dirty {
         state.tasks = Some(tasks);
@@ -324,11 +354,118 @@ fn card(ui: &mut egui::Ui, cx: &Ctx, task: &Task) -> Option<Act> {
     response.clicked().then(|| Act::Select(task.id.clone()))
 }
 
+/// Opens the detail dialog of a task. What the Run button offers is read again each time,
+/// because workflows and agents change on other screens.
+fn open_task(state: &mut State, id: String) {
+    state.selected = Some(id);
+    state.confirm_delete = false;
+    state.run = None;
+}
+
+/// The Run button. The choice may be older than the project, so it is checked again at the
+/// click, and a refusal says why. Returns whether the cached tasks must be read again.
+fn start_run(state: &mut State, cx: &mut Ctx, task_id: &str, flow_id: &str) -> bool {
+    if let Some(reason) = runs::check_start(&cx.ws.store, task_id, flow_id) {
+        cx.toasts.push(cx.t(reason), Tone::Danger);
+        state.run = None;
+        state.flow = None;
+        return true;
+    }
+    let started = match cx.runner {
+        Some(runner) => runner.start(task_id, flow_id),
+        None => Err(Error::Validation("invalid_state")),
+    };
+    match started {
+        Ok(()) => {
+            state.selected = None;
+            state.go_to_runs = true;
+        }
+        Err(error) => cx.fail(&error),
+    }
+    false
+}
+
+fn run_info(cx: &mut Ctx) -> RunInfo {
+    let flows = cx
+        .handle(runs::startable_flows(&cx.ws.store))
+        .map(|(flows, _)| flows.into_iter().map(|f| (f.id, f.name)).collect())
+        .unwrap_or_default();
+    let active = cx
+        .handle(cx.ws.store.active_run())
+        .is_some_and(|run| run.is_some());
+    RunInfo { flows, active }
+}
+
+/// Why the Run button is off, as a catalog key.
+fn run_blocked(cx: &Ctx, task: &Task, run: &RunInfo) -> Option<&'static str> {
+    if cx.runner.is_none() {
+        Some("runs.start.unavailable")
+    } else if run.active || cx.runner.is_some_and(|r| r.starting()) {
+        Some("runs.start.busy")
+    } else if !runs::startable(task) {
+        Some("runs.task.done")
+    } else if run.flows.is_empty() {
+        Some("runs.task.no_workflow")
+    } else {
+        None
+    }
+}
+
+/// The workflow chooser (when there are several) and the Run button.
+fn run_controls(
+    ui: &mut egui::Ui,
+    cx: &Ctx,
+    task: &Task,
+    run: &RunInfo,
+    choice: &mut Option<String>,
+    act: &mut Option<Act>,
+) {
+    let blocked = run_blocked(cx, task, run);
+    let index = runs::pick(choice, &run.flows);
+    let Some((flow_id, _)) = run.flows.get(index) else {
+        ui.add_enabled(false, egui::Button::new(cx.t("runs.task.run")));
+        if let Some(reason) = blocked {
+            ui.label(theme::muted(ui, cx.t(reason)));
+        }
+        return;
+    };
+    if run.flows.len() > 1 {
+        let shown: Vec<(usize, &str)> = run
+            .flows
+            .iter()
+            .enumerate()
+            .map(|(i, (_, name))| (i, name.as_str()))
+            .collect();
+        let mut picked = index;
+        widgets::select(
+            ui,
+            cx.t("runs.start.workflow"),
+            "task-run-flow",
+            &mut picked,
+            &shown,
+        );
+        *choice = Some(run.flows[picked].0.clone());
+    }
+    let button = ui.add_enabled(
+        blocked.is_none(),
+        theme::primary_button(ui, cx.t("runs.task.run")),
+    );
+    if button.clicked() {
+        *act = Some(Act::Run(task.id.clone(), flow_id.clone()));
+    }
+    if let Some(reason) = blocked {
+        button.on_disabled_hover_text(cx.t(reason));
+        ui.label(theme::muted(ui, cx.t(reason)));
+    }
+}
+
 fn detail_dialog(
     ctx: &egui::Context,
     cx: &Ctx,
     task: &Task,
     confirm_delete: &mut bool,
+    run: &RunInfo,
+    choice: &mut Option<String>,
 ) -> Option<Act> {
     let mut act = None;
     let modal = egui::Modal::new(Id::unique("task-detail")).show(ctx, |ui| {
@@ -432,6 +569,8 @@ fn detail_dialog(
                     *confirm_delete = true;
                 }
             });
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| run_controls(ui, cx, task, run, choice, &mut act));
         }
     });
     if modal.should_close() {
@@ -608,7 +747,13 @@ mod tests {
                 ..Default::default()
             },
             |ui| {
-                let mut cx = Ctx { ws, locale, toasts };
+                let mut cx = Ctx {
+                    ws,
+                    locale,
+                    toasts,
+                    root: std::path::Path::new(""),
+                    runner: None,
+                };
                 egui::CentralPanel::default().show(ui, |ui| show(state, ui, &mut cx));
             },
         );
@@ -725,5 +870,218 @@ mod tests {
         frame(vec![pointer(done, false)], &mut state);
         frame(vec![], &mut state);
         assert_eq!(status(), TaskStatus::Done);
+    }
+
+    // ---- The Run button ------------------------------------------------------------
+
+    use crate::model::RunStatus;
+    use crate::run::Runner;
+    use crate::run::fake::{Scripted, one_agent, seeded, wait};
+    use std::sync::atomic::Ordering;
+
+    fn run_cx<'a>(
+        seed: &'a crate::run::fake::Seed,
+        toasts: &'a mut Toasts,
+        runner: Option<&'a Runner>,
+    ) -> Ctx<'a> {
+        Ctx {
+            ws: &seed.ws,
+            locale: Locale::English,
+            toasts,
+            root: &seed.dir.0,
+            runner,
+        }
+    }
+
+    /// One frame of the screen in a central panel.
+    fn draw_run(ctx: &egui::Context, state: &mut State, cx: &mut Ctx) {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(1200.0, 800.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| show(state, ui, cx));
+            },
+        );
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn the_run_button_says_why_it_is_off() {
+        let seed = seeded("tasks-blocked", one_agent);
+        let fake = Scripted::shared();
+        let runner = Runner::spawn(&project::db_path(&seed.dir.0), fake.clone()).unwrap();
+        let mut toasts = Toasts::default();
+        let mut task = seed.ws.store.tasks().unwrap().remove(0);
+        let info = |flows: usize, active: bool| RunInfo {
+            flows: (0..flows)
+                .map(|i| (format!("f{i}"), format!("F{i}")))
+                .collect(),
+            active,
+        };
+        {
+            let cx = run_cx(&seed, &mut toasts, None);
+            assert_eq!(
+                run_blocked(&cx, &task, &info(1, false)),
+                Some("runs.start.unavailable")
+            );
+        }
+        let cx = run_cx(&seed, &mut toasts, Some(&runner));
+        assert_eq!(run_blocked(&cx, &task, &info(1, false)), None);
+        assert_eq!(
+            run_blocked(&cx, &task, &info(1, true)),
+            Some("runs.start.busy")
+        );
+        assert_eq!(
+            run_blocked(&cx, &task, &info(0, false)),
+            Some("runs.task.no_workflow")
+        );
+        task.status = TaskStatus::Done;
+        assert_eq!(
+            run_blocked(&cx, &task, &info(1, false)),
+            Some("runs.task.done")
+        );
+        // A start that is preparing blocks it too.
+        task.status = TaskStatus::Open;
+        fake.git.hold.store(true, Ordering::SeqCst);
+        runner.start(&seed.task, &seed.flow).unwrap();
+        assert_eq!(
+            run_blocked(&cx, &task, &info(1, false)),
+            Some("runs.start.busy")
+        );
+        fake.git.hold.store(false, Ordering::SeqCst);
+        wait("the start to end", || !runner.starting());
+        for locale in Locale::ALL {
+            for key in [
+                "runs.start.unavailable",
+                "runs.start.busy",
+                "runs.task.no_workflow",
+                "runs.task.done",
+                "runs.task.run",
+            ] {
+                assert_ne!(locale.text(key), key);
+            }
+        }
+    }
+
+    #[test]
+    fn the_task_dialog_with_a_run_button_and_its_chooser_renders_in_every_language() {
+        let seed = seeded("tasks-chooser", one_agent);
+        let store = &seed.ws.store;
+        // A second workflow makes the chooser appear.
+        let mut input = crate::model::FlowInput::from_definition(&store.flow(&seed.flow).unwrap());
+        input.name = "Second flow".into();
+        store.create_flow(input).unwrap();
+        let fake = Scripted::shared();
+        let runner = Runner::spawn(&project::db_path(&seed.dir.0), fake).unwrap();
+        let mut state = State::default();
+        let mut toasts = Toasts::default();
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        for locale in Locale::ALL {
+            state.selected = Some(seed.task.clone());
+            let mut cx = run_cx(&seed, &mut toasts, Some(&runner));
+            cx.locale = locale;
+            draw_run(&ctx, &mut state, &mut cx);
+            draw_run(&ctx, &mut state, &mut cx);
+        }
+        let info = state.run.as_ref().expect("read when the dialog opened");
+        assert_eq!(info.flows.len(), 2);
+        assert!(!info.active);
+        assert!(toasts.is_empty());
+    }
+
+    #[test]
+    fn a_workflow_fixed_after_the_dialog_first_opened_is_offered_when_it_opens_again() {
+        let seed = seeded("tasks-reopen", one_agent);
+        let store = &seed.ws.store;
+        let fake = Scripted::shared();
+        let runner = Runner::spawn(&project::db_path(&seed.dir.0), fake).unwrap();
+        let mut state = State::default();
+        let mut toasts = Toasts::default();
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+
+        // The workflow cannot start when the dialog opens first...
+        let flow = store.flow(&seed.flow).unwrap();
+        let mut broken = crate::model::FlowInput::from_definition(&flow);
+        let mut fan = crate::model::FlowNode::new("fan", crate::model::NodeKind::DynamicFanout);
+        fan.depends_on = vec!["a".into()];
+        broken.nodes.push(fan);
+        store.save_flow(&seed.flow, broken).unwrap();
+        open_task(&mut state, seed.task.clone());
+        let mut cx = run_cx(&seed, &mut toasts, Some(&runner));
+        draw_run(&ctx, &mut state, &mut cx);
+        assert!(state.run.as_ref().unwrap().flows.is_empty());
+
+        // ...it is fixed under Settings, and opening the task again reads it again.
+        store
+            .save_flow(&seed.flow, crate::model::FlowInput::from_definition(&flow))
+            .unwrap();
+        draw_run(&ctx, &mut state, &mut cx);
+        assert!(
+            state.run.as_ref().unwrap().flows.is_empty(),
+            "same dialog, same read"
+        );
+        state.selected = None;
+        open_task(&mut state, seed.task.clone());
+        assert!(state.run.is_none());
+        draw_run(&ctx, &mut state, &mut cx);
+        assert_eq!(state.run.as_ref().unwrap().flows.len(), 1);
+    }
+
+    #[test]
+    fn starting_from_the_task_opens_the_runs_screen_and_a_stale_choice_is_refused() {
+        let seed = seeded("tasks-start", one_agent);
+        let store = &seed.ws.store;
+        let fake = Scripted::shared();
+        let runner = Runner::spawn(&project::db_path(&seed.dir.0), fake.clone()).unwrap();
+        let mut state = State::default();
+        let mut toasts = Toasts::default();
+        state.selected = Some(seed.task.clone());
+
+        // A workflow that is gone: a clear refusal, nothing started, the choice is read again.
+        let flow = store.flow(&seed.flow).unwrap();
+        store.remove(crate::store::FLOW, &seed.flow).unwrap();
+        {
+            let mut cx = run_cx(&seed, &mut toasts, Some(&runner));
+            assert!(start_run(&mut state, &mut cx, &seed.task, &seed.flow));
+        }
+        assert_eq!(toasts.len(), 1);
+        assert!(!state.go_to_runs && state.run.is_none());
+        assert!(!runner.starting());
+
+        // A workflow that can start: the runner starts it and the shell opens the Runs screen.
+        store.put(crate::store::FLOW, &seed.flow, &flow).unwrap();
+        {
+            let mut cx = run_cx(&seed, &mut toasts, Some(&runner));
+            assert!(!start_run(&mut state, &mut cx, &seed.task, &seed.flow));
+        }
+        assert!(
+            state.go_to_runs,
+            "the shell is told to show the Runs screen"
+        );
+        assert!(state.selected.is_none());
+        wait("the run to finish", || {
+            store
+                .runs()
+                .unwrap()
+                .first()
+                .is_some_and(|r| r.status == RunStatus::Succeeded)
+        });
+        assert_eq!(fake.launched.lock().unwrap().as_slice(), ["a"]);
+
+        // Without a runner it says so instead of doing nothing.
+        let before = toasts.len();
+        let mut state = State::default();
+        let mut cx = run_cx(&seed, &mut toasts, None);
+        store.set_task_status(&seed.task, TaskStatus::Open).unwrap();
+        assert!(!start_run(&mut state, &mut cx, &seed.task, &seed.flow));
+        assert_eq!(cx.toasts.len(), before + 1);
+        assert!(!state.go_to_runs);
     }
 }

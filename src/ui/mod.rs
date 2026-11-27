@@ -4,11 +4,13 @@
 pub mod agents;
 pub mod policies;
 pub mod providers;
+pub mod runs;
 pub mod setup;
 pub mod tasks;
 pub mod widgets;
 pub mod workflows;
 
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use eframe::egui;
@@ -16,6 +18,7 @@ use eframe::egui;
 use crate::error::{Error, Result};
 use crate::i18n::Locale;
 use crate::project::Workspace;
+use crate::run::Runner;
 use crate::theme::{self, Tone};
 
 const TOAST_LIFETIME: Duration = Duration::from_secs(4);
@@ -33,6 +36,11 @@ impl Toasts {
     #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
+    }
+
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.0.len()
     }
 
     pub fn show(&mut self, ctx: &egui::Context) {
@@ -53,11 +61,14 @@ impl Toasts {
     }
 }
 
-/// What a project screen receives: the open project, the language and the toasts.
+/// What a project screen receives: the open project, the language, the toasts, the
+/// project folder (where runs keep their logs) and the runner, when it could start.
 pub struct Ctx<'a> {
     pub ws: &'a Workspace,
     pub locale: Locale,
     pub toasts: &'a mut Toasts,
+    pub root: &'a Path,
+    pub runner: Option<&'a Runner>,
 }
 
 impl Ctx<'_> {

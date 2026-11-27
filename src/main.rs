@@ -5,14 +5,13 @@ mod i18n;
 mod model;
 mod project;
 mod providers;
-// Built in phases and not wired into a screen yet; remove the allow with the Runs screen.
-#[allow(dead_code)]
 mod run;
 mod store;
 mod theme;
 mod ui;
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use i18n::Locale;
 use project::Registry;
@@ -71,7 +70,10 @@ fn main() {
         None
     };
 
-    let app = app::App::new(root, workspace, locale, registry);
+    // The real backend runs Git and the native clients of the project at `root`.
+    let backend: app::BackendFactory =
+        Box::new(|root| Arc::new(run::backend::RealBackend::new(root)));
+    let app = app::App::new(root, workspace, locale, registry, backend);
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
         viewport: eframe::egui::ViewportBuilder::default()

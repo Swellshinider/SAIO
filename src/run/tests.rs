@@ -72,6 +72,9 @@ struct Fake {
     release: std::sync::atomic::AtomicBool,
     /// A `Meet` step saw enough agents running.
     met: std::sync::atomic::AtomicBool,
+    /// Runs once, the next time the engine reads the clock: another connection's work that
+    /// lands at a chosen moment.
+    on_seconds: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl Fake {
@@ -206,6 +209,9 @@ impl Backend for Fake {
     }
 
     fn seconds(&self) -> u64 {
+        if let Some(hook) = self.on_seconds.lock().unwrap().take() {
+            hook();
+        }
         self.clock.load(Ordering::SeqCst)
     }
 }
@@ -3103,4 +3109,93 @@ fn a_reviewer_that_would_not_give_a_review_report_is_refused_at_start() {
         );
     }
     assert!(store.runs().unwrap().is_empty());
+}
+
+// ---- Resuming, shutting down and opening again ---------------------------------
+
+#[test]
+fn resume_looks_for_another_active_run_inside_its_transaction() {
+    let dir = Scratch::new("resume-race");
+    let workspace = project::create(&dir.0, project::tests::plain("Demo")).unwrap();
+    workspace
+        .store
+        .set_provider_enabled("claude-code", true)
+        .unwrap();
+    workspace
+        .store
+        .record_check("claude-code", ProviderStatus::Available, Some("1".into()))
+        .unwrap();
+    let db = project::db_path(&dir.0);
+    let mut rig = Rig::with_store(Store::open(&db).unwrap());
+    let p = worker(rig.store());
+    let first = rig.prepare(vec![agent("a", &p, &[])], vec![], FlowSettings::default());
+    rig.store().interrupt_runs().unwrap();
+
+    // A start on another connection commits its queued run after the command was sent and
+    // before the engine opens its transaction, which is when the engine reads the clock.
+    let other = Store::open(&db).unwrap();
+    let mut queued = other.run(&first).unwrap();
+    queued.id = "run-started-elsewhere".into();
+    queued.status = RunStatus::Queued;
+    rig.fake
+        .on_seconds
+        .lock()
+        .unwrap()
+        .replace(Box::new(move || {
+            other.save_run(&queued).unwrap();
+        }));
+    rig.engine
+        .handle(Msg::Command(Command::Resume(first.clone())));
+    assert_eq!(rig.failure(), Some("run_active"));
+    assert_eq!(rig.run(&first).status, RunStatus::Interrupted);
+    assert_eq!(rig.fake.launched(), Vec::<String>::new());
+    drop(workspace);
+}
+
+#[test]
+fn shutdown_does_not_wait_for_ever_on_worktree_removal() {
+    let mut rig = Rig::new();
+    let id = gated(&mut rig, None);
+    rig.engine.remove_wait = Duration::from_millis(50);
+    rig.fake.vcs.remove_hold.store(true, Ordering::SeqCst);
+    let started = Instant::now();
+    rig.engine.handle(Msg::Command(Command::Shutdown));
+    // Git is busy and the removal is still held, and the engine has still let go.
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert_eq!(rig.run(&id).status, RunStatus::Interrupted);
+    rig.fake.vcs.remove_hold.store(false, Ordering::SeqCst);
+}
+
+#[test]
+fn shutdown_gives_stopped_agents_a_moment_to_end_before_it_removes_worktrees() {
+    let mut rig = Rig::new();
+    let p = worker(rig.store());
+    rig.fake.script("a", vec![Step::Hang]);
+    let id = rig.prepare(vec![agent("a", &p, &[])], vec![], FlowSettings::default());
+    rig.engine.handle(Msg::Command(Command::Begin(id.clone())));
+    rig.until(|rig| rig.fake.started() == 1);
+    rig.engine.stop_grace = Duration::from_secs(5);
+    rig.engine.shutdown_waiting(Some(&rig.inbox));
+    // The agent saw the stop and ended before the engine went on to remove its worktrees.
+    assert_eq!(rig.fake.running.load(Ordering::SeqCst), 0);
+    assert_eq!(rig.run(&id).status, RunStatus::Interrupted);
+    assert_eq!(rig.fake.vcs.removed(), vec![id]);
+}
+
+#[test]
+fn an_agent_that_will_not_stop_does_not_hold_the_shutdown_for_ever() {
+    let mut rig = Rig::new();
+    let p = worker(rig.store());
+    rig.fake.script("a", vec![Step::Stuck]);
+    let id = rig.prepare(vec![agent("a", &p, &[])], vec![], FlowSettings::default());
+    rig.engine.handle(Msg::Command(Command::Begin(id.clone())));
+    rig.until(|rig| rig.fake.started() == 1);
+    rig.engine.stop_grace = Duration::from_millis(50);
+    let started = Instant::now();
+    rig.engine.shutdown_waiting(Some(&rig.inbox));
+    assert!(started.elapsed() < Duration::from_secs(5));
+    // Its worktrees are asked for anyway, and whatever stays is swept at the next open.
+    assert_eq!(rig.run(&id).status, RunStatus::Interrupted);
+    assert_eq!(rig.fake.vcs.removed(), vec![id]);
+    rig.fake.release.store(true, Ordering::SeqCst);
 }

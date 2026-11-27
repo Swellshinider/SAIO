@@ -1,8 +1,9 @@
 <h1 align="center">Super AI Orchestrator (SAIO)</h1>
 
 SAIO is a local AI workflow tool for solo developers. Open a project folder in a native
-window, keep its tasks, and configure its agents, workflows, providers and limits. Agents
-do not run yet.
+window, keep its tasks, configure its agents, workflows, providers and limits, and run a
+workflow on a task with the Claude Code or Codex client you already use. Each agent works in
+its own Git worktree, and a run ends on a local branch.
 
 <p align="center">
   <b>English</b> | <a href="README.pt-BR.md">Português (Brasil)</a> | <a href="README.es.md">Español</a>
@@ -12,7 +13,9 @@ do not run yet.
 
 ### Requirements
 
-[Rust](https://rustup.rs/) stable and a platform with a graphics driver that wgpu supports.
+[Rust](https://rustup.rs/) stable and a platform with a graphics driver that wgpu supports. To run
+workflows you also need `git` on your PATH, the `claude` or `codex` client signed in, and `gh` to
+open pull requests.
 
 ### Installation
 
@@ -36,11 +39,17 @@ remove it. SAIO also keeps a small per-user file with your recent projects and l
 Run `saio` inside a project folder, or `saio <path>` for another one. The first time, SAIO asks
 to create the project and can copy selected settings from a project you opened before. After
 that you can manage tasks on a board, and under Settings the agents, workflows, providers
-and limits. Each folder opens in its own window, so several projects can be open at once.
-Project data stays in `<project>/.saio/`, which is ignored by Git.
+and limits. The Runs tab starts a workflow on a task, shows its steps, logs, cost and
+approvals, and lets you approve, reject, cancel, resume, retry or skip. Each folder opens in
+its own window, so several projects can be open at once. Project data stays in
+`<project>/.saio/`, which is ignored by Git.
 
-Testing a provider only checks that its command-line client is installed. SAIO makes no provider
-calls. [Architecture decision](docs/adr/0008-native-rust-desktop-app.md)
+A run starts the client you chose, with the permissions of the agent's profile, and nothing is
+pushed or opened as a pull request without your approval. SAIO itself makes no provider calls, and
+testing a provider only checks that its client is installed. The [workflow runner](docs/agents/runner.md)
+and the [security model](docs/security.md) have the details, and the
+[development guide](docs/development.md#try-a-run-by-hand) shows how to try a run.
+[Architecture decision](docs/adr/0008-native-rust-desktop-app.md)
 
 ## Development
 
@@ -59,7 +68,7 @@ and the documentation relevant to your change before editing the project.
 - [Local development](docs/development.md)
 - [Architecture decisions](docs/adr/README.md)
 - [Agent specifications](docs/agents/specification.md)
-- [Workflow runner](docs/agents/runner.md), specified and not built yet
+- [Workflow runner](docs/agents/runner.md)
 
 ## Project policies
 

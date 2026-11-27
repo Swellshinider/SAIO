@@ -10,7 +10,8 @@ another project and keep several projects open at once, each in its own process.
 
 A native Rust desktop app. `saio [path]` opens a project folder, stores its data in
 `.saio/`, and lets the developer manage tasks, agent profiles, workflow definitions,
-providers, budget and tool policy. Agents do not run yet. The
+providers, budget and tool policy, and run a workflow on a task with Claude Code or Codex.
+Workflows with dynamic nodes do not run yet. The
 [desktop app specification](desktop-app.md) defines behavior and acceptance criteria.
 
 ## Accepted decisions
@@ -33,11 +34,13 @@ See the [architecture](../architecture.md), [security model](../security.md) and
 | Specification | Status |
 | --- | --- |
 | [Desktop app](desktop-app.md) | Current |
-| [Workflow runner](runner.md) | Specified, built in phases |
+| [Workflow runner](runner.md) | Phases 1 to 5 built (the Runs screen). Phase 6, dynamic nodes, is specified |
 | [Team platform contracts](contracts.md) | Historical |
 
 ## Open questions
 
 - Which first real workflow to ship as a template.
+- Dynamic nodes and spawn policies (phase 6 of the runner), which today are refused at start.
+- Whether the cost of each step, not only the run's total, should be recorded and shown.
 - Container isolation as an option beside the client sandbox.
 - Packaging and installation beyond `cargo install --path .`.

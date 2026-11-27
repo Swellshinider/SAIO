@@ -7,11 +7,11 @@ they already use (Claude Code and Codex). Every agent works in its own Git workt
 the permissions of its profile. A run ends on a local branch, and the operator decides what
 leaves the machine.
 
-This specification is written ahead of the code. It is delivered in phases, and a phase
-that is not merged yet is not behavior of the app. Until phase 5 merges, the app does not
-run agents. The engine, the Git layer and the client adapters of phases 2 to 4 exist as
-`src/run/` and are covered by tests (with a fake client, never a provider), but no screen
-starts them and the app does not construct the real backend yet.
+This specification was written ahead of the code and is delivered in phases. A phase that
+is not merged yet is not behavior of the app. The engine, the Git layer and the client
+adapters of phases 2 to 4 live in `src/run/` and are covered by tests (with a fake client,
+never a provider), and the Runs screen of phase 5 starts and follows runs on the real
+backend. Only the dynamic nodes of phase 6 are missing.
 
 | Phase | Delivers | State |
 | --- | --- | --- |
@@ -19,7 +19,7 @@ starts them and the app does not construct the real backend yet.
 | 2 | Run storage and the engine, tested with a fake agent. | Delivered |
 | 3 | Worktrees, commits, integration, drift, the source control step and remote reconciliation, on real Git. | Delivered |
 | 4 | The Claude Code and Codex adapters, the report formats, redacted logs and the real backend. | Delivered |
-| 5 | The Runs screen. Runs become usable end to end. | Planned |
+| 5 | The Runs screen. Runs become usable end to end. | Delivered |
 | 6 | Dynamic nodes and spawn policies. | Planned |
 
 ## Starting a run
@@ -85,7 +85,8 @@ Each node has its own status: `pending`, `ready`, `running`, `awaiting_approval`
 
 ## Nodes
 
-Phases 2 to 5 run the static kinds. Phase 6 adds the dynamic ones.
+Phases 2 to 5 run the static kinds. Phase 6 adds the dynamic ones, which the Runs screen
+does not offer to start until then.
 
 | Kind | Behavior |
 | --- | --- |
@@ -494,8 +495,8 @@ with the settings a repository could use to run code overridden.
 [Security](../security.md#git-and-gh) lists the processes, exactly what is read and
 overridden, and what remains exposed. All of this work runs on worker threads, never
 inside the engine's transaction. `prepare` is the exception: it asks Git before it opens
-its transaction, on the caller's thread, for up to a minute per question, so the Runs
-screen (phase 5) must call it off the UI thread.
+its transaction, on the caller's thread, for up to a minute per question. The app never
+calls it on the UI thread: [`Runner::start`](#starting-from-the-app) does it on a worker.
 
 Failures carry codes on the node and in the event trail: `worktree_failed`, `commit_failed`,
 `merge_conflict`, `git_failed`, `remote_failed`, `push_failed` and `pr_failed`. Starting a
@@ -508,16 +509,24 @@ details are codes.
 ## Recovery
 
 On opening a project, a run left `queued`, `running` or `awaiting_approval` becomes
-`interrupted`, and the agents that were running are gone. Open approvals are withdrawn, so
+`interrupted`, and the agents that were running are gone. A run record this version cannot read
+(damaged, or written by a newer SAIO) is left as it is, so the project still opens. Open approvals are withdrawn, so
 resuming asks again, a budget hold included. Nodes that did not finish start over but keep
 the retries they used. Only one run can be active, so a run cannot resume while another is.
 Resume re-runs the nodes that did not finish, in
 fresh worktrees from the recorded base (a worktree left over from the interrupted attempt is
 replaced), and keeps finished nodes, their reports and their branches. A node
 with an external effect (push, pull request) is reconciled first, as described in
-[Git](#git). Closing the window with an active run asks for confirmation, then stops the
-agents, removes the run's worktrees and marks the run `interrupted`. A crash cannot remove
-them, so they stay until the run is resumed and ends, or is cancelled.
+[Git](#git). Closing the window with an active run asks for confirmation (Stay, or Stop the
+run and quit), then stops the agents, gives them up to 3 seconds to end (a client whose working
+folder is a worktree holds it, so removing it first can fail), marks the run `interrupted` and
+removes the run's worktrees, waiting up to 5 seconds for that (Git may be busy, and a job holds
+Git's gate for as long as one `git worktree add` takes). Whatever was left is not lost: **every
+time a project is opened, the engine removes the worktrees of every run that is `interrupted`**,
+on a thread, skipping a run that resumes meanwhile. A crash, a stuck client or a busy Git
+therefore leave worktrees only until the next open, or until the run is resumed (which replaces
+them) or cancelled. The branches always stay. A start that was still preparing when the app
+closed leaves its run `queued` at worst, and the next open makes it `interrupted` like any other.
 
 ## Denied commands
 
@@ -563,10 +572,105 @@ existing links rule. A link at either is refused.
 
 ## Screens
 
-A Runs screen lists the project's runs and starts a new one from a task and a workflow. The
-task editor has a Run button. A run opens to its nodes (status, attempts, cost), the end of
-the live log, pending approvals with approve and reject, and the cancel and resume actions.
-Every string exists in the three catalogs.
+### Starting from the app
+
+The app owns one `Runner` per open project, built on `RealBackend` for the project folder.
+The backend is handed in when the app is made, so tests build the app on a fake and no test
+starts a client. Dropping the runner (closing the app, or choosing Stop the run and quit)
+shuts the engine down: agents are stopped, the run is marked `interrupted` and its worktrees
+removed (see [Recovery](#recovery) for what is bounded). The runner sends its notices through a
+small forwarding thread, so the app can install a wake-up (`Runner::on_notice`) that repaints the
+window whenever one is sent. The result of Resume, Retry or Approve therefore shows at once, even
+when no run is live and no frame was coming.
+
+`Runner::start(task, workflow)` returns at once. A worker thread opens its own `Store`
+connection, calls `prepare` with the real `Vcs` (which may wait on Git for up to a minute)
+and, on success, sends `Command::Begin` and a `Notice::Changed`. A refusal arrives as a
+`Notice::Failed` carrying its code. While a start prepares, `Runner::starting()` is true,
+the screens show it and a second start is refused with `run_active`. A run that `prepare`
+made is `queued` and already counts as active, so the project stays busy between the worker
+and the engine. A start that panics reports `invalid_state` and clears its flag, and one that
+finishes after the runner began to drop marks its run `interrupted` instead of beginning it. The
+engine also checks inside its own transaction, when it resumes a run, that no other run is
+active, because a start on another connection may have committed a queued run since the command
+was sent.
+
+### The Runs screen
+
+A top-level tab, after Tasks.
+
+- **Start a run.** Pick a task (any that is not done) and a workflow, and start. Only
+  workflows that can start are listed: no validation errors, and only steps that run in this
+  phase. The count of the others is shown. When a start cannot happen the form says why (no
+  runner, a run already active or starting, nothing to pick). The lists are read again every
+  time the tab is entered, because tasks, workflows, agents and providers change under the
+  other tabs, and the choice is checked again at the click: a task or workflow that is gone,
+  a done task or a workflow that no longer validates is refused with its own message and
+  nothing is started. A refusal from `prepare` or the engine is a toast and stays on the
+  screen until dismissed.
+- **History.** The project's runs, newest first: task title, status, workflow, cost and start
+  time. A project without runs shows an empty state. Only the newest 50 runs are read, with
+  "Show older runs" to read 50 more, and the list draws only the rows in view. A run older
+  than the window can still be shown by its id. A run record that cannot be read is left out
+  and counted in one standing notice, never a toast per frame; a read that fails outright is
+  said once and tried again every few seconds. The project's active run is found with an SQL
+  filter on the status, so listing does not depend on how many runs there are.
+- **A run.** Its header (task, workflow, status, the cause of a failure, start and end, the
+  run branch and the base commit), the actions, the pending approvals, the totals, the steps,
+  the log and the event trail, newest event first.
+  - *Actions.* Cancel (it asks first) while the run is active or interrupted, and Resume on
+    an interrupted run (disabled while another run is active). On a blocked step of a run
+    that is running or waiting: Retry, and Skip only where the step's failure action is
+    `await_decision`, as the engine accepts. Approve and Reject for a pending approval of a
+    run that is running or waiting. The engine checks every command again, so a stale click
+    comes back as an error, never as a wrong state.
+  - *Approvals.* What is asked (start a step, an approval gate, continue past the budget,
+    push, open a pull request), the step, the branch and the expiry.
+  - *Totals.* Cost, tokens, agent runs and runtime against the run's limits (the cost limit is
+    the lower of the project's and the flow's). The cost of a single step is not stored, so
+    only the run's total is shown. A note says when an agent uses a client that does not
+    report its cost, which is then limited by runs and runtime only.
+  - *Steps.* A table with the step, its kind, status, retries used (and allowed, when the
+    failure action is retry), finished and total instances, the failure code and the actions.
+    Choosing a step shows its log. Without a choice the log is that of the step that is
+    running, else one that needs attention.
+  - *Log.* The end of the redacted `.saio/runs/<run>/<step>-<instance>-<round>.jsonl`: at
+    most 64 KiB and 200 lines of it, each cut at 2000 characters and shown as plain text.
+    Terminal escape sequences (CSI and OSC) are dropped, control characters and the line and
+    paragraph separators become spaces, and invisible format characters (zero-width, the
+    bidirectional controls, the byte order mark) are dropped so they cannot hide or reorder text. A line still being written is left out, invalid UTF-8 is
+    replaced, and a link is never followed (the run folder, its parents and the file are
+    checked, and the names must be plain). With several instances or starts, a chooser picks
+    one, the latest by default.
+  - *Event trail.* Time, actor, event, step and detail. Kinds, actors, approval actions and
+    codes are translated, and a code this version does not know is shown as it is.
+- **Freshness.** The screen reads the store when the runner announces a change, when the tab
+  is entered, and about once a second while a run is live, never every frame. The shell takes
+  the runner's notices in eframe's `logic` hook, which also runs while the window is minimized
+  or hidden: it refreshes the screens, toasts a failure translated as `error.<code>`, and keeps
+  frames coming (every 500 ms while a run is live, every 100 ms while a start prepares). A
+  pending "Cancel this run?" and a chosen log belong to the run on screen and are cleared when
+  another run takes its place, and a start that was refused no longer waits to open a run.
+- **Keyboard and meaning.** Rows, buttons and the step names take focus and act on Enter or
+  Space. Every state is a word as well as a color.
+
+The task editor has a Run button. It starts a run of the chosen workflow (a chooser when
+several can start) on that task and opens the Runs screen. It is disabled, with the reason
+next to it, when no workflow can start, a run is active or starting, the task is done, or
+there is no runner. The task board refreshes when a run changes, because the engine moves
+the task to In progress or Blocked.
+
+**Closing the window.** With a run active, or a start preparing, the close request is held
+back (also a second one while the question is open, and one that arrives while the window is
+minimized, because the guard lives in `logic`) and a dialog asks: Stay, or Stop the run and quit.
+Escape stays. If the store cannot say whether a run is active, the guard asks anyway. Stopping
+shuts the runner down on its own thread while the dialog shows "Stopping the run", so the
+window never freezes on Git, and the window closes when that is done. The run is `interrupted`,
+ready to resume the next time the project opens. If the run ends while the question is open,
+the window closes. With no run active it closes at once.
+
+Every string exists in the three catalogs (the `runs` area), and a test checks the source
+for every failure code the run module can emit, so a new code cannot ship without a label.
 
 ## Errors
 
@@ -579,7 +683,8 @@ Node failures and blocks carry codes too, such as `timeout`, `cancelled`, `inval
 `client_failed`, `client_missing`, `client_unsafe`, `limit_exceeded`, `log_failed`,
 `command_unsupported`, `command_missing`, `tests_failed`,
 `command_denied`, `approval_rejected`, `rework_exhausted` and `changes_requested`. They are
-stored on the node and in the event trail, never as prose.
+stored on the node and in the event trail, never as prose, and the Runs screen translates
+each one as `runs.code.<code>`, showing a code it does not know as it is.
 
 ## Acceptance criteria
 
