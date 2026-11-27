@@ -8,7 +8,8 @@ use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use crate::providers::kill_tree;
@@ -171,10 +172,18 @@ pub fn run(spec: &Spec, mut on_chunk: impl FnMut(&[u8]) + Send + 'static) -> Ran
         });
     }
     let (done, finished) = mpsc::channel();
+    // When the reader began to wait for more (milliseconds since `clock`, plus one), or 0 while
+    // it is busy. A reader that waits and gets nothing has read all that was written.
+    let clock = Instant::now();
+    let waiting = Arc::new(AtomicU64::new(0));
+    let marker = waiting.clone();
     std::thread::spawn(move || {
         let mut buffer = [0u8; 16 * 1024];
         loop {
-            match reader.read(&mut buffer) {
+            marker.store(clock.elapsed().as_millis() as u64 + 1, Ordering::SeqCst);
+            let read = reader.read(&mut buffer);
+            marker.store(0, Ordering::SeqCst);
+            match read {
                 Ok(0) => break,
                 Ok(n) => on_chunk(&buffer[..n]),
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
@@ -211,7 +220,28 @@ pub fn run(spec: &Spec, mut on_chunk: impl FnMut(&[u8]) + Send + 'static) -> Ran
         // Stopped by force: what is left in the pipe is read, briefly.
         _ => Duration::from_secs(2),
     };
-    let drained = finished.recv_timeout(wait).is_ok();
+    // The end of the output is the pipe closing, but another process can hold its write end
+    // (one that started at the same moment, on Windows, inherited it). So a reader that has
+    // waited for more without getting any, for this long, has read everything there was.
+    let idle = match end {
+        End::Exit(_) => Duration::from_secs(1),
+        _ => Duration::from_millis(500),
+    };
+    let limit = Instant::now() + wait;
+    let drained = loop {
+        match finished.recv_timeout(Duration::from_millis(25)) {
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            _ => break true,
+        }
+        let since = waiting.load(Ordering::SeqCst);
+        let now = clock.elapsed().as_millis() as u64 + 1;
+        if since != 0 && now.saturating_sub(since) >= idle.as_millis() as u64 {
+            break true;
+        }
+        if Instant::now() >= limit {
+            break false;
+        }
+    };
     Ran { end, drained }
 }
 

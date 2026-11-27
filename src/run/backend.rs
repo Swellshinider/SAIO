@@ -15,11 +15,12 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use super::agent::{self, Client, Paths, Stream};
+use super::engine::is_denied;
 use super::git::{Git, is_safe_name, one_line};
 use super::process::{self, End, Program, Spec, normal};
-use super::redact::Redactor;
+use super::redact::{Redactor, Scrub};
 use super::report::{CommandResult, MAX_REPORT_BYTES, TestReport};
-use super::{AgentJob, AgentResult, Backend, Failure, TestJob, TestResult, Vcs};
+use super::{AgentFailure, AgentJob, AgentResult, Backend, Failure, TestJob, TestResult, Vcs};
 
 /// What a client or a test command inherits from SAIO, and nothing else:
 /// the system and temporary folders, the home and `XDG_*` variables a program
@@ -56,8 +57,6 @@ const INHERIT: &[&str] = &[
     "XDG_CACHE_HOME",
     "XDG_DATA_HOME",
     "XDG_STATE_HOME",
-    "XDG_RUNTIME_DIR",
-    "DBUS_SESSION_BUS_ADDRESS",
     "LANG",
     "LC_ALL",
     "LC_CTYPE",
@@ -77,6 +76,10 @@ const INHERIT: &[&str] = &[
 
 /// Where a client keeps its own sign-in and settings, and where Claude Code
 /// finds a Git Bash on Windows.
+/// What only a client gets: the session bus and the runtime folder, where a keyring holds its
+/// sign-in. A test command has no use for either.
+const INHERIT_CLIENT: &[&str] = &["XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"];
+
 const INHERIT_CLAUDE: &[&str] = &["CLAUDE_CONFIG_DIR", "CLAUDE_CODE_GIT_BASH_PATH"];
 const INHERIT_CODEX: &[&str] = &["CODEX_HOME"];
 
@@ -148,8 +151,8 @@ fn child_env(
     client: Option<Client>,
 ) -> Vec<(OsString, OsString)> {
     let extra: &[&str] = match client {
-        Some(Client::ClaudeCode) => INHERIT_CLAUDE,
-        Some(Client::Codex) => INHERIT_CODEX,
+        Some(Client::ClaudeCode) => &[INHERIT_CLIENT, INHERIT_CLAUDE].concat(),
+        Some(Client::Codex) => &[INHERIT_CLIENT, INHERIT_CODEX].concat(),
         None => &[],
     };
     let mut env = process::inherit(&[INHERIT, extra].concat(), lookup);
@@ -180,6 +183,26 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 // ---- The files of a run ---------------------------------------------------------------
+
+/// A folder, and not a link to one.
+fn real_dir(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
+}
+
+/// Makes the folder if it is missing. Two agents of a run start together and both make
+/// it, so one that already exists is fine, as long as it is a folder and not a link.
+fn ensure_dir(path: &Path) -> Result<(), Failure> {
+    match fs::create_dir(path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+        Err(_) => return Err("log_failed"),
+    }
+    if real_dir(path) {
+        Ok(())
+    } else {
+        Err("log_failed")
+    }
+}
 
 /// `.saio/runs/<run>/`, where a run's logs and the files its clients read live.
 struct RunFiles {
@@ -212,15 +235,11 @@ impl RunFiles {
         }
         let runs = saio.join("runs");
         let dir = runs.join(&job.run_id);
-        for folder in [&saio, &runs, &dir] {
-            match fs::symlink_metadata(folder) {
-                Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => {
-                    return Err("log_failed");
-                }
-                Ok(_) => {}
-                Err(_) if folder != &saio => fs::create_dir(folder).map_err(|_| "log_failed")?,
-                Err(_) => return Err("log_failed"),
-            }
+        if !real_dir(&saio) {
+            return Err("log_failed");
+        }
+        for folder in [&runs, &dir] {
+            ensure_dir(folder)?;
         }
         Ok(Self {
             dir,
@@ -280,20 +299,20 @@ impl Backend for RealBackend {
         &self.git
     }
 
-    fn run_agent(&self, job: &AgentJob) -> Result<AgentResult, Failure> {
+    fn run_agent(&self, job: &AgentJob) -> Result<AgentResult, AgentFailure> {
         let profile = &job.profile;
         let client =
             Client::for_provider(&profile.model_policy.provider).ok_or("client_missing")?;
         // A reviewer's verdict gates the run, so it has to be one SAIO can read.
         if agent::needs_review_report(profile) {
-            return Err("invalid_report");
+            return Err("invalid_report".into());
         }
         let controls = agent::controls(client, profile, &job.policy)
             .map_err(|_| "permission_not_enforceable")?;
         let program =
             process::find_program(&self.dirs(), client.program()).ok_or("client_missing")?;
         if program.shim && !shim_path_safe(&program.path) {
-            return Err("client_unsafe");
+            return Err("client_unsafe".into());
         }
         let files = RunFiles::new(&self.root, job)?;
         let (settings, schema) = (
@@ -314,7 +333,7 @@ impl Backend for RealBackend {
         )?;
         // A shim goes through `cmd.exe`: only plain arguments, or nothing runs.
         if program.shim && !plan.args.iter().all(|arg| agent::shim_safe(arg)) {
-            return Err("client_unsafe");
+            return Err("client_unsafe".into());
         }
         if let Some(text) = &plan.settings {
             files.write("claude.json", text)?;
@@ -327,6 +346,7 @@ impl Backend for RealBackend {
         let env = self.env(Some(client));
         let redactor = Arc::new(Redactor::new(secret_values(&env)));
         let over_limit = Arc::new(AtomicBool::new(false));
+        let mismatch = Arc::new(AtomicBool::new(false));
         let limits = (profile.limits.max_turns, profile.limits.max_tool_calls);
         let stream = Arc::new(Mutex::new(Stream::new(
             client,
@@ -334,6 +354,7 @@ impl Backend for RealBackend {
             Some(log),
             limits,
             over_limit.clone(),
+            (plan.expect.clone(), mismatch.clone()),
         )));
         let args: Vec<OsString> = plan.args.iter().map(OsString::from).collect();
         let cancel = job.cancel.clone();
@@ -342,6 +363,8 @@ impl Backend for RealBackend {
                 Some("cancelled")
             } else if over_limit.load(Ordering::SeqCst) {
                 Some("limit_exceeded")
+            } else if mismatch.load(Ordering::SeqCst) {
+                Some("client_mismatch")
             } else {
                 None
             }
@@ -372,8 +395,22 @@ impl Backend for RealBackend {
             .iter()
             .map(|text| parse_command(text, &dirs))
             .collect::<Result<Vec<_>, _>>()?;
+        // The policy is applied to what will run: the file found on the PATH, whatever
+        // case or `.cmd` the text spelled it with.
+        for (_, program, args) in &commands {
+            let name = program
+                .path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy();
+            let words = args.iter().map(|a| a.to_string_lossy());
+            let effective = std::iter::once(name).chain(words).collect::<Vec<_>>();
+            if is_denied(&effective.join(" "), &job.denied_commands) {
+                return Err("command_denied");
+            }
+        }
         let env = self.env(None);
-        let redactor = Redactor::new(secret_values(&env));
+        let redactor = Arc::new(Redactor::new(secret_values(&env)));
         let started = Instant::now();
         let total = Duration::from_secs(job.timeout_seconds.into());
         let cancel = job.cancel.clone();
@@ -385,8 +422,9 @@ impl Backend for RealBackend {
                 .checked_sub(started.elapsed())
                 .filter(|left| !left.is_zero())
                 .ok_or("timeout")?;
-            let tail = Arc::new(Mutex::new(Vec::<u8>::new()));
+            let tail = Arc::new(Mutex::new(Tail::default()));
             let sink = tail.clone();
+            let scrubber = redactor.clone();
             let spec = Spec {
                 program: &program.path,
                 args,
@@ -398,27 +436,17 @@ impl Backend for RealBackend {
                 drain: Some(DRAIN),
                 stop: &stop,
             };
-            let ran = process::run(&spec, move |chunk| {
-                let mut kept = lock(&sink);
-                kept.extend_from_slice(chunk);
-                // Only the end is wanted, and a command may print for a long time.
-                if kept.len() > 2 * EXCERPT {
-                    let extra = kept.len() - EXCERPT;
-                    kept.drain(..extra);
-                }
-            });
+            let ran = process::run(&spec, move |chunk| lock(&sink).feed(&scrubber, chunk));
             let code = match ran.end {
                 End::Exit(code) => code,
                 End::Timeout => return Err("timeout"),
                 End::Stopped(reason) => return Err(reason),
                 End::NotStarted => return Err("command_missing"),
             };
-            let bytes = std::mem::take(&mut *lock(&tail));
-            let from = bytes.len().saturating_sub(EXCERPT);
-            let output = redactor.text(&String::from_utf8_lossy(&bytes[from..]));
+            let output = lock(&tail).finish(&redactor);
             let passed = code == Some(0);
             results.push(CommandResult {
-                command: redactor.text(&one_line(text, COMMAND_TEXT)),
+                command: one_line(&redactor.text(text), COMMAND_TEXT),
                 exit_code: code,
                 passed,
                 output,
@@ -429,6 +457,63 @@ impl Backend for RealBackend {
             }
         }
         Ok(finish(results, 0))
+    }
+}
+
+/// The end of a command's output. Every line is redacted as it comes, and only whole lines
+/// are dropped from the front, so what is kept is never the cut-off tail of a secret.
+#[derive(Default)]
+struct Tail {
+    lines: agent::Lines,
+    scrub: Scrub,
+    kept: std::collections::VecDeque<String>,
+    bytes: usize,
+}
+
+impl Tail {
+    fn feed(&mut self, redactor: &Redactor, chunk: &[u8]) {
+        let mut seen: Vec<String> = Vec::new();
+        self.lines.feed(chunk, &mut |bytes, _| {
+            seen.push(String::from_utf8_lossy(bytes).into_owned())
+        });
+        for text in seen {
+            self.keep(redactor, &text);
+        }
+    }
+
+    fn keep(&mut self, redactor: &Redactor, text: &str) {
+        let line = self.scrub.line(redactor, text);
+        self.bytes += line.len() + 1;
+        self.kept.push_back(line);
+        while self.bytes > 2 * EXCERPT && self.kept.len() > 1 {
+            if let Some(old) = self.kept.pop_front() {
+                self.bytes -= old.len() + 1;
+            }
+        }
+    }
+
+    /// What was kept, with the last line that had no line break, and at most `EXCERPT` bytes of it.
+    fn finish(&mut self, redactor: &Redactor) -> String {
+        let mut last: Vec<String> = Vec::new();
+        self.lines
+            .finish(&mut |bytes, _| last.push(String::from_utf8_lossy(bytes).into_owned()));
+        for text in last {
+            self.keep(redactor, &text);
+        }
+        let text = self
+            .kept
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(
+                "
+",
+            );
+        let mut from = text.len().saturating_sub(EXCERPT);
+        while !text.is_char_boundary(from) {
+            from += 1;
+        }
+        text[from..].to_owned()
     }
 }
 

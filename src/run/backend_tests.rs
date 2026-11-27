@@ -69,6 +69,55 @@ fn main() {
                 let cwd = std::env::current_dir().unwrap();
                 std::fs::write(dir.join(format!("cwd-{n}.txt")), cwd.to_string_lossy().as_bytes()).unwrap();
             }
+            "init" => {
+                // What Claude Code says first: its mode from the settings file it was
+                // pointed at, its tools from `--tools`, and its MCP servers.
+                let after = |flag: &str| {
+                    let at = args.iter().position(|a| a == flag)?;
+                    args.get(at + 1).cloned()
+                };
+                let mut tools: Vec<String> = after("--tools")
+                    .unwrap_or_default()
+                    .split(',')
+                    .map(str::to_owned)
+                    .collect();
+                let mut mode = "default".to_owned();
+                if let Some(file) = after("--settings") {
+                    // A file that was just written can be held for a moment by a scanner.
+                    let mut text = String::new();
+                    for _ in 0..100 {
+                        match std::fs::read_to_string(&file) {
+                            Ok(read) => {
+                                text = read;
+                                break;
+                            }
+                            Err(_) => std::thread::sleep(std::time::Duration::from_millis(50)),
+                        }
+                    }
+                    if let Some(at) = text.find("\"defaultMode\":\"") {
+                        let tail = &text[at + 15..];
+                        mode = tail[..tail.find('"').unwrap()].to_owned();
+                    }
+                }
+                let mut mcp = "[]";
+                for option in rest.split_whitespace() {
+                    if let Some(extra) = option.strip_prefix("tool=") {
+                        tools.push(extra.to_owned());
+                    } else if let Some(forced) = option.strip_prefix("mode=") {
+                        mode = forced.to_owned();
+                    } else if option == "mcp" {
+                        mcp = "[{\"name\":\"x\"}]";
+                    }
+                }
+                let tools: Vec<String> = tools.iter().map(|t| format!("\"{t}\"")).collect();
+                writeln!(
+                    out,
+                    "{{\"type\":\"system\",\"subtype\":\"init\",\"tools\":[{}],\"permissionMode\":\"{mode}\",\"mcp_servers\":{mcp}}}",
+                    tools.join(",")
+                )
+                .unwrap();
+                out.flush().unwrap();
+            }
             "say" => {
                 writeln!(out, "{rest}").unwrap();
                 out.flush().unwrap();
@@ -100,6 +149,15 @@ fn main() {
                 let (file, text) = rest.split_once(' ').unwrap_or((rest, ""));
                 std::fs::write(file, text).unwrap();
             }
+            "holder" => {
+                // A process that outlives it and keeps its output open.
+                let child = std::process::Command::new(&exe)
+                    .arg("__sleep")
+                    .stdin(Stdio::null())
+                    .spawn()
+                    .unwrap();
+                std::fs::write(dir.join("holder.pid"), child.id().to_string()).unwrap();
+            }
             "child" => {
                 let child = std::process::Command::new(&exe)
                     .arg("__sleep")
@@ -121,15 +179,21 @@ fn main() {
 }
 "#;
 
-/// The fake client, compiled once and kept in a folder named for its source, so
-/// every test process (and every later run) shares it.
+/// The fake client, compiled once and kept in a folder named for its source, so every test
+/// process (and every later run) shares it. The folder is beside the test binary, in the
+/// build's own `target` folder, and not in a temporary folder that other accounts can write
+/// to and plant a program in.
 fn fake_exe() -> &'static Path {
     static EXE: OnceLock<PathBuf> = OnceLock::new();
     EXE.get_or_init(|| {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         FAKE.hash(&mut hasher);
-        let dir = std::env::temp_dir().join(format!("saio-fake-client-{:x}", hasher.finish()));
+        let beside = std::env::current_exe().expect("the test binary has a path");
+        let dir = beside
+            .parent()
+            .expect("and a folder")
+            .join(format!("saio-fake-client-{:x}", hasher.finish()));
         let name = if cfg!(windows) { "fake.exe" } else { "fake" };
         let exe = dir.join(name);
         if exe.is_file() {
@@ -167,9 +231,22 @@ fn fake_exe() -> &'static Path {
 /// another test forks in between, and a link writes nothing.
 fn put_fake(to: &Path) {
     // A scanner can hold a new file for a moment, so this tries again for a while.
-    eventually("the fake client is in place", || {
-        fs::hard_link(fake_exe(), to).is_ok() || fs::copy(fake_exe(), to).is_ok()
-    });
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let linked = fs::hard_link(fake_exe(), to);
+        if linked.is_ok() && to.is_file() {
+            return;
+        }
+        let copied = fs::copy(fake_exe(), to);
+        if copied.is_ok() && to.is_file() {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no fake client at {to:?}: link {linked:?}, copy {copied:?}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 /// A project, a PATH folder holding the fake client, and the backend over them.
@@ -203,7 +280,8 @@ impl Fx {
     }
 
     fn claude(scenario: &str) -> Self {
-        Self::new("claude", scenario)
+        // Claude Code starts with an init event, which the backend checks.
+        Self::new("claude", &format!("init\n{scenario}"))
     }
 
     fn job(&self, profile: AgentProfile) -> AgentJob {
@@ -270,7 +348,12 @@ fn worker_report(summary: &str) -> String {
 }
 
 fn review_report(verdict: &str) -> String {
-    json!({"version": "ReviewReport.v1", "verdict": verdict, "findings": []}).to_string()
+    let findings = if verdict == "approved" {
+        json!([])
+    } else {
+        json!([{"path": "a.txt", "message": "FINDING-CANARY-1"}])
+    };
+    json!({"version": "ReviewReport.v1", "verdict": verdict, "findings": findings}).to_string()
 }
 
 /// A Claude Code `result` event.
@@ -293,7 +376,7 @@ fn codex_result(text: &str) -> String {
 }
 
 fn eventually(what: &str, done: impl Fn() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(60);
+    let deadline = Instant::now() + Duration::from_secs(180);
     while !done() {
         assert!(Instant::now() < deadline, "never held: {what}");
         std::thread::sleep(Duration::from_millis(20));
@@ -332,7 +415,7 @@ fn pid_alive(pid: u32) -> bool {
 fn a_client_runs_in_the_worktree_and_the_prompt_is_on_stdin_only() {
     let report = worker_report("Did it");
     let fx = Fx::claude(&format!(
-        "stdin\nargv\ncwd\nsay {{\"type\":\"system\",\"subtype\":\"init\"}}\n{}\nexit 0",
+        "stdin\nargv\ncwd\nsay {{\"type\":\"system\",\"subtype\":\"notice\"}}\n{}\nexit 0",
         claude_result(&report)
     ));
     let mut profile = with_schema("WorkerReport.v1");
@@ -356,7 +439,7 @@ fn a_client_runs_in_the_worktree_and_the_prompt_is_on_stdin_only() {
     assert!(stored.contains("Did it") && !stored.contains('\n'));
     // The log has what the client printed, one JSON value per line.
     let log = fx.log();
-    assert_eq!(log.lines().count(), 2, "{log}");
+    assert_eq!(log.lines().count(), 3, "{log}");
     assert!(
         log.lines()
             .all(|l| serde_json::from_str::<serde_json::Value>(l).is_ok())
@@ -516,6 +599,7 @@ fn the_environment_is_the_allowlist_and_nothing_else() {
     let allowed: Vec<String> = INHERIT
         .iter()
         .chain(INHERIT_CLAUDE)
+        .chain(INHERIT_CLIENT)
         .chain(&["PATH", "NoDefaultCurrentDirectoryInExePath", "NO_COLOR"])
         .map(|n| n.to_ascii_lowercase())
         .collect();
@@ -740,16 +824,21 @@ fn a_stop_that_came_first_starts_nothing() {
 
 #[test]
 fn the_profile_limits_stop_a_client_that_goes_on_calling_tools() {
-    let tool =
-        r#"say {"type":"assistant","message":{"content":[{"type":"tool_use","name":"Read"}]}}"#;
-    let fx = Fx::claude(&format!("{tool}\n{tool}\n{tool}\n{tool}\nhang"));
+    let tool = |n: u32| {
+        format!(
+            r#"say {{"type":"assistant","message":{{"id":"m{n}","usage":{{"input_tokens":5,"output_tokens":1}},"content":[{{"type":"tool_use","id":"t{n}","name":"Read"}}]}}}}"#
+        )
+    };
+    let script = format!("{}\n{}\n{}\n{}\nhang", tool(1), tool(2), tool(3), tool(4));
+    let fx = Fx::claude(&script);
     let mut profile = reader();
     profile.limits.max_tool_calls = 2;
     let started = Instant::now();
-    assert_eq!(
-        fx.backend.run_agent(&fx.job(profile)).unwrap_err(),
-        "limit_exceeded"
-    );
+    let failure = fx.backend.run_agent(&fx.job(profile)).unwrap_err();
+    assert_eq!(failure, "limit_exceeded");
+    // What the messages used before it was stopped is not lost, and no cost was reported.
+    assert!(failure.tokens.unwrap() >= 18, "{failure:?}");
+    assert_eq!(failure.cost_usd, None);
     assert!(started.elapsed() < Duration::from_secs(30));
 }
 
@@ -888,7 +977,7 @@ fn an_npm_shim_gets_plain_arguments_only_and_still_runs() {
     let report = worker_report("via shim");
     fs::write(
         bin.0.join("scenario.txt"),
-        format!("stdin\nargv\n{}\nexit 0", claude_result(&report)),
+        format!("init\nstdin\nargv\n{}\nexit 0", claude_result(&report)),
     )
     .unwrap();
     let work = root.0.join(".saio/worktrees/run-1/a-0");
@@ -924,6 +1013,7 @@ fn test_job(commands: &[&str], dir: &Path) -> TestJob {
         run_id: "run-1".into(),
         node_id: "t".into(),
         commands: commands.iter().map(|c| c.to_string()).collect(),
+        denied_commands: Vec::new(),
         workdir: dir.to_path_buf(),
         timeout_seconds: 120,
         cancel: Arc::new(AtomicBool::new(false)),
@@ -1253,19 +1343,19 @@ fn a_run_with_the_real_backend_and_a_fake_client_reworks_until_the_review_approv
     put_fake(&bin.0.join(name));
     let scenario = [
         format!(
-            "stdin\nwrite done-1.txt one\n{}\nexit 0",
+            "init\nstdin\nwrite done-1.txt one\n{}\nexit 0",
             claude_result(&worker_report("first try"))
         ),
         format!(
-            "stdin\n{}\nexit 0",
+            "init\nstdin\n{}\nexit 0",
             claude_result(&review_report("changes_requested"))
         ),
         format!(
-            "stdin\nwrite done-2.txt two\n{}\nexit 0",
+            "init\nstdin\nwrite done-2.txt two\n{}\nexit 0",
             claude_result(&worker_report("second try"))
         ),
         format!(
-            "stdin\n{}\nexit 0",
+            "init\nstdin\n{}\nexit 0",
             claude_result(&review_report("approved"))
         ),
     ]
@@ -1286,9 +1376,16 @@ fn a_run_with_the_real_backend_and_a_fake_client_reworks_until_the_review_approv
     let runner = Runner::spawn(&crate::project::db_path(&dir.0), backend.clone()).unwrap();
     runner.send(RunCommand::Begin(id.clone()));
     let reader = Store::open(&crate::project::db_path(&dir.0)).unwrap();
-    eventually("the run ends", || {
-        !reader.run(&id).unwrap().status.is_active()
-    });
+    // Slow when the machine is busy, so it waits long, and says where it was if it gives up.
+    let deadline = Instant::now() + Duration::from_secs(180);
+    while reader.run(&id).unwrap().status.is_active() {
+        assert!(
+            Instant::now() < deadline,
+            "the run never ended: {:?}",
+            reader.events(&id).unwrap()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
     let run = reader.run(&id).unwrap();
     let trail: Vec<_> = reader
         .events(&id)
@@ -1316,6 +1413,19 @@ fn a_run_with_the_real_backend_and_a_fake_client_reworks_until_the_review_approv
     let first_review = fs::read_to_string(bin.0.join("stdin-1.txt")).unwrap();
     assert!(first_review.contains("first try"), "{first_review}");
     assert!(first_review.contains("Add a file"));
+    // The second worker was told what the reviewer asked for, which the reset of the
+    // reviewer's node did not take away.
+    let second_work = fs::read_to_string(bin.0.join("stdin-2.txt")).unwrap();
+    assert!(
+        second_work.contains("# Review feedback to address"),
+        "{second_work}"
+    );
+    assert!(
+        second_work.contains("a.txt: FINDING-CANARY-1"),
+        "{second_work}"
+    );
+    let first_work = fs::read_to_string(bin.0.join("stdin-0.txt")).unwrap();
+    assert!(!first_work.contains("FINDING-CANARY-1"));
     // Every start has its log and the files the client read.
     let logs: Vec<String> = fs::read_dir(dir.0.join(".saio/runs").join(&id))
         .unwrap()
@@ -1330,4 +1440,236 @@ fn a_run_with_the_real_backend_and_a_fake_client_reworks_until_the_review_approv
     assert_eq!(git(&["status", "--porcelain"]), "");
     assert!(!dir.0.join("done-1.txt").exists() && !dir.0.join("done-2.txt").exists());
     drop(runner);
+}
+
+#[test]
+fn the_policy_is_applied_to_the_program_that_will_run() {
+    let (root, bin) = (Scratch::new("tests-deny"), Scratch::new("tests-deny-bin"));
+    let name = if cfg!(windows) {
+        "printer.exe"
+    } else {
+        "printer"
+    };
+    put_fake(&bin.0.join(name));
+    fs::write(bin.0.join("scenario.txt"), "argv\nexit 0").unwrap();
+    let backend = RealBackend::new(&root.0).with_path(bin.0.clone().into_os_string());
+    // Entries in any spelling deny the file that is found, and nothing is started.
+    for entry in [
+        "printer *",
+        "PRINTER *",
+        "printer.exe *",
+        "Printer.CMD secret",
+        "printer secret",
+    ] {
+        let mut job = test_job(&["printer secret"], &root.0);
+        job.denied_commands = vec![entry.into()];
+        assert_eq!(
+            backend.run_tests(&job).unwrap_err(),
+            "command_denied",
+            "{entry}"
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(bin.0.join("calls.txt")).unwrap_or_default(),
+        ""
+    );
+    // A command the policy does not name still runs.
+    let mut job = test_job(&["printer other"], &root.0);
+    job.denied_commands = vec!["printer secret".into()];
+    assert!(backend.run_tests(&job).unwrap().passed);
+    // On Windows the program is found whatever case the text uses, and is still denied.
+    #[cfg(windows)]
+    {
+        let mut job = test_job(&["PRINTER secret"], &root.0);
+        job.denied_commands = vec!["printer secret".into()];
+        assert_eq!(backend.run_tests(&job).unwrap_err(), "command_denied");
+    }
+}
+
+#[test]
+fn a_client_that_does_not_look_as_asked_is_stopped_and_fails_closed() {
+    // Its start-up event says it did not read SAIO's settings (its mode is not the file's),
+    // or it has a tool the plan did not name, or an MCP server.
+    for init in [
+        "init mode=default",
+        "init tool=Bash",
+        "init mcp",
+        "init mode=bypassPermissions",
+    ] {
+        let fx = Fx::new("claude", &format!("{init}\nhang"));
+        let started = Instant::now();
+        let failure = fx.backend.run_agent(&fx.job(reader())).unwrap_err();
+        assert_eq!(failure, "client_mismatch", "{init}");
+        assert!(started.elapsed() < Duration::from_secs(30), "{init}");
+    }
+    // The structured output tool that `--json-schema` adds is the one extra it may have.
+    let report = worker_report("ok");
+    let fx = Fx::new(
+        "claude",
+        &format!(
+            "init tool=StructuredOutput\n{}\nexit 0",
+            claude_result(&report)
+        ),
+    );
+    assert!(
+        fx.backend
+            .run_agent(&fx.job(with_schema("WorkerReport.v1")))
+            .is_ok()
+    );
+    // A client that never says what it is, and then finishes, fails the same way.
+    let fx = Fx::new("claude", &format!("{}\nexit 0", claude_result("done")));
+    let failure = fx.backend.run_agent(&fx.job(reader())).unwrap_err();
+    assert_eq!(failure, "client_mismatch");
+    // It tells its mode only because SAIO's file said so: the plan and the file agree.
+    let fx = Fx::claude(&format!("argv\n{}\nexit 0", claude_result("done")));
+    fx.backend.run_agent(&fx.job(reader())).unwrap();
+    let argv = fx.saw("argv-0.txt");
+    assert!(argv.lines().any(|a| a == "--setting-sources="), "{argv}");
+    assert!(!argv.lines().any(|a| a == "--permission-mode"), "{argv}");
+}
+
+#[test]
+fn a_secret_at_the_cut_of_a_tests_output_does_not_leave_its_tail() {
+    let redactor = Redactor::new([]);
+    // The secret sits where the end of the output is cut, wherever that falls in it.
+    for shift in 0..40 {
+        let secret = "password=hunter2hunter2xyz";
+        let head = "a".repeat(3000);
+        let tail = "b".repeat(EXCERPT - 10 - shift);
+        let text = format!("{head} {secret} {tail}\n");
+        let mut kept = Tail::default();
+        kept.feed(&redactor, text.as_bytes());
+        let output = kept.finish(&redactor);
+        assert!(output.len() <= EXCERPT);
+        assert!(
+            !output.contains("unter2") && !output.contains("xyz"),
+            "{shift}: {output}"
+        );
+    }
+    // Whole lines go from the front, and a secret on a line that was dropped is gone with it.
+    let mut kept = Tail::default();
+    for n in 0..2000 {
+        let line = format!("line {n} token=abcdef{n:06}\n");
+        kept.feed(&redactor, line.as_bytes());
+    }
+    let output = kept.finish(&redactor);
+    assert!(output.len() <= EXCERPT && output.contains("line 1999"));
+    assert!(!output.contains("abcdef"), "{output}");
+    // A key that runs over lines is out.
+    let mut kept = Tail::default();
+    kept.feed(
+        &redactor,
+        b"x\n-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBg\nrows\n-----END PRIVATE KEY-----\ndone",
+    );
+    let output = kept.finish(&redactor);
+    assert!(
+        !output.contains("MIIEvQ") && output.ends_with("done"),
+        "{output}"
+    );
+}
+
+#[test]
+fn two_agents_of_a_run_can_start_together() {
+    let root = Scratch::new("agent-race");
+    fs::create_dir_all(root.0.join(".saio/worktrees/run-1")).unwrap();
+    let barrier = Arc::new(std::sync::Barrier::new(8));
+    let started: Vec<_> = (0..8u32)
+        .map(|instance| {
+            let (barrier, root) = (barrier.clone(), root.0.clone());
+            std::thread::spawn(move || {
+                let work = root.join(format!(".saio/worktrees/run-1/a-{instance}"));
+                fs::create_dir_all(&work).unwrap();
+                let job = AgentJob {
+                    run_id: "run-1".into(),
+                    node_id: "a".into(),
+                    instance,
+                    round: 1,
+                    profile: reader(),
+                    policy: ToolPolicy::default(),
+                    prompt: String::new(),
+                    budget_left_usd: None,
+                    workdir: work,
+                    timeout_seconds: 1,
+                    cancel: Arc::new(AtomicBool::new(false)),
+                };
+                barrier.wait();
+                RunFiles::new(&root, &job).map(|_| ())
+            })
+        })
+        .collect();
+    for thread in started {
+        assert_eq!(thread.join().unwrap(), Ok(()));
+    }
+    // A folder is fine and a link or a file is not, however it got there.
+    let dir = root.0.join("x");
+    fs::create_dir(&dir).unwrap();
+    assert_eq!(ensure_dir(&dir), Ok(()));
+    fs::write(root.0.join("f"), "").unwrap();
+    assert_eq!(ensure_dir(&root.0.join("f")), Err("log_failed"));
+}
+
+#[test]
+fn a_test_command_gets_no_session_bus_or_runtime_folder() {
+    let parent = [
+        ("HOME", "/h"),
+        ("XDG_RUNTIME_DIR", "/run/user/1"),
+        ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/1/bus"),
+    ];
+    let lookup = |name: &str| {
+        parent
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, v)| OsString::from(v))
+    };
+    let names = |client| -> Vec<String> {
+        child_env(&lookup, None, client)
+            .into_iter()
+            .map(|(n, _)| n.to_string_lossy().into_owned())
+            .collect()
+    };
+    let tests = names(None);
+    assert!(tests.contains(&"HOME".to_owned()));
+    assert!(!tests.contains(&"XDG_RUNTIME_DIR".to_owned()));
+    assert!(!tests.contains(&"DBUS_SESSION_BUS_ADDRESS".to_owned()));
+    for client in [Client::ClaudeCode, Client::Codex] {
+        let names = names(Some(client));
+        assert!(names.contains(&"XDG_RUNTIME_DIR".to_owned()), "{client:?}");
+        assert!(
+            names.contains(&"DBUS_SESSION_BUS_ADDRESS".to_owned()),
+            "{client:?}"
+        );
+    }
+}
+
+#[test]
+fn a_process_that_holds_the_output_open_does_not_hold_the_run() {
+    // The client ends and leaves a process behind that still has its output. The pipe never
+    // closes, but nothing more comes through it, so the run goes on once that is plain.
+    let report = worker_report("done");
+    let fx = Fx::claude(&format!("holder\n{}\nexit 0", claude_result(&report)));
+    let started = Instant::now();
+    let result = fx
+        .backend
+        .run_agent(&fx.job(with_schema("WorkerReport.v1")));
+    let took = started.elapsed();
+    let holder: Option<u32> = fs::read_to_string(fx.bin.0.join("holder.pid"))
+        .ok()
+        .and_then(|t| t.trim().parse().ok());
+    // On Unix the group is stopped with the client. Elsewhere it is stopped here.
+    if let Some(pid) = holder {
+        kill_pid(pid);
+    }
+    assert!(result.unwrap().report.unwrap().contains("done"));
+    assert!(took < Duration::from_secs(9), "{took:?}");
+}
+
+fn kill_pid(pid: u32) {
+    let status = if cfg!(windows) {
+        Command::new("taskkill")
+            .args(["/F", "/PID", &pid.to_string()])
+            .output()
+    } else {
+        Command::new("kill").args(["-9", &pid.to_string()]).output()
+    };
+    drop(status);
 }

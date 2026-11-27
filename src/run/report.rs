@@ -114,6 +114,45 @@ impl Report {
         }
     }
 
+    /// The same report with `f` applied to every string it holds (but not to the
+    /// version or the verdict, which are not free text).
+    pub fn redacted(&self, f: &dyn Fn(&str) -> String) -> Self {
+        let all = |texts: &[String]| texts.iter().map(|t| f(t)).collect::<Vec<_>>();
+        match self {
+            Self::Plan(r) => Self::Plan(PlanReport {
+                version: r.version.clone(),
+                summary: f(&r.summary),
+                items: r
+                    .items
+                    .iter()
+                    .map(|i| PlanItem {
+                        title: f(&i.title),
+                        description: f(&i.description),
+                        paths: all(&i.paths),
+                    })
+                    .collect(),
+            }),
+            Self::Worker(r) => Self::Worker(WorkerReport {
+                version: r.version.clone(),
+                summary: f(&r.summary),
+                changed_paths: all(&r.changed_paths),
+                notes: f(&r.notes),
+            }),
+            Self::Review(r) => Self::Review(ReviewReport {
+                version: r.version.clone(),
+                verdict: r.verdict,
+                findings: r
+                    .findings
+                    .iter()
+                    .map(|x| Finding {
+                        path: f(&x.path),
+                        message: f(&x.message),
+                    })
+                    .collect(),
+            }),
+        }
+    }
+
     /// The report as stored: compact JSON, in the order of the type.
     pub fn to_json(&self) -> String {
         let text = match self {

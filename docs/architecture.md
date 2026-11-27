@@ -113,7 +113,11 @@ client can enforce and builds its command line), in the agent's worktree, with t
 on standard input and an environment allowlist. Its output is read line by line on a
 thread, redacted, logged to `.saio/runs/<run>/` and read for cost, tokens and the report
 (`src/run/report.rs`), which is validated before the engine stores it on the node and the
-next prompt uses it. Test commands run the same way without a shell. `src/run/process.rs`
+next prompt uses it. A failed agent job still carries what it spent (`AgentFailure`), which the
+engine adds to the run's totals on every path, and what a reviewer asked for at a rework is
+kept on the run (`rework_notes`) for the prompts of the nodes that run again. Claude Code's
+start-up event is checked against the plan, and a client that does not look as asked is
+stopped. Test commands run the same way without a shell. `src/run/process.rs`
 is the one place programs are found and started, shared with the Git layer. It is tested
 with a fake client, a small program compiled by the test run, never a provider. The Runs
 screen is phase 5.

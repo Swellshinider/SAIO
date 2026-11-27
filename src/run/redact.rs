@@ -20,8 +20,18 @@ pub struct Redactor {
 
 impl Redactor {
     /// `known` are values to remove wherever they appear.
-    pub fn new(known: impl IntoIterator<Item = String>) -> Self {
-        let mut known: Vec<String> = known.into_iter().filter(|v| v.len() >= MIN_KNOWN).collect();
+    pub fn new(values: impl IntoIterator<Item = String>) -> Self {
+        let mut known: Vec<String> = Vec::new();
+        for value in values.into_iter().filter(|v| v.len() >= MIN_KNOWN) {
+            // A value that was encoded to be sent is as secret as the value.
+            known.extend([
+                base64(value.as_bytes(), false, true),
+                base64(value.as_bytes(), false, false),
+                base64(value.as_bytes(), true, true),
+                base64(value.as_bytes(), true, false),
+            ]);
+            known.push(value);
+        }
         known.sort();
         known.dedup();
         // The longest first, so a value that holds another is removed whole.
@@ -37,6 +47,7 @@ impl Redactor {
         let out = pem(&out);
         let out = url_users(&out);
         let out = key_values(&out);
+        let out = flags(&out);
         let out = bearer(&out);
         tokens(&out)
     }
@@ -49,7 +60,8 @@ fn is_ident(b: u8) -> bool {
 /// A key whose name says that its value is secret.
 fn secret_key(ident: &str) -> bool {
     let key = ident.to_ascii_lowercase();
-    const WORDS: [&str; 10] = [
+    const WORDS: [&str; 11] = [
+        "cookie",
         "secret",
         "password",
         "passwd",
@@ -124,7 +136,8 @@ fn pem(text: &str) -> String {
     edits.done()
 }
 
-/// The user and password of `scheme://user:password@host`.
+/// The user and password of `scheme://user:password@host`. The user part ends at the
+/// last `@` before the host, because a password may hold an `@` itself.
 fn url_users(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut edits = Edits::new(text);
@@ -133,19 +146,51 @@ fn url_users(text: &str) -> String {
         let start = from + found + 3;
         let span = bytes[start..]
             .iter()
-            .position(|b| matches!(b, b'/' | b'?' | b'#' | b' ' | b'"' | b'\'' | b'\\' | b'@'))
+            .position(|b| matches!(b, b'/' | b'?' | b'#' | b' ' | b'"' | b'\'' | b'\\'))
             .unwrap_or(bytes.len() - start);
-        if bytes.get(start + span) == Some(&b'@') {
-            edits.replace(start, start + span);
+        if let Some(last) = bytes[start..start + span].iter().rposition(|b| *b == b'@') {
+            edits.replace(start, start + last);
         }
         from = start;
     }
     edits.done()
 }
 
+/// Where a value that opened with quotes ends: at the closing quote, or at the end of the
+/// text when there is none. `escaped` says the quotes were written `\"`, as inside a JSON
+/// string, so that is how they close.
+fn quoted_end(bytes: &[u8], from: usize, quote: u8, escaped: bool) -> usize {
+    let mut i = from;
+    while i < bytes.len() {
+        match bytes[i] {
+            b if b == quote => return i,
+            b'\\' if escaped && bytes.get(i + 1) == Some(&quote) => return i,
+            b'\\' => i += 1,
+            _ => {}
+        }
+        i += 1;
+    }
+    bytes.len()
+}
+
+/// Where a value of one word ends: at a space or a character that closes a value.
+fn word_end(bytes: &[u8], from: usize) -> usize {
+    bytes[from..]
+        .iter()
+        .position(|b| {
+            b.is_ascii_whitespace()
+                || matches!(
+                    b,
+                    b'"' | b'\'' | b'\\' | b',' | b';' | b'}' | b']' | b')' | b'&'
+                )
+        })
+        .map_or(bytes.len(), |p| from + p)
+}
+
 /// The value after a key that names a secret.
 fn key_values(text: &str) -> String {
     let bytes = text.as_bytes();
+    let json = text.trim_start().starts_with(['{', '[']);
     let mut edits = Edits::new(text);
     let mut i = 0;
     while i < bytes.len() {
@@ -157,7 +202,8 @@ fn key_values(text: &str) -> String {
         while i < bytes.len() && is_ident(bytes[i]) {
             i += 1;
         }
-        if !secret_key(&text[start..i]) {
+        let key = text[start..i].to_ascii_lowercase();
+        if !secret_key(&key) {
             continue;
         }
         let skip = |mut j: usize, set: &[u8]| {
@@ -167,35 +213,117 @@ fn key_values(text: &str) -> String {
             j
         };
         // The key's closing quote (possibly escaped), then `:` or `=`.
-        let mut j = skip(i, b"\"'\\ \t");
-        if !matches!(bytes.get(j), Some(b':' | b'=')) {
+        let sep = skip(i, b"\"'\\ \t");
+        if !matches!(bytes.get(sep), Some(b':' | b'=')) {
             continue;
         }
-        j = skip(j + 1, b"\"'\\ \t");
-        let value_end = |from: usize| {
-            bytes[from..]
-                .iter()
-                .position(|b| {
-                    b.is_ascii_whitespace()
-                        || matches!(
-                            b,
-                            b'"' | b'\'' | b'\\' | b',' | b';' | b'}' | b']' | b')' | b'&'
-                        )
-                })
-                .map_or(bytes.len(), |p| from + p)
-        };
-        let mut end = value_end(j);
-        // `Authorization: Bearer <credential>`: the scheme is not the secret.
-        let scheme = ["bearer", "basic", "token", "digest"]
+        // Then the value, which may open with quotes (escaped ones inside JSON text).
+        let opening = skip(sep + 1, b" \t");
+        let value = skip(opening, b"\"'\\");
+        let quote = bytes[opening..value]
             .iter()
-            .any(|s| text[j..end].eq_ignore_ascii_case(s));
-        if scheme && bytes.get(end) == Some(&b' ') {
-            end = value_end(end + 1);
-        }
-        if !text[j..].starts_with("[redacted") {
-            edits.replace(j, end);
+            .rev()
+            .find(|b| matches!(b, b'"' | b'\''))
+            .copied();
+        let escaped = quote.is_some() && value - opening >= 2 && bytes[value - 2] == b'\\';
+        let end = if key.contains("cookie") || key.contains("authorization") {
+            // A header's value is the rest of the line, spaces, commas and all: in JSON text up
+            // to the quote that closes the string it is in.
+            if json {
+                quoted_end(bytes, value, b'"', escaped)
+            } else {
+                bytes.len()
+            }
+        } else if let Some(quote) = quote {
+            quoted_end(bytes, value, quote, escaped)
+        } else {
+            let mut end = word_end(bytes, value);
+            // `Authorization: Bearer <credential>`: the scheme is not the secret.
+            let scheme = ["bearer", "basic", "token", "digest"]
+                .iter()
+                .any(|s| text[value..end].eq_ignore_ascii_case(s));
+            if scheme && bytes.get(end) == Some(&b' ') {
+                end = word_end(bytes, end + 1);
+            }
+            end
+        };
+        if !text[value..].starts_with("[redacted") {
+            edits.replace(value, end);
         }
         i = i.max(end);
+    }
+    edits.done()
+}
+
+/// Programs that take a password after `-p`.
+const DATABASE_CLIENTS: [&str; 5] = [
+    "mysql",
+    "mysqldump",
+    "mysqladmin",
+    "mariadb",
+    "mariadb-dump",
+];
+
+/// A secret given as a flag: `--token abc`, `--password 'two words'`, and `-p abc` or
+/// `-pabc` after a database client. A flag with `=` is the key rule's.
+fn flags(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut words: Vec<(usize, usize)> = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < bytes.len() && !bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        words.push((start, i));
+    }
+    let mut edits = Edits::new(text);
+    let mut database = false;
+    let mut w = 0;
+    while w < words.len() {
+        let (start, end) = words[w];
+        let word = &text[start..end];
+        let program = word
+            .rsplit(['"', '\'', '\\', ':', '/', '='])
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let program = program.strip_suffix(".exe").unwrap_or(&program).to_owned();
+        if DATABASE_CLIENTS.contains(&program.as_str()) {
+            database = true;
+        } else if matches!(word, "|" | ";" | "&&" | "||" | "&") {
+            database = false;
+        }
+        let flag = word.trim_start_matches('-');
+        let dashes = word.len() - flag.len();
+        let secret_flag = dashes >= 1 && !flag.contains('=') && secret_key(flag);
+        let password = database && word == "-p";
+        if (secret_flag || password) && w + 1 < words.len() {
+            let (next, next_end) = words[w + 1];
+            if !text[next..next_end].starts_with('-') {
+                // A quoted value runs to its closing quote, over spaces.
+                let opens = matches!(bytes[next], b'"' | b'\'');
+                let from = if opens { next + 1 } else { next };
+                let value_end = if opens {
+                    quoted_end(bytes, from, bytes[next], false)
+                } else {
+                    word_end(bytes, from)
+                };
+                if !text[from..].starts_with("[redacted") {
+                    edits.replace(from, value_end);
+                }
+                while w + 1 < words.len() && words[w + 1].0 < value_end {
+                    w += 1;
+                }
+            }
+        } else if database && dashes == 1 && word.len() > 2 && word.starts_with("-p") {
+            edits.replace(start + 2, end);
+        }
+        w += 1;
     }
     edits.done()
 }
@@ -267,6 +395,79 @@ fn looks_like_key(token: &str) -> bool {
         || PREFIXES
             .iter()
             .any(|(prefix, min)| token.starts_with(prefix) && token.len() >= *min)
+}
+
+/// `bytes` in base64, with the standard or the URL-safe alphabet, with or without padding.
+fn base64(bytes: &[u8], url: bool, pad: bool) -> String {
+    let table: &[u8; 64] = if url {
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+    } else {
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    };
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let n = chunk
+            .iter()
+            .enumerate()
+            .fold(0u32, |n, (i, b)| n | u32::from(*b) << (16 - 8 * i));
+        for k in 0..=chunk.len() {
+            out.push(table[(n >> (18 - 6 * k) & 63) as usize] as char);
+        }
+        if pad {
+            out.extend(std::iter::repeat_n('=', 2 - (chunk.len() - 1)));
+        }
+    }
+    out
+}
+
+/// The most of one PEM block that is taken out when its end is not in sight.
+const MAX_BLOCK_LINES: usize = 1000;
+const MAX_BLOCK_BYTES: usize = 128 * 1024;
+
+/// Redacts a stream of lines, one after the other. It carries one thing from line to line:
+/// a PEM block that began and did not end on its line (as in plain text, where a key
+/// has a line for each of its rows) is taken out whole, up to its end or a limit.
+#[derive(Default)]
+pub struct Scrub {
+    in_block: bool,
+    lines: usize,
+    bytes: usize,
+}
+
+impl Scrub {
+    pub fn line(&mut self, redactor: &Redactor, text: &str) -> String {
+        const BEGIN: &str = "-----BEGIN ";
+        const END: &str = "-----END ";
+        if self.in_block {
+            self.lines += 1;
+            self.bytes += text.len();
+            let closes = text.find(END).map(|at| {
+                let after = at + END.len();
+                text[after..]
+                    .find("-----")
+                    .map_or(text.len(), |close| after + close + 5)
+            });
+            if let Some(end) = closes {
+                self.in_block = false;
+                return format!("{REDACTED}{}", redactor.text(&text[end..]));
+            }
+            if self.lines > MAX_BLOCK_LINES || self.bytes > MAX_BLOCK_BYTES {
+                self.in_block = false;
+            }
+            return REDACTED.to_owned();
+        }
+        let out = redactor.text(text);
+        // A block that began on this line and has no end on it.
+        if let Some(at) = text.rfind(BEGIN)
+            && !text[at..].contains(END)
+        {
+            *self = Self {
+                in_block: true,
+                ..Self::default()
+            };
+        }
+        out
+    }
 }
 
 #[cfg(test)]
@@ -389,5 +590,158 @@ mod tests {
         let out = redact(&text);
         assert!(out.len() < text.len() * 2);
         assert!(!out.contains("=x"));
+    }
+
+    #[test]
+    fn a_quoted_value_goes_to_its_closing_quote() {
+        for (text, kept) in [
+            (
+                r#"{"password":"two words here","x":1}"#,
+                r#"{"password":"[redacted]","x":1}"#,
+            ),
+            (
+                "password = 'two words here' next",
+                "password = '[redacted]' next",
+            ),
+            (
+                r#"x {\"password\":\"two words, here\"} y"#,
+                r#"x {\"password\":\"[redacted]\"} y"#,
+            ),
+            // An escaped quote inside the value does not end it.
+            (
+                r#"{"secret":"a \"quoted\" word and more","y":2}"#,
+                r#"{"secret":"[redacted]","y":2}"#,
+            ),
+        ] {
+            assert_eq!(redact(text), kept);
+        }
+        // Without a closing quote the rest of the text goes.
+        assert_eq!(
+            redact(r#"token: "never closed and more"#),
+            r#"token: "[redacted]"#
+        );
+    }
+
+    #[test]
+    fn flags_that_carry_a_secret_lose_their_value() {
+        for (text, kept) in [
+            (
+                "cli --token abc123def456ghi run",
+                "cli --token [redacted] run",
+            ),
+            (
+                "cli --api-key 'two words' run",
+                "cli --api-key '[redacted]' run",
+            ),
+            ("cli -password hunter2hunter2", "cli -password [redacted]"),
+            ("mysql -p hunter2hunter2 db", "mysql -p [redacted] db"),
+            (
+                "mysql -u root -phunter2hunter2 db",
+                "mysql -u root -p[redacted] db",
+            ),
+            (
+                r#"{"command":"mysqldump -p hunter2hunter2 db"}"#,
+                r#"{"command":"mysqldump -p [redacted] db"}"#,
+            ),
+            (
+                r"C:\bin\MySQL.exe -p hunter2hunter2",
+                r"C:\bin\MySQL.exe -p [redacted]",
+            ),
+        ] {
+            assert_eq!(redact(text), kept);
+        }
+        // `-p` is not a password for everything else, and a flag followed by a flag has no value.
+        for text in [
+            "mkdir -p out/dir",
+            "cp -p a b",
+            "cli --token --verbose",
+            "mysql | sort -p x",
+        ] {
+            assert_eq!(redact(text), text);
+        }
+    }
+
+    #[test]
+    fn a_url_user_ends_at_the_last_at_sign_before_the_host() {
+        assert_eq!(
+            redact("postgres://user:p@ss@host:5432/db"),
+            "postgres://[redacted]@host:5432/db"
+        );
+        assert_eq!(
+            redact("redis://:p@ss:w@rd@cache/0 ok"),
+            "redis://[redacted]@cache/0 ok"
+        );
+        assert_eq!(redact("https://host/p@th"), "https://host/p@th");
+    }
+
+    #[test]
+    fn cookie_headers_go_to_the_end_of_the_line() {
+        assert_eq!(
+            redact("Cookie: sid=abc123; theme=dark; other=1"),
+            "Cookie: [redacted]"
+        );
+        assert_eq!(
+            redact("Set-Cookie: sid=abc123; Path=/; HttpOnly"),
+            "Set-Cookie: [redacted]"
+        );
+        assert_eq!(
+            redact(r#"{"headers":"Cookie: a=b; c=d","n":1}"#),
+            r#"{"headers":"Cookie: [redacted]","n":1}"#
+        );
+        assert_eq!(
+            redact("Authorization: Digest username=\"bob\", nonce=\"xyz\""),
+            "Authorization: [redacted]"
+        );
+    }
+
+    #[test]
+    fn a_pem_block_that_runs_over_lines_is_taken_out_whole() {
+        let redactor = Redactor::new([]);
+        let mut scrub = Scrub::default();
+        let lines = [
+            "before",
+            "key: -----BEGIN RSA PRIVATE KEY-----",
+            "MIIEpAIBAAKCAQEA",
+            "more+base64/rows==",
+            "-----END RSA PRIVATE KEY----- and after",
+            "plain again",
+        ];
+        let out: Vec<String> = lines.iter().map(|l| scrub.line(&redactor, l)).collect();
+        assert_eq!(out[0], "before");
+        assert!(out[1].starts_with("key: "));
+        assert!(!out[1].contains("BEGIN"));
+        assert_eq!(out[2], "[redacted]");
+        assert_eq!(out[3], "[redacted]");
+        assert_eq!(out[4], "[redacted] and after");
+        assert_eq!(out[5], "plain again");
+        // A block that never ends is cut off at the limit, and the text after it is plain.
+        let mut scrub = Scrub::default();
+        scrub.line(&redactor, "-----BEGIN PRIVATE KEY-----");
+        for _ in 0..MAX_BLOCK_LINES {
+            assert_eq!(scrub.line(&redactor, "row"), "[redacted]");
+        }
+        assert_eq!(scrub.line(&redactor, "row"), "[redacted]");
+        assert_eq!(scrub.line(&redactor, "after the limit"), "after the limit");
+    }
+
+    #[test]
+    fn a_known_value_is_taken_out_in_its_base64_forms_too() {
+        let secret = "s3cr3t-value/with+chars";
+        let redactor = Redactor::new([secret.to_owned()]);
+        for encoded in [
+            base64(secret.as_bytes(), false, true),
+            base64(secret.as_bytes(), false, false),
+            base64(secret.as_bytes(), true, true),
+            base64(secret.as_bytes(), true, false),
+        ] {
+            let out = redactor.text(&format!("Authorization header was {encoded} ok"));
+            assert!(!out.contains(&encoded), "{out}");
+        }
+        assert_eq!(base64(b"Man", false, true), "TWFu");
+        assert_eq!(base64(b"Ma", false, true), "TWE=");
+        assert_eq!(base64(b"M", false, true), "TQ==");
+        assert_eq!(base64(b"M", false, false), "TQ");
+        assert_eq!(base64(&[0xfb, 0xff], false, true), "+/8=");
+        assert_eq!(base64(&[0xfb, 0xff], true, true), "-_8=");
     }
 }

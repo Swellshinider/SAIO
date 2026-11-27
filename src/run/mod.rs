@@ -73,6 +73,34 @@ pub struct AgentResult {
     pub report: Option<String>,
 }
 
+/// Why an agent job failed, and what it spent before it did. The cost reaches the
+/// run's totals whatever happened, because it counts against the budget.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AgentFailure {
+    pub code: Failure,
+    /// What the client reported (or was seen to use) before it ended. `None` when unknown.
+    pub cost_usd: Option<f64>,
+    pub tokens: Option<u64>,
+}
+
+impl From<Failure> for AgentFailure {
+    fn from(code: Failure) -> Self {
+        Self {
+            code,
+            cost_usd: None,
+            tokens: None,
+        }
+    }
+}
+
+/// Tests compare a failure to its code.
+#[cfg(test)]
+impl PartialEq<&str> for AgentFailure {
+    fn eq(&self, code: &&str) -> bool {
+        self.code == *code
+    }
+}
+
 /// What a `TestPipeline` node's commands came to.
 #[derive(Clone, Debug, Default)]
 pub struct TestResult {
@@ -87,6 +115,10 @@ pub struct TestJob {
     pub run_id: String,
     pub node_id: String,
     pub commands: Vec<String>,
+    /// The tool policy's denied commands. The engine checks the text of a command before it
+    /// starts the job, and the backend checks the program it found once more, because the
+    /// name on the PATH (`sudo.cmd`, `SUDO`) is what runs.
+    pub denied_commands: Vec<String>,
     /// A worktree holding the work under test. It exists when `run_tests` is called.
     pub workdir: PathBuf,
     pub timeout_seconds: u32,
@@ -168,7 +200,8 @@ pub trait Vcs: Send + Sync {
 pub trait Backend: Send + Sync {
     /// Git and `gh` for the project.
     fn vcs(&self) -> &dyn Vcs;
-    fn run_agent(&self, job: &AgentJob) -> std::result::Result<AgentResult, Failure>;
+    /// A failure carries what the agent spent before it, so the run's budget sees it.
+    fn run_agent(&self, job: &AgentJob) -> std::result::Result<AgentResult, AgentFailure>;
     /// `passed` when every command passed, not when a test failed, and `Err`
     /// when the commands could not run.
     fn run_tests(&self, job: &TestJob) -> std::result::Result<TestResult, Failure>;
@@ -225,7 +258,7 @@ pub struct Finished {
 }
 
 pub enum Outcome {
-    Agent(std::result::Result<AgentResult, Failure>),
+    Agent(std::result::Result<AgentResult, AgentFailure>),
     Tests(std::result::Result<TestResult, Failure>),
     /// Integration merged the worker branches. `true` when the project's `HEAD`
     /// had moved off the base commit.
@@ -385,6 +418,7 @@ pub fn prepare(store: &Store, vcs: &dyn Vcs, task_id: &str, flow_id: &str) -> Re
             task,
             nodes: flow.nodes.iter().map(|n| NodeState::new(&n.id)).collect(),
             rework_loops: vec![0; flow.rework_edges.len()],
+            rework_notes: Vec::new(),
             flow,
             profiles,
             budget: store.budget()?,

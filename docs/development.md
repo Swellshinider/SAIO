@@ -18,7 +18,7 @@ SAIO is a single Rust crate. Cargo is the command interface.
   that create links skip themselves when the account may not.
 - The client adapters are tested against a fake client: a few lines of Rust that the test
   run compiles with the `rustc` beside `cargo` (once, into
-  `saio-fake-client-<hash>` in the temporary folder, where later runs find it) and puts on a
+  `saio-fake-client-<hash>` beside the test binary in `target`, where later runs find it) and puts on a
   temporary PATH under the name `claude`, `codex` or a test command. It reads standard input
   and prints what a scenario says, so the real process path runs on Linux and Windows. The
   installed `claude` and `codex` are never started, and no test makes a provider call.

@@ -837,6 +837,23 @@ pub struct RunTotals {
     pub runtime_seconds: u64,
 }
 
+/// The most rework notes a run keeps, and the most bytes of findings in each.
+pub const MAX_REWORK_NOTES: usize = 8;
+pub const MAX_NOTE_BYTES: usize = 4096;
+
+/// What a reviewer asked for when the run went back along a rework edge.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct ReworkNote {
+    /// The reviewing node.
+    pub from: String,
+    /// The node the run went back to. It and everything after it read the note.
+    pub to: String,
+    /// Which loop of the edge this was, from 1.
+    pub loop_number: u32,
+    /// The findings, one per line, as `path: message`.
+    pub findings: String,
+}
+
 /// One execution of a workflow on a task. It carries a snapshot of everything
 /// it reads, so editing the project later never changes a run or its history.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -857,6 +874,10 @@ pub struct Run {
     pub nodes: Vec<NodeState>,
     /// Loops used by each entry of `flow.rework_edges`, in the same order.
     pub rework_loops: Vec<u32>,
+    /// What the reviewers asked for at each rework, newest last, for the prompts of the
+    /// nodes that run again. Node resets do not clear it. At most `MAX_REWORK_NOTES`.
+    #[serde(default)]
+    pub rework_notes: Vec<ReworkNote>,
     pub totals: RunTotals,
     /// The budget threshold was already reached and handled.
     pub budget_noticed: bool,

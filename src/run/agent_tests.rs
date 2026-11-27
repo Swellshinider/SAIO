@@ -362,10 +362,23 @@ fn claude_code_is_started_read_only_with_its_own_controls() {
     assert_eq!(value(a, "--output-format"), Some("stream-json"));
     assert!(a.contains(&"--verbose".to_owned()));
     assert_eq!(value(a, "--model"), Some("sonnet"));
-    assert_eq!(value(a, "--permission-mode"), Some("dontAsk"));
+    // The mode is in SAIO's settings file and not a flag, so the client's own report of its
+    // mode shows that the file was read.
+    assert!(!a.contains(&"--permission-mode".to_owned()));
+    let file: serde_json::Value = serde_json::from_str(p.settings.as_ref().unwrap()).unwrap();
+    assert_eq!(file["permissions"]["defaultMode"], "dontAsk");
+    assert_eq!(
+        p.expect,
+        Some(Expect {
+            mode: "dontAsk",
+            tools: vec!["Read".into(), "Grep".into(), "Glob".into()]
+        })
+    );
     assert_eq!(value(a, "--permission-prompts"), Some("none"));
     assert_eq!(value(a, "--tools"), Some("Read,Grep,Glob"));
-    assert_eq!(value(a, "--setting-sources"), Some("user"));
+    // No settings source at all: not the user's, the project's or the local ones.
+    assert!(a.contains(&"--setting-sources=".to_owned()));
+    assert!(!a.contains(&"--setting-sources".to_owned()) && !a.contains(&"user".to_owned()));
     assert_eq!(value(a, "--max-budget-usd"), Some("2.5000"));
     for flag in [
         "--strict-mcp-config",
@@ -391,7 +404,8 @@ fn claude_code_is_started_read_only_with_its_own_controls() {
 fn claude_code_flags_follow_the_permissions() {
     let writer = profile(|i| i.permissions.filesystem.write = true);
     let a = args(Client::ClaudeCode, &writer, &ToolPolicy::default(), false).args;
-    assert_eq!(value(&a, "--permission-mode"), Some("acceptEdits"));
+    let writer_plan = args(Client::ClaudeCode, &writer, &ToolPolicy::default(), false);
+    assert_eq!(writer_plan.expect.unwrap().mode, "acceptEdits");
     assert_eq!(value(&a, "--tools"), Some("Read,Grep,Glob,Edit,Write"));
     // Free-form profile, and a shim: no schema argument.
     assert!(!a.contains(&"--json-schema".to_owned()));
@@ -443,8 +457,14 @@ fn codex_is_started_with_a_sandbox_and_no_prompts() {
     assert_eq!(value(a, "--sandbox"), Some("read-only"));
     assert!(a.contains(&"approval_policy=never".to_owned()));
     assert!(a.contains(&"web_search=live".to_owned()));
-    // No shell tool without `shell_execute`, no model flag for the default model.
-    assert_eq!(a.iter().filter(|x| *x == "--disable").count(), 2);
+    // The shell tools are turned off without `shell_execute` (as far as the client lets them
+    // be), and so is everything else that acts beyond the profile. No model flag for the
+    // default model.
+    let off = disabled(a);
+    for feature in ["shell_tool", "unified_exec"] {
+        assert!(off.contains(&feature), "{feature}");
+    }
+    assert_eq!(off.len(), 18);
     assert!(!a.contains(&"-m".to_owned()));
     assert!(!a.iter().any(|x| x.contains("workspace_write")));
     // A free-form profile has no schema file.
@@ -461,7 +481,9 @@ fn codex_is_started_with_a_sandbox_and_no_prompts() {
     let a = &p.args;
     assert_eq!(value(a, "--sandbox"), Some("workspace-write"));
     assert_eq!(value(a, "-m"), Some("gpt-5.1"));
-    assert!(!a.contains(&"--disable".to_owned()));
+    let off = disabled(a);
+    assert!(!off.contains(&"shell_tool") && !off.contains(&"unified_exec"));
+    assert_eq!(off.len(), 16, "the rest stays off whatever the profile has");
     // The network is on because it is on in the profile and in the policy.
     assert!(a.contains(&"sandbox_workspace_write.network_access=true".to_owned()));
     assert!(a.contains(&"web_search=live".to_owned()));
@@ -488,6 +510,17 @@ fn codex_is_started_with_a_sandbox_and_no_prompts() {
     .args;
     assert!(a.contains(&"sandbox_workspace_write.network_access=false".to_owned()));
     assert!(a.contains(&"web_search=disabled".to_owned()));
+}
+
+/// The features a Codex command line turns off.
+fn disabled(args: &[String]) -> Vec<&str> {
+    let mut off = Vec::new();
+    for (i, arg) in args.iter().enumerate() {
+        if arg == "--disable" {
+            off.push(args[i + 1].as_str());
+        }
+    }
+    off
 }
 
 fn codex(edit: impl FnOnce(&mut AgentInput)) -> AgentProfile {
@@ -578,7 +611,7 @@ fn the_prompt_has_the_task_the_instructions_the_reports_and_the_schema() {
         "plan".to_owned(),
         vec!["{\"summary\":\"PLAN-CANARY\"}".to_owned()],
     )];
-    let text = prompt(&task(), &p, &upstream);
+    let text = prompt(&task(), &p, &upstream, &[]);
     for expected in [
         "Add a login page",
         "Users need to sign in.",
@@ -594,7 +627,7 @@ fn the_prompt_has_the_task_the_instructions_the_reports_and_the_schema() {
         assert!(text.contains(expected), "{expected}");
     }
     // A profile without a known report is asked for a summary.
-    let free = prompt(&task(), &profile(|_| {}), &[]);
+    let free = prompt(&task(), &profile(|_| {}), &[], &[]);
     assert!(free.contains("short summary") && !free.contains("JSON schema"));
     assert!(!free.contains("Reports of earlier steps"));
 }
@@ -607,7 +640,7 @@ fn the_prompt_is_bounded() {
     let upstream: Vec<(String, Vec<String>)> = (0..20)
         .map(|i| (format!("n{i}"), vec![report.clone()]))
         .collect();
-    let text = prompt(&big, &profile(|_| {}), &upstream);
+    let text = prompt(&big, &profile(|_| {}), &upstream, &[]);
     assert!(text.len() <= MAX_PROMPT, "{}", text.len());
     assert!(text.contains("more earlier reports were left out"));
 }
@@ -645,7 +678,7 @@ fn a_line_past_the_limit_is_cut_and_the_next_one_is_fine() {
     assert_eq!(seen[1], ("after".to_owned(), false));
 }
 
-fn run(client: Client, text: &str, profile: &AgentProfile) -> Result<AgentResult, Failure> {
+fn run(client: Client, text: &str, profile: &AgentProfile) -> Result<AgentResult, AgentFailure> {
     let mut events = Events::default();
     for line in text.lines() {
         events.line(client, line);
@@ -783,6 +816,7 @@ fn the_log_stops_at_its_limit_and_the_stream_is_read_to_its_end() {
         Some(file),
         (100, 1),
         over.clone(),
+        (None, Arc::new(AtomicBool::new(false))),
     );
     stream.log_max = 300;
     let tool = r#"{"type":"assistant","message":{"content":[{"type":"tool_use"}]}}"#;
@@ -800,4 +834,274 @@ fn the_log_stops_at_its_limit_and_the_stream_is_read_to_its_end() {
     // After it was closed, a late write goes nowhere.
     stream.feed(b"more\n");
     assert_eq!(fs::read_to_string(&path).unwrap(), log);
+}
+
+#[test]
+fn feedback_is_a_delimited_section_newest_first_and_bounded() {
+    let p = profile(|_| {});
+    let feedback = vec![
+        ("review".to_owned(), 2, "NEWEST finding".to_owned()),
+        ("review".to_owned(), 1, "OLDEST finding".to_owned()),
+    ];
+    let text = prompt(&task(), &p, &[], &feedback);
+    let section = text.find("# Review feedback to address").unwrap();
+    assert!(section < text.find("# What to return").unwrap());
+    assert!(text.find("NEWEST").unwrap() < text.find("OLDEST").unwrap());
+    assert!(text.contains("## Round 2, from review"));
+    // Too much of it: the newest is kept and a note says that older ones were left out.
+    let big: Vec<(String, u32, String)> = (1..=20)
+        .rev()
+        .map(|n| {
+            (
+                "review".to_owned(),
+                n,
+                format!("round {n}: {}", "f".repeat(5000)),
+            )
+        })
+        .collect();
+    let text = prompt(&task(), &p, &[], &big);
+    assert!(text.contains("round 20:") && !text.contains("round 1:"));
+    assert!(text.contains("older feedback was left out"));
+    assert!(text.len() < MAX_FEEDBACK + 8 * 1024);
+}
+
+#[test]
+fn the_report_section_stops_once_and_a_later_small_report_does_not_get_in() {
+    let p = profile(|_| {});
+    let big = "r".repeat(60 * 1024);
+    let mut upstream: Vec<(String, Vec<String>)> = (0..6)
+        .map(|i| (format!("n{i}"), vec![big.clone()]))
+        .collect();
+    upstream.push(("late".into(), vec!["SMALL-LATE-REPORT".into()]));
+    let text = prompt(&task(), &p, &upstream, &[]);
+    assert_eq!(
+        text.matches("more earlier reports were left out").count(),
+        1
+    );
+    assert!(!text.contains("SMALL-LATE-REPORT"));
+    assert!(text.len() <= MAX_PROMPT);
+}
+
+#[test]
+fn claude_code_lines_that_share_a_message_id_are_one_turn() {
+    let line = |block: &str| {
+        format!(
+            r#"{{"type":"assistant","message":{{"id":"msg_1","content":[{block}],"usage":{{"input_tokens":10,"output_tokens":4}}}}}}"#
+        )
+    };
+    let mut events = Events::default();
+    events.line(Client::ClaudeCode, &line(r#"{"type":"thinking"}"#));
+    events.line(Client::ClaudeCode, &line(r#"{"type":"text","text":"x"}"#));
+    events.line(
+        Client::ClaudeCode,
+        &line(r#"{"type":"tool_use","id":"tu_1"}"#),
+    );
+    assert!(!events.over_limit(1, 1), "one message, one tool call");
+    assert!(events.over_limit(0, 5), "and it is a turn");
+    // The same tool use repeated is still one call, a new message is a new turn.
+    events.line(
+        Client::ClaudeCode,
+        &line(r#"{"type":"tool_use","id":"tu_1"}"#),
+    );
+    assert!(!events.over_limit(1, 1));
+    let next = line(r#"{"type":"tool_use","id":"tu_2"}"#).replace("msg_1", "msg_2");
+    events.line(Client::ClaudeCode, &next);
+    assert!(events.over_limit(1, 5));
+    assert!(events.over_limit(5, 1));
+    // What the messages used adds up, for a run that never got to its result.
+    assert_eq!(events.used_tokens(), Some(28));
+}
+
+#[test]
+fn codex_items_count_once_each() {
+    let mut events = Events::default();
+    let call = r#"{"type":"item.completed","item":{"id":"item_1","type":"command_execution"}}"#;
+    events.line(Client::Codex, call);
+    events.line(Client::Codex, call);
+    assert!(!events.over_limit(10, 1));
+    events.line(
+        Client::Codex,
+        r#"{"type":"item.completed","item":{"id":"item_2","type":"command_execution"}}"#,
+    );
+    assert!(events.over_limit(10, 1));
+}
+
+#[test]
+fn a_failure_carries_what_was_spent_whatever_ended_it() {
+    let p = profile(|i| i.output_schema = "WorkerReport.v1".into());
+    let redactor = Redactor::new([]);
+    // A result that is not a report: the money is spent all the same.
+    let mut events = Events::default();
+    events.line(
+        Client::ClaudeCode,
+        r#"{"type":"result","subtype":"success","is_error":false,"result":"nope","total_cost_usd":3.0,"usage":{"input_tokens":5,"output_tokens":6}}"#,
+    );
+    let failure = events
+        .result(End::Exit(Some(0)), &p, &redactor)
+        .unwrap_err();
+    assert_eq!(
+        failure,
+        AgentFailure {
+            code: "invalid_report",
+            cost_usd: Some(3.0),
+            tokens: Some(11)
+        }
+    );
+    // A run stopped before its result has the tokens its messages used, and no cost.
+    let mut events = Events::default();
+    events.line(
+        Client::ClaudeCode,
+        r#"{"type":"assistant","message":{"id":"m","content":[],"usage":{"input_tokens":7,"output_tokens":1}}}"#,
+    );
+    for end in [
+        End::Timeout,
+        End::Stopped("cancelled"),
+        End::Stopped("limit_exceeded"),
+        End::Exit(Some(1)),
+    ] {
+        let failure = events.result(end, &p, &redactor).unwrap_err();
+        assert_eq!(
+            (failure.cost_usd, failure.tokens),
+            (None, Some(8)),
+            "{end:?}"
+        );
+    }
+}
+
+#[test]
+fn redacting_a_report_cannot_break_its_json() {
+    let p = profile(|i| i.output_schema = "WorkerReport.v1".into());
+    // An unterminated PEM block swallows what follows it in a string, and in JSON text
+    // that would be the closing quote.
+    let report = serde_json::json!({
+        "version": "WorkerReport.v1",
+        "summary": "key -----BEGIN PRIVATE KEY----- MIIEvQ and password=hunter2hunter2 \"quoted words\"",
+        "changed_paths": ["a.txt"],
+        "notes": "token: abcdef123456"
+    });
+    let event = serde_json::json!({
+        "type": "result", "subtype": "success", "is_error": false, "result": report.to_string()
+    });
+    let result = run(Client::ClaudeCode, &event.to_string(), &p).unwrap();
+    let stored = result.report.unwrap();
+    assert!(!stored.contains("MIIEvQ") && !stored.contains("hunter2hunter2"));
+    assert!(!stored.contains("abcdef123456"));
+    // Still a report: it parses and fits its type.
+    assert!(
+        report::validate("WorkerReport.v1", &stored).is_ok(),
+        "{stored}"
+    );
+}
+
+#[test]
+fn codex_has_no_feature_on_that_the_profile_does_not_name() {
+    let p = args(Client::Codex, &codex(|_| {}), &open(), true);
+    let off = disabled(&p.args);
+    for feature in [
+        "apps",
+        "browser_use",
+        "browser_use_external",
+        "browser_use_full_cdp_access",
+        "computer_use",
+        "in_app_browser",
+        "plugins",
+        "hooks",
+        "multi_agent",
+        "image_generation",
+        "daemon_auto_start",
+    ] {
+        assert!(off.contains(&feature), "{feature}");
+    }
+    // None twice, and every one is a plain name.
+    let mut sorted = off.clone();
+    sorted.sort();
+    sorted.dedup();
+    assert_eq!(sorted.len(), off.len());
+    assert!(
+        off.iter()
+            .all(|f| f.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'))
+    );
+}
+
+#[test]
+fn git_permissions_are_enforced_where_they_can_be_and_refused_where_they_cannot() {
+    let git = |read: bool, commit: bool| {
+        shell_profile_with(|p| {
+            p.git.read = read;
+            p.git.commit = commit;
+        })
+    };
+    // Claude Code without a shell has no way to run Git at all, so there is nothing to hold.
+    let no_shell = profile(|i| {
+        i.permissions.git.read = false;
+        i.permissions.git.commit = false;
+    });
+    let c = controls(Client::ClaudeCode, &no_shell, &open()).unwrap();
+    assert!(c.deny.iter().all(|r| !r.contains("git")));
+    // With one, the rules are text rules, as the denied commands are.
+    let c = controls(Client::ClaudeCode, &git(true, true), &open()).unwrap();
+    assert!(
+        !c.deny
+            .iter()
+            .any(|r| r.contains("git commit") || r == "Bash(git *)")
+    );
+    assert!(c.deny.contains(&"Bash(git push *)".to_owned()));
+    let c = controls(Client::ClaudeCode, &git(true, false), &open()).unwrap();
+    assert!(c.deny.contains(&"Bash(git commit)".to_owned()));
+    assert!(c.deny.contains(&"Bash(git commit *)".to_owned()));
+    assert!(!c.deny.contains(&"Bash(git *)".to_owned()));
+    let c = controls(Client::ClaudeCode, &git(false, false), &open()).unwrap();
+    assert!(c.deny.contains(&"Bash(git)".to_owned()) && c.deny.contains(&"Bash(git *)".to_owned()));
+    // Codex has no Git rule, and its commands run whatever `shell_execute` says: a profile
+    // that may not read Git is refused, and commit is bounded by the worktree, not the client.
+    let codex_git = |read: bool, commit: bool| {
+        codex(|i| {
+            i.permissions.git.read = read;
+            i.permissions.git.commit = commit;
+        })
+    };
+    assert_eq!(
+        refused(Client::Codex, &codex_git(false, false), &open()),
+        "git_read"
+    );
+    assert!(controls(Client::Codex, &codex_git(true, false), &open()).is_ok());
+    assert!(controls(Client::Codex, &codex_git(true, true), &open()).is_ok());
+    // Pushing is refused for both, whatever else the profile says.
+    for client in [Client::ClaudeCode, Client::Codex] {
+        let pusher = codex(|i| i.permissions.git.push = true);
+        assert_eq!(refused(client, &pusher, &open()), "git_push");
+    }
+}
+
+fn shell_profile_with(edit: impl FnOnce(&mut crate::model::AgentPermissions)) -> AgentProfile {
+    let mut p = shell_profile();
+    edit(&mut p.permissions);
+    p
+}
+
+#[test]
+fn a_model_name_cannot_start_with_a_dash() {
+    for bad in ["-", "-p", "--model", "-x"] {
+        assert!(!safe_model(bad), "{bad}");
+    }
+    assert!(safe_model("a-b") && safe_model("o3:high"));
+    let flag = profile(|_| {});
+    let mut flag = flag;
+    flag.model_policy.model = "--dangerous".into();
+    assert_eq!(
+        runnable(Client::ClaudeCode, &flag, &ToolPolicy::default()),
+        Err("node_not_runnable")
+    );
+    // A reviewer that is not asked for a review report cannot run.
+    let mut reviewer = profile(|_| {});
+    reviewer.role = "reviewer".into();
+    assert_eq!(
+        runnable(Client::ClaudeCode, &reviewer, &ToolPolicy::default()),
+        Err("node_not_runnable")
+    );
+    reviewer.output_schema = "ReviewReport.v1".into();
+    assert_eq!(
+        runnable(Client::ClaudeCode, &reviewer, &ToolPolicy::default()),
+        Ok(())
+    );
 }

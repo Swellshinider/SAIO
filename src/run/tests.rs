@@ -17,6 +17,10 @@ type AgentHook = Box<dyn Fn(&AgentJob) + Send + Sync>;
 enum Step {
     Ok(AgentResult),
     Fail(Failure),
+    /// Fails after spending this much, as a client that was stopped late would.
+    FailSpent(Failure, f64, u64),
+    /// Runs until the engine cancels it, then reports what it spent meanwhile.
+    HangSpent(f64, u64),
     /// Runs until the engine cancels it.
     Hang,
     /// Ignores a stop request until `release` is set, like a client that will not die.
@@ -101,7 +105,7 @@ impl Backend for Fake {
         }
     }
 
-    fn run_agent(&self, job: &AgentJob) -> std::result::Result<AgentResult, Failure> {
+    fn run_agent(&self, job: &AgentJob) -> std::result::Result<AgentResult, AgentFailure> {
         self.workdirs
             .lock()
             .unwrap()
@@ -134,12 +138,27 @@ impl Backend for Fake {
                 std::thread::sleep(Duration::from_millis(15));
                 Ok(result)
             }
-            Some(Step::Fail(code)) => Err(code),
+            Some(Step::Fail(code)) => Err(code.into()),
+            Some(Step::FailSpent(code, cost_usd, tokens)) => Err(AgentFailure {
+                code,
+                cost_usd: Some(cost_usd),
+                tokens: Some(tokens),
+            }),
+            Some(Step::HangSpent(cost_usd, tokens)) => {
+                while !job.cancel.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                Err(AgentFailure {
+                    code: "cancelled",
+                    cost_usd: Some(cost_usd),
+                    tokens: Some(tokens),
+                })
+            }
             Some(Step::Hang) => {
                 while !job.cancel.load(Ordering::SeqCst) {
                     std::thread::sleep(Duration::from_millis(2));
                 }
-                Err("cancelled")
+                Err("cancelled".into())
             }
             Some(Step::Meet(n)) => {
                 let deadline = Instant::now() + Duration::from_secs(20);
@@ -158,7 +177,7 @@ impl Backend for Fake {
                 while !self.release.load(Ordering::SeqCst) {
                     std::thread::sleep(Duration::from_millis(2));
                 }
-                Err("cancelled")
+                Err("cancelled".into())
             }
         };
         self.running.fetch_sub(1, Ordering::SeqCst);
@@ -898,6 +917,136 @@ fn a_reviewer_asking_for_changes_sends_the_run_back_within_its_bound() {
     );
 }
 
+/// A reviewer's answer: it asks for changes, with these findings.
+fn asking(findings: &[(&str, &str)]) -> Step {
+    let findings: Vec<_> = findings
+        .iter()
+        .map(|(path, message)| serde_json::json!({"path": path, "message": message}))
+        .collect();
+    let report = serde_json::json!({
+        "version": "ReviewReport.v1", "verdict": "changes_requested", "findings": findings
+    });
+    Step::Ok(AgentResult {
+        verdict: Some(Verdict::ChangesRequested),
+        report: Some(report.to_string()),
+        ..AgentResult::default()
+    })
+}
+
+fn prompts_of(rig: &Rig, node: &str) -> Vec<String> {
+    let briefed = rig.fake.briefed.lock().unwrap();
+    briefed
+        .iter()
+        .filter(|b| b.0 == node)
+        .map(|b| b.1.clone())
+        .collect()
+}
+
+#[test]
+fn what_a_reviewer_asked_for_reaches_the_nodes_that_run_again() {
+    let mut rig = Rig::new();
+    let p = worker(rig.store());
+    rig.fake.script(
+        "review",
+        vec![
+            asking(&[("src/a.rs", "FIRST-FINDING"), ("", "whole change")]),
+            asking(&[("src/b.rs", "SECOND-FINDING")]),
+            verdict(Verdict::Approved),
+        ],
+    );
+    let flow = vec![
+        agent("plan", &p, &[]),
+        agent("work", &p, &["plan"]),
+        agent("review", &p, &["work"]),
+    ];
+    let id = rig.start(flow, vec![rework("review", "work", 2)]);
+    assert_eq!(rig.run(&id).status, RunStatus::Succeeded);
+
+    let work = prompts_of(&rig, "work");
+    assert_eq!(work.len(), 3);
+    assert!(
+        !work[0].contains("Review feedback"),
+        "nothing to address yet"
+    );
+    assert!(work[1].contains("# Review feedback to address"));
+    assert!(work[1].contains("src/a.rs: FIRST-FINDING") && work[1].contains("whole change"));
+    // Later, both rounds are there, the newest first.
+    let (second, first) = (
+        work[2].find("SECOND-FINDING").unwrap(),
+        work[2].find("FIRST-FINDING").unwrap(),
+    );
+    assert!(second < first);
+    assert!(work[2].contains("Round 2, from review") && work[2].contains("Round 1, from review"));
+    // The step before the rework target is not sent back, so it has nothing to read.
+    assert!(!prompts_of(&rig, "plan")[0].contains("FINDING"));
+    // The reviewer sees what it asked for before.
+    assert!(prompts_of(&rig, "review")[1].contains("FIRST-FINDING"));
+    // The notes outlive the resets of the nodes.
+    let run = rig.run(&id);
+    assert_eq!(run.rework_notes.len(), 2);
+    assert_eq!(run.rework_notes[1].loop_number, 2);
+    assert_eq!(run.rework_notes[1].to, "work");
+}
+
+#[test]
+fn rework_notes_are_bounded_in_count_and_in_size() {
+    let mut rig = Rig::new();
+    let p = worker(rig.store());
+    let long = "x".repeat(1_000);
+    let many: Vec<(&str, &str)> = (0..40).map(|_| ("p", long.as_str())).collect();
+    let steps: Vec<Step> = (0..10).map(|_| asking(&many)).collect();
+    rig.fake.script("review", steps);
+    let settings = FlowSettings {
+        max_rework_loops: 10,
+        ..FlowSettings::default()
+    };
+    rig.store()
+        .save_budget(&Budget {
+            max_agent_runs: 100,
+            ..Budget::default()
+        })
+        .unwrap();
+    let id = rig.start_with(
+        vec![agent("work", &p, &[]), agent("review", &p, &["work"])],
+        vec![rework("review", "work", 10)],
+        settings,
+    );
+    let run = rig.run(&id);
+    assert_eq!(run.rework_loops, vec![10]);
+    assert_eq!(run.rework_notes.len(), MAX_REWORK_NOTES);
+    assert_eq!(run.rework_notes[0].loop_number, 3, "the oldest went first");
+    for note in &run.rework_notes {
+        assert!(
+            note.findings.len() <= MAX_NOTE_BYTES + 40,
+            "{}",
+            note.findings.len()
+        );
+    }
+    let last = prompts_of(&rig, "work").pop().unwrap();
+    assert!(last.len() < 64 * 1024, "{}", last.len());
+}
+
+#[test]
+fn a_run_stored_before_rework_notes_still_loads() {
+    let mut rig = Rig::new();
+    let p = worker(rig.store());
+    let id = rig.prepare(vec![agent("a", &p, &[])], vec![], FlowSettings::default());
+    let mut value = serde_json::to_value(rig.run(&id)).unwrap();
+    assert!(
+        value
+            .as_object_mut()
+            .unwrap()
+            .remove("rework_notes")
+            .is_some()
+    );
+    let run: Run = serde_json::from_value(value).unwrap();
+    assert!(run.rework_notes.is_empty());
+    // The reports of a node, which are newer than the first runs, load without them too.
+    let mut value = serde_json::to_value(rig.run(&id)).unwrap();
+    value["nodes"][0].as_object_mut().unwrap().remove("reports");
+    assert!(serde_json::from_value::<Run>(value).is_ok());
+}
+
 #[test]
 fn rework_stops_at_its_bound_and_blocks() {
     let mut rig = Rig::new();
@@ -1098,6 +1247,58 @@ fn denied_commands_are_not_hidden_by_shell_syntax() {
     assert!(!super::engine::is_denied("echo $(date)", &[]));
 }
 
+#[test]
+fn denied_commands_are_not_dodged_by_case_extensions_or_trailing_dots() {
+    let denied = vec![
+        "rm -rf /".to_string(),
+        "sudo *".to_string(),
+        "npm publish".to_string(),
+    ];
+    let denies = |command: &str| super::engine::is_denied(command, &denied);
+    for dodge in [
+        "SUDO ls",
+        "Sudo ls",
+        "Sudo.EXE ls",
+        "sudo.cmd ls",
+        "sudo.bat ls",
+        "sudo.com ls",
+        "sudo. ls",
+        "sudo.. ls",
+        "\"sudo.\" ls",
+        "SUDO.CMD",
+        "sudo.exe.cmd ls",
+        r"C:\Tools\SUDO.EXE ls",
+        "/usr/bin/Sudo ls",
+        "npm.cmd publish",
+        "NPM.CMD publish --tag x",
+        "Npm.Exe PUBLISH",
+        "env SUDO.exe ls",
+        "RM -RF /",
+        "rm.exe -rf /",
+        "echo ok && Sudo.Cmd ls",
+    ] {
+        assert!(denies(dodge), "{dodge:?} should be denied");
+    }
+    for fine in [
+        "sudoku",
+        "npm install",
+        "npm.cmd install",
+        "cargo test",
+        "rm -rf /tmp/x",
+    ] {
+        assert!(!denies(fine), "{fine:?} should pass");
+    }
+    // The entries are read the same way: whatever case or extension they are written with.
+    for entry in ["SUDO *", "sudo.exe *", "Sudo.Cmd *", "sudo. *"] {
+        let denied = vec![entry.to_string()];
+        assert!(super::engine::is_denied("sudo ls", &denied), "{entry}");
+        assert!(super::engine::is_denied("SUDO.CMD ls", &denied), "{entry}");
+        assert!(!super::engine::is_denied("sudoku", &denied), "{entry}");
+    }
+    let publish = vec!["NPM.CMD  publish".to_string()];
+    assert!(super::engine::is_denied("npm publish", &publish));
+}
+
 // ---- Approvals ---------------------------------------------------------------
 
 fn pending(rig: &Rig, run: &str) -> Approval {
@@ -1264,6 +1465,66 @@ fn spending_the_budget_stops_the_run() {
     assert_eq!(rig.fake.launched(), vec!["a"]);
     assert_eq!(rig.task().status, TaskStatus::Blocked);
     assert!(rig.kinds(&id).contains(&EventKind::BudgetExceeded));
+}
+
+#[test]
+fn what_a_failed_attempt_spent_counts_and_a_retry_can_cross_the_limit() {
+    let mut rig = Rig::new();
+    rig.store()
+        .save_budget(&Budget {
+            max_cost_per_task: 10.0,
+            ..Budget::default()
+        })
+        .unwrap();
+    let p = worker(rig.store());
+    rig.fake.script(
+        "a",
+        vec![Step::FailSpent("crashed", 6.0, 100), spent(5.0, 1)],
+    );
+    let id = rig.start(
+        vec![retrying(agent("a", &p, &[]), 1), agent("b", &p, &["a"])],
+        vec![],
+    );
+    let run = rig.run(&id);
+    assert_eq!(rig.fake.launched(), vec!["a", "a"]);
+    assert_eq!(run.status, RunStatus::Failed);
+    assert_eq!(run.cause.as_deref(), Some("budget_exceeded"));
+    assert_eq!(run.totals.cost_usd, 11.0);
+    assert_eq!(run.totals.tokens, 101);
+}
+
+#[test]
+fn a_failure_that_blocks_a_node_still_charges_the_run() {
+    let mut rig = Rig::new();
+    let p = worker(rig.store());
+    rig.fake
+        .script("a", vec![Step::FailSpent("invalid_report", 3.0, 40)]);
+    let id = rig.start(vec![agent("a", &p, &[])], vec![]);
+    let run = rig.run(&id);
+    assert_eq!(run.node("a").unwrap().status, NodeStatus::Blocked);
+    assert_eq!((run.totals.cost_usd, run.totals.tokens), (3.0, 40));
+    // A failure that does not know what it spent adds nothing, and a bad number nothing either.
+    rig.fake
+        .script("a", vec![Step::FailSpent("x", f64::NAN, 0)]);
+    rig.send(Command::Retry {
+        run: id.clone(),
+        node: "a".into(),
+    });
+    assert_eq!(rig.run(&id).totals.cost_usd, 3.0);
+}
+
+#[test]
+fn an_agent_stopped_with_its_run_still_charges_what_it_spent() {
+    let mut rig = Rig::new();
+    let p = worker(rig.store());
+    rig.fake.script("a", vec![Step::HangSpent(2.5, 7)]);
+    let id = rig.prepare(vec![agent("a", &p, &[])], vec![], FlowSettings::default());
+    rig.engine.handle(Msg::Command(Command::Begin(id.clone())));
+    rig.until(|rig| rig.fake.started() == 1);
+    rig.send(Command::Cancel(id.clone()));
+    let run = rig.run(&id);
+    assert_eq!(run.status, RunStatus::Cancelled);
+    assert_eq!((run.totals.cost_usd, run.totals.tokens), (2.5, 7));
 }
 
 #[test]
@@ -2097,6 +2358,7 @@ fn every_instance_runs_in_its_own_worktree_and_a_writer_is_committed_as_its_prof
 fn a_read_only_role_is_committed_only_when_the_node_confirms_it_may_write() {
     let mut rig = Rig::new();
     let mut input = agent_input("Reviewer", "reviewer");
+    input.output_schema = "ReviewReport.v1".into();
     input.permissions.filesystem.write = true;
     let p = rig.store().create_agent(input).unwrap().id;
     let reader = worker(rig.store());
@@ -2624,12 +2886,13 @@ fn a_job_told_to_stop_before_its_thread_runs_makes_no_worktree() {
         commit: None,
     };
     let outcome = engine::execute(&*rig.fake, launch, &stopped);
-    assert!(matches!(outcome, Outcome::Agent(Err("cancelled"))));
+    assert!(matches!(outcome, Outcome::Agent(Err(f)) if f.code == "cancelled"));
     let tests = engine::Launch::Tests {
         job: TestJob {
             run_id: id,
             node_id: "t".into(),
             commands: vec![],
+            denied_commands: vec![],
             workdir: std::path::PathBuf::new(),
             timeout_seconds: 10,
             cancel: Arc::new(AtomicBool::new(true)),
@@ -2782,4 +3045,62 @@ fn an_approval_records_its_branch_and_the_event_records_the_action() {
         "requested_at":"x","expires_at":null,"decided_at":null,"decided_by":null}"#;
     let approval: Approval = serde_json::from_str(old).unwrap();
     assert_eq!(approval.branch, None);
+}
+
+#[test]
+fn a_failure_that_would_only_repeat_blocks_at_once_and_is_not_retried() {
+    for code in [
+        "invalid_report",
+        "permission_not_enforceable",
+        "client_missing",
+        "client_unsafe",
+        "client_mismatch",
+        "command_unsupported",
+        "command_denied",
+    ] {
+        let mut rig = Rig::new();
+        let p = worker(rig.store());
+        rig.fake.script("a", vec![Step::Fail(code), ok(), ok()]);
+        let id = rig.start(vec![retrying(agent("a", &p, &[]), 2)], vec![]);
+        let node = rig.node(&id, "a");
+        assert_eq!(node.status, NodeStatus::Blocked, "{code}");
+        assert_eq!((node.attempts, node.failure.as_deref()), (0, Some(code)));
+        assert_eq!(rig.fake.launched(), vec!["a"], "{code}");
+    }
+    // A bad moment is still tried again.
+    let mut rig = Rig::new();
+    let p = worker(rig.store());
+    rig.fake.script(
+        "a",
+        vec![Step::Fail("timeout"), Step::Fail("client_failed"), ok()],
+    );
+    let id = rig.start(vec![retrying(agent("a", &p, &[]), 2)], vec![]);
+    assert_eq!(rig.run(&id).status, RunStatus::Succeeded);
+    assert_eq!(rig.fake.launched(), vec!["a", "a", "a"]);
+}
+
+#[test]
+fn a_reviewer_that_would_not_give_a_review_report_is_refused_at_start() {
+    let rig = Rig::new();
+    let store = rig.store();
+    let task = store.create_task(task_input("T")).unwrap();
+    for role in ["reviewer", "review_synthesizer"] {
+        let mut input = agent_input("Rev", role);
+        input.output_schema = "ManagerAnalysis.v1".into();
+        let profile = store.create_agent(input).unwrap().id;
+        let flow = store
+            .create_flow(FlowInput {
+                name: "F".into(),
+                description: String::new(),
+                nodes: vec![agent("r", &profile, &[])],
+                rework_edges: vec![],
+                settings: FlowSettings::default(),
+            })
+            .unwrap();
+        assert_eq!(
+            prepare(store, rig.fake.vcs(), &task.id, &flow.id).unwrap_err(),
+            Error::Validation("node_not_runnable")
+        );
+    }
+    assert!(store.runs().unwrap().is_empty());
 }

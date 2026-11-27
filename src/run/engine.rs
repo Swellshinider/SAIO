@@ -17,14 +17,29 @@ use std::time::Duration;
 
 use super::agent;
 use super::git::{is_safe_name, one_line, tree_name, worker_branch};
+use super::report;
 use super::{
-    AgentJob, Author, Backend, Command, Failure, Finished, Msg, Notice, Outcome, Remote, TestJob,
-    TreeSpec,
+    AgentFailure, AgentJob, AgentResult, Author, Backend, Command, Failure, Finished, Msg, Notice,
+    Outcome, Remote, TestJob, TreeSpec,
 };
 use crate::error::{Error, Result};
 use crate::flow::PROJECT_CONCURRENCY_CAP;
 use crate::model::*;
 use crate::store::{Store, actor};
+
+/// Failures that come from what was asked and not from a bad moment: the report did not fit
+/// (and the attempt was paid for), the client could not be started, found or trusted to be as
+/// asked, or a command cannot run. They block the node at once, whatever its failure action.
+const DETERMINISTIC: [&str; 8] = [
+    "invalid_report",
+    "permission_not_enforceable",
+    "client_missing",
+    "client_unsafe",
+    "client_mismatch",
+    "command_unsupported",
+    "command_missing",
+    "command_denied",
+];
 
 /// Seconds a job gets past its timeout, or after it was told to stop, before
 /// the engine stops waiting for the backend and treats it as gone.
@@ -49,7 +64,7 @@ impl JobKind {
     /// What a job that did not report back is recorded as.
     fn failed(self, code: Failure) -> Outcome {
         match self {
-            Self::Agent => Outcome::Agent(Err(code)),
+            Self::Agent => Outcome::Agent(Err(code.into())),
             Self::Tests => Outcome::Tests(Err(code)),
             Self::Integration => Outcome::Integration(Err(code)),
             Self::Remote => Outcome::Remote(Err(code)),
@@ -131,21 +146,27 @@ pub(super) fn execute(backend: &dyn Backend, launch: Launch, cancel: &AtomicBool
             mut job,
             tree,
             commit,
-        } => Outcome::Agent((|| {
+        } => Outcome::Agent((|| -> std::result::Result<AgentResult, AgentFailure> {
             // A stop that came before this thread started leaves nothing behind.
             if stopped() {
-                return Err("cancelled");
+                return Err("cancelled".into());
             }
             job.workdir = vcs.worktree(&tree)?;
             // The backend sees the stop signal at once, so once it is made it is called.
             let result = backend.run_agent(&job)?;
-            match commit {
+            let kept = match commit {
                 Some(author) => {
                     let message = format!("saio: {} {}", tree.run_id, tree.name);
-                    vcs.commit(&job.workdir, &author, &message)?;
+                    vcs.commit(&job.workdir, &author, &message)
                 }
-                None => vcs.discard(&job.workdir)?,
-            }
+                None => vcs.discard(&job.workdir),
+            };
+            // What the agent spent counts even when keeping its work failed.
+            kept.map_err(|code| AgentFailure {
+                code,
+                cost_usd: result.cost_usd,
+                tokens: result.tokens,
+            })?;
             Ok(result)
         })()),
         Launch::Tests { mut job, tree } => Outcome::Tests((|| {
@@ -495,6 +516,7 @@ impl Engine {
             // It was told to stop and has now ended. Its result no longer changes the
             // run, but an effect that reached the outside is still written down.
             self.flights.remove(position);
+            self.charge_late(&done.run_id, &done.outcome)?;
             let kind = match done.outcome {
                 Outcome::Push(Ok(())) => EventKind::BranchPushed,
                 Outcome::PullRequest(Ok(())) => EventKind::PullRequestOpened,
@@ -518,6 +540,8 @@ impl Engine {
             if let Some(ended) = ended {
                 me.flights.remove(ended);
             }
+            // What an agent spent counts whatever became of its node, or of the run.
+            charge(run, &done.outcome);
             if !live(run) {
                 return Ok(());
             }
@@ -885,7 +909,12 @@ impl Engine {
                 workdir: PathBuf::new(),
                 timeout_seconds,
                 policy: run.tool_policy.clone(),
-                prompt: agent::prompt(&run.task, &profile, &upstream_reports(run, &node.id)),
+                prompt: agent::prompt(
+                    &run.task,
+                    &profile,
+                    &upstream_reports(run, &node.id),
+                    &feedback_for(run, &node.id),
+                ),
                 budget_left_usd: budget_left(run),
                 profile,
                 cancel: cancel.clone(),
@@ -996,6 +1025,7 @@ impl Engine {
             run_id: run.id.clone(),
             node_id: node.id.clone(),
             commands: node.config.commands.clone(),
+            denied_commands: denied.clone(),
             workdir: PathBuf::new(),
             timeout_seconds: node.timeout_seconds,
             cancel: cancel.clone(),
@@ -1025,6 +1055,18 @@ impl Engine {
 
     // ---- Results ---------------------------------------------------------------
 
+    /// An agent that was told to stop, in a run that has since ended, still spent what it spent.
+    fn charge_late(&self, run_id: &str, outcome: &Outcome) -> Result<()> {
+        if spent(outcome) == (0.0, 0) {
+            return Ok(());
+        }
+        self.store.atomic(|store| {
+            let mut run = store.run(run_id)?;
+            charge(&mut run, outcome);
+            store.save_run(&run)
+        })
+    }
+
     fn apply_outcome(&mut self, run: &mut Run, done: Finished) -> Result<()> {
         let Some(i) = run.node_index(&done.node_id) else {
             return Ok(());
@@ -1035,8 +1077,6 @@ impl Engine {
         }
         match done.outcome {
             Outcome::Agent(Ok(result)) => {
-                run.totals.cost_usd += result.cost_usd.unwrap_or(0.0);
-                run.totals.tokens += result.tokens.unwrap_or(0);
                 let state = &mut run.nodes[i];
                 // One reviewer asking for changes is enough to ask for them.
                 if result.verdict == Some(Verdict::ChangesRequested) || state.verdict.is_none() {
@@ -1045,9 +1085,9 @@ impl Engine {
                 state.reports.extend(result.report);
                 state.finished += 1;
             }
-            Outcome::Agent(Err(code)) => {
+            Outcome::Agent(Err(failure)) => {
                 let state = &mut run.nodes[i];
-                state.failure.get_or_insert_with(|| code.to_owned());
+                state.failure.get_or_insert_with(|| failure.code.to_owned());
                 state.finished += 1;
             }
             Outcome::Tests(Ok(result)) if result.passed => {
@@ -1188,8 +1228,10 @@ impl Engine {
         let by = node_actor(run, i);
         self.event(run, by, EventKind::NodeFailed, Some(&id), Some(&code))?;
         let on_failure = flow_node(run, i)?.on_failure;
+        // A failure that the same start would only repeat is not tried again.
         if on_failure.action == FailureAction::Retry
             && run.nodes[i].attempts < on_failure.max_retries
+            && !DETERMINISTIC.contains(&code.as_str())
         {
             let attempts = run.nodes[i].attempts + 1;
             run.nodes[i].reset();
@@ -1237,6 +1279,17 @@ impl Engine {
         };
         let edge = run.flow.rework_edges[e].clone();
         run.rework_loops[e] += 1;
+        // What the reviewer asked for outlives the reset that follows, for the prompts of
+        // the nodes that run again.
+        let findings = findings_text(&run.nodes[i].reports);
+        run.rework_notes.push(ReworkNote {
+            from: id.clone(),
+            to: edge.to.clone(),
+            loop_number: run.rework_loops[e],
+            findings,
+        });
+        let extra = run.rework_notes.len().saturating_sub(MAX_REWORK_NOTES);
+        run.rework_notes.drain(..extra);
         for node_id in downstream(&run.flow.nodes, &edge.to) {
             if let Some(j) = run.node_index(&node_id) {
                 self.cancel_flights(&run.id, Some(&node_id));
@@ -1561,6 +1614,23 @@ impl Engine {
     }
 }
 
+/// What an agent job cost, finished or failed: a cost that is not a number counts as nothing.
+fn spent(outcome: &Outcome) -> (f64, u64) {
+    let (cost, tokens) = match outcome {
+        Outcome::Agent(Ok(r)) => (r.cost_usd, r.tokens),
+        Outcome::Agent(Err(f)) => (f.cost_usd, f.tokens),
+        _ => (None, None),
+    };
+    let cost = cost.filter(|c| c.is_finite() && *c > 0.0);
+    (cost.unwrap_or(0.0), tokens.unwrap_or(0))
+}
+
+fn charge(run: &mut Run, outcome: &Outcome) {
+    let (cost, tokens) = spent(outcome);
+    run.totals.cost_usd += cost;
+    run.totals.tokens += tokens;
+}
+
 fn live(run: &Run) -> bool {
     matches!(run.status, RunStatus::Running | RunStatus::AwaitingApproval)
 }
@@ -1619,6 +1689,58 @@ fn upstream_reports(run: &Run, id: &str) -> Vec<(String, Vec<String>)> {
             (!reports.is_empty()).then(|| (node.id.clone(), reports.clone()))
         })
         .collect()
+}
+
+/// What reviewers asked for at earlier reworks that concerns `id`, newest first: the
+/// notes whose rework target `id` is, or comes after.
+fn feedback_for(run: &Run, id: &str) -> Vec<(String, u32, String)> {
+    run.rework_notes
+        .iter()
+        .rev()
+        .filter(|note| {
+            downstream(&run.flow.nodes, &note.to)
+                .iter()
+                .any(|n| n == id)
+        })
+        .map(|note| (note.from.clone(), note.loop_number, note.findings.clone()))
+        .collect()
+}
+
+/// The findings of a reviewer's reports as lines of `path: message`, bounded in count and
+/// size. A report that is not a review report is kept as text, cut short.
+fn findings_text(reports: &[String]) -> String {
+    const MAX_FINDINGS: usize = 30;
+    let mut lines: Vec<String> = Vec::new();
+    for text in reports {
+        match report::validate(report::REVIEW, text) {
+            Ok(report::Report::Review(review)) => {
+                for finding in review.findings {
+                    let message = one_line(&finding.message, 600);
+                    let path = one_line(&finding.path, 200);
+                    lines.push(if path.is_empty() {
+                        message
+                    } else {
+                        format!("{path}: {message}")
+                    });
+                }
+            }
+            _ => lines.push(one_line(text, 600)),
+        }
+    }
+    lines.truncate(MAX_FINDINGS);
+    if lines.is_empty() {
+        return "(the reviewer gave no findings)".into();
+    }
+    let mut text = String::new();
+    for line in lines {
+        if text.len() + line.len() + 1 > MAX_NOTE_BYTES {
+            text.push_str("(more findings were left out)");
+            break;
+        }
+        text.push_str(&line);
+        text.push('\n');
+    }
+    text.trim_end().to_owned()
 }
 
 /// What the run may still spend, when it is above nothing: the cap of a client
@@ -1755,7 +1877,23 @@ pub(super) fn is_denied(command: &str, denied: &[String]) -> bool {
         .split([';', '&', '|', '\n', '\r'])
         .map(normalize)
         .filter(|part| !part.is_empty())
-        .any(|part| denied.iter().any(|entry| matches_entry(&part, entry)))
+        .any(|part| {
+            denied
+                .iter()
+                .any(|entry| matches_entry(&part, &entry_form(entry)))
+        })
+}
+
+/// A policy entry the way `normalize` writes a command: the program by its plain name, and
+/// everything lower case, with single spaces.
+fn entry_form(entry: &str) -> String {
+    let mut words = entry.split_whitespace();
+    let mut out = words.next().map(file_name).unwrap_or_default();
+    for word in words {
+        out.push(' ');
+        out.push_str(&word.to_lowercase());
+    }
+    out
 }
 
 fn normalize(part: &str) -> String {
@@ -1764,7 +1902,7 @@ fn normalize(part: &str) -> String {
     let mut wrapped = false;
     while let Some(word) = words.peek() {
         let assignment = word.contains('=') && !word.starts_with('-');
-        let wrapper = WRAPPERS.contains(&file_name(word));
+        let wrapper = WRAPPERS.contains(&file_name(word).as_str());
         if wrapper {
             wrapped = true;
         }
@@ -1777,28 +1915,40 @@ fn normalize(part: &str) -> String {
     let mut out = String::new();
     for (position, word) in words.enumerate() {
         if position == 0 {
-            out.push_str(file_name(word));
+            out.push_str(&file_name(word));
         } else {
             out.push(' ');
-            out.push_str(word);
+            out.push_str(&word.to_lowercase());
         }
     }
     out
 }
 
-/// The last path segment, without a `.exe`.
-fn file_name(word: &str) -> &str {
-    let name = word.rsplit(['/', '\\']).next().unwrap_or(word);
-    match name.len().checked_sub(4) {
-        Some(at) if name.is_char_boundary(at) && name[at..].eq_ignore_ascii_case(".exe") => {
-            &name[..at]
+/// The program a word names, as the policy compares it: the last path segment in lower
+/// case, without trailing dots and spaces (Windows ignores them) and without `.exe`, `.cmd`,
+/// `.bat` or `.com`, which it also runs without being asked for. This is done on every
+/// platform, so a policy fails closed wherever it is read.
+pub(super) fn file_name(word: &str) -> String {
+    let mut name = word
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(word)
+        .to_lowercase();
+    loop {
+        let before = name.len();
+        name = name.trim_end_matches(['.', ' ']).to_owned();
+        for extension in [".exe", ".cmd", ".bat", ".com"] {
+            if let Some(stem) = name.strip_suffix(extension) {
+                name = stem.to_owned();
+            }
         }
-        _ => name,
+        if name.len() == before {
+            return name;
+        }
     }
 }
 
 fn matches_entry(command: &str, entry: &str) -> bool {
-    let entry = entry.trim();
     match entry.strip_suffix('*') {
         Some(prefix) => command.starts_with(prefix) || command == prefix.trim_end(),
         None => {

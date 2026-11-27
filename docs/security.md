@@ -178,14 +178,15 @@ Every client and test command:
 - **Is found only on the PATH**, in absolute entries outside the project folder, like `git`
   (see [Git and gh](#git-and-gh)), and is started as a direct executable. On Windows a real
   `.exe` wins over an npm `.cmd` shim. A shim is started through `cmd.exe`, so it only
-  receives arguments made of letters, digits and `. _ : / = , + @ -`, and its own path must
-  be as plain, or nothing starts (`client_unsafe`). No task text, schema text, project path
+  receives arguments made of letters, digits and `. _ : / = , + @ -`, and its own path may only
+  hold letters, digits, spaces and `. _ - :  /`, or nothing starts (`client_unsafe`). No task text, schema text, project path
   or user-written value is ever such an argument: the prompt is on standard input, the rules
   and the schema are in files SAIO writes, and the model name is checked.
 - **Starts with an environment allowlist**, listed in the
   [runner specification](agents/runner.md#environment): the system and temporary folders,
-  the home and `XDG_*` variables a client needs to find its own sign-in, `CLAUDE_CONFIG_DIR`
-  or `CODEX_HOME` for the one client, the locale, the proxy and certificate variables, and a
+  the home and `XDG_*` variables a client needs to find its own sign-in, and for a client
+  alone `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS` and its own `CLAUDE_CONFIG_DIR` or
+  `CODEX_HOME` (a test command gets none of those), the locale, the proxy and certificate variables, and a
   `PATH` rebuilt without relative or project entries. **No `GIT_*` variable, no `GH_TOKEN` or
   `GITHUB_TOKEN`, no `SSH_AUTH_SOCK`, no `NODE_OPTIONS`, and no provider key passes.** SAIO
   never reads, stores or injects provider credentials: a client signs in with its own login.
@@ -195,7 +196,8 @@ Every client and test command:
   client prints after it ended is ignored.
 - **Is limited by the client's own controls** as configured from the profile and the tool
   policy, which SAIO refuses to start without (`permission_not_enforceable`), and by the
-  profile's turn and tool-call limits, counted from the event stream.
+  profile's turn and tool-call limits, counted from the event stream. Claude Code is also checked
+  against its own start-up event (see below).
 - **Writes its output redacted.** The log of an agent is `.saio/runs/<run>/<node>-<n>-<round>.jsonl`.
   It is redacted before it is written (see the ceiling in the specification), made with the
   folders above it checked for links and the file created new, and events and errors carry
@@ -211,25 +213,42 @@ What remains exposed, and is not neutralized:
   disguise a command.
 - **The repository is untrusted input to the client.** It reads `CLAUDE.md`, `AGENTS.md` and
   the files it is pointed at, and may follow instructions in them, within the permissions
-  above. Claude Code's project settings, hooks and MCP servers are not loaded, and neither are
-  Codex's user configuration and its rules. Codex still reads a project's own configuration
-  if it trusts the project, which SAIO never marks as trusted. Claude Code ignores a
-  settings file that fails its validation in print mode, so SAIO writes only strings it has
-  checked.
+  above. For Claude Code no settings source is read but SAIO's own file (`--setting-sources=`,
+  verified: neither the user's allow rules, folders and hooks nor the project's apply), and
+  MCP servers, skills and slash commands are off. Its start-up event is checked: the
+  permission mode (which comes only from SAIO's file, so it shows the file was read and valid),
+  the tools and the MCP servers must be what was planned, or the client is stopped
+  (`client_mismatch`). What is not seen: a rule inside a valid file that the client drops
+  without a word, and `CLAUDE.md` files, which are instructions it follows. For Codex the user's
+  configuration and rules are not loaded, and sixteen features that act outside the profile
+  (apps, browsers, computer use, plugins, hooks, other agents, image generation, a daemon, ...)
+  are off, but it gives no start-up report, so none of this is checked at run time. A
+  project's own configuration applies only if Codex trusts the project, which SAIO never asks
+  it to. Codex also cannot be told to have no shell (`unified_exec` stays on), so
+  `shell_execute` does not limit its commands, only the sandbox does.
 - **Test commands run code with the operator's rights and in no sandbox.** They run the
   repository's own tests, which include what an agent just wrote. They get the allowlisted
   environment, no shell, a timeout and a stop, and nothing else bounds them. Run workflows
   only on repositories and with agents whose output the operator would run.
-- **The redactor is pattern matching.** A secret in a sentence, with no key name, known
-  prefix or known value near it, is logged as it is.
+- **The redactor is pattern matching.** What it takes out, and what it does not (a secret in a
+  sentence, one split over lines other than as a PEM block, hex or percent encodings, an
+  unquoted password with a space, a line over 1 MiB) is listed in the
+  [specification](agents/runner.md#logs).
 - **A race on the logs folder.** SAIO checks that `.saio/runs` and the run's folder are not
   links and creates files new, but a process that can write into `.saio` between the check
   and the creation, such as an agent whose shell is not confined, could swap a folder.
 - **Orphans.** On Windows only the tree of a client that is still running is stopped. What a
   client left behind after it ended itself keeps running. On Unix the whole process group
   is stopped, when `/bin/kill` or `/usr/bin/kill` exists.
-- **A failed attempt's cost is not counted**, because a failure carries a code only.
+- **What a stopped attempt spent can be more than the run sees.** A failure carries what the
+  client reported, or for Claude Code the tokens its messages used so far, and a cost only
+  once its result came. A client stopped before that has spent an amount that is not counted.
   `--max-budget-usd` caps each Claude Code call, not the run.
+- **Git.** A shell that is not confined (Claude Code's) can run Git on the project itself, and
+  the `git.read` and `git.commit` rules for it are text rules it can get around. What an agent
+  commits in its own worktree stays on its branch, because SAIO checks the Git folder, the
+  `.git` file and the branch before it commits, discards or merges there. The Codex sandbox has
+  no rule about Git.
 
 ## Roles and permissions
 
