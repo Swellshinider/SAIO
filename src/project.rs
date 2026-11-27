@@ -406,6 +406,23 @@ pub(crate) mod tests {
         }
     }
 
+    /// Opens a project that was just dropped. On Linux a process another test is
+    /// starting inherits the lock file for a moment between fork and exec, so the lock
+    /// can look taken for a few milliseconds after its owner is gone. Waits for that
+    /// to pass, and only for `Locked`: any other error is returned at once.
+    pub fn open_when_free(root: &Path) -> Workspace {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            match open(root) {
+                Err(Error::Locked) if std::time::Instant::now() < deadline => {
+                    std::thread::yield_now();
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                other => return other.unwrap(),
+            }
+        }
+    }
+
     pub fn plain(name: &str) -> CreateRequest {
         CreateRequest {
             name: name.into(),
@@ -435,7 +452,7 @@ pub(crate) mod tests {
         let first = create(&dir.0, plain("Demo")).unwrap();
         assert_eq!(open(&dir.0).err(), Some(Error::Locked));
         drop(first);
-        open(&dir.0).unwrap();
+        open_when_free(&dir.0);
     }
 
     #[test]
@@ -444,7 +461,7 @@ pub(crate) mod tests {
         let workspace = create(&dir.0, plain("Demo")).unwrap();
         workspace.store.create_task(task_input("Keep me")).unwrap();
         drop(workspace);
-        let reopened = open(&dir.0).unwrap();
+        let reopened = open_when_free(&dir.0);
         assert_eq!(reopened.info.name, "Demo");
         assert_eq!(reopened.store.tasks().unwrap()[0].title, "Keep me");
     }
