@@ -366,7 +366,7 @@ fn open_task(state: &mut State, id: String) {
 /// click, and a refusal says why. Returns whether the cached tasks must be read again.
 fn start_run(state: &mut State, cx: &mut Ctx, task_id: &str, flow_id: &str) -> bool {
     if let Some(reason) = runs::check_start(&cx.ws.store, task_id, flow_id) {
-        cx.toasts.push(cx.t(reason), Tone::Danger);
+        cx.toasts.push(reason.text(cx.locale), Tone::Danger);
         state.run = None;
         state.flow = None;
         return true;

@@ -15,12 +15,15 @@ use crate::error::{Error, Result};
 use crate::flow;
 use crate::i18n::Locale;
 use crate::model::*;
+use crate::run::dynamic;
 use crate::run::logs::{self, LogFile, Tail};
 use crate::run::{Command, Runner};
 use crate::store::Store;
 use crate::theme::{self, Tone};
 
 const LIST_WIDTH: f32 = 320.0;
+/// The most workflows that cannot start whose reason is spelled out on the start form.
+const MAX_HIDDEN_SHOWN: usize = 5;
 /// How often a live run is read again.
 const REFRESH: Duration = Duration::from_secs(1);
 /// The most events and log lines drawn.
@@ -43,6 +46,8 @@ pub struct State {
     confirm_cancel: bool,
     /// The catalog key of the last refusal or failure, until it is dismissed.
     problem: Option<String>,
+    /// The step the problem is about, for the `{node}` of its text.
+    problem_node: String,
     /// Select the next run that appears: the operator just started it.
     follow: bool,
     /// How many of the newest runs the history reads.
@@ -66,6 +71,7 @@ impl Default for State {
             flow: None,
             confirm_cancel: false,
             problem: None,
+            problem_node: String::new(),
             follow: false,
             limit: HISTORY,
             failed: false,
@@ -108,11 +114,13 @@ impl State {
     /// Something failed. It stays on screen until dismissed, because a toast is gone in seconds.
     pub fn problem(&mut self, code: &str) {
         self.problem = Some(format!("error.{code}"));
+        self.problem_node.clear();
     }
 
-    /// A start was refused before it was sent, with the catalog key of the reason.
-    fn refusal(&mut self, key: &str) {
-        self.problem = Some(key.to_owned());
+    /// A start was refused before it was sent.
+    fn refusal(&mut self, refusal: &Refusal) {
+        self.problem = Some(refusal.key.clone());
+        self.problem_node = refusal.node.clone();
         self.stale = true;
     }
 
@@ -150,6 +158,8 @@ struct Data {
     /// Workflows that can start, and how many cannot.
     flows: Vec<WorkflowDefinition>,
     hidden_flows: usize,
+    /// The first of the workflows that cannot start, with the reason, to say what to change.
+    hidden_reasons: Vec<(String, Refusal)>,
     /// The run that owns the project, if any.
     active: Option<String>,
     /// The run shown: the picked one, else the newest.
@@ -222,49 +232,63 @@ pub fn can_skip(run: &Run, node: &str) -> bool {
             .is_some_and(|n| n.on_failure.action == FailureAction::AwaitDecision)
 }
 
+/// Why a start is refused: the catalog key of the reason, and the step it is about (the
+/// `{node}` of the text, empty when it is about no step).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refusal {
+    pub key: String,
+    pub node: String,
+}
+
+impl Refusal {
+    fn plain(key: &str) -> Self {
+        Self {
+            key: key.to_owned(),
+            node: String::new(),
+        }
+    }
+
+    /// The reason in the operator's language.
+    pub fn text(&self, locale: Locale) -> String {
+        locale.format(&self.key, &[("node", &self.node)])
+    }
+}
+
 /// Why a workflow cannot start, before Git or any provider is asked. The rest is
 /// decided by `run::prepare`, and its refusal is shown when the start is tried.
-pub fn start_refusal(flow: &WorkflowDefinition, agents: &[AgentProfile]) -> Option<&'static str> {
+pub fn start_refusal(flow: &WorkflowDefinition, agents: &[AgentProfile]) -> Option<Refusal> {
     if flow::has_errors(&flow::validate(&FlowInput::from_definition(flow), agents)) {
-        return Some("flow_invalid");
+        return Some(Refusal::plain("runs.refusal.flow_invalid"));
     }
-    let runs = |node: &FlowNode| {
-        matches!(
-            node.kind,
-            NodeKind::Agent
-                | NodeKind::HumanApproval
-                | NodeKind::TestPipeline
-                | NodeKind::Join
-                | NodeKind::Integration
-                | NodeKind::SourceControl
-        ) && node.spawn.policy == SpawnPolicy::Fixed
-    };
-    (!flow.nodes.iter().all(runs)).then_some("node_not_runnable")
+    // The dynamic steps need what they read, which `run::prepare` checks the same way. The
+    // message names the step and the rule, so the operator knows what to change.
+    dynamic::check(&flow.nodes, agents)
+        .err()
+        .map(|refusal| Refusal {
+            key: format!("runs.refusal.rule.{}", refusal.rule),
+            node: refusal.node,
+        })
 }
 
 /// Why a run of `flow_id` on `task_id` cannot start now, as a catalog key, looking at the
 /// project as it is at this moment. `None` when nothing stands in the way that can be seen
 /// without Git: the rest is decided by `run::prepare`.
-pub fn check_start(store: &Store, task_id: &str, flow_id: &str) -> Option<&'static str> {
+pub fn check_start(store: &Store, task_id: &str, flow_id: &str) -> Option<Refusal> {
     let task = match store.find::<Task>(crate::store::TASK, task_id) {
         Ok(Some(task)) => task,
-        Ok(None) => return Some("runs.refusal.task_gone"),
-        Err(_) => return Some("runs.refusal.unreadable"),
+        Ok(None) => return Some(Refusal::plain("runs.refusal.task_gone")),
+        Err(_) => return Some(Refusal::plain("runs.refusal.unreadable")),
     };
     if !startable(&task) {
-        return Some("runs.task.done");
+        return Some(Refusal::plain("runs.task.done"));
     }
     let flow = match store.find::<WorkflowDefinition>(crate::store::FLOW, flow_id) {
         Ok(Some(flow)) => flow,
-        Ok(None) => return Some("runs.refusal.flow_gone"),
-        Err(_) => return Some("runs.refusal.unreadable"),
+        Ok(None) => return Some(Refusal::plain("runs.refusal.flow_gone")),
+        Err(_) => return Some(Refusal::plain("runs.refusal.unreadable")),
     };
     let agents = store.agents().ok()?;
-    match start_refusal(&flow, &agents) {
-        Some("node_not_runnable") => Some("runs.refusal.flow_unrunnable"),
-        Some(_) => Some("runs.refusal.flow_invalid"),
-        None => None,
-    }
+    start_refusal(&flow, &agents)
 }
 
 /// A task can take a new run unless it is done.
@@ -272,14 +296,20 @@ pub fn startable(task: &Task) -> bool {
     task.status != TaskStatus::Done
 }
 
-/// The workflows that can start, and how many cannot.
-pub fn startable_flows(store: &Store) -> Result<(Vec<WorkflowDefinition>, usize)> {
+/// The workflows that can start, and for each one that cannot its name and the reason.
+pub type Unstartable = Vec<(String, Refusal)>;
+
+pub fn startable_flows(store: &Store) -> Result<(Vec<WorkflowDefinition>, Unstartable)> {
     let agents = store.agents()?;
-    let (ok, no): (Vec<_>, Vec<_>) = store
-        .flows()?
-        .into_iter()
-        .partition(|flow| start_refusal(flow, &agents).is_none());
-    Ok((ok, no.len()))
+    let mut ok = Vec::new();
+    let mut no = Vec::new();
+    for flow in store.flows()? {
+        match start_refusal(&flow, &agents) {
+            None => ok.push(flow),
+            Some(refusal) => no.push((flow.name, refusal)),
+        }
+    }
+    Ok((ok, no))
 }
 
 // ---- Words -----------------------------------------------------------------
@@ -375,6 +405,7 @@ fn event_detail(locale: Locale, kind: EventKind, detail: &str) -> String {
         EventKind::ApprovalRequested => lookup(locale, "runs.approval", detail),
         EventKind::NodeFailed
         | EventKind::NodeBlocked
+        | EventKind::NodeSkipped
         | EventKind::RunFailed
         | EventKind::RunCancelled => lookup(locale, "runs.code", detail),
         _ => lookup(locale, "runs.note", detail),
@@ -492,6 +523,7 @@ fn load(store: &Store, root: &Path, state: &State) -> Result<Data> {
             tasks: store.tasks()?,
             flows,
             hidden_flows: 0,
+            hidden_reasons: Vec::new(),
             active,
             shown,
             events,
@@ -501,7 +533,8 @@ fn load(store: &Store, root: &Path, state: &State) -> Result<Data> {
         };
         Ok((data, hidden))
     })?;
-    data.hidden_flows = hidden;
+    data.hidden_flows = hidden.len();
+    data.hidden_reasons = hidden.into_iter().take(MAX_HIDDEN_SHOWN).collect();
     if let Some(run) = data.run() {
         let node = state
             .node
@@ -604,7 +637,8 @@ pub fn show(state: &mut State, ui: &mut egui::Ui, cx: &mut Ctx) {
     ui.add_space(8.0);
     if let Some(key) = state.problem.clone() {
         ui.horizontal(|ui| {
-            let text = cx.locale.format("runs.problem", &[("error", cx.t(&key))]);
+            let why = cx.locale.format(&key, &[("node", &state.problem_node)]);
+            let text = cx.locale.format("runs.problem", &[("error", &why)]);
             theme::notice(ui, Tone::Danger, &text);
             if ui.button(cx.t("runs.dismiss")).clicked() {
                 act = Some(Act::Dismiss);
@@ -738,6 +772,13 @@ fn start_card(state: &mut State, data: &Data, ui: &mut egui::Ui, cx: &Ctx) -> Op
             let count = data.hidden_flows.to_string();
             let text = cx.locale.format("runs.start.hidden", &[("count", &count)]);
             ui.label(theme::muted(ui, text));
+            for (name, refusal) in &data.hidden_reasons {
+                let why = refusal.text(cx.locale);
+                let text = cx
+                    .locale
+                    .format("runs.start.hidden_why", &[("flow", name), ("why", &why)]);
+                ui.label(theme::muted(ui, text));
+            }
         }
     });
     act
@@ -836,6 +877,7 @@ fn detail(state: &State, data: &Data, ui: &mut egui::Ui, cx: &Ctx) -> Option<Act
             approvals(data, run, ui, cx, &mut act);
             totals(ui, cx, run);
             nodes(data, run, ui, cx, &mut act);
+            dynamic_steps(run, ui, cx);
             log(data, ui, cx, &mut act);
             trail(data, ui, cx);
         });
@@ -1107,6 +1149,62 @@ fn nodes(data: &Data, run: &Run, ui: &mut egui::Ui, cx: &Ctx, act: &mut Option<A
         });
 }
 
+/// The most plan items listed for a fan-out, and the most characters of a title.
+const SHOWN_ITEMS: usize = 8;
+const SHOWN_TITLE: usize = 120;
+
+/// What the dynamic steps decided: a fan-out's plan items, a decision's choice and count, and
+/// a step left out because it was not chosen. The text is what an agent wrote, so it is shown
+/// as plain text, cut short.
+fn dynamic_steps(run: &Run, ui: &mut egui::Ui, cx: &Ctx) {
+    let shown =
+        |text: &str, max: usize| -> String { logs::plain(text).chars().take(max).collect() };
+    let steps: Vec<&NodeState> = run
+        .nodes
+        .iter()
+        .filter(|n| n.decision.is_some() || !n.items.is_empty() || n.skip_reason.is_some())
+        .collect();
+    if steps.is_empty() {
+        return;
+    }
+    section(ui, cx.t("runs.dynamic.title"));
+    for node in steps {
+        ui.label(RichText::new(&node.node_id).strong());
+        if let Some(decision) = &node.decision {
+            let choice = shown(&decision.choice, SHOWN_TITLE);
+            ui.label(match decision.count {
+                Some(count) => cx.locale.format(
+                    "runs.dynamic.decision_count",
+                    &[("choice", &choice), ("count", &count.to_string())],
+                ),
+                None => cx
+                    .locale
+                    .format("runs.dynamic.decision", &[("choice", &choice)]),
+            });
+        }
+        if !node.items.is_empty() {
+            let count = node.items.len().to_string();
+            ui.label(cx.locale.format("runs.dynamic.items", &[("count", &count)]));
+            for (n, item) in node.items.iter().take(SHOWN_ITEMS).enumerate() {
+                ui.label(format!("{}. {}", n + 1, shown(&item.title, SHOWN_TITLE)));
+            }
+            let more = node.items.len().saturating_sub(SHOWN_ITEMS);
+            if more > 0 {
+                let more = more.to_string();
+                let text = cx.locale.format("runs.dynamic.more", &[("count", &more)]);
+                ui.label(theme::muted(ui, &text));
+            }
+        }
+        if let Some(reason) = &node.skip_reason {
+            let reason = lookup(cx.locale, "runs.code", reason);
+            let text = cx
+                .locale
+                .format("runs.dynamic.skipped", &[("reason", &reason)]);
+            ui.label(text);
+        }
+    }
+}
+
 fn log(data: &Data, ui: &mut egui::Ui, cx: &Ctx, act: &mut Option<Act>) {
     section(ui, cx.t("runs.log.title"));
     let Some(node) = &data.node else {
@@ -1250,8 +1348,8 @@ pub fn apply(state: &mut State, cx: &mut Ctx, act: Act) {
             };
             // What the form shows may be older than the project: look again at the click.
             if let Some(reason) = check_start(&cx.ws.store, &task, &flow) {
-                cx.toasts.push(cx.t(reason), Tone::Danger);
-                state.refusal(reason);
+                cx.toasts.push(reason.text(cx.locale), Tone::Danger);
+                state.refusal(&reason);
                 return;
             }
             let started = match cx.runner {

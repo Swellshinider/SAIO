@@ -37,7 +37,9 @@ copied. The copy has its own ID and folder and changes independently of its sour
   confirmation.
 - **Runs.** Start a workflow on a task, follow the run (steps, approvals, totals against the
   budget, the end of each step's log and the event trail), and approve, reject, cancel,
-  resume, retry or skip. The task editor has a Run button too. Closing the window with a run
+  resume, retry or skip. A workflow with dynamic steps (a fan-out, a decision, per-item or
+  conditional agents) runs too, and the screen shows the plan items, the decision and the
+  steps left out. The task editor has a Run button too. Closing the window with a run
   active asks first. A run needs `git` on the PATH and the `claude` or `codex` client the
   workflow's agents use. The [workflow runner](runner.md#screens) specifies the screen.
 - **Agents.** Profiles with role, provider and model, instructions, permissions and limits.
@@ -69,5 +71,5 @@ copied. The copy has its own ID and folder and changes independently of its sour
 
 ## Not in this slice
 
-Dynamic workflow nodes (phase 6 of the [workflow runner](runner.md)), artifacts, external
-task sources, provider sign-in and quota checks, and a visual flow canvas.
+Artifacts, external task sources, provider sign-in and quota checks, and a visual flow
+canvas.

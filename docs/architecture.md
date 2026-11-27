@@ -30,6 +30,7 @@ src/run/git.rs    the real Git and gh layer: worktrees, commits, merges, push, p
 src/run/backend.rs the real backend: Claude Code and Codex clients, test commands, Git
 src/run/agent.rs   what each client can enforce, its command line, prompt and event stream
 src/run/report.rs  the versioned report formats and their schemas
+src/run/dynamic.rs the dynamic nodes: what a fan-out and a decision read, and how many instances a node runs
 src/run/logs.rs    reads the end of a run's redacted logs back, bounded and without following links
 src/run/process.rs finding and starting programs: PATH search, timeout, stop, process tree
 src/run/redact.rs  takes secret-looking values out of logs and reports
@@ -145,10 +146,12 @@ sign-in or quota. API providers are never contacted, so they stay "not checked".
 
 ## Agent execution
 
-Dynamic nodes and spawn policies (phase 6 of the runner) are not built, and a workflow that
-uses them is refused at start. Agent execution otherwise works as described above: the
-project-enabled native clients through adapters, with tools and environment constrained by
-the runtime. Planner, Explorer and Reviewer profiles are read-only by default. Every agent
+Dynamic nodes and spawn policies run on the same engine (`src/run/dynamic.rs`): a fan-out
+records the items of a plan on its own state, a decision records its choice, and the agent
+nodes after them start more or fewer instances, or none, while the run's node set stays fixed.
+Plan items and decisions are untrusted text, bounded and delimited in prompts. Agent execution
+works as described above: the project-enabled native clients through adapters, with tools and
+environment constrained by the runtime. Planner, Explorer and Reviewer profiles are read-only by default. Every agent
 instance gets its own Git worktree from a recorded base commit, and integration merges the
 workers into a run branch, failing on a conflict and recording drift, before a run ends on a
 local branch. Pushing and opening a pull request each require their own approval.

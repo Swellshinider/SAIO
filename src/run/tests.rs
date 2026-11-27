@@ -12,6 +12,9 @@ use super::*;
 use crate::project::{self, tests::Scratch};
 use crate::store::tests::{agent_input, memory, task_input};
 
+#[path = "dynamic_tests.rs"]
+mod dynamic_nodes;
+
 type AgentHook = Box<dyn Fn(&AgentJob) + Send + Sync>;
 
 enum Step {

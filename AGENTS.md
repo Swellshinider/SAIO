@@ -29,7 +29,7 @@ real local storage in `<project>/.saio/`. Workflows run on the native Claude Cod
 clients through `src/run/` and the Runs screen. Keep provider calls and network listeners out
 of the app itself, start agent processes only through the runner's `Backend`, and never call
 a real client from a test (use the fakes in `src/run/fake.rs` and `src/run/tests.rs`).
-Dynamic nodes are the one runner phase not built yet.
+Dynamic nodes (fan-out, decision, spawn policies) run in `src/run/dynamic.rs`, and plan items and decisions are untrusted agent text.
 
 - `src/store.rs` owns data access and validation, `src/project.rs` the `.saio/`
   directory, lock and copy-from, and `src/model.rs` the domain types. Screens live

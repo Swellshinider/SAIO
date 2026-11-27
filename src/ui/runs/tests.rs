@@ -130,6 +130,7 @@ fn every_failure_code_in_the_run_module_is_in_the_list() {
         "engine.rs",
         "backend.rs",
         "agent.rs",
+        "dynamic.rs",
         "git.rs",
         "report.rs",
         "mod.rs",
@@ -242,7 +243,7 @@ fn only_workflows_that_can_start_are_offered() {
     let s = seed("runs-startable");
     let store = &s.ws.store;
     let (ok, hidden) = startable_flows(store).unwrap();
-    assert_eq!((ok.len(), hidden), (1, 0));
+    assert_eq!((ok.len(), hidden.len()), (1, 0));
 
     let mut dynamic = FlowNode::new("fan", NodeKind::DynamicFanout);
     dynamic.depends_on = vec!["a".into()];
@@ -253,14 +254,29 @@ fn only_workflows_that_can_start_are_offered() {
     input.nodes = all;
     let made = store.create_flow(input).unwrap();
     let agents = store.agents().unwrap();
-    assert_eq!(start_refusal(&made, &agents), Some("node_not_runnable"));
+    // The refusal names the step and the rule: the fan-out has no planner before it, because
+    // the profile before it returns `ManagerAnalysis.v1` and not `PlanReport.v1`.
+    let refusal = start_refusal(&made, &agents).unwrap();
+    assert_eq!(refusal.key, "runs.refusal.rule.fanout_source");
+    assert_eq!(refusal.node, "fan");
+    for locale in Locale::ALL {
+        let text = refusal.text(locale);
+        assert!(
+            text.contains("fan") && text.contains("PlanReport.v1"),
+            "{text}"
+        );
+        assert!(!text.contains("{node}"));
+    }
     assert_eq!(start_refusal(&ok[0], &agents), None);
     let (ok, hidden) = startable_flows(store).unwrap();
-    assert_eq!((ok.len(), hidden), (1, 1));
+    assert_eq!((ok.len(), hidden.len()), (1, 1));
 
     let mut broken = ok[0].clone();
     broken.settings.max_concurrency = 0;
-    assert_eq!(start_refusal(&broken, &agents), Some("flow_invalid"));
+    assert_eq!(
+        start_refusal(&broken, &agents).map(|r| r.key).as_deref(),
+        Some("runs.refusal.flow_invalid")
+    );
 
     let done = Task {
         status: TaskStatus::Done,
@@ -603,7 +619,7 @@ fn the_start_form_is_read_again_when_the_screen_is_entered() {
     frame(&ctx, &mut state, &mut cx);
     assert_eq!(state.data.as_ref().unwrap().flows.len(), 1);
 
-    // A workflow is edited to use a step that cannot run yet (on another screen).
+    // A workflow is edited to use a fan-out with no planner before it (on another screen).
     let flow = store.flow(&s.flow).unwrap();
     let mut input = FlowInput::from_definition(&flow);
     let mut fan = FlowNode::new("fan", NodeKind::DynamicFanout);
@@ -674,15 +690,24 @@ fn a_start_is_checked_again_at_the_click_and_refused_clearly() {
     broken.settings = input.settings;
     store.put(FLOW, &s.flow, &broken).unwrap();
     assert_eq!(
-        check_start(store, &s.task, &s.flow),
+        check_start(store, &s.task, &s.flow)
+            .map(|r| r.key)
+            .as_deref(),
         Some("runs.refusal.flow_invalid")
     );
     store.put(FLOW, &s.flow, &flow).unwrap();
     store.set_task_status(&s.task, TaskStatus::Done).unwrap();
-    assert_eq!(check_start(store, &s.task, &s.flow), Some("runs.task.done"));
+    assert_eq!(
+        check_start(store, &s.task, &s.flow)
+            .map(|r| r.key)
+            .as_deref(),
+        Some("runs.task.done")
+    );
     store.delete_task(&s.task).unwrap();
     assert_eq!(
-        check_start(store, &s.task, &s.flow),
+        check_start(store, &s.task, &s.flow)
+            .map(|r| r.key)
+            .as_deref(),
         Some("runs.refusal.task_gone")
     );
     // Every key a refusal can use exists in every language.
@@ -691,7 +716,6 @@ fn a_start_is_checked_again_at_the_click_and_refused_clearly() {
             "runs.refusal.task_gone",
             "runs.refusal.flow_gone",
             "runs.refusal.flow_invalid",
-            "runs.refusal.flow_unrunnable",
             "runs.refusal.unreadable",
             "runs.task.done",
         ] {
@@ -963,4 +987,209 @@ fn resume_waits_while_another_run_is_active_or_a_start_is_preparing() {
         assert_eq!(others, waits, "{active:?} {starting}");
         assert_eq!(can_resume(&run, others), !waits);
     }
+}
+
+// ---- Dynamic steps ------------------------------------------------------------------------
+
+#[test]
+fn a_dynamic_workflow_can_start_once_its_steps_are_wired() {
+    use crate::store::tests::agent_input;
+    let s = seed("runs-dynamic-start");
+    let store = &s.ws.store;
+    let mut input = agent_input("Pia Planner", "planner");
+    input.output_schema = crate::run::report::PLAN.into();
+    let planner = store.create_agent(input).unwrap().id;
+    let mut plan = FlowNode::new("plan", NodeKind::Agent);
+    plan.profile_id = Some(planner);
+    let mut fan = FlowNode::new("fan", NodeKind::DynamicFanout);
+    fan.depends_on = vec!["plan".into()];
+    let mut each = FlowNode::new("each", NodeKind::Agent);
+    each.profile_id = Some(s.profile.clone());
+    each.depends_on = vec!["fan".into()];
+    each.spawn = Spawn {
+        policy: SpawnPolicy::PerPlanItem,
+        min_instances: 1,
+        max_instances: 2,
+        concurrency_cap: 2,
+    };
+    let make = |nodes: Vec<FlowNode>| {
+        store
+            .create_flow(FlowInput {
+                name: format!("Dynamic {}", nodes.len()),
+                description: String::new(),
+                nodes,
+                rework_edges: vec![],
+                settings: FlowSettings::default(),
+            })
+            .unwrap()
+    };
+    let wired = make(vec![plan.clone(), fan.clone(), each.clone()]);
+    let agents = store.agents().unwrap();
+    assert_eq!(start_refusal(&wired, &agents), None);
+    assert_eq!(check_start(store, &s.task, &wired.id), None);
+
+    // The per-item step reads the plan of a step that is not a fan-out: it cannot run.
+    each.depends_on = vec!["plan".into()];
+    let unwired = make(vec![plan, each]);
+    let refusal = start_refusal(&unwired, &agents).unwrap();
+    assert_eq!(
+        (refusal.key.as_str(), refusal.node.as_str()),
+        ("runs.refusal.rule.per_item_fanout", "each")
+    );
+    assert_eq!(check_start(store, &s.task, &unwired.id), Some(refusal));
+    let (offered, hidden) = startable_flows(store).unwrap();
+    assert!(offered.iter().any(|f| f.id == wired.id));
+    assert!(!offered.iter().any(|f| f.id == unwired.id));
+    assert!(hidden.iter().any(|(name, _)| *name == unwired.name));
+}
+
+/// Every text the frame drew, one line per piece of text.
+fn drawn(ctx: &egui::Context, state: &mut State, cx: &mut Ctx) -> String {
+    fn walk(shape: &egui::Shape, out: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Text(text) => out.push(text.galley.text().to_owned()),
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, out)),
+            _ => {}
+        }
+    }
+    // Tall enough that the dynamic steps, below the steps table, are in view.
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            vec2(1400.0, 4000.0),
+        )),
+        ..Default::default()
+    };
+    let mut output = ctx.run_ui(input, |ui| {
+        egui::CentralPanel::default().show(ui, |ui| show(state, ui, cx));
+    });
+    output.textures_delta.clear();
+    let mut pieces = Vec::new();
+    for clipped in &output.shapes {
+        walk(&clipped.shape, &mut pieces);
+    }
+    pieces.join("\n")
+}
+
+#[test]
+fn the_plan_items_the_decisions_and_the_skipped_steps_are_drawn_in_every_language_and_theme() {
+    let s = seed("runs-dynamic-render");
+    let mut run = s.ws.store.run("run-seed1").unwrap();
+    let item = |n: usize| WorkItem {
+        title: format!(
+            "Item {n} \u{202e}reversed\u{1b}[31m {}END",
+            "long ".repeat(80)
+        ),
+        description: "text".into(),
+        paths: vec!["src/a.rs".into()],
+    };
+    run.nodes[0].items = (0..MAX_PLAN_ITEMS).map(item).collect();
+    run.nodes[1].decision = Some(NodeDecision {
+        choice: "small".into(),
+        count: Some(3),
+    });
+    run.nodes[2].decision = Some(NodeDecision {
+        choice: "big".into(),
+        count: None,
+    });
+    run.nodes[3].skip_reason = Some("not_chosen".into());
+    run.nodes[3].status = NodeStatus::Skipped;
+    s.ws.store.save_run(&run).unwrap();
+
+    let mut state = State::default();
+    let mut toasts = Toasts::default();
+    for theme in [egui::Theme::Light, egui::Theme::Dark] {
+        let ctx = context();
+        ctx.set_theme(theme);
+        for locale in Locale::ALL {
+            state.selected = Some("run-seed1".into());
+            state.stale = true;
+            let mut cx = ctx_of(&s, &mut toasts);
+            cx.locale = locale;
+            drawn(&ctx, &mut state, &mut cx);
+            let text = drawn(&ctx, &mut state, &mut cx);
+            let ctx_text = format!("{} {theme:?}", locale.code());
+            let has = |what: &str| {
+                assert!(
+                    text.contains(what),
+                    "{ctx_text}: {what:?} was not drawn in\n{text}"
+                )
+            };
+            let hasnt = |what: &str| {
+                assert!(
+                    !text.contains(what),
+                    "{ctx_text}: {what:?} was drawn in\n{text}"
+                )
+            };
+            has(locale.text("runs.dynamic.title"));
+            has(&locale.format("runs.dynamic.items", &[("count", "16")]));
+            // The first eight items, in order, and no ninth.
+            for n in 0..SHOWN_ITEMS {
+                has(&format!("{}. Item {n} ", n + 1));
+            }
+            hasnt(&format!("{}. Item {} ", SHOWN_ITEMS + 1, SHOWN_ITEMS));
+            has(&locale.format("runs.dynamic.more", &[("count", "8")]));
+            // The title is cleaned and cut: no reversing or escape character, and not all of it.
+            hasnt("\u{202e}");
+            hasnt("\u{1b}");
+            hasnt(&"long ".repeat(40));
+            has("Item 0 reversed long");
+            hasnt("[31m");
+            // The decision, with and without a count.
+            has(&locale.format(
+                "runs.dynamic.decision_count",
+                &[("choice", "small"), ("count", "3")],
+            ));
+            has(&locale.format("runs.dynamic.decision", &[("choice", "big")]));
+            // The step left out, with the reason in words.
+            has(&locale.format(
+                "runs.dynamic.skipped",
+                &[("reason", locale.text("runs.code.not_chosen"))],
+            ));
+        }
+    }
+    assert!(toasts.is_empty());
+}
+
+#[test]
+fn a_workflow_that_cannot_start_says_why_on_the_form_and_the_text_names_the_step() {
+    let s = seed("runs-hidden-why");
+    let store = &s.ws.store;
+    let mut fan = FlowNode::new("fan", NodeKind::DynamicFanout);
+    fan.depends_on = vec!["a".into()];
+    let mut nodes = flow_nodes(&s.profile);
+    nodes.push(fan);
+    store
+        .create_flow(FlowInput {
+            name: "Needs a planner".into(),
+            description: String::new(),
+            nodes,
+            rework_edges: vec![],
+            settings: FlowSettings::default(),
+        })
+        .unwrap();
+    let mut state = State::default();
+    let mut toasts = Toasts::default();
+    for locale in Locale::ALL {
+        let ctx = context();
+        let mut cx = ctx_of(&s, &mut toasts);
+        cx.locale = locale;
+        state.entered();
+        drawn(&ctx, &mut state, &mut cx);
+        let text = drawn(&ctx, &mut state, &mut cx);
+        let refusal = Refusal {
+            key: "runs.refusal.rule.fanout_source".into(),
+            node: "fan".into(),
+        };
+        let line = locale.format(
+            "runs.start.hidden_why",
+            &[("flow", "Needs a planner"), ("why", &refusal.text(locale))],
+        );
+        assert!(
+            text.contains(&line),
+            "{}: {line:?} in\n{text}",
+            locale.code()
+        );
+    }
+    assert!(toasts.is_empty());
 }
