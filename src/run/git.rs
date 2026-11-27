@@ -8,7 +8,8 @@
 //! becomes a ref or a path is checked first, and text such as a task title is
 //! only ever passed as one argument or on standard input.
 
-use std::ffi::OsString;
+use std::collections::HashMap;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -31,20 +32,31 @@ const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 /// proxy command) are out.
 const PROTOCOLS: &str = "file:https:http:ssh";
 
-/// Commands that can run a filter or a merge driver.
-const USES_DRIVERS: [&str; 6] = ["worktree", "add", "status", "merge", "reset", "commit"];
-
-/// The configuration keys that name such a program.
-const DRIVER_KEYS: &str = r"^(filter|merge)[.].+[.](clean|smudge|process|required|driver)$";
+/// Commands that can reach what the repository's own configuration defines:
+/// a filter, a merge driver, a credential helper.
+const CHECKED: [&str; 9] = [
+    "credential",
+    "worktree",
+    "add",
+    "status",
+    "merge",
+    "reset",
+    "commit",
+    "ls-remote",
+    "push",
+];
 
 const LOCAL_TIMEOUT: Duration = Duration::from_secs(300);
 const NETWORK_TIMEOUT: Duration = Duration::from_secs(300);
+/// What a start of a run waits for Git, so the caller is not held for minutes.
+const INSPECT_TIMEOUT: Duration = Duration::from_secs(60);
 const OUTPUT_LIMIT: u64 = 64 * 1024;
 
-/// The only variables a `git` or `gh` process inherits. Home folders let them
-/// find the operator's own configuration and sign-in.
-const INHERIT: [&str; 19] = [
-    "PATH",
+/// The only variables a `git` or `gh` process inherits, with `PATH` rebuilt
+/// without the project. Home folders let them find the operator's own
+/// configuration and sign-in. Proxy and certificate variables let a proxied
+/// network work. No `GIT_*` variable and no token is passed on.
+const INHERIT: &[&str] = &[
     "SystemRoot",
     "windir",
     "ComSpec",
@@ -61,19 +73,24 @@ const INHERIT: [&str; 19] = [
     "XDG_CONFIG_HOME",
     "XDG_CACHE_HOME",
     "XDG_DATA_HOME",
+    "XDG_RUNTIME_DIR",
+    "DBUS_SESSION_BUS_ADDRESS",
     "SSH_AUTH_SOCK",
     "LANG",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "NO_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "no_proxy",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "ALL_PROXY",
+    "all_proxy",
 ];
 
-/// What `gh` additionally needs to find its own sign-in.
-const INHERIT_GH: [&str; 6] = [
-    "GH_TOKEN",
-    "GITHUB_TOKEN",
-    "GH_ENTERPRISE_TOKEN",
-    "GITHUB_ENTERPRISE_TOKEN",
-    "GH_HOST",
-    "GH_CONFIG_DIR",
-];
+/// What `gh` additionally needs to find its own configuration.
+const INHERIT_GH: &[&str] = &["GH_HOST", "GH_CONFIG_DIR"];
 
 // ---- Names -----------------------------------------------------------------
 
@@ -132,11 +149,29 @@ pub fn one_line(text: &str, max: usize) -> String {
         .collect()
 }
 
+/// A path to compare with another: links resolved, no `\\?\` prefix, and on
+/// Windows lower case, because that file system ignores case.
+fn normal(path: &Path) -> PathBuf {
+    let resolved = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let text = resolved.to_string_lossy().into_owned();
+    let text = match text.strip_prefix(r"\\?\") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => rest.to_owned(),
+        _ => text,
+    };
+    PathBuf::from(if cfg!(windows) {
+        text.to_lowercase()
+    } else {
+        text
+    })
+}
+
 // ---- Running programs ------------------------------------------------------
 
 struct Done {
     code: Option<i32>,
     stdout: String,
+    /// There was more output than was kept.
+    truncated: bool,
 }
 
 impl Done {
@@ -145,9 +180,63 @@ impl Done {
     }
 }
 
+/// Why a program did not run to an answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Why {
+    /// Not found on the PATH.
+    Missing,
+    /// SAIO could not set Git up safely: its hooks folder is not empty, or the
+    /// repository defines more settings than can be checked.
+    Unsafe,
+    /// It was found and could not be started.
+    Spawn,
+    Timeout,
+}
+
+impl Why {
+    fn code(self) -> Failure {
+        match self {
+            Self::Missing => "git_missing",
+            Self::Unsafe => "git_setup_unsafe",
+            Self::Spawn => "git_failed",
+            Self::Timeout => "git_timeout",
+        }
+    }
+}
+
+/// A worktree SAIO made, as it was made. Anything that no longer matches is refused.
+#[derive(Clone)]
+struct Tree {
+    git_dir: PathBuf,
+    /// What the worktree's `.git` file said when Git made it.
+    dot_git: String,
+    /// The branch it is on, `None` for a detached one.
+    branch: Option<String>,
+}
+
+#[derive(Default, Clone, Copy)]
+struct Opts<'a> {
+    identity: Option<&'a Author>,
+    /// Allows the operator's own credential helpers and ssh command.
+    network: bool,
+    input: Option<&'a str>,
+    timeout: Option<Duration>,
+    /// Runs on exactly this worktree, whatever its `.git` file says.
+    tree: Option<&'a Tree>,
+}
+
+/// The operator's own settings, read from the user and system configuration.
+struct Trusted {
+    /// `credential.helper` and `credential.<url>.helper`, as (key, value).
+    helpers: Vec<(String, String)>,
+    ssh: Option<String>,
+}
+
 /// Git and `gh` for the project at `root`.
 pub struct Git {
     root: PathBuf,
+    /// `root` as `normal` makes it.
+    root_key: PathBuf,
     /// An empty folder SAIO owns, used as `core.hooksPath`.
     hooks: PathBuf,
     /// Looked up instead of the `PATH` variable. Tests use it.
@@ -156,9 +245,9 @@ pub struct Git {
     env: Vec<(OsString, OsString)>,
     /// Worktrees and branches change one at a time, so two jobs never race on Git's locks.
     gate: Mutex<()>,
-    /// The operator's own `credential.helper` values and ssh command, read from
-    /// the user and system configuration and never from the repository.
-    trusted: OnceLock<(Vec<String>, Option<String>)>,
+    trusted: OnceLock<Trusted>,
+    /// The worktrees made and not yet removed, by `normal` path.
+    trees: Mutex<HashMap<PathBuf, Tree>>,
 }
 
 impl Git {
@@ -172,11 +261,13 @@ impl Git {
     pub fn with_hooks(root: &Path, hooks: PathBuf) -> Self {
         Self {
             root: root.to_path_buf(),
+            root_key: normal(root),
             hooks,
             path: None,
             env: Vec::new(),
             gate: Mutex::new(()),
             trusted: OnceLock::new(),
+            trees: Mutex::new(HashMap::new()),
         }
     }
 
@@ -192,6 +283,21 @@ impl Git {
         self
     }
 
+    /// The entries of `path` a program may be taken from or started with:
+    /// absolute, and not inside the project.
+    fn safe_dirs(&self, path: &OsStr) -> Vec<PathBuf> {
+        std::env::split_paths(path)
+            .filter(|dir| dir.is_absolute() && !normal(dir).starts_with(&self.root_key))
+            .collect()
+    }
+
+    /// The `PATH` children start with: what the operator's PATH holds, less
+    /// the entries that are relative or inside the project.
+    fn clean_path(&self) -> Option<OsString> {
+        let path = std::env::var_os("PATH")?;
+        std::env::join_paths(self.safe_dirs(&path)).ok()
+    }
+
     /// `git` or `gh` on the PATH. Relative entries, and entries inside the
     /// project, are skipped: the project must not be able to supply the program.
     fn find(&self, name: &str) -> Option<PathBuf> {
@@ -201,14 +307,15 @@ impl Git {
         } else {
             name.to_owned()
         };
-        std::env::split_paths(&path)
-            .filter(|dir| dir.is_absolute() && !dir.starts_with(&self.root))
+        self.safe_dirs(&path)
+            .into_iter()
             .map(|dir| dir.join(&file))
             .find(|candidate| is_program(candidate))
     }
 
-    /// The settings that would let the repository run code, overridden.
-    fn neutral(&self) -> Option<Vec<(&'static str, String)>> {
+    /// The settings that would let the repository run code, overridden. `None`
+    /// when the empty hooks folder is not usable.
+    fn neutral(&self) -> Option<Vec<(String, String)>> {
         // An empty folder of ours. If anything got into it, git is not run at all.
         let hooks = &self.hooks;
         let linked = fs::symlink_metadata(hooks).is_ok_and(|m| m.file_type().is_symlink());
@@ -218,18 +325,31 @@ impl Git {
         if fs::read_dir(hooks).ok()?.next().is_some() {
             return None;
         }
-        Some(vec![
-            ("core.hooksPath", hooks.to_string_lossy().into_owned()),
-            ("core.fsmonitor", "false".into()),
-            ("protocol.ext.allow", "never".into()),
-            ("commit.gpgsign", "false".into()),
-            ("tag.gpgsign", "false".into()),
-            ("gc.auto", "0".into()),
-            ("maintenance.auto", "false".into()),
-        ])
+        let fixed = [
+            ("core.fsmonitor", "false"),
+            ("protocol.ext.allow", "never"),
+            ("commit.gpgsign", "false"),
+            ("tag.gpgsign", "false"),
+            ("push.gpgsign", "false"),
+            // Nothing is ever signed or verified, and no program may be named for it.
+            ("merge.verifysignatures", "false"),
+            ("gpg.program", ""),
+            ("gpg.openpgp.program", ""),
+            ("gpg.x509.program", ""),
+            ("gpg.ssh.program", ""),
+            ("gpg.ssh.defaultkeycommand", ""),
+            ("gc.auto", "0"),
+            ("maintenance.auto", "false"),
+        ];
+        let mut pairs = vec![(
+            "core.hooksPath".to_owned(),
+            hooks.to_string_lossy().into_owned(),
+        )];
+        pairs.extend(fixed.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+        Some(pairs)
     }
 
-    /// Runs `program`. `None` when it could not start or did not finish in time.
+    /// Runs `program`.
     fn exec(
         &self,
         program: &Path,
@@ -238,15 +358,18 @@ impl Git {
         env: &[(OsString, OsString)],
         input: Option<&str>,
         timeout: Duration,
-    ) -> Option<Done> {
+    ) -> Result<Done, Why> {
         let mut process = Command::new(program);
         process.args(args).current_dir(dir).env_clear();
         let gh = program.file_stem().is_some_and(|name| name == "gh");
-        let extra: &[&str] = if gh { &INHERIT_GH } else { &[] };
+        let extra: &[&str] = if gh { INHERIT_GH } else { &[] };
         for name in INHERIT.iter().chain(extra) {
             if let Some(value) = std::env::var_os(name) {
                 process.env(name, value);
             }
+        }
+        if let Some(path) = self.clean_path() {
+            process.env("PATH", path);
         }
         process.env("NoDefaultCurrentDirectoryInExePath", "1");
         process.envs(self.env.iter().map(|(k, v)| (k, v)));
@@ -264,7 +387,7 @@ impl Git {
             use std::os::windows::process::CommandExt;
             process.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         }
-        let mut child = process.spawn().ok()?;
+        let mut child = process.spawn().map_err(|_| Why::Spawn)?;
         if let (Some(text), Some(mut stdin)) = (input, child.stdin.take()) {
             let text = text.to_owned();
             std::thread::spawn(move || {
@@ -278,8 +401,9 @@ impl Git {
                 let mut bytes = Vec::new();
                 let mut stdout = stdout;
                 let _ = (&mut stdout).take(OUTPUT_LIMIT).read_to_end(&mut bytes);
-                let _ = std::io::copy(&mut stdout, &mut std::io::sink());
-                let _ = sender.send(String::from_utf8_lossy(&bytes).into_owned());
+                let rest = std::io::copy(&mut stdout, &mut std::io::sink()).unwrap_or(0);
+                let text = String::from_utf8_lossy(&bytes).into_owned();
+                let _ = sender.send((text, rest > 0));
             });
         }
         let deadline = Instant::now() + timeout;
@@ -291,34 +415,23 @@ impl Git {
                 }
                 _ => {
                     kill_tree(&mut child);
-                    return None;
+                    return Err(Why::Timeout);
                 }
             }
         };
         let wait = deadline
             .saturating_duration_since(Instant::now())
             .max(Duration::from_millis(500));
-        Some(Done {
+        let (stdout, truncated) = output.recv_timeout(wait).unwrap_or_default();
+        Ok(Done {
             code: exit.code(),
-            stdout: output.recv_timeout(wait).unwrap_or_default(),
+            stdout,
+            truncated,
         })
     }
 
-    /// `git <args>` in `dir`. `identity` sets who commits, `network` allows
-    /// the operator's own credential helpers and ssh command.
-    fn git_with(
-        &self,
-        dir: &Path,
-        args: &[&str],
-        identity: Option<&Author>,
-        network: bool,
-    ) -> Option<Done> {
-        let program = self.find("git")?;
-        let mut all: Vec<OsString> = Vec::new();
-        for (key, value) in self.neutral()? {
-            all.push("-c".into());
-            all.push(format!("{key}={value}").into());
-        }
+    /// The settings and variables every `git` starts with.
+    fn base(&self, tree: Option<&Tree>, identity: Option<&Author>) -> Option<Base> {
         let mut env: Vec<(OsString, OsString)> = vec![
             ("GIT_TERMINAL_PROMPT".into(), "0".into()),
             ("GIT_ASKPASS".into(), "".into()),
@@ -327,17 +440,9 @@ impl Git {
             ("GIT_OPTIONAL_LOCKS".into(), "0".into()),
             ("GIT_MERGE_AUTOEDIT".into(), "no".into()),
         ];
-        if network {
-            let (helpers, ssh) = self.trusted();
-            // The repository's own helper is replaced by the operator's.
-            all.push("-c".into());
-            all.push("credential.helper=".into());
-            for helper in helpers {
-                all.push("-c".into());
-                all.push(format!("credential.helper={helper}").into());
-            }
-            let ssh = ssh.as_deref().unwrap_or("ssh");
-            env.push(("GIT_SSH_COMMAND".into(), ssh.into()));
+        if let Some(tree) = tree {
+            // Whatever the worktree's `.git` file says, this is the repository used.
+            env.push(("GIT_DIR".into(), tree.git_dir.clone().into_os_string()));
         }
         if let Some(who) = identity {
             for (name, value) in [
@@ -349,59 +454,108 @@ impl Git {
                 env.push((name.into(), value.into()));
             }
         }
+        Some(Base {
+            pairs: self.neutral()?,
+            env,
+        })
+    }
+
+    /// `git <args>` in `dir`.
+    fn try_git(&self, dir: &Path, args: &[&str], opts: Opts) -> Result<Done, Why> {
+        let program = self.find("git").ok_or(Why::Missing)?;
+        let mut base = self.base(opts.tree, opts.identity).ok_or(Why::Unsafe)?;
+        if opts.tree.is_some() {
+            base.env
+                .push(("GIT_WORK_TREE".into(), dir.as_os_str().to_owned()));
+        }
+        let mut pairs = base.pairs.clone();
+        let mut credential_keys: Vec<String> = Vec::new();
         if args
             .first()
-            .is_some_and(|command| USES_DRIVERS.contains(command))
+            .is_some_and(|command| CHECKED.contains(command))
         {
-            let found = self.driver_overrides(&program, dir, &all, &env);
-            all.extend(found);
+            let keys = self.local_keys(&program, dir, &base.pairs, &base.env)?;
+            pairs.extend(repo_pairs(&keys, &safe_driver(&program)?));
+            credential_keys = keys.into_iter().filter(|k| is_helper_key(k)).collect();
         }
+        let mut env = base.env;
+        if opts.network {
+            let trusted = self.trusted();
+            // The repository's own helpers are replaced by the operator's.
+            credential_keys.push("credential.helper".into());
+            credential_keys.extend(trusted.helpers.iter().map(|(k, _)| k.clone()));
+            // Every list is reset before any helper is added: an empty value clears the
+            // helpers collected so far, scoped ones too, so a late reset would drop the
+            // operator's own.
+            let mut seen: Vec<String> = Vec::new();
+            for key in credential_keys {
+                if !seen.contains(&key) {
+                    pairs.push((key.clone(), String::new()));
+                    seen.push(key);
+                }
+            }
+            pairs.extend(trusted.helpers.iter().cloned());
+            let ssh = trusted.ssh.as_deref().unwrap_or("ssh");
+            env.push(("GIT_SSH_COMMAND".into(), ssh.into()));
+        }
+        let mut all = config_args(&pairs);
         all.extend(args.iter().map(OsString::from));
-        let timeout = if network {
+        let timeout = opts.timeout.unwrap_or(if opts.network {
             NETWORK_TIMEOUT
         } else {
             LOCAL_TIMEOUT
-        };
-        self.exec(&program, dir, &all, &env, None, timeout)
+        });
+        self.exec(&program, dir, &all, &env, opts.input, timeout)
     }
 
-    /// `-c` options that blank the filter and merge drivers the repository's own
-    /// configuration defines, so an `info/attributes` file cannot run them either. An
-    /// empty command means no filter and the built-in merge; a filter that is
-    /// `required` would fail the command, so that is turned off.
-    fn driver_overrides(
+    /// The configuration keys the repository itself defines: its own file, what that
+    /// includes, and the worktree's. The operator's user and system files are theirs.
+    fn local_keys(
         &self,
         program: &Path,
         dir: &Path,
-        base: &[OsString],
+        base: &[(String, String)],
         env: &[(OsString, OsString)],
-    ) -> Vec<OsString> {
-        let mut args = base.to_vec();
+    ) -> Result<Vec<String>, Why> {
+        let mut args = config_args(base);
         args.extend(
             [
                 "config",
-                "--local",
+                "--show-scope",
                 "--includes",
+                "--list",
                 "--name-only",
-                "--get-regexp",
-                DRIVER_KEYS,
             ]
             .map(OsString::from),
         );
-        let Some(found) = self.exec(program, dir, &args, env, None, LOCAL_TIMEOUT) else {
-            return Vec::new();
-        };
-        let mut overrides = Vec::new();
-        for key in found.stdout.lines().filter(|key| !key.contains(['=', ' '])) {
-            let value = if key.ends_with(".required") {
-                "false"
-            } else {
-                ""
-            };
-            overrides.push("-c".into());
-            overrides.push(format!("{key}={value}").into());
+        let done = self.exec(program, dir, &args, env, None, LOCAL_TIMEOUT)?;
+        if done.truncated {
+            // More settings than can be checked: do not guess which are missing.
+            return Err(Why::Unsafe);
         }
-        overrides
+        Ok(done
+            .stdout
+            .lines()
+            .filter_map(|line| {
+                let (scope, key) = line.split_once('\t')?;
+                matches!(scope, "local" | "worktree").then(|| key.to_owned())
+            })
+            .collect())
+    }
+
+    fn git_with(
+        &self,
+        dir: &Path,
+        args: &[&str],
+        identity: Option<&Author>,
+        network: bool,
+    ) -> Option<Done> {
+        let opts = Opts {
+            identity,
+            network,
+            ..Opts::default()
+        };
+        self.try_git(dir, args, opts).ok()
     }
 
     fn git(&self, dir: &Path, args: &[&str]) -> Option<Done> {
@@ -412,25 +566,46 @@ impl Git {
         self.git(dir, args).is_some_and(|d| d.success())
     }
 
-    /// `credential.helper` and `core.sshCommand` from the user and system
-    /// configuration. Asked with an explicit scope, so no repository is read.
-    fn trusted(&self) -> (Vec<String>, Option<String>) {
-        self.trusted
-            .get_or_init(|| {
-                let ask = |key: &str| -> Vec<String> {
-                    let mut found = Vec::new();
-                    for scope in ["--system", "--global"] {
-                        let args = ["config", scope, "--get-all", key];
-                        if let Some(done) = self.git(&std::env::temp_dir(), &args) {
-                            found.extend(done.stdout.lines().map(str::to_owned));
-                        }
+    /// The operator's own credential helpers (also the ones for one URL, as
+    /// `gh auth setup-git` writes them) and ssh command. Asked with an explicit
+    /// scope and from a folder that is not a repository, so nothing the
+    /// repository says is read.
+    fn trusted(&self) -> &Trusted {
+        self.trusted.get_or_init(|| {
+            let neutral = std::env::temp_dir();
+            let mut helpers = Vec::new();
+            let mut ssh = None;
+            for scope in ["--system", "--global"] {
+                let ask = |args: &[&str]| self.try_git(&neutral, args, Opts::default()).ok();
+                let listed = ask(&[
+                    "config",
+                    scope,
+                    "--includes",
+                    "--null",
+                    "--get-regexp",
+                    r"^credential\..*helper$",
+                ]);
+                for entry in listed.iter().flat_map(|d| d.stdout.split('\0')) {
+                    let (key, value) = entry.split_once('\n').unwrap_or((entry, ""));
+                    if is_helper_key(key) && !value.is_empty() {
+                        helpers.push((key.to_owned(), value.to_owned()));
                     }
-                    found.retain(|line| !line.is_empty());
-                    found
-                };
-                (ask("credential.helper"), ask("core.sshCommand").pop())
-            })
-            .clone()
+                }
+                let command = ask(&[
+                    "config",
+                    scope,
+                    "--includes",
+                    "--get-all",
+                    "core.sshCommand",
+                ]);
+                let last = command.iter().flat_map(|d| d.stdout.lines()).last();
+                ssh = last
+                    .filter(|line| !line.is_empty())
+                    .map(str::to_owned)
+                    .or(ssh);
+            }
+            Trusted { helpers, ssh }
+        })
     }
 
     fn lock(&self) -> MutexGuard<'_, ()> {
@@ -485,21 +660,130 @@ impl Git {
         }
     }
 
-    /// Removes a worktree and what is left of its folder. Branches stay.
-    fn drop_tree(&self, dir: &Path) {
-        let path = dir.to_string_lossy();
-        let _ = self.git(
-            &self.root,
-            &["worktree", "remove", "--force", "--force", "--", &path],
-        );
-        if fs::symlink_metadata(dir).is_ok() {
-            let _ = fs::remove_dir_all(dir);
+    /// Notes how a worktree was made, right after Git made it.
+    fn register(&self, dir: &Path, branch: Option<&str>) -> Result<(), Failure> {
+        let ask = |args: &[&str]| {
+            self.git(dir, args)
+                .filter(Done::success)
+                .map(|d| d.stdout.trim().to_owned())
+                .ok_or("worktree_failed")
+        };
+        let git_dir = PathBuf::from(ask(&["rev-parse", "--absolute-git-dir"])?);
+        let common = PathBuf::from(ask(&[
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-common-dir",
+        ])?);
+        // A linked worktree's Git folder sits in `worktrees` of the project's own.
+        let parent = git_dir.parent().map(normal);
+        if parent != Some(normal(&common.join("worktrees")))
+            || normal(&common) != normal(&self.root.join(".git"))
+        {
+            return Err("worktree_failed");
         }
+        let dot_git = fs::read_to_string(dir.join(".git")).map_err(|_| "worktree_failed")?;
+        let tree = Tree {
+            git_dir,
+            dot_git,
+            branch: branch.map(str::to_owned),
+        };
+        self.trees
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(normal(dir), tree);
+        Ok(())
+    }
+
+    /// The worktree at `dir` as it was made, if it still is that: the same Git
+    /// folder, the same `.git` file, on the same branch. An agent can change
+    /// them, and a commit must never land anywhere else.
+    fn tree(&self, dir: &Path) -> Result<Tree, Failure> {
+        self.check_tree(dir)?;
+        let found = self
+            .trees
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&normal(dir))
+            .cloned();
+        let tree = found.ok_or("worktree_failed")?;
+        if fs::read_to_string(dir.join(".git")).ok().as_deref() != Some(tree.dot_git.as_str()) {
+            return Err("worktree_failed");
+        }
+        let opts = Opts {
+            tree: Some(&tree),
+            ..Opts::default()
+        };
+        let head = self
+            .try_git(dir, &["symbolic-ref", "-q", "HEAD"], opts)
+            .map_err(|_| "worktree_failed")?;
+        let on = head.success().then(|| head.stdout.trim().to_owned());
+        let wanted = tree.branch.as_ref().map(|b| format!("refs/heads/{b}"));
+        if on != wanted {
+            return Err("worktree_failed");
+        }
+        Ok(tree)
+    }
+
+    fn in_tree(
+        &self,
+        dir: &Path,
+        tree: &Tree,
+        args: &[&str],
+        identity: Option<&Author>,
+    ) -> Option<Done> {
+        let opts = Opts {
+            identity,
+            tree: Some(tree),
+            ..Opts::default()
+        };
+        self.try_git(dir, args, opts).ok()
+    }
+
+    /// Removes a worktree and what is left of its folder. Branches stay. A link
+    /// is removed as a link, and never followed.
+    fn drop_tree(&self, dir: &Path) {
+        if let Ok(meta) = fs::symlink_metadata(dir) {
+            if meta.file_type().is_symlink() {
+                let _ = fs::remove_dir(dir).or_else(|_| fs::remove_file(dir));
+            } else {
+                // `remove_dir_all` does not follow links inside either.
+                let _ = fs::remove_dir_all(dir);
+            }
+        }
+        self.trees
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&normal(dir));
         let _ = self.git(&self.root, &["worktree", "prune"]);
+    }
+
+    /// Makes `branch` free to be reset: an earlier worktree of ours that has it
+    /// checked out (the first Integration node's) is removed. The project's own
+    /// worktree never is.
+    fn free_branch(&self, branch: &str) -> Result<(), Failure> {
+        let listed = self
+            .git(&self.root, &["worktree", "list", "--porcelain"])
+            .filter(|d| d.success() && !d.truncated)
+            .ok_or("worktree_failed")?;
+        let wanted = format!("branch refs/heads/{branch}");
+        let mut at: Option<PathBuf> = None;
+        for line in listed.stdout.lines() {
+            if let Some(path) = line.strip_prefix("worktree ") {
+                at = Some(PathBuf::from(path));
+            } else if line == wanted {
+                let path = at.clone().ok_or("worktree_failed")?;
+                if !normal(&path).starts_with(normal(&self.trees_dir())) {
+                    return Err("worktree_failed");
+                }
+                self.drop_tree(&path);
+            }
+        }
+        Ok(())
     }
 
     /// Merges `branch` into the worktree at `dir`. A conflict is aborted.
     fn merge(&self, dir: &Path, branch: &str) -> Result<(), Failure> {
+        let tree = self.tree(dir)?;
         let who = Author {
             name: "SAIO".into(),
             email: "saio@saio.invalid".into(),
@@ -511,29 +795,131 @@ impl Git {
             "--no-ff",
             "--no-edit",
             "--no-verify",
+            "--no-verify-signatures",
+            "--no-gpg-sign",
             "--quiet",
             "-m",
             &message,
             &reference,
         ];
-        if self
-            .git_with(dir, &args, Some(&who), false)
-            .is_some_and(|d| d.success())
-        {
+        let merged = self.in_tree(dir, &tree, &args, Some(&who));
+        if merged.is_some_and(|d| d.success()) {
             return Ok(());
         }
-        let conflicted = self.git_ok(dir, &["rev-parse", "--verify", "--quiet", "MERGE_HEAD"]);
+        let probe = ["rev-parse", "--verify", "--quiet", "MERGE_HEAD"];
+        let conflicted = self
+            .in_tree(dir, &tree, &probe, None)
+            .is_some_and(|d| d.success());
         if conflicted {
-            let _ = self.git(dir, &["merge", "--abort"]);
+            let _ = self.in_tree(dir, &tree, &["merge", "--abort"], None);
             Err("merge_conflict")
         } else {
             Err("git_failed")
         }
     }
 
+    /// Where `origin` fetches from, or pushes to. The remote is used by its URL,
+    /// and the programs it runs on the other side are named on the command line,
+    /// because `remote.<name>.uploadpack`, `receivepack` and `vcs` in the repository's
+    /// own configuration would run code, and cannot be overridden by a later setting.
+    /// A URL that names a transport helper (`<helper>::<address>`) is refused.
+    fn remote_url(&self, push: bool) -> Option<String> {
+        let mut args = vec!["remote", "get-url"];
+        if push {
+            args.push("--push");
+        }
+        args.extend(["--", REMOTE]);
+        let done = self
+            .git(&self.root, &args)
+            .filter(|d| d.success() && !d.truncated)?;
+        let url = done.stdout.trim().to_owned();
+        let odd = url.is_empty()
+            || url.starts_with('-')
+            || url.contains("::")
+            || url.contains(char::is_control);
+        (!odd).then_some(url)
+    }
+
     fn program_missing(&self, name: &str) -> bool {
         self.find(name).is_none()
     }
+
+    fn head_within(&self, timeout: Duration) -> Result<String, Why> {
+        let args = ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"];
+        let opts = Opts {
+            timeout: Some(timeout),
+            ..Opts::default()
+        };
+        let done = self.try_git(&self.root, &args, opts)?;
+        let head = done.stdout.trim();
+        if done.success() && is_commit_id(head) {
+            Ok(head.to_owned())
+        } else {
+            Err(Why::Spawn)
+        }
+    }
+}
+
+/// The settings and variables every `git` starts with.
+struct Base {
+    pairs: Vec<(String, String)>,
+    env: Vec<(OsString, OsString)>,
+}
+
+fn config_args(pairs: &[(String, String)]) -> Vec<OsString> {
+    let mut args = Vec::new();
+    for (key, value) in pairs {
+        args.push("-c".into());
+        args.push(format!("{key}={value}").into());
+    }
+    args
+}
+
+fn is_helper_key(key: &str) -> bool {
+    key == "credential.helper" || (key.starts_with("credential.") && key.ends_with(".helper"))
+}
+
+/// What replaces the repository's own `merge.<name>.driver`: `git merge-file`,
+/// the same three-way text merge Git does itself. A blank driver is not that,
+/// it is a command that cannot start, and every merge would "conflict".
+fn safe_driver(git: &Path) -> Result<String, Why> {
+    let path = git.to_string_lossy().replace('\\', "/");
+    if path.contains(['\'', '"', '%', '\n']) {
+        return Err(Why::Unsafe);
+    }
+    Ok(format!(
+        "'{path}' merge-file -L ours -L base -L theirs --marker-size=%L %A %O %B"
+    ))
+}
+
+/// The settings that stop the programs a repository's own configuration names,
+/// from the keys it defines: filters (blank, so nothing is run and the file is
+/// kept as it is) and merge drivers (replaced by `driver`). A remote's programs are not
+/// here: `remote.<name>.uploadpack` cannot be overridden by a later setting, so SAIO names
+/// the remote by its URL and passes the programs itself, see `remote_url`.
+fn repo_pairs(keys: &[String], driver: &str) -> Vec<(String, String)> {
+    let mut pairs = Vec::new();
+    for key in keys {
+        let k = key.as_str();
+        let value = if k.starts_with("filter.") {
+            if k.ends_with(".required") {
+                "false"
+            } else if [".clean", ".smudge", ".process"]
+                .iter()
+                .any(|s| k.ends_with(s))
+            {
+                ""
+            } else {
+                continue;
+            }
+        } else if k.starts_with("merge.") && k.ends_with(".driver") {
+            driver
+        } else {
+            continue;
+        };
+        pairs.push((key.clone(), value.to_owned()));
+    }
+    pairs
 }
 
 fn is_program(path: &Path) -> bool {
@@ -590,12 +976,12 @@ impl Vcs for Git {
         if self.program_missing("git") {
             return Err("git_missing");
         }
-        let inside = self
-            .git(
-                &self.root,
-                &["rev-parse", "--is-inside-work-tree", "--show-prefix"],
-            )
-            .ok_or("git_missing")?;
+        let opts = Opts {
+            timeout: Some(INSPECT_TIMEOUT),
+            ..Opts::default()
+        };
+        let ask = |args: &[&str]| self.try_git(&self.root, args, opts).map_err(Why::code);
+        let inside = ask(&["rev-parse", "--is-inside-work-tree", "--show-prefix"])?;
         let mut lines = inside.stdout.lines();
         // The project folder itself is the top of the repository.
         let top = inside.success()
@@ -604,11 +990,14 @@ impl Vcs for Git {
         if !top {
             return Err("not_a_git_repo");
         }
-        let head = self.head().map_err(|_| "not_a_git_repo")?;
-        let status = self
-            .git(&self.root, &["status", "--porcelain"])
-            .filter(Done::success)
-            .ok_or("not_a_git_repo")?;
+        let head = self.head_within(INSPECT_TIMEOUT).map_err(|why| match why {
+            Why::Spawn => "not_a_git_repo",
+            other => other.code(),
+        })?;
+        let status = ask(&["status", "--porcelain"])?;
+        if !status.success() {
+            return Err("not_a_git_repo");
+        }
         Ok(Repo {
             head,
             dirty: !status.stdout.trim().is_empty(),
@@ -620,19 +1009,7 @@ impl Vcs for Git {
     }
 
     fn head(&self) -> Result<String, Failure> {
-        let done = self
-            .git(
-                &self.root,
-                &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
-            )
-            .filter(Done::success)
-            .ok_or("git_failed")?;
-        let head = done.stdout.trim();
-        if is_commit_id(head) {
-            Ok(head.to_owned())
-        } else {
-            Err("git_failed")
-        }
+        self.head_within(LOCAL_TIMEOUT).map_err(|_| "git_failed")
     }
 
     fn worktree(&self, spec: &TreeSpec) -> Result<PathBuf, Failure> {
@@ -649,6 +1026,9 @@ impl Vcs for Git {
                 self.drop_tree(&dir);
             }
             let _ = self.git(&self.root, &["worktree", "prune"]);
+            if let Some(branch) = &spec.branch {
+                self.free_branch(branch)?;
+            }
             let start = match &spec.start {
                 Some(branch) if self.has_branch(branch) => format!("refs/heads/{branch}"),
                 _ => spec.base.clone(),
@@ -663,6 +1043,7 @@ impl Vcs for Git {
             if !self.git_ok(&self.root, &args) {
                 return Err("worktree_failed");
             }
+            self.register(&dir, spec.branch.as_deref())?;
             dir
         };
         for branch in &spec.merge {
@@ -674,12 +1055,13 @@ impl Vcs for Git {
     }
 
     fn commit(&self, dir: &Path, author: &Author, message: &str) -> Result<(), Failure> {
-        self.check_tree(dir)?;
-        if !self.git_ok(dir, &["add", "-A"]) {
+        let tree = self.tree(dir)?;
+        let run = |args: &[&str], who: Option<&Author>| self.in_tree(dir, &tree, args, who);
+        if !run(&["add", "-A"], None).is_some_and(|d| d.success()) {
             return Err("commit_failed");
         }
         // Exit 1 means something is staged. Plumbing never runs an external diff.
-        let staged = self.git(dir, &["diff-index", "--cached", "--quiet", "HEAD", "--"]);
+        let staged = run(&["diff-index", "--cached", "--quiet", "HEAD", "--"], None);
         match staged.and_then(|d| d.code) {
             Some(0) => return Ok(()),
             Some(1) => {}
@@ -694,17 +1076,17 @@ impl Vcs for Git {
             "-m",
             &message,
         ];
-        match self.git_with(dir, &args, Some(author), false) {
+        match run(&args, Some(author)) {
             Some(done) if done.success() => Ok(()),
             _ => Err("commit_failed"),
         }
     }
 
     fn discard(&self, dir: &Path) -> Result<(), Failure> {
-        self.check_tree(dir)?;
-        let reset = self.git_ok(dir, &["reset", "--hard", "--quiet", "HEAD"]);
-        let clean = self.git_ok(dir, &["clean", "-ffdxq"]);
-        if reset && clean {
+        let tree = self.tree(dir)?;
+        let reset = self.in_tree(dir, &tree, &["reset", "--hard", "--quiet", "HEAD"], None);
+        let clean = self.in_tree(dir, &tree, &["clean", "-ffdxq"], None);
+        if reset.is_some_and(|d| d.success()) && clean.is_some_and(|d| d.success()) {
             Ok(())
         } else {
             Err("git_failed")
@@ -728,12 +1110,14 @@ impl Vcs for Git {
             .filter(Done::success)
             .ok_or("remote_failed")?;
         let reference = format!("refs/heads/{branch}");
+        let url = self.remote_url(false).ok_or("remote_failed")?;
         let args = [
             "ls-remote",
             "--exit-code",
             "--heads",
+            "--upload-pack=git-upload-pack",
             "--",
-            REMOTE,
+            &url,
             &reference,
         ];
         let done = self
@@ -742,9 +1126,14 @@ impl Vcs for Git {
         match done.code {
             // Exit 2: reachable, and no such branch.
             Some(2) => Ok(false),
-            Some(0) => {
-                let remote = done.stdout.split_whitespace().next();
-                Ok(remote == Some(local.stdout.trim()))
+            Some(0) if !done.truncated => {
+                // The pattern also matches longer names that end the same way, so
+                // only a line for exactly this ref counts.
+                let local = local.stdout.trim();
+                Ok(done.stdout.lines().any(|line| {
+                    line.split_once(['\t', ' '])
+                        .is_some_and(|(sha, name)| sha == local && name.trim() == reference)
+                }))
             }
             _ => Err("remote_failed"),
         }
@@ -756,12 +1145,15 @@ impl Vcs for Git {
         }
         // Never forced: a remote branch that moved on is refused, not overwritten.
         let refspec = format!("refs/heads/{branch}:refs/heads/{branch}");
+        let url = self.remote_url(true).ok_or("push_failed")?;
         let args = [
             "push",
             "--no-verify",
+            "--no-signed",
+            "--receive-pack=git-receive-pack",
             "--no-recurse-submodules",
             "--",
-            REMOTE,
+            &url,
             &refspec,
         ];
         match self.git_with(&self.root, &args, None, true) {
@@ -791,15 +1183,25 @@ impl Vcs for Git {
         }
     }
 
-    fn remove_worktrees(&self, run_id: &str) -> bool {
+    fn remove_worktrees(&self, run_id: &str, current: &dyn Fn() -> bool) -> bool {
         if !is_safe_name(run_id) {
             return true;
         }
         let run_dir = self.trees_dir().join(run_id);
-        if fs::symlink_metadata(self.trees_dir()).is_ok_and(|m| m.file_type().is_symlink()) {
-            return true; // a link there is not ours to follow
-        }
         let _gate = self.lock();
+        // Evaluated under the lock that making a worktree also takes, so a run that
+        // started again since cannot have its new worktrees removed.
+        if !current() {
+            return true;
+        }
+        // Never through a link: not the worktrees folder, not the run's.
+        for folder in [self.trees_dir(), run_dir.clone()] {
+            match fs::symlink_metadata(&folder) {
+                Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => return true,
+                Ok(_) => {}
+                Err(_) => return true,
+            }
+        }
         if let Ok(entries) = fs::read_dir(&run_dir) {
             for entry in entries.flatten() {
                 self.drop_tree(&entry.path());
@@ -817,22 +1219,24 @@ impl Git {
     /// environment for the `git` that `gh` starts.
     fn gh(&self, args: &[String], input: Option<&str>) -> Option<Done> {
         let program = self.find("gh")?;
-        let neutral = self.neutral()?;
-        let mut env: Vec<(OsString, OsString)> = vec![
-            ("GH_PROMPT_DISABLED".into(), "1".into()),
-            ("GH_NO_UPDATE_NOTIFIER".into(), "1".into()),
-            ("GIT_TERMINAL_PROMPT".into(), "0".into()),
-            ("GIT_ASKPASS".into(), "".into()),
-            ("GIT_ATTR_SOURCE".into(), EMPTY_TREE.into()),
-            ("GIT_ALLOW_PROTOCOL".into(), PROTOCOLS.into()),
-            ("GIT_CONFIG_COUNT".into(), neutral.len().to_string().into()),
-        ];
-        for (i, (key, value)) in neutral.into_iter().enumerate() {
+        let git = self.find("git")?;
+        let base = self.base(None, None)?;
+        let mut pairs = base.pairs.clone();
+        let keys = self
+            .local_keys(&git, &self.root, &base.pairs, &base.env)
+            .ok()?;
+        pairs.extend(repo_pairs(&keys, &safe_driver(&git).ok()?));
+        let mut env = base.env;
+        env.push(("GH_PROMPT_DISABLED".into(), "1".into()));
+        env.push(("GH_NO_UPDATE_NOTIFIER".into(), "1".into()));
+        env.push(("GIT_CONFIG_COUNT".into(), pairs.len().to_string().into()));
+        for (i, (key, value)) in pairs.into_iter().enumerate() {
             env.push((format!("GIT_CONFIG_KEY_{i}").into(), key.into()));
             env.push((format!("GIT_CONFIG_VALUE_{i}").into(), value.into()));
         }
         let args: Vec<OsString> = args.iter().map(OsString::from).collect();
         self.exec(&program, &self.root, &args, &env, input, NETWORK_TIMEOUT)
+            .ok()
     }
 }
 

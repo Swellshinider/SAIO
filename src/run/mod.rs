@@ -132,8 +132,10 @@ pub trait Vcs: Send + Sync {
         title: &str,
         body: &str,
     ) -> std::result::Result<(), Failure>;
-    /// Removes the run's worktrees. Branches stay. Returns whether none is left.
-    fn remove_worktrees(&self, run_id: &str) -> bool;
+    /// Removes the run's worktrees. Branches stay. `current` is asked while no
+    /// worktree is being made, and a `false` means the run started again since:
+    /// nothing is removed then. Returns whether none is left.
+    fn remove_worktrees(&self, run_id: &str, current: &dyn Fn() -> bool) -> bool;
 }
 
 /// What the engine needs from the outside world. Called from worker threads.
@@ -262,6 +264,9 @@ impl Drop for Runner {
 /// Checks that `flow_id` can run on `task_id` and creates the run, queued.
 /// Nothing is created when it is refused. Git is asked before the transaction
 /// opens, so a slow repository never holds the database.
+///
+/// This blocks on Git: it starts `git` and waits, up to a minute for each
+/// question. Callers must run it off the UI thread.
 pub fn prepare(store: &Store, vcs: &dyn Vcs, task_id: &str, flow_id: &str) -> Result<Run> {
     let repo = vcs.inspect().map_err(Error::Validation)?;
     let gh = vcs.gh_available();
@@ -295,11 +300,25 @@ pub fn prepare(store: &Store, vcs: &dyn Vcs, task_id: &str, flow_id: &str) -> Re
                 node.kind,
                 NodeKind::Agent | NodeKind::TestPipeline | NodeKind::Integration
             );
-            if makes_tree && !git::is_safe_name(&node.id) {
+            // The folder `<node>-<n>` is a ref component too, so it has to fit as well.
+            let last = node.spawn.min_instances.max(node.spawn.max_instances);
+            let names_fit =
+                git::is_safe_name(&node.id) && git::is_safe_name(&git::tree_name(&node.id, last));
+            if makes_tree && !names_fit {
                 return Err(Error::Validation("node_not_runnable"));
             }
-            if node.kind == NodeKind::SourceControl && !gh {
-                return Err(Error::Validation("gh_missing"));
+            if node.kind == NodeKind::SourceControl {
+                if !gh {
+                    return Err(Error::Validation("gh_missing"));
+                }
+                // The run branch is made by an Integration node. Without one there is
+                // nothing to push, and that must not be found out after the budget is spent.
+                let integrated = engine::upstream(&flow.nodes, &node.id)
+                    .iter()
+                    .any(|n| n.id != node.id && n.kind == NodeKind::Integration);
+                if !integrated {
+                    return Err(Error::Validation("flow_invalid"));
+                }
             }
             if node.kind != NodeKind::Agent {
                 continue;

@@ -95,7 +95,11 @@ or SourceControl node is a job too. It reports back through the same `Finished` 
 an agent, and the engine records what it found (a drift event, what the remote already has)
 in a transaction of its own. Pushing and opening a pull request are separate jobs the engine
 starts only after the operator approved that one action. When a run ends or is interrupted
-the engine removes its worktrees on a thread, and every branch stays. The Claude Code and
+the engine removes its worktrees on a thread, and every branch stays. A job works only on
+a worktree SAIO made, and checks before it commits that the worktree is still the one it
+made. `prepare` is the one place Git is asked outside a job:
+it starts `git` on its caller's thread, before its transaction, and waits up to a minute
+for each answer, so the Runs screen must call it off the UI thread. The Claude Code and
 Codex clients and the report formats arrive in phase 4, and the Runs screen in phase 5.
 
 ## Providers

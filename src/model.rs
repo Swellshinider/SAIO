@@ -947,6 +947,19 @@ pub enum ApprovalAction {
     OpenPullRequest,
 }
 
+impl ApprovalAction {
+    /// The code the event trail records for it.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::StartNode => "start_node",
+            Self::Gate => "gate",
+            Self::Budget => "budget",
+            Self::Push => "push",
+            Self::OpenPullRequest => "open_pull_request",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ApprovalStatus {
@@ -965,6 +978,9 @@ pub struct Approval {
     pub run_id: String,
     pub node_id: Option<String>,
     pub action: ApprovalAction,
+    /// The branch a push or a pull request is for: the action's scope.
+    #[serde(default)]
+    pub branch: Option<String>,
     pub status: ApprovalStatus,
     pub requested_at: Iso8601,
     pub expires_at: Option<Iso8601>,

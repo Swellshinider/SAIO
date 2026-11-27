@@ -6,11 +6,12 @@
 //! and the running agents agreeing. The stored run is the truth, so a crash
 //! loses nothing but the agents that were running.
 
+use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
@@ -73,7 +74,7 @@ struct Flight {
 }
 
 /// What a worker thread does. Git work happens here, never in a transaction.
-enum Launch {
+pub(super) enum Launch {
     /// A worktree, the agent, then a commit (a writer) or a discard (the rest).
     Agent {
         job: Box<AgentJob>,
@@ -118,7 +119,7 @@ impl Launch {
 }
 
 /// Runs one job to its outcome.
-fn execute(backend: &dyn Backend, launch: Launch, cancel: &AtomicBool) -> Outcome {
+pub(super) fn execute(backend: &dyn Backend, launch: Launch, cancel: &AtomicBool) -> Outcome {
     let vcs = backend.vcs();
     let moved = |base: &str| -> std::result::Result<bool, Failure> {
         Ok(!base.is_empty() && vcs.head()? != base)
@@ -130,8 +131,12 @@ fn execute(backend: &dyn Backend, launch: Launch, cancel: &AtomicBool) -> Outcom
             tree,
             commit,
         } => Outcome::Agent((|| {
+            // A stop that came before this thread started leaves nothing behind.
+            if stopped() {
+                return Err("cancelled");
+            }
             job.workdir = vcs.worktree(&tree)?;
-            // The backend sees the stop signal at once, so it is always called.
+            // The backend sees the stop signal at once, so once it is made it is called.
             let result = backend.run_agent(&job)?;
             match commit {
                 Some(author) => {
@@ -143,6 +148,9 @@ fn execute(backend: &dyn Backend, launch: Launch, cancel: &AtomicBool) -> Outcom
             Ok(result)
         })()),
         Launch::Tests { mut job, tree } => Outcome::Tests((|| {
+            if stopped() {
+                return Err("cancelled");
+            }
             job.workdir = vcs.worktree(&tree)?;
             backend.run_tests(&job)
         })()),
@@ -214,6 +222,13 @@ pub struct Engine {
     /// The run that is running or waiting for the operator.
     active: Option<String>,
     last_clock: u64,
+    /// Bumped each time a run goes live again, so a clean up that was already
+    /// under way for its earlier stop knows it must leave the new worktrees alone.
+    epochs: Arc<Mutex<HashMap<String, u64>>>,
+    /// The pause between two tries to remove a run's worktrees.
+    pub(super) cleanup_pause: Duration,
+    /// Clean ups that ran to their end.
+    pub(super) cleanups_done: Arc<AtomicUsize>,
 }
 
 impl Engine {
@@ -233,6 +248,9 @@ impl Engine {
             staged: Vec::new(),
             active: None,
             last_clock,
+            epochs: Arc::default(),
+            cleanup_pause: CLEANUP_PAUSE,
+            cleanups_done: Arc::default(),
         }
     }
 
@@ -269,26 +287,50 @@ impl Engine {
         self.active = None;
         for id in self.store.interrupt_runs().unwrap_or_default() {
             // The app is closing: remove them now, once, rather than on a thread.
-            self.backend.vcs().remove_worktrees(&id);
+            self.backend.vcs().remove_worktrees(&id, &|| true);
             let _ = self.notices.send(Notice::Changed(id));
         }
     }
 
     /// Removes the worktrees of a run that ended or was interrupted, off the
     /// engine's thread. Branches stay. A process that is still stopping may hold
-    /// a file, so it tries again a few times.
+    /// a file, so it tries again a few times, and it stops trying as soon as the
+    /// run is live again: its new worktrees are not for this clean up to remove.
     fn clean_up(&self, run_id: &str) {
-        let (backend, run_id) = (self.backend.clone(), run_id.to_owned());
+        let epoch = self.epoch(run_id);
+        let (backend, epochs, pause) = (
+            self.backend.clone(),
+            self.epochs.clone(),
+            self.cleanup_pause,
+        );
+        let run_id = run_id.to_owned();
+        let done = self.cleanups_done.clone();
         thread::spawn(move || {
+            let current = || {
+                let map = epochs.lock().unwrap_or_else(|e| e.into_inner());
+                map.get(&run_id).copied().unwrap_or(0) == epoch
+            };
             for attempt in 0..CLEANUP_TRIES {
                 if attempt > 0 {
-                    thread::sleep(CLEANUP_PAUSE);
+                    thread::sleep(pause);
                 }
-                if backend.vcs().remove_worktrees(&run_id) {
+                if !current() || backend.vcs().remove_worktrees(&run_id, &current) {
                     break;
                 }
             }
+            done.fetch_add(1, Ordering::SeqCst);
         });
+    }
+
+    fn epoch(&self, run_id: &str) -> u64 {
+        let map = self.epochs.lock().unwrap_or_else(|e| e.into_inner());
+        map.get(run_id).copied().unwrap_or(0)
+    }
+
+    /// The run is live again: a clean up for its earlier stop must give up.
+    fn renew(&self, run_id: &str) {
+        let mut map = self.epochs.lock().unwrap_or_else(|e| e.into_inner());
+        *map.entry(run_id.to_owned()).or_insert(0) += 1;
     }
 
     // ---- Commands --------------------------------------------------------------
@@ -449,9 +491,19 @@ impl Engine {
             return Ok(()); // given up on, or from before a restart
         };
         if self.flights[position].stopping {
-            // It was told to stop and has now ended. Its result no longer matters.
+            // It was told to stop and has now ended. Its result no longer changes the
+            // run, but an effect that reached the outside is still written down.
             self.flights.remove(position);
-            return Ok(());
+            let kind = match done.outcome {
+                Outcome::Push(Ok(())) => EventKind::BranchPushed,
+                Outcome::PullRequest(Ok(())) => EventKind::PullRequestOpened,
+                _ => return Ok(()),
+            };
+            let node = Some(done.node_id.as_str());
+            let detail = Some("after_stop");
+            return self
+                .store
+                .add_event(&done.run_id, Actor::System, kind, node, detail);
         }
         let run_id = done.run_id.clone();
         let result = self.update(&run_id, move |me, run| {
@@ -520,6 +572,9 @@ impl Engine {
             return Err(error);
         }
 
+        if live(&run) && !live(&before) {
+            self.renew(&run.id);
+        }
         self.start_staged();
         if ours {
             self.last_clock = now;
@@ -1215,6 +1270,11 @@ impl Engine {
             run_id: run.id.clone(),
             node_id: node_id.map(str::to_owned),
             action,
+            branch: matches!(
+                action,
+                ApprovalAction::Push | ApprovalAction::OpenPullRequest
+            )
+            .then(|| run.branch.clone()),
             status: ApprovalStatus::Pending,
             requested_at: self.store.now()?,
             expires_at: expiry_hours
@@ -1229,7 +1289,7 @@ impl Engine {
             Actor::System,
             EventKind::ApprovalRequested,
             node_id,
-            None,
+            Some(action.key()),
         )?;
         Ok(approval.id)
     }
@@ -1517,7 +1577,7 @@ fn ancestors<'a>(run: &'a Run, id: &str) -> Vec<&'a FlowNode> {
 }
 
 /// `from` and the nodes it depends on, directly or not.
-fn upstream<'a>(nodes: &'a [FlowNode], from: &str) -> Vec<&'a FlowNode> {
+pub(super) fn upstream<'a>(nodes: &'a [FlowNode], from: &str) -> Vec<&'a FlowNode> {
     let mut wanted = vec![from.to_owned()];
     loop {
         let before = wanted.len();

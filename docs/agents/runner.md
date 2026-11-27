@@ -37,11 +37,14 @@ checks:
   repository with at least one commit (`not_a_git_repo`). A project in a sub folder of a
   repository is refused, and so is a repository Git itself calls unsafe (`safe.directory`),
   which SAIO never overrides.
-- A workflow with a `SourceControl` node needs `gh` on the PATH (`gh_missing`).
+- A workflow with a `SourceControl` node needs `gh` on the PATH (`gh_missing`), and an
+  Integration node before that node (`flow_invalid`), because the run branch is made there.
 - The id of every Agent, TestPipeline and Integration node is a plain name (lowercase
-  letters, digits, `.`, `_` and `-`, not starting with `-` or `.`, with no `..`, at most 64
-  characters), because it becomes part of a branch and a folder. Otherwise the run is
-  refused with `node_not_runnable`.
+  letters, digits, `.`, `_` and `-`, not starting with `-` or `.`, with no `..`), and so is
+  the folder name derived from it, `<node>-<n>` for the highest instance number the node
+  can have. Each is at most 64 characters, so a node id of 63 or 64 characters is refused
+  with `node_not_runnable` (62 is the longest for one instance). It becomes part of a branch
+  and a folder.
 - No other run of this project is active. This slice runs one workflow at a time per
   project. Concurrency happens inside the run.
 
@@ -125,8 +128,10 @@ dynamic policies use, and what the flow validation counts against the concurrenc
 
 ## Approvals
 
-An approval records the action, its scope (run, node, branch), the operator's decision and
-the time. It covers that one action. A retry, a rework loop or a resume that repeats the
+An approval records the action, its scope (the run and the node, and the branch for a push
+or a pull request), the operator's decision and the time. The event trail records that it
+was requested with the action as its detail (`start_node`, `gate`, `budget`, `push` or
+`open_pull_request`). It covers that one action. A retry, a rework loop or a resume that repeats the
 action asks again. An approval that passes its expiry is treated as rejected. An approval that is withdrawn
 (the run ended or was interrupted) is recorded in the event trail. A rejection
 blocks the node. The operator can then retry it, which asks again, or cancel the run.
@@ -196,7 +201,12 @@ express is refused at start with `permission_not_enforceable`, instead of being 
   later stages (an Integration node comes before them). A retry, a rework loop or a resume
   makes the worktree again and resets that branch to its start point, so an earlier
   attempt's commits are no longer on it. The job carries the worktree as its working
-  directory.
+  directory. A job told to stop before its thread started makes no worktree.
+- Before it commits, discards or merges in a worktree, the runner checks that the worktree
+  is still the one it made: the same Git folder, the same `.git` file and the same branch.
+  Otherwise the node fails with `worktree_failed` and nothing is committed. An agent that
+  rewrites its `.git` file, or checks out another branch, cannot move the project's
+  branch that way. Git is also told which Git folder to use, whatever the file says.
 - A **writer** is a profile that may write files (`filesystem.write` or `delete`), unless
   its role is read-only (planner, explorer, reviewer) and the node does not confirm the
   override. After a writer finishes, the runner commits its changes with the profile's name
@@ -206,38 +216,58 @@ express is refused at start with `permission_not_enforceable`, instead of being 
   discarded when it finishes.
 - **Integration** creates the run branch `saio/<task>-<run>` from the base commit, in its
   own worktree, and merges the branches of the writers upstream of it, in flow order and
-  instance order, with `--no-ff`. A merge conflict fails the node with `merge_conflict` and
-  aborts the merge. Nothing is resolved automatically. The project's own branch and files
-  are never touched, because nothing is merged there. A second Integration node rebuilds
-  the same branch.
+  instance order, with `--no-ff`. The merge is Git's three-way text merge, with the
+  repository's own merge drivers replaced by `git merge-file`, so a clean merge is clean
+  whatever the repository's attributes say. A merge conflict fails the node with
+  `merge_conflict` and aborts the merge. Nothing is resolved automatically. The project's
+  own branch and files are never touched, because nothing is merged there. A second
+  Integration node rebuilds the same branch: the first one's worktree is removed, and only
+  a worktree of ours can be, never the project's own.
 - A **TestPipeline** runs in a detached worktree of its own: the run branch when an
   Integration node comes before it, otherwise the base commit, and in both cases with the
   branches of the writers upstream of it merged in. It never commits.
 - **Drift.** If the project's `HEAD` is not the base commit when integration or push is
   reached, the run records a `drift` event (`integration` or `push`) and shows it. It does
   not rebase, and the work still starts from the base commit.
-- **SourceControl** first looks at the remote: `git ls-remote` for the run branch (it
-  counts only at the same commit as the local branch) and, if it is there,
-  `gh pr list --head <branch>` for an open pull request. What exists is skipped and
-  recorded as `reconciled`. What is missing is asked for: a **push** approval, then the
-  push, then an **open_pull_request** approval, then `gh pr create`. Each approval covers
-  its own action and both are asked in every approval mode. A push is never forced, and
-  only the remote `origin` is used. The push and the pull request look again just before
-  they act, so a repeat after an interruption does neither twice.
+- **SourceControl** needs an Integration node before it, because that is what makes the
+  run branch, and a workflow without one is refused at start with `flow_invalid`. It
+  first looks at the remote, before any approval: `git ls-remote` for exactly
+  `refs/heads/<run branch>` (it counts only at the same commit as the local branch) and,
+  if it is there, `gh pr list --head <branch>` for an open pull request. These are
+  read-only, and they contact the remote the repository names as `origin`, see
+  [Security](../security.md#git-and-gh). What exists is skipped and recorded as
+  `reconciled`. What is missing is asked for: a **push** approval, then the push, then an
+  **open_pull_request** approval, then `gh pr create`. Each approval covers its own action
+  and both are asked in every approval mode. The approval records the branch, and the
+  `approval_requested` event records the action. A push is never forced, and only the
+  remote `origin` is used. The push and the pull request look again just before they act,
+  so a repeat after an interruption does neither twice. If the run is cancelled while a
+  push or a pull request is under way and it still reaches the remote, the event is
+  recorded (`branch_pushed` or `pull_request_opened`, with the detail `after_stop`) and
+  the run stays cancelled.
 - When a run ends, or is interrupted, its worktrees are removed (the engine retries for a
-  few seconds when a stopped process still holds a file). All branches stay.
+  few seconds when a stopped process still holds a file, and stops retrying as soon as the
+  run is live again, so a resumed run's new worktrees are never removed). A link is
+  removed as a link and never followed, and a run folder or worktrees folder that is a
+  link is left alone. All branches stay.
 
 `git` is a runtime requirement and `gh` is required only for SourceControl. Both are found
 on the PATH, never in the project folder or the current directory, and are started as
-direct executables with an environment allowlist, with the settings a repository could use
-to run code overridden. [Security](../security.md#git-and-gh) lists the processes and what
-remains exposed. All of this work runs on worker threads, never inside the engine's
-transaction.
+direct executables with an environment allowlist and a PATH rebuilt without the project,
+with the settings a repository could use to run code overridden.
+[Security](../security.md#git-and-gh) lists the processes, exactly what is read and
+overridden, and what remains exposed. All of this work runs on worker threads, never
+inside the engine's transaction. `prepare` is the exception: it asks Git before it opens
+its transaction, on the caller's thread, for up to a minute per question, so the Runs
+screen (phase 5) must call it off the UI thread.
 
 Failures carry codes on the node and in the event trail: `worktree_failed`, `commit_failed`,
-`merge_conflict`, `git_failed`, `remote_failed`, `push_failed` and `pr_failed`. The events
-this adds are `warning`, `drift`, `reconciled`, `branch_pushed` and `pull_request_opened`,
-whose details are codes.
+`merge_conflict`, `git_failed`, `remote_failed`, `push_failed` and `pr_failed`. Starting a
+run can also be refused with `git_missing`, `git_failed`, `git_timeout` (Git did not answer
+in time) and `git_setup_unsafe` (SAIO's empty hooks folder has something in it or is a
+link, or the repository defines more settings than can be checked). The events this adds
+are `warning`, `drift`, `reconciled`, `branch_pushed` and `pull_request_opened`, whose
+details are codes.
 
 ## Recovery
 

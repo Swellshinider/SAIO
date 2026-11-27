@@ -58,5 +58,8 @@
   "error.not_a_git_repo": "Esta pasta não é um repositório Git com pelo menos um commit. Execute git init e faça um primeiro commit.",
   "error.git_missing": "O Git não foi encontrado no PATH. Instale o Git para executar fluxos.",
   "error.gh_missing": "O fluxo abre um pull request, e o GitHub CLI (gh) não foi encontrado no PATH.",
-  "error.merge_conflict": "As branches dos agentes de trabalho entram em conflito e não puderam ser mescladas. Nada foi alterado na sua branch."
+  "error.merge_conflict": "As branches dos agentes de trabalho entram em conflito e não puderam ser mescladas. Nada foi alterado na sua branch.",
+  "error.git_failed": "Não foi possível iniciar o Git. Verifique se ele está instalado e funciona, e tente novamente.",
+  "error.git_timeout": "O Git demorou demais para responder. Verifique o repositório e tente novamente.",
+  "error.git_setup_unsafe": "O SAIO não conseguiu configurar o Git com segurança: a pasta de hooks vazia dele tem algo dentro ou é um link simbólico, ou o repositório define mais configurações do que o SAIO consegue verificar."
 }

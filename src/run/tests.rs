@@ -201,6 +201,15 @@ struct FakeVcs {
     push_fails: AtomicBool,
     tree_fails: AtomicBool,
     removed: Mutex<Vec<String>>,
+    /// Whether each try to remove worktrees was still wanted when it started.
+    wanted: Mutex<Vec<bool>>,
+    /// Tries that report worktrees left behind, before one that removes them all.
+    leftovers: AtomicUsize,
+    /// A try to remove worktrees waits here until it is cleared.
+    remove_hold: AtomicBool,
+    /// `push` waits here until it is cleared, and says it started.
+    push_hold: AtomicBool,
+    push_entered: AtomicBool,
 }
 
 impl Default for FakeVcs {
@@ -223,6 +232,11 @@ impl Default for FakeVcs {
             push_fails: AtomicBool::default(),
             tree_fails: AtomicBool::default(),
             removed: Mutex::default(),
+            wanted: Mutex::default(),
+            leftovers: AtomicUsize::default(),
+            remove_hold: AtomicBool::default(),
+            push_hold: AtomicBool::default(),
+            push_entered: AtomicBool::default(),
         }
     }
 }
@@ -290,6 +304,10 @@ impl Vcs for FakeVcs {
     }
 
     fn push(&self, _: &str) -> std::result::Result<(), Failure> {
+        self.push_entered.store(true, Ordering::SeqCst);
+        while self.push_hold.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(2));
+        }
         if self.push_fails.load(Ordering::SeqCst) {
             return Err("push_failed");
         }
@@ -314,8 +332,21 @@ impl Vcs for FakeVcs {
         Ok(())
     }
 
-    fn remove_worktrees(&self, run_id: &str) -> bool {
+    fn remove_worktrees(&self, run_id: &str, current: &dyn Fn() -> bool) -> bool {
+        let wanted = current();
+        self.wanted.lock().unwrap().push(wanted);
+        while self.remove_hold.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        if !wanted {
+            return true;
+        }
         self.removed.lock().unwrap().push(run_id.to_owned());
+        let left = self.leftovers.load(Ordering::SeqCst);
+        if left > 0 {
+            self.leftovers.store(left - 1, Ordering::SeqCst);
+            return false;
+        }
         true
     }
 }
@@ -1209,6 +1240,7 @@ fn running_out_of_time_stops_the_agents() {
     rig.engine.handle(Msg::Command(Command::Begin(id.clone())));
     assert_eq!(rig.engine.in_flight(), 1);
 
+    rig.until(|rig| rig.fake.started() == 1);
     rig.fake.clock.store(
         Budget::default().max_runtime_minutes as u64 * 60,
         Ordering::SeqCst,
@@ -1251,6 +1283,7 @@ fn cancelling_stops_the_agents_and_ignores_their_late_results() {
     rig.engine.handle(Msg::Command(Command::Begin(id.clone())));
     assert_eq!(rig.engine.in_flight(), 1);
 
+    rig.until(|rig| rig.fake.started() == 1);
     rig.engine.handle(Msg::Command(Command::Cancel(id.clone())));
     assert_eq!(rig.engine.stopping(), 1, "listed until the process ends");
     let run = rig.run(&id);
@@ -1279,6 +1312,7 @@ fn shutting_down_interrupts_the_run_and_stops_the_agents() {
     rig.fake.script("a", vec![Step::Hang]);
     let id = rig.prepare(vec![agent("a", &p, &[])], vec![], FlowSettings::default());
     rig.engine.handle(Msg::Command(Command::Begin(id.clone())));
+    rig.until(|rig| rig.fake.started() == 1);
     rig.engine.handle(Msg::Command(Command::Shutdown));
     assert_eq!(rig.engine.in_flight(), 0);
     let run = rig.run(&id);
@@ -1446,6 +1480,7 @@ fn a_late_result_of_a_cancelled_run_does_not_disturb_the_next_run() {
     let first = rig.prepare(vec![agent("a", &p, &[])], vec![], FlowSettings::default());
     rig.engine
         .handle(Msg::Command(Command::Begin(first.clone())));
+    rig.until(|rig| rig.fake.started() == 1);
     rig.engine.handle(Msg::Command(Command::Cancel(first)));
     let second = rig.prepare(vec![agent("a", &p, &[])], vec![], FlowSettings::default());
     rig.engine
@@ -1599,6 +1634,7 @@ fn an_agent_that_never_reports_is_timed_out_by_the_engine() {
     let id = rig.prepare(vec![node], vec![], FlowSettings::default());
     rig.engine.handle(Msg::Command(Command::Begin(id.clone())));
 
+    rig.until(|rig| rig.fake.started() == 1);
     rig.fake.clock.store(14, Ordering::SeqCst);
     rig.engine.handle(Msg::Tick);
     assert_eq!(
@@ -1624,6 +1660,7 @@ fn a_job_that_ignores_a_stop_is_given_up_on_after_the_grace() {
     rig.fake.script("a", vec![Step::Stuck]);
     let id = rig.prepare(vec![agent("a", &p, &[])], vec![], FlowSettings::default());
     rig.engine.handle(Msg::Command(Command::Begin(id.clone())));
+    rig.until(|rig| rig.fake.started() == 1);
     rig.engine.handle(Msg::Command(Command::Cancel(id)));
     assert_eq!(
         rig.engine.stopping(),
@@ -2240,8 +2277,10 @@ fn worktrees_are_removed_when_a_run_succeeds_fails_is_cancelled_or_is_interrupte
     // Cancelled while an agent runs.
     rig.fake.script("a", vec![Step::Hang]);
     let cancelled = rig.prepare(vec![agent("a", &w, &[])], vec![], FlowSettings::default());
+    let seen = rig.fake.started();
     rig.engine
         .handle(Msg::Command(Command::Begin(cancelled.clone())));
+    rig.until(|rig| rig.fake.started() == seen + 1);
     rig.engine
         .handle(Msg::Command(Command::Cancel(cancelled.clone())));
     removed_for(&mut rig, &cancelled);
@@ -2249,7 +2288,9 @@ fn worktrees_are_removed_when_a_run_succeeds_fails_is_cancelled_or_is_interrupte
     // Interrupted by the app closing: removed before the engine returns.
     rig.fake.script("a", vec![Step::Hang]);
     let cut = rig.prepare(vec![agent("a", &w, &[])], vec![], FlowSettings::default());
+    let seen = rig.fake.started();
     rig.engine.handle(Msg::Command(Command::Begin(cut.clone())));
+    rig.until(|rig| rig.fake.started() == seen + 1);
     rig.engine.handle(Msg::Command(Command::Shutdown));
     assert!(rig.fake.vcs.removed().contains(&cut));
 }
@@ -2312,7 +2353,9 @@ fn a_run_on_a_real_repository_integrates_the_workers_and_leaves_the_project_alon
             agent("one", &w, &[]),
             agent("two", &w, &[]),
             plain("merge", NodeKind::Integration, &["one", "two"]),
-            pipeline("tests", &["merge"], &["cargo test"]),
+            // A second integration rebuilds the run branch while the first one's worktree exists.
+            plain("merge-again", NodeKind::Integration, &["merge"]),
+            pipeline("tests", &["merge-again"], &["cargo test"]),
         ],
         vec![],
     );
@@ -2359,4 +2402,226 @@ fn a_run_on_a_real_repository_integrates_the_workers_and_leaves_the_project_alon
     }
     let branches = git(&["branch", "--list", "saio/*", "--format=%(refname:short)"]);
     assert_eq!(branches.lines().count(), 3, "{branches}");
+}
+
+// ---- Review findings ---------------------------------------------------------------
+
+#[test]
+fn a_push_that_reaches_the_remote_while_the_run_is_cancelled_is_still_recorded() {
+    let mut rig = Rig::new();
+    let nodes = shipping(&rig);
+    let id = rig.start_with(nodes, vec![], automatic());
+    let fake = rig.fake.clone();
+    fake.vcs.push_hold.store(true, Ordering::SeqCst);
+
+    // The operator approves, and cancels while the push is on its way.
+    let push = pending(&rig, &id);
+    rig.engine.handle(Msg::Command(Command::Approve(push.id)));
+    rig.until(|rig| rig.fake.vcs.push_entered.load(Ordering::SeqCst));
+    rig.engine.handle(Msg::Command(Command::Cancel(id.clone())));
+    assert_eq!(rig.run(&id).status, RunStatus::Cancelled);
+    assert!(!rig.kinds(&id).contains(&EventKind::BranchPushed));
+
+    fake.vcs.push_hold.store(false, Ordering::SeqCst);
+    rig.until(|rig| rig.kinds(&id).contains(&EventKind::BranchPushed));
+    // It is written down, and the run stays cancelled.
+    let run = rig.run(&id);
+    assert_eq!(run.status, RunStatus::Cancelled);
+    assert_eq!(run.node("ship").unwrap().status, NodeStatus::Skipped);
+    assert_eq!(
+        detail_of(&rig, &id, EventKind::BranchPushed),
+        vec![Some("after_stop".to_owned())]
+    );
+    assert_eq!(fake.vcs.pushes.load(Ordering::SeqCst), 1);
+    assert!(fake.vcs.pr_created.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_job_told_to_stop_before_its_thread_runs_makes_no_worktree() {
+    let mut rig = Rig::new();
+    let w = writer(rig.store());
+    let id = rig.prepare(vec![agent("a", &w, &[])], vec![], FlowSettings::default());
+    let run = rig.run(&id);
+    let job = AgentJob {
+        run_id: id.clone(),
+        node_id: "a".into(),
+        instance: 0,
+        profile: run.profiles[0].clone(),
+        workdir: std::path::PathBuf::new(),
+        timeout_seconds: 10,
+        cancel: Arc::new(AtomicBool::new(true)),
+    };
+    let tree = TreeSpec {
+        run_id: id.clone(),
+        name: "a-0".into(),
+        branch: Some(format!("saio/{id}/a-0")),
+        start: None,
+        base: BASE.into(),
+        merge: vec![],
+    };
+    let stopped = AtomicBool::new(true);
+    let launch = engine::Launch::Agent {
+        job: Box::new(job),
+        tree: tree.clone(),
+        commit: None,
+    };
+    let outcome = engine::execute(&*rig.fake, launch, &stopped);
+    assert!(matches!(outcome, Outcome::Agent(Err("cancelled"))));
+    let tests = engine::Launch::Tests {
+        job: TestJob {
+            run_id: id,
+            node_id: "t".into(),
+            commands: vec![],
+            workdir: std::path::PathBuf::new(),
+            timeout_seconds: 10,
+            cancel: Arc::new(AtomicBool::new(true)),
+        },
+        tree,
+    };
+    let outcome = engine::execute(&*rig.fake, tests, &stopped);
+    assert!(matches!(outcome, Outcome::Tests(Err("cancelled"))));
+    assert!(rig.fake.vcs.trees.lock().unwrap().is_empty());
+    assert!(rig.fake.launched().is_empty());
+}
+
+#[test]
+fn a_clean_up_that_is_trying_again_gives_up_once_the_run_is_live_again() {
+    let mut rig = Rig::new();
+    rig.engine.cleanup_pause = Duration::from_millis(1);
+    let p = worker(rig.store());
+    rig.fake.script("a", vec![Step::Hang]);
+    let id = rig.prepare(vec![agent("a", &p, &[])], vec![], FlowSettings::default());
+    // Damage the stored run so that starting it fails: it is interrupted, and a clean up starts.
+    let mut run = rig.run(&id);
+    let profiles = std::mem::take(&mut run.profiles);
+    rig.store().save_run(&run).unwrap();
+    let fake = rig.fake.clone();
+    fake.vcs.remove_hold.store(true, Ordering::SeqCst);
+    fake.vcs.leftovers.store(1, Ordering::SeqCst);
+    rig.engine.handle(Msg::Command(Command::Begin(id.clone())));
+    assert_eq!(rig.run(&id).status, RunStatus::Interrupted);
+    rig.until(|rig| rig.fake.vcs.wanted.lock().unwrap().len() == 1);
+
+    // The run is resumed while the first try is still under way.
+    let mut repaired = rig.run(&id);
+    repaired.profiles = profiles;
+    rig.store().save_run(&repaired).unwrap();
+    rig.engine.handle(Msg::Command(Command::Resume(id.clone())));
+    fake.vcs.remove_hold.store(false, Ordering::SeqCst);
+    let done = rig.engine.cleanups_done.clone();
+    rig.until(|_| done.load(Ordering::SeqCst) == 1);
+
+    // That try reported worktrees left behind, and there was no second one.
+    assert_eq!(*fake.vcs.wanted.lock().unwrap(), vec![true]);
+    assert_eq!(fake.vcs.removed(), vec![id.clone()]);
+    // The resumed run is live, and its agent still runs.
+    assert_eq!(rig.run(&id).status, RunStatus::Running);
+    rig.engine.handle(Msg::Command(Command::Shutdown));
+}
+
+#[test]
+fn a_source_control_step_with_no_integration_before_it_is_refused_at_start() {
+    let rig = Rig::new();
+    let store = rig.store();
+    let w = writer(store);
+    let task = store.create_task(task_input("T")).unwrap();
+    let make = |nodes: Vec<FlowNode>| {
+        let flow = FlowInput {
+            name: "F".into(),
+            description: String::new(),
+            nodes,
+            rework_edges: vec![],
+            settings: FlowSettings::default(),
+        };
+        store.create_flow(flow).unwrap().id
+    };
+    let alone = make(vec![
+        agent("work", &w, &[]),
+        plain("ship", NodeKind::SourceControl, &["work"]),
+    ]);
+    let bare = make(vec![plain("ship", NodeKind::SourceControl, &[])]);
+    for flow in [alone, bare] {
+        assert_eq!(
+            prepare(store, rig.fake.vcs(), &task.id, &flow).unwrap_err(),
+            Error::Validation("flow_invalid")
+        );
+    }
+    assert!(store.runs().unwrap().is_empty());
+    // Two steps apart still counts: the branch exists by then.
+    let far = make(vec![
+        agent("work", &w, &[]),
+        plain("merge", NodeKind::Integration, &["work"]),
+        plain("gate", NodeKind::Join, &["merge"]),
+        plain("ship", NodeKind::SourceControl, &["gate"]),
+    ]);
+    assert!(prepare(store, rig.fake.vcs(), &task.id, &far).is_ok());
+}
+
+#[test]
+fn a_node_id_whose_worktree_name_would_be_too_long_is_refused_at_start() {
+    let rig = Rig::new();
+    let store = rig.store();
+    let w = writer(store);
+    let task = store.create_task(task_input("T")).unwrap();
+    let try_id = |len: usize, count: u32| {
+        let id = "a".repeat(len);
+        let flow = FlowInput {
+            name: "F".into(),
+            description: String::new(),
+            nodes: vec![instances(agent(&id, &w, &[]), count)],
+            rework_edges: vec![],
+            settings: FlowSettings::default(),
+        };
+        let flow = store.create_flow(flow).unwrap();
+        let result = prepare(store, rig.fake.vcs(), &task.id, &flow.id);
+        if result.is_ok() {
+            store.interrupt_runs().unwrap();
+        }
+        result.map(|r| r.id)
+    };
+    // `<node>-<n>` must fit in 64 characters.
+    assert!(try_id(62, 1).is_ok());
+    for len in [63, 64] {
+        assert_eq!(
+            try_id(len, 1).unwrap_err(),
+            Error::Validation("node_not_runnable"),
+            "{len}"
+        );
+    }
+}
+
+#[test]
+fn an_approval_records_its_branch_and_the_event_records_the_action() {
+    let mut rig = Rig::new();
+    let nodes = shipping(&rig);
+    let id = rig.start_with(nodes, vec![], automatic());
+    let run = rig.run(&id);
+    let push = pending(&rig, &id);
+    assert_eq!(push.branch.as_deref(), Some(run.branch.as_str()));
+    rig.send(Command::Approve(push.id));
+    let pr = pending(&rig, &id);
+    assert_eq!(pr.action, ApprovalAction::OpenPullRequest);
+    assert_eq!(pr.branch.as_deref(), Some(run.branch.as_str()));
+    assert_eq!(
+        detail_of(&rig, &id, EventKind::ApprovalRequested),
+        vec![
+            Some("push".to_owned()),
+            Some("open_pull_request".to_owned())
+        ]
+    );
+
+    // An approval that is not about a branch has none.
+    let mut other = Rig::new();
+    let gate = gated(&mut other, None);
+    assert_eq!(pending(&other, &gate).branch, None);
+    assert_eq!(
+        detail_of(&other, &gate, EventKind::ApprovalRequested),
+        vec![Some("gate".to_owned())]
+    );
+
+    // A stored approval from before the field existed still reads.
+    let old = r#"{"id":"ap-1","run_id":"r","node_id":null,"action":"push","status":"pending",
+        "requested_at":"x","expires_at":null,"decided_at":null,"decided_by":null}"#;
+    let approval: Approval = serde_json::from_str(old).unwrap();
+    assert_eq!(approval.branch, None);
 }
