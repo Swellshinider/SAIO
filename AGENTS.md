@@ -31,6 +31,8 @@ provider calls, agent processes and network listeners out until the runner slice
 - `src/store.rs` owns data access and validation, `src/project.rs` the `.saio/`
   directory, lock and copy-from, and `src/model.rs` the domain types. Screens live
   in `src/ui/`, use `Store`, and never open the database themselves.
+- `src/run/` is the workflow runner. The engine thread talks to the outside world only
+  through `Backend`, so it is tested with a fake. Screens read runs from `Store`.
 - Style with `src/theme.rs` and the shared form helpers in `src/ui/widgets.rs`.
 - Put user-facing text in `i18n/<language>/<area>.json` for `en`, `pt-BR` and `es`.
   Errors are machine-readable codes translated as `error.<code>`. `cargo test`

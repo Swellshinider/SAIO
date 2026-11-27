@@ -46,5 +46,13 @@
   "error.sections_required": "Elige al menos un ajuste para copiar.",
   "error.agents_required": "Copiar flujos exige copiar también los agentes.",
   "error.source_is_self": "Un proyecto no puede copiar de sí mismo.",
-  "error.unsafe_path": "La carpeta del proyecto tiene un enlace donde SAIO necesita un archivo. Quita el enlace e inténtalo de nuevo."
+  "error.unsafe_path": "La carpeta del proyecto tiene un enlace donde SAIO necesita un archivo. Quita el enlace e inténtalo de nuevo.",
+  "error.run_active": "Otra ejecución sigue activa en este proyecto. Termínala o cancélala primero.",
+  "error.invalid_state": "Esa acción no está disponible para la ejecución en su estado actual.",
+  "error.provider_not_runnable": "Un agente usa un proveedor que aún no puede ejecutarse. Solo se ejecutan los clientes nativos, como Claude Code y Codex.",
+  "error.provider_not_checked": "El proveedor de un agente está deshabilitado o no se encontró su cliente. Habilítalo y ejecuta su prueba en Proveedores.",
+  "error.node_not_runnable": "El flujo usa un paso o una política de creación que aún no puede ejecutarse.",
+  "error.agent_disabled": "El flujo usa un agente deshabilitado. Habilítalo primero.",
+  "error.approval_decided": "Esa aprobación ya fue decidida.",
+  "error.approval_expired": "Esa aprobación venció y cuenta como rechazada."
 }

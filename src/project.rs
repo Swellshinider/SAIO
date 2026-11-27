@@ -81,6 +81,9 @@ pub fn open(root: &Path) -> Result<Workspace> {
     let lock = acquire_lock(&root)?;
     let store = Store::open(&db_path(&root))?;
     let info = store.project()?;
+    // The lock proves no process is running a run in this project, so a run
+    // still marked active was cut short by a close or a crash.
+    store.interrupt_runs()?;
     Ok(Workspace {
         info,
         store,

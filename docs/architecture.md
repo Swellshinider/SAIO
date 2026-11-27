@@ -25,6 +25,7 @@ src/ui/           one module per screen, plus shared widgets
 src/model.rs      domain types, serialized as the stored JSON
 src/store.rs      SQLite access, validation and version history
 src/flow.rs       workflow definition validation
+src/run/          the runner: scheduler thread, backend boundary, run start checks
 src/project.rs    .saio/ directory, lock, copy-from, recent projects
 src/providers.rs  provider catalog and the client check
 src/i18n.rs       catalogs; the text lives in i18n/<language>/<area>.json
@@ -72,15 +73,19 @@ a final step, bounded rework, stage concurrency within limits, read-only roles t
 write, workers preceded by a planner and an approval, and valid spawn settings. A
 definition with errors cannot be saved.
 
-The workflow engine that runs definitions is planned and specified in the
+The workflow engine that runs definitions is specified in the
 [workflow runner](agents/runner.md), with the decisions in
-[ADR-0009](adr/0009-workflow-runner.md). It will run on its own thread in this process,
-with its own database connection, and talk to the screens through channels. It will
-snapshot the configuration a run used and record its transitions, agent activity and
-decisions as `run`, `run_event` and `approval` records. It will keep retries and rework
-bounded, block on a deterministic test failure, and reconcile unknown outcomes after a
-crash before repeating external side effects. Its code goes in `src/run/`: the scheduler,
-the client adapters, Git handling and the report formats.
+[ADR-0009](adr/0009-workflow-runner.md). It runs on its own thread in this process, with
+its own database connection, and talks to the screens through channels: `Command`s in,
+`Notice`s out. A screen reads runs, events and approvals from the `Store`. A run snapshots
+the configuration it used, and its transitions, decisions and approvals are stored as
+`run`, `run_event` and `approval` records. The engine keeps retries and rework bounded,
+blocks on a deterministic test failure, and marks a run cut short as `interrupted` when
+the project opens. `src/run/mod.rs` holds `prepare`, which checks that a workflow can
+run and creates the run, and the `Backend` trait for everything outside the process:
+agents, test commands and the clock. `src/run/engine.rs` is the scheduler. The engine is
+tested with a fake backend. The real backend (worktrees, Git, the Claude Code and Codex
+clients and the report formats) arrives in phases 3 and 4, and the Runs screen in phase 5.
 
 ## Providers
 

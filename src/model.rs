@@ -1,5 +1,4 @@
 //! Domain types. They serialize to the JSON stored in `.saio/saio.db`.
-//! Agent execution is not part of this slice, so there are no run types.
 
 use serde::{Deserialize, Serialize};
 
@@ -723,4 +722,233 @@ impl Default for ToolPolicy {
             escalation_default: Escalation::HumanApproval,
         }
     }
+}
+
+// ---- Runs --------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RunStatus {
+    Queued,
+    Running,
+    AwaitingApproval,
+    Interrupted,
+    Succeeded,
+    Failed,
+    Cancelled,
+}
+
+impl RunStatus {
+    /// A run that still owns the project: only one can exist at a time.
+    pub fn is_active(self) -> bool {
+        matches!(self, Self::Queued | Self::Running | Self::AwaitingApproval)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeStatus {
+    Pending,
+    Ready,
+    Running,
+    AwaitingApproval,
+    Succeeded,
+    /// Stopped because the whole run failed.
+    Failed,
+    Skipped,
+    Blocked,
+}
+
+impl NodeStatus {
+    /// A dependent may start once this node is done or was skipped.
+    pub fn satisfies_dependents(self) -> bool {
+        matches!(self, Self::Succeeded | Self::Skipped)
+    }
+}
+
+/// What a reviewer concluded.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Verdict {
+    Approved,
+    ChangesRequested,
+}
+
+/// The progress of one flow node inside a run.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct NodeState {
+    pub node_id: String,
+    pub status: NodeStatus,
+    /// Automatic retries used since the node last started fresh.
+    pub attempts: u32,
+    /// Bumped each time the node starts or is reset, so a late result from an
+    /// earlier start is recognised and dropped.
+    pub round: u32,
+    /// Instances this start runs, and how many have launched and finished.
+    pub instances: u32,
+    pub launched: u32,
+    pub finished: u32,
+    /// The operator approved the next start of this node.
+    pub cleared: bool,
+    pub approval_id: Option<String>,
+    /// Code of the last failure or of the reason the node is blocked.
+    pub failure: Option<String>,
+    pub verdict: Option<Verdict>,
+}
+
+impl NodeState {
+    pub fn new(node_id: &str) -> Self {
+        Self {
+            node_id: node_id.to_owned(),
+            status: NodeStatus::Pending,
+            attempts: 0,
+            round: 0,
+            instances: 0,
+            launched: 0,
+            finished: 0,
+            cleared: false,
+            approval_id: None,
+            failure: None,
+            verdict: None,
+        }
+    }
+
+    /// Back to the start. The round grows so results of the old start are ignored.
+    pub fn reset(&mut self) {
+        *self = Self {
+            round: self.round + 1,
+            ..Self::new(&self.node_id)
+        };
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct RunTotals {
+    pub cost_usd: f64,
+    pub tokens: u64,
+    pub agent_runs: u32,
+    /// Seconds with at least one agent or test running. Waiting on the operator is free.
+    pub runtime_seconds: u64,
+}
+
+/// One execution of a workflow on a task. It carries a snapshot of everything
+/// it reads, so editing the project later never changes a run or its history.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Run {
+    pub id: String,
+    pub task: Task,
+    pub flow: WorkflowDefinition,
+    pub profiles: Vec<AgentProfile>,
+    pub budget: Budget,
+    pub tool_policy: ToolPolicy,
+    pub status: RunStatus,
+    pub nodes: Vec<NodeState>,
+    /// Loops used by each entry of `flow.rework_edges`, in the same order.
+    pub rework_loops: Vec<u32>,
+    pub totals: RunTotals,
+    /// The budget threshold was already reached and handled.
+    pub budget_noticed: bool,
+    /// New nodes wait for this approval, raised by the budget threshold.
+    pub budget_approval: Option<String>,
+    /// Why the run failed, as a code.
+    pub cause: Option<String>,
+    pub created_at: Iso8601,
+    pub updated_at: Iso8601,
+    pub finished_at: Option<Iso8601>,
+}
+
+impl Run {
+    pub fn node(&self, id: &str) -> Option<&NodeState> {
+        self.nodes.iter().find(|n| n.node_id == id)
+    }
+
+    pub fn node_index(&self, id: &str) -> Option<usize> {
+        self.nodes.iter().position(|n| n.node_id == id)
+    }
+
+    pub fn flow_node(&self, id: &str) -> Option<&FlowNode> {
+        self.flow.nodes.iter().find(|n| n.id == id)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Actor {
+    Operator,
+    Agent,
+    System,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum EventKind {
+    RunCreated,
+    RunStarted,
+    RunResumed,
+    RunInterrupted,
+    RunSucceeded,
+    RunFailed,
+    RunCancelled,
+    NodeStarted,
+    NodeSucceeded,
+    NodeFailed,
+    NodeRetried,
+    NodeBlocked,
+    NodeSkipped,
+    Rework,
+    ApprovalRequested,
+    ApprovalApproved,
+    ApprovalRejected,
+    ApprovalExpired,
+    BudgetWarning,
+    BudgetExceeded,
+}
+
+/// One entry of a run's audit trail. Append-only.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct RunEvent {
+    pub id: String,
+    pub run_id: String,
+    pub at: Iso8601,
+    pub actor: Actor,
+    pub kind: EventKind,
+    pub node_id: Option<String>,
+    /// A code or a number for the kind, never prose.
+    pub detail: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalAction {
+    /// Start a node that needs the operator's go-ahead.
+    StartNode,
+    /// A `HumanApproval` node: the approval is the node's result.
+    Gate,
+    /// Keep going after the budget threshold.
+    Budget,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalStatus {
+    Pending,
+    Approved,
+    Rejected,
+    Expired,
+    /// The run ended or was interrupted before the operator decided.
+    Withdrawn,
+}
+
+/// A decision for one action. It covers that action once.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Approval {
+    pub id: String,
+    pub run_id: String,
+    pub node_id: Option<String>,
+    pub action: ApprovalAction,
+    pub status: ApprovalStatus,
+    pub requested_at: Iso8601,
+    pub expires_at: Option<Iso8601>,
+    pub decided_at: Option<Iso8601>,
+    pub decided_by: Option<String>,
 }

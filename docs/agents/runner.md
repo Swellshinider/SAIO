@@ -9,7 +9,8 @@ leaves the machine.
 
 This specification is written ahead of the code. It is delivered in phases, and a phase
 that is not merged yet is not behavior of the app. Until phase 5 merges, the app does not
-run agents.
+run agents. The engine of phase 2 exists as `src/run/` and is covered by tests, but no
+screen starts it.
 
 | Phase | Delivers |
 | --- | --- |
@@ -23,7 +24,8 @@ run agents.
 ## Starting a run
 
 The operator picks a task and a workflow and starts the run. The run is refused with an
-error code, and nothing is created, unless all of these hold:
+error code, and nothing is created, unless all of these hold (the Git checks arrive with
+phase 3):
 
 - The workflow has no validation errors (`flow::validate`).
 - Every agent node refers to an enabled profile whose provider is a native client. An
@@ -39,8 +41,9 @@ definition and of every agent profile it uses. Editing agents or workflows later
 changes a run in progress or its history. Uncommitted changes in the project folder do not
 block the run, because agents work from the base commit, but the run records a warning.
 
-Starting a run moves the task to In progress. A failed run moves it to Blocked. A
-successful run leaves the status for the operator.
+Starting a run moves the task to In progress. A run that fails, or waits on a blocked
+node, moves it to Blocked, and retrying moves it back to In progress. A successful run
+leaves the status for the operator.
 
 ## Run lifecycle
 
@@ -48,7 +51,10 @@ successful run leaves the status for the operator.
 
 - `awaiting_approval` means no node can progress until the operator decides. Nodes already
   running keep running.
-- `failed` is final. The operator starts a new run.
+- A run that is stuck on a blocked node, or waits on any approval, is `awaiting_approval`.
+  The operator approves, retries or skips the node, or cancels the run.
+- `failed` is final. The operator starts a new run. A run fails when the budget stops it,
+  or when nothing can run and nothing waits, which is a bug and is reported as `stalled`.
 - `cancelled` is operator-initiated and final. Running agents are stopped with their
   process tree.
 - `interrupted` is set when the app closed or crashed while the run was active. The operator
@@ -73,23 +79,29 @@ Phases 2 to 5 run the static kinds. Phase 6 adds the dynamic ones.
 
 The spawn policies `Orchestrator`, `PerPlanItem` and `Conditional` are phase 6. Before then,
 a workflow that uses them is refused at start with `node_not_runnable`. A node with a
-`Fixed` policy runs `min_instances` instances, up to `max_instances`, in parallel.
+`Fixed` policy runs exactly `min_instances` instances. `max_instances` is the ceiling the
+dynamic policies use, and what the flow validation counts against the concurrency limit.
 
 ### Scheduling
 
 - A node is ready when every dependency has succeeded or been skipped.
 - At most `max_concurrency` agent instances run at once, never more than the project cap
-  (`flow::PROJECT_CONCURRENCY_CAP`), and never more than a profile's `max_instances`.
+  (`flow::PROJECT_CONCURRENCY_CAP`), and a node's own `concurrency_cap` limits its
+  instances. Test commands do not count as agents.
+- A node with several instances ends when its last instance does. If any failed, the node
+  failed and a retry runs it whole.
 - A node's timeout is the lower of its `timeout_seconds` and the profile's
   `max_runtime_seconds`. A timeout stops the process tree and counts as a failure.
 - **Failure.** `on_failure` applies: `Retry` runs again up to `max_retries` and then blocks,
-  `Block` stops the node and the run waits for the operator, and `AwaitDecision` asks the
-  operator to retry, skip or cancel. A failed `TestPipeline` is deterministic. It is never
-  retried and always blocks the run.
+  `Block` stops the node and the run waits for the operator, and `AwaitDecision` also
+  lets the operator skip the node. The operator can always retry a blocked node, which
+  starts it fresh, or cancel the run. A failed `TestPipeline` is deterministic. It is never
+  retried automatically and always blocks the node.
 - **Rework.** When a `ReviewReport` says `changes_requested`, the run follows the rework
   edge from that node. It resets the target and every node downstream of it to `pending`
-  and counts one loop. At the edge's `max_loops` the review blocks the run instead.
-- **Approval mode.** In `manual` mode the operator approves before every node starts. In
+  and counts one loop. At the edge's `max_loops` the review blocks the run instead. With
+  no rework edge, a request for changes blocks the node as `changes_requested`.
+- **Approval mode.** In `manual` mode the operator approves before every Agent and TestPipeline node starts. In
   `recommended` and `automatic` mode only configured gates ask: `HumanApproval` nodes and
   nodes with `approval_required`. In every mode, pushing and opening a pull request need an
   approval.
@@ -106,11 +118,15 @@ blocks the node. The operator can then retry it, which asks again, or cancel the
 The project budget applies to the whole run. Every cost, token and run event is checked
 against it:
 
+- The cost limit is the lower of the project's `max_cost_per_task` and the flow's own
+  `budget_usd`. Runtime counts only the time something is running, so waiting for the
+  operator is free.
 - At `warning_threshold_percent` of any limit the run applies `on_threshold`: `warn` records
   an event, `pause_for_approval` holds new nodes until the operator allows more, and `stop`
   ends the run as `failed`.
-- At a hard limit (`max_cost_per_task`, `max_agent_runs`, `max_total_tokens`,
-  `max_runtime_minutes`) running agents are stopped and the run is `failed`.
+- At a hard limit (cost, `max_total_tokens`, `max_runtime_minutes`) running agents are
+  stopped and the run is `failed`. `max_agent_runs` is checked when an agent would start,
+  so the last allowed run completes and the next one is refused.
 - A client that reports cost and tokens is trusted for them. One that does not is counted
   by runs and runtime only, and the screen says so.
 
@@ -175,8 +191,10 @@ working directory.
 
 ## Recovery
 
-On opening a project, a run left `running` or `awaiting_approval` becomes `interrupted`, and
-the agents that were running are gone. Resume re-runs the nodes that did not finish, in
+On opening a project, a run left `queued`, `running` or `awaiting_approval` becomes
+`interrupted`, and the agents that were running are gone. Open approvals are withdrawn, so
+resuming asks again. Only one run can be active, so a run cannot resume while another is.
+Resume re-runs the nodes that did not finish, in
 fresh worktrees from the recorded base, and keeps finished nodes and their reports. A node
 with an external effect (push, pull request) is reconciled first, as described in
 [Git](#git). Closing the window with an active run asks for confirmation, then stops the
@@ -206,8 +224,12 @@ Every string exists in the three catalogs.
 
 Machine-readable codes, translated as `error.<code>`: `provider_not_runnable`,
 `permission_not_enforceable`, `node_not_runnable`, `not_a_git_repo`, `git_missing`,
-`gh_missing`, `run_active`, `provider_not_checked`, `invalid_report`, `merge_conflict`,
-`approval_expired`.
+`gh_missing`, `run_active`, `provider_not_checked`, `agent_disabled`, `invalid_state`,
+`invalid_report`, `merge_conflict`, `approval_decided`, `approval_expired`.
+
+Node failures and blocks carry codes too, such as `timeout`, `tests_failed`,
+`command_denied`, `approval_rejected`, `rework_exhausted` and `changes_requested`. They are
+stored on the node and in the event trail, never as prose.
 
 ## Acceptance criteria
 
