@@ -617,9 +617,19 @@ fn a_run_is_refused_when_it_cannot_run_and_nothing_is_created() {
     store.set_provider_enabled("claude-code", false).unwrap();
     assert_eq!(
         refused(&make(vec![agent("a", &profile, &[])])),
-        Error::Validation("provider_not_checked")
+        Error::Validation("provider_disabled")
     );
     store.set_provider_enabled("claude-code", true).unwrap();
+    store
+        .record_check("claude-code", ProviderStatus::Configured, None)
+        .unwrap();
+    assert_eq!(
+        refused(&make(vec![agent("a", &profile, &[])])),
+        Error::Validation("provider_not_checked")
+    );
+    store
+        .record_check("claude-code", ProviderStatus::Available, Some("1".into()))
+        .unwrap();
     store.set_agent_enabled(&profile, false).unwrap();
     assert_eq!(
         refused(&make(vec![agent("a", &profile, &[])])),

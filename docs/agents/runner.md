@@ -702,7 +702,8 @@ commands belong to the project and a pull request needs `gh`: the run ends on it
 branch. A plan of more than 4 items blocks the fan-out with `too_many_items`, and Retry plans
 again. A test checks that the defaults pass the workflow validation, the dynamic wiring rules
 and what Claude Code can enforce under the default tool policy. Claude Code must still be
-enabled and tested on the Providers screen before a run can start.
+enabled on the Providers screen (switching it on runs its test) and the test must have found
+the client before a run can start.
 
 ## Screens
 
@@ -820,7 +821,7 @@ for every failure code the run module can emit, so a new code cannot ship withou
 
 Machine-readable codes, translated as `error.<code>`: `provider_not_runnable`,
 `permission_not_enforceable`, `node_not_runnable`, `not_a_git_repo`, `git_missing`,
-`gh_missing`, `run_active`, `provider_not_checked`, `agent_disabled`, `invalid_state`,
+`gh_missing`, `run_active`, `provider_disabled`, `provider_not_checked`, `agent_disabled`, `invalid_state`,
 `merge_conflict`, `approval_decided` and `approval_expired`.
 
 Node failures and blocks carry codes too, such as `timeout`, `cancelled`, `invalid_report`,

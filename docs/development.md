@@ -50,8 +50,9 @@ you signed in with, so it uses your subscription. Use a scratch repository:
    commit, and the project folder must be its top level). Set `SAIO_CONFIG_DIR` to a scratch
    folder so SAIO leaves your recent projects list alone, then `cargo run -- <scratch repo>`
    and create the project.
-2. Under Settings, Providers, enable the client's provider and press Test. A run is refused
-   with `provider_not_checked` until the client was found.
+2. Under Settings, Providers, enable the client's provider. Switching it on runs the Test
+   at once (press Test to repeat it). A run is refused with `provider_disabled` while the
+   provider is off and with `provider_not_checked` until the client was found.
 3. Under Settings, Agents, make a profile that uses it (for example a worker that may read
    and write), and under Workflows a workflow with that agent. Add a task.
 4. Open Runs (or Run in the task editor), pick the task and the workflow and start.
