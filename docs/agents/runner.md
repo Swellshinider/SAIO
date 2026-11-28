@@ -754,8 +754,8 @@ resizable list on the left, and the selected run fills the rest.
   said once and tried again every few seconds. The project's active run is found with an SQL
   filter on the status, so listing does not depend on how many runs there are.
 - **A run.** Its header, two lines (the status, the task and the workflow with Cancel and Resume
-  on the right, then one line with the start and end, the run branch and the base commit, and
-  the cause of a failure when there is one), the pending approvals, then three views
+  on the right, then one line with the start and end, the run branch and the base commit; the
+  cause of a failure is a notice under them), the pending approvals, then three views
   that scroll on their own: Overview (the totals, the steps and the dynamic steps), Agent (the
   conversation of a step), Log and Events (the event trail, newest event first). Choosing a
   step opens its Agent view.
