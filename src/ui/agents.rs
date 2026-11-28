@@ -767,7 +767,7 @@ fn permissions_section(ui: &mut egui::Ui, cx: &Ctx, f: &mut Form, tools: &[Tool]
                 ui.end_row();
             });
         ui.add_space(4.0);
-        super::policies::tool_picker(ui, cx, tools, &mut f.permissions.tools);
+        widgets::tool_picker(ui, cx, tools, &mut f.permissions.tools);
         widgets::lines_field(ui, cx.t("agents.paths_hint"), &mut f.paths);
         let modes: Vec<(NetworkMode, String)> = NetworkMode::ALL
             .iter()

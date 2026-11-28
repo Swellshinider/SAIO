@@ -226,8 +226,8 @@ What remains exposed, and is not neutralized:
   point. The sandbox of Codex bounds writes and, in a `workspace-write` sandbox, network
   commands. Claude Code's shell tool is not confined by its file or network rules, so it is
   only given to a profile that may do everything, with the network open and no denied
-  paths. Denied commands are text rules in both clients, and a determined agent can
-  disguise a command.
+  paths (the exception is the exact commands of custom tools, see the item above). Denied
+  commands are text rules in both clients, and a determined agent can disguise a command.
 - **The repository is untrusted input to the client.** It reads `CLAUDE.md`, `AGENTS.md` and
   the files it is pointed at, and may follow instructions in them, within the permissions
   above. For Claude Code no settings source is read but SAIO's own file (`--setting-sources=`,

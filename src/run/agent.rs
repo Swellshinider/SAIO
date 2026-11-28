@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::{Value, json};
 
-use super::engine::is_denied;
+use super::engine::{file_name, is_denied};
 use super::git::one_line;
 use super::process::End;
 use super::redact::{Redactor, Scrub};
@@ -203,10 +203,20 @@ pub fn controls(
                     return Err("tool_runs_written_code");
                 }
                 for tool in &tools {
-                    if tool.command.contains(['(', ')'])
-                        || tool.command.chars().any(char::is_control)
-                    {
+                    if !Tool::command_ok(&tool.command) {
                         return Err("tool_command_invalid");
+                    }
+                    // The git rules of a profile bind a tool too. `git push` is the source
+                    // control step's, so no tool takes it.
+                    let words: Vec<&str> = tool.command.split_whitespace().collect();
+                    let git_ok = match words.iter().position(|w| file_name(w) == "git") {
+                        None => true,
+                        Some(at) if words[at..].contains(&"push") => false,
+                        Some(at) if words[at..].contains(&"commit") => p.git.read && p.git.commit,
+                        Some(_) => p.git.read,
+                    };
+                    if !git_ok {
+                        return Err("tool_git_forbidden");
                     }
                     controls.allow.push(format!("Bash({})", tool.command));
                 }

@@ -409,9 +409,9 @@ in `permission_not_enforceable` at the start of a run.
 | Read (`filesystem.read`) | `Read`, `Grep` and `Glob`. Off: none of them. | Cannot be withheld. Off: refused. |
 | Write (`filesystem.write`) | `Edit` and `Write`, with `acceptEdits`. | `workspace-write` sandbox, without `/tmp` and `$TMPDIR`. Off: `read-only`. |
 | Delete (`filesystem.delete`) | No tool deletes a file, so off holds without a shell. | The patch tool deletes. Write without delete is refused. |
-| Shell (`shell_execute`) | The `Bash` tool, only when the profile may also read, write and delete, the network is open and the policy denies no path (a shell is not confined by the file or network rules). Else refused. No `Bash` without it. | Cannot be taken away: `shell_tool` is turned off without it, but `unified_exec` stays on (checked on 0.172), so commands run inside the sandbox whatever the profile says. The sandbox, not the profile, bounds them. |
+| Shell (`shell_execute`) | The `Bash` tool, only when the profile may also read, write and delete, the network is open and the policy denies no path (a shell is not confined by the file or network rules). Else refused. No `Bash` without it, except the exact commands of assigned tools (see the Tools row). | Cannot be taken away: `shell_tool` is turned off without it, but `unified_exec` stays on (checked on 0.172), so commands run inside the sandbox whatever the profile says. The sandbox, not the profile, bounds them. |
 | Denied commands | Deny rules `Bash(<command>)` and `Bash(<command> *)`, and `git push`. An entry with a parenthesis is refused. They are text rules, and a shell can get around them. | No rules. Refused when the profile has the shell. |
-| Tools (`permissions.tools`) | `Bash` joins the tool list and the start-up check, with one exact allow rule `Bash(<command>)` per assigned and enabled tool and no `*` form, and the deny rules for denied commands and `git push` stay. `dontAsk` refuses everything else. A profile that already has the shell is unchanged. A profile that can write is refused (`tool_runs_written_code`). | Cannot allow a list of commands. A tool counts as `shell_execute`, so the shell is left on and the shell refusals apply (any denied path, and denied commands). No restriction beyond the sandbox is enforced. |
+| Tools (`permissions.tools`) | `Bash` joins the tool list and the start-up check, with one exact allow rule `Bash(<command>)` per assigned and enabled tool and no `*` form, and the deny rules for denied commands and `git push` stay. `dontAsk` refuses everything else. A profile that already has the shell is unchanged. A profile that can write is refused (`tool_runs_written_code`), and so is a tool that runs `git push`, or `git` at all when the profile may not read Git, or `git commit` when it may not commit (`tool_git_forbidden`). | Cannot allow a list of commands. A tool counts as `shell_execute`, so the shell is left on and the shell refusals apply (any denied path, and denied commands). No restriction beyond the sandbox is enforced. |
 | Denied paths | `Read(<path>)` and `Edit(<path>)` deny rules, for the tools the profile has. `/x` is written `//x`. An entry with `(`, `)`, `\` or `:` is refused. With the shell, refused. | No rules, and reads reach the whole disk. Refused when any is set. |
 | Allowed paths | Only the whole worktree (`**`, `**/*`, `./**` or none). Anything else is refused. | The same. |
 | Network | Web tools only when the profile and the policy are both `unrestricted`. `allowlist` and `restricted` cannot be enforced and are refused. Either `disabled`: off. | `web_search` and the sandbox's network access follow the same rule. A `read-only` sandbox never has network commands. |
@@ -439,18 +439,23 @@ needs every permission.
 
 A tool is one exact shell command the operator wrote (name, description, command, enabled),
 kept in the tool policy and assigned to agent profiles by id. The store accepts a command of 1
-to 200 characters with no control character and none of parentheses, `*`, `;`, `&`, `|`, `<`,
-`>`, `$`, a backtick, a backslash or a quote, that does not match the policy's denied commands
-(`tool_command_denied`, also when a denied entry is added that hits a tool), and refuses to
-remove a tool an agent lists (`tool_in_use`) or to save an agent with a tool the project does not
-have (`tool_unknown`). A disabled tool is not granted and is not in the prompt.
+to 200 characters made only of ASCII letters and digits, spaces and `_ . / : = , + @ % -`
+(so no shell syntax, glob, quote, control or invisible character), with runs of spaces made
+one, that does not match the policy's denied commands (`tool_command_denied`, also when a
+denied entry is added that hits a tool), and refuses to remove a tool an agent lists
+(`tool_in_use`) or to save an agent with a tool the project does not have (`tool_unknown`). A
+disabled tool is not granted and is not in the prompt.
 
-At the start of a run every assigned, enabled tool is checked again against the run's policy,
-because the snapshot may differ from what was saved: a match is refused with `tool_denied`, and
-a writer on Claude Code without the shell with `tool_runs_written_code` (it could write code
-and run it through `cargo test`, around the denied paths and the network rule). These two
-codes are shown as they are, and the others a client cannot enforce as
-`permission_not_enforceable`. See [ADR-0010](../adr/0010-custom-tools.md).
+When a run is started, every assigned, enabled tool is checked against the policy the run will
+carry, with the profile: a match with a denied command is refused with `tool_denied`, a writer
+on Claude Code without the shell with `tool_runs_written_code` (it could write code and run it
+through `cargo test`, around the denied paths and the network rule), a Git command the profile
+may not run with `tool_git_forbidden`, and a stored command that is no longer plain (a
+document edited by hand) with `tool_command_invalid`. These four are shown as they are, and
+every other refusal as `permission_not_enforceable`. The backend runs the same checks again
+when the agent is launched, and there any refusal ends the node as
+`permission_not_enforceable`, because that is the one code a node failure carries for this.
+See [ADR-0010](../adr/0010-custom-tools.md).
 
 What a tool does not limit: Claude Code's `Bash` is not confined by its file or network rules,
 so a tool command may read and write what the command itself does, and reach the network if it
@@ -857,7 +862,7 @@ for every failure code the run module can emit, so a new code cannot ship withou
 ## Errors
 
 Machine-readable codes, translated as `error.<code>`: `provider_not_runnable`,
-`permission_not_enforceable`, `tool_denied`, `tool_runs_written_code`, `node_not_runnable`, `not_a_git_repo`, `git_missing`,
+`permission_not_enforceable`, `tool_denied`, `tool_runs_written_code`, `tool_git_forbidden`, `tool_command_invalid`, `node_not_runnable`, `not_a_git_repo`, `git_missing`,
 `gh_missing`, `run_active`, `provider_disabled`, `provider_not_checked`, `agent_disabled`, `invalid_state`,
 `merge_conflict`, `approval_decided` and `approval_expired`.
 

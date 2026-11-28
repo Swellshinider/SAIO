@@ -718,6 +718,21 @@ pub struct Tool {
     pub enabled: bool,
 }
 
+impl Tool {
+    /// The longest command a tool holds.
+    pub const MAX_COMMAND: usize = 200;
+
+    /// Whether `command` is one plain command: 1 to 200 characters, each a letter or digit
+    /// (ASCII) or one of ` _./:=,+@%-`. Nothing else, so no shell syntax, glob, control or
+    /// invisible character, and the line a client matches is the command that runs.
+    pub fn command_ok(command: &str) -> bool {
+        (1..=Self::MAX_COMMAND).contains(&command.chars().count())
+            && command
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || " _./:=,+@%-".contains(c))
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct ToolPolicy {
     pub network_mode: NetworkMode,

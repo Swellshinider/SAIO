@@ -25,8 +25,9 @@ arguments, an environment or a timeout for one command.
   fields are `#[serde(default)]`: the store keeps JSON documents, so older documents load
   with no tools and there is no migration and no schema version change (a bump would also
   break copying settings from a project that has not been opened since).
-- **The command is plain.** 1 to 200 characters, no control character and none of
-  parentheses, `*`, `;`, `&`, `|`, `<`, `>`, `$`, a backtick, a backslash or a quote, so the
+- **The command is plain.** 1 to 200 characters, only ASCII letters and digits, spaces and
+  `_ . / : = , + @ % -`, with runs of spaces made one. An allowlist rather than a list of
+  forbidden characters, so no shell syntax, glob or invisible character gets through and the
   string a client matches is the command that runs.
   It must not match the policy's denied commands, checked with the runner's own matcher when
   the policy is saved (and again when a run starts), and a denied entry that hits a tool is
@@ -34,7 +35,8 @@ arguments, an environment or a timeout for one command.
 - **Claude Code gets one exact allow rule per tool** (`Bash(<command>)`, no `*` form) and
   `Bash` in its tool list and start-up check. A profile that already has the shell is
   unchanged. A profile that can write is refused (`tool_runs_written_code`): it could write
-  code and run it through `cargo test`, around the denied paths and the network rule.
+  code and run it through `cargo test`, around the denied paths and the network rule. A Git
+  tool is held to the profile's Git permissions (`tool_git_forbidden`).
 - **Codex cannot allow a list of commands**, so a tool means a shell inside its sandbox, and
   the refusals of a shell apply (denied paths, and denied commands next to a shell). Nothing
   beyond the sandbox is enforced.
@@ -50,5 +52,8 @@ arguments, an environment or a timeout for one command.
   denied lists to run it. The documentation says so.
 - Removing a tool an agent lists is refused until the agent drops it, so no profile points at
   a tool that is gone. Copying agents without the tool policy drops their tool ids.
+- The store reuses the runner's denied-command matcher (`run::is_denied`) instead of having its
+  own, so a tool is judged the way a test command and a shell rule are. That ties the store to
+  the runner module on purpose, and the matcher stays where it is.
 - A later container option or a command allow-list in Codex would change the Codex rows
   without changing the data model.

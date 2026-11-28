@@ -26,12 +26,12 @@
   "policies.escalation.auto_allow": "Allow automatically",
   "policies.escalation.human_approval": "Ask for approval",
   "policies.custom.title": "Custom tools",
-  "policies.custom.hint": "Commands that agents may run, exactly as written. Assign them to an agent under Agents. Only Claude Code can allow just these commands; Codex gives an agent with a tool a full shell inside its sandbox. Tools cannot use the denied commands below.",
+  "policies.custom.hint": "Commands that agents may run, exactly as written. Assign them to an agent under Agents. Only Claude Code can allow just these commands; Codex gives an agent with a tool a full shell inside its sandbox. Tools cannot use the denied commands above.",
   "policies.custom.empty": "No tools yet. Add one, or start from an example.",
   "policies.custom.name": "Name",
   "policies.custom.description": "Description",
   "policies.custom.command": "Command",
-  "policies.custom.command_hint": "One plain command with its arguments, up to 200 characters. No pipes, quotes, wildcards, redirects or substitutions.",
+  "policies.custom.command_hint": "One plain command with its arguments, up to 200 characters, made of letters, digits, spaces and . / _ : = , + @ % - only.",
   "policies.custom.enabled": "Enabled",
   "policies.custom.delete": "Delete",
   "policies.custom.add": "Add tool",
@@ -49,5 +49,6 @@
   "policies.example.pnpm_test.name": "Run pnpm tests",
   "policies.example.pnpm_test.description": "Runs the test script of the package.",
   "policies.example.pnpm_lint.name": "Lint with pnpm",
-  "policies.example.pnpm_lint.description": "Runs the lint script of the package."
+  "policies.example.pnpm_lint.description": "Runs the lint script of the package.",
+  "policies.custom.example_present": "That example is already in the list."
 }

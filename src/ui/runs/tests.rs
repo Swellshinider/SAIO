@@ -126,6 +126,7 @@ fn every_failure_code_in_the_run_module_is_in_the_list() {
         "shell_writes",
         "tool_command_invalid",
         "tool_denied",
+        "tool_git_forbidden",
         "tool_runs_written_code",
         "system",
     ];

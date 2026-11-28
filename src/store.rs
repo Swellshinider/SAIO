@@ -34,7 +34,6 @@ const POLICY_ID: &str = "tool_policy";
 
 const MAX_ENTRY: usize = 120;
 const MAX_TOOL_NAME: usize = 120;
-const MAX_TOOL_COMMAND: usize = 200;
 
 /// The newest runs of a project, see `Store::recent_runs`.
 pub struct RecentRuns {
@@ -376,6 +375,7 @@ impl Store {
         Ok(profile)
     }
 
+    // ponytail: not transactional with the write that follows, see `clean_tools`.
     /// Drops repeated tool ids and refuses one the project has no tool for.
     fn known_tools(&self, mut input: AgentInput) -> Result<AgentInput> {
         let mut seen = std::collections::HashSet::new();
@@ -755,6 +755,9 @@ impl Store {
         Ok(policy)
     }
 
+    // ponytail: the checks and the write are not one transaction, and `known_tools` reads the
+    // policy before the agent is written. That is safe under the single UI thread and the
+    // project lock; wrap them in `atomic` if a second writer ever appears.
     /// Checks the tools of `policy` against its denied commands and each other, gives new
     /// ones an id, and refuses to remove one an agent still lists.
     fn clean_tools(&self, policy: &mut ToolPolicy) -> Result<()> {
@@ -770,9 +773,15 @@ impl Store {
             if !names.insert(tool.name.to_lowercase()) {
                 return Err(Error::Validation("tool_name_taken"));
             }
-            if !tool_command_ok(&tool.command) {
+            if !Tool::command_ok(&tool.command) {
                 return Err(Error::Validation("tool_command_invalid"));
             }
+            // One space between words, so the prompt and the allow rule show the same text.
+            tool.command = tool
+                .command
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
             if is_denied(&tool.command, &policy.denied_commands) {
                 return Err(Error::Validation("tool_command_denied"));
             }
@@ -800,15 +809,6 @@ impl Store {
         }
         Ok(())
     }
-}
-
-/// One plain command of 1 to 200 characters with no control character and nothing a shell
-/// would read as more than words, so the line a client matches is the command that runs.
-fn tool_command_ok(command: &str) -> bool {
-    (1..=MAX_TOOL_COMMAND).contains(&command.chars().count())
-        && !command
-            .chars()
-            .any(|c| c.is_control() || "()*;&|<>$`\\\"'".contains(c))
 }
 
 /// A host such as `api.example.com` or `*.example.com`, optionally with a port. No scheme or path.
@@ -1203,6 +1203,16 @@ pub(crate) mod tests {
             "a\\b",
             "a\nb",
             "a\tb",
+            "ls ?",
+            "ls [a]",
+            "ls {a}",
+            "ls ~",
+            "ls !",
+            "ls #",
+            "a\u{200b}b",
+            "a\u{202e}b",
+            "a\u{a0}b",
+            "caf\u{e9}",
         ] {
             assert_eq!(
                 code(vec![tool("T", bad)]),
@@ -1212,6 +1222,14 @@ pub(crate) mod tests {
         }
         // Nothing was saved by the refusals.
         assert_eq!(store.tool_policy().unwrap(), saved);
+        // The allowed punctuation is accepted, and runs of spaces become one.
+        let more = store
+            .save_tool_policy(&with_tools(vec![tool(
+                "Odd",
+                "run  --a=b,c  ./x/y:z+w@v%u_t-s",
+            )]))
+            .unwrap();
+        assert_eq!(more.tools[0].command, "run --a=b,c ./x/y:z+w@v%u_t-s");
     }
 
     #[test]
@@ -1223,6 +1241,22 @@ pub(crate) mod tests {
                 .unwrap_err(),
             Error::Validation("tool_command_denied")
         );
+        // The matcher reads the command as the policy does, so a variant does not get past it.
+        for variant in [
+            "SUDO ls",
+            "sudo   ls",
+            "/usr/bin/sudo ls",
+            "env sudo ls",
+            "Sudo.exe ls",
+        ] {
+            assert_eq!(
+                store
+                    .save_tool_policy(&with_tools(vec![tool("V", variant)]))
+                    .unwrap_err(),
+                Error::Validation("tool_command_denied"),
+                "{variant}"
+            );
+        }
         // The other way round: a deny entry that hits a saved tool is refused.
         let saved = store
             .save_tool_policy(&with_tools(vec![tool("Install", "npm install")]))

@@ -26,12 +26,12 @@
   "policies.escalation.auto_allow": "Permitir automáticamente",
   "policies.escalation.human_approval": "Pedir aprobación",
   "policies.custom.title": "Herramientas personalizadas",
-  "policies.custom.hint": "Comandos que los agentes pueden ejecutar, exactamente como están escritos. Asígnalos a un agente en Agentes. Solo Claude Code puede permitir únicamente estos comandos; Codex da un shell completo, dentro de su sandbox, a un agente con herramienta. Las herramientas no pueden usar los comandos denegados de abajo.",
+  "policies.custom.hint": "Comandos que los agentes pueden ejecutar, exactamente como están escritos. Asígnalos a un agente en Agentes. Solo Claude Code puede permitir únicamente estos comandos; Codex da un shell completo, dentro de su sandbox, a un agente con herramienta. Las herramientas no pueden usar los comandos denegados de arriba.",
   "policies.custom.empty": "Aún no hay herramientas. Añade una o empieza con un ejemplo.",
   "policies.custom.name": "Nombre",
   "policies.custom.description": "Descripción",
   "policies.custom.command": "Comando",
-  "policies.custom.command_hint": "Un comando simple con sus argumentos, hasta 200 caracteres. Sin pipes, comillas, comodines, redirecciones ni sustituciones.",
+  "policies.custom.command_hint": "Un comando simple con sus argumentos, hasta 200 caracteres, solo con letras, dígitos, espacios y . / _ : = , + @ % -.",
   "policies.custom.enabled": "Activada",
   "policies.custom.delete": "Eliminar",
   "policies.custom.add": "Añadir herramienta",
@@ -49,5 +49,6 @@
   "policies.example.pnpm_test.name": "Ejecutar pruebas con pnpm",
   "policies.example.pnpm_test.description": "Ejecuta el script de pruebas del paquete.",
   "policies.example.pnpm_lint.name": "Analizar con pnpm",
-  "policies.example.pnpm_lint.description": "Ejecuta el script de lint del paquete."
+  "policies.example.pnpm_lint.description": "Ejecuta el script de lint del paquete.",
+  "policies.custom.example_present": "Ese ejemplo ya está en la lista."
 }

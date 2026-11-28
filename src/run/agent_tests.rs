@@ -1474,7 +1474,9 @@ fn the_prompt_lists_the_assigned_tools_as_operator_text_and_bounds_them() {
         tools.contains("- Tool a: `cargo test` (Runs the tests. x"),
         "{tools}"
     );
-    assert!(!tools.contains('\n') || tools.lines().count() < 10);
+    // The heading, a blank line, the note, a blank line, one tool, a blank line and the next heading.
+    assert_eq!(tools.lines().count(), 7, "{tools}");
+    assert_eq!(tools.lines().filter(|l| l.starts_with("- ")).count(), 1);
     assert!(!tools.contains("git status"), "not assigned");
     assert!(!tools.contains("git diff"), "disabled");
     assert!(
@@ -1486,4 +1488,71 @@ fn the_prompt_lists_the_assigned_tools_as_operator_text_and_bounds_them() {
     // No tools, no section.
     let plain = prompt(&task(), &agent, &[], &[], &Dynamic::default());
     assert!(!plain.contains("# Tools"));
+}
+
+#[test]
+fn a_stored_tool_that_is_not_plain_is_refused_when_the_client_is_set_up() {
+    let agent = assign(profile(|_| {}), &["t"]);
+    for bad in ["x(y)", "ls *", "a;b", "", "a\tb", "a\u{200b}b", "é"] {
+        let tools = with_tools(ToolPolicy::default(), vec![tool("t", bad)]);
+        assert_eq!(
+            refused(Client::ClaudeCode, &agent, &tools),
+            "tool_command_invalid",
+            "{bad:?}"
+        );
+        assert_eq!(
+            runnable(Client::ClaudeCode, &agent, &tools),
+            Err("tool_command_invalid")
+        );
+    }
+}
+
+#[test]
+fn a_tool_runs_git_only_as_far_as_the_profile_may() {
+    let claude = Client::ClaudeCode;
+    let status = |command: &str| with_tools(ToolPolicy::default(), vec![tool("t", command)]);
+    let git = |read: bool, commit: bool| {
+        assign(
+            profile(|i| {
+                i.permissions.git.read = read;
+                i.permissions.git.commit = commit;
+            }),
+            &["t"],
+        )
+    };
+    // Reading is allowed, a commit is not unless the profile may commit.
+    assert!(controls(claude, &git(true, false), &status("git status")).is_ok());
+    assert!(controls(claude, &git(true, false), &status("git diff --stat")).is_ok());
+    assert_eq!(
+        refused(claude, &git(true, false), &status("git commit -m wip")),
+        "tool_git_forbidden"
+    );
+    assert!(controls(claude, &git(true, true), &status("git commit -m wip")).is_ok());
+    // Without git access no git tool runs, however the program is spelled.
+    for command in [
+        "git status",
+        "/usr/bin/git diff",
+        "GIT.exe log",
+        "env git status",
+    ] {
+        assert_eq!(
+            refused(claude, &git(false, false), &status(command)),
+            "tool_git_forbidden",
+            "{command}"
+        );
+    }
+    // A push is the source control step's.
+    for command in ["git push", "git -C . push origin"] {
+        assert_eq!(
+            refused(claude, &git(true, true), &status(command)),
+            "tool_git_forbidden",
+            "{command}"
+        );
+    }
+    assert_eq!(
+        runnable(claude, &git(false, false), &status("git status")),
+        Err("tool_git_forbidden")
+    );
+    // Other programs are not Git.
+    assert!(controls(claude, &git(false, false), &status("cargo test")).is_ok());
 }

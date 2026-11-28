@@ -22,9 +22,21 @@ struct PolicyForm {
     denied_commands: String,
     escalation_default: Escalation,
     tools: Vec<Tool>,
+    /// A key for each tool, fixed when the row appears, that names its widgets. Only the
+    /// draft has them.
+    tool_keys: Vec<u64>,
+    next_key: u64,
+    /// The last example the operator picked was already in the list.
+    example_present: bool,
 }
 
 impl PolicyForm {
+    fn add_tool(&mut self, tool: Tool) {
+        self.tools.push(tool);
+        self.tool_keys.push(self.next_key);
+        self.next_key += 1;
+    }
+
     fn from_policy(policy: &ToolPolicy) -> Self {
         Self {
             network_mode: policy.network_mode,
@@ -33,6 +45,9 @@ impl PolicyForm {
             denied_commands: widgets::join(&policy.denied_commands),
             escalation_default: policy.escalation_default,
             tools: policy.tools.clone(),
+            tool_keys: (0..policy.tools.len() as u64).collect(),
+            next_key: policy.tools.len() as u64,
+            example_present: false,
         }
     }
 
@@ -267,7 +282,7 @@ fn policy_form(ui: &mut egui::Ui, cx: &mut Ctx, edit: &mut Edit<ToolPolicy, Poli
                 &mut f.denied_commands,
             );
             hint(ui, cx, "policies.denied_commands_hint");
-            tools_editor(ui, cx, &mut f.tools);
+            tools_editor(ui, cx, f);
             egui::Grid::new("policies-escalation")
                 .num_columns(2)
                 .spacing(FIELD_SPACING)
@@ -294,17 +309,18 @@ fn policy_form(ui: &mut egui::Ui, cx: &mut Ctx, edit: &mut Edit<ToolPolicy, Poli
 }
 
 /// The custom tools: a block for each, then the buttons that add one. They are saved with the
-/// policy, which checks them.
-fn tools_editor(ui: &mut egui::Ui, cx: &Ctx, tools: &mut Vec<Tool>) {
+/// policy, which checks them. Each row keeps the key it was given when it was added, so
+/// deleting one above it does not hand its text state to the next.
+fn tools_editor(ui: &mut egui::Ui, cx: &Ctx, f: &mut PolicyForm) {
     let loc = cx.locale;
     theme::subheading(ui, loc.text("policies.custom.title"));
     hint(ui, cx, "policies.custom.hint");
-    if tools.is_empty() {
+    if f.tools.is_empty() {
         hint(ui, cx, "policies.custom.empty");
     }
     let mut remove = None;
-    for (i, tool) in tools.iter_mut().enumerate() {
-        ui.push_id(("policies-tool", i), |ui| {
+    for (i, (tool, key)) in f.tools.iter_mut().zip(&f.tool_keys).enumerate() {
+        ui.push_id(("policies-tool", *key), |ui| {
             egui::Frame::group(ui.style()).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 widgets::text_field(ui, loc.text("policies.custom.name"), &mut tool.name);
@@ -334,7 +350,8 @@ fn tools_editor(ui: &mut egui::Ui, cx: &Ctx, tools: &mut Vec<Tool>) {
         });
     }
     if let Some(i) = remove {
-        tools.remove(i);
+        f.tools.remove(i);
+        f.tool_keys.remove(i);
     }
     let mut added = None;
     ui.horizontal(|ui| {
@@ -369,43 +386,20 @@ fn tools_editor(ui: &mut egui::Ui, cx: &Ctx, tools: &mut Vec<Tool>) {
                 }
             });
     });
-    // An example whose name is already there is not added twice.
-    if let Some(tool) = added
-        && !tools
-            .iter()
-            .any(|t| !tool.name.is_empty() && t.name.trim().eq_ignore_ascii_case(&tool.name))
-    {
-        tools.push(tool);
-    }
-}
-
-/// One checkbox for each of the project's tools, over the ids an agent is assigned. A tool
-/// that is switched off is marked: it is kept on the agent but never given to a run.
-pub fn tool_picker(ui: &mut egui::Ui, cx: &Ctx, tools: &[Tool], selected: &mut Vec<String>) {
-    // An id with no tool behind it cannot be saved, so it is dropped.
-    if !tools.is_empty() {
-        selected.retain(|id| tools.iter().any(|t| &t.id == id));
-    }
-    ui.label(cx.t("agents.tools"));
-    if tools.is_empty() {
-        hint(ui, cx, "agents.tools_none");
-    }
-    for tool in tools {
-        let mut on = selected.contains(&tool.id);
-        let label = if tool.enabled {
-            tool.name.clone()
-        } else {
-            format!("{} ({})", tool.name, cx.t("agents.tool_disabled"))
-        };
-        if ui.checkbox(&mut on, label).changed() {
-            if on {
-                selected.push(tool.id.clone());
-            } else {
-                selected.retain(|id| id != &tool.id);
-            }
+    if let Some(tool) = added {
+        // An example whose name is already there is not added twice, and the operator is told.
+        let present = !tool.name.is_empty()
+            && f.tools
+                .iter()
+                .any(|t| t.name.trim().eq_ignore_ascii_case(&tool.name));
+        f.example_present = present;
+        if !present {
+            f.add_tool(tool);
         }
     }
-    ui.add_space(4.0);
+    if f.example_present {
+        hint(ui, cx, "policies.custom.example_present");
+    }
 }
 
 #[cfg(test)]
@@ -543,7 +537,7 @@ mod tests {
             command: command.into(),
             enabled: true,
         };
-        edit.draft.tools.push(blank(" Tests ", "pipe | me"));
+        edit.draft.add_tool(blank(" Tests ", "pipe | me"));
         save_policy(&mut edit, &mut cx);
         assert_eq!(edit.error, Some("tool_command_invalid"));
         assert!(ws.store.tool_policy().unwrap().tools.is_empty());
@@ -559,7 +553,7 @@ mod tests {
         assert_eq!(ws.store.tool_policy().unwrap().tools[0].id, tool.id);
 
         // Two tools of one name stay in the draft with the error beside them.
-        edit.draft.tools.push(blank("tests", "git status"));
+        edit.draft.add_tool(blank("tests", "git status"));
         save_policy(&mut edit, &mut cx);
         assert_eq!(edit.error, Some("tool_name_taken"));
     }
@@ -588,8 +582,8 @@ mod tests {
                 runner: None,
             };
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                tool_picker(ui, &cx, &tools, &mut selected);
-                tool_picker(ui, &cx, &[], &mut Vec::new());
+                widgets::tool_picker(ui, &cx, &tools, &mut selected);
+                widgets::tool_picker(ui, &cx, &[], &mut Vec::new());
             });
             output.textures_delta.clear();
         }

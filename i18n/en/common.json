@@ -66,10 +66,11 @@
   "error.permission_not_enforceable": "The client of an agent cannot enforce a permission that the agent or the tool policy asks for, such as a host allowlist, a list of paths, secrets, pushing, or a shell it cannot confine, so the run was not started. Change the agent or the tool policy.",
   "error.tool_name_required": "Give every tool a name of up to 120 characters.",
   "error.tool_name_taken": "Two tools have the same name. Names must be unique.",
-  "error.tool_command_invalid": "A tool command must be one plain command of up to 200 characters, without pipes, quotes, wildcards, redirects, substitutions or control characters.",
+  "error.tool_command_invalid": "A tool command must be one plain command of up to 200 characters, made of letters, digits, spaces and . / _ : = , + @ % - only.",
   "error.tool_command_denied": "A tool command matches a denied command. Change the tool or the denied commands.",
   "error.tool_in_use": "An agent still uses a tool you removed. Remove it from the agent first.",
   "error.tool_unknown": "The agent lists a tool that does not exist. Check its tools.",
   "error.tool_runs_written_code": "An agent that can write files cannot be given tools without a shell, because it could write code and run it through a tool. Turn off writing or allow the shell.",
-  "error.tool_denied": "A tool of an agent matches a denied command of the tool policy. Change the tool or the denied commands."
+  "error.tool_denied": "A tool of an agent matches a denied command of the tool policy. Change the tool or the denied commands.",
+  "error.tool_git_forbidden": "A tool runs Git in a way its agent is not allowed to: Git needs read access, a commit needs commit access, and a push is not allowed. Change the tool or the agent."
 }
