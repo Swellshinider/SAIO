@@ -17,6 +17,7 @@ pub mod logs;
 pub mod process;
 mod redact;
 pub mod report;
+pub mod transcript;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};

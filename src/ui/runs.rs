@@ -17,6 +17,7 @@ use crate::i18n::Locale;
 use crate::model::*;
 use crate::run::dynamic;
 use crate::run::logs::{self, LogFile, Tail};
+use crate::run::transcript::{self, Entry, Tool, ToolState};
 use crate::run::{Command, Runner};
 use crate::store::Store;
 use crate::theme::{self, Tone};
@@ -181,6 +182,8 @@ struct Log {
     files: Vec<LogFile>,
     shown: Option<LogFile>,
     tail: Option<Tail>,
+    /// The chat the tail says, parsed when the log is read and not on every frame.
+    chat: Vec<Entry>,
 }
 
 impl Data {
@@ -566,7 +569,16 @@ fn read_log(root: &Path, run_id: &str, node: &str, wanted: Option<&LogFile>) -> 
     let tail = shown
         .as_ref()
         .and_then(|file| logs::tail(root, run_id, node, file));
-    Log { files, shown, tail }
+    let chat = tail
+        .as_ref()
+        .map(|tail| transcript::parse(&tail.raw))
+        .unwrap_or_default();
+    Log {
+        files,
+        shown,
+        tail,
+        chat,
+    }
 }
 
 impl State {
@@ -640,16 +652,18 @@ pub enum Act {
 enum Tab {
     #[default]
     Overview,
+    Agent,
     Log,
     Events,
 }
 
 impl Tab {
-    const ALL: [Tab; 3] = [Tab::Overview, Tab::Log, Tab::Events];
+    const ALL: [Tab; 4] = [Tab::Overview, Tab::Agent, Tab::Log, Tab::Events];
 
     fn key(self) -> &'static str {
         match self {
             Tab::Overview => "runs.tab.overview",
+            Tab::Agent => "runs.tab.agent",
             Tab::Log => "runs.tab.log",
             Tab::Events => "runs.tab.events",
         }
@@ -964,6 +978,7 @@ fn detail(state: &mut State, data: &Data, ui: &mut egui::Ui, cx: &Ctx) -> Option
     ui.add_space(4.0);
     match state.tab {
         Tab::Overview => overview(data, run, ui, cx, &mut act),
+        Tab::Agent => agent(data, run, ui, cx, &mut act),
         Tab::Log => log(data, ui, cx, &mut act),
         Tab::Events => trail(data, ui, cx),
     }
@@ -1319,7 +1334,14 @@ fn dynamic_steps(run: &Run, ui: &mut egui::Ui, cx: &Ctx) {
     });
 }
 
-fn log(data: &Data, ui: &mut egui::Ui, cx: &Ctx, act: &mut Option<Act>) {
+/// The step's name, the chooser of its logs and the notices that come before any line. `None`
+/// when one of them said there is nothing to show.
+fn log_head<'a>(
+    data: &'a Data,
+    ui: &mut egui::Ui,
+    cx: &Ctx,
+    act: &mut Option<Act>,
+) -> Option<&'a Tail> {
     let Some(node) = &data.node else {
         theme::empty_state(
             ui,
@@ -1327,7 +1349,7 @@ fn log(data: &Data, ui: &mut egui::Ui, cx: &Ctx, act: &mut Option<Act>) {
             cx.t("runs.log.title"),
             cx.t("runs.log.choose"),
         );
-        return;
+        return None;
     };
     ui.horizontal(|ui| {
         ui.label(RichText::new(node).monospace());
@@ -1365,11 +1387,18 @@ fn log(data: &Data, ui: &mut egui::Ui, cx: &Ctx, act: &mut Option<Act>) {
             "runs.log.unreadable"
         };
         ui.label(theme::muted(ui, cx.t(key)));
-        return;
+        return None;
     };
     if tail.cut {
         ui.label(theme::muted(ui, cx.t("runs.log.cut")));
     }
+    Some(tail)
+}
+
+fn log(data: &Data, ui: &mut egui::Ui, cx: &Ctx, act: &mut Option<Act>) {
+    let Some(tail) = log_head(data, ui, cx, act) else {
+        return;
+    };
     if tail.lines.is_empty() {
         ui.label(theme::muted(ui, cx.t("runs.log.empty")));
         return;
@@ -1390,6 +1419,145 @@ fn log(data: &Data, ui: &mut egui::Ui, cx: &Ctx, act: &mut Option<Act>) {
                     }
                 });
         });
+}
+
+/// The conversation of the step: what the agent said and thought, and one row for each tool
+/// call. Thinking and tool calls are folded, and the view follows the end while the step runs.
+fn agent(data: &Data, run: &Run, ui: &mut egui::Ui, cx: &Ctx, act: &mut Option<Act>) {
+    let Some(tail) = log_head(data, ui, cx, act) else {
+        return;
+    };
+    if data.log.chat.is_empty() {
+        let key = if tail.lines.is_empty() {
+            "runs.log.empty"
+        } else {
+            "runs.chat.empty"
+        };
+        ui.label(theme::muted(ui, cx.t(key)));
+        return;
+    }
+    let node = data.node.as_deref().unwrap_or_default();
+    let running = run
+        .node(node)
+        .is_some_and(|n| n.status == NodeStatus::Running);
+    let (round, instance) = data
+        .log
+        .shown
+        .as_ref()
+        .map_or((0, 0), |f| (f.round, f.instance));
+    let base = egui::Id::unique(("run-chat", &run.id, node, round, instance));
+    let last = data.log.chat.len() - 1;
+    egui::Frame::new()
+        .fill(theme::palette(ui).raised)
+        .corner_radius(egui::CornerRadius::same(theme::WIDGET_RADIUS))
+        .inner_margin(egui::Margin::same(12))
+        .show(ui, |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("run-chat")
+                .stick_to_bottom(true)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    for (i, entry) in data.log.chat.iter().enumerate() {
+                        chat_entry(ui, cx, entry, base.with(i), running && i == last);
+                        ui.add_space(6.0);
+                    }
+                    if running {
+                        ui.add(egui::Spinner::new().size(14.0));
+                    }
+                });
+        });
+}
+
+fn chat_entry(ui: &mut egui::Ui, cx: &Ctx, entry: &Entry, id: egui::Id, live: bool) {
+    match entry {
+        Entry::Text(text) => {
+            ui.add(egui::Label::new(text).wrap());
+        }
+        Entry::Thinking(text) => {
+            let key = if live {
+                "runs.chat.thinking_live"
+            } else {
+                "runs.chat.thinking"
+            };
+            egui::CollapsingHeader::new(theme::muted(ui, cx.t(key)))
+                .id_salt(id)
+                .default_open(false)
+                .show(ui, |ui| {
+                    ui.add(egui::Label::new(theme::muted(ui, text)).wrap());
+                });
+        }
+        Entry::Tool(tool) => tool_row(ui, cx, tool, id),
+        Entry::Started { model } => {
+            let mut text = cx.t("runs.chat.started").to_owned();
+            if !model.is_empty() {
+                text = format!("{text} · {model}");
+            }
+            ui.label(theme::muted(ui, text));
+        }
+        Entry::Finished {
+            failed,
+            turns,
+            cost,
+        } => {
+            let key = if *failed {
+                "runs.chat.failed"
+            } else {
+                "runs.chat.finished"
+            };
+            let mut text = cx.t(key).to_owned();
+            if let Some(turns) = turns {
+                let turns = cx
+                    .locale
+                    .format("runs.chat.turns", &[("n", &turns.to_string())]);
+                text = format!("{text} · {turns}");
+            }
+            if let Some(cost) = cost {
+                text = format!("{text} · ${cost:.2}");
+            }
+            ui.label(theme::muted(ui, text));
+        }
+        Entry::Raw(text) => {
+            ui.add(egui::Label::new(RichText::new(text).monospace().small()).wrap());
+        }
+        Entry::Full => {
+            ui.label(theme::muted(ui, cx.t("runs.chat.full")));
+        }
+    }
+}
+
+/// One tool call: its state as a word and a color, its name and what it works on, and the
+/// input and output behind a fold.
+fn tool_row(ui: &mut egui::Ui, cx: &Ctx, tool: &Tool, id: egui::Id) {
+    let (tone, key) = match tool.state {
+        ToolState::Running => (Tone::Info, "runs.chat.running"),
+        ToolState::Done => (Tone::Success, "runs.chat.done"),
+        ToolState::Failed => (Tone::Danger, "runs.chat.tool_failed"),
+    };
+    egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false)
+        .show_header(ui, |ui| {
+            theme::badge(ui, tone, cx.t(key));
+            ui.label(theme::semibold(&tool.name, 13.0));
+            if !tool.summary.is_empty() {
+                ui.add(
+                    egui::Label::new(RichText::new(&tool.summary).monospace().small()).truncate(),
+                );
+            }
+        })
+        .body(|ui| {
+            chat_block(ui, cx.t("runs.chat.input"), &tool.input);
+            if let Some(output) = &tool.output {
+                chat_block(ui, cx.t("runs.chat.output"), output);
+            }
+        });
+}
+
+fn chat_block(ui: &mut egui::Ui, title: &str, text: &str) {
+    ui.label(theme::muted(ui, title));
+    theme::card(ui).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.add(egui::Label::new(RichText::new(text).monospace().small()).wrap());
+    });
 }
 
 fn trail(data: &Data, ui: &mut egui::Ui, cx: &Ctx) {
@@ -1449,8 +1617,8 @@ pub fn apply(state: &mut State, cx: &mut Ctx, act: Act) {
             state.stale = true;
         }
         Act::Node(id) => {
-            // Picking a step is asking for its log.
-            state.tab = Tab::Log;
+            // Picking a step is asking what its agent is doing.
+            state.tab = Tab::Agent;
             state.node = Some(id);
             state.log_file = None;
             state.stale = true;
