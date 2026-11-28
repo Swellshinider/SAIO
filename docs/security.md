@@ -177,7 +177,7 @@ These are the processes:
 
 | Process | When | Arguments | Constraints |
 | --- | --- | --- | --- |
-| `claude` | An agent node whose profile uses Claude Code | Fixed flags, a checked model name, a number and a path relative to the worktree (`../../../runs/<run>/<file>`), and the inline schema where the program is started directly. See [Permissions](agents/runner.md#permissions). | The agent's worktree. The prompt on standard input. |
+| `claude` | An agent node whose profile uses Claude Code (a tool's command runs inside it, as `Bash`, and is never an argument) | Fixed flags, a checked model name, a number and a path relative to the worktree (`../../../runs/<run>/<file>`), and the inline schema where the program is started directly. See [Permissions](agents/runner.md#permissions). | The agent's worktree. The prompt on standard input. |
 | `codex` | An agent node whose profile uses Codex | Fixed flags and `-c key=value` settings from a fixed set, a checked model name, `-`, and the same relative path. | The same. |
 | A test command | A `TestPipeline` node | The words of the operator's command, with quotes grouping and nothing expanded. | The test worktree. No shell, a bare program name from the PATH, no input. |
 | `taskkill /T /F /PID <pid>` (Windows), `/bin/kill -9 -- -<pid>` (Linux and macOS) | A timeout or a stop | The pid of a process SAIO started. | Stops that process and what it started: on Windows by parent, on Unix the process group the client was made the leader of. |
@@ -214,6 +214,14 @@ Every client and test command:
 
 What remains exposed, and is not neutralized:
 
+- **Custom tools are commands the operator wrote.** A tool is one exact shell command
+  ([ADR-0010](adr/0010-custom-tools.md)), stored with the tool policy and checked against its
+  denied commands. Claude Code allows it with one exact rule per tool, so a read-only agent can
+  run it and no other command, but the command itself is not confined by the client's file or
+  network rules and may read, write or reach the network as the command does (a test run
+  executes repository code). An agent that can write and has no shell is refused a tool, because
+  it could write code and run it through the tool. Codex cannot allow a list of commands, so an
+  agent with a tool gets a full shell inside its sandbox, and the sandbox is all that bounds it.
 - **A client has the operator's sign-in and the network.** Its own provider calls are the
   point. The sandbox of Codex bounds writes and, in a `workspace-write` sandbox, network
   commands. Claude Code's shell tool is not confined by its file or network rules, so it is

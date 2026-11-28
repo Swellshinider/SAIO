@@ -63,5 +63,13 @@
   "error.git_failed": "Não foi possível iniciar o Git. Verifique se ele está instalado e funciona, e tente novamente.",
   "error.git_timeout": "O Git demorou demais para responder. Verifique o repositório e tente novamente.",
   "error.git_setup_unsafe": "O SAIO não conseguiu configurar o Git com segurança: a pasta de hooks vazia dele tem algo dentro ou é um link simbólico, ou o repositório define mais configurações do que o SAIO consegue verificar.",
-  "error.permission_not_enforceable": "O cliente de um agente não consegue impor uma permissão que o agente ou a política de ferramentas pede, como uma lista de hosts permitidos, uma lista de caminhos, segredos, push ou um shell que ele não consegue confinar, então a execução não foi iniciada. Altere o agente ou a política de ferramentas."
+  "error.permission_not_enforceable": "O cliente de um agente não consegue impor uma permissão que o agente ou a política de ferramentas pede, como uma lista de hosts permitidos, uma lista de caminhos, segredos, push ou um shell que ele não consegue confinar, então a execução não foi iniciada. Altere o agente ou a política de ferramentas.",
+  "error.tool_name_required": "Dê a cada ferramenta um nome de até 120 caracteres.",
+  "error.tool_name_taken": "Duas ferramentas têm o mesmo nome. Os nomes devem ser únicos.",
+  "error.tool_command_invalid": "O comando de uma ferramenta deve ser um comando simples de até 200 caracteres, sem pipes, aspas, curingas, redirecionamentos, substituições ou caracteres de controle.",
+  "error.tool_command_denied": "O comando de uma ferramenta corresponde a um comando negado. Altere a ferramenta ou os comandos negados.",
+  "error.tool_in_use": "Um agente ainda usa uma ferramenta que você removeu. Remova-a do agente primeiro.",
+  "error.tool_unknown": "O agente lista uma ferramenta que não existe. Verifique as ferramentas dele.",
+  "error.tool_runs_written_code": "Um agente que pode escrever arquivos não pode receber ferramentas sem shell, porque poderia escrever código e executá-lo por uma ferramenta. Desative a escrita ou permita o shell.",
+  "error.tool_denied": "Uma ferramenta de um agente corresponde a um comando negado da política de ferramentas. Altere a ferramenta ou os comandos negados."
 }

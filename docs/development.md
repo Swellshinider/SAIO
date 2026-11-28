@@ -63,7 +63,8 @@ whose client cannot enforce what the profile and the policy ask for, instead of 
 control. So a Claude Code agent without a shell (read and write) runs with the defaults. An
 agent with a shell needs every permission, no denied path and an open network in the
 policy, and Codex cannot enforce denied paths or commands, so it is refused until you empty
-both lists under Limits and tools. The table in the [runner
+both lists under Limits and tools. To let a read-only Claude Code agent run a command such as `cargo test`, add it as a tool under
+Limits and tools and tick it in the agent's permissions. The table in the [runner
 specification](agents/runner.md#permissions) lists what each client can enforce. The run ends
 on the local branch `saio/<task>-<run>`, and a push or a pull request waits for your
 approval. Worktrees live in `.saio/worktrees/` while the run is active.

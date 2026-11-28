@@ -16,6 +16,7 @@ use crate::error::{Error, Result};
 use crate::flow;
 use crate::model::*;
 use crate::providers;
+use crate::run::is_denied;
 
 const SCHEMA_VERSION: i64 = 1;
 
@@ -32,6 +33,8 @@ const BUDGET_ID: &str = "budget";
 const POLICY_ID: &str = "tool_policy";
 
 const MAX_ENTRY: usize = 120;
+const MAX_TOOL_NAME: usize = 120;
+const MAX_TOOL_COMMAND: usize = 200;
 
 /// The newest runs of a project, see `Store::recent_runs`.
 pub struct RecentRuns {
@@ -310,7 +313,7 @@ impl Store {
     }
 
     pub fn create_agent(&self, input: AgentInput) -> Result<AgentProfile> {
-        let input = clean_agent(input)?;
+        let input = self.known_tools(clean_agent(input)?)?;
         let now = self.now()?;
         let profile = AgentProfile {
             id: self.new_id(&slug(&input.name, "agent"))?,
@@ -338,7 +341,7 @@ impl Store {
 
     /// Saves an edit. A save that changes nothing creates no version.
     pub fn update_agent(&self, id: &str, input: AgentInput) -> Result<AgentProfile> {
-        let input = clean_agent(input)?;
+        let input = self.known_tools(clean_agent(input)?)?;
         let mut profile = self.agent(id)?;
         if AgentInput::from_profile(&profile) == input {
             return Ok(profile);
@@ -371,6 +374,20 @@ impl Store {
             self.put(AGENT, id, &profile)?;
         }
         Ok(profile)
+    }
+
+    /// Drops repeated tool ids and refuses one the project has no tool for.
+    fn known_tools(&self, mut input: AgentInput) -> Result<AgentInput> {
+        let mut seen = std::collections::HashSet::new();
+        input.permissions.tools.retain(|id| seen.insert(id.clone()));
+        if !input.permissions.tools.is_empty() {
+            let policy = self.tool_policy()?;
+            let known = |id: &String| policy.tools.iter().any(|t| &t.id == id);
+            if !input.permissions.tools.iter().all(known) {
+                return Err(Error::Validation("tool_unknown"));
+            }
+        }
+        Ok(input)
     }
 
     fn bump_agent(&self, profile: &mut AgentProfile, change: AgentChange) -> Result<()> {
@@ -713,7 +730,9 @@ impl Store {
         Ok(self.find(SETTINGS, POLICY_ID)?.unwrap_or_default())
     }
 
-    pub fn save_tool_policy(&self, policy: &ToolPolicy) -> Result<()> {
+    /// Validates and saves the policy. Returns what was saved: the policy with its new tools
+    /// given ids.
+    pub fn save_tool_policy(&self, policy: &ToolPolicy) -> Result<ToolPolicy> {
         let list = |entries: &[String], entry: fn(&str) -> bool| {
             let mut seen = std::collections::HashSet::new();
             entries.iter().all(|e| {
@@ -730,8 +749,66 @@ impl Store {
         if !valid {
             return Err(Error::Validation("policy_invalid"));
         }
-        self.put(SETTINGS, POLICY_ID, policy)
+        let mut policy = policy.clone();
+        self.clean_tools(&mut policy)?;
+        self.put(SETTINGS, POLICY_ID, &policy)?;
+        Ok(policy)
     }
+
+    /// Checks the tools of `policy` against its denied commands and each other, gives new
+    /// ones an id, and refuses to remove one an agent still lists.
+    fn clean_tools(&self, policy: &mut ToolPolicy) -> Result<()> {
+        let mut names = std::collections::HashSet::new();
+        let mut ids = std::collections::HashSet::new();
+        for tool in &mut policy.tools {
+            tool.name = tool.name.trim().to_owned();
+            tool.description = tool.description.trim().to_owned();
+            tool.command = tool.command.trim().to_owned();
+            if tool.name.is_empty() || tool.name.chars().count() > MAX_TOOL_NAME {
+                return Err(Error::Validation("tool_name_required"));
+            }
+            if !names.insert(tool.name.to_lowercase()) {
+                return Err(Error::Validation("tool_name_taken"));
+            }
+            if !tool_command_ok(&tool.command) {
+                return Err(Error::Validation("tool_command_invalid"));
+            }
+            if is_denied(&tool.command, &policy.denied_commands) {
+                return Err(Error::Validation("tool_command_denied"));
+            }
+            if tool.id.is_empty() {
+                tool.id = self.new_id(&slug(&tool.name, "tool"))?;
+            }
+            if !ids.insert(tool.id.clone()) {
+                return Err(Error::Validation("policy_invalid"));
+            }
+        }
+        let removed: Vec<String> = self
+            .tool_policy()?
+            .tools
+            .into_iter()
+            .map(|t| t.id)
+            .filter(|id| !ids.contains(id))
+            .collect();
+        let in_use = !removed.is_empty()
+            && self
+                .agents()?
+                .iter()
+                .any(|a| a.permissions.tools.iter().any(|id| removed.contains(id)));
+        if in_use {
+            return Err(Error::Validation("tool_in_use"));
+        }
+        Ok(())
+    }
+}
+
+/// One plain command of 1 to 200 characters with no control character and nothing a shell
+/// would read as more than words, so the line a client matches is the command that runs.
+fn tool_command_ok(command: &str) -> bool {
+    (1..=MAX_TOOL_COMMAND).contains(&command.chars().count())
+        && !command
+            .chars()
+            .any(|c| c.is_control() || "()*;&|<>$`\\\"'".contains(c))
 }
 
 /// A host such as `api.example.com` or `*.example.com`, optionally with a port. No scheme or path.
@@ -1058,6 +1135,167 @@ pub(crate) mod tests {
             store.save_tool_policy(&policy).is_err(),
             "duplicates are rejected"
         );
+    }
+
+    fn tool(name: &str, command: &str) -> Tool {
+        Tool {
+            id: String::new(),
+            name: name.into(),
+            description: String::new(),
+            command: command.into(),
+            enabled: true,
+        }
+    }
+
+    fn with_tools(tools: Vec<Tool>) -> ToolPolicy {
+        ToolPolicy {
+            tools,
+            ..ToolPolicy::default()
+        }
+    }
+
+    #[test]
+    fn tools_are_validated_and_given_ids_on_save() {
+        let store = memory();
+        let saved = store
+            .save_tool_policy(&with_tools(vec![
+                tool("  Run tests  ", " cargo test "),
+                tool("Status", "git status"),
+            ]))
+            .unwrap();
+        assert_eq!(saved.tools[0].name, "Run tests");
+        assert_eq!(saved.tools[0].command, "cargo test");
+        assert!(saved.tools[0].id.starts_with("run-tests-"));
+        assert_ne!(saved.tools[0].id, saved.tools[1].id);
+        assert_eq!(store.tool_policy().unwrap(), saved);
+        // Saving again keeps the ids.
+        assert_eq!(store.save_tool_policy(&saved).unwrap(), saved);
+
+        let code = |tools: Vec<Tool>| match store.save_tool_policy(&with_tools(tools)) {
+            Err(Error::Validation(code)) => code,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(code(vec![tool("  ", "ls")]), "tool_name_required");
+        assert_eq!(
+            code(vec![tool(&"n".repeat(121), "ls")]),
+            "tool_name_required"
+        );
+        assert_eq!(
+            code(vec![tool("A", "ls"), tool("a", "pwd")]),
+            "tool_name_taken"
+        );
+        let long = format!("echo {}", "x".repeat(200));
+        for bad in [
+            "",
+            "  ",
+            &long,
+            "ls | wc",
+            "ls; pwd",
+            "a && b",
+            "echo $HOME",
+            "echo `x`",
+            "x > y",
+            "x < y",
+            "ls *",
+            "(ls)",
+            "echo 'x'",
+            "echo \"x\"",
+            "a\\b",
+            "a\nb",
+            "a\tb",
+        ] {
+            assert_eq!(
+                code(vec![tool("T", bad)]),
+                "tool_command_invalid",
+                "{bad:?}"
+            );
+        }
+        // Nothing was saved by the refusals.
+        assert_eq!(store.tool_policy().unwrap(), saved);
+    }
+
+    #[test]
+    fn a_tool_never_matches_a_denied_command() {
+        let store = memory();
+        assert_eq!(
+            store
+                .save_tool_policy(&with_tools(vec![tool("Sudo", "sudo ls")]))
+                .unwrap_err(),
+            Error::Validation("tool_command_denied")
+        );
+        // The other way round: a deny entry that hits a saved tool is refused.
+        let saved = store
+            .save_tool_policy(&with_tools(vec![tool("Install", "npm install")]))
+            .unwrap();
+        let mut deny = saved.clone();
+        deny.denied_commands.push("npm *".into());
+        assert_eq!(
+            store.save_tool_policy(&deny).unwrap_err(),
+            Error::Validation("tool_command_denied")
+        );
+        // A disabled tool counts too.
+        deny.tools[0].enabled = false;
+        assert!(store.save_tool_policy(&deny).is_err());
+    }
+
+    #[test]
+    fn a_tool_an_agent_lists_stays_and_unknown_ones_are_refused() {
+        let store = memory();
+        let saved = store
+            .save_tool_policy(&with_tools(vec![tool("Tests", "cargo test")]))
+            .unwrap();
+        let id = saved.tools[0].id.clone();
+
+        let mut input = agent_input("Checker", "reviewer");
+        input.permissions.tools = vec!["nope".into()];
+        assert_eq!(
+            store.create_agent(input.clone()).unwrap_err(),
+            Error::Validation("tool_unknown")
+        );
+        input.permissions.tools = vec![id.clone(), id.clone()];
+        let agent = store.create_agent(input).unwrap();
+        assert_eq!(agent.permissions.tools, std::slice::from_ref(&id));
+
+        let mut edit = AgentInput::from_profile(&agent);
+        edit.permissions.tools = vec!["gone".into()];
+        assert_eq!(
+            store.update_agent(&agent.id, edit).unwrap_err(),
+            Error::Validation("tool_unknown")
+        );
+
+        // Disabling is fine, removing is not while the agent lists it.
+        let mut policy = saved.clone();
+        policy.tools[0].enabled = false;
+        store.save_tool_policy(&policy).unwrap();
+        policy.tools.clear();
+        assert_eq!(
+            store.save_tool_policy(&policy).unwrap_err(),
+            Error::Validation("tool_in_use")
+        );
+        let mut edit = AgentInput::from_profile(&agent);
+        edit.permissions.tools.clear();
+        let after = store.update_agent(&agent.id, edit).unwrap();
+        assert_eq!(after.version, 2, "the tools are part of a version");
+        store.save_tool_policy(&policy).unwrap();
+        assert!(store.tool_policy().unwrap().tools.is_empty());
+    }
+
+    #[test]
+    fn documents_saved_before_tools_still_load() {
+        let store = memory();
+        let old = serde_json::json!({
+            "network_mode": "disabled", "allowlist": [], "denied_paths": [],
+            "denied_commands": ["sudo *"], "escalation_default": "human_approval"
+        });
+        store.put(SETTINGS, POLICY_ID, &old).unwrap();
+        let policy = store.tool_policy().unwrap();
+        assert!(policy.tools.is_empty());
+        assert_eq!(policy.denied_commands, ["sudo *"]);
+
+        let mut permissions = serde_json::to_value(AgentPermissions::read_only()).unwrap();
+        permissions.as_object_mut().unwrap().remove("tools");
+        let permissions: AgentPermissions = serde_json::from_value(permissions).unwrap();
+        assert!(permissions.tools.is_empty());
     }
 
     #[test]

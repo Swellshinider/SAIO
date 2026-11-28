@@ -33,6 +33,7 @@ use crate::providers;
 use crate::store::{self, Store};
 
 pub use engine::Engine;
+pub(crate) use engine::is_denied;
 
 #[cfg(test)]
 pub(crate) mod fake;

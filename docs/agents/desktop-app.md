@@ -60,7 +60,13 @@ copied. The copy has its own ID and folder and changes independently of its sour
 - **Providers.** Enable the providers the project uses. Test checks that a native client
   answers `--version`. API providers are never contacted.
 - **Limits and tools.** The budget and the tool policy (network mode, allowed hosts,
-  denied paths and commands, escalation).
+  denied paths and commands, escalation) and the project's custom tools. A tool has a name,
+  a description, one plain command and an enabled switch. Add a blank tool or one of the
+  examples (`cargo test`, `cargo clippy`, `cargo fmt --check`, `git status`, `git diff`,
+  `pnpm test`, `pnpm lint`), edit it, switch it off or delete it, and Save checks it with the
+  rest of the policy. A tool is assigned to an agent with a checkbox under the agent's
+  permissions, and the agent's detail lists its tools. A tool an agent still lists cannot be
+  deleted.
 
 ## Acceptance criteria
 

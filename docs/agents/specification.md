@@ -10,7 +10,7 @@ another project and keep several projects open at once, each in its own process.
 
 A native Rust desktop app. `saio [path]` opens a project folder, stores its data in
 `.saio/`, and lets the developer manage tasks, agent profiles, workflow definitions,
-providers, budget and tool policy, and run a workflow on a task with Claude Code or Codex,
+providers, budget and tool policy (with custom command tools assigned to agents), and run a workflow on a task with Claude Code or Codex,
 including workflows with dynamic nodes (a fan-out over a plan, a decision, and per-item,
 orchestrated and conditional agents). The
 [desktop app specification](desktop-app.md) defines behavior and acceptance criteria.

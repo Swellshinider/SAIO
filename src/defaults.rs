@@ -6,6 +6,18 @@ use crate::model::*;
 use crate::run::report;
 use crate::store::Store;
 
+/// The tools the Limits and tools screen offers to add: an id for the catalog keys
+/// `policies.example.<id>.name` and `.description`, and the command.
+pub const TOOL_EXAMPLES: [(&str, &str); 7] = [
+    ("cargo_test", "cargo test"),
+    ("cargo_clippy", "cargo clippy --all-targets -- -D warnings"),
+    ("cargo_fmt", "cargo fmt --check"),
+    ("git_status", "git status"),
+    ("git_diff", "git diff"),
+    ("pnpm_test", "pnpm test"),
+    ("pnpm_lint", "pnpm lint"),
+];
+
 fn profile(
     name: &str,
     description: &str,
@@ -116,10 +128,42 @@ pub fn seed(store: &Store) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::i18n::Locale;
     use crate::run::agent::{Client, runnable};
     use crate::run::dynamic;
     use crate::store::tests::memory;
     use crate::{flow, model::ToolPolicy};
+
+    #[test]
+    fn every_tool_example_passes_the_checks_of_the_default_policy() {
+        let store = memory();
+        let tools = TOOL_EXAMPLES
+            .iter()
+            .map(|(id, command)| Tool {
+                id: String::new(),
+                name: Locale::English
+                    .text(&format!("policies.example.{id}.name"))
+                    .to_owned(),
+                description: String::new(),
+                command: (*command).to_owned(),
+                enabled: true,
+            })
+            .collect();
+        let policy = ToolPolicy {
+            tools,
+            ..ToolPolicy::default()
+        };
+        let saved = store.save_tool_policy(&policy).unwrap();
+        assert_eq!(saved.tools.len(), TOOL_EXAMPLES.len());
+        for locale in Locale::ALL {
+            for (id, _) in TOOL_EXAMPLES {
+                for part in ["name", "description"] {
+                    let key = format!("policies.example.{id}.{part}");
+                    assert_ne!(locale.text(&key), key, "{locale:?}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn the_defaults_pass_every_check_a_run_makes() {

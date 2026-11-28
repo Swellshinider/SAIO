@@ -1149,6 +1149,40 @@ fn a_nodes_report_is_stored_and_told_to_the_steps_after_it() {
 }
 
 #[test]
+fn the_tools_of_an_agent_are_in_its_prompt_and_in_no_other() {
+    let mut rig = Rig::new();
+    let store = rig.store();
+    let mut policy = store.tool_policy().unwrap();
+    for (name, command) in [("Tests", "cargo test"), ("Status", "git status")] {
+        policy.tools.push(Tool {
+            id: String::new(),
+            name: name.into(),
+            description: String::new(),
+            command: command.into(),
+            enabled: true,
+        });
+    }
+    let policy = store.save_tool_policy(&policy).unwrap();
+    let mut input = agent_input("Tooled", "worker");
+    input.permissions.tools = vec![policy.tools[0].id.clone()];
+    let tooled = store.create_agent(input).unwrap().id;
+    let plain_agent = worker(store);
+    let id = rig.start(
+        vec![
+            agent("tooled", &tooled, &[]),
+            agent("plain", &plain_agent, &["tooled"]),
+        ],
+        vec![],
+    );
+    assert_eq!(rig.run(&id).status, RunStatus::Succeeded);
+    let briefed = rig.fake.briefed.lock().unwrap().clone();
+    let prompt = |node: &str| briefed.iter().find(|b| b.0 == node).unwrap().1.clone();
+    assert!(prompt("tooled").contains("`cargo test`"));
+    assert!(!prompt("tooled").contains("git status"));
+    assert!(!prompt("plain").contains("# Tools"));
+}
+
+#[test]
 fn a_blocked_test_pipeline_keeps_its_report_and_a_retry_starts_without_it() {
     let mut rig = Rig::new();
     rig.fake.script_tests("tests", vec![Ok(false), Ok(true)]);

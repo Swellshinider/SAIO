@@ -20,7 +20,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 impl Error {
     /// Every code `code()` can return. The catalog check uses it so no error goes untranslated.
     #[cfg(test)]
-    pub const ALL_CODES: [&'static str; 36] = [
+    pub const ALL_CODES: [&'static str; 44] = [
         "not_found",
         "locked",
         "already_initialized",
@@ -57,6 +57,14 @@ impl Error {
         "git_timeout",
         "git_setup_unsafe",
         "permission_not_enforceable",
+        "tool_name_required",
+        "tool_name_taken",
+        "tool_command_invalid",
+        "tool_command_denied",
+        "tool_in_use",
+        "tool_unknown",
+        "tool_runs_written_code",
+        "tool_denied",
     ];
 
     pub fn code(&self) -> &'static str {
