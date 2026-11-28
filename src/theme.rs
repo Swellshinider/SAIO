@@ -16,6 +16,8 @@ use eframe::egui::{
 /// Phosphor Regular codepoints (see `assets/fonts/Phosphor-LICENSE.txt`). Each one was
 /// checked by drawing its glyph from the bundled font.
 pub mod icon {
+    pub const ARROW_UP: &str = "\u{E08E}";
+    pub const ARROW_DOWN: &str = "\u{E03E}";
     pub const PLUS: &str = "\u{E3D4}";
     pub const TRASH: &str = "\u{E4A6}";
     pub const X: &str = "\u{E4F6}";

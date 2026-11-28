@@ -576,6 +576,16 @@ pub struct WorkflowDefinition {
     pub layout: BTreeMap<String, [f32; 2]>,
 }
 
+/// The furthest a card may sit from the origin, in canvas points.
+pub const LAYOUT_LIMIT: f32 = 1_000_000.0;
+
+/// A stored canvas position kept within `LAYOUT_LIMIT`, or `None` for one that is not a number.
+pub fn clamp_position(at: [f32; 2]) -> Option<[f32; 2]> {
+    at.iter()
+        .all(|v| v.is_finite())
+        .then(|| at.map(|v| v.clamp(-LAYOUT_LIMIT, LAYOUT_LIMIT)))
+}
+
 /// What the operator edits on a flow: everything but identity and history.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FlowInput {

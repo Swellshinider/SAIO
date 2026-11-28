@@ -443,7 +443,8 @@ impl Store {
     }
 
     /// Stores where the canvas draws the nodes. Unknown node ids and non-finite numbers are
-    /// dropped, and the version stays: a position is not part of what a run executes.
+    /// dropped, far positions are clamped (see `LAYOUT_LIMIT`), and the version stays: a
+    /// position is not part of what a run executes.
     pub fn save_flow_layout(
         &self,
         id: &str,
@@ -452,10 +453,8 @@ impl Store {
         let mut definition = self.flow(id)?;
         let layout: BTreeMap<String, [f32; 2]> = layout
             .iter()
-            .filter(|(node, at)| {
-                definition.nodes.iter().any(|n| n.id == **node) && at.iter().all(|v| v.is_finite())
-            })
-            .map(|(node, at)| (node.clone(), *at))
+            .filter(|(node, _)| definition.nodes.iter().any(|n| n.id == **node))
+            .filter_map(|(node, at)| Some((node.clone(), clamp_position(*at)?)))
             .collect();
         if definition.layout != layout {
             definition.layout = layout;
@@ -1087,6 +1086,12 @@ pub(crate) mod tests {
                 .unwrap()
                 .layout
                 .is_empty()
+        );
+
+        let far = BTreeMap::from([("manager".to_owned(), [1e38, -1e38])]);
+        assert_eq!(
+            store.save_flow_layout(&created.id, &far).unwrap().layout["manager"],
+            [LAYOUT_LIMIT, -LAYOUT_LIMIT]
         );
 
         store.save_flow_layout(&created.id, &layout).unwrap();

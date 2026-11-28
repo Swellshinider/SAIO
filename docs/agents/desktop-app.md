@@ -70,10 +70,14 @@ copied. The copy has its own ID and folder and changes independently of its sour
   a card's right side to another card to make that card wait for it, click an arrow and press
   Delete (or use the right-click menu) to remove it, and add a step from the toolbar or the
   right-click menu, where each enabled agent and each other kind is one entry. The canvas
-  pans, zooms (Ctrl+scroll), fits the view and lays the steps out again. Steps that sit on a
-  cycle are drawn red. Rework edges are dashed arcs and are edited in the side panel. Clicking
-  a card opens its form in a side panel, and with nothing selected the panel shows the issues,
-  the name and description, the settings and the rework edges. Issues update as the operator
+  pans, zooms (Ctrl+scroll), fits the view and lays the steps out again. The arrows on a
+  cycle are drawn red, and the step the cycle starts at gets the red border. Rework edges are
+  dashed arcs and are edited in the side panel. Clicking a card opens its form in a side
+  panel, and with nothing selected the panel shows the issues, a list of the steps (a button
+  each, so the steps can be reached from the keyboard), the name and description, the settings
+  and the rework edges. A step's form also moves it earlier or later in the list: the
+  position on the canvas does not matter to a run, but the order does, since the earlier of
+  several ready steps starts first when the agent limit is reached. Issues update as the operator
   edits. Errors block saving, warnings do not. The card positions are saved with the
   workflow without a new version, and a workflow saved before they existed is laid out
   automatically. Copy as Mermaid puts the flow on the clipboard as a flowchart.

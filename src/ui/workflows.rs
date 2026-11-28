@@ -18,7 +18,7 @@ use crate::flow::{self, FlowIssue, PROJECT_CONCURRENCY_CAP, Severity};
 use crate::i18n::Locale;
 use crate::model::{
     AgentProfile, FailureAction, FlowInput, FlowMode, FlowNode, FlowSettings, NodeConfig, NodeKind,
-    READ_ONLY_ROLES, ReworkEdge, SpawnPolicy, WorkflowDefinition,
+    READ_ONLY_ROLES, ReworkEdge, SpawnPolicy, WorkflowDefinition, clamp_position,
 };
 use crate::theme::{self, Tone, icon};
 
@@ -160,6 +160,20 @@ impl FlowForm {
         self.layout.remove(&gone);
     }
 
+    /// Swaps node `index` with its neighbour (`delta` is -1 or 1). False at either end. The
+    /// order matters to a run: when several steps are ready and the agent limit is reached,
+    /// the earlier one starts first.
+    fn move_node(&mut self, index: usize, delta: isize) -> bool {
+        let Some(target) = index
+            .checked_add_signed(delta)
+            .filter(|t| *t < self.nodes.len())
+        else {
+            return false;
+        };
+        self.nodes.swap(index, target);
+        true
+    }
+
     /// Makes `to` wait for `from`. False (and no change) for a link to itself, an unknown step
     /// or one that is already there. A cycle is allowed: `flow::validate` reports it.
     fn connect(&mut self, from: &str, to: &str) -> bool {
@@ -204,9 +218,14 @@ impl FlowForm {
     /// already there); returns the id.
     fn add_node(&mut self, kind: NodeKind, profile_id: Option<String>, at: [f32; 2]) -> String {
         let id = self.fresh_id(kind.key());
-        let mut at = at;
-        while self.layout.values().any(|p| *p == at) {
-            at = [at[0] + 24.0, at[1] + 24.0];
+        let mut at = clamp_position(at).unwrap_or([0.0; 2]);
+        // Step down and right until the place is free. A canvas full of cards just gets
+        // the last try.
+        for _ in 0..self.nodes.len() + 1 {
+            if !self.layout.values().any(|p| *p == at) {
+                break;
+            }
+            at = clamp_position([at[0] + 24.0, at[1] + 24.0]).unwrap_or(at);
         }
         self.layout.insert(id.clone(), at);
         let mut node = FlowNode::new(id.clone(), kind);
@@ -256,8 +275,9 @@ struct Editing {
 
 impl Editing {
     fn new(mut form: FlowForm, id: Option<String>, saved: Option<(u32, String)>) -> Self {
-        // A flow saved before positions existed gets the automatic layout, and it is only
-        // stored with the next save.
+        // A step without a position (a flow saved before they existed) is drawn at its
+        // automatic place. That does not count as a change: positions are stored by the first
+        // save after a step is moved, added, removed or laid out again.
         let nodes = form.flow_nodes();
         canvas::fill_missing(&mut form.layout, &nodes);
         Self {
@@ -508,6 +528,7 @@ fn chain(nodes: &[FlowNode]) -> String {
 fn duplicate(def: &WorkflowDefinition, loc: Locale) -> Editing {
     let mut form = FlowForm::from_input(&FlowInput::from_definition(def));
     form.name = loc.format("workflows.copy_of", &[("name", &def.name)]);
+    form.layout.clone_from(&def.layout);
     Editing::new(form, None, None)
 }
 
@@ -545,6 +566,9 @@ impl Editing {
 
 /// The side panel is this wide unless the operator drags it.
 const PANEL_WIDTH: f32 = 400.0;
+const MIN_PANEL: f32 = 240.0;
+/// The canvas keeps at least this much of the window.
+const MIN_CANVAS: f32 = 280.0;
 
 fn editor(state: &mut State, ui: &mut egui::Ui, cx: &mut Ctx) {
     let Some(ed) = state.editing.as_mut() else {
@@ -590,8 +614,17 @@ fn editor(state: &mut State, ui: &mut egui::Ui, cx: &mut Ctx) {
             if dirty {
                 theme::badge(ui, Tone::Warning, loc.text("workflows.unsaved"));
             }
-            if has_errors {
-                ui.label(theme::muted(ui, loc.text("workflows.blocked")));
+            let reason = if has_errors {
+                Some("workflows.blocked")
+            } else if input.name.is_empty() {
+                Some("workflows.canvas.name_needed")
+            } else if !ed.form.ids_valid() {
+                Some("workflows.id_invalid")
+            } else {
+                None
+            };
+            if let Some(reason) = reason {
+                ui.label(theme::muted(ui, loc.text(reason)));
             }
         });
     });
@@ -600,10 +633,13 @@ fn editor(state: &mut State, ui: &mut egui::Ui, cx: &mut Ctx) {
         theme::notice(ui, Tone::Danger, text);
         ui.add_space(theme::SECTION_GAP - ui.spacing().item_spacing.y);
     }
+    // The panel never takes so much that the canvas is left with less than `MIN_CANVAS`.
+    let room = ui.available_width();
+    let widest = (room * 0.6).min(room - MIN_CANVAS).max(MIN_PANEL);
     egui::Panel::right("workflow-panel")
         .resizable(true)
-        .default_size(PANEL_WIDTH)
-        .size_range(320.0..=720.0)
+        .default_size(PANEL_WIDTH.min(room * 0.5))
+        .size_range(MIN_PANEL..=widest)
         .frame(egui::Frame::new().inner_margin(egui::Margin {
             left: 16,
             ..Default::default()
@@ -613,45 +649,25 @@ fn editor(state: &mut State, ui: &mut egui::Ui, cx: &mut Ctx) {
                 .auto_shrink(false)
                 .show(ui, |ui| side_panel(ui, ed, &issues, &agents, loc));
         });
-    let mut copied = false;
+    let mut done = canvas::CanvasAction::default();
     egui::CentralPanel::default()
         .frame(egui::Frame::new())
         .show(ui, |ui| {
-            copied = canvas::show_canvas(ui, ed, &issues, &agents, loc).copied;
+            done = canvas::show_canvas(ui, ed, &issues, &agents, loc);
         });
-    if copied {
+    if done.copied {
         cx.ok("workflows.canvas.mermaid_copied");
+    }
+    if done.refused {
+        cx.toasts
+            .push(loc.text("workflows.canvas.refused"), Tone::Warning);
     }
 
     if revert {
-        let (id, saved) = (ed.id.take(), ed.saved.take());
-        let mut form = FlowForm::from_input(&ed.baseline);
-        form.layout.clone_from(&ed.layout_saved);
-        let mut fresh = Editing::new(form, id, saved);
-        fresh.carry(ed);
-        *ed = fresh;
+        revert_edits(ed);
     }
     if save {
-        let input = ed.form.to_input();
-        let result = match &ed.id {
-            Some(id) => cx.ws.store.save_flow(id, input),
-            None => cx.ws.store.create_flow(input),
-        };
-        // ponytail: the positions are a second write, so a failure between the two loses only
-        // the positions (they are laid out again). One transaction if that ever matters.
-        let result = result.and_then(|def| {
-            if ed.id.is_none() || ed.form.layout != ed.layout_saved {
-                cx.ws.store.save_flow_layout(&def.id, &ed.form.layout)
-            } else {
-                Ok(def)
-            }
-        });
-        if let Some(def) = cx.handle(result) {
-            cx.ok("common.saved");
-            let mut fresh = Editing::from_definition(&def);
-            fresh.carry(ed);
-            *ed = fresh;
-        }
+        save_edits(ed, cx);
     }
     if back {
         if dirty {
@@ -686,11 +702,31 @@ fn side_panel(
         Some(index) => step_panel(ui, ed, index, issues, agents, loc),
         None => {
             validation(ui, ed, issues, loc);
+            step_list(ui, ed, loc);
             general(ui, loc, &mut ed.form);
             settings(ui, loc, &mut ed.form.settings);
             rework(ui, &mut ed.form, loc);
         }
     }
+}
+
+/// Every step as a button, so the steps can be reached without the canvas.
+fn step_list(ui: &mut egui::Ui, ed: &mut Editing, loc: Locale) {
+    theme::section(ui, loc.text("workflows.steps"), None, |ui| {
+        if ed.form.nodes.is_empty() {
+            ui.label(theme::muted(ui, loc.text("workflows.steps_empty")));
+        }
+        for node in &ed.form.nodes {
+            let key = format!("workflows.kind.{}", node.node.kind.key());
+            let kind = loc.text(&key);
+            let label = format!("{} \u{b7} {kind}", node.node.id);
+            if ui.add(theme::ghost_button(label)).clicked() {
+                ed.selected = Some(node.node.id.clone());
+                ed.focus = ed.selected.clone();
+                ed.canvas.edge = None;
+            }
+        }
+    });
 }
 
 fn step_panel(
@@ -706,6 +742,21 @@ fn step_panel(
     if ui.add(theme::ghost_button(label)).clicked() {
         ed.selected = None;
     }
+    // The flow's own issues are on the other panel, so say that there are some.
+    let flow_level: Vec<&FlowIssue> = issues.iter().filter(|i| i.node_id.is_none()).collect();
+    if !flow_level.is_empty() {
+        let tone = if flow_level.iter().any(|i| i.severity == Severity::Error) {
+            Tone::Danger
+        } else {
+            Tone::Warning
+        };
+        let count = flow_level.len().to_string();
+        theme::notice(
+            ui,
+            tone,
+            &loc.format("workflows.canvas.flow_issues", &[("count", &count)]),
+        );
+    }
     for issue in issues.iter().filter(|i| i.node_id.as_deref() == Some(&id)) {
         let tone = match issue.severity {
             Severity::Error => Tone::Danger,
@@ -719,15 +770,62 @@ fn step_panel(
         ids: &ids,
         agents,
     };
-    let (remove, rename) = node_card(ui, &env, index, &mut ed.form.nodes[index], &mut ed.id_draft);
+    let (step, rename) = node_card(ui, &env, index, &mut ed.form.nodes[index], &mut ed.id_draft);
     if let Some(new_id) = rename
         && ed.form.rename_node(index, &new_id)
     {
         ed.renamed(&id, &new_id);
     }
-    if remove {
-        ed.form.remove_node(index);
-        ed.selected = None;
+    match step {
+        Some(Step::Earlier) => {
+            ed.form.move_node(index, -1);
+        }
+        Some(Step::Later) => {
+            ed.form.move_node(index, 1);
+        }
+        Some(Step::Remove) => {
+            ed.form.remove_node(index);
+            ed.selected = None;
+        }
+        None => {}
+    }
+}
+
+/// Goes back to the saved flow and positions.
+fn revert_edits(ed: &mut Editing) {
+    let (id, saved) = (ed.id.take(), ed.saved.take());
+    let mut form = FlowForm::from_input(&ed.baseline);
+    form.layout.clone_from(&ed.layout_saved);
+    let mut fresh = Editing::new(form, id, saved);
+    fresh.carry(ed);
+    *ed = fresh;
+}
+
+/// Saves the flow, then the positions if they changed (or the flow is new).
+fn save_edits(ed: &mut Editing, cx: &mut Ctx) {
+    let input = ed.form.to_input();
+    let was_new = ed.id.is_none();
+    let result = match &ed.id {
+        Some(id) => cx.ws.store.save_flow(id, input),
+        None => cx.ws.store.create_flow(input),
+    };
+    let Some(def) = cx.handle(result) else { return };
+    // The flow exists now, so a second Save updates it even if the positions below fail.
+    ed.id = Some(def.id.clone());
+    ed.saved = Some((def.version, def.updated_at.clone()));
+    ed.baseline = FlowInput::from_definition(&def);
+    // ponytail: the positions are a second write, so a failure between the two keeps the flow
+    // and the unsaved positions (Save tries them again). One transaction if that ever matters.
+    let def = if was_new || ed.form.layout != ed.layout_saved {
+        cx.handle(cx.ws.store.save_flow_layout(&def.id, &ed.form.layout))
+    } else {
+        Some(def)
+    };
+    if let Some(def) = def {
+        cx.ok("common.saved");
+        let mut fresh = Editing::from_definition(&def);
+        fresh.carry(ed);
+        *ed = fresh;
     }
 }
 
@@ -894,17 +992,24 @@ fn issue_list(ui: &mut egui::Ui, ed: &mut Editing, issues: &[FlowIssue], loc: Lo
     }
 }
 
-/// One node's fields. Returns whether it was removed and a committed id edit.
+/// What the header of a step's form asks for.
+enum Step {
+    Earlier,
+    Later,
+    Remove,
+}
+
+/// One node's fields. Returns a requested move or removal and a committed id edit.
 fn node_card(
     ui: &mut egui::Ui,
     env: &Env,
     index: usize,
     form: &mut NodeForm,
     draft: &mut Option<(usize, String)>,
-) -> (bool, Option<String>) {
+) -> (Option<Step>, Option<String>) {
     let loc = env.locale;
     let t = |key: &'static str| loc.text(key);
-    let (mut remove, mut rename) = (false, None);
+    let (mut step, mut rename) = (None, None);
     theme::card(ui).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().combo_width = 160.0;
@@ -914,8 +1019,20 @@ fn node_card(
             let kind = format!("workflows.kind.{}", node.kind.key());
             theme::chip(ui, loc.text(&kind));
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                remove =
-                    theme::icon_button(ui, icon::TRASH, t("workflows.remove_step"), true).clicked();
+                if theme::icon_button(ui, icon::TRASH, t("workflows.remove_step"), true).clicked() {
+                    step = Some(Step::Remove);
+                }
+                let last = index + 1 >= env.ids.len();
+                if theme::icon_button(ui, icon::ARROW_DOWN, t("workflows.move_down"), !last)
+                    .clicked()
+                {
+                    step = Some(Step::Later);
+                }
+                if theme::icon_button(ui, icon::ARROW_UP, t("workflows.move_up"), index > 0)
+                    .clicked()
+                {
+                    step = Some(Step::Earlier);
+                }
             });
         });
         ui.add_space(4.0);
@@ -1106,7 +1223,7 @@ fn node_card(
         }
     });
     ui.add_space(4.0);
-    (remove, rename)
+    (step, rename)
 }
 
 fn rework(ui: &mut egui::Ui, form: &mut FlowForm, loc: Locale) {
@@ -1829,7 +1946,7 @@ mod tests {
                     match step {
                         1 => ed.selected = Some("build".into()),
                         2 => ed.canvas.edge = Some(("plan".into(), "build".into())),
-                        3 => ed.canvas.connecting = Some("plan".into()),
+                        3 => {}
                         4 => {
                             // A cycle: the arrows on it turn red, and the flow cannot be saved.
                             ed.form.connect("gate", "plan");
@@ -1842,16 +1959,306 @@ mod tests {
                 for locale in Locale::ALL {
                     let mut sim = Sim::new(size);
                     let at = egui::pos2(size.x / 3.0, size.y / 2.0);
+                    if step == 3 {
+                        editing(&mut state).canvas.connecting = Some("plan".into());
+                    }
                     for n in 0..3 {
-                        let events = if n == 2 { vec![pointer(at)] } else { vec![] };
+                        // A connection only lasts while the button is held.
+                        let events = match (n, step) {
+                            (0, 3) => vec![pointer(at), button(at, true)],
+                            (2, 3) => vec![],
+                            (2, _) => vec![pointer(at)],
+                            _ => vec![],
+                        };
                         sim.frame(&mut state, &ws, locale, events);
                     }
+                    let ed = editing(&mut state);
+                    assert!(ed.canvas.area.width() > 200.0, "{size:?} step {step}");
+                    assert_eq!(ed.canvas.connecting.is_some(), step == 3);
+                    assert_eq!(ed.form.nodes.is_empty(), step == 5);
+                    let issues = flow::validate(&ed.form.to_input(), &[]);
+                    assert_eq!(
+                        canvas::cycle_edges(&issues).is_empty(),
+                        step != 4,
+                        "only step 4 has a cycle"
+                    );
                 }
             }
             editing(&mut state).form = FlowForm::from_input(&input);
             let ed = editing(&mut state);
             ed.form.layout.clear();
             ed.canvas.view = egui::Rect::ZERO;
+        }
+    }
+    #[test]
+    fn move_swaps_neighbours_and_stops_at_the_ends() {
+        let mut f = form(vec![node("a", &[]), node("b", &[]), node("c", &[])], vec![]);
+        assert!(!f.move_node(0, -1));
+        assert!(!f.move_node(2, 1));
+        assert!(f.move_node(0, 1));
+        assert_eq!(ids(&f), ["b", "a", "c"]);
+        assert!(f.move_node(2, -1));
+        assert_eq!(ids(&f), ["b", "c", "a"]);
+    }
+
+    #[test]
+    fn a_far_or_broken_position_is_kept_within_the_limit() {
+        let mut f = form(vec![], vec![]);
+        f.add_node(NodeKind::Join, None, [1e38, -1e38]);
+        assert_eq!(
+            f.layout["join"],
+            [crate::model::LAYOUT_LIMIT, -crate::model::LAYOUT_LIMIT]
+        );
+        f.add_node(NodeKind::Join, None, [f32::NAN, 0.0]);
+        assert_eq!(f.layout["join-2"], [0.0, 0.0]);
+        f.add_node(NodeKind::Join, None, [f32::INFINITY, 0.0]);
+        assert_eq!(
+            f.layout["join-3"],
+            [24.0, 24.0],
+            "the free place next to the other"
+        );
+        // Even a full corner ends: the last try is used.
+        for _ in 0..5 {
+            f.add_node(NodeKind::Join, None, [1e38, -1e38]);
+        }
+        assert_eq!(f.layout.len(), 8);
+    }
+
+    fn save_context<'a>(ws: &'a crate::project::Workspace, toasts: &'a mut Toasts) -> Ctx<'a> {
+        Ctx {
+            ws,
+            locale: Locale::English,
+            toasts,
+            root: std::path::Path::new(""),
+            runner: None,
+        }
+    }
+
+    #[test]
+    fn saving_stores_the_positions_and_a_move_alone_is_no_new_version() {
+        let (_dir, ws) = scratch_workspace("workflows-save-layout");
+        let manager = ws
+            .store
+            .create_agent(agent_input("Manager", "manager"))
+            .unwrap();
+        let mut plan = FlowNode::new("plan", NodeKind::Agent);
+        plan.profile_id = Some(manager.id);
+        let def = ws
+            .store
+            .create_flow(FlowInput {
+                name: "Delivery".into(),
+                description: String::new(),
+                nodes: vec![plan],
+                rework_edges: vec![],
+                settings: FlowSettings::default(),
+            })
+            .unwrap();
+        let mut toasts = Toasts::default();
+        let mut ed = Editing::from_definition(&def);
+        assert!(!ed.dirty(), "the automatic place is not a change");
+
+        ed.form.layout.get_mut("plan").unwrap()[0] = 50.0;
+        assert!(ed.dirty());
+        save_edits(&mut ed, &mut save_context(&ws, &mut toasts));
+        let stored = ws.store.flow(&def.id).unwrap();
+        assert_eq!(stored.version, 1, "moving a step makes no version");
+        assert_eq!(stored.layout["plan"][0], 50.0);
+        assert!(!ed.dirty());
+
+        // Revert brings the saved positions back.
+        ed.form.layout.get_mut("plan").unwrap()[0] = 99.0;
+        assert!(ed.dirty());
+        revert_edits(&mut ed);
+        assert_eq!(ed.form.layout["plan"][0], 50.0);
+        assert!(!ed.dirty());
+
+        // A change to the flow itself is a version, and keeps the positions.
+        ed.form.nodes[0].node.timeout_seconds += 1;
+        save_edits(&mut ed, &mut save_context(&ws, &mut toasts));
+        let stored = ws.store.flow(&def.id).unwrap();
+        assert_eq!(stored.version, 2);
+        assert_eq!(stored.layout["plan"][0], 50.0);
+    }
+
+    #[test]
+    fn a_new_flow_is_created_once_and_its_positions_are_stored() {
+        let (_dir, ws) = scratch_workspace("workflows-save-new");
+        let mut toasts = Toasts::default();
+        let mut ed = Editing::blank();
+        ed.form.name = "Fresh".into();
+        ed.form.add_node(NodeKind::Join, None, [10.0, 20.0]);
+        save_edits(&mut ed, &mut save_context(&ws, &mut toasts));
+        let flows = ws.store.flows().unwrap();
+        assert_eq!(flows.len(), 1);
+        assert_eq!(flows[0].layout["join"], [10.0, 20.0]);
+        assert_eq!(ed.id.as_deref(), Some(flows[0].id.as_str()));
+
+        // Saving again updates that flow, it does not make another.
+        ed.form.layout.get_mut("join").unwrap()[1] = 30.0;
+        save_edits(&mut ed, &mut save_context(&ws, &mut toasts));
+        let flows = ws.store.flows().unwrap();
+        assert_eq!(flows.len(), 1);
+        assert_eq!(flows[0].layout["join"], [10.0, 30.0]);
+    }
+
+    #[test]
+    fn a_duplicate_keeps_the_positions_of_its_source() {
+        let input = FlowInput {
+            name: "Delivery".into(),
+            description: String::new(),
+            nodes: vec![FlowNode::new("plan", NodeKind::Join)],
+            rework_edges: vec![],
+            settings: FlowSettings::default(),
+        };
+        let (_dir, ws) = scratch_workspace("workflows-duplicate-layout");
+        let def = ws.store.create_flow(input).unwrap();
+        let def = ws
+            .store
+            .save_flow_layout(&def.id, &BTreeMap::from([("plan".to_owned(), [7.0, 8.0])]))
+            .unwrap();
+        let copy = duplicate(&def, Locale::English);
+        assert_eq!(copy.form.layout["plan"], [7.0, 8.0]);
+    }
+
+    fn key_event(key: egui::Key, pressed: bool) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    fn click(at: egui::Pos2) -> Vec<egui::Event> {
+        vec![pointer(at), button(at, true), button(at, false)]
+    }
+
+    #[test]
+    fn delete_removes_the_selected_step_unless_a_menu_is_open() {
+        let (_dir, ws) = scratch_workspace("workflows-delete");
+        let mut state = two_steps();
+        let mut sim = Sim::new(egui::vec2(1400.0, 900.0));
+        sim.frames(&mut state, &ws, 4);
+        let at = sim.to_global() * egui::pos2(100.0, 38.0);
+        sim.mouse(&mut state, &ws, click(at));
+        assert_eq!(editing(&mut state).selected.as_deref(), Some("join"));
+
+        // A right click opens the menu of the card. Backspace then belongs to the menu.
+        let secondary = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        sim.mouse(&mut state, &ws, vec![secondary(true), secondary(false)]);
+        sim.frames(&mut state, &ws, 2);
+        assert!(sim.ctx.any_popup_open(), "the context menu is open");
+        sim.mouse(
+            &mut state,
+            &ws,
+            vec![
+                key_event(egui::Key::Backspace, true),
+                key_event(egui::Key::Backspace, false),
+            ],
+        );
+        assert_eq!(
+            editing(&mut state).form.nodes.len(),
+            2,
+            "nothing was deleted"
+        );
+
+        // With the menu closed (Escape), Delete removes the selected step.
+        sim.mouse(
+            &mut state,
+            &ws,
+            vec![
+                key_event(egui::Key::Escape, true),
+                key_event(egui::Key::Escape, false),
+            ],
+        );
+        sim.frames(&mut state, &ws, 2);
+        assert!(!sim.ctx.any_popup_open());
+        assert_eq!(
+            editing(&mut state).selected.as_deref(),
+            Some("join"),
+            "Escape closed the menu and kept the selection"
+        );
+        sim.mouse(
+            &mut state,
+            &ws,
+            vec![
+                key_event(egui::Key::Delete, true),
+                key_event(egui::Key::Delete, false),
+            ],
+        );
+        let ed = editing(&mut state);
+        assert_eq!(ed.form.ids(), ["join-2"]);
+        assert_eq!(ed.selected, None);
+        assert!(!ed.form.layout.contains_key("join"));
+    }
+
+    #[test]
+    fn escape_clears_the_selection_when_nothing_else_wants_it() {
+        let (_dir, ws) = scratch_workspace("workflows-escape");
+        let mut state = two_steps();
+        let mut sim = Sim::new(egui::vec2(1400.0, 900.0));
+        sim.frames(&mut state, &ws, 4);
+        let at = sim.to_global() * egui::pos2(100.0, 38.0);
+        sim.mouse(&mut state, &ws, click(at));
+        assert!(editing(&mut state).selected.is_some());
+        sim.mouse(
+            &mut state,
+            &ws,
+            vec![
+                key_event(egui::Key::Escape, true),
+                key_event(egui::Key::Escape, false),
+            ],
+        );
+        assert_eq!(editing(&mut state).selected, None);
+    }
+
+    #[test]
+    fn a_second_connection_between_the_same_steps_is_refused_with_a_message() {
+        let (_dir, ws) = scratch_workspace("workflows-refused");
+        let mut state = two_steps();
+        editing(&mut state).form.connect("join", "join-2");
+        let mut sim = Sim::new(egui::vec2(1400.0, 900.0));
+        sim.frames(&mut state, &ws, 4);
+        assert!(sim.toasts.is_empty());
+        let g = sim.to_global();
+        let out = g * egui::pos2(200.0, 38.0);
+        let into = g * egui::pos2(260.0, 38.0);
+        sim.mouse(
+            &mut state,
+            &ws,
+            vec![
+                pointer(out),
+                button(out, true),
+                pointer(out + egui::vec2(10.0, 4.0)),
+                pointer(into),
+                button(into, false),
+            ],
+        );
+        sim.frames(&mut state, &ws, 2);
+        assert_eq!(editing(&mut state).form.nodes[1].node.depends_on, ["join"]);
+        assert!(!sim.toasts.is_empty());
+    }
+
+    #[test]
+    fn the_side_panel_leaves_the_canvas_room_in_a_narrow_window() {
+        let (_dir, ws) = scratch_workspace("workflows-narrow");
+        for width in [600.0, 800.0, 1400.0] {
+            let mut state = two_steps();
+            let mut sim = Sim::new(egui::vec2(width, 600.0));
+            sim.frames(&mut state, &ws, 4);
+            let area = editing(&mut state).canvas.area;
+            assert!(
+                area.width() >= MIN_PANEL,
+                "{width}: the canvas is only {} wide",
+                area.width()
+            );
+            assert!(area.height() > 200.0);
         }
     }
 }

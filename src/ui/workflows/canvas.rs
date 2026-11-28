@@ -13,10 +13,10 @@ use eframe::egui::{
     emath::TSTransform,
 };
 
-use super::{Editing, FlowForm, issue_text, stages};
+use super::{Editing, FlowForm, NodeForm, issue_text, stages};
 use crate::flow::{FlowIssue, IssueCode, Severity};
 use crate::i18n::Locale;
-use crate::model::{AgentProfile, FlowNode, NodeKind, SpawnPolicy};
+use crate::model::{AgentProfile, FlowNode, NodeKind, SpawnPolicy, clamp_position};
 use crate::theme::{self, Palette, icon};
 
 /// The size of a step's card.
@@ -43,6 +43,8 @@ pub struct State {
     pub edge: Option<(String, String)>,
     /// The step an arrow is being dragged from.
     pub connecting: Option<String>,
+    /// Where the canvas was drawn last frame.
+    pub area: Rect,
     menu: Menu,
 }
 
@@ -52,6 +54,7 @@ impl Default for State {
             view: Rect::ZERO,
             edge: None,
             connecting: None,
+            area: Rect::ZERO,
             menu: Menu::Background(Pos2::ZERO),
         }
     }
@@ -68,6 +71,8 @@ enum Menu {
 pub struct CanvasAction {
     /// The Mermaid text was copied to the clipboard.
     pub copied: bool,
+    /// An arrow was dropped on a step it cannot be connected to (it is already there).
+    pub refused: bool,
 }
 
 // ---- Pure functions --------------------------------------------------------
@@ -85,9 +90,15 @@ pub fn auto_layout(nodes: &[FlowNode]) -> BTreeMap<String, [f32; 2]> {
 }
 
 /// Gives every step without a position its automatic one, and forgets positions of steps that
-/// are gone.
+/// are gone or are not numbers. Far positions are clamped to `LAYOUT_LIMIT`.
 pub fn fill_missing(layout: &mut BTreeMap<String, [f32; 2]>, nodes: &[FlowNode]) {
-    layout.retain(|id, _| nodes.iter().any(|n| n.id == *id));
+    layout.retain(|id, at| match clamp_position(*at) {
+        Some(clamped) => {
+            *at = clamped;
+            nodes.iter().any(|n| n.id == *id)
+        }
+        None => false,
+    });
     if nodes.iter().any(|n| !layout.contains_key(&n.id)) {
         for (id, at) in auto_layout(nodes) {
             layout.entry(id).or_insert(at);
@@ -321,14 +332,79 @@ fn arrow(ui: &egui::Ui, c: &[Pos2; 4], stroke: Stroke, dashed: bool) {
 }
 
 /// What a card shows.
-struct CardView<'a> {
-    id: &'a str,
+struct CardView {
+    id: String,
     kind: String,
     spawn: Option<String>,
     agent: Option<String>,
     worst: Option<Severity>,
     issues: usize,
+    /// The issues of the step, one per line, for the hover text of the marker.
+    tip: String,
+    /// What assistive technology reads for the card.
+    label: String,
     selected: bool,
+    focused: bool,
+}
+
+fn card_view(
+    node: &NodeForm,
+    issues: &[FlowIssue],
+    agents: &[AgentProfile],
+    loc: Locale,
+) -> CardView {
+    let node = &node.node;
+    let mine: Vec<&FlowIssue> = issues
+        .iter()
+        .filter(|i| i.node_id.as_deref() == Some(&node.id))
+        .collect();
+    let worst = if mine.iter().any(|i| i.severity == Severity::Error) {
+        Some(Severity::Error)
+    } else {
+        mine.first().map(|i| i.severity)
+    };
+    let agent = (node.kind == NodeKind::Agent).then(|| {
+        match node
+            .profile_id
+            .as_ref()
+            .and_then(|p| agents.iter().find(|a| a.id == *p))
+        {
+            Some(a) if a.enabled => a.name.clone(),
+            Some(a) => loc.format("workflows.profile_disabled", &[("name", &a.name)]),
+            None if node.profile_id.is_some() => loc.text("workflows.agent_missing").to_owned(),
+            None => loc.text("common.none").to_owned(),
+        }
+    });
+    let kind = loc
+        .text(&format!("workflows.kind.{}", node.kind.key()))
+        .to_owned();
+    let spawn =
+        (node.spawn.policy != SpawnPolicy::Fixed || node.spawn.max_instances > 1).then(|| {
+            let key = format!("workflows.spawn.{}", node.spawn.policy.key());
+            format!("{} \u{d7}{}", loc.text(&key), node.spawn.max_instances)
+        });
+    let mut label = vec![node.id.clone(), kind.clone()];
+    label.extend(agent.clone());
+    if !mine.is_empty() {
+        let count = mine.len().to_string();
+        label.push(loc.format("workflows.canvas.issues", &[("count", &count)]));
+    }
+    CardView {
+        id: node.id.clone(),
+        kind,
+        spawn,
+        agent,
+        worst,
+        issues: mine.len(),
+        tip: mine
+            .iter()
+            .map(|i| issue_text(loc, i))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        label: label.join(", "),
+        selected: false,
+        focused: false,
+    }
 }
 
 /// Paints a card, and returns the rect of its issue marker.
@@ -341,6 +417,14 @@ fn draw_card(ui: &egui::Ui, p: &Palette, rect: Rect, v: &CardView) -> Rect {
         _ => Stroke::new(1.0, p.border_strong),
     };
     painter.rect(rect, 10.0, p.surface, border, StrokeKind::Inside);
+    if v.focused {
+        painter.rect_stroke(
+            rect.expand(3.0),
+            12.0,
+            Stroke::new(2.0, p.primary),
+            StrokeKind::Outside,
+        );
+    }
     let clip = painter.with_clip_rect(rect.shrink(2.0).intersect(painter.clip_rect()));
     let (left, top) = (rect.left() + 12.0, rect.top() + 8.0);
     let marker = Rect::from_min_size(
@@ -364,7 +448,7 @@ fn draw_card(ui: &egui::Ui, p: &Palette, rect: Rect, v: &CardView) -> Rect {
     clip.text(
         Pos2::new(left, top),
         Align2::LEFT_TOP,
-        v.id,
+        &v.id,
         FontId::new(15.0, theme::semibold_family()),
         p.text,
     );
@@ -465,6 +549,21 @@ fn apply(ed: &mut Editing, act: Act, out: &mut CanvasAction, ctx: &egui::Context
     }
 }
 
+/// Whether Delete, Backspace and Escape are for the canvas right now: the pointer is over it or
+/// one of its cards has the focus, and nothing else (a text field, a menu, a dialog) is using
+/// the keys.
+fn keys_are_the_canvases(
+    ctx: &egui::Context,
+    area: Rect,
+    card_focused: bool,
+    dialog: bool,
+) -> bool {
+    let over = ctx
+        .input(|i| i.pointer.latest_pos())
+        .is_some_and(|p| area.contains(p));
+    !dialog && !ctx.text_edit_focused() && !ctx.any_popup_open() && (over || card_focused)
+}
+
 /// Draws the toolbar and the canvas in the space that is left, and applies what the operator
 /// does there to `ed`.
 pub fn show_canvas(
@@ -485,8 +584,10 @@ pub fn show_canvas(
     }
 
     let pal = theme::palette(ui);
+    let area = ui.available_rect_before_wrap();
+    ed.canvas.area = area;
     ui.painter().rect(
-        ui.available_rect_before_wrap(),
+        area,
         theme::CARD_RADIUS as f32,
         pal.bg,
         Stroke::new(1.0, pal.border),
@@ -504,6 +605,8 @@ pub fn show_canvas(
     let mut view = ed.canvas.view;
     let centre = view.center();
     let mut to_scene = TSTransform::IDENTITY;
+    let mut card_focused = false;
+    let mut refused = false;
     let cycles = cycle_edges(issues);
     let Editing {
         form,
@@ -511,6 +614,11 @@ pub fn show_canvas(
         canvas,
         ..
     } = &mut *ed;
+    let mut views: Vec<CardView> = form
+        .nodes
+        .iter()
+        .map(|node| card_view(node, issues, agents, loc))
+        .collect();
     let scene = egui::Scene::new()
         .zoom_range(ZOOM)
         .drag_pan_buttons(egui::DragPanButtons::PRIMARY | egui::DragPanButtons::MIDDLE)
@@ -523,7 +631,7 @@ pub fn show_canvas(
             let pointer = ui.input(|i| i.pointer.latest_pos()).map(|at| to_scene * at);
 
             // Moving and selecting. Done first so the arrows follow a card that is dragged.
-            for node in &form.nodes {
+            for (node, shown) in form.nodes.iter().zip(&mut views) {
                 let id = &node.node.id;
                 let Some(at) = form.layout.get_mut(id) else {
                     continue;
@@ -534,14 +642,19 @@ pub fn show_canvas(
                     ui.scope_id().with(("card", id)),
                     Sense::click_and_drag(),
                 );
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::Button, true, &shown.label)
+                });
                 if response.drag_started() || response.clicked() {
                     *selected = Some(id.clone());
                     canvas.edge = None;
                 }
                 if response.dragged_by(egui::PointerButton::Primary) {
                     let delta = response.drag_delta();
-                    *at = [at[0] + delta.x, at[1] + delta.y];
+                    *at = clamp_position([at[0] + delta.x, at[1] + delta.y]).unwrap_or(*at);
                 }
+                shown.focused = response.has_focus();
+                card_focused |= shown.focused;
                 response.context_menu(|ui| {
                     if ui.button(loc.text("workflows.remove_step")).clicked() {
                         act = Some(Act::Remove(id.clone()));
@@ -582,56 +695,15 @@ pub fn show_canvas(
                 (Some(from), Some(at)) => drop_target(&cards, from, at, zoom).map(str::to_owned),
                 _ => None,
             };
-            for node in &form.nodes {
-                let id = node.node.id.as_str();
+            for shown in &mut views {
+                let id = shown.id.clone();
+                let id = id.as_str();
                 let Some(rect) = card(id) else { continue };
-                let mine: Vec<&FlowIssue> = issues
-                    .iter()
-                    .filter(|i| i.node_id.as_deref() == Some(id))
-                    .collect();
-                let worst = if mine.iter().any(|i| i.severity == Severity::Error) {
-                    Some(Severity::Error)
-                } else {
-                    mine.first().map(|i| i.severity)
-                };
-                let spawn = &node.node.spawn;
-                let agent = (node.node.kind == NodeKind::Agent).then(|| {
-                    match node
-                        .node
-                        .profile_id
-                        .as_ref()
-                        .and_then(|p| agents.iter().find(|a| a.id == *p))
-                    {
-                        Some(a) if a.enabled => a.name.clone(),
-                        Some(a) => loc.format("workflows.profile_disabled", &[("name", &a.name)]),
-                        None if node.node.profile_id.is_some() => {
-                            loc.text("workflows.agent_missing").to_owned()
-                        }
-                        None => loc.text("common.none").to_owned(),
-                    }
-                });
-                let kind = loc
-                    .text(&format!("workflows.kind.{}", node.node.kind.key()))
-                    .to_owned();
-                let shown = CardView {
-                    id,
-                    kind,
-                    spawn: (spawn.policy != SpawnPolicy::Fixed || spawn.max_instances > 1).then(
-                        || {
-                            let key = format!("workflows.spawn.{}", spawn.policy.key());
-                            format!("{} \u{d7}{}", loc.text(&key), spawn.max_instances)
-                        },
-                    ),
-                    agent,
-                    worst,
-                    issues: mine.len(),
-                    selected: selected.as_deref() == Some(id),
-                };
-                let marker = draw_card(ui, &pal, rect, &shown);
-                if !mine.is_empty() {
-                    let text: Vec<String> = mine.iter().map(|i| issue_text(loc, i)).collect();
+                shown.selected = selected.as_deref() == Some(id);
+                let marker = draw_card(ui, &pal, rect, shown);
+                if shown.issues > 0 {
                     ui.interact(marker, ui.scope_id().with(("issues", id)), Sense::hover())
-                        .on_hover_text(text.join("\n"));
+                        .on_hover_text(&shown.tip);
                 }
                 let (out_at, in_at) = (port_pos(rect, true), port_pos(rect, false));
                 let grab = ui
@@ -641,6 +713,13 @@ pub fn show_canvas(
                         Sense::drag(),
                     )
                     .on_hover_cursor(egui::CursorIcon::Crosshair);
+                grab.widget_info(|| {
+                    egui::WidgetInfo::labeled(
+                        egui::Role::Button,
+                        true,
+                        loc.format("workflows.canvas.port_out", &[("id", id)]),
+                    )
+                });
                 if grab.drag_started() {
                     canvas.connecting = Some(id.to_owned());
                 }
@@ -659,56 +738,52 @@ pub fn show_canvas(
                 );
             }
 
-            // An arrow being dragged out of a port.
-            let mut connect = None;
-            if let (Some(from), Some(at)) = (canvas.connecting.clone(), pointer)
-                && let Some(source) = card(&from)
-            {
-                let end = snap
-                    .as_deref()
-                    .and_then(card)
-                    .map_or(at, |r| port_pos(r, false));
-                arrow(
-                    ui,
-                    &curve(port_pos(source, true), end),
-                    Stroke::new(2.0, pal.primary),
-                    false,
-                );
-                if !ui.input(|i| i.pointer.primary_down()) {
-                    connect = snap.map(|to| (from, to));
-                    canvas.connecting = None;
+            // An arrow being dragged out of a port ends as soon as the button is up, wherever
+            // the pointer is.
+            if let Some(from) = canvas.connecting.clone() {
+                if let (Some(at), Some(source)) = (pointer, card(&from)) {
+                    let end = snap
+                        .as_deref()
+                        .and_then(card)
+                        .map_or(at, |r| port_pos(r, false));
+                    arrow(
+                        ui,
+                        &curve(port_pos(source, true), end),
+                        Stroke::new(2.0, pal.primary),
+                        false,
+                    );
                 }
-            }
-            if let Some((from, to)) = connect {
-                form.connect(&from, &to);
-            }
-            if ui.input(|i| i.key_pressed(Key::Escape)) && canvas.connecting.take().is_none() {
-                *selected = None;
-                canvas.edge = None;
+                if !ui.input(|i| i.pointer.primary_down()) {
+                    canvas.connecting = None;
+                    if let Some(to) = snap {
+                        refused = !form.connect(&from, &to);
+                    }
+                }
             }
         });
     ed.canvas.view = view;
+    out.refused = refused;
 
     // The background: a click selects an arrow or clears the selection, a right click opens a
     // menu for what is under it.
     let zoom = 1.0 / to_scene.scaling;
     let background = scene.response;
-    let arrows = edges(&ed.form, &cards);
     let at = ui.input(|i| i.pointer.latest_pos()).map(|p| to_scene * p);
-    let under = at.and_then(|p| {
-        arrows
-            .iter()
+    let under = || {
+        let p = at?;
+        edges(&ed.form, &cards)
+            .into_iter()
             .find(|(_, _, a, b)| edge_hit(*a, *b, p, zoom))
-            .map(|(f, t, _, _)| (f.clone(), t.clone()))
-    });
+            .map(|(f, t, _, _)| (f, t))
+    };
     if background.clicked() {
+        ed.canvas.edge = under();
         ed.selected = None;
-        ed.canvas.edge = under.clone();
     }
     if background.secondary_clicked() {
-        ed.canvas.menu = match (&under, at) {
-            (Some((f, t)), _) => Menu::Edge(f.clone(), t.clone()),
-            (None, at) => Menu::Background(at.unwrap_or(ed.canvas.view.center())),
+        ed.canvas.menu = match under() {
+            Some((f, t)) => Menu::Edge(f, t),
+            None => Menu::Background(at.unwrap_or(ed.canvas.view.center())),
         };
     }
     background.context_menu(|ui| match &ed.canvas.menu {
@@ -730,15 +805,18 @@ pub fn show_canvas(
             }
         }
     });
-    if !ui.ctx().egui_wants_keyboard_input()
-        && !ed.confirm_leave
-        && ui.input(|i| i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace))
-    {
-        act = match (&ed.canvas.edge, &ed.selected) {
-            (Some((from, to)), _) => Some(Act::Disconnect(from.clone(), to.clone())),
-            (None, Some(id)) => Some(Act::Remove(id.clone())),
-            _ => None,
-        };
+    if keys_are_the_canvases(ui.ctx(), area, card_focused, ed.confirm_leave) {
+        if ui.input(|i| i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace)) {
+            act = match (&ed.canvas.edge, &ed.selected) {
+                (Some((from, to)), _) => Some(Act::Disconnect(from.clone(), to.clone())),
+                (None, Some(id)) => Some(Act::Remove(id.clone())),
+                _ => None,
+            };
+        }
+        if ui.input(|i| i.key_pressed(Key::Escape)) && ed.canvas.connecting.take().is_none() {
+            ed.selected = None;
+            ed.canvas.edge = None;
+        }
     }
     if let Some(act) = act.take() {
         apply(ed, act, &mut out, ui.ctx());
@@ -907,5 +985,78 @@ mod tests {
             \x20   n1 --> n2\n\
             \x20   n2 -.->|rework \u{d7}3| n0\n";
         assert_eq!(text, expected);
+    }
+    #[test]
+    fn reach_scales_with_the_zoom_at_both_extremes() {
+        let card = |x: f32| Rect::from_min_size(Pos2::new(x, 0.0), CARD);
+        let cards = vec![("a".to_owned(), card(0.0)), ("b".to_owned(), card(1000.0))];
+        let port_b = port_pos(cards[1].1, false);
+        // Zoomed far out, 90 points on the canvas are a few on the screen: still a snap.
+        assert_eq!(
+            drop_target(&cards, "a", port_b + Vec2::new(-90.0, 0.0), *ZOOM.start()),
+            Some("b")
+        );
+        assert_eq!(
+            drop_target(&cards, "a", port_b + Vec2::new(-100.0, 0.0), *ZOOM.start()),
+            None
+        );
+        // Zoomed all the way in, the reach is 16 points.
+        assert_eq!(
+            drop_target(&cards, "a", port_b + Vec2::new(-15.0, 0.0), *ZOOM.end()),
+            Some("b")
+        );
+        assert_eq!(
+            drop_target(&cards, "a", port_b + Vec2::new(-20.0, 0.0), *ZOOM.end()),
+            None
+        );
+
+        let (from, to) = (Pos2::new(0.0, 0.0), Pos2::new(200.0, 0.0));
+        let middle = sample(&curve(from, to), 2)[1];
+        assert!(edge_hit(
+            from,
+            to,
+            middle + Vec2::new(0.0, 20.0),
+            *ZOOM.start()
+        ));
+        assert!(!edge_hit(
+            from,
+            to,
+            middle + Vec2::new(0.0, 30.0),
+            *ZOOM.start()
+        ));
+        assert!(edge_hit(
+            from,
+            to,
+            middle + Vec2::new(0.0, 3.0),
+            *ZOOM.end()
+        ));
+        assert!(!edge_hit(
+            from,
+            to,
+            middle + Vec2::new(0.0, 6.0),
+            *ZOOM.end()
+        ));
+    }
+
+    #[test]
+    fn positions_that_are_far_or_not_numbers_are_made_safe() {
+        let nodes = [node("a", &[]), node("b", &["a"]), node("c", &["b"])];
+        let mut layout = BTreeMap::from([
+            ("a".to_owned(), [1e38, -1e38]),
+            ("b".to_owned(), [f32::NAN, 0.0]),
+            ("c".to_owned(), [f32::NEG_INFINITY, 5.0]),
+        ]);
+        fill_missing(&mut layout, &nodes);
+        let limit = crate::model::LAYOUT_LIMIT;
+        assert_eq!(layout["a"], [limit, -limit]);
+        assert_eq!(layout["b"], [COLUMN, 0.0], "a broken one is laid out again");
+        assert_eq!(layout["c"], [2.0 * COLUMN, 0.0]);
+        let cards = card_rects(&FlowForm {
+            layout,
+            ..form(&nodes, vec![])
+        });
+        let all = bounds(&cards);
+        assert!(all.is_finite() && all.width() > 0.0);
+        assert!(bounds(&[]).is_finite());
     }
 }
