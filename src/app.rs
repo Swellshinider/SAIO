@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use eframe::egui::{self, RichText};
+use eframe::egui::{self, PanelState, RichText};
 
 use crate::i18n::Locale;
 use crate::project::{self, Registry, Workspace};
@@ -22,7 +22,11 @@ pub type BackendFactory = Box<dyn Fn(&Path) -> Arc<dyn Backend>>;
 const LIVE_REPAINT: Duration = Duration::from_millis(500);
 const STARTING_REPAINT: Duration = Duration::from_millis(100);
 
-const SIDEBAR_WIDTH: f32 = 248.0;
+/// The open sidebar: its width until the operator drags it, and how far they may drag it.
+/// Dragged below the rail's width it folds to the icon rail, which has a fixed width.
+const SIDEBAR_DEFAULT: f32 = 248.0;
+const SIDEBAR_RANGE: std::ops::RangeInclusive<f32> = 200.0..=420.0;
+const RAIL_WIDTH: f32 = 64.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
@@ -99,6 +103,8 @@ pub struct App {
     stopped: Option<Arc<AtomicBool>>,
     /// The tab drawn last, to tell when one is entered.
     drawn: Option<Tab>,
+    /// The sidebar is open, not folded to its icon rail.
+    sidebar_open: bool,
 }
 
 impl App {
@@ -109,6 +115,7 @@ impl App {
         registry: Registry,
         backend: BackendFactory,
     ) -> Self {
+        let sidebar_open = !registry.sidebar_collapsed;
         let mut app = Self {
             root,
             runner: None,
@@ -127,6 +134,7 @@ impl App {
             wired: false,
             stopped: None,
             drawn: None,
+            sidebar_open,
         };
         if let Some(workspace) = workspace {
             app.open(workspace);
@@ -317,22 +325,52 @@ impl App {
         });
     }
 
+    /// Switches the language and remembers the choice.
+    fn set_locale(&mut self, locale: Locale) {
+        self.locale = locale;
+        self.registry.locale = Some(locale.code().to_owned());
+        self.registry.save();
+    }
+
     /// The language menu, shared by the sidebar and the setup bar.
     fn language_menu(&mut self, ui: &mut egui::Ui) {
         let before = self.locale;
+        let mut chosen = before;
         egui::ComboBox::from_id_salt("language")
-            .selected_text(theme::labeled(theme::icon::GLOBE, self.locale.label()))
+            .selected_text(theme::labeled(theme::icon::GLOBE, before.label()))
             .width(ui.available_width() - 24.0)
             .show_ui(ui, |ui| {
                 for locale in Locale::ALL {
-                    ui.selectable_value(&mut self.locale, locale, locale.label());
+                    ui.selectable_value(&mut chosen, locale, locale.label());
                 }
             })
             .response
             .on_hover_text(before.text("header.language"));
-        if self.locale != before {
-            self.registry.locale = Some(self.locale.code().to_owned());
-            self.registry.save();
+        if chosen != before {
+            self.set_locale(chosen);
+        }
+    }
+
+    /// The language menu of the icon rail: a globe that lists the languages.
+    fn language_button(&mut self, ui: &mut egui::Ui) {
+        let label = self.locale.text("header.language");
+        let mut chosen = self.locale;
+        let menu = ui.menu_button(theme::icon::GLOBE, |ui| {
+            for locale in Locale::ALL {
+                if ui
+                    .selectable_label(locale == chosen, locale.label())
+                    .clicked()
+                {
+                    chosen = locale;
+                    ui.close();
+                }
+            }
+        });
+        menu.response
+            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+        menu.response.on_hover_text(label);
+        if chosen != self.locale {
+            self.set_locale(chosen);
         }
     }
 
@@ -348,10 +386,27 @@ impl App {
         });
     }
 
-    /// The project, its screens and the language, down the left edge.
-    fn sidebar(&mut self, ui: &mut egui::Ui) {
+    /// The project, its screens and the language, down the left edge. `expanded` is the open
+    /// sidebar, else the icon rail. Returns whether the operator asked to fold or open it.
+    fn sidebar(&mut self, ui: &mut egui::Ui, expanded: bool) -> bool {
+        use theme::icon;
         let p = theme::palette(ui);
-        if let Mode::Project(ws) = &self.mode {
+        let (toggle_icon, toggle_label) = if expanded {
+            (icon::CARET_DOUBLE_LEFT, self.locale.text("nav.collapse"))
+        } else {
+            (icon::CARET_DOUBLE_RIGHT, self.locale.text("nav.expand"))
+        };
+        let toggled = if expanded {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                theme::icon_button(ui, toggle_icon, toggle_label, true).clicked()
+            })
+            .inner
+        } else {
+            ui.vertical_centered(|ui| theme::icon_button(ui, toggle_icon, toggle_label, true))
+                .inner
+                .clicked()
+        };
+        if let (true, Mode::Project(ws)) = (expanded, &self.mode) {
             ui.add(egui::Label::new(theme::semibold(&ws.info.name, 18.0)).truncate());
             ui.add(
                 egui::Label::new(RichText::new(&ws.info.path).small().color(p.muted)).truncate(),
@@ -366,12 +421,11 @@ impl App {
         let mut go = |ui: &mut egui::Ui, tab, settings_tab, icon, label, live| {
             let selected =
                 self.tab == tab && (tab != Tab::Settings || self.settings_tab == settings_tab);
-            if theme::nav_item(ui, icon, label, selected, live).clicked() {
+            if theme::nav_item(ui, icon, label, selected, live, !expanded).clicked() {
                 self.tab = tab;
                 self.settings_tab = settings_tab;
             }
         };
-        use theme::icon;
         go(
             ui,
             Tab::Tasks,
@@ -382,8 +436,13 @@ impl App {
         );
         go(ui, Tab::Runs, SettingsTab::Agents, icon::PLAY, runs, live);
         ui.add_space(18.0);
-        ui.label(theme::muted(ui, self.locale.text("nav.settings")).small());
-        ui.add_space(4.0);
+        if expanded {
+            ui.label(theme::muted(ui, self.locale.text("nav.settings")).small());
+            ui.add_space(4.0);
+        } else {
+            // The caption is gone, and its room stays so the items do not jump.
+            ui.add_space(ui.text_style_height(&egui::TextStyle::Small) + 4.0);
+        }
         for (tab, key, glyph) in [
             (SettingsTab::Agents, "settings.agents", icon::ROBOT),
             (
@@ -400,9 +459,35 @@ impl App {
         ] {
             go(ui, Tab::Settings, tab, glyph, self.locale.text(key), false);
         }
-        ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-            self.language_menu(ui);
-        });
+        if expanded {
+            ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+                self.language_menu(ui);
+            });
+        } else {
+            ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
+                self.language_button(ui);
+            });
+        }
+        toggled
+    }
+
+    /// Keeps the sidebar layout across runs: folded or open when that changes, and the width
+    /// once a drag has ended. egui stores a panel's size only when it is settled, not while it
+    /// is dragged or sliding, so one save follows each change, never one per frame.
+    fn remember_sidebar(&mut self, ctx: &egui::Context, nav: egui::Id) {
+        let mut changed = self.registry.sidebar_collapsed == self.sidebar_open;
+        self.registry.sidebar_collapsed = !self.sidebar_open;
+        if let Some(state) = PanelState::load(ctx, nav) {
+            let width = state.size().x;
+            let stored = self.registry.sidebar_width.unwrap_or(SIDEBAR_DEFAULT);
+            if (width - stored).abs() >= 1.0 && SIDEBAR_RANGE.contains(&width) {
+                self.registry.sidebar_width = Some(width);
+                changed = true;
+            }
+        }
+        if changed {
+            self.registry.save();
+        }
     }
 
     fn body(&mut self, ui: &mut egui::Ui) {
@@ -487,20 +572,31 @@ impl App {
                 )
                 .show(ui, |ui| self.setup_bar(ui));
         } else {
-            egui::Panel::left("nav")
+            let frame = egui::Frame::new()
+                .fill(p.sidebar)
+                .inner_margin(egui::Margin::symmetric(14, 20));
+            let rail = egui::Panel::left("nav-rail")
                 .resizable(false)
-                .exact_size(SIDEBAR_WIDTH)
-                .frame(
-                    egui::Frame::new()
-                        .fill(p.sidebar)
-                        .inner_margin(egui::Margin::symmetric(14, 20)),
-                )
-                .show(ui, |ui| self.sidebar(ui));
+                .exact_size(RAIL_WIDTH)
+                .frame(frame);
+            let nav = egui::Panel::left("nav")
+                .resizable(true)
+                .default_size(self.registry.sidebar_width.unwrap_or(SIDEBAR_DEFAULT))
+                .size_range(SIDEBAR_RANGE)
+                .frame(frame);
+            let nav_id = ui.scope_id().with("nav");
+            let mut open = self.sidebar_open;
+            let toggled = egui::Panel::show_switched(ui, &mut open, rail, nav, |ui, expanded| {
+                self.sidebar(ui, expanded)
+            })
+            .inner;
+            self.sidebar_open = open != toggled;
+            self.remember_sidebar(ui.ctx(), nav_id);
         }
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::central_panel(ui.style())
-                    .inner_margin(egui::Margin::symmetric(32, 28)),
+                    .inner_margin(egui::Margin::symmetric(24, 20)),
             )
             .show(ui, |ui| self.body(ui));
         self.close_dialog(ui.ctx());
@@ -665,11 +761,74 @@ mod tests {
                     (Tab::Settings, SettingsTab::Policies),
                 ] {
                     (app.tab, app.settings_tab) = (tab, settings_tab);
-                    run_frames(&mut app, &ctx, 2);
+                    // An animated swap of the sidebar takes more than one frame.
+                    for open in [true, false] {
+                        app.sidebar_open = open;
+                        run_frames(&mut app, &ctx, 3);
+                    }
                 }
             }
         }
         assert!(app.toasts.is_empty());
+    }
+
+    /// The outer width of the open sidebar and of the icon rail, as egui last stored them.
+    fn panel_widths(app: &mut App, ctx: &egui::Context) -> (Option<f32>, Option<f32>) {
+        let mut ids = None;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1200.0, 800.0),
+            )),
+            ..Default::default()
+        };
+        let _ = ctx.run_ui(input, |ui| {
+            app.frame(ui);
+            ids = Some((ui.scope_id().with("nav"), ui.scope_id().with("nav-rail")));
+        });
+        let (nav, rail) = ids.unwrap();
+        let width = |id| PanelState::load(ctx, id).map(|state| state.size().x);
+        (width(nav), width(rail))
+    }
+
+    #[test]
+    fn the_sidebar_starts_at_its_stored_width_and_does_not_drift() {
+        let fake = Scripted::shared();
+        let (_dir, mut app, ..) = app_on("sidebar-width", &fake);
+        app.registry.sidebar_width = Some(320.0);
+        let ctx = context();
+        run_frames(&mut app, &ctx, 3);
+        let (nav, _) = panel_widths(&mut app, &ctx);
+        assert_eq!(nav, Some(320.0));
+        assert_eq!(app.registry.sidebar_width, Some(320.0), "nothing to save");
+
+        // Without a stored width it is the default, and that is not stored either.
+        let (_other, mut second, ..) = app_on("sidebar-default", &fake);
+        let ctx = context();
+        run_frames(&mut second, &ctx, 3);
+        assert_eq!(panel_widths(&mut second, &ctx).0, Some(SIDEBAR_DEFAULT));
+        assert_eq!(second.registry.sidebar_width, None);
+    }
+
+    #[test]
+    fn a_collapsed_sidebar_is_the_rail_and_the_choice_is_remembered() {
+        let fake = Scripted::shared();
+        let (_dir, mut app, ..) = app_on("sidebar-rail", &fake);
+        app.registry.sidebar_collapsed = true;
+        app.sidebar_open = false;
+        let ctx = context();
+        run_frames(&mut app, &ctx, 3);
+        assert_eq!(panel_widths(&mut app, &ctx).1, Some(RAIL_WIDTH));
+        assert!(app.registry.sidebar_collapsed);
+
+        app.sidebar_open = true;
+        run_frames(&mut app, &ctx, 30);
+        assert!(!app.registry.sidebar_collapsed);
+        assert_eq!(panel_widths(&mut app, &ctx).0, Some(SIDEBAR_DEFAULT));
+
+        app.sidebar_open = false;
+        run_frames(&mut app, &ctx, 30);
+        assert!(app.registry.sidebar_collapsed);
     }
 
     #[test]

@@ -32,7 +32,8 @@ See the [local development guide](docs/development.md) to run it without install
 ### Uninstallation
 
 Run `cargo uninstall saio`. A project's data lives in its `.saio/` folder. Delete that folder to
-remove it. SAIO also keeps a small per-user file with your recent projects and language.
+remove it. SAIO also keeps a small per-user file with your recent
+projects, language and sidebar layout.
 
 ## Usage
 

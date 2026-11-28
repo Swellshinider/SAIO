@@ -2,6 +2,8 @@
   "app.window_title": "{name} · SAIO",
   "nav.tasks": "Tasks",
   "nav.settings": "Settings",
+  "nav.collapse": "Collapse sidebar",
+  "nav.expand": "Expand sidebar",
   "settings.agents": "Agents",
   "settings.workflows": "Workflows",
   "settings.providers": "Providers",

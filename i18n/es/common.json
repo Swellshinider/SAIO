@@ -2,6 +2,8 @@
   "app.window_title": "{name} · SAIO",
   "nav.tasks": "Tareas",
   "nav.settings": "Configuración",
+  "nav.collapse": "Contraer barra lateral",
+  "nav.expand": "Expandir barra lateral",
   "settings.agents": "Agentes",
   "settings.workflows": "Flujos",
   "settings.providers": "Proveedores",

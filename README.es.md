@@ -35,7 +35,7 @@ Consulta la [guía de desarrollo local](docs/development.md) para ejecutarlo sin
 
 Ejecuta `cargo uninstall saio`. Los datos de un proyecto están en su carpeta `.saio/`. Elimina
 esa carpeta para borrarlos. SAIO también guarda un pequeño archivo por usuario con tus proyectos
-recientes y el idioma.
+recientes, el idioma y el diseño de la barra lateral.
 
 ## Uso
 

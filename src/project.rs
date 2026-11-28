@@ -298,11 +298,18 @@ pub struct Recent {
     pub last_opened: String,
 }
 
-/// Per-user state kept outside any project: recent projects and the language.
+/// Per-user state kept outside any project: recent projects, the language and the sidebar
+/// layout.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct Registry {
     pub locale: Option<String>,
     pub projects: Vec<Recent>,
+    /// The sidebar is folded to its icon rail.
+    #[serde(default)]
+    pub sidebar_collapsed: bool,
+    /// Width of the open sidebar, in points. `None` until the operator drags it.
+    #[serde(default)]
+    pub sidebar_width: Option<f32>,
     /// Where `save` writes. Only `load` sets it, so a default registry never touches the disk.
     #[serde(skip)]
     file: Option<PathBuf>,
@@ -724,9 +731,19 @@ pub(crate) mod tests {
         );
 
         registry.locale = Some("pt-BR".into());
+        registry.sidebar_collapsed = true;
+        registry.sidebar_width = Some(312.5);
         let file = config.0.join("nested").join("recent.json");
         registry.save_to(&file).unwrap();
         assert_eq!(Registry::load_from(&file), registry);
+
+        // A file from before the sidebar layout was kept still loads, with the defaults.
+        let old = config.0.join("old.json");
+        fs::write(&old, r#"{"locale":"es","projects":[]}"#).unwrap();
+        let old = Registry::load_from(&old);
+        assert_eq!(old.locale.as_deref(), Some("es"));
+        assert!(!old.sidebar_collapsed);
+        assert_eq!(old.sidebar_width, None);
 
         let others = registry.others(&a.0);
         assert_eq!(others.len(), 1);
