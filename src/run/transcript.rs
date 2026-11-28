@@ -79,7 +79,7 @@ pub fn parse(lines: &[String]) -> Vec<Entry> {
             match kind {
                 "text" => {
                     let text = event["text"].as_str().unwrap_or("");
-                    if event["cut"] == true && text.starts_with('{') {
+                    if event["cut"] == true && text.starts_with(r#"{"type":""#) {
                         // Half an event: never shown as text, and a tool it answers is done.
                         finish_cut(text, &mut out, &tools);
                         if !matches!(out.last(), Some(Entry::Cut)) {
@@ -147,16 +147,51 @@ pub fn parse(lines: &[String]) -> Vec<Entry> {
     out
 }
 
-/// A tool whose result was in a cut event is done, though its output is lost.
+/// Where `"key"` is a key in raw JSON text: its place and what follows its colon. A string
+/// value in the text has its quotes escaped, so a key cannot be spoofed from inside one.
+fn keys<'a>(text: &'a str, key: &str) -> Vec<(usize, &'a str)> {
+    let pattern = format!("\"{key}\"");
+    text.match_indices(&pattern)
+        .filter_map(|(at, _)| {
+            let rest = text[at + pattern.len()..].trim_start();
+            Some((at, rest.strip_prefix(':')?.trim_start()))
+        })
+        .collect()
+}
+
+/// A tool whose result was in a cut event is done, or failed when the part of the event that is
+/// left says so. Its output is lost. Claude names the tool in `tool_use_id`, and Codex in the
+/// `id` of an `item.completed`.
 fn finish_cut(text: &str, out: &mut [Entry], tools: &HashMap<String, usize>) {
-    const KEY: &str = "\"tool_use_id\":\"";
-    for part in text.split(KEY).skip(1) {
-        let id = part.split('"').next().unwrap_or("");
+    let mut close = |id: &str, failed: bool| {
         if let Some(Entry::Tool(tool)) = tools.get(id).and_then(|i| out.get_mut(*i))
             && tool.state == ToolState::Running
         {
-            tool.state = ToolState::Done;
+            tool.state = if failed {
+                ToolState::Failed
+            } else {
+                ToolState::Done
+            };
         }
+    };
+    let id_of = |rest: &str| {
+        rest.strip_prefix('"')
+            .and_then(|r| r.split('"').next())
+            .unwrap_or("")
+            .to_owned()
+    };
+    let results = keys(text, "tool_use_id");
+    for (n, (at, rest)) in results.iter().enumerate() {
+        let end = results.get(n + 1).map_or(text.len(), |(next, _)| *next);
+        let failed = keys(&text[*at..end], "is_error")
+            .iter()
+            .any(|(_, value)| value.starts_with("true"));
+        close(&id_of(rest), failed);
+    }
+    if text.starts_with(r#"{"type":"item.completed""#)
+        && let Some((_, rest)) = keys(text, "id").first()
+    {
+        close(&id_of(rest), false);
     }
 }
 
@@ -515,6 +550,57 @@ mod tests {
             r#"{"type":"item.completed","item":{"id":"m","type":"mcp_tool_call","server":"s","tool":"t","arguments":{},"result":{"content":[{"type":"text","text":"hi"}]},"status":"completed"}}"#,
         ]);
         assert_eq!(tool(&entries[0]).output.as_deref(), Some("hi"));
+    }
+
+    fn cut_line(text: &str) -> String {
+        serde_json::json!({"saio": "text", "cut": true, "text": text}).to_string()
+    }
+
+    #[test]
+    fn a_cut_result_that_says_it_failed_fails_the_tool_and_spacing_does_not_matter() {
+        let line = cut_line(
+            r#"{"type":"user","message":{"content":[{"tool_use_id" : "toolu_01X","type":"tool_result","is_error": true,"content":"no"#,
+        );
+        let entries = parse_all(&[USE, &line]);
+        assert_eq!(tool(&entries[0]).state, ToolState::Failed);
+    }
+
+    #[test]
+    fn a_tool_id_inside_a_string_does_not_close_another_tool() {
+        // The id is in the escaped content of the result of another tool, never a key.
+        let line = cut_line(
+            r#"{"type":"user","message":{"content":[{"tool_use_id":"other","type":"tool_result","content":"\"tool_use_id\":\"toolu_01X\" and \"is_error\":true"#,
+        );
+        let entries = parse_all(&[USE, &line]);
+        assert_eq!(tool(&entries[0]).state, ToolState::Running);
+        assert_eq!(entries[1], Entry::Cut);
+    }
+
+    #[test]
+    fn a_cut_codex_item_finishes_its_tool() {
+        let started = r#"{"type":"item.started","item":{"id":"i1","type":"command_execution","command":"ls","status":"in_progress"}}"#;
+        let line = cut_line(
+            r#"{"type":"item.completed","item":{"id":"i1","type":"command_execution","command":"ls","aggregated_output":"abc"#,
+        );
+        let entries = parse_all(&[started, &line]);
+        assert_eq!(tool(&entries[0]).state, ToolState::Done);
+        assert_eq!(entries[1], Entry::Cut);
+    }
+
+    #[test]
+    fn a_cut_line_that_is_not_an_event_stays_text() {
+        let entries = parse_all(&[&cut_line("{\n    field: 1,\n    other: \"x\"")]);
+        assert!(matches!(&entries[0], Entry::Raw(t) if t.contains("field: 1")));
+    }
+
+    #[test]
+    fn an_mcp_result_without_text_blocks_still_shows_something() {
+        let entries = parse_all(&[
+            r#"{"type":"item.completed","item":{"id":"a","type":"mcp_tool_call","server":"s","tool":"t","result":{"content":[{"type":"image","data":"zz"}]},"status":"completed"}}"#,
+            r#"{"type":"item.completed","item":{"id":"b","type":"mcp_tool_call","server":"s","tool":"t","result":"plain","status":"completed"}}"#,
+        ]);
+        assert!(tool(&entries[0]).output.as_ref().unwrap().contains("image"));
+        assert_eq!(tool(&entries[1]).output.as_deref(), Some("plain"));
     }
 
     #[test]

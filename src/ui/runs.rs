@@ -1001,50 +1001,34 @@ fn header(
     theme::card(ui).show(ui, |ui| {
         ui.set_width(ui.available_width());
         let asking = state.confirm_cancel && can_cancel(run);
-        // The buttons are laid out first, from the right, so a long title cannot push them away.
-        ui.horizontal(|ui| {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if asking {
-                    if ui
-                        .add(theme::secondary_button(cx.t("runs.action.keep")))
-                        .clicked()
-                    {
-                        *act = Some(Act::KeepRun);
-                    }
-                    let confirm = theme::danger_button(ui, cx.t("runs.action.cancel_confirm"));
-                    if ui.add(confirm).clicked() {
-                        *act = Some(Act::Send(Command::Cancel(run.id.clone())));
-                    }
-                } else if can_cancel(run) {
-                    if ui
-                        .add(theme::danger_button(ui, cx.t("runs.action.cancel")))
-                        .clicked()
-                    {
-                        *act = Some(Act::AskCancel);
-                    }
-                    if run.status == RunStatus::Interrupted {
-                        let resume = ui.add_enabled(
-                            can_resume(run, other_active),
-                            theme::primary_button(ui, cx.t("runs.action.resume")),
-                        );
-                        if resume.clicked() {
-                            *act = Some(Act::Send(Command::Resume(run.id.clone())));
-                        }
-                        if other_active {
-                            resume.on_disabled_hover_text(cx.t("runs.start.busy"));
-                        }
-                    }
-                }
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    let status = lookup(cx.locale, "runs.status", status_key(run.status));
-                    theme::badge(ui, run_tone(run.status), &status);
-                    let title = theme::semibold(run.task.title.clone(), 15.0);
-                    ui.add(egui::Label::new(title).truncate())
-                        .on_hover_text(&run.task.title);
-                    ui.add(egui::Label::new(theme::muted(ui, &run.flow.name)).truncate());
+        // A label that is cut short shows its full text on hover by itself.
+        let identity = |ui: &mut egui::Ui| {
+            let status = lookup(cx.locale, "runs.status", status_key(run.status));
+            theme::badge(ui, run_tone(run.status), &status);
+            let title = theme::semibold(run.task.title.clone(), 15.0);
+            ui.add(egui::Label::new(title).truncate());
+            ui.add(egui::Label::new(theme::muted(ui, &run.flow.name)).truncate());
+        };
+        if ui.available_width() < NARROW_HEADER {
+            // No room for the buttons beside the title: they go on a row of their own.
+            ui.horizontal(identity);
+            if can_cancel(run) {
+                ui.horizontal(|ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        header_buttons(ui, cx, run, other_active, asking, act);
+                    })
                 });
-            })
-        });
+            }
+        } else {
+            // The buttons are laid out first, from the right, so a long title cannot push them
+            // away.
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    header_buttons(ui, cx, run, other_active, asking, act);
+                    ui.with_layout(Layout::left_to_right(Align::Center), identity);
+                })
+            });
+        }
         if let Some(cause) = &run.cause {
             let text = cx.locale.format(
                 "runs.meta.cause",
@@ -1053,27 +1037,71 @@ fn header(
             theme::notice(ui, Tone::Danger, &text);
         }
         let mut meta = vec![format!(
-            "{} {}",
+            "{}: {}",
             cx.t("runs.meta.started"),
             minute(&run.created_at)
         )];
         if let Some(at) = &run.finished_at {
-            meta.push(format!("{} {}", cx.t("runs.meta.finished"), minute(at)));
+            meta.push(format!("{}: {}", cx.t("runs.meta.finished"), minute(at)));
         }
         if !run.branch.is_empty() {
-            meta.push(format!("{} {}", cx.t("runs.meta.branch"), run.branch));
+            meta.push(format!("{}: {}", cx.t("runs.meta.branch"), run.branch));
         }
         if !run.base_commit.is_empty() {
             let base: String = run.base_commit.chars().take(10).collect();
-            meta.push(format!("{} {base}", cx.t("runs.meta.base")));
+            meta.push(format!("{}: {base}", cx.t("runs.meta.base")));
         }
-        let meta = meta.join(" · ");
-        ui.add(egui::Label::new(theme::muted(ui, &meta)).truncate())
-            .on_hover_text(&meta);
+        // It wraps, so the branch and the base commit are always there to read.
+        ui.add(egui::Label::new(theme::muted(ui, meta.join(" · "))).wrap());
         if asking {
             theme::notice(ui, Tone::Danger, cx.t("runs.cancel.confirm"));
         }
     });
+}
+
+/// Under this width the header's buttons do not fit beside the title and go below it.
+const NARROW_HEADER: f32 = 520.0;
+
+/// The header's buttons, added from the right: Cancel and Resume, or the two that confirm.
+fn header_buttons(
+    ui: &mut egui::Ui,
+    cx: &Ctx,
+    run: &Run,
+    other_active: bool,
+    asking: bool,
+    act: &mut Option<Act>,
+) {
+    if asking {
+        if ui
+            .add(theme::secondary_button(cx.t("runs.action.keep")))
+            .clicked()
+        {
+            *act = Some(Act::KeepRun);
+        }
+        let confirm = theme::danger_button(ui, cx.t("runs.action.cancel_confirm"));
+        if ui.add(confirm).clicked() {
+            *act = Some(Act::Send(Command::Cancel(run.id.clone())));
+        }
+    } else if can_cancel(run) {
+        if ui
+            .add(theme::danger_button(ui, cx.t("runs.action.cancel")))
+            .clicked()
+        {
+            *act = Some(Act::AskCancel);
+        }
+        if run.status == RunStatus::Interrupted {
+            let resume = ui.add_enabled(
+                can_resume(run, other_active),
+                theme::primary_button(ui, cx.t("runs.action.resume")),
+            );
+            if resume.clicked() {
+                *act = Some(Act::Send(Command::Resume(run.id.clone())));
+            }
+            if other_active {
+                resume.on_disabled_hover_text(cx.t("runs.start.busy"));
+            }
+        }
+    }
 }
 
 /// What waits for the operator, in the warning tone so it is not missed.
