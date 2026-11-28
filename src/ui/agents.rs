@@ -434,7 +434,7 @@ fn text_block(ui: &mut egui::Ui, caption: &str, text: &str, monospace: bool) {
 }
 
 /// Below this width the two columns of the detail and the form stack.
-const SPLIT_WIDTH: f32 = 760.0;
+const SPLIT_WIDTH: f32 = 1000.0;
 
 /// Draws the profile's sections: the same ones the form edits. Identity and model on the
 /// left, permissions and limits on the right, then the long ones across the width.
@@ -753,7 +753,7 @@ fn limits_form(ui: &mut egui::Ui, cx: &Ctx, f: &mut Form) {
     theme::section(ui, cx.t("agents.limits"), None, |ui| {
         let limits = &mut f.limits;
         egui::Grid::new("agents_limits_form")
-            .num_columns(4)
+            .num_columns(2)
             .spacing([16.0, 8.0])
             .show(ui, |ui| {
                 widgets::int_field(
@@ -762,6 +762,7 @@ fn limits_form(ui: &mut egui::Ui, cx: &Ctx, f: &mut Form) {
                     &mut limits.max_turns,
                     1..=1_000_000,
                 );
+                ui.end_row();
                 widgets::int_field(
                     ui,
                     cx.t("agents.max_runtime"),
@@ -775,6 +776,7 @@ fn limits_form(ui: &mut egui::Ui, cx: &Ctx, f: &mut Form) {
                     &mut limits.max_tool_calls,
                     1..=1_000_000,
                 );
+                ui.end_row();
                 widgets::int_field(
                     ui,
                     cx.t("agents.max_instances"),
@@ -812,18 +814,19 @@ fn permissions_section(ui: &mut egui::Ui, cx: &Ctx, f: &mut Form, tools: &[Tool]
     theme::section(ui, cx.t("agents.permissions"), None, |ui| {
         let p = &mut f.permissions;
         egui::Grid::new("agents_switches")
-            .num_columns(3)
+            .num_columns(2)
             .spacing([24.0, 10.0])
             .show(ui, |ui| {
                 theme::switch(ui, cx.t("agents.fs_read"), &mut p.filesystem.read);
                 theme::switch(ui, cx.t("agents.fs_write"), &mut p.filesystem.write);
+                ui.end_row();
                 theme::switch(ui, cx.t("agents.fs_delete"), &mut p.filesystem.delete);
+                theme::switch(ui, cx.t("agents.shell_run"), &mut p.shell_execute);
                 ui.end_row();
                 theme::switch(ui, cx.t("agents.git_read"), &mut p.git.read);
                 theme::switch(ui, cx.t("agents.git_commit"), &mut p.git.commit);
-                theme::switch(ui, cx.t("agents.git_push"), &mut p.git.push);
                 ui.end_row();
-                theme::switch(ui, cx.t("agents.shell_run"), &mut p.shell_execute);
+                theme::switch(ui, cx.t("agents.git_push"), &mut p.git.push);
                 ui.end_row();
             });
         ui.add_space(4.0);
@@ -1084,5 +1087,87 @@ mod tests {
             }
         }
         assert!(toasts.is_empty());
+    }
+
+    /// Every section card drawn into `shape`, at its final place.
+    fn cards(shape: &egui::epaint::Shape, out: &mut Vec<egui::Rect>) {
+        match shape {
+            egui::epaint::Shape::Rect(r)
+                if r.corner_radius == egui::CornerRadius::same(theme::CARD_RADIUS) =>
+            {
+                out.push(r.rect)
+            }
+            egui::epaint::Shape::Vec(shapes) => shapes.iter().for_each(|s| cards(s, out)),
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn sections_stay_on_screen_and_apart_at_every_width() {
+        let dir = Scratch::new("agents-widths");
+        let ws = project::create(&dir.0, plain("Demo")).unwrap();
+        let mut policy = ws.store.tool_policy().unwrap();
+        policy.tools = ["Tests", "Lint"]
+            .map(|name| Tool {
+                id: String::new(),
+                name: name.into(),
+                description: String::new(),
+                command: format!("cargo {}", name.to_lowercase()),
+                enabled: true,
+            })
+            .to_vec();
+        let policy = ws.store.save_tool_policy(&policy).unwrap();
+        let mut input = sample();
+        input.permissions.tools = policy.tools.iter().map(|t| t.id.clone()).collect();
+        let agent = ws.store.create_agent(input).unwrap();
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let mut toasts = Toasts::default();
+        let mut state = State::default();
+        for locale in Locale::ALL {
+            for width in [500.0, 760.0, 900.0, 1000.0, 1100.0, 1400.0, 1800.0] {
+                for view in [
+                    View::Detail(agent.id.clone()),
+                    View::Form(Some(agent.id.clone())),
+                ] {
+                    state.view = view;
+                    state.form = Form::from_input(&AgentInput::from_profile(&agent));
+                    let mut cx = Ctx {
+                        ws: &ws,
+                        locale,
+                        toasts: &mut toasts,
+                        root: std::path::Path::new(""),
+                        runner: None,
+                    };
+                    let mut found = Vec::new();
+                    for _ in 0..2 {
+                        let input = egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(width, 800.0),
+                            )),
+                            ..Default::default()
+                        };
+                        let mut output = ctx.run_ui(input, |ui| show(&mut state, ui, &mut cx));
+                        output.textures_delta.clear();
+                        found.clear();
+                        for clipped in &output.shapes {
+                            cards(&clipped.shape, &mut found);
+                        }
+                    }
+                    assert!(!found.is_empty(), "no sections at {width}");
+                    for (i, a) in found.iter().enumerate() {
+                        assert!(
+                            a.left() >= 0.0 && a.right() <= width,
+                            "{a:?} at {width} form={}",
+                            matches!(state.view, View::Form(_))
+                        );
+                        for b in &found[i + 1..] {
+                            assert!(!a.intersects(*b), "{a:?} overlaps {b:?} at {width}");
+                        }
+                    }
+                }
+            }
+        }
     }
 }

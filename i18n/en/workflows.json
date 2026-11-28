@@ -9,6 +9,7 @@
   "workflows.status.errors": "Needs fixes",
   "workflows.duplicate": "Duplicate",
   "workflows.copy_of": "Copy of {name}",
+  "workflows.agent_missing": "Missing agent",
   "workflows.no_agents": "No agents",
   "workflows.version_info": "Version {version} · updated {updated}",
   "workflows.unsaved": "Unsaved changes",

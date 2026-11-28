@@ -742,6 +742,36 @@ mod tests {
     }
 
     #[test]
+    fn split_makes_two_columns_when_wide_and_stacks_when_narrow() {
+        let ctx = egui::Context::default();
+        install(&ctx);
+        let widths = |screen: f32| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(screen, 600.0),
+                )),
+                ..Default::default()
+            };
+            let mut seen = Vec::new();
+            let mut output = ctx.run_ui(input, |ui| {
+                let whole = ui.available_width();
+                split(ui, 800.0, |ui, column| {
+                    seen.push((column, ui.available_width(), whole));
+                });
+            });
+            output.textures_delta.clear();
+            seen
+        };
+        let wide = widths(1000.0);
+        assert_eq!(wide.iter().map(|s| s.0).collect::<Vec<_>>(), [0, 1]);
+        assert!(wide.iter().all(|(_, w, whole)| *w < whole * 0.6));
+        let narrow = widths(600.0);
+        assert_eq!(narrow.iter().map(|s| s.0).collect::<Vec<_>>(), [0, 1]);
+        assert!(narrow.iter().all(|(_, w, whole)| w == whole));
+    }
+
+    #[test]
     fn mix_blends_towards_the_background() {
         assert_eq!(
             mix(0x000000, 0xFFFFFF, 50),

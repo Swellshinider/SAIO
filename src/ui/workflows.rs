@@ -278,7 +278,13 @@ const FIELD_SPACING: [f32; 2] = [24.0, 12.0];
 fn list(state: &mut State, ui: &mut egui::Ui, cx: &mut Ctx) {
     let loc = cx.locale;
     let flows = cx.ws.store.flows();
-    let agents = cx.ws.store.agents().unwrap_or_default();
+    // ponytail: every card validates its flow and the agents are queried on every frame;
+    // cache both if lists get long.
+    let agents = cx
+        .ws
+        .store
+        .agents()
+        .map_err(|error| super::error_text(loc, &error));
     let (mut edit, mut copy, mut create) = (None, None, false);
     theme::page(
         ui,
@@ -299,13 +305,20 @@ fn list(state: &mut State, ui: &mut egui::Ui, cx: &mut Ctx) {
                 loc.text("workflows.title"),
                 loc.text("workflows.empty"),
             ),
-            Ok(flows) => theme::card_grid(ui, 340.0, flows, |ui, flow| {
-                match flow_card(ui, loc, flow, &agents) {
-                    Some(true) => edit = Some(flow),
-                    Some(false) => copy = Some(flow),
-                    None => {}
+            Ok(flows) => {
+                // Without the agents a card cannot say whether its flow is valid.
+                if let Err(text) = &agents {
+                    theme::notice(ui, Tone::Danger, text);
+                    ui.add_space(theme::SECTION_GAP - ui.spacing().item_spacing.y);
                 }
-            }),
+                theme::card_grid(ui, 340.0, flows, |ui, flow| {
+                    match flow_card(ui, loc, flow, agents.as_deref().ok()) {
+                        Some(true) => edit = Some(flow),
+                        Some(false) => copy = Some(flow),
+                        None => {}
+                    }
+                });
+            }
         },
     );
     if let Some(flow) = edit {
@@ -317,76 +330,86 @@ fn list(state: &mut State, ui: &mut egui::Ui, cx: &mut Ctx) {
     }
 }
 
-/// One workflow as a card. Returns `Some(true)` when Edit was clicked and `Some(false)` for
-/// Duplicate.
-fn flow_card(
-    ui: &mut egui::Ui,
-    loc: Locale,
-    flow: &WorkflowDefinition,
-    agents: &[AgentProfile],
-) -> Option<bool> {
-    // ponytail: validating every flow on every frame; cache it if the list gets long.
-    let issues = flow::validate(&FlowInput::from_definition(flow), agents);
-    let (tone, status) = if flow::has_errors(&issues) {
+/// The badge for a flow's validation issues.
+fn status_of(issues: &[FlowIssue]) -> (Tone, &'static str) {
+    if flow::has_errors(issues) {
         (Tone::Danger, "workflows.status.errors")
     } else if issues.is_empty() {
         (Tone::Success, "workflows.status.ready")
     } else {
         (Tone::Warning, "workflows.status.warnings")
-    };
+    }
+}
+
+/// One workflow as a card. Returns `Some(true)` when Edit was clicked and `Some(false)` for
+/// Duplicate. `agents` is `None` when they could not be loaded, which leaves out the status
+/// and the agent chips.
+fn flow_card(
+    ui: &mut egui::Ui,
+    loc: Locale,
+    flow: &WorkflowDefinition,
+    agents: Option<&[AgentProfile]>,
+) -> Option<bool> {
     let mut clicked = None;
     theme::card(ui).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
-            ui.label(theme::semibold(&flow.name, 16.0));
             theme::chip(ui, &format!("v{}", flow.version));
+            ui.add(egui::Label::new(theme::semibold(&flow.name, 16.0)).truncate());
         });
         if !flow.description.is_empty() {
             ui.add(egui::Label::new(theme::muted(ui, &flow.description)).truncate());
         }
-        theme::badge(ui, tone, loc.text(status));
+        if let Some(agents) = agents {
+            let issues = flow::validate(&FlowInput::from_definition(flow), agents);
+            let (tone, status) = status_of(&issues);
+            theme::badge(ui, tone, loc.text(status));
+        }
         let mut summary = format!("{} {}", loc.text("workflows.steps"), flow.nodes.len());
-        let chain = stages(&flow.nodes)
-            .iter()
-            .map(|stage| stage.join(", "))
-            .collect::<Vec<_>>()
-            .join(" \u{2192} ");
+        let chain = chain(&flow.nodes);
         if !chain.is_empty() {
             summary = format!("{summary} \u{b7} {chain}");
         }
-        ui.add(egui::Label::new(summary).truncate());
-        ui.horizontal_wrapped(|ui| {
-            let mut used: Vec<&str> = Vec::new();
-            for id in flow.nodes.iter().filter_map(|n| n.profile_id.as_deref()) {
-                if !used.contains(&id) {
-                    used.push(id);
+        ui.add(egui::Label::new(&summary).truncate())
+            .on_hover_text(&summary);
+        if let Some(agents) = agents {
+            ui.horizontal_wrapped(|ui| {
+                let mut used: Vec<&str> = Vec::new();
+                for id in flow.nodes.iter().filter_map(|n| n.profile_id.as_deref()) {
+                    if !used.contains(&id) {
+                        used.push(id);
+                    }
                 }
-            }
-            for agent in agents.iter().filter(|a| used.contains(&a.id.as_str())) {
-                let name = if agent.enabled {
-                    agent.name.clone()
-                } else {
-                    loc.format("workflows.profile_disabled", &[("name", &agent.name)])
-                };
-                theme::chip(ui, &name);
-            }
-            if used.is_empty() {
-                ui.label(theme::muted(ui, loc.text("workflows.no_agents")));
-            }
-        });
+                for id in &used {
+                    let name = match agents.iter().find(|a| a.id == *id) {
+                        Some(agent) if agent.enabled => agent.name.clone(),
+                        Some(agent) => {
+                            loc.format("workflows.profile_disabled", &[("name", &agent.name)])
+                        }
+                        None => loc.text("workflows.agent_missing").to_owned(),
+                    };
+                    theme::chip(ui, &name);
+                }
+                if used.is_empty() {
+                    ui.label(theme::muted(ui, loc.text("workflows.no_agents")));
+                }
+            });
+        }
         let updated = loc.format("workflows.updated", &[("date", &date(&flow.updated_at))]);
         ui.label(theme::muted(ui, updated).small());
         ui.horizontal(|ui| {
-            if ui
-                .add(theme::secondary_button(loc.text("common.edit")))
-                .clicked()
-            {
+            let label = |key: &str| format!("{} {}", loc.text(key), flow.name);
+            let edit = ui.add(theme::secondary_button(loc.text("common.edit")));
+            edit.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::Button, true, label("common.edit"))
+            });
+            let copy = ui.add(theme::ghost_button(loc.text("workflows.duplicate")));
+            copy.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::Button, true, label("workflows.duplicate"))
+            });
+            if edit.clicked() {
                 clicked = Some(true);
-            }
-            if ui
-                .add(theme::ghost_button(loc.text("workflows.duplicate")))
-                .clicked()
-            {
+            } else if copy.clicked() {
                 clicked = Some(false);
             }
         });
@@ -395,7 +418,8 @@ fn flow_card(
 }
 
 /// The steps grouped by depth: a step sits one stage after the latest step it waits for.
-/// Unknown dependencies are ignored, and a cycle stops after `nodes.len()` passes.
+/// Unknown dependencies are ignored, and a cycle stops after `nodes.len()` passes. Stages
+/// with no step are left out.
 fn stages(nodes: &[FlowNode]) -> Vec<Vec<&str>> {
     let index = |id: &str| nodes.iter().position(|n| n.id == id);
     let mut depth = vec![0usize; nodes.len()];
@@ -414,7 +438,14 @@ fn stages(nodes: &[FlowNode]) -> Vec<Vec<&str>> {
     for (node, d) in nodes.iter().zip(&depth) {
         stages[*d].push(node.id.as_str());
     }
+    stages.retain(|stage| !stage.is_empty());
     stages
+}
+
+/// `plan \u{2192} build, review \u{2192} gate`: the stages, the steps of one stage comma separated.
+fn chain(nodes: &[FlowNode]) -> String {
+    let stages: Vec<String> = stages(nodes).iter().map(|s| s.join(", ")).collect();
+    stages.join(" \u{2192} ")
 }
 
 /// An unsaved copy of `def` for the editor: nothing is written until the operator saves.
@@ -1330,10 +1361,26 @@ mod tests {
     }
 
     #[test]
+    fn the_badge_follows_the_worst_issue() {
+        let issue = |severity| FlowIssue {
+            code: flow::IssueCode::MissingProfile,
+            severity,
+            node_id: None,
+            params: vec![],
+        };
+        assert_eq!(status_of(&[]).1, "workflows.status.ready");
+        let warning = [issue(Severity::Warning)];
+        assert_eq!(status_of(&warning).1, "workflows.status.warnings");
+        let both = [issue(Severity::Warning), issue(Severity::Error)];
+        assert_eq!(status_of(&both).1, "workflows.status.errors");
+    }
+
+    #[test]
     fn stages_stop_on_a_cycle() {
         let cycle = [flow_node("a", &["b"]), flow_node("b", &["a"])];
-        let grouped = stages(&cycle);
-        assert_eq!(grouped.iter().map(Vec::len).sum::<usize>(), 2);
+        assert_eq!(stages(&cycle), [vec!["a"], vec!["b"]]);
+        assert_eq!(chain(&cycle), "a \u{2192} b");
+        assert_eq!(chain(&[]), "");
     }
 
     #[test]
@@ -1374,7 +1421,7 @@ mod tests {
     }
 
     #[test]
-    fn the_list_renders_wide_and_narrow_with_every_status() {
+    fn the_list_renders_wide_and_narrow_with_a_disabled_agent() {
         let dir = Scratch::new("workflows-cards");
         let ws = project::create(
             &dir.0,
@@ -1406,7 +1453,8 @@ mod tests {
         let mut state = State::default();
         render_at(&mut state, &ws, 2, 1800.0);
         render_at(&mut state, &ws, 2, 1000.0);
-        // A disabled agent makes every flow that uses it draw the Danger badge.
+        // A disabled agent is a warning, so every card draws the Warning badge and a
+        // disabled chip.
         ws.store.set_agent_enabled(&manager.id, false).unwrap();
         render_at(&mut state, &ws, 2, 1800.0);
         render_at(&mut state, &ws, 2, 600.0);
