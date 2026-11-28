@@ -31,7 +31,11 @@ real and local.
    require agents.
 3. Create the project. It opens at once.
 
-Unselected settings start with defaults. An invalid combination or a missing source shows
+Unselected settings start with defaults. A project that does not copy agents also starts
+with three default agents (Planner, Builder, Reviewer, all on Claude Code) and the workflow
+"Plan, build, review" that uses them, described in the [runner](runner.md#default-workflow).
+They are ordinary records that can be edited or disabled, and they exist only in projects
+created after this was added. An invalid combination or a missing source shows
 an error and creates nothing. Tasks, credentials and provider check results are never
 copied. The copy has its own ID and folder and changes independently of its source.
 

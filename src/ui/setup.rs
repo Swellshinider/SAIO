@@ -69,6 +69,7 @@ impl State {
                 source: source.to_owned(),
                 sections: self.chosen(),
             }),
+            defaults: true,
         }
     }
 }

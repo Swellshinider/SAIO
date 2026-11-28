@@ -35,6 +35,7 @@ src/run/logs.rs    reads the end of a run's redacted logs back, bounded and with
 src/run/process.rs finding and starting programs: PATH search, timeout, stop, process tree
 src/run/redact.rs  takes secret-looking values out of logs and reports
 src/project.rs    .saio/ directory, lock, copy-from, recent projects
+src/defaults.rs   the default agents and workflow a new project starts with
 src/providers.rs  provider catalog and the client check
 src/i18n.rs       catalogs; the text lives in i18n/<language>/<area>.json
 src/theme.rs      palette, styles and shared widgets

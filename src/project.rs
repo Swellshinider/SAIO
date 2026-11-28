@@ -111,6 +111,8 @@ pub struct CreateRequest {
     pub name: String,
     pub description: String,
     pub copy: Option<CopyRequest>,
+    /// Start with the default agents and workflow, unless the agents are copied.
+    pub defaults: bool,
 }
 
 /// Initializes `root` as a project. Either the whole project is created or nothing is.
@@ -146,7 +148,13 @@ pub fn create(root: &Path, request: CreateRequest) -> Result<Workspace> {
         }
     };
 
-    build(&root, &name, request.description.trim(), source)
+    // Copying the agents brings the source's own, so the defaults would only duplicate them.
+    let defaults = request.defaults
+        && !request
+            .copy
+            .as_ref()
+            .is_some_and(|copy| copy.sections.contains(&Section::Agents));
+    build(&root, &name, request.description.trim(), source, defaults)
 }
 
 fn build(
@@ -154,6 +162,7 @@ fn build(
     name: &str,
     description: &str,
     source: Option<(Store, &Vec<Section>)>,
+    defaults: bool,
 ) -> Result<Workspace> {
     check_links(root)?;
     let dir = root.join(DIR);
@@ -177,10 +186,13 @@ fn build(
                 path: root.to_string_lossy().into_owned(),
                 created_at: now.clone(),
             })?;
-            match &source {
-                Some((source, sections)) => copy_settings(store, source, sections, &now),
-                None => Ok(()),
+            if let Some((source, sections)) = &source {
+                copy_settings(store, source, sections, &now)?;
             }
+            if defaults {
+                crate::defaults::seed(store)?;
+            }
+            Ok(())
         })?;
         let info = store.project()?;
         Ok((store, info))
@@ -428,6 +440,7 @@ pub(crate) mod tests {
             name: name.into(),
             description: String::new(),
             copy: None,
+            defaults: false,
         }
     }
 
@@ -444,6 +457,36 @@ pub(crate) mod tests {
         );
         assert_eq!(workspace.store.providers().unwrap().len(), 4);
         assert!(workspace.store.agents().unwrap().is_empty());
+    }
+
+    #[test]
+    fn defaults_are_seeded_unless_the_agents_are_copied() {
+        let (a, b, c) = (
+            Scratch::new("src"),
+            Scratch::new("with"),
+            Scratch::new("copied"),
+        );
+        let with_defaults = |name: &str, copy| CreateRequest {
+            defaults: true,
+            copy,
+            ..plain(name)
+        };
+        let seeded = create(&b.0, with_defaults("Fresh", None)).unwrap();
+        assert_eq!(seeded.store.agents().unwrap().len(), 3);
+        assert_eq!(seeded.store.flows().unwrap().len(), 1);
+
+        let _source = source_project(&a);
+        let copy = |sections| CopyRequest {
+            source: a.0.clone(),
+            sections,
+        };
+        let copied = create(
+            &c.0,
+            with_defaults("Copy", Some(copy(vec![Section::Agents]))),
+        )
+        .unwrap();
+        assert_eq!(copied.store.agents().unwrap().len(), 1);
+        assert!(copied.store.flows().unwrap().is_empty());
     }
 
     #[test]
@@ -548,6 +591,7 @@ pub(crate) mod tests {
                 source: source.0.clone(),
                 sections: Section::ALL.to_vec(),
             }),
+            defaults: false,
         }
     }
 
@@ -609,6 +653,7 @@ pub(crate) mod tests {
                 source: a.0.clone(),
                 sections: vec![Section::Budget],
             }),
+            defaults: false,
         };
         let dest = create(&b.0, request).unwrap();
         assert_eq!(dest.store.budget().unwrap().max_cost_per_task, 42.0);
@@ -632,6 +677,7 @@ pub(crate) mod tests {
                 source: source.to_path_buf(),
                 sections,
             }),
+            defaults: false,
         };
         let cases = [
             (
@@ -747,6 +793,7 @@ pub(crate) mod tests {
                 source: a.0.clone(),
                 sections: vec![Section::Providers],
             }),
+            defaults: false,
         };
 
         // A data directory that was already there keeps its files, but no database is left behind.

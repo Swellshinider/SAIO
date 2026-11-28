@@ -40,7 +40,6 @@ See the [architecture](../architecture.md), [security model](../security.md) and
 
 ## Open questions
 
-- Which first real workflow to ship as a template.
 - Whether a plan with more items than a per-item node's maximum should run in waves instead
   of blocking the node (it blocks with `too_many_items` today, and a Retry plans again), and
   whether a plan with no item should let the per-item nodes after it be skipped instead of
