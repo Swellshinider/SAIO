@@ -355,7 +355,10 @@ impl App {
     fn language_button(&mut self, ui: &mut egui::Ui) {
         let label = self.locale.text("header.language");
         let mut chosen = self.locale;
-        let menu = ui.menu_button(theme::icon::GLOBE, |ui| {
+        let button = egui::Button::new(RichText::new(theme::icon::GLOBE).size(17.0))
+            .frame_when_inactive(false)
+            .min_size(egui::vec2(32.0, 32.0));
+        let (response, menu) = egui::menu::MenuButton::from_button(button).ui(ui, |ui| {
             for locale in Locale::ALL {
                 if ui
                     .selectable_label(locale == chosen, locale.label())
@@ -366,9 +369,11 @@ impl App {
                 }
             }
         });
-        menu.response
-            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
-        menu.response.on_hover_text(label);
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+        if menu.is_none() {
+            // Not over the open menu, which would hide the languages.
+            response.on_hover_text(label);
+        }
         if chosen != self.locale {
             self.set_locale(chosen);
         }
@@ -418,10 +423,18 @@ impl App {
         let text = |key| self.locale.text(key);
         let (tasks, runs) = (text("nav.tasks"), text("runs.title"));
         let live = self.live;
-        let mut go = |ui: &mut egui::Ui, tab, settings_tab, icon, label, live| {
+        let running = self.locale.text("runs.status.running");
+        let mut go = |ui: &mut egui::Ui, tab, settings_tab, icon, label: &str, live| {
             let selected =
                 self.tab == tab && (tab != Tab::Settings || self.settings_tab == settings_tab);
-            if theme::nav_item(ui, icon, label, selected, live, !expanded).clicked() {
+            // The rail has no room for the dot's meaning, so it joins the label that is read
+            // aloud and shown on hover.
+            let label = if live && !expanded {
+                format!("{label}: {running}")
+            } else {
+                label.to_owned()
+            };
+            if theme::nav_item(ui, icon, &label, selected, live, !expanded).clicked() {
                 self.tab = tab;
                 self.settings_tab = settings_tab;
             }
@@ -474,13 +487,17 @@ impl App {
     /// Keeps the sidebar layout across runs: folded or open when that changes, and the width
     /// once a drag has ended. egui stores a panel's size only when it is settled, not while it
     /// is dragged or sliding, so one save follows each change, never one per frame.
-    fn remember_sidebar(&mut self, ctx: &egui::Context, nav: egui::Id) {
+    ///
+    /// `room` is the width the window leaves for the panel. On a narrow window egui clamps
+    /// the panel to it before storing, and that smaller width is not what the operator chose.
+    fn remember_sidebar(&mut self, ctx: &egui::Context, nav: egui::Id, room: f32) {
         let mut changed = self.registry.sidebar_collapsed == self.sidebar_open;
         self.registry.sidebar_collapsed = !self.sidebar_open;
         if let Some(state) = PanelState::load(ctx, nav) {
             let width = state.size().x;
             let stored = self.registry.sidebar_width.unwrap_or(SIDEBAR_DEFAULT);
-            if (width - stored).abs() >= 1.0 && SIDEBAR_RANGE.contains(&width) {
+            let squeezed = width < stored && width >= room - 1.0;
+            if (width - stored).abs() >= 1.0 && SIDEBAR_RANGE.contains(&width) && !squeezed {
                 self.registry.sidebar_width = Some(width);
                 changed = true;
             }
@@ -585,13 +602,20 @@ impl App {
                 .size_range(SIDEBAR_RANGE)
                 .frame(frame);
             let nav_id = ui.scope_id().with("nav");
+            let room = ui.available_width();
             let mut open = self.sidebar_open;
             let toggled = egui::Panel::show_switched(ui, &mut open, rail, nav, |ui, expanded| {
                 self.sidebar(ui, expanded)
             })
             .inner;
-            self.sidebar_open = open != toggled;
-            self.remember_sidebar(ui.ctx(), nav_id);
+            // A drag or a double click on the edge already changed `open`, and wins over a
+            // click on the toggle in the same frame.
+            self.sidebar_open = if open != self.sidebar_open {
+                open
+            } else {
+                open != toggled
+            };
+            self.remember_sidebar(ui.ctx(), nav_id, room);
         }
         egui::CentralPanel::default()
             .frame(
@@ -808,6 +832,90 @@ mod tests {
         run_frames(&mut second, &ctx, 3);
         assert_eq!(panel_widths(&mut second, &ctx).0, Some(SIDEBAR_DEFAULT));
         assert_eq!(second.registry.sidebar_width, None);
+    }
+
+    /// Makes egui's stored size of the open sidebar `width`, as if a drag had just ended.
+    fn store_nav_width(ctx: &egui::Context, id: egui::Id, width: f32) {
+        let outer_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 800.0));
+        ctx.data_mut(|d| d.insert_persisted(id, PanelState { outer_rect }));
+    }
+
+    fn nav_id(ctx: &egui::Context) -> egui::Id {
+        let mut id = None;
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            id = Some(ui.scope_id().with("nav"));
+        });
+        output.textures_delta.clear();
+        id.unwrap()
+    }
+
+    #[test]
+    fn a_settled_width_is_saved_once_and_reaches_the_file() {
+        let fake = Scripted::shared();
+        let (_dir, mut app, ..) = app_on("sidebar-save", &fake);
+        let config = Scratch::new("sidebar-config");
+        let file = config.0.join("recent.json");
+        app.registry = Registry::default().saving_to(file.clone());
+        let ctx = context();
+        run_frames(&mut app, &ctx, 3);
+        assert!(!file.exists(), "nothing changed, so nothing is written");
+        let id = nav_id(&ctx);
+
+        store_nav_width(&ctx, id, 340.0);
+        run_frames(&mut app, &ctx, 1);
+        assert_eq!(app.registry.sidebar_width, Some(340.0));
+        assert_eq!(Registry::load_from(&file).sidebar_width, Some(340.0));
+
+        // A change of less than a point is not a change.
+        store_nav_width(&ctx, id, 340.4);
+        run_frames(&mut app, &ctx, 1);
+        assert_eq!(app.registry.sidebar_width, Some(340.0));
+
+        // Folding it is kept too.
+        app.sidebar_open = false;
+        run_frames(&mut app, &ctx, 1);
+        assert!(Registry::load_from(&file).sidebar_collapsed);
+    }
+
+    #[test]
+    fn a_width_outside_the_range_or_squeezed_by_the_window_is_not_saved() {
+        let fake = Scripted::shared();
+        let (_dir, mut app, ..) = app_on("sidebar-squeeze", &fake);
+        let ctx = context();
+        run_frames(&mut app, &ctx, 1);
+        let id = nav_id(&ctx);
+        app.registry.sidebar_width = Some(420.0);
+
+        store_nav_width(&ctx, id, 150.0);
+        app.remember_sidebar(&ctx, id, 1200.0);
+        assert_eq!(app.registry.sidebar_width, Some(420.0), "below the range");
+
+        // On a window that leaves only 300 points, egui stores 300 for a panel meant to be 420.
+        store_nav_width(&ctx, id, 300.0);
+        app.remember_sidebar(&ctx, id, 300.0);
+        assert_eq!(app.registry.sidebar_width, Some(420.0), "squeezed");
+
+        // The same width on a window with room is a choice.
+        app.remember_sidebar(&ctx, id, 1200.0);
+        assert_eq!(app.registry.sidebar_width, Some(300.0));
+    }
+
+    #[test]
+    fn the_app_opens_with_the_sidebar_the_registry_remembers() {
+        let fake = Scripted::shared();
+        for collapsed in [false, true] {
+            let seed = seeded("sidebar-new", flow_nodes);
+            let mut registry = Registry::default();
+            registry.sidebar_collapsed = collapsed;
+            let app = App::new(
+                seed.dir.0.clone(),
+                Some(seed.ws),
+                Locale::English,
+                registry,
+                factory(&fake),
+            );
+            assert_eq!(app.sidebar_open, !collapsed);
+        }
     }
 
     #[test]

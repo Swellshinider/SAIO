@@ -39,8 +39,9 @@ pub const WIDGET_RADIUS: u8 = 8;
 pub const CARD_RADIUS: u8 = 12;
 pub const MODAL_RADIUS: u8 = 16;
 
-/// Widest column a page is centered in. Pages use the full width of the window, so both
-/// are unbounded; the names stay so a screen still says whether it is a form or a table.
+/// The `width` a page gives `page`: the most its column may take, centered when the window is
+/// wider. Both are unbounded, so a page fills the window; the names stay so a screen still
+/// says whether it is a form or a table.
 pub const PAGE_FORM: f32 = f32::INFINITY;
 pub const PAGE_WIDE: f32 = f32::INFINITY;
 /// Longest line of running text (a page subtitle, a section hint), so prose stays readable
@@ -363,7 +364,8 @@ pub fn icon_button(ui: &mut egui::Ui, icon: &str, label: &str, enabled: bool) ->
 // ---- Layout ----------------------------------------------------------------
 
 /// A page: a title (with an optional subtitle) and `actions` on its right, then `body`,
-/// in a scrolling column of at most `width`, centered in the window.
+/// in a scrolling column, centered in the window and at most `width` wide (a `width` of
+/// infinity fills it).
 pub fn page<R>(
     ui: &mut egui::Ui,
     width: f32,
@@ -673,11 +675,22 @@ mod tests {
                 |_| {},
                 |ui| {
                     body = ui.available_width();
+                    section(ui, "Section", Some(&long), |_| {});
                 },
             );
         });
         output.textures_delta.clear();
         assert!(body > 1100.0, "the body is {body} wide");
+
+        // The subtitle and the section hint wrap at `TEXT_WIDTH`, whatever the window.
+        let mut widest = 0.0f32;
+        for clipped in &output.shapes {
+            if let egui::epaint::Shape::Text(text) = &clipped.shape {
+                widest = widest.max(text.galley.rect.width());
+            }
+        }
+        assert!(widest > TEXT_WIDTH - 120.0, "the prose is {widest} wide");
+        assert!(widest <= TEXT_WIDTH, "the prose is {widest} wide");
     }
 
     #[test]

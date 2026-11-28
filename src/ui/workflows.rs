@@ -349,8 +349,8 @@ enum Move {
     Remove,
 }
 
-/// A scrolling column of at most `width`, centered, like `theme::page` but with the caller's
-/// own header row.
+/// A scrolling column, centered and at most `width` wide (infinity fills the window), like
+/// `theme::page` but with the caller's own header row.
 fn centered(ui: &mut egui::Ui, width: f32, body: impl FnOnce(&mut egui::Ui)) {
     egui::ScrollArea::vertical()
         .auto_shrink(false)

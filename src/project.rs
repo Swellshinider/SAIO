@@ -338,6 +338,13 @@ impl Registry {
         registry
     }
 
+    /// A registry that saves to `file`, as `load` would give, for tests that read it back.
+    #[cfg(test)]
+    pub fn saving_to(mut self, file: PathBuf) -> Self {
+        self.file = Some(file);
+        self
+    }
+
     /// Missing or unreadable state is an empty registry, never an error.
     pub fn load_from(path: &Path) -> Self {
         fs::read_to_string(path)
