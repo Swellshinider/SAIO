@@ -3,7 +3,8 @@
 //! surfaces. Color elsewhere means status, shown as a dot followed by text.
 //!
 //! The layout helpers every screen shares live here too: `page`, `section`, `kv_grid`,
-//! `empty_state`, `selectable_card`, `chip`, `switch`, and the button styles.
+//! `empty_state`, `selectable_card`, `card_grid`, `split`, `chip`, `switch`, and the button
+//! styles.
 
 use std::sync::Arc;
 
@@ -409,6 +410,43 @@ pub fn page<R>(
         .inner
 }
 
+/// How many cards of at least `min_card` width, `gap` apart, fit in `width`. Never below one.
+pub fn grid_columns(width: f32, min_card: f32, gap: f32) -> usize {
+    (((width + gap) / (min_card + gap)).floor() as usize).max(1)
+}
+
+/// `items` as rows of equal-width cards, as many per row as fit at `min_card` wide.
+pub fn card_grid<'a, T>(
+    ui: &mut egui::Ui,
+    min_card: f32,
+    items: &'a [T],
+    mut add: impl FnMut(&mut egui::Ui, &'a T),
+) {
+    let n = grid_columns(ui.available_width(), min_card, ui.spacing().item_spacing.x);
+    for row in items.chunks(n) {
+        ui.columns(n, |columns| {
+            for (column, item) in columns.iter_mut().zip(row) {
+                add(column, item);
+            }
+        });
+    }
+}
+
+/// Calls `body` with column 0 then column 1 side by side when the parent is at least
+/// `min_width` wide, else with the same `ui` twice so the two stack.
+pub fn split(ui: &mut egui::Ui, min_width: f32, mut body: impl FnMut(&mut egui::Ui, usize)) {
+    if ui.available_width() >= min_width {
+        ui.columns(2, |columns| {
+            for (i, column) in columns.iter_mut().enumerate() {
+                body(column, i);
+            }
+        });
+    } else {
+        body(ui, 0);
+        body(ui, 1);
+    }
+}
+
 /// A titled card across the width of its parent, with an optional hint under the title.
 pub fn section<R>(
     ui: &mut egui::Ui,
@@ -691,6 +729,46 @@ mod tests {
         }
         assert!(widest > TEXT_WIDTH - 120.0, "the prose is {widest} wide");
         assert!(widest <= TEXT_WIDTH, "the prose is {widest} wide");
+    }
+
+    #[test]
+    fn grid_columns_fit_whole_cards_and_never_drop_below_one() {
+        assert_eq!(grid_columns(0.0, 300.0, 10.0), 1);
+        assert_eq!(grid_columns(200.0, 300.0, 10.0), 1);
+        assert_eq!(grid_columns(300.0, 300.0, 10.0), 1);
+        assert_eq!(grid_columns(609.0, 300.0, 10.0), 1);
+        assert_eq!(grid_columns(610.0, 300.0, 10.0), 2);
+        assert_eq!(grid_columns(940.0, 300.0, 10.0), 3);
+    }
+
+    #[test]
+    fn split_makes_two_columns_when_wide_and_stacks_when_narrow() {
+        let ctx = egui::Context::default();
+        install(&ctx);
+        let widths = |screen: f32| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(screen, 600.0),
+                )),
+                ..Default::default()
+            };
+            let mut seen = Vec::new();
+            let mut output = ctx.run_ui(input, |ui| {
+                let whole = ui.available_width();
+                split(ui, 800.0, |ui, column| {
+                    seen.push((column, ui.available_width(), whole));
+                });
+            });
+            output.textures_delta.clear();
+            seen
+        };
+        let wide = widths(1000.0);
+        assert_eq!(wide.iter().map(|s| s.0).collect::<Vec<_>>(), [0, 1]);
+        assert!(wide.iter().all(|(_, w, whole)| *w < whole * 0.6));
+        let narrow = widths(600.0);
+        assert_eq!(narrow.iter().map(|s| s.0).collect::<Vec<_>>(), [0, 1]);
+        assert!(narrow.iter().all(|(_, w, whole)| w == whole));
     }
 
     #[test]
