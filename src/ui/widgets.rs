@@ -5,7 +5,10 @@ use std::ops::RangeInclusive;
 
 use eframe::egui::{self, Response, TextEdit, Ui};
 
+use super::Ctx;
 use crate::i18n::Locale;
+use crate::model::Tool;
+use crate::theme;
 
 fn labelled(ui: &mut Ui, label: &str, field: impl FnOnce(&mut Ui) -> Response) -> Response {
     let name = ui.label(label);
@@ -133,6 +136,35 @@ pub fn pick_id(
 /// A checkbox with its label.
 pub fn check(ui: &mut Ui, label: &str, value: &mut bool) -> Response {
     ui.checkbox(value, label)
+}
+
+/// One checkbox for each of the project's tools, over the ids an agent is assigned. A tool
+/// that is switched off is marked: it is kept on the agent but never given to a run.
+pub fn tool_picker(ui: &mut Ui, cx: &Ctx, tools: &[Tool], selected: &mut Vec<String>) {
+    // An id with no tool behind it cannot be saved, so it is dropped.
+    if !tools.is_empty() {
+        selected.retain(|id| tools.iter().any(|t| &t.id == id));
+    }
+    ui.label(cx.t("agents.tools"));
+    if tools.is_empty() {
+        ui.label(theme::muted(ui, cx.t("agents.tools_none")).small());
+    }
+    for tool in tools {
+        let mut on = selected.contains(&tool.id);
+        let label = if tool.enabled {
+            tool.name.clone()
+        } else {
+            format!("{} ({})", tool.name, cx.t("agents.tool_disabled"))
+        };
+        if ui.checkbox(&mut on, label).changed() {
+            if on {
+                selected.push(tool.id.clone());
+            } else {
+                selected.retain(|id| id != &tool.id);
+            }
+        }
+    }
+    ui.add_space(4.0);
 }
 
 /// Non-empty trimmed lines of `text`, one list entry each.

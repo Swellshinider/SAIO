@@ -71,5 +71,8 @@
   "agents.change.created": "Criado",
   "agents.change.edited": "Editado",
   "agents.change.enabled": "Ativado",
-  "agents.change.disabled": "Desativado"
+  "agents.change.disabled": "Desativado",
+  "agents.tools": "Ferramentas",
+  "agents.tools_none": "Ainda não há ferramentas. Crie-as em Limites e ferramentas.",
+  "agents.tool_disabled": "desativada"
 }

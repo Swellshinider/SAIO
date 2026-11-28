@@ -257,6 +257,10 @@ fn copy_settings(dest: &Store, source: &Store, sections: &[Section], now: &str) 
     })?;
     let actor = store::actor();
     for mut agent in agents {
+        // Its tools live in the tool policy, which may not come along.
+        if !has(Section::ToolPolicy) {
+            agent.permissions.tools.clear();
+        }
         agent.version = 1;
         agent.updated_at = now.to_owned();
         agent.versions = vec![AgentVersion {
@@ -654,6 +658,53 @@ pub(crate) mod tests {
         edit.description = "changed in the copy".into();
         dest.store.update_agent(&agents[0].id, edit).unwrap();
         assert_eq!(source.store.agents().unwrap()[0].description, "edited");
+    }
+
+    #[test]
+    fn tools_are_copied_with_the_policy_and_agents_lose_ids_that_would_dangle() {
+        let (a, b, c) = (
+            Scratch::new("src"),
+            Scratch::new("dst-all"),
+            Scratch::new("dst-agents"),
+        );
+        let source = source_project(&a);
+        let mut policy = source.store.tool_policy().unwrap();
+        policy.tools.push(Tool {
+            id: String::new(),
+            name: "Tests".into(),
+            description: "Runs the tests".into(),
+            command: "cargo test".into(),
+            enabled: true,
+        });
+        let tool_id = source.store.save_tool_policy(&policy).unwrap().tools[0]
+            .id
+            .clone();
+        let agent = source.store.agents().unwrap().remove(0);
+        let mut edit = AgentInput::from_profile(&agent);
+        edit.permissions.tools = vec![tool_id.clone()];
+        source.store.update_agent(&agent.id, edit).unwrap();
+
+        let all = create(&b.0, copy_all(&a)).unwrap();
+        assert_eq!(all.store.tool_policy().unwrap().tools[0].id, tool_id);
+        assert_eq!(all.store.agents().unwrap()[0].permissions.tools, [tool_id]);
+
+        let request = CreateRequest {
+            name: "Agents".into(),
+            description: String::new(),
+            copy: Some(CopyRequest {
+                source: a.0.clone(),
+                sections: vec![Section::Agents],
+            }),
+            defaults: false,
+        };
+        let agents = create(&c.0, request).unwrap();
+        assert!(agents.store.tool_policy().unwrap().tools.is_empty());
+        assert!(
+            agents.store.agents().unwrap()[0]
+                .permissions
+                .tools
+                .is_empty()
+        );
     }
 
     #[test]

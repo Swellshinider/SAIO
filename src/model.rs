@@ -203,6 +203,9 @@ pub struct AgentPermissions {
     pub git: GitPermissions,
     pub network: NetworkMode,
     pub secrets: SecretsMode,
+    /// Ids of the project's custom tools this agent may run, see `ToolPolicy::tools`.
+    #[serde(default)]
+    pub tools: Vec<String>,
 }
 
 impl AgentPermissions {
@@ -223,6 +226,7 @@ impl AgentPermissions {
             },
             network: NetworkMode::Disabled,
             secrets: SecretsMode::None,
+            tools: Vec::new(),
         }
     }
 
@@ -703,6 +707,32 @@ impl Escalation {
     }
 }
 
+/// A custom command an agent may run: one exact shell command the operator wrote.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Tool {
+    /// Empty until the first save, which makes one from the name.
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub command: String,
+    pub enabled: bool,
+}
+
+impl Tool {
+    /// The longest command a tool holds.
+    pub const MAX_COMMAND: usize = 200;
+
+    /// Whether `command` is one plain command: 1 to 200 characters, each a letter or digit
+    /// (ASCII) or one of ` _./:=,+@%-`. Nothing else, so no shell syntax, glob, control or
+    /// invisible character, and the line a client matches is the command that runs.
+    pub fn command_ok(command: &str) -> bool {
+        (1..=Self::MAX_COMMAND).contains(&command.chars().count())
+            && command
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || " _./:=,+@%-".contains(c))
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct ToolPolicy {
     pub network_mode: NetworkMode,
@@ -710,6 +740,20 @@ pub struct ToolPolicy {
     pub denied_paths: Vec<String>,
     pub denied_commands: Vec<String>,
     pub escalation_default: Escalation,
+    /// Custom tools. Older documents have none.
+    #[serde(default)]
+    pub tools: Vec<Tool>,
+}
+
+/// The enabled tools of `policy` that `profile` is assigned.
+pub fn assigned<'a>(
+    profile: &'a AgentPermissions,
+    policy: &'a ToolPolicy,
+) -> impl Iterator<Item = &'a Tool> {
+    policy
+        .tools
+        .iter()
+        .filter(|t| t.enabled && profile.tools.contains(&t.id))
 }
 
 impl Default for ToolPolicy {
@@ -720,6 +764,7 @@ impl Default for ToolPolicy {
             denied_paths: vec!["/etc/**".into(), "~/.ssh/**".into(), "**/.env".into()],
             denied_commands: vec!["rm -rf /".into(), "sudo *".into()],
             escalation_default: Escalation::HumanApproval,
+            tools: Vec::new(),
         }
     }
 }

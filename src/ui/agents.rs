@@ -8,7 +8,7 @@ use super::{Ctx, error_text, widgets};
 use crate::error::Result;
 use crate::model::{
     AgentInput, AgentLimits, AgentPermissions, AgentProfile, Instructions, ModelPolicy,
-    NetworkMode, Provider, READ_ONLY_ROLES, STANDARD_ROLES, SecretsMode,
+    NetworkMode, Provider, READ_ONLY_ROLES, STANDARD_ROLES, SecretsMode, Tool,
 };
 use crate::providers;
 use crate::theme::{self, Tone, icon};
@@ -379,7 +379,10 @@ fn detail(state: &mut State, id: &str, ui: &mut egui::Ui, cx: &mut Ctx) {
                 enabled_badge(ui, cx_ref, agent.enabled);
             });
             let providers = load(ui, cx_ref, cx_ref.ws.store.providers()).unwrap_or_default();
-            detail_sections(ui, cx_ref, &agent, &providers);
+            let tools = load(ui, cx_ref, cx_ref.ws.store.tool_policy())
+                .map(|p| p.tools)
+                .unwrap_or_default();
+            detail_sections(ui, cx_ref, &agent, &providers, &tools);
         },
     );
     match if back { Some(Action::Back) } else { action } {
@@ -427,7 +430,13 @@ fn text_block(ui: &mut egui::Ui, caption: &str, text: &str, monospace: bool) {
 }
 
 /// Draws the profile's sections: the same ones the form edits.
-fn detail_sections(ui: &mut egui::Ui, cx: &Ctx, agent: &AgentProfile, providers: &[Provider]) {
+fn detail_sections(
+    ui: &mut egui::Ui,
+    cx: &Ctx,
+    agent: &AgentProfile,
+    providers: &[Provider],
+    tools: &[Tool],
+) {
     theme::section(ui, cx.t("agents.identity"), None, |ui| {
         theme::kv_grid(
             ui,
@@ -498,6 +507,7 @@ fn detail_sections(ui: &mut egui::Ui, cx: &Ctx, agent: &AgentProfile, providers:
                     or_none(cx, &fs.allowed_paths.join(", ")),
                 ),
                 (cx.t("agents.shell"), yes_no.to_owned()),
+                (cx.t("agents.tools"), tool_names(cx, perms, tools)),
                 (
                     cx.t("agents.git"),
                     granted(
@@ -595,7 +605,10 @@ fn form(state: &mut State, edit: Option<String>, ui: &mut egui::Ui, cx: &mut Ctx
         },
         |ui| {
             let providers = load(ui, cx_ref, cx_ref.ws.store.providers()).unwrap_or_default();
-            form_sections(ui, cx_ref, f, &providers);
+            let tools = load(ui, cx_ref, cx_ref.ws.store.tool_policy())
+                .map(|p| p.tools)
+                .unwrap_or_default();
+            form_sections(ui, cx_ref, f, &providers, &tools);
         },
     );
     if save {
@@ -614,7 +627,13 @@ fn form(state: &mut State, edit: Option<String>, ui: &mut egui::Ui, cx: &mut Ctx
 }
 
 /// The editable sections, in the order and with the titles of `detail_sections`.
-fn form_sections(ui: &mut egui::Ui, cx: &Ctx, f: &mut Form, providers: &[Provider]) {
+fn form_sections(
+    ui: &mut egui::Ui,
+    cx: &Ctx,
+    f: &mut Form,
+    providers: &[Provider],
+    tools: &[Tool],
+) {
     theme::section(ui, cx.t("agents.identity"), None, |ui| {
         widgets::text_field(ui, cx.t("agents.name"), &mut f.name);
         let mut roles: Vec<(usize, String)> = STANDARD_ROLES
@@ -671,7 +690,7 @@ fn form_sections(ui: &mut egui::Ui, cx: &Ctx, f: &mut Form, providers: &[Provide
         );
     });
 
-    permissions_section(ui, cx, f);
+    permissions_section(ui, cx, f, tools);
 
     theme::section(ui, cx.t("agents.limits"), None, |ui| {
         let limits = &mut f.limits;
@@ -713,7 +732,23 @@ fn form_sections(ui: &mut egui::Ui, cx: &Ctx, f: &mut Form, providers: &[Provide
     });
 }
 
-fn permissions_section(ui: &mut egui::Ui, cx: &Ctx, f: &mut Form) {
+/// The names of the tools the profile lists, a disabled one marked, or "None".
+fn tool_names(cx: &Ctx, perms: &AgentPermissions, tools: &[Tool]) -> String {
+    let names: Vec<String> = tools
+        .iter()
+        .filter(|t| perms.tools.contains(&t.id))
+        .map(|t| {
+            if t.enabled {
+                t.name.clone()
+            } else {
+                format!("{} ({})", t.name, cx.t("agents.tool_disabled"))
+            }
+        })
+        .collect();
+    or_none(cx, &names.join(", "))
+}
+
+fn permissions_section(ui: &mut egui::Ui, cx: &Ctx, f: &mut Form, tools: &[Tool]) {
     theme::section(ui, cx.t("agents.permissions"), None, |ui| {
         let p = &mut f.permissions;
         egui::Grid::new("agents_switches")
@@ -732,6 +767,7 @@ fn permissions_section(ui: &mut egui::Ui, cx: &Ctx, f: &mut Form) {
                 ui.end_row();
             });
         ui.add_space(4.0);
+        widgets::tool_picker(ui, cx, tools, &mut f.permissions.tools);
         widgets::lines_field(ui, cx.t("agents.paths_hint"), &mut f.paths);
         let modes: Vec<(NetworkMode, String)> = NetworkMode::ALL
             .iter()
@@ -788,8 +824,35 @@ mod tests {
 
     #[test]
     fn form_round_trips_the_input() {
-        let input = sample();
+        let mut input = sample();
+        input.permissions.tools = vec!["tests-1".into(), "lint-2".into()];
         assert_eq!(Form::from_input(&input).to_input(), input);
+    }
+
+    #[test]
+    fn tool_names_mark_a_disabled_tool_and_say_none_for_no_tool() {
+        let ws_dir = Scratch::new("agents-tool-names");
+        let ws = project::create(&ws_dir.0, plain("Demo")).unwrap();
+        let mut toasts = Toasts::default();
+        let cx = Ctx {
+            ws: &ws,
+            locale: Locale::English,
+            toasts: &mut toasts,
+            root: std::path::Path::new(""),
+            runner: None,
+        };
+        let tool = |id: &str, enabled| Tool {
+            id: id.into(),
+            name: id.to_uppercase(),
+            description: String::new(),
+            command: "git status".into(),
+            enabled,
+        };
+        let tools = [tool("a", true), tool("b", false), tool("c", true)];
+        let mut permissions = AgentPermissions::read_only();
+        assert_eq!(tool_names(&cx, &permissions, &tools), "None");
+        permissions.tools = vec!["a".into(), "b".into(), "zz".into()];
+        assert_eq!(tool_names(&cx, &permissions, &tools), "A, B (disabled)");
     }
 
     #[test]
@@ -906,7 +969,20 @@ mod tests {
     fn screen_renders_every_view_in_every_language() {
         let dir = Scratch::new("agents-render");
         let ws = project::create(&dir.0, plain("Demo")).unwrap();
-        let agent = ws.store.create_agent(sample()).unwrap();
+        let mut policy = ws.store.tool_policy().unwrap();
+        policy.tools = ["Tests", "Lint"]
+            .map(|name| Tool {
+                id: String::new(),
+                name: name.into(),
+                description: String::new(),
+                command: format!("cargo {}", name.to_lowercase()),
+                enabled: name == "Tests",
+            })
+            .to_vec();
+        let policy = ws.store.save_tool_policy(&policy).unwrap();
+        let mut input = sample();
+        input.permissions.tools = policy.tools.iter().map(|t| t.id.clone()).collect();
+        let agent = ws.store.create_agent(input).unwrap();
         ws.store.set_agent_enabled(&agent.id, false).unwrap();
         let ctx = egui::Context::default();
         theme::install(&ctx);

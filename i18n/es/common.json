@@ -65,5 +65,14 @@
   "error.git_failed": "No se pudo iniciar Git. Comprueba que esté instalado y funcione, e inténtalo de nuevo.",
   "error.git_timeout": "Git tardó demasiado en responder. Revisa el repositorio e inténtalo de nuevo.",
   "error.git_setup_unsafe": "SAIO no pudo configurar Git de forma segura: su carpeta de hooks vacía tiene algo dentro o es un enlace simbólico, o el repositorio define más ajustes de los que SAIO puede comprobar.",
-  "error.permission_not_enforceable": "El cliente de un agente no puede hacer cumplir un permiso que el agente o la política de herramientas pide, como una lista de hosts permitidos, una lista de rutas, secretos, push o un shell que no puede confinar, así que la ejecución no se inició. Cambia el agente o la política de herramientas."
+  "error.permission_not_enforceable": "El cliente de un agente no puede hacer cumplir un permiso que el agente o la política de herramientas pide, como una lista de hosts permitidos, una lista de rutas, secretos, push o un shell que no puede confinar, así que la ejecución no se inició. Cambia el agente o la política de herramientas.",
+  "error.tool_name_required": "Da a cada herramienta un nombre de hasta 120 caracteres.",
+  "error.tool_name_taken": "Dos herramientas tienen el mismo nombre. Los nombres deben ser únicos.",
+  "error.tool_command_invalid": "El comando de una herramienta debe ser un comando simple de hasta 200 caracteres, solo con letras, dígitos, espacios y . / _ : = , + @ % -.",
+  "error.tool_command_denied": "El comando de una herramienta coincide con un comando denegado. Cambia la herramienta o los comandos denegados.",
+  "error.tool_in_use": "Un agente aún usa una herramienta que quitaste. Quítala primero del agente.",
+  "error.tool_unknown": "El agente lista una herramienta que no existe. Revisa sus herramientas.",
+  "error.tool_runs_written_code": "Un agente que puede escribir archivos no puede recibir herramientas sin shell, porque podría escribir código y ejecutarlo mediante una herramienta. Desactiva la escritura o permite el shell.",
+  "error.tool_denied": "Una herramienta de un agente coincide con un comando denegado de la política de herramientas. Cambia la herramienta o los comandos denegados.",
+  "error.tool_git_forbidden": "Una herramienta usa Git de una forma que su agente no puede: Git exige lectura, un commit exige permiso de commit y el push no está permitido. Cambia la herramienta o el agente."
 }

@@ -71,5 +71,8 @@
   "agents.change.created": "Created",
   "agents.change.edited": "Edited",
   "agents.change.enabled": "Enabled",
-  "agents.change.disabled": "Disabled"
+  "agents.change.disabled": "Disabled",
+  "agents.tools": "Tools",
+  "agents.tools_none": "No tools yet. Create them under Limits and tools.",
+  "agents.tool_disabled": "disabled"
 }

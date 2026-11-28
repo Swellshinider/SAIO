@@ -4,8 +4,9 @@
 use eframe::egui::{self, DragValue};
 
 use super::{Ctx, widgets};
+use crate::defaults::TOOL_EXAMPLES;
 use crate::error::Error;
-use crate::model::{Budget, BudgetAction, Escalation, NetworkMode, ToolPolicy};
+use crate::model::{Budget, BudgetAction, Escalation, NetworkMode, Tool, ToolPolicy};
 use crate::store::Store;
 use crate::theme::{self, Tone};
 
@@ -20,9 +21,22 @@ struct PolicyForm {
     denied_paths: String,
     denied_commands: String,
     escalation_default: Escalation,
+    tools: Vec<Tool>,
+    /// A key for each tool, fixed when the row appears, that names its widgets. Only the
+    /// draft has them.
+    tool_keys: Vec<u64>,
+    next_key: u64,
+    /// The last example the operator picked was already in the list.
+    example_present: bool,
 }
 
 impl PolicyForm {
+    fn add_tool(&mut self, tool: Tool) {
+        self.tools.push(tool);
+        self.tool_keys.push(self.next_key);
+        self.next_key += 1;
+    }
+
     fn from_policy(policy: &ToolPolicy) -> Self {
         Self {
             network_mode: policy.network_mode,
@@ -30,6 +44,10 @@ impl PolicyForm {
             denied_paths: widgets::join(&policy.denied_paths),
             denied_commands: widgets::join(&policy.denied_commands),
             escalation_default: policy.escalation_default,
+            tools: policy.tools.clone(),
+            tool_keys: (0..policy.tools.len() as u64).collect(),
+            next_key: policy.tools.len() as u64,
+            example_present: false,
         }
     }
 
@@ -40,6 +58,7 @@ impl PolicyForm {
             denied_paths: widgets::lines(&self.denied_paths),
             denied_commands: widgets::lines(&self.denied_commands),
             escalation_default: self.escalation_default,
+            tools: self.tools.clone(),
         }
     }
 }
@@ -71,8 +90,10 @@ fn save_budget(edit: &mut Edit<Budget, Budget>, cx: &mut Ctx) {
 fn save_policy(edit: &mut Edit<ToolPolicy, PolicyForm>, cx: &mut Ctx) {
     let policy = edit.draft.to_policy();
     match cx.ws.store.save_tool_policy(&policy) {
-        Ok(()) => {
-            edit.saved = policy;
+        Ok(saved) => {
+            // The store gives new tools their ids and trims what was typed.
+            edit.draft = PolicyForm::from_policy(&saved);
+            edit.saved = saved;
             edit.error = None;
             cx.ok("common.saved");
         }
@@ -261,6 +282,7 @@ fn policy_form(ui: &mut egui::Ui, cx: &mut Ctx, edit: &mut Edit<ToolPolicy, Poli
                 &mut f.denied_commands,
             );
             hint(ui, cx, "policies.denied_commands_hint");
+            tools_editor(ui, cx, f);
             egui::Grid::new("policies-escalation")
                 .num_columns(2)
                 .spacing(FIELD_SPACING)
@@ -283,6 +305,100 @@ fn policy_form(ui: &mut egui::Ui, cx: &mut Ctx, edit: &mut Edit<ToolPolicy, Poli
         edit.error = None;
     } else if save {
         save_policy(edit, cx);
+    }
+}
+
+/// The custom tools: a block for each, then the buttons that add one. They are saved with the
+/// policy, which checks them. Each row keeps the key it was given when it was added, so
+/// deleting one above it does not hand its text state to the next.
+fn tools_editor(ui: &mut egui::Ui, cx: &Ctx, f: &mut PolicyForm) {
+    let loc = cx.locale;
+    theme::subheading(ui, loc.text("policies.custom.title"));
+    hint(ui, cx, "policies.custom.hint");
+    if f.tools.is_empty() {
+        hint(ui, cx, "policies.custom.empty");
+    }
+    let mut remove = None;
+    for (i, (tool, key)) in f.tools.iter_mut().zip(&f.tool_keys).enumerate() {
+        ui.push_id(("policies-tool", *key), |ui| {
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                widgets::text_field(ui, loc.text("policies.custom.name"), &mut tool.name);
+                widgets::text_field(
+                    ui,
+                    loc.text("policies.custom.description"),
+                    &mut tool.description,
+                );
+                let label = ui.label(loc.text("policies.custom.command"));
+                ui.add(
+                    egui::TextEdit::singleline(&mut tool.command)
+                        .font(egui::TextStyle::Monospace)
+                        .desired_width(f32::INFINITY),
+                )
+                .labelled_by(label.id);
+                hint(ui, cx, "policies.custom.command_hint");
+                ui.horizontal(|ui| {
+                    theme::switch(ui, loc.text("policies.custom.enabled"), &mut tool.enabled);
+                    if ui
+                        .add(theme::danger_button(ui, loc.text("policies.custom.delete")))
+                        .clicked()
+                    {
+                        remove = Some(i);
+                    }
+                });
+            });
+        });
+    }
+    if let Some(i) = remove {
+        f.tools.remove(i);
+        f.tool_keys.remove(i);
+    }
+    let mut added = None;
+    ui.horizontal(|ui| {
+        if ui
+            .add(theme::secondary_button(loc.text("policies.custom.add")))
+            .clicked()
+        {
+            added = Some(Tool {
+                id: String::new(),
+                name: String::new(),
+                description: String::new(),
+                command: String::new(),
+                enabled: true,
+            });
+        }
+        egui::ComboBox::from_id_salt("policies-tool-example")
+            .selected_text(loc.text("policies.custom.add_example"))
+            .show_ui(ui, |ui| {
+                for (id, command) in TOOL_EXAMPLES {
+                    let name = loc.text(&format!("policies.example.{id}.name")).to_owned();
+                    if ui.selectable_label(false, &name).clicked() {
+                        added = Some(Tool {
+                            id: String::new(),
+                            name: name.clone(),
+                            description: loc
+                                .text(&format!("policies.example.{id}.description"))
+                                .to_owned(),
+                            command: command.to_owned(),
+                            enabled: true,
+                        });
+                    }
+                }
+            });
+    });
+    if let Some(tool) = added {
+        // An example whose name is already there is not added twice, and the operator is told.
+        let present = !tool.name.is_empty()
+            && f.tools
+                .iter()
+                .any(|t| t.name.trim().eq_ignore_ascii_case(&tool.name));
+        f.example_present = present;
+        if !present {
+            f.add_tool(tool);
+        }
+    }
+    if f.example_present {
+        hint(ui, cx, "policies.custom.example_present");
     }
 }
 
@@ -315,6 +431,13 @@ mod tests {
             denied_paths: vec!["**/.env".into()],
             denied_commands: vec![],
             escalation_default: Escalation::AutoDeny,
+            tools: vec![Tool {
+                id: "t-1".into(),
+                name: "Tests".into(),
+                description: String::new(),
+                command: "cargo test".into(),
+                enabled: false,
+            }],
         };
         let mut form = PolicyForm::from_policy(&policy);
         assert_eq!(form.allowlist, "api.example.com\n*.example.com:443");
@@ -391,12 +514,96 @@ mod tests {
     }
 
     #[test]
+    fn tools_are_saved_with_ids_and_a_bad_one_stays_inline() {
+        let (_dir, ws) = workspace("policies-tools");
+        let mut toasts = Toasts::default();
+        let mut cx = Ctx {
+            ws: &ws,
+            locale: Locale::English,
+            toasts: &mut toasts,
+            root: std::path::Path::new(""),
+            runner: None,
+        };
+        let saved = ws.store.tool_policy().unwrap();
+        let mut edit = Edit {
+            draft: PolicyForm::from_policy(&saved),
+            saved,
+            error: None,
+        };
+        let blank = |name: &str, command: &str| Tool {
+            id: String::new(),
+            name: name.into(),
+            description: String::new(),
+            command: command.into(),
+            enabled: true,
+        };
+        edit.draft.add_tool(blank(" Tests ", "pipe | me"));
+        save_policy(&mut edit, &mut cx);
+        assert_eq!(edit.error, Some("tool_command_invalid"));
+        assert!(ws.store.tool_policy().unwrap().tools.is_empty());
+
+        edit.draft.tools[0].command = "cargo test".into();
+        save_policy(&mut edit, &mut cx);
+        assert_eq!(edit.error, None);
+        // The draft now carries what was saved: trimmed, with an id.
+        let tool = &edit.draft.tools[0];
+        assert_eq!(tool.name, "Tests");
+        assert!(!tool.id.is_empty());
+        assert_eq!(edit.draft.to_policy(), edit.saved);
+        assert_eq!(ws.store.tool_policy().unwrap().tools[0].id, tool.id);
+
+        // Two tools of one name stay in the draft with the error beside them.
+        edit.draft.add_tool(blank("tests", "git status"));
+        save_policy(&mut edit, &mut cx);
+        assert_eq!(edit.error, Some("tool_name_taken"));
+    }
+
+    #[test]
+    fn the_picker_edits_the_ids_and_drops_the_ones_without_a_tool() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let tool = |id: &str, enabled: bool| Tool {
+            id: id.into(),
+            name: format!("Tool {id}"),
+            description: String::new(),
+            command: "git status".into(),
+            enabled,
+        };
+        let tools = [tool("a", true), tool("b", false)];
+        let mut selected = vec!["b".to_owned(), "gone".to_owned()];
+        let mut toasts = Toasts::default();
+        let (_dir, ws) = workspace("policies-picker");
+        for locale in Locale::ALL {
+            let cx = Ctx {
+                ws: &ws,
+                locale,
+                toasts: &mut toasts,
+                root: std::path::Path::new(""),
+                runner: None,
+            };
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                widgets::tool_picker(ui, &cx, &tools, &mut selected);
+                widgets::tool_picker(ui, &cx, &[], &mut Vec::new());
+            });
+            output.textures_delta.clear();
+        }
+        assert_eq!(selected, ["b"]);
+    }
+
+    #[test]
     fn renders_in_every_language() {
         let (_dir, ws) = workspace("policies-render");
         ws.store
             .save_tool_policy(&ToolPolicy {
                 network_mode: NetworkMode::Allowlist,
                 allowlist: vec!["api.example.com".into()],
+                tools: vec![Tool {
+                    id: String::new(),
+                    name: "Tests".into(),
+                    description: "Runs them".into(),
+                    command: "cargo test".into(),
+                    enabled: false,
+                }],
                 ..ToolPolicy::default()
             })
             .unwrap();

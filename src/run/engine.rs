@@ -1065,6 +1065,7 @@ impl Engine {
                         item,
                         options: &options,
                         nonce: None,
+                        tools: assigned(&profile.permissions, &run.tool_policy).collect(),
                     },
                 ),
                 budget_left_usd: budget_left(run),
@@ -2018,7 +2019,7 @@ const WRAPPERS: [&str; 7] = ["env", "command", "exec", "nohup", "time", "nice", 
 // still disguise a command (`su\do`, an alias, a script that calls it). Real
 // isolation is the client's sandbox in phase 4; this stops a workflow from asking
 // for what the policy forbids in plain words.
-pub(super) fn is_denied(command: &str, denied: &[String]) -> bool {
+pub(crate) fn is_denied(command: &str, denied: &[String]) -> bool {
     if denied.is_empty() {
         return false;
     }
