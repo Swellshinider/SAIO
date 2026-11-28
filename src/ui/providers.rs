@@ -114,7 +114,19 @@ fn row(state: &mut State, ui: &mut egui::Ui, cx: &mut Ctx, provider: &Provider) 
                     "common.disabled"
                 });
                 if theme::switch(ui, label, &mut enabled).changed() {
-                    cx.handle(ws.store.set_provider_enabled(&provider.id, enabled));
+                    let saved = ws.store.set_provider_enabled(&provider.id, enabled);
+                    // A client that is switched on is tested at once: a run needs it checked.
+                    if saved.is_ok()
+                        && enabled
+                        && provider.kind == ProviderKind::NativeClient
+                        && !state.is_checking(&provider.id)
+                    {
+                        state
+                            .pending
+                            .push((provider.id.clone(), providers::spawn_check(&provider.id)));
+                        ui.ctx().request_repaint_after(Duration::from_millis(100));
+                    }
+                    cx.handle(saved);
                 }
             });
         });

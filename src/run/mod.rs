@@ -499,7 +499,10 @@ pub fn prepare(store: &Store, vcs: &dyn Vcs, task_id: &str, flow_id: &str) -> Re
                     p.kind == ProviderKind::NativeClient && providers::command(&p.id).is_some()
                 })
                 .ok_or(Error::Validation("provider_not_runnable"))?;
-            if !provider.enabled || provider.status != ProviderStatus::Available {
+            if !provider.enabled {
+                return Err(Error::Validation("provider_disabled"));
+            }
+            if provider.status != ProviderStatus::Available {
                 return Err(Error::Validation("provider_not_checked"));
             }
             // What the client cannot enforce is refused now, never dropped later.
