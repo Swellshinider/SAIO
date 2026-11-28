@@ -30,6 +30,8 @@ pub mod icon {
     pub const ROBOT: &str = "\u{E762}";
     pub const PLUG: &str = "\u{E946}";
     pub const SHIELD_CHECK: &str = "\u{E40C}";
+    pub const CARET_DOUBLE_LEFT: &str = "\u{E128}";
+    pub const CARET_DOUBLE_RIGHT: &str = "\u{E12A}";
 }
 
 /// Corner radii, in points: controls, cards and dialogs.
@@ -37,9 +39,14 @@ pub const WIDGET_RADIUS: u8 = 8;
 pub const CARD_RADIUS: u8 = 12;
 pub const MODAL_RADIUS: u8 = 16;
 
-/// Widths of the column a page is centered in: forms and lists, and screens with a table.
-pub const PAGE_FORM: f32 = 720.0;
-pub const PAGE_WIDE: f32 = 1100.0;
+/// The `width` a page gives `page`: the most its column may take, centered when the window is
+/// wider. Both are unbounded, so a page fills the window; the names stay so a screen still
+/// says whether it is a form or a table.
+pub const PAGE_FORM: f32 = f32::INFINITY;
+pub const PAGE_WIDE: f32 = f32::INFINITY;
+/// Longest line of running text (a page subtitle, a section hint), so prose stays readable
+/// on a wide page.
+pub const TEXT_WIDTH: f32 = 720.0;
 /// Space between sections of a page.
 pub const SECTION_GAP: f32 = 16.0;
 
@@ -357,7 +364,8 @@ pub fn icon_button(ui: &mut egui::Ui, icon: &str, label: &str, enabled: bool) ->
 // ---- Layout ----------------------------------------------------------------
 
 /// A page: a title (with an optional subtitle) and `actions` on its right, then `body`,
-/// in a scrolling column of at most `width`, centered in the window.
+/// in a scrolling column, centered in the window and at most `width` wide (a `width` of
+/// infinity fills it).
 pub fn page<R>(
     ui: &mut egui::Ui,
     width: f32,
@@ -381,7 +389,10 @@ pub fn page<R>(
                         ui.vertical(|ui| {
                             heading(ui, title);
                             if let Some(subtitle) = subtitle {
-                                ui.label(muted(ui, subtitle));
+                                ui.scope(|ui| {
+                                    ui.set_max_width(TEXT_WIDTH);
+                                    ui.label(muted(ui, subtitle));
+                                });
                             }
                         });
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), actions);
@@ -412,7 +423,10 @@ pub fn section<R>(
                 ui.label(semibold(title, 17.0));
             }
             if let Some(hint) = hint {
-                ui.label(muted(ui, hint).small());
+                ui.scope(|ui| {
+                    ui.set_max_width(TEXT_WIDTH);
+                    ui.label(muted(ui, hint).small());
+                });
             }
             if !title.is_empty() || hint.is_some() {
                 ui.add_space(4.0);
@@ -549,13 +563,15 @@ pub fn switch(ui: &mut egui::Ui, label: &str, on: &mut bool) -> egui::Response {
 }
 
 /// One item of the sidebar: an icon and a label across the width, filled when selected.
-/// `live` adds a dot after the label, for something running.
+/// `live` adds a dot after the label, for something running. `compact` is the icon rail: only
+/// the icon, centered, with the label as its tooltip and the dot at the icon's corner.
 pub fn nav_item(
     ui: &mut egui::Ui,
     icon: &str,
     label: &str,
     selected: bool,
     live: bool,
+    compact: bool,
 ) -> egui::Response {
     let p = palette(ui);
     let (rect, response) =
@@ -572,6 +588,19 @@ pub fn nav_item(
     ui.painter()
         .rect_filled(rect, CornerRadius::same(WIDGET_RADIUS), fill);
     let painter = ui.painter();
+    if compact {
+        let icon_at = painter.text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            icon,
+            FontId::proportional(18.0),
+            ink,
+        );
+        if live {
+            painter.circle_filled(icon_at.right_top(), 4.0, p.success);
+        }
+        return response.on_hover_text(label);
+    }
     painter.text(
         rect.left_center() + vec2(12.0, 0.0),
         egui::Align2::LEFT_CENTER,
@@ -623,6 +652,46 @@ pub fn save_bar(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_page_uses_the_whole_width() {
+        let ctx = egui::Context::default();
+        install(&ctx);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                vec2(1800.0, 900.0),
+            )),
+            ..Default::default()
+        };
+        let mut body = 0.0;
+        let long = "word ".repeat(200);
+        let mut output = ctx.run_ui(input, |ui| {
+            page(
+                ui,
+                PAGE_FORM,
+                "Title",
+                Some(&long),
+                |_| {},
+                |ui| {
+                    body = ui.available_width();
+                    section(ui, "Section", Some(&long), |_| {});
+                },
+            );
+        });
+        output.textures_delta.clear();
+        assert!(body > 1100.0, "the body is {body} wide");
+
+        // The subtitle and the section hint wrap at `TEXT_WIDTH`, whatever the window.
+        let mut widest = 0.0f32;
+        for clipped in &output.shapes {
+            if let egui::epaint::Shape::Text(text) = &clipped.shape {
+                widest = widest.max(text.galley.rect.width());
+            }
+        }
+        assert!(widest > TEXT_WIDTH - 120.0, "the prose is {widest} wide");
+        assert!(widest <= TEXT_WIDTH, "the prose is {widest} wide");
+    }
 
     #[test]
     fn mix_blends_towards_the_background() {

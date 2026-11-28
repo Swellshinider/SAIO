@@ -35,7 +35,7 @@ Consulte o [guia de desenvolvimento local](docs/development.md) para executá-lo
 
 Execute `cargo uninstall saio`. Os dados de um projeto ficam na pasta `.saio/` dele. Exclua essa
 pasta para removê-los. O SAIO também mantém um pequeno arquivo por usuário com seus projetos
-recentes e o idioma.
+recentes, o idioma e o layout da barra lateral.
 
 ## Uso
 

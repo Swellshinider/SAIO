@@ -17,11 +17,16 @@ real and local.
   folder, then Tasks and Runs, then the settings screens (Agents, Workflows, Providers,
   Limits and tools), with the language menu at its foot. Before a project is open, a slim
   bar shows the app name and the language menu instead.
+- The sidebar folds to a narrow icon rail with the toggle at its top (the labels become
+  tooltips, the language menu a globe), or drag its edge to resize it between 200 and 420
+  points. Dragging it narrower than the rail folds it. Whether it is folded and how wide it
+  is are kept per user, with the recent projects and the language.
 - The language menu switches between English, Brazilian Portuguese and Spanish and the
   choice is remembered.
 - Screens share one visual language (`src/theme.rs`): a warm neutral palette in light and
-  dark, one cobalt accent, titled cards, a page column centered in the window, and the same
-  button order everywhere (secondary, then primary; destructive actions apart).
+  dark, one cobalt accent, titled cards, pages that fill the window (running text stays at
+  most 720 points wide), and the same button order everywhere (secondary, then primary;
+  destructive actions apart).
 
 ## Setup
 

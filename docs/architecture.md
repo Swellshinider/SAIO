@@ -71,8 +71,8 @@ repository. A link where SAIO keeps its files (`.saio/`, the database, the lock)
 refused, because a cloned repository is untrusted and could use it to redirect writes.
 
 Per-user state lives outside any project, in the platform config directory (or
-`SAIO_CONFIG_DIR`): the recent projects, which feed copy-from, and the chosen language.
-Losing it never blocks the app.
+`SAIO_CONFIG_DIR`): the recent projects, which feed copy-from, the chosen language and the
+sidebar layout (folded or open, and its width). Losing it never blocks the app.
 
 ## Workflow definitions and the engine
 

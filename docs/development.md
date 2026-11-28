@@ -37,8 +37,8 @@ install the binary, run `cargo install --path .` and then `saio` from any projec
 
 Set `SAIO_LOCALE` (`en`, `pt-BR` or `es`) to choose the starting language. The language
 menu in the window overrides it. `SAIO_CONFIG_DIR` moves the per-user state, which is the
-recent projects list and the language, away from the platform config directory. Use it to
-try SAIO without touching your own list.
+recent projects list, the language and the sidebar layout, away from the platform config
+directory. Use it to try SAIO without touching your own list.
 
 ## Try a run by hand
 
