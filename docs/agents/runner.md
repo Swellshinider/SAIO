@@ -934,5 +934,5 @@ each one as `runs.code.<code>`, showing a code it does not know as it is.
 ## Not in this slice
 
 Docker or other container isolation, API providers, several runs at once in a project,
-rebase or automatic conflict resolution, merging a pull request, external task sources,
-provider sign-in or quota checks, and a visual flow canvas.
+rebase or automatic conflict resolution, merging a pull request, external task sources, and
+provider sign-in or quota checks.

@@ -806,6 +806,7 @@ mod tests {
             settings: FlowSettings::default(),
             updated_at: String::new(),
             versions: vec![],
+            layout: Default::default(),
         };
         let task = Task {
             id: "task-1".into(),
