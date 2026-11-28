@@ -992,6 +992,9 @@ fn the_agent_tab_shows_the_chat_of_a_step_in_every_language_and_theme() {
         r#"{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"plan"},{"type":"text","text":"Reading."},{"type":"tool_use","id":"t1","name":"Read","input":{"file_path":"a.rs"}}]}}"#,
         r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"fn main() {}"}]}}"#,
         r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t2","name":"Bash","input":{"command":"ls"}}]}}"#,
+        r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_01X","name":"Read","input":{"file_path":"b.rs"}}]}}"#,
+        // A result too long for the log: half an event that must not show as raw JSON.
+        r#"{"saio":"text","cut":true,"text":"{\"type\":\"user\",\"message\":{\"content\":[{\"tool_use_id\":\"toolu_01X\",\"type\":\"tool_result\",\"content\":\"280\\t Self::Cre"}"#,
         r#"{"type":"result","subtype":"success","num_turns":2,"total_cost_usd":0.25}"#,
     ];
     std::fs::write(dir.join("a-0-0.jsonl"), lines.join("\n") + "\n").unwrap();
@@ -1017,7 +1020,10 @@ fn the_agent_tab_shows_the_chat_of_a_step_in_every_language_and_theme() {
     assert_eq!(chat[2], Entry::Text("Reading.".into()));
     assert!(matches!(&chat[3], Entry::Tool(t) if t.state == ToolState::Done));
     assert!(matches!(&chat[4], Entry::Tool(t) if t.state == ToolState::Running));
-    assert!(matches!(chat[5], Entry::Finished { failed: false, .. }));
+    assert!(matches!(&chat[5], Entry::Tool(t) if t.state == ToolState::Done));
+    assert_eq!(chat[6], Entry::Cut);
+    assert!(matches!(chat[7], Entry::Finished { failed: false, .. }));
+    assert!(!chat.iter().any(|e| matches!(e, Entry::Raw(_))));
     assert!(toasts.is_empty());
     // Choosing a step asks for its conversation.
     let mut cx = ctx_of(&s, &mut toasts);
@@ -1099,19 +1105,34 @@ fn a_dynamic_workflow_can_start_once_its_steps_are_wired() {
 
 /// Every text the frame drew, one line per piece of text.
 fn drawn(ctx: &egui::Context, state: &mut State, cx: &mut Ctx) -> String {
-    fn walk(shape: &egui::Shape, out: &mut Vec<String>) {
+    // Tall enough that the dynamic steps, below the steps table, are in view.
+    let pieces = drawn_in(ctx, state, cx, vec2(1400.0, 4000.0));
+    pieces
+        .into_iter()
+        .map(|(text, _)| text)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Every text the frame drew in a screen of this size, and where.
+fn drawn_in(
+    ctx: &egui::Context,
+    state: &mut State,
+    cx: &mut Ctx,
+    size: egui::Vec2,
+) -> Vec<(String, egui::Rect)> {
+    fn walk(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
         match shape {
-            egui::Shape::Text(text) => out.push(text.galley.text().to_owned()),
+            egui::Shape::Text(text) => out.push((
+                text.galley.text().to_owned(),
+                egui::Rect::from_min_size(text.pos, text.galley.size()),
+            )),
             egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, out)),
             _ => {}
         }
     }
-    // Tall enough that the dynamic steps, below the steps table, are in view.
     let input = egui::RawInput {
-        screen_rect: Some(egui::Rect::from_min_size(
-            egui::Pos2::ZERO,
-            vec2(1400.0, 4000.0),
-        )),
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
         ..Default::default()
     };
     let mut output = ctx.run_ui(input, |ui| {
@@ -1122,7 +1143,56 @@ fn drawn(ctx: &egui::Context, state: &mut State, cx: &mut Ctx) -> String {
     for clipped in &output.shapes {
         walk(&clipped.shape, &mut pieces);
     }
-    pieces.join("\n")
+    pieces
+}
+
+#[test]
+fn the_header_keeps_its_buttons_and_its_details_in_view_at_any_width() {
+    let s = seed("runs-header");
+    let mut run = s.ws.store.run("run-seed1").unwrap();
+    run.task.title = format!("A very long task title {}", "word ".repeat(120));
+    run.status = RunStatus::Interrupted;
+    s.ws.store.save_run(&run).unwrap();
+    let locale = Locale::English;
+    let find = |pieces: &[(String, egui::Rect)], text: &str| {
+        pieces
+            .iter()
+            .find(|(t, _)| t.contains(text))
+            .map(|(_, rect)| *rect)
+    };
+    let mut state = State::default();
+    let mut toasts = Toasts::default();
+    let ctx = context();
+    for width in [1200.0, 700.0] {
+        for asking in [false, true] {
+            state.selected = Some("run-seed1".into());
+            state.confirm_cancel = asking;
+            state.stale = true;
+            let mut cx = ctx_of(&s, &mut toasts);
+            drawn_in(&ctx, &mut state, &mut cx, vec2(width, 900.0));
+            let pieces = drawn_in(&ctx, &mut state, &mut cx, vec2(width, 900.0));
+            let wanted: &[&str] = if asking {
+                &["runs.action.cancel_confirm", "runs.action.keep"]
+            } else {
+                &["runs.action.cancel", "runs.action.resume"]
+            };
+            for key in wanted {
+                let rect = find(&pieces, locale.text(key))
+                    .unwrap_or_else(|| panic!("{key} not drawn at {width}"));
+                assert!(
+                    rect.max.x <= width,
+                    "{key} is out of view at {width}: {rect:?}"
+                );
+            }
+            // The details wrap instead of being cut, so the base commit is there to read.
+            let meta = find(&pieces, "Base commit: ").expect("the details line");
+            assert!(meta.max.x <= width);
+            assert_eq!(
+                find(&pieces, locale.text("runs.cancel.confirm")).is_some(),
+                asking
+            );
+        }
+    }
 }
 
 #[test]

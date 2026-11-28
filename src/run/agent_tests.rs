@@ -1050,6 +1050,165 @@ fn the_log_stops_at_its_limit_and_the_stream_is_read_to_its_end() {
     assert_eq!(fs::read_to_string(&path).unwrap(), log);
 }
 
+/// Feeds the lines to a stream with a log and returns the log's lines.
+fn logged(client: Client, lines: &[String]) -> Vec<String> {
+    logged_with(client, Redactor::new([]), lines)
+}
+
+fn logged_with(client: Client, redactor: Redactor, lines: &[String]) -> Vec<String> {
+    let dir = Scratch::new("log-long");
+    let path = dir.0.join("log.jsonl");
+    let mut stream = Stream::new(
+        client,
+        Arc::new(redactor),
+        Some(fs::File::create(&path).unwrap()),
+        (100, 1),
+        Arc::new(AtomicBool::new(false)),
+        (None, Arc::new(AtomicBool::new(false))),
+    );
+    for line in lines {
+        stream.feed(format!("{line}\n").as_bytes());
+    }
+    stream.close();
+    fs::read_to_string(&path)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn a_long_json_line_keeps_its_structure_with_each_string_cut() {
+    let big = "x".repeat(40 * 1024);
+    let claude = vec![
+        json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t1", "name": "Read", "input": {"file_path": "a.rs"}}]}}).to_string(),
+        json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "content": big}]}, "tool_use_result": {"file": {"content": big}}}).to_string(),
+    ];
+    let log = logged(Client::ClaudeCode, &claude);
+    assert_eq!(log.len(), 2);
+    for line in &log {
+        let event: Value = serde_json::from_str(line).unwrap();
+        assert!(event.get("saio").is_none(), "{line}");
+        assert!(line.len() <= LOG_LINE);
+    }
+    let result: Value = serde_json::from_str(&log[1]).unwrap();
+    assert!(
+        result["message"]["content"][0]["content"]
+            .as_str()
+            .unwrap()
+            .ends_with('…')
+    );
+    let entries = crate::run::transcript::parse(&log);
+    let Some(crate::run::transcript::Entry::Tool(tool)) = entries.first() else {
+        panic!("{entries:?}");
+    };
+    assert_eq!(tool.state, crate::run::transcript::ToolState::Done);
+    assert_eq!(entries.len(), 1);
+
+    let codex = vec![
+        json!({"type": "item.completed", "item": {"id": "i1", "type": "command_execution", "command": "ls", "aggregated_output": big, "exit_code": 0, "status": "completed"}}).to_string(),
+    ];
+    let log = logged(Client::Codex, &codex);
+    let event: Value = serde_json::from_str(&log[0]).unwrap();
+    assert!(event.get("saio").is_none(), "{}", log[0]);
+    let entries = crate::run::transcript::parse(&log);
+    let Some(crate::run::transcript::Entry::Tool(tool)) = entries.first() else {
+        panic!("{entries:?}");
+    };
+    assert_eq!(tool.state, crate::run::transcript::ToolState::Done);
+}
+
+#[test]
+fn shortening_keeps_every_line_under_the_limit_whatever_the_escapes_cost() {
+    let none = Redactor::new([]);
+    // Many big strings: 8 of 4 KiB are 32 KiB, so the limit has to come down.
+    let many = json!({"type": "user", "parts": (0..8).map(|i| format!("{i}{}", "y".repeat(8000))).collect::<Vec<_>>()});
+    let short = shorten(&many.to_string(), &none).unwrap();
+    assert!(short.len() <= LOG_LINE);
+    let value: Value = serde_json::from_str(&short).unwrap();
+    assert_eq!(value["parts"].as_array().unwrap().len(), 8);
+    assert!(value["parts"][7].as_str().unwrap().ends_with('…'));
+    // Newlines, quotes and control characters cost 2 to 6 bytes each once encoded.
+    for noise in ["\n", "\"", "\u{1}"] {
+        let line = json!({"type": "user", "a": noise.repeat(20_000), "b": noise.repeat(20_000)});
+        let short = shorten(&line.to_string(), &none).unwrap();
+        assert!(short.len() <= LOG_LINE, "{noise:?}: {}", short.len());
+        assert!(serde_json::from_str::<Value>(&short).is_ok());
+    }
+}
+
+#[test]
+fn a_string_is_cut_on_a_character_boundary_and_never_grows() {
+    let none = Redactor::new([]);
+    // A multibyte character across the cut, and strings just over the cut size.
+    let line = json!({"a": format!("{}é😀{}", "x".repeat(LOG_STRING - 4), "z".repeat(20_000)), "b": "w".repeat(LOG_STRING + 1)});
+    let short = shorten(&line.to_string(), &none).unwrap();
+    let value: Value = serde_json::from_str(&short).unwrap();
+    for key in ["a", "b"] {
+        let text = value[key].as_str().unwrap();
+        assert!(text.len() <= LOG_STRING && text.ends_with('…'), "{key}");
+    }
+    let small = json!({"a": "w".repeat(LOG_STRING), "pad": "p".repeat(LOG_LINE)});
+    let value: Value = serde_json::from_str(&shorten(&small.to_string(), &none).unwrap()).unwrap();
+    assert_eq!(
+        value["a"].as_str().unwrap().len(),
+        LOG_STRING,
+        "a string that fits is kept"
+    );
+    // Not an object, or a line that no cut makes fit.
+    assert!(shorten(&json!(["x".repeat(40_000)]).to_string(), &none).is_none());
+    assert!(shorten("not json", &none).is_none());
+    assert!(shorten(&wide_keys(), &none).is_none());
+}
+
+/// An object whose keys alone are over the log's line limit.
+fn wide_keys() -> String {
+    let keys: serde_json::Map<String, Value> = (0..2000)
+        .map(|i| (format!("{i:0>20}"), Value::Null))
+        .collect();
+    Value::Object(keys).to_string()
+}
+
+#[test]
+fn a_line_that_cannot_be_shortened_is_wrapped_as_a_cut_text() {
+    let log = logged(Client::ClaudeCode, &[wide_keys()]);
+    let event: Value = serde_json::from_str(&log[0]).unwrap();
+    assert_eq!(event["saio"], "text");
+    assert_eq!(event["cut"], true);
+}
+
+#[test]
+fn shortening_redacts_what_the_escapes_hid_and_what_the_cut_would_split() {
+    let secret = "s3cr3t-value-ABCDEF".to_owned();
+    let redactor = || Redactor::new([secret.clone()]);
+    // The secret straddles the 4 KiB cut, and another is written with \u escapes.
+    let straddle = format!(
+        "{}{secret}{}",
+        "a".repeat(LOG_STRING - 8),
+        "b".repeat(10_000)
+    );
+    let escaped: String = secret
+        .chars()
+        .map(|c| format!("\\u{:04x}", c as u32))
+        .collect();
+    let line = format!(
+        r#"{{"type":"user","a":{},"b":"x {escaped} x","pad":"{}"}}"#,
+        json!(straddle),
+        "p".repeat(LOG_LINE)
+    );
+    let log = logged_with(Client::ClaudeCode, redactor(), &[line]);
+    assert_eq!(log.len(), 1);
+    assert!(
+        serde_json::from_str::<Value>(&log[0])
+            .unwrap()
+            .get("saio")
+            .is_none()
+    );
+    assert!(!log[0].contains("s3cr3t"), "{}", log[0]);
+    assert!(!log[0].contains("-value-"), "{}", log[0]);
+    assert!(!log[0].contains("ABCDEF"), "{}", log[0]);
+}
+
 #[test]
 fn feedback_is_a_delimited_section_newest_first_and_bounded() {
     let p = profile(|_| {});

@@ -22,6 +22,8 @@ use crate::model::{
 pub const MAX_LINE: usize = 1024 * 1024;
 /// The longest line written to a log, after redaction.
 const LOG_LINE: usize = 16 * 1024;
+/// The most bytes kept of one string when a JSON line over `LOG_LINE` is shortened.
+const LOG_STRING: usize = 4 * 1024;
 /// The most a log file takes. The stream is read to its end all the same.
 const LOG_MAX: u64 = 32 * 1024 * 1024;
 /// The most a prompt holds: the task, then the reports of earlier steps.
@@ -548,6 +550,43 @@ fn cut(text: &str, max: usize) -> &str {
         end -= 1;
     }
     &text[..end]
+}
+
+/// A JSON object line made to fit the log with its structure kept. Every string is redacted
+/// once decoded (an escape such as `A` is plain text by then, so a secret cannot hide in
+/// one), and every long string is cut to `LOG_STRING` bytes with `…` at its end, then to less
+/// while the encoded line is still too long. Keys are not cut. `None` when the line is not an
+/// object or no cut makes it fit.
+fn shorten(line: &str, redactor: &Redactor) -> Option<String> {
+    fn walk(value: &mut Value, max: usize, redactor: Option<&Redactor>) {
+        match value {
+            Value::String(text) => {
+                if let Some(redactor) = redactor {
+                    *text = redactor.text(text);
+                }
+                if text.len() > max {
+                    let mut short = cut(text, max - '…'.len_utf8()).to_owned();
+                    short.push('…');
+                    *text = short;
+                }
+            }
+            Value::Array(items) => items.iter_mut().for_each(|v| walk(v, max, redactor)),
+            Value::Object(fields) => fields.values_mut().for_each(|v| walk(v, max, redactor)),
+            _ => {}
+        }
+    }
+    let mut value: Value = serde_json::from_str(line).ok()?;
+    value.is_object().then_some(())?;
+    // Only the first pass redacts. The later ones only cut more.
+    let mut redactor = Some(redactor);
+    for max in [LOG_STRING, LOG_STRING / 4, LOG_STRING / 16] {
+        walk(&mut value, max, redactor.take());
+        let text = value.to_string();
+        if text.len() <= LOG_LINE {
+            return Some(text);
+        }
+    }
+    None
 }
 
 /// What a dynamic node adds to a prompt.
@@ -1142,11 +1181,18 @@ impl Stream {
         }
         // Redacted before it is cut, so a secret is never left half there.
         let redacted = self.scrub.line(&self.redactor, &text);
+        // A JSON line over the limit is shortened first: that is also redacted, string by string.
+        let short = (!was_cut && redacted.len() > LOG_LINE)
+            .then(|| shorten(&redacted, &self.redactor))
+            .flatten();
+        let shortened = short.is_some();
+        let redacted = short.unwrap_or(redacted);
         let kept = cut(&redacted, LOG_LINE);
-        let json = !was_cut
-            && kept.len() == redacted.len()
-            && redacted.starts_with('{')
-            && serde_json::from_str::<serde::de::IgnoredAny>(&redacted).is_ok();
+        let json = shortened
+            || (!was_cut
+                && kept.len() == redacted.len()
+                && redacted.starts_with('{')
+                && serde_json::from_str::<serde::de::IgnoredAny>(&redacted).is_ok());
         // A line that is not JSON, or was cut, is wrapped, so the log stays JSON lines.
         let entry = if json {
             redacted.clone()

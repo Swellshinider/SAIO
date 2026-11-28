@@ -512,9 +512,13 @@ it, because that cannot be verified.
 
 Output (standard output and standard error together) is written line by line to
 `.saio/runs/<run>/<node>-<instance>-<round>.jsonl` as it streams, next to the settings and
-schema files of that start. Each line is redacted first and then cut at 16 KiB, and a line
-that is not JSON, or was cut, is wrapped as `{"saio":"text",...}`, so the log stays JSON
-lines. A line over 1 MiB is cut before it is read and is not read as an event, a log stops
+schema files of that start. Each line is redacted first. A JSON object line over 16 KiB keeps
+its structure: each string in it is redacted again once decoded (so an escaped secret cannot
+hide) and cut to 4 KiB with `…` at its end, and to 1 KiB and then 256 bytes if the encoded line
+is still over 16 KiB. Keys are not cut, and the key order and the escaping may differ from what
+the client wrote. A line that is not a JSON object, was cut, or still does not fit is cut at
+16 KiB and wrapped as `{"saio":"text",...}`, so the log stays JSON lines. A line over 1 MiB is
+cut before it is read and is not read as an event, a log stops
 at 32 MiB with a `{"saio":"log_full"}` line while the stream is still read to its end, and
 invalid UTF-8 is replaced. After the client has ended, its output is read until the pipe closes, or until nothing has
 come for a second (a process it left behind, or one that started at that moment on Windows,
@@ -781,8 +785,9 @@ resizable list on the left, and the selected run fills the rest.
   and counted in one standing notice, never a toast per frame; a read that fails outright is
   said once and tried again every few seconds. The project's active run is found with an SQL
   filter on the status, so listing does not depend on how many runs there are.
-- **A run.** Its header (task, workflow, status, the cause of a failure, start and end, the
-  run branch and the base commit), the actions and the pending approvals, then three views
+- **A run.** Its header, two lines (the status, the task and the workflow with Cancel and Resume
+  on the right, then one line with the start and end, the run branch and the base commit; the
+  cause of a failure is a notice under them), the pending approvals, then three views
   that scroll on their own: Overview (the totals, the steps and the dynamic steps), Agent (the
   conversation of a step), Log and Events (the event trail, newest event first). Choosing a
   step opens its Agent view.
@@ -815,9 +820,11 @@ resizable list on the left, and the selected run fills the rest.
     works on, and its input and output behind a fold. It follows the end while the step runs,
     and a fold that was opened stays open when the screen refreshes. It reads Claude Code's
     `stream-json` events and Codex's `exec --json` items (a Codex item that starts and then
-    completes is one row). A line that is not an event, or that SAIO cut for being too long, is
-    shown as text, and events this version does not know are left out. Text is cleaned after the
-    JSON is decoded and cut (8000 characters for what is said, 4000 for an input or an output),
+    completes is one row). A line that is not an event is shown as text. A cut line that starts
+    like an event (`{"type":"`) shows as one note instead of half-written JSON, and a tool it
+    answers is marked done, or failed when the part that is left says so (its output is lost);
+    any other cut line stays text. The output of an MCP tool call shows as its text. Events
+    this version does not know are left out. Text is cleaned after the JSON is decoded and cut (8000 characters for what is said, 4000 for an input or an output),
     and is never interpreted. The chat only shows what the log kept: a log that reached its size
     limit says so, and the chat shows the last 512 KiB and 1000 lines. Text arrives one message
     at a time, not word by word.
