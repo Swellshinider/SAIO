@@ -243,7 +243,7 @@ fn list(state: &mut State, ui: &mut egui::Ui, cx: &mut Ctx) {
                     cx_ref.t("agents.empty"),
                 );
             }
-            for agent in &agents {
+            theme::card_grid(ui, 320.0, &agents, |ui, agent| {
                 let (_, response) = theme::selectable_card(
                     ui,
                     egui::Id::unique(("agent", &agent.id)),
@@ -264,6 +264,11 @@ fn list(state: &mut State, ui: &mut egui::Ui, cx: &mut Ctx) {
                                 agent.version
                             ),
                         ));
+                        if !agent.description.is_empty() {
+                            ui.add(
+                                egui::Label::new(theme::muted(ui, &agent.description)).truncate(),
+                            );
+                        }
                     },
                 );
                 response.widget_info(|| {
@@ -272,8 +277,7 @@ fn list(state: &mut State, ui: &mut egui::Ui, cx: &mut Ctx) {
                 if response.clicked() {
                     open = Some(agent.id.clone());
                 }
-                ui.add_space(4.0);
-            }
+            });
             Some(providers)
         },
     );
@@ -429,7 +433,11 @@ fn text_block(ui: &mut egui::Ui, caption: &str, text: &str, monospace: bool) {
     }
 }
 
-/// Draws the profile's sections: the same ones the form edits.
+/// Below this width the two columns of the detail and the form stack.
+const SPLIT_WIDTH: f32 = 760.0;
+
+/// Draws the profile's sections: the same ones the form edits. Identity and model on the
+/// left, permissions and limits on the right, then the long ones across the width.
 fn detail_sections(
     ui: &mut egui::Ui,
     cx: &Ctx,
@@ -437,6 +445,26 @@ fn detail_sections(
     providers: &[Provider],
     tools: &[Tool],
 ) {
+    theme::split(ui, SPLIT_WIDTH, |ui, column| {
+        if column == 0 {
+            identity_view(ui, cx, agent);
+            model_view(ui, cx, agent, providers);
+        } else {
+            permissions_view(ui, cx, agent, tools);
+            limits_view(ui, cx, agent);
+        }
+    });
+    instructions_view(ui, cx, agent);
+    theme::split(ui, SPLIT_WIDTH, |ui, column| {
+        if column == 0 {
+            schema_view(ui, cx, agent);
+        } else {
+            versions_view(ui, cx, agent);
+        }
+    });
+}
+
+fn identity_view(ui: &mut egui::Ui, cx: &Ctx, agent: &AgentProfile) {
     theme::section(ui, cx.t("agents.identity"), None, |ui| {
         theme::kv_grid(
             ui,
@@ -448,7 +476,9 @@ fn detail_sections(
             ],
         );
     });
+}
 
+fn model_view(ui: &mut egui::Ui, cx: &Ctx, agent: &AgentProfile, providers: &[Provider]) {
     let policy = &agent.model_policy;
     theme::section(ui, cx.t("agents.model_policy"), None, |ui| {
         theme::kv_grid(
@@ -467,7 +497,9 @@ fn detail_sections(
             ],
         );
     });
+}
 
+fn instructions_view(ui: &mut egui::Ui, cx: &Ctx, agent: &AgentProfile) {
     theme::section(ui, cx.t("agents.instructions"), None, |ui| {
         theme::kv_grid(
             ui,
@@ -477,7 +509,9 @@ fn detail_sections(
         let custom = or_none(cx, agent.instructions.custom.as_deref().unwrap_or_default());
         text_block(ui, cx.t("agents.custom_instructions"), &custom, false);
     });
+}
 
+fn permissions_view(ui: &mut egui::Ui, cx: &Ctx, agent: &AgentProfile, tools: &[Tool]) {
     let perms = &agent.permissions;
     theme::section(ui, cx.t("agents.permissions"), None, |ui| {
         let none = cx.t("common.none");
@@ -530,7 +564,9 @@ fn detail_sections(
             ],
         );
     });
+}
 
+fn limits_view(ui: &mut egui::Ui, cx: &Ctx, agent: &AgentProfile) {
     let limits = &agent.limits;
     theme::section(ui, cx.t("agents.limits"), None, |ui| {
         let seconds = limits.max_runtime_seconds.to_string();
@@ -554,12 +590,16 @@ fn detail_sections(
             ],
         );
     });
+}
 
+fn schema_view(ui: &mut egui::Ui, cx: &Ctx, agent: &AgentProfile) {
     theme::section(ui, cx.t("agents.output_schema"), None, |ui| {
         let schema = or_none(cx, &agent.output_schema);
         ui.label(egui::RichText::new(schema).monospace());
     });
+}
 
+fn versions_view(ui: &mut egui::Ui, cx: &Ctx, agent: &AgentProfile) {
     theme::section(ui, cx.t("agents.versions"), None, |ui| {
         egui::Grid::new("agents_versions")
             .num_columns(4)
@@ -626,7 +666,7 @@ fn form(state: &mut State, edit: Option<String>, ui: &mut egui::Ui, cx: &mut Ctx
     }
 }
 
-/// The editable sections, in the order and with the titles of `detail_sections`.
+/// The editable sections, in the arrangement and with the titles of `detail_sections`.
 fn form_sections(
     ui: &mut egui::Ui,
     cx: &Ctx,
@@ -634,6 +674,20 @@ fn form_sections(
     providers: &[Provider],
     tools: &[Tool],
 ) {
+    theme::split(ui, SPLIT_WIDTH, |ui, column| {
+        if column == 0 {
+            identity_form(ui, cx, f);
+            model_form(ui, cx, f, providers);
+        } else {
+            permissions_section(ui, cx, f, tools);
+            limits_form(ui, cx, f);
+        }
+    });
+    instructions_form(ui, cx, f);
+    schema_form(ui, cx, f);
+}
+
+fn identity_form(ui: &mut egui::Ui, cx: &Ctx, f: &mut Form) {
     theme::section(ui, cx.t("agents.identity"), None, |ui| {
         widgets::text_field(ui, cx.t("agents.name"), &mut f.name);
         let mut roles: Vec<(usize, String)> = STANDARD_ROLES
@@ -649,7 +703,9 @@ fn form_sections(
         }
         widgets::text_area(ui, cx.t("agents.description"), &mut f.description, 2);
     });
+}
 
+fn model_form(ui: &mut egui::Ui, cx: &Ctx, f: &mut Form, providers: &[Provider]) {
     theme::section(ui, cx.t("agents.model_policy"), None, |ui| {
         let name = ui.label(cx.t("agents.provider"));
         let options: Vec<(String, String)> = providers
@@ -678,7 +734,9 @@ fn form_sections(
         }
         widgets::lines_field(ui, cx.t("agents.fallbacks"), &mut f.fallbacks);
     });
+}
 
+fn instructions_form(ui: &mut egui::Ui, cx: &Ctx, f: &mut Form) {
     theme::section(ui, cx.t("agents.instructions"), None, |ui| {
         widgets::text_field(ui, cx.t("agents.preset"), &mut f.preset);
         ui.label(theme::muted(ui, cx.t("agents.preset_hint")).small());
@@ -686,12 +744,12 @@ fn form_sections(
             ui,
             cx.t("agents.custom_instructions"),
             &mut f.instructions,
-            6,
+            14,
         );
     });
+}
 
-    permissions_section(ui, cx, f, tools);
-
+fn limits_form(ui: &mut egui::Ui, cx: &Ctx, f: &mut Form) {
     theme::section(ui, cx.t("agents.limits"), None, |ui| {
         let limits = &mut f.limits;
         egui::Grid::new("agents_limits_form")
@@ -726,9 +784,11 @@ fn form_sections(
                 ui.end_row();
             });
     });
+}
 
+fn schema_form(ui: &mut egui::Ui, cx: &Ctx, f: &mut Form) {
     theme::section(ui, cx.t("agents.output_schema"), None, |ui| {
-        widgets::text_area(ui, cx.t("agents.schema"), &mut f.schema, 6);
+        widgets::text_area(ui, cx.t("agents.schema"), &mut f.schema, 8);
     });
 }
 
@@ -1007,16 +1067,19 @@ mod tests {
                     root: std::path::Path::new(""),
                     runner: None,
                 };
-                for _ in 0..2 {
-                    let input = egui::RawInput {
-                        screen_rect: Some(egui::Rect::from_min_size(
-                            egui::Pos2::ZERO,
-                            egui::vec2(1200.0, 800.0),
-                        )),
-                        ..Default::default()
-                    };
-                    let mut output = ctx.run_ui(input, |ui| show(&mut state, ui, &mut cx));
-                    output.textures_delta.clear();
+                // Wide enough for two columns, and narrow enough that they stack.
+                for width in [1200.0, 600.0] {
+                    for _ in 0..2 {
+                        let input = egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(width, 800.0),
+                            )),
+                            ..Default::default()
+                        };
+                        let mut output = ctx.run_ui(input, |ui| show(&mut state, ui, &mut cx));
+                        output.textures_delta.clear();
+                    }
                 }
             }
         }

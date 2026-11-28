@@ -1,4 +1,5 @@
-//! Settings > Workflows: a list of workflow definitions and a form/table editor.
+//! Settings > Workflows: a grid of workflow cards (status, steps, agents) and a form/table
+//! editor.
 //! The editor works on a `FlowForm` (a `FlowInput` plus the text buffers the
 //! form needs); the pure edit operations on it are unit-tested below.
 
@@ -277,7 +278,8 @@ const FIELD_SPACING: [f32; 2] = [24.0, 12.0];
 fn list(state: &mut State, ui: &mut egui::Ui, cx: &mut Ctx) {
     let loc = cx.locale;
     let flows = cx.ws.store.flows();
-    let (mut open, mut create) = (None, false);
+    let agents = cx.ws.store.agents().unwrap_or_default();
+    let (mut edit, mut copy, mut create) = (None, None, false);
     theme::page(
         ui,
         theme::PAGE_WIDE,
@@ -297,41 +299,129 @@ fn list(state: &mut State, ui: &mut egui::Ui, cx: &mut Ctx) {
                 loc.text("workflows.title"),
                 loc.text("workflows.empty"),
             ),
-            Ok(flows) => {
-                theme::card(ui).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    egui::Grid::new("workflows-list")
-                        .num_columns(4)
-                        .min_col_width(120.0)
-                        .spacing([28.0, 12.0])
-                        .striped(true)
-                        .show(ui, |ui| {
-                            for key in ["name", "steps", "version", "updated"] {
-                                ui.label(theme::muted(
-                                    ui,
-                                    loc.text(&format!("workflows.col.{key}")),
-                                ));
-                            }
-                            ui.end_row();
-                            for flow in flows {
-                                if ui.link(&flow.name).clicked() {
-                                    open = Some(flow);
-                                }
-                                ui.label(flow.nodes.len().to_string());
-                                ui.label(format!("v{}", flow.version));
-                                ui.label(date(&flow.updated_at));
-                                ui.end_row();
-                            }
-                        });
-                });
-            }
+            Ok(flows) => theme::card_grid(ui, 340.0, flows, |ui, flow| {
+                match flow_card(ui, loc, flow, &agents) {
+                    Some(true) => edit = Some(flow),
+                    Some(false) => copy = Some(flow),
+                    None => {}
+                }
+            }),
         },
     );
-    if let Some(flow) = open {
+    if let Some(flow) = edit {
         state.editing = Some(Editing::from_definition(flow));
+    } else if let Some(flow) = copy {
+        state.editing = Some(duplicate(flow, loc));
     } else if create {
         state.editing = Some(Editing::blank());
     }
+}
+
+/// One workflow as a card. Returns `Some(true)` when Edit was clicked and `Some(false)` for
+/// Duplicate.
+fn flow_card(
+    ui: &mut egui::Ui,
+    loc: Locale,
+    flow: &WorkflowDefinition,
+    agents: &[AgentProfile],
+) -> Option<bool> {
+    // ponytail: validating every flow on every frame; cache it if the list gets long.
+    let issues = flow::validate(&FlowInput::from_definition(flow), agents);
+    let (tone, status) = if flow::has_errors(&issues) {
+        (Tone::Danger, "workflows.status.errors")
+    } else if issues.is_empty() {
+        (Tone::Success, "workflows.status.ready")
+    } else {
+        (Tone::Warning, "workflows.status.warnings")
+    };
+    let mut clicked = None;
+    theme::card(ui).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.label(theme::semibold(&flow.name, 16.0));
+            theme::chip(ui, &format!("v{}", flow.version));
+        });
+        if !flow.description.is_empty() {
+            ui.add(egui::Label::new(theme::muted(ui, &flow.description)).truncate());
+        }
+        theme::badge(ui, tone, loc.text(status));
+        let mut summary = format!("{} {}", loc.text("workflows.steps"), flow.nodes.len());
+        let chain = stages(&flow.nodes)
+            .iter()
+            .map(|stage| stage.join(", "))
+            .collect::<Vec<_>>()
+            .join(" \u{2192} ");
+        if !chain.is_empty() {
+            summary = format!("{summary} \u{b7} {chain}");
+        }
+        ui.add(egui::Label::new(summary).truncate());
+        ui.horizontal_wrapped(|ui| {
+            let mut used: Vec<&str> = Vec::new();
+            for id in flow.nodes.iter().filter_map(|n| n.profile_id.as_deref()) {
+                if !used.contains(&id) {
+                    used.push(id);
+                }
+            }
+            for agent in agents.iter().filter(|a| used.contains(&a.id.as_str())) {
+                let name = if agent.enabled {
+                    agent.name.clone()
+                } else {
+                    loc.format("workflows.profile_disabled", &[("name", &agent.name)])
+                };
+                theme::chip(ui, &name);
+            }
+            if used.is_empty() {
+                ui.label(theme::muted(ui, loc.text("workflows.no_agents")));
+            }
+        });
+        let updated = loc.format("workflows.updated", &[("date", &date(&flow.updated_at))]);
+        ui.label(theme::muted(ui, updated).small());
+        ui.horizontal(|ui| {
+            if ui
+                .add(theme::secondary_button(loc.text("common.edit")))
+                .clicked()
+            {
+                clicked = Some(true);
+            }
+            if ui
+                .add(theme::ghost_button(loc.text("workflows.duplicate")))
+                .clicked()
+            {
+                clicked = Some(false);
+            }
+        });
+    });
+    clicked
+}
+
+/// The steps grouped by depth: a step sits one stage after the latest step it waits for.
+/// Unknown dependencies are ignored, and a cycle stops after `nodes.len()` passes.
+fn stages(nodes: &[FlowNode]) -> Vec<Vec<&str>> {
+    let index = |id: &str| nodes.iter().position(|n| n.id == id);
+    let mut depth = vec![0usize; nodes.len()];
+    for _ in 0..nodes.len() {
+        for (i, node) in nodes.iter().enumerate() {
+            depth[i] = node
+                .depends_on
+                .iter()
+                .filter_map(|d| index(d))
+                .map(|j| depth[j] + 1)
+                .max()
+                .unwrap_or(0);
+        }
+    }
+    let mut stages = vec![Vec::new(); depth.iter().max().map_or(0, |d| d + 1)];
+    for (node, d) in nodes.iter().zip(&depth) {
+        stages[*d].push(node.id.as_str());
+    }
+    stages
+}
+
+/// An unsaved copy of `def` for the editor: nothing is written until the operator saves.
+fn duplicate(def: &WorkflowDefinition, loc: Locale) -> Editing {
+    let mut form = FlowForm::from_input(&FlowInput::from_definition(def));
+    form.name = loc.format("workflows.copy_of", &[("name", &def.name)]);
+    Editing::new(form, None, None)
 }
 
 // ---- Editor ----------------------------------------------------------------
@@ -1182,6 +1272,10 @@ mod tests {
     }
 
     fn render(state: &mut State, ws: &crate::project::Workspace, frames: usize) {
+        render_at(state, ws, frames, 1000.0);
+    }
+
+    fn render_at(state: &mut State, ws: &crate::project::Workspace, frames: usize, width: f32) {
         for locale in Locale::ALL {
             let ctx = egui::Context::default();
             theme::install(&ctx);
@@ -1190,7 +1284,7 @@ mod tests {
                 let input = egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
-                        egui::vec2(1000.0, 800.0),
+                        egui::vec2(width, 800.0),
                     )),
                     ..Default::default()
                 };
@@ -1205,6 +1299,117 @@ mod tests {
                 output.textures_delta.clear();
             }
         }
+    }
+
+    fn flow_node(id: &str, deps: &[&str]) -> FlowNode {
+        let mut node = FlowNode::new(id, NodeKind::Join);
+        node.depends_on = deps.iter().map(|d| d.to_string()).collect();
+        node
+    }
+
+    #[test]
+    fn stages_group_steps_by_depth() {
+        let chain = [
+            flow_node("a", &[]),
+            flow_node("b", &["a"]),
+            flow_node("c", &["b"]),
+        ];
+        assert_eq!(stages(&chain), [vec!["a"], vec!["b"], vec!["c"]]);
+
+        let parallel = [
+            flow_node("plan", &[]),
+            flow_node("build", &["plan"]),
+            flow_node("review", &["plan"]),
+            flow_node("gate", &["build", "review", "missing"]),
+        ];
+        assert_eq!(
+            stages(&parallel),
+            [vec!["plan"], vec!["build", "review"], vec!["gate"]]
+        );
+        assert!(stages(&[]).is_empty());
+    }
+
+    #[test]
+    fn stages_stop_on_a_cycle() {
+        let cycle = [flow_node("a", &["b"]), flow_node("b", &["a"])];
+        let grouped = stages(&cycle);
+        assert_eq!(grouped.iter().map(Vec::len).sum::<usize>(), 2);
+    }
+
+    #[test]
+    fn duplicating_makes_an_unsaved_copy() {
+        let dir = Scratch::new("workflows-duplicate");
+        let ws = project::create(
+            &dir.0,
+            CreateRequest {
+                name: "Demo".into(),
+                description: String::new(),
+                copy: None,
+                defaults: false,
+            },
+        )
+        .unwrap();
+        let manager = ws
+            .store
+            .create_agent(agent_input("Manager", "manager"))
+            .unwrap();
+        let mut step = FlowNode::new("plan", NodeKind::Agent);
+        step.profile_id = Some(manager.id);
+        let def = ws
+            .store
+            .create_flow(FlowInput {
+                name: "Delivery".into(),
+                description: String::new(),
+                nodes: vec![step],
+                rework_edges: vec![],
+                settings: FlowSettings::default(),
+            })
+            .unwrap();
+
+        let copy = duplicate(&def, Locale::English);
+        assert_eq!(copy.id, None);
+        assert_eq!(copy.form.name, "Copy of Delivery");
+        assert_eq!(copy.form.nodes.len(), 1);
+        assert_eq!(ws.store.flows().unwrap().len(), 1, "nothing is saved");
+    }
+
+    #[test]
+    fn the_list_renders_wide_and_narrow_with_every_status() {
+        let dir = Scratch::new("workflows-cards");
+        let ws = project::create(
+            &dir.0,
+            CreateRequest {
+                name: "Demo".into(),
+                description: String::new(),
+                copy: None,
+                defaults: false,
+            },
+        )
+        .unwrap();
+        let manager = ws
+            .store
+            .create_agent(agent_input("Manager", "manager"))
+            .unwrap();
+        let mut step = FlowNode::new("plan", NodeKind::Agent);
+        step.profile_id = Some(manager.id.clone());
+        for name in ["Ready", "Other", "Third"] {
+            ws.store
+                .create_flow(FlowInput {
+                    name: name.into(),
+                    description: "A workflow with a rather long description ".repeat(6),
+                    nodes: vec![step.clone()],
+                    rework_edges: vec![],
+                    settings: FlowSettings::default(),
+                })
+                .unwrap();
+        }
+        let mut state = State::default();
+        render_at(&mut state, &ws, 2, 1800.0);
+        render_at(&mut state, &ws, 2, 1000.0);
+        // A disabled agent makes every flow that uses it draw the Danger badge.
+        ws.store.set_agent_enabled(&manager.id, false).unwrap();
+        render_at(&mut state, &ws, 2, 1800.0);
+        render_at(&mut state, &ws, 2, 600.0);
     }
 
     #[test]

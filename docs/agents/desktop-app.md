@@ -57,11 +57,16 @@ copied. The copy has its own ID and folder and changes independently of its sour
   steps left out. The task editor has a Run button too. Closing the window with a run
   active asks first. A run needs `git` on the PATH and the `claude` or `codex` client the
   workflow's agents use. The [workflow runner](runner.md#screens) specifies the screen.
-- **Agents.** Profiles with role, provider and model, instructions, permissions and limits.
-  A change that alters something creates a new version. A profile can be disabled or
-  duplicated.
-- **Workflows.** Definitions edited as settings, a node table and a rework table. Issues
-  update as the operator edits. Errors block saving, warnings do not.
+- **Agents.** Profiles with role, provider and model, instructions, permissions and limits,
+  listed as cards. The detail and the form lay the sections out in two columns (identity
+  and model, permissions and limits) with instructions below, and stack them in a narrow
+  window. A change that alters something creates a new version. A profile can be disabled
+  or duplicated.
+- **Workflows.** Cards that show each workflow's status (Ready, Has warnings, Needs
+  fixes, from the same validation as the editor), its steps grouped by depth and the agents
+  it uses, with Edit and Duplicate. Duplicate opens an unsaved copy in the editor. Definitions
+  are edited as settings, a node table and a rework table. Issues update as the operator
+  edits. Errors block saving, warnings do not.
 - **Providers.** Enable the providers the project uses. Test checks that a native client
   answers `--version`. API providers are never contacted.
 - **Limits and tools.** The budget and the tool policy (network mode, allowed hosts,
