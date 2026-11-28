@@ -754,8 +754,9 @@ resizable list on the left, and the selected run fills the rest.
   filter on the status, so listing does not depend on how many runs there are.
 - **A run.** Its header (task, workflow, status, the cause of a failure, start and end, the
   run branch and the base commit), the actions and the pending approvals, then three views
-  that scroll on their own: Overview (the totals, the steps and the dynamic steps), Log and
-  Events (the event trail, newest event first). Choosing a step opens its log.
+  that scroll on their own: Overview (the totals, the steps and the dynamic steps), Agent (the
+  conversation of a step), Log and Events (the event trail, newest event first). Choosing a
+  step opens its Agent view.
   - *Actions.* Cancel (it asks first) while the run is active or interrupted, and Resume on
     an interrupted run (disabled while another run is active). On a blocked step of a run
     that is running or waiting: Retry, and Skip only where the step's failure action is
@@ -779,8 +780,20 @@ resizable list on the left, and the selected run fills the rest.
     and the reason a step was left out (`not_chosen` or `source_skipped`). They are text an agent wrote, so they
     are shown as plain text, cut short, with the same cleaning as the log. The instances of a
     step are the finished and total count in its row, and each has its own log.
+  - *Agent.* The same file read as a chat (`src/run/transcript.rs`), the way the clients draw
+    it: what the agent said as text, its thinking folded under "Thinking", and one row for each
+    tool call with a state (running, done or failed, as a word and a color), its name, what it
+    works on, and its input and output behind a fold. It follows the end while the step runs,
+    and a fold that was opened stays open when the screen refreshes. It reads Claude Code's
+    `stream-json` events and Codex's `exec --json` items (a Codex item that starts and then
+    completes is one row). A line that is not an event, or that SAIO cut for being too long, is
+    shown as text, and events this version does not know are left out. Text is cleaned after the
+    JSON is decoded and cut (8000 characters for what is said, 4000 for an input or an output),
+    and is never interpreted. The chat only shows what the log kept: a log that reached its size
+    limit says so, and the chat shows the last 512 KiB and 1000 lines. Text arrives one message
+    at a time, not word by word.
   - *Log.* The end of the redacted `.saio/runs/<run>/<step>-<instance>-<round>.jsonl`: at
-    most 64 KiB and 200 lines of it, each cut at 2000 characters and shown as plain text.
+    most 512 KiB and 1000 lines of it, each cut at 2000 characters and shown as plain text.
     Terminal escape sequences (CSI and OSC) are dropped, control characters and the line and
     paragraph separators become spaces, and invisible format characters (zero-width, the
     bidirectional controls, the byte order mark) are dropped so they cannot hide or reorder text. A line still being written is left out, invalid UTF-8 is

@@ -11,9 +11,9 @@ use super::backend::real_dir;
 use super::git::is_safe_name;
 
 /// The most bytes read from the end of a log.
-pub const TAIL_BYTES: u64 = 64 * 1024;
+pub const TAIL_BYTES: u64 = 512 * 1024;
 /// The most lines of a tail, and the most characters kept of one line.
-pub const TAIL_LINES: usize = 200;
+pub const TAIL_LINES: usize = 1000;
 pub const LINE_CHARS: usize = 2000;
 /// The most directory entries looked at, so a folder full of files cannot stall a frame.
 const MAX_ENTRIES: usize = 1024;
@@ -50,6 +50,8 @@ impl LogFile {
 pub struct Tail {
     /// The last complete lines, oldest first. Control characters are replaced.
     pub lines: Vec<String>,
+    /// The same lines as the client wrote them (decoded, not cleaned), for the chat to parse.
+    pub raw: Vec<String>,
     /// Earlier lines exist that are not shown.
     pub cut: bool,
 }
@@ -125,16 +127,17 @@ fn lines_of(bytes: &[u8], from_middle: bool) -> Tail {
         Some(i) => &chunk[..i],
         None => &[],
     };
-    let mut lines: Vec<String> = chunk
+    let mut raw: Vec<String> = chunk
         .split(|b| *b == b'\n')
         .filter(|line| !line.iter().all(u8::is_ascii_whitespace))
-        .map(|line| plain(&String::from_utf8_lossy(line)))
+        .map(|line| String::from_utf8_lossy(line).into_owned())
         .collect();
-    if lines.len() > TAIL_LINES {
-        lines.drain(..lines.len() - TAIL_LINES);
+    if raw.len() > TAIL_LINES {
+        raw.drain(..raw.len() - TAIL_LINES);
         cut = true;
     }
-    Tail { lines, cut }
+    let lines = raw.iter().map(|line| plain(line)).collect();
+    Tail { lines, raw, cut }
 }
 
 /// A line as text a label can show. Terminal escape sequences are dropped, control characters

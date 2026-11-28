@@ -979,6 +979,50 @@ fn the_log_tail_its_chooser_and_its_cut_notice_render_in_every_language_and_them
 }
 
 #[test]
+fn the_agent_tab_shows_the_chat_of_a_step_in_every_language_and_theme() {
+    let s = seed("runs-agent-render");
+    let dir = s.dir.0.join(".saio").join("runs").join("run-seed1");
+    std::fs::create_dir_all(&dir).unwrap();
+    let lines = [
+        r#"{"type":"system","subtype":"init","model":"m-1"}"#,
+        r#"{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"plan"},{"type":"text","text":"Reading."},{"type":"tool_use","id":"t1","name":"Read","input":{"file_path":"a.rs"}}]}}"#,
+        r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"fn main() {}"}]}}"#,
+        r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t2","name":"Bash","input":{"command":"ls"}}]}}"#,
+        r#"{"type":"result","subtype":"success","num_turns":2,"total_cost_usd":0.25}"#,
+    ];
+    std::fs::write(dir.join("a-0-0.jsonl"), lines.join("\n") + "\n").unwrap();
+    let mut state = State::default();
+    let mut toasts = Toasts::default();
+    for theme in [egui::Theme::Light, egui::Theme::Dark] {
+        let ctx = context();
+        ctx.set_theme(theme);
+        for locale in Locale::ALL {
+            state.selected = Some("run-seed1".into());
+            state.tab = Tab::Agent;
+            state.node = Some("a".into());
+            state.stale = true;
+            let mut cx = ctx_of(&s, &mut toasts);
+            cx.locale = locale;
+            frame(&ctx, &mut state, &mut cx);
+            frame(&ctx, &mut state, &mut cx);
+        }
+    }
+    let chat = &state.data.as_ref().unwrap().log.chat;
+    assert!(matches!(chat[0], Entry::Started { .. }));
+    assert_eq!(chat[1], Entry::Thinking("plan".into()));
+    assert_eq!(chat[2], Entry::Text("Reading.".into()));
+    assert!(matches!(&chat[3], Entry::Tool(t) if t.state == ToolState::Done));
+    assert!(matches!(&chat[4], Entry::Tool(t) if t.state == ToolState::Running));
+    assert!(matches!(chat[5], Entry::Finished { failed: false, .. }));
+    assert!(toasts.is_empty());
+    // Choosing a step asks for its conversation.
+    let mut cx = ctx_of(&s, &mut toasts);
+    state.tab = Tab::Log;
+    apply(&mut state, &mut cx, Act::Node("a".into()));
+    assert_eq!(state.tab, Tab::Agent);
+}
+
+#[test]
 fn resume_waits_while_another_run_is_active_or_a_start_is_preparing() {
     let s = seed("runs-resume-wait");
     let run = s.ws.store.run("run-seed3").unwrap();
