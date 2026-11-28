@@ -1226,6 +1226,8 @@ fn a_failing_test_blocks_without_a_retry_and_the_operator_can_try_again() {
     let node = rig.node(&id, "tests");
     assert_eq!(node.status, NodeStatus::Blocked);
     assert_eq!(node.failure.as_deref(), Some("tests_failed"));
+    // The report of the failed commands is kept: it is the only place their output goes.
+    assert_eq!(node.reports, ["tests of tests"]);
     assert_eq!(rig.run(&id).status, RunStatus::AwaitingApproval);
     assert_eq!(rig.task().status, TaskStatus::Blocked);
 

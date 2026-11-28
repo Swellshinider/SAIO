@@ -1319,3 +1319,273 @@ fn a_workflow_that_cannot_start_says_why_on_the_form_and_the_text_names_the_step
     }
     assert!(toasts.is_empty());
 }
+
+/// Leaves one pending approval on the run: the others are answered.
+fn only_approval(s: &Seed, run: &str, action: ApprovalAction, node: &str) {
+    for mut approval in s.ws.store.approvals(run).unwrap() {
+        approval.status = ApprovalStatus::Rejected;
+        s.ws.store.save_approval(&approval).unwrap();
+    }
+    s.ws.store
+        .save_approval(&Approval {
+            id: "ap-only".into(),
+            run_id: run.into(),
+            node_id: Some(node.into()),
+            action,
+            branch: Some("saio/x".into()),
+            status: ApprovalStatus::Pending,
+            requested_at: "2026-05-03T10:00:00Z".into(),
+            expires_at: None,
+            decided_at: None,
+            decided_by: None,
+        })
+        .unwrap();
+}
+
+#[test]
+fn a_plan_is_drawn_before_the_buttons_that_approve_it_in_every_language_and_theme() {
+    let s = seed("runs-plan-approval");
+    let mut run = s.ws.store.run("run-seed2").unwrap();
+    let plan = serde_json::json!({
+        "version": "PlanReport.v1",
+        "summary": "Do the work in two steps",
+        "items": [
+            {
+                "title": "First \u{202e}reversed\u{1b}[31m item",
+                "description": "small",
+                "paths": ["src/a.rs", "src/b\u{1b}[0m.rs"]
+            },
+            {
+                "title": "Second item",
+                "description": format!("{}TAILEND", "d".repeat(5000)),
+                "paths": []
+            }
+        ]
+    });
+    run.nodes[1].reports = vec![plan.to_string()];
+    s.ws.store.save_run(&run).unwrap();
+    only_approval(&s, "run-seed2", ApprovalAction::Gate, "gate");
+
+    let mut state = State::default();
+    let mut toasts = Toasts::default();
+    for theme in [egui::Theme::Light, egui::Theme::Dark] {
+        let ctx = context();
+        ctx.set_theme(theme);
+        for locale in Locale::ALL {
+            state.selected = Some("run-seed2".into());
+            state.stale = true;
+            let mut cx = ctx_of(&s, &mut toasts);
+            cx.locale = locale;
+            drawn(&ctx, &mut state, &mut cx);
+            let text = drawn(&ctx, &mut state, &mut cx);
+            let at = |what: &str| {
+                text.find(what).unwrap_or_else(|| {
+                    panic!("{} {theme:?}: {what:?} not drawn in\n{text}", locale.code())
+                })
+            };
+            let approve = at(locale.text("runs.action.approve"));
+            for what in [
+                "Do the work in two steps",
+                "1. First reversed item",
+                "2. Second item",
+                "src/a.rs, src/b.rs",
+                "ddddddddddddddddddddddddddd",
+            ] {
+                assert!(at(what) < approve, "{what:?} comes after the buttons");
+            }
+            assert!(!text.contains('\u{202e}') && !text.contains('\u{1b}'));
+            assert!(!text.contains(&"d".repeat(2001)) && !text.contains("TAILEND"));
+        }
+    }
+
+    // The buttons stay in a screen of 900 points however long the plan is.
+    let long = serde_json::json!({
+        "version": "PlanReport.v1",
+        "summary": "s",
+        "items": (0..MAX_PLAN_ITEMS)
+            .map(|n| serde_json::json!({
+                "title": format!("Item {n}"),
+                "description": "word ".repeat(300),
+                "paths": ["p"]
+            }))
+            .collect::<Vec<_>>()
+    });
+    run.nodes[1].reports = vec![long.to_string()];
+    s.ws.store.save_run(&run).unwrap();
+    let ctx = context();
+    state.stale = true;
+    let mut cx = ctx_of(&s, &mut toasts);
+    drawn_in(&ctx, &mut state, &mut cx, vec2(1200.0, 900.0));
+    let pieces = drawn_in(&ctx, &mut state, &mut cx, vec2(1200.0, 900.0));
+    let rect = |what: &str| {
+        pieces
+            .iter()
+            .find(|(t, _)| t == what)
+            .unwrap_or_else(|| panic!("{what:?} not drawn"))
+            .1
+    };
+    assert!(rect("Approve").max.y <= 900.0);
+    assert!(rect("Reject").max.y <= 900.0);
+    assert!(toasts.is_empty());
+}
+
+#[test]
+fn a_long_description_is_cleaned_and_cut_with_a_note() {
+    let long = format!("a\u{1b}[31mb\u{202e}\n{}", "x".repeat(5000));
+    let (text, cut) = bounded_description(&long);
+    assert!(cut && text.starts_with("ab\n") && text.chars().count() <= SHOWN_DESCRIPTION);
+    assert_eq!(bounded_description("short"), ("short".to_owned(), false));
+    for locale in Locale::ALL {
+        assert_ne!(locale.text("runs.text.cut"), "runs.text.cut");
+    }
+}
+
+#[test]
+fn what_else_waits_for_an_approval_shows_what_it_asks_and_what_was_spent() {
+    let s = seed("runs-approval-subjects");
+    let run = s.ws.store.run("run-seed2").unwrap();
+    let spent = format!(
+        "Cost so far: {} of {}",
+        money(run.totals.cost_usd),
+        money(cost_limit(&run))
+    );
+    let mut state = State::default();
+    let mut toasts = Toasts::default();
+    for (action, node) in [
+        (ApprovalAction::OpenPullRequest, "gate"),
+        (ApprovalAction::Push, "gate"),
+        (ApprovalAction::Budget, "gate"),
+        (ApprovalAction::StartNode, "b"),
+        (ApprovalAction::Gate, "a"),
+    ] {
+        only_approval(&s, "run-seed2", action, node);
+        let ctx = context();
+        state.selected = Some("run-seed2".into());
+        state.stale = true;
+        let mut cx = ctx_of(&s, &mut toasts);
+        drawn(&ctx, &mut state, &mut cx);
+        let text = drawn(&ctx, &mut state, &mut cx);
+        let has = |what: &str| text.contains(what);
+        let waits = matches!(action, ApprovalAction::StartNode | ApprovalAction::Gate);
+        assert_eq!(has(&spent), !waits, "{action:?}");
+        let title = format!("Pull request: {}", run.task.title);
+        assert_eq!(has(&title), action == ApprovalAction::OpenPullRequest);
+        assert_eq!(has("Step: "), action == ApprovalAction::StartNode);
+        // A step before the node that produced nothing is said, not left blank.
+        assert_eq!(
+            has("The step before produced nothing to review."),
+            waits,
+            "{action:?}"
+        );
+    }
+}
+
+#[test]
+fn a_failed_test_step_shows_its_cause_and_the_output_of_its_commands() {
+    let s = seed("runs-test-failure");
+    let mut run = s.ws.store.run("run-seed1").unwrap();
+    run.flow.nodes[0].kind = NodeKind::TestPipeline;
+    run.flow.nodes[0].profile_id = None;
+    run.nodes[0].status = NodeStatus::Blocked;
+    run.nodes[0].failure = Some("tests_failed".into());
+    let result =
+        |command: &str, code: i32, passed: bool, output: &str| crate::run::report::CommandResult {
+            command: command.into(),
+            exit_code: Some(code),
+            passed,
+            output: output.into(),
+        };
+    let report = TestReport::new(
+        vec![
+            result("cargo build", 0, true, "built"),
+            result(
+                "cargo test",
+                101,
+                false,
+                "error[E0425]: cannot find value\n\u{1b}[31mred",
+            ),
+        ],
+        2,
+    );
+    run.nodes[0].reports = vec![serde_json::to_string(&report).unwrap()];
+    s.ws.store.save_run(&run).unwrap();
+    let mut state = State::default();
+    let mut toasts = Toasts::default();
+    for theme in [egui::Theme::Light, egui::Theme::Dark] {
+        let ctx = context();
+        ctx.set_theme(theme);
+        for locale in Locale::ALL {
+            for tab in [Tab::Log, Tab::Agent] {
+                state.selected = Some("run-seed1".into());
+                state.node = Some("a".into());
+                state.tab = tab;
+                state.stale = true;
+                let mut cx = ctx_of(&s, &mut toasts);
+                cx.locale = locale;
+                drawn(&ctx, &mut state, &mut cx);
+                let text = drawn(&ctx, &mut state, &mut cx);
+                let lines: Vec<&str> = text.lines().collect();
+                let cause = locale.text("runs.code.tests_failed");
+                let at = format!("{} {theme:?} {tab:?}", locale.code());
+                // In the header with the step, and on its own in the tab.
+                let header = locale.format("runs.failure.node", &[("node", "a"), ("cause", cause)]);
+                assert!(text.contains(&header), "{at}: no header notice in\n{text}");
+                assert!(lines.contains(&cause), "{at}: no notice in\n{text}");
+                assert!(lines.contains(&"error[E0425]: cannot find value"), "{at}");
+                assert!(lines.contains(&"red"), "{at}");
+                assert!(!text.contains('\u{1b}'));
+                let not_run = locale.format("runs.tests.not_run", &[("count", "2")]);
+                assert!(text.contains(&not_run), "{at}");
+                assert!(!lines.contains(&locale.text("runs.log.empty")), "{at}");
+            }
+        }
+    }
+    assert!(toasts.is_empty());
+}
+
+#[test]
+fn a_failed_agent_step_shows_what_the_client_said_or_the_code_when_it_left_no_log() {
+    let s = seed("runs-agent-failure");
+    let dir = s.dir.0.join(".saio").join("runs").join("run-seed1");
+    std::fs::create_dir_all(&dir).unwrap();
+    let lines = [
+        r#"{"type":"system","subtype":"init","model":"m-1"}"#,
+        r#"{"type":"result","subtype":"success","is_error":true,"result":"Credit balance is too low"}"#,
+    ];
+    std::fs::write(dir.join("a-0-0.jsonl"), lines.join("\n") + "\n").unwrap();
+    let mut run = s.ws.store.run("run-seed1").unwrap();
+    run.nodes[1].status = NodeStatus::Failed;
+    run.nodes[1].failure = Some("permission_not_enforceable".into());
+    s.ws.store.save_run(&run).unwrap();
+    let mut state = State::default();
+    let mut toasts = Toasts::default();
+    for theme in [egui::Theme::Light, egui::Theme::Dark] {
+        let ctx = context();
+        ctx.set_theme(theme);
+        for locale in Locale::ALL {
+            let mut show_tab = |tab: Tab, node: &str| {
+                state.selected = Some("run-seed1".into());
+                state.node = Some(node.into());
+                state.tab = tab;
+                state.stale = true;
+                let mut cx = ctx_of(&s, &mut toasts);
+                cx.locale = locale;
+                drawn(&ctx, &mut state, &mut cx);
+                drawn(&ctx, &mut state, &mut cx)
+            };
+            let text = show_tab(Tab::Agent, "a");
+            let said = "Credit balance is too low";
+            assert!(text.contains(said), "{}", locale.code());
+            // Without a log, the notice says why the step stopped, in words.
+            let text = show_tab(Tab::Log, "b");
+            let cause = locale.text("runs.code.permission_not_enforceable");
+            assert!(
+                text.lines().any(|l| l == cause),
+                "{}\n{text}",
+                locale.code()
+            );
+            assert!(!text.lines().any(|l| l == locale.text("runs.log.empty")));
+        }
+    }
+    assert!(toasts.is_empty());
+}
