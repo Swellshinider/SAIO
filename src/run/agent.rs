@@ -19,6 +19,8 @@ use crate::model::{AgentProfile, NetworkMode, SecretsMode, Task, ToolPolicy, Wor
 pub const MAX_LINE: usize = 1024 * 1024;
 /// The longest line written to a log, after redaction.
 const LOG_LINE: usize = 16 * 1024;
+/// The most bytes kept of one string when a JSON line over `LOG_LINE` is shortened.
+const LOG_STRING: usize = 4 * 1024;
 /// The most a log file takes. The stream is read to its end all the same.
 const LOG_MAX: u64 = 32 * 1024 * 1024;
 /// The most a prompt holds: the task, then the reports of earlier steps.
@@ -491,6 +493,27 @@ fn cut(text: &str, max: usize) -> &str {
         end -= 1;
     }
     &text[..end]
+}
+
+/// A JSON object line cut down to fit the log with its structure kept: every long string is
+/// cut and marked with `…`. `None` when the line is not an object or still does not fit.
+fn shorten(line: &str) -> Option<String> {
+    fn walk(value: &mut Value) {
+        match value {
+            Value::String(text) if text.len() > LOG_STRING => {
+                let mut short = cut(text, LOG_STRING).to_owned();
+                short.push('…');
+                *text = short;
+            }
+            Value::Array(items) => items.iter_mut().for_each(walk),
+            Value::Object(fields) => fields.values_mut().for_each(walk),
+            _ => {}
+        }
+    }
+    let mut value: Value = serde_json::from_str(line).ok()?;
+    value.is_object().then_some(())?;
+    walk(&mut value);
+    Some(value.to_string()).filter(|text| text.len() <= LOG_LINE)
 }
 
 /// What a dynamic node adds to a prompt.
@@ -1063,6 +1086,11 @@ impl Stream {
         }
         // Redacted before it is cut, so a secret is never left half there.
         let redacted = self.scrub.line(&self.redactor, &text);
+        let redacted = if !was_cut && redacted.len() > LOG_LINE {
+            shorten(&redacted).unwrap_or(redacted)
+        } else {
+            redacted
+        };
         let kept = cut(&redacted, LOG_LINE);
         let json = !was_cut
             && kept.len() == redacted.len()

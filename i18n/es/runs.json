@@ -105,6 +105,7 @@
   "runs.chat.failed": "Fallido",
   "runs.chat.turns": "{n} turnos",
   "runs.chat.full": "El registro alcanzó su límite de tamaño. La salida posterior no se conserva.",
+  "runs.chat.cut": "Una línea era demasiado larga para mostrarse y se cortó.",
   "runs.events.title": "Historial de eventos",
   "runs.events.none": "Aún no hay eventos.",
   "runs.events.time": "Hora",

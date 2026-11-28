@@ -1046,6 +1046,70 @@ fn the_log_stops_at_its_limit_and_the_stream_is_read_to_its_end() {
     assert_eq!(fs::read_to_string(&path).unwrap(), log);
 }
 
+/// Feeds the lines to a stream with a log and returns the log's lines.
+fn logged(client: Client, lines: &[String]) -> Vec<String> {
+    let dir = Scratch::new("log-long");
+    let path = dir.0.join("log.jsonl");
+    let mut stream = Stream::new(
+        client,
+        Arc::new(Redactor::new([])),
+        Some(fs::File::create(&path).unwrap()),
+        (100, 1),
+        Arc::new(AtomicBool::new(false)),
+        (None, Arc::new(AtomicBool::new(false))),
+    );
+    for line in lines {
+        stream.feed(format!("{line}\n").as_bytes());
+    }
+    stream.close();
+    fs::read_to_string(&path)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn a_long_json_line_keeps_its_structure_with_each_string_cut() {
+    let big = "x".repeat(40 * 1024);
+    let claude = vec![
+        json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t1", "name": "Read", "input": {"file_path": "a.rs"}}]}}).to_string(),
+        json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "content": big}]}, "tool_use_result": {"file": {"content": big}}}).to_string(),
+    ];
+    let log = logged(Client::ClaudeCode, &claude);
+    assert_eq!(log.len(), 2);
+    for line in &log {
+        let event: Value = serde_json::from_str(line).unwrap();
+        assert!(event.get("saio").is_none(), "{line}");
+        assert!(line.len() <= LOG_LINE);
+    }
+    let result: Value = serde_json::from_str(&log[1]).unwrap();
+    assert!(
+        result["message"]["content"][0]["content"]
+            .as_str()
+            .unwrap()
+            .ends_with('…')
+    );
+    let entries = crate::run::transcript::parse(&log);
+    let Some(crate::run::transcript::Entry::Tool(tool)) = entries.first() else {
+        panic!("{entries:?}");
+    };
+    assert_eq!(tool.state, crate::run::transcript::ToolState::Done);
+    assert!(entries.len() == 1);
+
+    let codex = vec![
+        json!({"type": "item.completed", "item": {"id": "i1", "type": "command_execution", "command": "ls", "aggregated_output": big, "exit_code": 0, "status": "completed"}}).to_string(),
+    ];
+    let log = logged(Client::Codex, &codex);
+    let event: Value = serde_json::from_str(&log[0]).unwrap();
+    assert!(event.get("saio").is_none(), "{}", log[0]);
+    let entries = crate::run::transcript::parse(&log);
+    let Some(crate::run::transcript::Entry::Tool(tool)) = entries.first() else {
+        panic!("{entries:?}");
+    };
+    assert_eq!(tool.state, crate::run::transcript::ToolState::Done);
+}
+
 #[test]
 fn feedback_is_a_delimited_section_newest_first_and_bounded() {
     let p = profile(|_| {});

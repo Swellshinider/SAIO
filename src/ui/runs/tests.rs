@@ -988,6 +988,9 @@ fn the_agent_tab_shows_the_chat_of_a_step_in_every_language_and_theme() {
         r#"{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"plan"},{"type":"text","text":"Reading."},{"type":"tool_use","id":"t1","name":"Read","input":{"file_path":"a.rs"}}]}}"#,
         r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"fn main() {}"}]}}"#,
         r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t2","name":"Bash","input":{"command":"ls"}}]}}"#,
+        r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_01X","name":"Read","input":{"file_path":"b.rs"}}]}}"#,
+        // A result too long for the log: half an event that must not show as raw JSON.
+        r#"{"saio":"text","cut":true,"text":"{\"type\":\"user\",\"message\":{\"content\":[{\"tool_use_id\":\"toolu_01X\",\"type\":\"tool_result\",\"content\":\"280\\t Self::Cre"}"#,
         r#"{"type":"result","subtype":"success","num_turns":2,"total_cost_usd":0.25}"#,
     ];
     std::fs::write(dir.join("a-0-0.jsonl"), lines.join("\n") + "\n").unwrap();
@@ -1013,7 +1016,10 @@ fn the_agent_tab_shows_the_chat_of_a_step_in_every_language_and_theme() {
     assert_eq!(chat[2], Entry::Text("Reading.".into()));
     assert!(matches!(&chat[3], Entry::Tool(t) if t.state == ToolState::Done));
     assert!(matches!(&chat[4], Entry::Tool(t) if t.state == ToolState::Running));
-    assert!(matches!(chat[5], Entry::Finished { failed: false, .. }));
+    assert!(matches!(&chat[5], Entry::Tool(t) if t.state == ToolState::Done));
+    assert_eq!(chat[6], Entry::Cut);
+    assert!(matches!(chat[7], Entry::Finished { failed: false, .. }));
+    assert!(!chat.iter().any(|e| matches!(e, Entry::Raw(_))));
     assert!(toasts.is_empty());
     // Choosing a step asks for its conversation.
     let mut cx = ctx_of(&s, &mut toasts);

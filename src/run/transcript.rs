@@ -62,6 +62,8 @@ pub enum Entry {
     Raw(String),
     /// The log reached its size limit, so what follows was not kept.
     Full,
+    /// An event too long to keep whole, cut in the log. Its text is not shown.
+    Cut,
 }
 
 /// The entries the lines say, oldest first. Lines this does not know are left out.
@@ -75,10 +77,18 @@ pub fn parse(lines: &[String]) -> Vec<Entry> {
         };
         if let Some(kind) = event["saio"].as_str() {
             match kind {
-                "text" => out.push(Entry::Raw(clean(
-                    event["text"].as_str().unwrap_or(""),
-                    TEXT_CAP,
-                ))),
+                "text" => {
+                    let text = event["text"].as_str().unwrap_or("");
+                    if event["cut"] == true && text.starts_with('{') {
+                        // Half an event: never shown as text, and a tool it answers is done.
+                        finish_cut(text, &mut out, &tools);
+                        if !matches!(out.last(), Some(Entry::Cut)) {
+                            out.push(Entry::Cut);
+                        }
+                    } else {
+                        out.push(Entry::Raw(clean(text, TEXT_CAP)));
+                    }
+                }
                 "log_full" => out.push(Entry::Full),
                 _ => {}
             }
@@ -135,6 +145,19 @@ pub fn parse(lines: &[String]) -> Vec<Entry> {
         }
     }
     out
+}
+
+/// A tool whose result was in a cut event is done, though its output is lost.
+fn finish_cut(text: &str, out: &mut [Entry], tools: &HashMap<String, usize>) {
+    const KEY: &str = "\"tool_use_id\":\"";
+    for part in text.split(KEY).skip(1) {
+        let id = part.split('"').next().unwrap_or("");
+        if let Some(Entry::Tool(tool)) = tools.get(id).and_then(|i| out.get_mut(*i))
+            && tool.state == ToolState::Running
+        {
+            tool.state = ToolState::Done;
+        }
+    }
 }
 
 fn finished(failed: bool) -> Entry {
@@ -257,7 +280,10 @@ fn codex_tool(kind: &str, item: &Value) -> Tool {
             show(&item["arguments"]),
             Some(match &item["result"] {
                 Value::Null => item["error"]["message"].as_str().unwrap_or("").to_owned(),
-                result => result.to_string(),
+                result => match result_text(&result["content"]) {
+                    text if text.is_empty() => show(result),
+                    text => text,
+                },
             }),
         ),
         "web_search" => (
@@ -453,6 +479,42 @@ mod tests {
                 Entry::Full
             ]
         );
+    }
+
+    const USE: &str = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_01X","name":"Read","input":{"file_path":"a.rs"}}]}}"#;
+
+    #[test]
+    fn a_big_tool_result_is_the_output_of_its_tool_and_never_raw() {
+        let result = r#"{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_01X","type":"tool_result","content":"280\t Self::Created => ..."}]}}"#;
+        let entries = parse_all(&[USE, result]);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(tool(&entries[0]).state, ToolState::Done);
+        assert!(
+            tool(&entries[0])
+                .output
+                .as_ref()
+                .unwrap()
+                .contains("Self::Created")
+        );
+    }
+
+    #[test]
+    fn a_cut_event_is_one_note_and_finishes_the_tool_it_answers() {
+        let cut = serde_json::json!({"saio": "text", "cut": true, "text":
+            r#"{"type":"user","message":{"content":[{"tool_use_id":"toolu_01X","type":"tool_result","content":"280\t Self::Cre"#})
+        .to_string();
+        let entries = parse_all(&[USE, &cut, &cut]);
+        assert_eq!(entries.len(), 2, "consecutive cut lines merge");
+        assert_eq!(tool(&entries[0]).state, ToolState::Done);
+        assert_eq!(entries[1], Entry::Cut);
+    }
+
+    #[test]
+    fn a_codex_mcp_result_shows_its_text_blocks() {
+        let entries = parse_all(&[
+            r#"{"type":"item.completed","item":{"id":"m","type":"mcp_tool_call","server":"s","tool":"t","arguments":{},"result":{"content":[{"type":"text","text":"hi"}]},"status":"completed"}}"#,
+        ]);
+        assert_eq!(tool(&entries[0]).output.as_deref(), Some("hi"));
     }
 
     #[test]

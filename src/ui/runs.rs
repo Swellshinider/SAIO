@@ -1000,12 +1000,50 @@ fn header(
 ) {
     theme::card(ui).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        let title = theme::semibold(run.task.title.clone(), 20.0);
-        ui.add(egui::Label::new(title).wrap());
+        let asking = state.confirm_cancel && can_cancel(run);
+        // The buttons are laid out first, from the right, so a long title cannot push them away.
         ui.horizontal(|ui| {
-            let status = lookup(cx.locale, "runs.status", status_key(run.status));
-            theme::badge(ui, run_tone(run.status), &status);
-            ui.label(theme::muted(ui, &run.flow.name));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if asking {
+                    if ui
+                        .add(theme::secondary_button(cx.t("runs.action.keep")))
+                        .clicked()
+                    {
+                        *act = Some(Act::KeepRun);
+                    }
+                    let confirm = theme::danger_button(ui, cx.t("runs.action.cancel_confirm"));
+                    if ui.add(confirm).clicked() {
+                        *act = Some(Act::Send(Command::Cancel(run.id.clone())));
+                    }
+                } else if can_cancel(run) {
+                    if ui
+                        .add(theme::danger_button(ui, cx.t("runs.action.cancel")))
+                        .clicked()
+                    {
+                        *act = Some(Act::AskCancel);
+                    }
+                    if run.status == RunStatus::Interrupted {
+                        let resume = ui.add_enabled(
+                            can_resume(run, other_active),
+                            theme::primary_button(ui, cx.t("runs.action.resume")),
+                        );
+                        if resume.clicked() {
+                            *act = Some(Act::Send(Command::Resume(run.id.clone())));
+                        }
+                        if other_active {
+                            resume.on_disabled_hover_text(cx.t("runs.start.busy"));
+                        }
+                    }
+                }
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    let status = lookup(cx.locale, "runs.status", status_key(run.status));
+                    theme::badge(ui, run_tone(run.status), &status);
+                    let title = theme::semibold(run.task.title.clone(), 15.0);
+                    ui.add(egui::Label::new(title).truncate())
+                        .on_hover_text(&run.task.title);
+                    ui.add(egui::Label::new(theme::muted(ui, &run.flow.name)).truncate());
+                });
+            })
         });
         if let Some(cause) = &run.cause {
             let text = cx.locale.format(
@@ -1014,58 +1052,27 @@ fn header(
             );
             theme::notice(ui, Tone::Danger, &text);
         }
-        let mut meta = vec![(cx.t("runs.meta.started"), minute(&run.created_at))];
+        let mut meta = vec![format!(
+            "{} {}",
+            cx.t("runs.meta.started"),
+            minute(&run.created_at)
+        )];
         if let Some(at) = &run.finished_at {
-            meta.push((cx.t("runs.meta.finished"), minute(at)));
+            meta.push(format!("{} {}", cx.t("runs.meta.finished"), minute(at)));
         }
         if !run.branch.is_empty() {
-            meta.push((cx.t("runs.meta.branch"), run.branch.clone()));
+            meta.push(format!("{} {}", cx.t("runs.meta.branch"), run.branch));
         }
         if !run.base_commit.is_empty() {
-            let base = run.base_commit.chars().take(10).collect();
-            meta.push((cx.t("runs.meta.base"), base));
+            let base: String = run.base_commit.chars().take(10).collect();
+            meta.push(format!("{} {base}", cx.t("runs.meta.base")));
         }
-        theme::kv_grid(ui, "run-meta", &meta);
-        if !can_cancel(run) {
-            return;
-        }
-        ui.add_space(4.0);
-        if state.confirm_cancel {
+        let meta = meta.join(" · ");
+        ui.add(egui::Label::new(theme::muted(ui, &meta)).truncate())
+            .on_hover_text(&meta);
+        if asking {
             theme::notice(ui, Tone::Danger, cx.t("runs.cancel.confirm"));
-            ui.horizontal(|ui| {
-                let confirm = theme::danger_button(ui, cx.t("runs.action.cancel_confirm"));
-                if ui.add(confirm).clicked() {
-                    *act = Some(Act::Send(Command::Cancel(run.id.clone())));
-                }
-                if ui
-                    .add(theme::secondary_button(cx.t("runs.action.keep")))
-                    .clicked()
-                {
-                    *act = Some(Act::KeepRun);
-                }
-            });
-            return;
         }
-        ui.horizontal(|ui| {
-            if run.status == RunStatus::Interrupted {
-                let resume = ui.add_enabled(
-                    can_resume(run, other_active),
-                    theme::primary_button(ui, cx.t("runs.action.resume")),
-                );
-                if resume.clicked() {
-                    *act = Some(Act::Send(Command::Resume(run.id.clone())));
-                }
-                if other_active {
-                    resume.on_disabled_hover_text(cx.t("runs.start.busy"));
-                }
-            }
-            if ui
-                .add(theme::danger_button(ui, cx.t("runs.action.cancel")))
-                .clicked()
-            {
-                *act = Some(Act::AskCancel);
-            }
-        });
     });
 }
 
@@ -1522,6 +1529,9 @@ fn chat_entry(ui: &mut egui::Ui, cx: &Ctx, entry: &Entry, id: egui::Id, live: bo
         }
         Entry::Full => {
             ui.label(theme::muted(ui, cx.t("runs.chat.full")));
+        }
+        Entry::Cut => {
+            ui.label(theme::muted(ui, cx.t("runs.chat.cut")));
         }
     }
 }
