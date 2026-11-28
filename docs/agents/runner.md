@@ -804,9 +804,13 @@ resizable list on the left, and the selected run fills the rest.
   - *Approvals.* What is asked (start a step, an approval gate, continue past the budget,
     push, open a pull request), the step, the branch and the expiry, and what is being
     approved, before Approve and Reject. A gate or a step that waits shows what the steps it
-    depends on produced: their plan items (title, description and paths, up to 16), or a plan
-    report read the same way (its summary and items), or any other report as pretty-printed
-    JSON folded under "Raw report"; a step with nothing to show says so. A pull request shows
+    depends on produced, looking through a step that produced nothing to the steps behind it
+    (as a step's prompt does): their plan items (title, description and paths, up to 16), or
+    their reports (up to 8 for a step, one for each instance): a plan report read the same way
+    (its summary and items), any other as pretty-printed JSON folded under "Raw report" (its
+    first 120 lines). What is left out is counted ("Items not shown", "Reports not shown",
+    "The report is cut here"). A step that waits on others which produced nothing says so, and a
+    step with nothing before it says nothing. A pull request shows
     the task title, and a push, a pull request and the budget show the cost so far against
     the cost limit. A step that waits also names its kind and agent. All of it is text an agent
     wrote, so it is plain labels cleaned like the log, never Markdown, a link or a command; a

@@ -394,7 +394,7 @@ fn lookup(locale: Locale, prefix: &str, code: &str) -> String {
     let key = format!("{prefix}.{code}");
     let text = locale.text(&key);
     if text == key {
-        code.to_owned()
+        logs::plain(code)
     } else {
         text.to_owned()
     }
@@ -1205,6 +1205,8 @@ const APPROVAL_HEIGHT: f32 = 320.0;
 const SHOWN_DESCRIPTION: usize = 2000;
 /// The most lines of a report that is not a plan drawn.
 const SHOWN_RAW_LINES: usize = 120;
+/// The most reports of one step drawn (a step with several instances has one each).
+const SHOWN_REPORTS: usize = 8;
 
 /// What is being approved, so Approve and Reject are not asked blind. A gate or a node that
 /// waits shows what the steps before it produced, a pull request its title, and the budget what
@@ -1256,12 +1258,11 @@ fn approval_subject(ui: &mut egui::Ui, cx: &Ctx, run: &Run, approval: &Approval)
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     let mut drawn = false;
-                    for dep in &node.depends_on {
-                        if let Some(state) = run.node(dep) {
-                            drawn |= produced(ui, cx, state, id);
-                        }
+                    for state in sources(run, &node.depends_on) {
+                        drawn |= produced(ui, cx, state, id);
                     }
-                    if !drawn {
+                    // A step with nothing before it has nothing to show, which is not a fault.
+                    if !drawn && !node.depends_on.is_empty() {
                         ui.label(theme::muted(ui, cx.t("runs.approvals.no_output")));
                     }
                 });
@@ -1283,8 +1284,42 @@ fn approval_subject(ui: &mut egui::Ui, cx: &Ctx, run: &Run, approval: &Approval)
     }
 }
 
-/// What one step produced, for the operator to read: its plan items, or its report. `false` when
-/// it produced nothing to show.
+/// Whether a step left anything to read: plan items, or a report that is not blank.
+fn has_output(state: &NodeState) -> bool {
+    !state.items.is_empty() || state.reports.iter().any(|r| !r.trim().is_empty())
+}
+
+/// The steps whose output stands for what `deps` produced: a dependency that produced something,
+/// or else the steps behind it, the way the prompt of a step reads its ancestors.
+fn sources<'a>(run: &'a Run, deps: &[String]) -> Vec<&'a NodeState> {
+    fn walk<'a>(
+        run: &'a Run,
+        deps: &[String],
+        seen: &mut Vec<String>,
+        out: &mut Vec<&'a NodeState>,
+    ) {
+        for dep in deps {
+            if seen.contains(dep) {
+                continue;
+            }
+            seen.push(dep.clone());
+            match run.node(dep) {
+                Some(state) if has_output(state) => out.push(state),
+                _ => {
+                    if let Some(node) = run.flow.nodes.iter().find(|n| n.id == *dep) {
+                        walk(run, &node.depends_on, seen, out);
+                    }
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(run, deps, &mut Vec::new(), &mut out);
+    out
+}
+
+/// What one step produced, for the operator to read: its plan items, or its reports. `false`
+/// when it produced nothing to show.
 fn produced(ui: &mut egui::Ui, cx: &Ctx, state: &NodeState, id: egui::Id) -> bool {
     let id = id.with(&state.node_id);
     if !state.items.is_empty() {
@@ -1296,33 +1331,50 @@ fn produced(ui: &mut egui::Ui, cx: &Ctx, state: &NodeState, id: egui::Id) -> boo
         plan_items(ui, cx, state, None, &items, id);
         return true;
     }
-    let Some(text) = state.reports.first() else {
-        return false;
-    };
-    if let Ok(Report::Plan(plan)) = report::validate(report::PLAN, text) {
-        let items: Vec<(&str, &str, &[String])> = plan
-            .items
-            .iter()
-            .map(|i| (i.title.as_str(), i.description.as_str(), i.paths.as_slice()))
-            .collect();
-        plan_items(ui, cx, state, Some(&plan.summary), &items, id);
-        return true;
+    let reports: Vec<&String> = state
+        .reports
+        .iter()
+        .filter(|r| !r.trim().is_empty())
+        .collect();
+    for (n, text) in reports.iter().take(SHOWN_REPORTS).enumerate() {
+        let id = id.with(("report", n));
+        if let Ok(Report::Plan(plan)) = report::validate(report::PLAN, text) {
+            let items: Vec<(&str, &str, &[String])> = plan
+                .items
+                .iter()
+                .map(|i| (i.title.as_str(), i.description.as_str(), i.paths.as_slice()))
+                .collect();
+            plan_items(ui, cx, state, Some(&plan.summary), &items, id);
+            continue;
+        }
+        ui.label(theme::semibold(logs::plain(&state.node_id), 14.0));
+        egui::CollapsingHeader::new(cx.t("runs.approvals.raw"))
+            .id_salt(id)
+            .default_open(false)
+            .show(ui, |ui| {
+                // Built only while the fold is open.
+                let pretty = serde_json::from_str::<serde_json::Value>(text)
+                    .and_then(|v| serde_json::to_string_pretty(&v))
+                    .unwrap_or_else(|_| text.to_string());
+                for line in pretty.lines().take(SHOWN_RAW_LINES) {
+                    ui.add(
+                        egui::Label::new(RichText::new(logs::plain(line)).monospace().small())
+                            .wrap(),
+                    );
+                }
+                if pretty.lines().count() > SHOWN_RAW_LINES {
+                    ui.label(theme::muted(ui, cx.t("runs.approvals.report_cut")));
+                }
+            });
     }
-    let pretty = serde_json::from_str::<serde_json::Value>(text)
-        .and_then(|v| serde_json::to_string_pretty(&v))
-        .unwrap_or_else(|_| text.clone());
-    ui.label(theme::semibold(logs::plain(&state.node_id), 14.0));
-    egui::CollapsingHeader::new(cx.t("runs.approvals.raw"))
-        .id_salt(id)
-        .default_open(false)
-        .show(ui, |ui| {
-            for line in pretty.lines().take(SHOWN_RAW_LINES) {
-                ui.add(
-                    egui::Label::new(RichText::new(logs::plain(line)).monospace().small()).wrap(),
-                );
-            }
-        });
-    true
+    if reports.len() > SHOWN_REPORTS {
+        let count = (reports.len() - SHOWN_REPORTS).to_string();
+        let text = cx
+            .locale
+            .format("runs.approvals.more_reports", &[("count", &count)]);
+        ui.label(theme::muted(ui, text));
+    }
+    !reports.is_empty()
 }
 
 /// A plan item's description as plain text, cut at `SHOWN_DESCRIPTION` characters, and whether
@@ -1351,7 +1403,11 @@ fn plan_items(
         ui.add(egui::Label::new(logs::plain(summary)).wrap());
     }
     for (n, (title, description, paths)) in items.iter().take(MAX_PLAN_ITEMS).enumerate() {
-        let title = format!("{}. {}", n + 1, logs::plain(title));
+        // A fold's title does not wrap, so a long one is cut.
+        let title: String = format!("{}. {}", n + 1, logs::plain(title))
+            .chars()
+            .take(SHOWN_TITLE)
+            .collect();
         egui::CollapsingHeader::new(title)
             .id_salt(id.with(n))
             .default_open(true)
@@ -1371,6 +1427,13 @@ fn plan_items(
                     ui.add(egui::Label::new(RichText::new(text).monospace().small()).wrap());
                 }
             });
+    }
+    if items.len() > MAX_PLAN_ITEMS {
+        let count = (items.len() - MAX_PLAN_ITEMS).to_string();
+        let text = cx
+            .locale
+            .format("runs.approvals.more_items", &[("count", &count)]);
+        ui.label(theme::muted(ui, text));
     }
 }
 
@@ -1637,8 +1700,7 @@ fn log_head<'a>(
             .iter()
             .any(|n| n.id == *node && n.kind == NodeKind::TestPipeline)
     {
-        test_results(ui, cx, state);
-        explained = true;
+        explained |= test_results(ui, cx, state);
     }
     let Some(tail) = &data.log.tail else {
         if data.log.files.is_empty() && explained {
@@ -1660,16 +1722,27 @@ fn log_head<'a>(
 
 /// What a test step ran: each command with its exit code and the end of its output. SAIO runs
 /// the commands itself and keeps no log of them, so this is where a failure can be read. The
-/// output is a program's, so it is plain text. The failed command is open.
-fn test_results(ui: &mut egui::Ui, cx: &Ctx, node: &NodeState) {
-    let report = node
-        .reports
-        .first()
-        .and_then(|text| serde_json::from_str::<TestReport>(text).ok())
-        .filter(|r| r.version == report::TEST);
-    let Some(report) = report else {
-        ui.label(theme::muted(ui, cx.t("runs.tests.none")));
-        return;
+/// output is a program's, so it is plain text. The failed command is open. `false` when nothing
+/// was drawn: the step has not finished, so there is nothing to say yet.
+fn test_results(ui: &mut egui::Ui, cx: &Ctx, node: &NodeState) -> bool {
+    let Some(text) = node.reports.first() else {
+        return none_recorded(ui, cx, node);
+    };
+    // Parsed once for as long as the text is the same, not on every frame.
+    let key = egui::Id::unique(("run-test-report", text));
+    let cached = ui
+        .ctx()
+        .data(|d| d.get_temp::<std::sync::Arc<Option<TestReport>>>(key));
+    let report = cached.unwrap_or_else(|| {
+        let parsed = serde_json::from_str::<TestReport>(text)
+            .ok()
+            .filter(|r| r.version == report::TEST);
+        let parsed = std::sync::Arc::new(parsed);
+        ui.ctx().data_mut(|d| d.insert_temp(key, parsed.clone()));
+        parsed
+    });
+    let Some(report) = report.as_ref() else {
+        return none_recorded(ui, cx, node);
     };
     ui.label(theme::semibold(cx.t("runs.tests.title"), 15.0));
     for (n, result) in report.results.iter().enumerate() {
@@ -1708,6 +1781,19 @@ fn test_results(ui: &mut egui::Ui, cx: &Ctx, node: &NodeState) {
         let text = cx.locale.format("runs.tests.not_run", &[("count", &count)]);
         ui.label(theme::muted(ui, text));
     }
+    true
+}
+
+/// A finished test step with no readable report says so. One that has not finished says nothing.
+fn none_recorded(ui: &mut egui::Ui, cx: &Ctx, node: &NodeState) -> bool {
+    let finished = matches!(
+        node.status,
+        NodeStatus::Succeeded | NodeStatus::Failed | NodeStatus::Blocked
+    );
+    if finished {
+        ui.label(theme::muted(ui, cx.t("runs.tests.none")));
+    }
+    finished
 }
 
 fn log(data: &Data, run: &Run, ui: &mut egui::Ui, cx: &Ctx, act: &mut Option<Act>) {
