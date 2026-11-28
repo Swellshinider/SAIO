@@ -339,6 +339,7 @@ mod tests {
                 name: "Demo".into(),
                 description: String::new(),
                 copy: None,
+                defaults: false,
             },
         )
         .unwrap();

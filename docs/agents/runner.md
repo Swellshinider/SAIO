@@ -688,6 +688,22 @@ New record kinds in the existing database, so no schema migration:
 Raw logs and worktrees live in `.saio/runs/` and `.saio/worktrees/`, both under the
 existing links rule. A link at either is refused.
 
+## Default workflow
+
+A new project that does not copy agents starts with the agents Planner (`planner`, read-only,
+`PlanReport.v1`), Builder (`worker`, may write but not delete, `WorkerReport.v1`, up to 4
+instances) and Reviewer (`reviewer`, read-only, `ReviewReport.v1`), and the workflow
+"Plan, build, review", made in `src/defaults.rs`:
+
+`plan` (Planner) -> `approve_plan` (human approval) -> `fanout` -> `build` (Builder,
+`per_plan_item`, 1 to 4 instances) -> `integrate` -> `review` (Reviewer), with a rework edge
+`review` -> `build` of at most 2 loops. It has no test or source control step, because test
+commands belong to the project and a pull request needs `gh`: the run ends on its local
+branch. A plan of more than 4 items blocks the fan-out with `too_many_items`, and Retry plans
+again. A test checks that the defaults pass the workflow validation, the dynamic wiring rules
+and what Claude Code can enforce under the default tool policy. Claude Code must still be
+enabled and tested on the Providers screen before a run can start.
+
 ## Screens
 
 ### Starting from the app
