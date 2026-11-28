@@ -787,7 +787,9 @@ resizable list on the left, and the selected run fills the rest.
   filter on the status, so listing does not depend on how many runs there are.
 - **A run.** Its header, two lines (the status, the task and the workflow with Cancel and Resume
   on the right, then one line with the start and end, the run branch and the base commit; the
-  cause of a failure is a notice under them), the pending approvals, then three views
+  cause of a failure is a notice under them, then one notice for each blocked or failed step
+  with its cause, "Step tests: The tests failed.", at most three and a line for the rest: a run
+  that waits on a blocked step has no cause of its own), the pending approvals, then three views
   that scroll on their own: Overview (the totals, the steps and the dynamic steps), Agent (the
   conversation of a step), Log and Events (the event trail, newest event first). Choosing a
   step opens its Agent view.
@@ -800,7 +802,20 @@ resizable list on the left, and the selected run fills the rest.
     run that is running or waiting. The engine checks every command again, so a stale click
     comes back as an error, never as a wrong state.
   - *Approvals.* What is asked (start a step, an approval gate, continue past the budget,
-    push, open a pull request), the step, the branch and the expiry.
+    push, open a pull request), the step, the branch and the expiry, and what is being
+    approved, before Approve and Reject. A gate or a step that waits shows what the steps it
+    depends on produced, looking through a step that produced nothing to the steps behind it
+    (as a step's prompt does): their plan items (title, description and paths, up to 16), or
+    their reports (up to 8 for a step, one for each instance): a plan report read the same way
+    (its summary and items), any other as pretty-printed JSON folded under "Raw report" (its
+    first 120 lines). What is left out is counted ("Items not shown", "Reports not shown",
+    "The report is cut here"). A step that waits on others which produced nothing says so, and a
+    step with nothing before it says nothing. A pull request shows
+    the task title, and a push, a pull request and the budget show the cost so far against
+    the cost limit. A step that waits also names its kind and agent. All of it is text an agent
+    wrote, so it is plain labels cleaned like the log, never Markdown, a link or a command; a
+    description is cut at 2000 characters with a note, and the text scrolls inside the card
+    (at most 320 points high) so the buttons stay in view.
   - *Totals.* Cost, tokens, agent runs and runtime against the run's limits (the cost limit is
     the lower of the project's and the flow's). The cost of a single step is not stored, so
     only the run's total is shown. A note says when an agent uses a client that does not
@@ -825,7 +840,9 @@ resizable list on the left, and the selected run fills the rest.
     answers is marked done, or failed when the part that is left says so (its output is lost);
     any other cut line stays text. The output of an MCP tool call shows as its text. Events
     this version does not know are left out. Text is cleaned after the JSON is decoded and cut (8000 characters for what is said, 4000 for an input or an output),
-    and is never interpreted. The chat only shows what the log kept: a log that reached its size
+    and is never interpreted. A failed `result` event (Claude Code) or `turn.failed` (Codex)
+    shows the message of the client, such as an exhausted balance, in a notice under "Failed".
+    The chat only shows what the log kept: a log that reached its size
     limit says so, and the chat shows the last 512 KiB and 1000 lines. Text arrives one message
     at a time, not word by word.
   - *Log.* The end of the redacted `.saio/runs/<run>/<step>-<instance>-<round>.jsonl`: at
@@ -835,7 +852,13 @@ resizable list on the left, and the selected run fills the rest.
     bidirectional controls, the byte order mark) are dropped so they cannot hide or reorder text. A line still being written is left out, invalid UTF-8 is
     replaced, and a link is never followed (the run folder, its parents and the file are
     checked, and the names must be plain). With several instances or starts, a chooser picks
-    one, the latest by default.
+    one, the latest by default. When the step has failed or is blocked, its cause comes first
+    as a notice, translated, so a step that left no log (the client was not found, or could not
+    enforce a permission) is not just "empty". A test step keeps no log: SAIO runs its commands
+    itself, so the tab shows the `TestReport.v1` of the step instead, each command with its exit
+    code, passed or failed, and the end of its output (redacted by the runner, shown as plain
+    text, folded and open for a failed command), then how many commands did not run. The Agent
+    tab shows the same notice and results above the chat.
   - *Event trail.* Time, actor, event, step and detail. Kinds, actors, approval actions and
     codes are translated, and a code this version does not know is shown as it is.
 - **Freshness.** The screen reads the store when the runner announces a change, when the tab

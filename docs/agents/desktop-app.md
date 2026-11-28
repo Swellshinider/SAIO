@@ -90,8 +90,9 @@ copied. The copy has its own ID and folder and changes independently of its sour
   while one is under way is refused. Neither does stopping a run to quit.
 - The Runs screen lists the current tasks and workflows every time it is opened, and a damaged
   run record does not stop it or flood the window with messages.
-- A run that is waiting on an approval shows it with Approve and Reject, and a run left
-  active by a closed window comes back as interrupted and can be resumed or cancelled.
+- A run that is waiting on an approval shows it, with the plan or report it asks about, before
+  Approve and Reject. A run left active by a closed window comes back as interrupted and can
+  be resumed or cancelled.
 - Every visible string exists in all three catalogs, and the tests check key and
   placeholder parity.
 

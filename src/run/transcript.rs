@@ -57,6 +57,8 @@ pub enum Entry {
         failed: bool,
         turns: Option<u64>,
         cost: Option<f64>,
+        /// Why a failed run said it failed, when the client said.
+        message: Option<String>,
     },
     /// A line that is not an event, or one SAIO cut because it was too long.
     Raw(String),
@@ -128,19 +130,26 @@ pub fn parse(lines: &[String]) -> Vec<Entry> {
                     }
                 }
             }
-            Some("result") => out.push(Entry::Finished {
-                failed: event["is_error"].as_bool().unwrap_or(false)
+            Some("result") => {
+                let failed = event["is_error"].as_bool().unwrap_or(false)
                     || event["subtype"]
                         .as_str()
-                        .is_some_and(|s| s.starts_with("error")),
-                turns: event["num_turns"].as_u64(),
-                cost: event["total_cost_usd"]
-                    .as_f64()
-                    .filter(|c| c.is_finite() && *c >= 0.0),
-            }),
+                        .is_some_and(|s| s.starts_with("error"));
+                out.push(Entry::Finished {
+                    failed,
+                    turns: event["num_turns"].as_u64(),
+                    cost: event["total_cost_usd"]
+                        .as_f64()
+                        .filter(|c| c.is_finite() && *c >= 0.0),
+                    message: failure_message(failed, event["result"].as_str()),
+                });
+            }
             Some("item.started" | "item.completed") => codex(&event, &mut out, &mut tools),
-            Some("turn.completed") => out.push(finished(false)),
-            Some("turn.failed") => out.push(finished(true)),
+            Some("turn.completed") => out.push(finished(false, None)),
+            Some("turn.failed") => out.push(finished(
+                true,
+                failure_message(true, event["error"]["message"].as_str()),
+            )),
             _ => {}
         }
     }
@@ -195,12 +204,20 @@ fn finish_cut(text: &str, out: &mut [Entry], tools: &HashMap<String, usize>) {
     }
 }
 
-fn finished(failed: bool) -> Entry {
+fn finished(failed: bool, message: Option<String>) -> Entry {
     Entry::Finished {
         failed,
         turns: None,
         cost: None,
+        message,
     }
+}
+
+/// What a client said about a failure, cleaned. Nothing when the run did not fail.
+fn failure_message(failed: bool, text: Option<&str>) -> Option<String> {
+    text.filter(|_| failed)
+        .map(|t| clean(t, TEXT_CAP))
+        .filter(|t| !t.trim().is_empty())
 }
 
 /// The content blocks of a Claude message event.
@@ -450,7 +467,8 @@ mod tests {
             Entry::Finished {
                 failed: false,
                 turns: Some(2),
-                cost: Some(0.5)
+                cost: Some(0.5),
+                message: None
             }
         );
     }
@@ -469,6 +487,30 @@ mod tests {
         assert!(tool(&entries[1]).output.is_none());
         assert!(matches!(entries[2], Entry::Finished { failed: true, .. }));
         assert_eq!(entries.len(), 3);
+    }
+
+    #[test]
+    fn a_failed_result_keeps_the_message_of_the_client_cleaned() {
+        let claude = parse_all(&[
+            r#"{"type":"result","subtype":"success","is_error":true,"result":"Credit balance is too low \u001b[31mred"}"#,
+            r#"{"type":"result","subtype":"success","is_error":false,"result":"all fine"}"#,
+        ]);
+        let Entry::Finished { message, .. } = &claude[0] else {
+            panic!("not finished");
+        };
+        let message = message.as_deref().unwrap();
+        assert!(message.starts_with("Credit balance is too low"));
+        assert!(!message.contains('\u{1b}'));
+        assert!(matches!(claude[1], Entry::Finished { message: None, .. }));
+        let codex = parse_all(&[
+            r#"{"type":"error","message":"reconnecting"}"#,
+            r#"{"type":"turn.failed","error":{"message":"usage limit reached"}}"#,
+        ]);
+        assert_eq!(codex.len(), 1);
+        assert!(matches!(
+            &codex[0],
+            Entry::Finished { failed: true, message: Some(m), .. } if m == "usage limit reached"
+        ));
     }
 
     #[test]
