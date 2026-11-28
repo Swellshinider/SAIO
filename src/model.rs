@@ -1,5 +1,7 @@
 //! Domain types. They serialize to the JSON stored in `.saio/saio.db`.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 pub type Iso8601 = String;
@@ -568,6 +570,20 @@ pub struct WorkflowDefinition {
     pub settings: FlowSettings,
     pub updated_at: Iso8601,
     pub versions: Vec<FlowVersion>,
+    /// Where the canvas draws each node, by node id. Cosmetic: it is not part of `FlowInput`,
+    /// so moving a node never creates a version. Old records have none.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub layout: BTreeMap<String, [f32; 2]>,
+}
+
+/// The furthest a card may sit from the origin, in canvas points.
+pub const LAYOUT_LIMIT: f32 = 1_000_000.0;
+
+/// A stored canvas position kept within `LAYOUT_LIMIT`, or `None` for one that is not a number.
+pub fn clamp_position(at: [f32; 2]) -> Option<[f32; 2]> {
+    at.iter()
+        .all(|v| v.is_finite())
+        .then(|| at.map(|v| v.clamp(-LAYOUT_LIMIT, LAYOUT_LIMIT)))
 }
 
 /// What the operator edits on a flow: everything but identity and history.

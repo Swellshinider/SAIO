@@ -7,6 +7,7 @@
 //! ponytail: JSON documents make copy-from and schema changes trivial; move to
 //! real columns if a query ever needs to filter on a field.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
@@ -435,8 +436,30 @@ impl Store {
                 created_at: now,
                 actor: actor(),
             }],
+            layout: Default::default(),
         };
         self.put(FLOW, &definition.id, &definition)?;
+        Ok(definition)
+    }
+
+    /// Stores where the canvas draws the nodes. Unknown node ids and non-finite numbers are
+    /// dropped, far positions are clamped (see `LAYOUT_LIMIT`), and the version stays: a
+    /// position is not part of what a run executes.
+    pub fn save_flow_layout(
+        &self,
+        id: &str,
+        layout: &BTreeMap<String, [f32; 2]>,
+    ) -> Result<WorkflowDefinition> {
+        let mut definition = self.flow(id)?;
+        let layout: BTreeMap<String, [f32; 2]> = layout
+            .iter()
+            .filter(|(node, _)| definition.nodes.iter().any(|n| n.id == **node))
+            .filter_map(|(node, at)| Some((node.clone(), clamp_position(*at)?)))
+            .collect();
+        if definition.layout != layout {
+            definition.layout = layout;
+            self.put(FLOW, id, &definition)?;
+        }
         Ok(definition)
     }
 
@@ -1029,6 +1052,61 @@ pub(crate) mod tests {
             store.create_agent(zero).unwrap_err(),
             Error::Validation("limits_invalid")
         );
+    }
+
+    #[test]
+    fn a_layout_is_saved_without_a_new_version() {
+        let store = memory();
+        let agent = store
+            .create_agent(agent_input("Manager", "manager"))
+            .unwrap();
+        let mut node = FlowNode::new("manager", NodeKind::Agent);
+        node.profile_id = Some(agent.id.clone());
+        let input = FlowInput {
+            name: "Flow".into(),
+            description: String::new(),
+            nodes: vec![node],
+            rework_edges: vec![],
+            settings: FlowSettings::default(),
+        };
+        let created = store.create_flow(input.clone()).unwrap();
+        assert!(created.layout.is_empty());
+
+        let layout = BTreeMap::from([
+            ("manager".to_owned(), [10.0, 20.0]),
+            ("ghost".to_owned(), [1.0, 1.0]),
+        ]);
+        let saved = store.save_flow_layout(&created.id, &layout).unwrap();
+        assert_eq!(saved.version, 1);
+        assert_eq!(saved.layout.len(), 1, "unknown nodes are dropped");
+        let bad = BTreeMap::from([("manager".to_owned(), [f32::NAN, 0.0])]);
+        assert!(
+            store
+                .save_flow_layout(&created.id, &bad)
+                .unwrap()
+                .layout
+                .is_empty()
+        );
+
+        let far = BTreeMap::from([("manager".to_owned(), [1e38, -1e38])]);
+        assert_eq!(
+            store.save_flow_layout(&created.id, &far).unwrap().layout["manager"],
+            [LAYOUT_LIMIT, -LAYOUT_LIMIT]
+        );
+
+        store.save_flow_layout(&created.id, &layout).unwrap();
+        let again = store.save_flow(&created.id, input).unwrap();
+        assert_eq!(again.version, 1, "the same flow is not a new version");
+        assert_eq!(
+            store.flow(&created.id).unwrap().layout["manager"],
+            [10.0, 20.0]
+        );
+
+        // A record from before layouts has no `layout` key.
+        let mut json = serde_json::to_value(&created).unwrap();
+        assert!(json.as_object_mut().unwrap().remove("layout").is_none());
+        let old: WorkflowDefinition = serde_json::from_value(json).unwrap();
+        assert!(old.layout.is_empty());
     }
 
     #[test]

@@ -16,12 +16,12 @@ use eframe::egui::{
 /// Phosphor Regular codepoints (see `assets/fonts/Phosphor-LICENSE.txt`). Each one was
 /// checked by drawing its glyph from the bundled font.
 pub mod icon {
+    pub const ARROW_UP: &str = "\u{E08E}";
+    pub const ARROW_DOWN: &str = "\u{E03E}";
     pub const PLUS: &str = "\u{E3D4}";
     pub const TRASH: &str = "\u{E4A6}";
     pub const X: &str = "\u{E4F6}";
     pub const ARROW_LEFT: &str = "\u{E058}";
-    pub const ARROW_UP: &str = "\u{E08E}";
-    pub const ARROW_DOWN: &str = "\u{E03E}";
     pub const ARROW_CLOCKWISE: &str = "\u{E036}";
     pub const CHECK_CIRCLE: &str = "\u{E184}";
     pub const WARNING: &str = "\u{E4E0}";
@@ -173,7 +173,7 @@ fn font_definitions() -> egui::FontDefinitions {
     fonts
 }
 
-fn semibold_family() -> FontFamily {
+pub fn semibold_family() -> FontFamily {
     FontFamily::Name("semibold".into())
 }
 
