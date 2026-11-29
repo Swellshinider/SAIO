@@ -282,7 +282,8 @@ operator instead of its report, and carry on from the answer in the same client 
   node as untrusted text. An empty question counts as none.
 - **When it applies.** Only to a node with one instance (a fan-out or per-item node with
   several instances never asks), and for the first three questions of a start of the node. The
-  fourth turn is told it may not ask and its schema is the report's own.
+  fourth turn is told it may not ask, is given the report's own schema in its prompt (the
+  conversation so far used the envelope), and is read as a plain report.
 - **Waiting.** The step that asked ends: its worktree is committed as for any step and the node
   becomes `awaiting_answer`, which keeps the run `awaiting_approval` ("Waiting for you"). The
   event trail records `question_asked` and `question_answered`, with no text. Waiting costs no
@@ -290,14 +291,19 @@ operator instead of its report, and carry on from the answer in the same client 
 - **The answer.** `Command::Answer { run, node, text }` takes 1 to 4000 characters
   (`invalid_answer` otherwise) of the operator's text for a node that is waiting
   (`invalid_state` otherwise). The node is cleared and ready, so it starts without asking for
-  its start approval again, and counts as one more agent run against the budget and the run
-  limit.
+  its start approval again. The continued turn counts as one more agent run in the totals and
+  its cost counts against the budget, but the run limit does not hold it back (it continues a
+  start the limit already let through), so a run at its limit can still be answered.
 - **Continuing.** The client is started again on the session that asked: Claude Code with
   `--resume <session>`, Codex with `exec resume <session>`, the answer as the prompt on
   standard input and the same permissions, schema and limits. The worktree is rebuilt from the
   node's own worker branch, which holds what the agent had done, so the conversation and the
   files agree. A client that gives no session id, or one that is not plain text (letters,
   digits and hyphens, at most 64), cannot be continued: the step fails with `client_mismatch`.
+  A continued turn keeps the session it was started on if the client does not name one again.
+  Limits (`max_turns`, `max_tool_calls`, the timeout and `--max-budget-usd`) apply to each turn.
+  Only what the step committed survives into the continued turn, so files Git ignores are gone.
+  There is no way to dismiss a question: the operator answers it or cancels the run.
 - **Sessions are kept.** A step that may ask runs without `--no-session-persistence` (Claude
   Code) or `--ephemeral` (Codex), so the client writes the conversation under its own folder
   (`CLAUDE_CONFIG_DIR` or `~/.claude`, `CODEX_HOME` or `~/.codex`), outside `.saio/` and not

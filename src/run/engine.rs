@@ -852,9 +852,12 @@ impl Engine {
     /// The run limit never stops an agent that is already running. It fails the
     /// run once nothing is running and an agent still waits for a run to spend.
     fn check_run_limit(&mut self, run: &mut Run) -> Result<()> {
+        // An answered node is not held by the run limit: it continues a start already counted.
         let waiting = run.nodes.iter().any(|n| {
-            n.status == NodeStatus::Ready
-                || (n.status == NodeStatus::Running && n.launched < n.instances)
+            (n.status == NodeStatus::Ready && n.answer.is_none())
+                || (n.status == NodeStatus::Running
+                    && n.launched < n.instances
+                    && n.answer.is_none())
         });
         let idle = !self.jobs().any(|f| f.run_id == run.id);
         if live(run)
@@ -982,8 +985,9 @@ impl Engine {
             NodeKind::Integration => self.launch_integration(run, i, &node),
             NodeKind::SourceControl => self.launch_remote(run, i, &node),
             NodeKind::Agent => {
+                let answered = run.nodes[i].answer.is_some();
                 if self.agent_jobs() >= concurrency_limit(run)
-                    || run.totals.agent_runs >= run.budget.max_agent_runs
+                    || (run.totals.agent_runs >= run.budget.max_agent_runs && !answered)
                 {
                     return Ok(false);
                 }
@@ -1035,9 +1039,10 @@ impl Engine {
                 .jobs()
                 .filter(|f| f.kind == JobKind::Agent && f.run_id == run.id && f.node_id == node.id)
                 .count();
+            let answered = run.nodes[i].answer.is_some();
             if on_node >= node.spawn.concurrency_cap.max(1) as usize
                 || self.agent_jobs() >= concurrency_limit(run)
-                || run.totals.agent_runs >= run.budget.max_agent_runs
+                || (run.totals.agent_runs >= run.budget.max_agent_runs && !answered)
             {
                 break;
             }
@@ -1095,7 +1100,9 @@ impl Engine {
                 timeout_seconds,
                 policy: run.tool_policy.clone(),
                 prompt: match &resume {
-                    Some((answer, _)) => agent::answer_prompt(answer, asking),
+                    Some((answer, _)) => {
+                        agent::answer_prompt(answer, asking, profile.output_schema.trim())
+                    }
                     None => agent::prompt(
                         &run.task,
                         &profile,
@@ -1273,6 +1280,14 @@ impl Engine {
             return Ok(());
         }
         match done.outcome {
+            // A question that cannot be continued is a client that was not as asked.
+            Outcome::Agent(Ok(result)) if result.question.is_some() && result.session.is_none() => {
+                let state = &mut run.nodes[i];
+                state
+                    .failure
+                    .get_or_insert_with(|| "client_mismatch".to_owned());
+                state.finished += 1;
+            }
             Outcome::Agent(Ok(result)) if result.question.is_some() => {
                 // The agent asks instead of reporting. The node waits for the operator, and the
                 // session, kept with the work its commit saved, is what the answer continues.

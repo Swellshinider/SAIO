@@ -1926,7 +1926,37 @@ fn the_prompt_offers_a_question_only_to_an_agent_that_may_ask() {
     );
     assert!(asking.contains("set `question` to one short question"));
     assert!(asking.contains("\"anyOf\""));
-    let more = answer_prompt("  Postgres  ", true);
+    let more = answer_prompt("  Postgres  ", true, "WorkerReport.v1");
     assert!(more.contains("\n\nPostgres\n\n") && more.contains("`question`"));
-    assert!(answer_prompt("Postgres", false).contains("may not ask again"));
+    // The last turn is told the report's own format, and that it is not wrapped.
+    let last = answer_prompt("Postgres", false, "WorkerReport.v1");
+    assert!(last.contains("may not ask again") && last.contains("not wrapped"));
+    assert!(last.contains("changed_paths") && !last.contains("\"anyOf\""));
+    let free = answer_prompt("Postgres", false, "free");
+    assert!(free.contains("short summary") && !free.contains("not wrapped"));
+}
+
+#[test]
+fn a_continued_session_stays_the_session_when_the_client_does_not_name_one_again() {
+    let known = profile(|i| i.output_schema = "WorkerReport.v1".into());
+    let asks = r#"{"question":"Which?","report":null}"#;
+    let log = [
+        serde_json::json!({"type": "item.completed",
+            "item": {"type": "agent_message", "text": asks}})
+        .to_string(),
+        r#"{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}"#.to_owned(),
+    ]
+    .join("\n");
+    let mut events = Events {
+        asking: true,
+        session: Some("s-0".into()),
+        ..Events::default()
+    };
+    for line in log.lines() {
+        events.line(Client::Codex, line);
+    }
+    let result = events
+        .result(End::Exit(Some(0)), &known, &Redactor::new([]))
+        .unwrap();
+    assert_eq!(result.session.as_deref(), Some("s-0"));
 }

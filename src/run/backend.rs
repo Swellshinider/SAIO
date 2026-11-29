@@ -361,7 +361,7 @@ impl Backend for RealBackend {
                 over_limit.clone(),
                 (plan.expect.clone(), mismatch.clone()),
             )
-            .asking(job.asking),
+            .asking(job.asking, job.session.as_deref()),
         ));
         let args: Vec<OsString> = plan.args.iter().map(OsString::from).collect();
         let cancel = job.cancel.clone();

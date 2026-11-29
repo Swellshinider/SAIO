@@ -1238,8 +1238,11 @@ fn questions(state: &mut State, run: &Run, ui: &mut egui::Ui, cx: &Ctx, act: &mu
                     .id_salt(("question", &node.node_id))
                     .max_height(APPROVAL_HEIGHT)
                     .show(ui, |ui| {
-                        let text = RichText::new(logs::plain(question)).size(15.0);
-                        ui.add(egui::Label::new(text).wrap());
+                        // A line at a time: `plain` turns a line break into a space.
+                        for line in question.lines() {
+                            let text = RichText::new(logs::plain(line)).size(15.0);
+                            ui.add(egui::Label::new(text).wrap());
+                        }
                     });
                 ui.add_space(4.0);
                 let draft = state
@@ -1247,7 +1250,7 @@ fn questions(state: &mut State, run: &Run, ui: &mut egui::Ui, cx: &Ctx, act: &mu
                     .entry(format!("{}/{}", run.id, node.node_id))
                     .or_default();
                 widgets::text_area(ui, cx.t("runs.questions.answer"), draft, 3);
-                let too_long = draft.chars().count() > report::MAX_ANSWER;
+                let too_long = draft.trim().chars().count() > report::MAX_ANSWER;
                 if too_long {
                     let max = report::MAX_ANSWER.to_string();
                     let text = cx
@@ -2113,13 +2116,17 @@ pub fn apply(state: &mut State, cx: &mut Ctx, act: Act) {
         Act::AskCancel => state.confirm_cancel = true,
         Act::KeepRun => state.confirm_cancel = false,
         Act::Send(command) => {
-            if let Command::Answer { run, node, .. } = &command {
-                state.answers.remove(&format!("{run}/{node}"));
-            }
             state.confirm_cancel = false;
             state.stale = true;
             match cx.runner {
-                Some(runner) => runner.send(command),
+                Some(runner) => {
+                    // The draft goes once the runner has it, not before: a text that was never
+                    // sent is still the operator's to send.
+                    if let Command::Answer { run, node, .. } = &command {
+                        state.answers.remove(&format!("{run}/{node}"));
+                    }
+                    runner.send(command);
+                }
                 None => cx.fail(&Error::Validation("invalid_state")),
             }
         }

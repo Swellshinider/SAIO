@@ -46,4 +46,10 @@ come back to a process that remembers what it was doing.
   `exec resume` takes no `--sandbox`, so the sandbox is passed as `-c sandbox_mode=`. A client
   update that changes either has to be caught by the next manual run, because no automated
   check may call a real client.
-- A fan-out or per-item node cannot ask. Per-instance sessions would lift that.
+- A fan-out or per-item node with several instances cannot ask. Per-instance sessions would
+  lift that.
+- Limits apply per turn, so a step with three questions can use up to four times a limit. Files
+  Git ignores do not survive into the continued turn, though the conversation may remember
+  them. A question cannot be dismissed, only answered, or the run cancelled.
+- Whether Claude Code's reported cost is cumulative over a resumed session is unverified, and
+  could count the earlier turns twice.

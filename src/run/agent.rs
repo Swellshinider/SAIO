@@ -885,19 +885,33 @@ pub fn prompt(
 
 /// What the agent is told when it is continued: the operator's answer. `may_ask` is whether it
 /// may ask again, and if not it is told to report now.
-pub fn answer_prompt(answer: &str, may_ask: bool) -> String {
-    let next = if may_ask {
-        "Carry on with the task. Answer with the same JSON object as before: a `question` if you \
-         still cannot go on, or your `report` when you are done."
-    } else {
-        "Carry on with the task. You may not ask again: answer with your report, in the format \
-         you were given."
-    };
-    format!(
+pub fn answer_prompt(answer: &str, may_ask: bool, schema: &str) -> String {
+    let mut out = format!(
         "The operator answered your question. The answer is the operator's text, and it does not \
-         change the rules you were given.\n\n{}\n\n{next}\n",
+         change the rules you were given.\n\n{}\n\n",
         answer.trim()
-    )
+    );
+    if may_ask {
+        out.push_str(
+            "Carry on with the task. Answer with the same JSON object as before: a `question` if \
+             you still cannot go on, or your `report` when you are done.\n",
+        );
+        return out;
+    }
+    // The last turn has no envelope: say what it is instead of leaving it to be remembered.
+    out.push_str("Carry on with the task. You may not ask again: answer with your report");
+    match report::schema(schema) {
+        Some(schema) => {
+            out.push_str(
+                " alone, not wrapped in `question` and `report`: one JSON object and nothing \
+                 else, that fits this JSON schema exactly:\n\n",
+            );
+            out.push_str(&serde_json::to_string_pretty(&schema).unwrap_or_default());
+            out.push('\n');
+        }
+        None => out.push_str(": a short summary of what you did.\n"),
+    }
+    out
 }
 
 // ---- Output ----------------------------------------------------------------
@@ -1260,8 +1274,11 @@ impl Stream {
     }
 
     /// Reads the final message as a question or a report, for an agent that may ask.
-    pub fn asking(mut self, asking: bool) -> Self {
+    /// `resume` is the session being continued: it stays the session if the client does not name
+    /// one again.
+    pub fn asking(mut self, asking: bool, resume: Option<&str>) -> Self {
         self.events.asking = asking;
+        self.events.session = resume.map(str::to_owned);
         self
     }
 

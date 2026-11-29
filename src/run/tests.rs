@@ -3414,3 +3414,36 @@ fn a_question_that_is_not_answered_ends_with_the_run_and_a_retry_starts_fresh() 
     assert_eq!(a.status, NodeStatus::Pending);
     assert_eq!((a.question, a.session, a.asked), (None, None, 0));
 }
+
+#[test]
+fn an_answer_is_not_held_back_by_the_run_limit_it_continues_a_start_already_counted() {
+    let mut rig = Rig::new();
+    let p = asker(rig.store());
+    rig.fake.script("a", vec![asks("Which?"), ok()]);
+    let id = rig.start(vec![agent("a", &p, &[])], vec![]);
+    let mut run = rig.run(&id);
+    run.budget.max_agent_runs = run.totals.agent_runs;
+    rig.store().save_run(&run).unwrap();
+
+    rig.send(answer(&id, "a", "This one"));
+    assert_eq!(rig.run(&id).status, RunStatus::Succeeded);
+    assert_eq!(started(&rig, "a").len(), 2);
+}
+
+#[test]
+fn a_question_with_no_session_to_continue_fails_the_step_instead_of_losing_the_answer() {
+    let mut rig = Rig::new();
+    let p = asker(rig.store());
+    let lost = Step::Ok(AgentResult {
+        question: Some("Which?".into()),
+        ..AgentResult::default()
+    });
+    rig.fake.script("a", vec![lost]);
+    let id = rig.start(vec![agent("a", &p, &[])], vec![]);
+    let a = rig.node(&id, "a");
+    assert_ne!(a.status, NodeStatus::AwaitingAnswer);
+    assert_eq!(
+        (a.failure.as_deref(), a.question),
+        (Some("client_mismatch"), None)
+    );
+}
