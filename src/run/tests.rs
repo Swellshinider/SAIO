@@ -3447,3 +3447,52 @@ fn a_question_with_no_session_to_continue_fails_the_step_instead_of_losing_the_a
         (Some("client_mismatch"), None)
     );
 }
+
+#[test]
+fn a_node_with_several_instances_is_never_offered_a_question() {
+    let mut rig = Rig::new();
+    let mut input = agent_input("Asker", "worker");
+    input.permissions.can_ask = true;
+    input.limits.max_instances = 4;
+    let p = rig.store().create_agent(input).unwrap().id;
+    let mut wide = agent("wide", &p, &[]);
+    wide.spawn = Spawn {
+        policy: SpawnPolicy::Fixed,
+        min_instances: 2,
+        max_instances: 2,
+        concurrency_cap: 2,
+    };
+    let id = rig.start(vec![wide], vec![]);
+    assert_eq!(rig.run(&id).status, RunStatus::Succeeded);
+    assert_eq!(started(&rig, "wide"), vec![(false, None), (false, None)]);
+    assert!(!prompts_of(&rig, "wide")[0].contains("`question`"));
+}
+
+#[test]
+fn documents_stored_before_questions_still_load() {
+    let mut permissions = serde_json::to_value(AgentPermissions::read_only()).unwrap();
+    assert!(
+        permissions
+            .as_object_mut()
+            .unwrap()
+            .remove("can_ask")
+            .is_some()
+    );
+    let permissions: AgentPermissions = serde_json::from_value(permissions).unwrap();
+    assert!(!permissions.can_ask);
+
+    let mut rig = Rig::new();
+    let p = worker(rig.store());
+    let id = rig.prepare(vec![agent("a", &p, &[])], vec![], FlowSettings::default());
+    let mut value = serde_json::to_value(rig.run(&id)).unwrap();
+    let node = value["nodes"][0].as_object_mut().unwrap();
+    for field in ["session", "question", "answer", "asked"] {
+        assert!(node.remove(field).is_some(), "{field}");
+    }
+    let run: Run = serde_json::from_value(value).unwrap();
+    let node = &run.nodes[0];
+    assert_eq!(
+        (&node.question, &node.session, node.asked),
+        (&None, &None, 0)
+    );
+}

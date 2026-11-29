@@ -1871,16 +1871,12 @@ fn a_question_ends_the_step_with_the_session_that_asked() {
     assert_eq!(result.question.as_deref(), Some("Which database?"));
     assert_eq!(result.session.as_deref(), Some("t-1"));
 
-    // Nothing for the answer to continue: the client is not as asked.
-    assert_eq!(
-        asking_run(Client::Codex, &codex_log("--evil"), &known).unwrap_err(),
-        "client_mismatch"
-    );
+    // A name that is not plain, or none, is no session: the engine fails the step then.
+    let result = asking_run(Client::Codex, &codex_log("--evil"), &known).unwrap();
+    assert_eq!((result.question.is_some(), result.session), (true, None));
     let bare = r#"{"type":"system","subtype":"init"}"#;
-    assert_eq!(
-        asking_run(Client::ClaudeCode, &claude(bare, asks), &known).unwrap_err(),
-        "client_mismatch"
-    );
+    let result = asking_run(Client::ClaudeCode, &claude(bare, asks), &known).unwrap();
+    assert_eq!((result.question.is_some(), result.session), (true, None));
 }
 
 #[test]
@@ -1924,7 +1920,7 @@ fn the_prompt_offers_a_question_only_to_an_agent_that_may_ask() {
             ..Dynamic::default()
         },
     );
-    assert!(asking.contains("set `question` to one short question"));
+    assert!(asking.contains("one short question (at most 1000 characters)"));
     assert!(asking.contains("\"anyOf\""));
     let more = answer_prompt("  Postgres  ", true, "WorkerReport.v1");
     assert!(more.contains("\n\nPostgres\n\n") && more.contains("`question`"));
@@ -1959,4 +1955,27 @@ fn a_continued_session_stays_the_session_when_the_client_does_not_name_one_again
         .result(End::Exit(Some(0)), &known, &Redactor::new([]))
         .unwrap();
     assert_eq!(result.session.as_deref(), Some("s-0"));
+}
+
+#[test]
+fn a_continued_session_survives_a_start_up_event_that_does_not_name_it() {
+    let known = profile(|i| i.output_schema = "WorkerReport.v1".into());
+    let asks = serde_json::json!({"type": "result", "subtype": "success", "is_error": false,
+        "result": "", "structured_output": {"question": "Which?", "report": null}});
+    for init in [
+        r#"{"type":"system","subtype":"init"}"#,
+        r#"{"type":"system","subtype":"init","session_id":"--evil"}"#,
+    ] {
+        let mut events = Events {
+            asking: true,
+            session: Some("s-0".into()),
+            ..Events::default()
+        };
+        events.line(Client::ClaudeCode, init);
+        events.line(Client::ClaudeCode, &asks.to_string());
+        let result = events
+            .result(End::Exit(Some(0)), &known, &Redactor::new([]))
+            .unwrap();
+        assert_eq!(result.session.as_deref(), Some("s-0"), "{init}");
+    }
 }

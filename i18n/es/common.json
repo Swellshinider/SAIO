@@ -57,7 +57,6 @@
   "error.node_not_runnable": "Un paso del flujo no puede ejecutarse tal como está configurado: un nombre o modelo que no es texto simple, un revisor sin informe de revisión o un paso dinámico al que le falta lo que lee.",
   "error.agent_disabled": "El flujo usa un agente deshabilitado. Habilítalo primero.",
   "error.approval_decided": "Esa aprobación ya fue decidida.",
-  "error.invalid_answer": "Escribe una respuesta de hasta 4000 caracteres.",
   "error.approval_expired": "Esa aprobación venció y cuenta como rechazada.",
   "error.not_a_git_repo": "Esta carpeta no es un repositorio Git con al menos un commit. Ejecuta git init y haz un primer commit.",
   "error.git_missing": "No se encontró Git en el PATH. Instala Git para ejecutar flujos.",
@@ -75,5 +74,6 @@
   "error.tool_unknown": "El agente lista una herramienta que no existe. Revisa sus herramientas.",
   "error.tool_runs_written_code": "Un agente que puede escribir archivos no puede recibir herramientas sin shell, porque podría escribir código y ejecutarlo mediante una herramienta. Desactiva la escritura o permite el shell.",
   "error.tool_denied": "Una herramienta de un agente coincide con un comando denegado de la política de herramientas. Cambia la herramienta o los comandos denegados.",
-  "error.tool_git_forbidden": "Una herramienta usa Git de una forma que su agente no puede: Git exige lectura, un commit exige permiso de commit y el push no está permitido. Cambia la herramienta o el agente."
+  "error.tool_git_forbidden": "Una herramienta usa Git de una forma que su agente no puede: Git exige lectura, un commit exige permiso de commit y el push no está permitido. Cambia la herramienta o el agente.",
+  "error.invalid_answer": "Escribe una respuesta que no esté vacía ni sea demasiado larga."
 }

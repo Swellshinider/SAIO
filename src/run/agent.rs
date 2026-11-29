@@ -861,7 +861,8 @@ pub fn prompt(
             "You may ask the operator a question when you cannot go on without an answer: the \
              operator answers in this same conversation and you carry on. Do not ask what you can \
              find out yourself. Answer with one JSON object and nothing else, that fits this JSON \
-             schema exactly. To ask, set `question` to one short question and `report` to null. \
+             schema exactly. To ask, set `question` to one short question (at most 1000 \
+             characters) and `report` to null. \
              When you are done, set `question` to null and `report` to your report.\n\n",
         );
         let schema = report::asking_schema(profile.output_schema.trim());
@@ -1078,10 +1079,12 @@ impl Events {
     /// says otherwise did not apply what SAIO asked, and is stopped.
     fn init(&mut self, event: &Value) {
         self.init_seen = true;
+        // A start that continues a session keeps it when the client names none (or a bad one).
         self.session = event["session_id"]
             .as_str()
             .filter(|id| safe_session(id))
-            .map(str::to_owned);
+            .map(str::to_owned)
+            .or(self.session.take());
         let Some(expect) = &self.expect else {
             return;
         };
@@ -1124,7 +1127,8 @@ impl Events {
                 self.session = event["thread_id"]
                     .as_str()
                     .filter(|id| safe_session(id))
-                    .map(str::to_owned);
+                    .map(str::to_owned)
+                    .or(self.session.take());
             }
             Some("turn.completed") => {
                 self.done = true;
@@ -1192,15 +1196,13 @@ impl Events {
                 .ok_or_else(|| self.fail("invalid_report"))?;
             match report::read_asking(name, text).map_err(|code| self.fail(code))? {
                 report::Asked::Report(text) => Some(text),
+                // With no session the engine fails the step: there is nothing to continue.
                 report::Asked::Question(question) => {
-                    // Without a session there is nothing for the answer to continue.
-                    let session = self.session.clone();
-                    let session = session.ok_or_else(|| self.fail("client_mismatch"))?;
                     return Ok(AgentResult {
                         cost_usd: self.cost,
                         tokens: self.used_tokens(),
                         question: Some(redactor.text(&question)),
-                        session: Some(session),
+                        session: self.session.clone(),
                         ..AgentResult::default()
                     });
                 }

@@ -1442,3 +1442,25 @@ fn a_run_that_started_again_keeps_its_worktrees_when_an_old_clean_up_asks() {
     assert!(fx.git.remove_worktrees("run-1", &|| true));
     assert!(!work.exists());
 }
+
+#[test]
+fn an_answer_continues_on_the_workers_own_branch_with_what_it_committed() {
+    let fx = Fx::new("resume");
+    let first = fx.committing("a-0", "saved.txt", "kept");
+    // The step that asked is committed, then the worktree is made again from the same branch.
+    let mut again = fx.spec("a-0", Some("saio/run-1/a-0"), &[]);
+    again.start = Some("saio/run-1/a-0".into());
+    let tree = fx.git.worktree(&again).unwrap();
+    assert_eq!(
+        tree, first,
+        "the same folder, so the client finds its session"
+    );
+    assert_eq!(fs::read_to_string(tree.join("saved.txt")).unwrap(), "kept");
+    // A read-only role's branch is still at the base commit, and is just as good a start.
+    let reader = fx.worker("r-0");
+    fx.git.discard(&reader).unwrap();
+    let mut again = fx.spec("r-0", Some("saio/run-1/r-0"), &[]);
+    again.start = Some("saio/run-1/r-0".into());
+    let tree = fx.git.worktree(&again).unwrap();
+    assert_eq!(fx.sh_in(&tree, &["rev-parse", "HEAD"]), fx.head());
+}
