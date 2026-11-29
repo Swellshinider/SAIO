@@ -345,7 +345,16 @@ fn paths() -> Paths<'static> {
 
 fn args(client: Client, profile: &AgentProfile, policy: &ToolPolicy, inline: bool) -> Plan {
     let c = controls(client, profile, policy).unwrap();
-    plan(client, &c, profile, Some(2.5), &paths(), inline).unwrap()
+    plan(
+        client,
+        &c,
+        profile,
+        Some(2.5),
+        &paths(),
+        inline,
+        Ask::default(),
+    )
+    .unwrap()
 }
 
 fn value<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
@@ -423,14 +432,30 @@ fn claude_code_flags_follow_the_permissions() {
     assert!(!plain.contains(&"--json-schema".to_owned()));
     // No budget, no flag.
     let c = controls(Client::ClaudeCode, &known, &ToolPolicy::default()).unwrap();
-    let none = plan(Client::ClaudeCode, &c, &known, None, &paths(), false)
-        .unwrap()
-        .args;
+    let none = plan(
+        Client::ClaudeCode,
+        &c,
+        &known,
+        None,
+        &paths(),
+        false,
+        Ask::default(),
+    )
+    .unwrap()
+    .args;
     assert!(!none.contains(&"--max-budget-usd".to_owned()));
     // A tiny budget is still a budget.
-    let tiny = plan(Client::ClaudeCode, &c, &known, Some(0.0), &paths(), false)
-        .unwrap()
-        .args;
+    let tiny = plan(
+        Client::ClaudeCode,
+        &c,
+        &known,
+        Some(0.0),
+        &paths(),
+        false,
+        Ask::default(),
+    )
+    .unwrap()
+    .args;
     assert_eq!(value(&tiny, "--max-budget-usd"), Some("0.0001"));
 }
 
@@ -554,7 +579,16 @@ fn nothing_in_the_arguments_is_more_than_plain_text_for_a_shim() {
                 "ReviewReport.v1",
             ] {
                 let p = profile(|i| i.output_schema = schema.into());
-                let plan = plan(client, &c, &p, Some(12.3456), &paths(), false).unwrap();
+                let plan = plan(
+                    client,
+                    &c,
+                    &p,
+                    Some(12.3456),
+                    &paths(),
+                    false,
+                    Ask::default(),
+                )
+                .unwrap();
                 for arg in &plan.args {
                     assert!(shim_safe(arg), "{client:?} {bits} {schema}: {arg:?}");
                 }
@@ -578,7 +612,7 @@ fn a_model_name_that_is_not_plain_is_refused_whatever_the_client_is() {
                 deny: vec![],
             };
             for inline in [true, false] {
-                let result = plan(client, &c, &p, None, &paths(), inline);
+                let result = plan(client, &c, &p, None, &paths(), inline, Ask::default());
                 assert_eq!(result.unwrap_err(), "client_unsafe", "{model:?}");
             }
         }
@@ -1714,4 +1748,234 @@ fn a_tool_runs_git_only_as_far_as_the_profile_may() {
     );
     // Other programs are not Git.
     assert!(controls(claude, &git(false, false), &status("cargo test")).is_ok());
+}
+
+// ---- Questions ----------------------------------------------------------------------------
+
+const ASKING: Ask = Ask {
+    asking: true,
+    resume: None,
+};
+
+fn asking_plan(client: Client, profile: &AgentProfile, ask: Ask) -> Result<Plan, &'static str> {
+    let c = controls(client, profile, &open()).unwrap();
+    plan(client, &c, profile, None, &paths(), true, ask)
+}
+
+#[test]
+fn an_agent_that_may_ask_keeps_its_session_and_an_answer_continues_it() {
+    let known = profile(|i| i.output_schema = "WorkerReport.v1".into());
+    let a = asking_plan(Client::ClaudeCode, &known, ASKING)
+        .unwrap()
+        .args;
+    assert!(!a.contains(&"--no-session-persistence".to_owned()));
+    assert!(!a.contains(&"--resume".to_owned()));
+    // The client is given the envelope, around the report's own schema.
+    let schema: serde_json::Value =
+        serde_json::from_str(value(&a, "--json-schema").unwrap()).unwrap();
+    assert_eq!(schema, report::asking_schema("WorkerReport.v1"));
+    let resume = Ask {
+        asking: false,
+        resume: Some("3f2a-bc"),
+    };
+    let a = asking_plan(Client::ClaudeCode, &known, resume)
+        .unwrap()
+        .args;
+    assert_eq!(value(&a, "--resume"), Some("3f2a-bc"));
+    assert!(!a.contains(&"--no-session-persistence".to_owned()));
+    // The last turn may not ask, and its schema is the report's own.
+    let schema: serde_json::Value =
+        serde_json::from_str(value(&a, "--json-schema").unwrap()).unwrap();
+    assert_eq!(schema, report::schema("WorkerReport.v1").unwrap());
+
+    let reader = codex(|_| {});
+    let a = asking_plan(Client::Codex, &reader, ASKING).unwrap().args;
+    assert_eq!(&a[..1], ["exec"]);
+    assert!(!a.contains(&"--ephemeral".to_owned()));
+    assert_eq!(value(&a, "--sandbox"), Some("read-only"));
+    assert!(
+        a.contains(&"--output-schema".to_owned()),
+        "free-form still gets the envelope"
+    );
+    let a = asking_plan(Client::Codex, &reader, resume).unwrap().args;
+    assert_eq!(&a[..2], ["exec", "resume"]);
+    assert!(!a.contains(&"--ephemeral".to_owned()));
+    assert!(!a.contains(&"--sandbox".to_owned()));
+    assert!(a.contains(&"sandbox_mode=read-only".to_owned()));
+    assert_eq!(&a[a.len() - 2..], ["3f2a-bc", "-"]);
+}
+
+#[test]
+fn a_session_name_that_is_not_plain_is_never_an_argument() {
+    let p = profile(|_| {});
+    for bad in ["", "--last", "a b", "a;b", "a\nb", &"x".repeat(65)] {
+        let ask = Ask {
+            asking: false,
+            resume: Some(bad),
+        };
+        for client in [Client::ClaudeCode, Client::Codex] {
+            assert_eq!(
+                asking_plan(client, &p, ask).unwrap_err(),
+                "client_unsafe",
+                "{bad:?}"
+            );
+        }
+    }
+    assert!(safe_session("019e0a1c-7b3d-7f10-8a55-0123456789ab"));
+}
+
+fn asking_run(
+    client: Client,
+    text: &str,
+    profile: &AgentProfile,
+) -> Result<AgentResult, AgentFailure> {
+    let mut events = Events {
+        asking: true,
+        ..Events::default()
+    };
+    for line in text.lines() {
+        events.line(client, line);
+    }
+    events.result(End::Exit(Some(0)), profile, &Redactor::new([]))
+}
+
+#[test]
+fn a_question_ends_the_step_with_the_session_that_asked() {
+    let known = profile(|i| i.output_schema = "WorkerReport.v1".into());
+    let asks = r#"{"question":"Which database?","report":null}"#;
+    let claude = |init: &str, out: &str| {
+        format!(
+            "{init}\n{}",
+            serde_json::json!({"type": "result", "subtype": "success", "is_error": false,
+                "result": "", "structured_output": serde_json::from_str::<serde_json::Value>(out).unwrap(),
+                "total_cost_usd": 0.25})
+        )
+    };
+    let init = r#"{"type":"system","subtype":"init","session_id":"abc-123"}"#;
+    let result = asking_run(Client::ClaudeCode, &claude(init, asks), &known).unwrap();
+    assert_eq!(result.question.as_deref(), Some("Which database?"));
+    assert_eq!(result.session.as_deref(), Some("abc-123"));
+    assert_eq!((result.report, result.cost_usd), (None, Some(0.25)));
+
+    let codex_log = |thread: &str| {
+        [
+            format!(r#"{{"type":"thread.started","thread_id":"{thread}"}}"#),
+            serde_json::json!({"type": "item.completed",
+                "item": {"type": "agent_message", "text": asks}})
+            .to_string(),
+            r#"{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}"#.to_owned(),
+        ]
+        .join("\n")
+    };
+    let result = asking_run(Client::Codex, &codex_log("t-1"), &known).unwrap();
+    assert_eq!(result.question.as_deref(), Some("Which database?"));
+    assert_eq!(result.session.as_deref(), Some("t-1"));
+
+    // A name that is not plain, or none, is no session: the engine fails the step then.
+    let result = asking_run(Client::Codex, &codex_log("--evil"), &known).unwrap();
+    assert_eq!((result.question.is_some(), result.session), (true, None));
+    let bare = r#"{"type":"system","subtype":"init"}"#;
+    let result = asking_run(Client::ClaudeCode, &claude(bare, asks), &known).unwrap();
+    assert_eq!((result.question.is_some(), result.session), (true, None));
+}
+
+#[test]
+fn an_agent_that_may_ask_can_still_just_report() {
+    let known = profile(|i| i.output_schema = "WorkerReport.v1".into());
+    let worker = serde_json::json!({"version": "WorkerReport.v1", "summary": "Done",
+        "changed_paths": [], "notes": ""});
+    let text = serde_json::json!({"question": null, "report": worker}).to_string();
+    let log = serde_json::json!({"type": "item.completed",
+        "item": {"type": "agent_message", "text": text}})
+    .to_string()
+        + "\n"
+        + r#"{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}"#;
+    let result = asking_run(Client::Codex, &log, &known).unwrap();
+    assert_eq!(result.question, None);
+    assert!(result.report.unwrap().contains("\"summary\":\"Done\""));
+    // A report that is not wrapped is not one, for an agent that may ask.
+    let bare = serde_json::json!({"type": "item.completed",
+        "item": {"type": "agent_message", "text": worker.to_string()}})
+    .to_string()
+        + "\n"
+        + r#"{"type":"turn.completed"}"#;
+    assert_eq!(
+        asking_run(Client::Codex, &bare, &known).unwrap_err(),
+        "invalid_report"
+    );
+}
+
+#[test]
+fn the_prompt_offers_a_question_only_to_an_agent_that_may_ask() {
+    let known = profile(|i| i.output_schema = "WorkerReport.v1".into());
+    let plain = prompt(&task(), &known, &[], &[], &Dynamic::default());
+    assert!(!plain.contains("question"));
+    let asking = prompt(
+        &task(),
+        &known,
+        &[],
+        &[],
+        &Dynamic {
+            asking: true,
+            ..Dynamic::default()
+        },
+    );
+    assert!(asking.contains("one short question (at most 1000 characters)"));
+    assert!(asking.contains("\"anyOf\""));
+    let more = answer_prompt("  Postgres  ", true, "WorkerReport.v1");
+    assert!(more.contains("\n\nPostgres\n\n") && more.contains("`question`"));
+    // The last turn is told the report's own format, and that it is not wrapped.
+    let last = answer_prompt("Postgres", false, "WorkerReport.v1");
+    assert!(last.contains("may not ask again") && last.contains("not wrapped"));
+    assert!(last.contains("changed_paths") && !last.contains("\"anyOf\""));
+    let free = answer_prompt("Postgres", false, "free");
+    assert!(free.contains("short summary") && !free.contains("not wrapped"));
+}
+
+#[test]
+fn a_continued_session_stays_the_session_when_the_client_does_not_name_one_again() {
+    let known = profile(|i| i.output_schema = "WorkerReport.v1".into());
+    let asks = r#"{"question":"Which?","report":null}"#;
+    let log = [
+        serde_json::json!({"type": "item.completed",
+            "item": {"type": "agent_message", "text": asks}})
+        .to_string(),
+        r#"{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}"#.to_owned(),
+    ]
+    .join("\n");
+    let mut events = Events {
+        asking: true,
+        session: Some("s-0".into()),
+        ..Events::default()
+    };
+    for line in log.lines() {
+        events.line(Client::Codex, line);
+    }
+    let result = events
+        .result(End::Exit(Some(0)), &known, &Redactor::new([]))
+        .unwrap();
+    assert_eq!(result.session.as_deref(), Some("s-0"));
+}
+
+#[test]
+fn a_continued_session_survives_a_start_up_event_that_does_not_name_it() {
+    let known = profile(|i| i.output_schema = "WorkerReport.v1".into());
+    let asks = serde_json::json!({"type": "result", "subtype": "success", "is_error": false,
+        "result": "", "structured_output": {"question": "Which?", "report": null}});
+    for init in [
+        r#"{"type":"system","subtype":"init"}"#,
+        r#"{"type":"system","subtype":"init","session_id":"--evil"}"#,
+    ] {
+        let mut events = Events {
+            asking: true,
+            session: Some("s-0".into()),
+            ..Events::default()
+        };
+        events.line(Client::ClaudeCode, init);
+        events.line(Client::ClaudeCode, &asks.to_string());
+        let result = events
+            .result(End::Exit(Some(0)), &known, &Redactor::new([]))
+            .unwrap();
+        assert_eq!(result.session.as_deref(), Some("s-0"), "{init}");
+    }
 }

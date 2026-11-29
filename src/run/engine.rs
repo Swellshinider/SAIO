@@ -506,6 +506,29 @@ impl Engine {
                     None,
                 )
             }),
+            Command::Answer { run, node, text } => self.update(&run, |me, run| {
+                let text = text.trim();
+                if text.is_empty() || text.chars().count() > report::MAX_ANSWER {
+                    return Err(Error::Validation("invalid_answer"));
+                }
+                let i = match run.node_index(&node) {
+                    Some(i) if live(run) && run.nodes[i].status == NodeStatus::AwaitingAnswer => i,
+                    _ => return Err(invalid()),
+                };
+                // The node starts again as an approved start does, and the agent is continued.
+                let state = &mut run.nodes[i];
+                state.answer = Some(text.to_owned());
+                state.question = None;
+                state.cleared = true;
+                state.status = NodeStatus::Ready;
+                me.event(
+                    run,
+                    Actor::Operator,
+                    EventKind::QuestionAnswered,
+                    Some(&node),
+                    None,
+                )
+            }),
             Command::Shutdown => {
                 self.shutdown();
                 Ok(())
@@ -829,9 +852,12 @@ impl Engine {
     /// The run limit never stops an agent that is already running. It fails the
     /// run once nothing is running and an agent still waits for a run to spend.
     fn check_run_limit(&mut self, run: &mut Run) -> Result<()> {
+        // An answered node is not held by the run limit: it continues a start already counted.
         let waiting = run.nodes.iter().any(|n| {
-            n.status == NodeStatus::Ready
-                || (n.status == NodeStatus::Running && n.launched < n.instances)
+            (n.status == NodeStatus::Ready && n.answer.is_none())
+                || (n.status == NodeStatus::Running
+                    && n.launched < n.instances
+                    && n.answer.is_none())
         });
         let idle = !self.jobs().any(|f| f.run_id == run.id);
         if live(run)
@@ -856,6 +882,7 @@ impl Engine {
         } else if run.nodes.iter().all(|n| n.status.satisfies_dependents()) {
             RunStatus::Succeeded
         } else if any(NodeStatus::AwaitingApproval)
+            || any(NodeStatus::AwaitingAnswer)
             || any(NodeStatus::Blocked)
             || run.budget_approval.is_some()
         {
@@ -958,8 +985,9 @@ impl Engine {
             NodeKind::Integration => self.launch_integration(run, i, &node),
             NodeKind::SourceControl => self.launch_remote(run, i, &node),
             NodeKind::Agent => {
+                let answered = run.nodes[i].answer.is_some();
                 if self.agent_jobs() >= concurrency_limit(run)
-                    || run.totals.agent_runs >= run.budget.max_agent_runs
+                    || (run.totals.agent_runs >= run.budget.max_agent_runs && !answered)
                 {
                     return Ok(false);
                 }
@@ -1011,9 +1039,10 @@ impl Engine {
                 .jobs()
                 .filter(|f| f.kind == JobKind::Agent && f.run_id == run.id && f.node_id == node.id)
                 .count();
+            let answered = run.nodes[i].answer.is_some();
             if on_node >= node.spawn.concurrency_cap.max(1) as usize
                 || self.agent_jobs() >= concurrency_limit(run)
-                || run.totals.agent_runs >= run.budget.max_agent_runs
+                || (run.totals.agent_runs >= run.budget.max_agent_runs && !answered)
             {
                 break;
             }
@@ -1036,6 +1065,20 @@ impl Engine {
                 merge: Vec::new(),
             };
             let commit = writes(&profile, &node).then(|| author(&profile));
+            // An agent that may ask has one instance, and a few questions. An answer continues
+            // the session that asked, on the branch its work was saved to.
+            let asking = profile.permissions.can_ask
+                && run.nodes[i].instances == 1
+                && run.nodes[i].asked < report::MAX_QUESTIONS;
+            let state = &mut run.nodes[i];
+            let resume = state.answer.take().zip(state.session.take());
+            let tree = TreeSpec {
+                start: resume
+                    .as_ref()
+                    .map(|_| worker_branch(&run.id, &node.id, instance))
+                    .or(tree.start),
+                ..tree
+            };
             // A plan item goes to its own instance, which is not shown the others, and an
             // agent that a decision reads is told what it may choose.
             let items = dynamic::items_of(run, &node);
@@ -1056,21 +1099,29 @@ impl Engine {
                 workdir: PathBuf::new(),
                 timeout_seconds,
                 policy: run.tool_policy.clone(),
-                prompt: agent::prompt(
-                    &run.task,
-                    &profile,
-                    &upstream,
-                    &feedback_for(run, &node.id),
-                    &agent::Dynamic {
-                        item,
-                        options: &options,
-                        nonce: None,
-                        tools: assigned(&profile.permissions, &run.tool_policy).collect(),
-                    },
-                ),
+                prompt: match &resume {
+                    Some((answer, _)) => {
+                        agent::answer_prompt(answer, asking, profile.output_schema.trim())
+                    }
+                    None => agent::prompt(
+                        &run.task,
+                        &profile,
+                        &upstream,
+                        &feedback_for(run, &node.id),
+                        &agent::Dynamic {
+                            item,
+                            options: &options,
+                            nonce: None,
+                            tools: assigned(&profile.permissions, &run.tool_policy).collect(),
+                            asking,
+                        },
+                    ),
+                },
                 budget_left_usd: budget_left(run),
                 profile,
                 cancel: cancel.clone(),
+                asking,
+                session: resume.map(|(_, session)| session),
             };
             run.totals.agent_runs += 1;
             run.nodes[i].launched += 1;
@@ -1229,6 +1280,30 @@ impl Engine {
             return Ok(());
         }
         match done.outcome {
+            // A question that cannot be continued is a client that was not as asked.
+            Outcome::Agent(Ok(result)) if result.question.is_some() && result.session.is_none() => {
+                let state = &mut run.nodes[i];
+                state
+                    .failure
+                    .get_or_insert_with(|| "client_mismatch".to_owned());
+                state.finished += 1;
+            }
+            Outcome::Agent(Ok(result)) if result.question.is_some() => {
+                // The agent asks instead of reporting. The node waits for the operator, and the
+                // session, kept with the work its commit saved, is what the answer continues.
+                let state = &mut run.nodes[i];
+                state.status = NodeStatus::AwaitingAnswer;
+                state.question = result.question;
+                state.session = result.session;
+                state.asked += 1;
+                return self.event(
+                    run,
+                    Actor::Agent,
+                    EventKind::QuestionAsked,
+                    Some(&done.node_id),
+                    None,
+                );
+            }
             Outcome::Agent(Ok(result)) => {
                 let state = &mut run.nodes[i];
                 // One reviewer asking for changes is enough to ask for them.
@@ -1702,7 +1777,8 @@ impl Engine {
                 NodeStatus::Pending
                 | NodeStatus::Ready
                 | NodeStatus::Running
-                | NodeStatus::AwaitingApproval => NodeStatus::Skipped,
+                | NodeStatus::AwaitingApproval
+                | NodeStatus::AwaitingAnswer => NodeStatus::Skipped,
                 other => other,
             };
             node.approval_id = None;

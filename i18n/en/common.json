@@ -74,5 +74,6 @@
   "error.tool_unknown": "The agent lists a tool that does not exist. Check its tools.",
   "error.tool_runs_written_code": "An agent that can write files cannot be given tools without a shell, because it could write code and run it through a tool. Turn off writing or allow the shell.",
   "error.tool_denied": "A tool of an agent matches a denied command of the tool policy. Change the tool or the denied commands.",
-  "error.tool_git_forbidden": "A tool runs Git in a way its agent is not allowed to: Git needs read access, a commit needs commit access, and a push is not allowed. Change the tool or the agent."
+  "error.tool_git_forbidden": "A tool runs Git in a way its agent is not allowed to: Git needs read access, a commit needs commit access, and a push is not allowed. Change the tool or the agent.",
+  "error.invalid_answer": "Write an answer that is not empty and not too long."
 }

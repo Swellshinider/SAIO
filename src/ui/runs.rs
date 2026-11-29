@@ -5,6 +5,7 @@
 //! always what happened. Reads happen when the runner announces a change and about once
 //! a second while a run is live, never every frame.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -62,6 +63,8 @@ pub struct State {
     tab: Tab,
     /// The start dialog is open.
     start_open: bool,
+    /// What the operator is typing as the answer to a question, by `<run>/<node>`.
+    answers: HashMap<String, String>,
 }
 
 impl Default for State {
@@ -84,6 +87,7 @@ impl Default for State {
             last_shown: None,
             tab: Tab::default(),
             start_open: false,
+            answers: HashMap::new(),
         }
     }
 }
@@ -342,6 +346,7 @@ fn node_status_key(status: NodeStatus) -> &'static str {
         NodeStatus::Ready => "ready",
         NodeStatus::Running => "running",
         NodeStatus::AwaitingApproval => "awaiting_approval",
+        NodeStatus::AwaitingAnswer => "awaiting_answer",
         NodeStatus::Succeeded => "succeeded",
         NodeStatus::Failed => "failed",
         NodeStatus::Skipped => "skipped",
@@ -385,6 +390,8 @@ fn event_key(kind: EventKind) -> &'static str {
         EventKind::Reconciled => "reconciled",
         EventKind::BranchPushed => "branch_pushed",
         EventKind::PullRequestOpened => "pull_request_opened",
+        EventKind::QuestionAsked => "question_asked",
+        EventKind::QuestionAnswered => "question_answered",
     }
 }
 
@@ -436,7 +443,7 @@ fn node_tone(status: NodeStatus) -> Tone {
     match status {
         NodeStatus::Pending | NodeStatus::Skipped => Tone::Neutral,
         NodeStatus::Ready | NodeStatus::Running => Tone::Info,
-        NodeStatus::AwaitingApproval => Tone::Warning,
+        NodeStatus::AwaitingApproval | NodeStatus::AwaitingAnswer => Tone::Warning,
         NodeStatus::Succeeded => Tone::Success,
         NodeStatus::Failed | NodeStatus::Blocked => Tone::Danger,
     }
@@ -496,6 +503,7 @@ fn default_node(run: &Run) -> Option<String> {
     first(NodeStatus::Running)
         .or_else(|| first(NodeStatus::Blocked))
         .or_else(|| first(NodeStatus::AwaitingApproval))
+        .or_else(|| first(NodeStatus::AwaitingAnswer))
         .or_else(|| {
             run.nodes
                 .iter()
@@ -970,6 +978,7 @@ fn detail(state: &mut State, data: &Data, ui: &mut egui::Ui, cx: &Ctx) -> Option
     let others = other_active(data.active.as_deref(), run, starting);
     header(state, ui, cx, run, others, &mut act);
     approvals(data, run, ui, cx, &mut act);
+    questions(state, run, ui, cx, &mut act);
     gap(ui);
     ui.horizontal(|ui| {
         for tab in Tab::ALL {
@@ -1195,6 +1204,70 @@ fn approvals(data: &Data, run: &Run, ui: &mut egui::Ui, cx: &Ctx, act: &mut Opti
                         *act = Some(Act::Send(Command::Reject(approval.id.clone())));
                     }
                 });
+            });
+    }
+}
+
+/// What an agent asked, in the warning tone like an approval, with a box for the answer. The
+/// question is the agent's text: drawn as a plain label, cleaned and bounded, never as Markdown.
+fn questions(state: &mut State, run: &Run, ui: &mut egui::Ui, cx: &Ctx, act: &mut Option<Act>) {
+    let p = theme::palette(ui);
+    let asking = run
+        .nodes
+        .iter()
+        .filter(|n| n.status == NodeStatus::AwaitingAnswer);
+    for node in asking {
+        let Some(question) = &node.question else {
+            continue;
+        };
+        gap(ui);
+        egui::Frame::new()
+            .fill(p.warning_bg)
+            .stroke(Stroke::new(1.0, p.warning.gamma_multiply(0.5)))
+            .corner_radius(egui::CornerRadius::same(theme::CARD_RADIUS))
+            .inner_margin(egui::Margin::same(18))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let title = theme::labeled(theme::icon::WARNING, cx.t("runs.questions.title"));
+                ui.label(theme::semibold(title, 15.0).color(p.warning));
+                let text = cx
+                    .locale
+                    .format("runs.questions.for_node", &[("node", &node.node_id)]);
+                ui.label(RichText::new(text).color(p.secondary));
+                egui::ScrollArea::vertical()
+                    .id_salt(("question", &node.node_id))
+                    .max_height(APPROVAL_HEIGHT)
+                    .show(ui, |ui| {
+                        // A line at a time: `plain` turns a line break into a space.
+                        for line in question.lines() {
+                            let text = RichText::new(logs::plain(line)).size(15.0);
+                            ui.add(egui::Label::new(text).wrap());
+                        }
+                    });
+                ui.add_space(4.0);
+                let draft = state
+                    .answers
+                    .entry(format!("{}/{}", run.id, node.node_id))
+                    .or_default();
+                widgets::text_area(ui, cx.t("runs.questions.answer"), draft, 3);
+                let too_long = draft.trim().chars().count() > report::MAX_ANSWER;
+                if too_long {
+                    let max = report::MAX_ANSWER.to_string();
+                    let text = cx
+                        .locale
+                        .format("runs.questions.too_long", &[("max", &max)]);
+                    ui.label(RichText::new(text).color(p.danger));
+                }
+                let ready = is_live(run) && !draft.trim().is_empty() && !too_long;
+                let send =
+                    ui.add_enabled(ready, theme::primary_button(ui, cx.t("runs.action.answer")));
+                if send.clicked() {
+                    *act = Some(Act::Send(Command::Answer {
+                        run: run.id.clone(),
+                        node: node.node_id.clone(),
+                        text: draft.trim().to_owned(),
+                    }));
+                }
             });
     }
 }
@@ -2046,7 +2119,14 @@ pub fn apply(state: &mut State, cx: &mut Ctx, act: Act) {
             state.confirm_cancel = false;
             state.stale = true;
             match cx.runner {
-                Some(runner) => runner.send(command),
+                Some(runner) => {
+                    // The draft goes once the runner has it, not before: a text that was never
+                    // sent is still the operator's to send.
+                    if let Command::Answer { run, node, .. } = &command {
+                        state.answers.remove(&format!("{run}/{node}"));
+                    }
+                    runner.send(command);
+                }
                 None => cx.fail(&Error::Validation("invalid_state")),
             }
         }

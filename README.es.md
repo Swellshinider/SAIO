@@ -39,14 +39,14 @@ recientes, el idioma y el diseño de la barra lateral.
 
 ## Uso
 
-Ejecuta `saio` dentro de la carpeta de un proyecto, o `saio <path>` para abrir otra. La primera
-vez, SAIO pregunta si debe crear el proyecto y puede copiar ajustes elegidos de un proyecto que
-abriste antes. Después puedes gestionar las tareas en un tablero y, en Configuración, los agentes,
-flujos de trabajo, proveedores y límites. La pestaña Ejecuciones inicia un flujo de trabajo sobre
-una tarea, muestra sus pasos, registros, costo y aprobaciones, y te permite aprobar, rechazar,
-cancelar, reanudar, reintentar u omitir. Cada carpeta se abre en su propia ventana, así que puede
-haber varios proyectos abiertos a la vez. Los datos del proyecto se guardan en `<project>/.saio/`,
-que Git ignora.
+Ejecuta `saio` dentro de la carpeta de un proyecto, o `saio <path>` para abrir otra. La primera vez,
+SAIO pregunta si debe crear el proyecto y puede copiar ajustes elegidos de un proyecto que abriste
+antes. Después puedes gestionar las tareas en un tablero y, en Configuración, los agentes, flujos de
+trabajo, proveedores y límites. La pestaña Ejecuciones inicia un flujo de trabajo sobre una tarea,
+muestra sus pasos, registros, costo y aprobaciones, y te permite aprobar, rechazar, responder a una
+pregunta de un agente, cancelar, reanudar, reintentar u omitir. Cada carpeta se abre en su propia
+ventana, así que puede haber varios proyectos abiertos a la vez. Los datos del proyecto se guardan
+en `<project>/.saio/`, que Git ignora.
 
 Una ejecución inicia el cliente que elegiste, con los permisos del perfil del agente, y nada se
 envía con push ni se abre como pull request sin tu aprobación. SAIO en sí no hace llamadas a

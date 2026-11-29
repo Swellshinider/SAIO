@@ -1794,3 +1794,24 @@ fn a_test_step_says_when_it_left_no_results_only_once_it_has_finished() {
         );
     }
 }
+
+#[test]
+fn an_answer_that_could_not_be_sent_keeps_its_draft() {
+    let s = seed("runs-answer");
+    let mut state = State::default();
+    state
+        .answers
+        .insert("run-seed2/a".into(), "Postgres".into());
+    state.answers.insert("run-seed2/b".into(), "Other".into());
+    let mut toasts = Toasts::default();
+    let mut cx = ctx_of(&s, &mut toasts);
+    let answer = Command::Answer {
+        run: "run-seed2".into(),
+        node: "a".into(),
+        text: "Postgres".into(),
+    };
+    // Without a runner nothing is sent, and the text is not lost with it.
+    apply(&mut state, &mut cx, Act::Send(answer));
+    assert!(!toasts.is_empty());
+    assert_eq!(state.answers.len(), 2);
+}

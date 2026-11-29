@@ -74,5 +74,6 @@
   "error.tool_unknown": "O agente lista uma ferramenta que não existe. Verifique as ferramentas dele.",
   "error.tool_runs_written_code": "Um agente que pode escrever arquivos não pode receber ferramentas sem shell, porque poderia escrever código e executá-lo por uma ferramenta. Desative a escrita ou permita o shell.",
   "error.tool_denied": "Uma ferramenta de um agente corresponde a um comando negado da política de ferramentas. Altere a ferramenta ou os comandos negados.",
-  "error.tool_git_forbidden": "Uma ferramenta usa o Git de um jeito que o agente não pode: o Git exige leitura, um commit exige permissão de commit e o push não é permitido. Altere a ferramenta ou o agente."
+  "error.tool_git_forbidden": "Uma ferramenta usa o Git de um jeito que o agente não pode: o Git exige leitura, um commit exige permissão de commit e o push não é permitido. Altere a ferramenta ou o agente.",
+  "error.invalid_answer": "Escreva uma resposta que não esteja vazia nem seja longa demais."
 }

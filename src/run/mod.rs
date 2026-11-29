@@ -66,6 +66,11 @@ pub struct AgentJob {
     /// Set when the run is cancelled or interrupted. The backend must then
     /// stop the agent and everything it started.
     pub cancel: Arc<AtomicBool>,
+    /// The agent may end with a question instead of its report, and the client keeps its
+    /// session so the answer can continue it.
+    pub asking: bool,
+    /// The client session to continue, with `prompt` as the operator's answer.
+    pub session: Option<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -77,6 +82,11 @@ pub struct AgentResult {
     /// The agent's validated report, as compact JSON (or its final message as text,
     /// for a profile without a known `output_schema`). Bounded, and redacted.
     pub report: Option<String>,
+    /// What the agent asked the operator instead of reporting: bounded, and redacted. The
+    /// run then waits for the answer, and `session` is what continues it.
+    pub question: Option<String>,
+    /// The client's session, for an agent that may ask.
+    pub session: Option<String>,
 }
 
 /// Why an agent job failed, and what it spent before it did. The cost reaches the
@@ -241,6 +251,12 @@ pub enum Command {
     Skip {
         run: String,
         node: String,
+    },
+    /// Answer the question a node's agent is waiting on. The agent carries on from it.
+    Answer {
+        run: String,
+        node: String,
+        text: String,
     },
     /// Stop everything and mark the active run interrupted.
     Shutdown,
