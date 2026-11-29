@@ -254,6 +254,14 @@ What remains exposed, and is not neutralized:
 - **A race on the logs folder.** SAIO checks that `.saio/runs` and the run's folder are not
   links and creates files new, but a process that can write into `.saio` between the check
   and the creation, such as an agent whose shell is not confined, could swap a folder.
+- **Agent questions keep a session on disk.** An agent with the `can_ask` permission runs
+  without `--no-session-persistence` or `--ephemeral`, so the client writes its conversation
+  (prompt, tool calls and output, unredacted) to its own folder outside `.saio/` and so beyond
+  what SAIO's redaction and the project's deletion reach. Only agents the operator opted in
+  have it, and SAIO passes the client a session id only after checking it is plain text. The
+  question is untrusted agent text: cut to 1000 characters, redacted, drawn as plain text. The
+  answer is the operator's text, at most 4000 characters, and tells the agent nothing that
+  widens its permissions: the same sandbox, tools and limits apply to the continued session.
 - **Plan items and decisions are untrusted text.** A fan-out takes at most 16 items (more block
   the step, they are never cut), each cut to 200 characters (title), 8,192 (description) and
   16 paths of 300, redacted with the report that held them. A decision's choice must equal one
@@ -322,7 +330,8 @@ toolchain.
 Keep human approval for sensitive effects such as expanding tool access,
 pushing changes and merging a pull request. Record the requested action and
 scope, the local operator's decision and the time. An approval covers the
-stated action once.
+stated action once. An answer to an agent's question is not an approval: it adds no
+permission, and the agent keeps the controls it started with.
 
 ## Audit
 

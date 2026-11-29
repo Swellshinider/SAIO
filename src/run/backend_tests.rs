@@ -297,6 +297,8 @@ impl Fx {
             workdir: self.work.clone(),
             timeout_seconds: 60,
             cancel: Arc::new(AtomicBool::new(false)),
+            asking: false,
+            session: None,
         }
     }
 
@@ -1763,6 +1765,8 @@ fn two_agents_of_a_run_can_start_together() {
                     workdir: work,
                     timeout_seconds: 1,
                     cancel: Arc::new(AtomicBool::new(false)),
+                    asking: false,
+                    session: None,
                 };
                 barrier.wait();
                 RunFiles::new(&root, &job).map(|_| ())

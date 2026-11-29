@@ -66,6 +66,8 @@ struct Fake {
     launched: Mutex<Vec<String>>,
     /// What each agent was told and could still spend: (node id, prompt, budget left).
     briefed: Mutex<Vec<(String, String, Option<f64>)>>,
+    /// How each agent was started: (node id, may ask, session it continues).
+    sessions: Mutex<Vec<(String, bool, Option<String>)>>,
     /// Test jobs that ran, as (node id, commands).
     tested: Mutex<Vec<(String, Vec<String>)>>,
     cancels: Mutex<Vec<Arc<std::sync::atomic::AtomicBool>>>,
@@ -120,6 +122,10 @@ impl Backend for Fake {
             hook(job);
         }
         self.launched.lock().unwrap().push(job.node_id.clone());
+        self.sessions
+            .lock()
+            .unwrap()
+            .push((job.node_id.clone(), job.asking, job.session.clone()));
         self.briefed.lock().unwrap().push((
             job.node_id.clone(),
             job.prompt.clone(),
@@ -2925,6 +2931,8 @@ fn a_job_told_to_stop_before_its_thread_runs_makes_no_worktree() {
         workdir: std::path::PathBuf::new(),
         timeout_seconds: 10,
         cancel: Arc::new(AtomicBool::new(true)),
+        asking: false,
+        session: None,
     };
     let tree = TreeSpec {
         run_id: id.clone(),
@@ -3247,4 +3255,162 @@ fn an_agent_that_will_not_stop_does_not_hold_the_shutdown_for_ever() {
     assert_eq!(rig.run(&id).status, RunStatus::Interrupted);
     assert_eq!(rig.fake.vcs.removed(), vec![id]);
     rig.fake.release.store(true, Ordering::SeqCst);
+}
+
+// ---- Questions ---------------------------------------------------------------------------
+
+/// An agent that may end a step with a question.
+fn asker(store: &Store) -> String {
+    let mut input = agent_input("Asker", "worker");
+    input.permissions.can_ask = true;
+    store.create_agent(input).unwrap().id
+}
+
+/// A step that ends with a question, in the session `s-1`.
+fn asks(question: &str) -> Step {
+    Step::Ok(AgentResult {
+        question: Some(question.into()),
+        session: Some("s-1".into()),
+        ..AgentResult::default()
+    })
+}
+
+fn answer(run: &str, node: &str, text: &str) -> Command {
+    Command::Answer {
+        run: run.into(),
+        node: node.into(),
+        text: text.into(),
+    }
+}
+
+fn started(rig: &Rig, node: &str) -> Vec<(bool, Option<String>)> {
+    let sessions = rig.fake.sessions.lock().unwrap();
+    let of = sessions.iter().filter(|s| s.0 == node);
+    of.map(|s| (s.1, s.2.clone())).collect()
+}
+
+#[test]
+fn an_agent_that_asks_waits_and_is_continued_in_its_session_when_answered() {
+    let mut rig = Rig::new();
+    let p = asker(rig.store());
+    rig.fake.script("a", vec![asks("Which database?"), ok()]);
+    let id = rig.start(vec![agent("a", &p, &[]), agent("b", &p, &["a"])], vec![]);
+
+    let a = rig.node(&id, "a");
+    assert_eq!(a.status, NodeStatus::AwaitingAnswer);
+    assert_eq!(a.question.as_deref(), Some("Which database?"));
+    assert_eq!((a.session.as_deref(), a.asked), (Some("s-1"), 1));
+    // The run waits for the operator, like for an approval, and `b` does not start.
+    assert_eq!(rig.run(&id).status, RunStatus::AwaitingApproval);
+    assert_eq!(rig.fake.launched(), vec!["a"]);
+    assert_eq!(started(&rig, "a"), vec![(true, None)]);
+    assert!(rig.kinds(&id).contains(&EventKind::QuestionAsked));
+
+    // An empty answer, a long one and one for a node that asked nothing are refused.
+    rig.send(answer(
+        &id, "a", "  
+ ",
+    ));
+    assert_eq!(rig.failure(), Some("invalid_answer"));
+    rig.send(answer(&id, "a", &"x".repeat(report::MAX_ANSWER + 1)));
+    assert_eq!(rig.failure(), Some("invalid_answer"));
+    rig.send(answer(&id, "b", "Postgres"));
+    assert_eq!(rig.failure(), Some("invalid_state"));
+    assert_eq!(rig.node(&id, "a").status, NodeStatus::AwaitingAnswer);
+
+    rig.send(answer(&id, "a", "  Postgres "));
+    assert_eq!(rig.run(&id).status, RunStatus::Succeeded);
+    // The agent is continued in the session that asked, and told only the answer.
+    assert_eq!(
+        started(&rig, "a"),
+        vec![(true, None), (true, Some("s-1".into()))]
+    );
+    let prompts = prompts_of(&rig, "a");
+    assert!(prompts[0].contains("# Task") && prompts[0].contains("`question`"));
+    assert!(
+        prompts[1].contains(
+            "
+
+Postgres
+
+"
+        ) && !prompts[1].contains("# Task")
+    );
+    let a = rig.node(&id, "a");
+    assert_eq!(a.status, NodeStatus::Succeeded);
+    assert_eq!((a.question, a.answer, a.session), (None, None, None));
+    assert!(rig.kinds(&id).contains(&EventKind::QuestionAnswered));
+    // It cost two agent runs, one for each turn.
+    assert_eq!(rig.run(&id).totals.agent_runs, 3);
+}
+
+#[test]
+fn an_answer_continues_on_the_branch_the_question_saved_the_work_to() {
+    let mut rig = Rig::new();
+    let p = asker(rig.store());
+    rig.fake.script("a", vec![asks("Which?"), ok()]);
+    let id = rig.start(vec![agent("a", &p, &[])], vec![]);
+    rig.send(answer(&id, "a", "This one"));
+    let trees = rig.fake.vcs.trees.lock().unwrap().clone();
+    let of: Vec<_> = trees.iter().filter(|t| t.name == "a-0").collect();
+    assert_eq!(of.len(), 2);
+    assert_eq!(of[0].start, None, "the first start is from the base commit");
+    assert_eq!(
+        of[1].start, of[1].branch,
+        "the second builds on the first's work"
+    );
+    assert!(of[1].start.is_some());
+}
+
+#[test]
+fn the_questions_of_a_step_are_limited_and_the_last_answer_is_told_so() {
+    let mut rig = Rig::new();
+    let p = asker(rig.store());
+    let asked = (0..report::MAX_QUESTIONS).map(|n| asks(&format!("Q{n}")));
+    rig.fake
+        .script("a", asked.chain(std::iter::once(ok())).collect());
+    let id = rig.start(vec![agent("a", &p, &[])], vec![]);
+    for n in 0..report::MAX_QUESTIONS {
+        assert_eq!(rig.node(&id, "a").status, NodeStatus::AwaitingAnswer, "{n}");
+        rig.send(answer(&id, "a", "Go on"));
+    }
+    assert_eq!(rig.run(&id).status, RunStatus::Succeeded);
+    let flags: Vec<bool> = started(&rig, "a").iter().map(|s| s.0).collect();
+    assert_eq!(flags, [true, true, true, false], "no fourth question");
+    assert!(prompts_of(&rig, "a")[3].contains("may not ask again"));
+}
+
+#[test]
+fn an_agent_whose_profile_does_not_say_so_is_never_offered_a_question() {
+    let mut rig = Rig::new();
+    let p = worker(rig.store());
+    let id = rig.start(vec![agent("a", &p, &[])], vec![]);
+    assert_eq!(rig.run(&id).status, RunStatus::Succeeded);
+    assert_eq!(started(&rig, "a"), vec![(false, None)]);
+    assert!(!prompts_of(&rig, "a")[0].contains("`question`"));
+}
+
+#[test]
+fn a_question_that_is_not_answered_ends_with_the_run_and_a_retry_starts_fresh() {
+    let mut rig = Rig::new();
+    let p = asker(rig.store());
+    rig.fake.script("a", vec![asks("Which?")]);
+    let id = rig.start(vec![agent("a", &p, &[])], vec![]);
+    rig.send(Command::Cancel(id.clone()));
+    let run = rig.run(&id);
+    assert_eq!(run.status, RunStatus::Cancelled);
+    assert_eq!(run.node("a").unwrap().status, NodeStatus::Skipped);
+    // Nothing to answer any more.
+    rig.send(answer(&id, "a", "Late"));
+    assert_eq!(rig.failure(), Some("invalid_state"));
+
+    // A start that the project closed on forgets what was asked: it starts over.
+    let mut rig = Rig::new();
+    let p = asker(rig.store());
+    rig.fake.script("a", vec![asks("Which?"), ok()]);
+    let id = rig.start(vec![agent("a", &p, &[])], vec![]);
+    rig.store().interrupt_runs().unwrap();
+    let a = rig.node(&id, "a");
+    assert_eq!(a.status, NodeStatus::Pending);
+    assert_eq!((a.question, a.session, a.asked), (None, None, 0));
 }

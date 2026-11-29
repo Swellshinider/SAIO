@@ -561,6 +561,15 @@ fn permissions_view(ui: &mut egui::Ui, cx: &Ctx, agent: &AgentProfile, tools: &[
                     cx.t("agents.secrets"),
                     tr(cx, format!("agents.secrets.{}", perms.secrets.key())),
                 ),
+                (
+                    cx.t("agents.can_ask"),
+                    cx.t(if perms.can_ask {
+                        "agents.allowed"
+                    } else {
+                        "agents.denied"
+                    })
+                    .to_owned(),
+                ),
             ],
         );
     });
@@ -827,6 +836,7 @@ fn permissions_section(ui: &mut egui::Ui, cx: &Ctx, f: &mut Form, tools: &[Tool]
                 theme::switch(ui, cx.t("agents.git_commit"), &mut p.git.commit);
                 ui.end_row();
                 theme::switch(ui, cx.t("agents.git_push"), &mut p.git.push);
+                theme::switch(ui, cx.t("agents.can_ask"), &mut p.can_ask);
                 ui.end_row();
             });
         ui.add_space(4.0);

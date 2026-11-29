@@ -58,6 +58,7 @@
   "agents.git_read": "Lectura de Git",
   "agents.git_commit": "Commit de Git",
   "agents.git_push": "Push de Git",
+  "agents.can_ask": "Puede hacer preguntas",
   "agents.read_only_warning": "Este rol es de solo lectura de forma predeterminada. Escribir, eliminar, hacer commit o push requiere un paso del flujo que lo confirme.",
   "agents.limits": "Límites",
   "agents.max_turns": "Máximo de turnos",

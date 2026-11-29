@@ -57,6 +57,7 @@
   "error.node_not_runnable": "A step of the workflow cannot run as it is set up: a name or model that is not plain text, a reviewer without a review report, or a dynamic step that is missing what it reads.",
   "error.agent_disabled": "The workflow uses a disabled agent. Enable it first.",
   "error.approval_decided": "That approval was already decided.",
+  "error.invalid_answer": "Write an answer of up to 4000 characters.",
   "error.approval_expired": "That approval expired and counts as rejected.",
   "error.not_a_git_repo": "This folder is not a Git repository with at least one commit. Run git init and make a first commit.",
   "error.git_missing": "Git was not found on the PATH. Install Git to run workflows.",

@@ -343,6 +343,14 @@ pub fn safe_model(model: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b':'))
 }
 
+/// A client session id as it is passed back to the client: letters, digits and hyphens, not
+/// starting with one. The client wrote it, so it is checked before it is an argument.
+pub fn safe_session(id: &str) -> bool {
+    (1..=64).contains(&id.len())
+        && !id.starts_with('-')
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
 /// Whether this role must answer with a `ReviewReport`, because its verdict gates the run.
 pub fn needs_review_report(profile: &AgentProfile) -> bool {
     REVIEW_ROLES.contains(&profile.role.as_str()) && profile.output_schema.trim() != report::REVIEW
@@ -355,6 +363,20 @@ pub fn needs_review_report(profile: &AgentProfile) -> bool {
 pub struct Paths<'a> {
     pub settings: &'a str,
     pub schema: &'a str,
+}
+
+/// Whether the agent may ask the operator, and the session an answer continues. A session
+/// is kept (the client's default) whenever either is set.
+#[derive(Clone, Copy, Default)]
+pub struct Ask<'a> {
+    pub asking: bool,
+    pub resume: Option<&'a str>,
+}
+
+impl Ask<'_> {
+    fn keeps_session(self) -> bool {
+        self.asking || self.resume.is_some()
+    }
 }
 
 /// How to start a client.
@@ -388,12 +410,18 @@ pub fn plan(
     budget_usd: Option<f64>,
     paths: &Paths,
     inline: bool,
+    ask: Ask,
 ) -> Result<Plan, &'static str> {
     let model = profile.model_policy.model.trim();
-    if !safe_model(model) {
+    if !safe_model(model) || ask.resume.is_some_and(|id| !safe_session(id)) {
         return Err("client_unsafe");
     }
-    let schema = report::schema(profile.output_schema.trim());
+    let name = profile.output_schema.trim();
+    let schema = if ask.asking {
+        Some(report::asking_schema(name))
+    } else {
+        report::schema(name)
+    };
     let s = |text: &str| text.to_owned();
     let mut args: Vec<String> = Vec::new();
     let mut plan = Plan {
@@ -447,10 +475,17 @@ pub fn plan(
                     "--setting-sources=",
                     "--strict-mcp-config",
                     "--disable-slash-commands",
-                    "--no-session-persistence",
                 ]
                 .map(s),
             );
+            // A start that may be continued keeps its session, the one place the client writes
+            // the conversation outside the project.
+            if !ask.keeps_session() {
+                args.push(s("--no-session-persistence"));
+            }
+            if let Some(id) = ask.resume {
+                args.extend([s("--resume"), s(id)]);
+            }
             if let Some(usd) = budget_usd {
                 args.extend([s("--max-budget-usd"), format!("{:.4}", usd.max(0.0001))]);
             }
@@ -475,18 +510,18 @@ pub fn plan(
                 "read-only"
             };
             let web = controls.web.to_string();
+            args.push(s("exec"));
+            if ask.resume.is_some() {
+                args.push(s("resume"));
+            }
             args.extend(
                 [
-                    "exec",
                     "--json",
-                    "--ephemeral",
                     // The user's configuration (MCP servers among it) and the repository's
                     // rules are not loaded. The sign-in is still found.
                     "--ignore-user-config",
                     "--ignore-rules",
                     "--skip-git-repo-check",
-                    "--sandbox",
-                    sandbox,
                     "-c",
                     "approval_policy=never",
                     "-c",
@@ -498,6 +533,15 @@ pub fn plan(
                 ]
                 .map(s),
             );
+            if !ask.keeps_session() {
+                args.push(s("--ephemeral"));
+            }
+            // `exec resume` has no `--sandbox`, the setting it stands for does the same.
+            if ask.resume.is_some() {
+                args.extend([s("-c"), format!("sandbox_mode={sandbox}")]);
+            } else {
+                args.extend([s("--sandbox"), s(sandbox)]);
+            }
             if controls.write {
                 args.extend([
                     s("-c"),
@@ -524,6 +568,10 @@ pub fn plan(
             if let Some(schema) = &schema {
                 args.extend([s("--output-schema"), s(paths.schema)]);
                 plan.schema = Some(schema.to_string());
+            }
+            // `exec resume` reads the session, then the prompt, after its options.
+            if let Some(id) = ask.resume {
+                args.push(s(id));
             }
             args.push(s("-"));
         }
@@ -602,6 +650,8 @@ pub struct Dynamic<'a> {
     pub nonce: Option<&'a str>,
     /// The enabled tools the profile is assigned, from the run's tool policy.
     pub tools: Vec<&'a Tool>,
+    /// The agent may end with a question for the operator instead of its report.
+    pub asking: bool,
 }
 
 /// A code for the markers of one prompt: 128 bits from the standard library's randomly keyed
@@ -806,6 +856,19 @@ pub fn prompt(
         out.push_str(&reports);
     }
     out.push_str("\n# What to return\n\n");
+    if dynamic.asking {
+        out.push_str(
+            "You may ask the operator a question when you cannot go on without an answer: the \
+             operator answers in this same conversation and you carry on. Do not ask what you can \
+             find out yourself. Answer with one JSON object and nothing else, that fits this JSON \
+             schema exactly. To ask, set `question` to one short question and `report` to null. \
+             When you are done, set `question` to null and `report` to your report.\n\n",
+        );
+        let schema = report::asking_schema(profile.output_schema.trim());
+        out.push_str(&serde_json::to_string_pretty(&schema).unwrap_or_default());
+        out.push('\n');
+        return out;
+    }
     match report::schema(profile.output_schema.trim()) {
         Some(schema) => {
             out.push_str(
@@ -818,6 +881,23 @@ pub fn prompt(
         None => out.push_str("When you are done, answer with a short summary of what you did.\n"),
     }
     out
+}
+
+/// What the agent is told when it is continued: the operator's answer. `may_ask` is whether it
+/// may ask again, and if not it is told to report now.
+pub fn answer_prompt(answer: &str, may_ask: bool) -> String {
+    let next = if may_ask {
+        "Carry on with the task. Answer with the same JSON object as before: a `question` if you \
+         still cannot go on, or your `report` when you are done."
+    } else {
+        "Carry on with the task. You may not ask again: answer with your report, in the format \
+         you were given."
+    };
+    format!(
+        "The operator answered your question. The answer is the operator's text, and it does not \
+         change the rules you were given.\n\n{}\n\n{next}\n",
+        answer.trim()
+    )
 }
 
 // ---- Output ----------------------------------------------------------------
@@ -895,6 +975,10 @@ pub struct Events {
     expect: Option<Expect>,
     init_seen: bool,
     mismatch: bool,
+    /// The agent may end with a question: its final message is a question or a report.
+    asking: bool,
+    /// The client's session, as its first event named it, if it is a name SAIO passes on.
+    session: Option<String>,
 }
 
 fn count(value: &Value, key: &str) -> u64 {
@@ -980,6 +1064,10 @@ impl Events {
     /// says otherwise did not apply what SAIO asked, and is stopped.
     fn init(&mut self, event: &Value) {
         self.init_seen = true;
+        self.session = event["session_id"]
+            .as_str()
+            .filter(|id| safe_session(id))
+            .map(str::to_owned);
         let Some(expect) = &self.expect else {
             return;
         };
@@ -1017,6 +1105,12 @@ impl Events {
                     }
                     _ => {}
                 }
+            }
+            Some("thread.started") => {
+                self.session = event["thread_id"]
+                    .as_str()
+                    .filter(|id| safe_session(id))
+                    .map(str::to_owned);
             }
             Some("turn.completed") => {
                 self.done = true;
@@ -1077,18 +1171,38 @@ impl Events {
             }
         }
         let name = profile.output_schema.trim();
-        let (verdict, report) = if report::known(name) {
+        let text = if self.asking {
             let text = self
                 .text
                 .as_deref()
                 .ok_or_else(|| self.fail("invalid_report"))?;
+            match report::read_asking(name, text).map_err(|code| self.fail(code))? {
+                report::Asked::Report(text) => Some(text),
+                report::Asked::Question(question) => {
+                    // Without a session there is nothing for the answer to continue.
+                    let session = self.session.clone();
+                    let session = session.ok_or_else(|| self.fail("client_mismatch"))?;
+                    return Ok(AgentResult {
+                        cost_usd: self.cost,
+                        tokens: self.used_tokens(),
+                        question: Some(redactor.text(&question)),
+                        session: Some(session),
+                        ..AgentResult::default()
+                    });
+                }
+            }
+        } else {
+            self.text.clone()
+        };
+        let (verdict, report) = if report::known(name) {
+            let text = text.as_deref().ok_or_else(|| self.fail("invalid_report"))?;
             let parsed = report::validate(name, text).map_err(|code| self.fail(code))?;
             // Strings are redacted before the report is written out, so what is taken
             // out can never leave the JSON broken.
             let parsed = parsed.redacted(&|s| redactor.text(s));
             (parsed.verdict(), Some(parsed.to_json()))
         } else {
-            let text = self.text.as_deref();
+            let text = text.as_deref();
             (None, text.map(|t| redactor.text(&report::free_text(t))))
         };
         Ok(AgentResult {
@@ -1096,6 +1210,7 @@ impl Events {
             cost_usd: self.cost,
             tokens: self.used_tokens(),
             report,
+            ..AgentResult::default()
         })
     }
 }
@@ -1142,6 +1257,12 @@ impl Stream {
             mismatch,
             closed: false,
         }
+    }
+
+    /// Reads the final message as a question or a report, for an agent that may ask.
+    pub fn asking(mut self, asking: bool) -> Self {
+        self.events.asking = asking;
+        self
     }
 
     pub fn feed(&mut self, chunk: &[u8]) {

@@ -57,6 +57,7 @@
   "error.node_not_runnable": "Un paso del flujo no puede ejecutarse tal como está configurado: un nombre o modelo que no es texto simple, un revisor sin informe de revisión o un paso dinámico al que le falta lo que lee.",
   "error.agent_disabled": "El flujo usa un agente deshabilitado. Habilítalo primero.",
   "error.approval_decided": "Esa aprobación ya fue decidida.",
+  "error.invalid_answer": "Escribe una respuesta de hasta 4000 caracteres.",
   "error.approval_expired": "Esa aprobación venció y cuenta como rechazada.",
   "error.not_a_git_repo": "Esta carpeta no es un repositorio Git con al menos un commit. Ejecuta git init y haz un primer commit.",
   "error.git_missing": "No se encontró Git en el PATH. Instala Git para ejecutar flujos.",

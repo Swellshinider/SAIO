@@ -58,6 +58,7 @@
   "agents.git_read": "Git read",
   "agents.git_commit": "Git commit",
   "agents.git_push": "Git push",
+  "agents.can_ask": "Can ask questions",
   "agents.read_only_warning": "This role is read-only by default. Writing, deleting, committing or pushing needs a flow step that confirms it.",
   "agents.limits": "Limits",
   "agents.max_turns": "Maximum turns",

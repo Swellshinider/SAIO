@@ -26,6 +26,13 @@ pub const MAX_DECISION_COUNT: u32 = 32;
 /// The most characters the `reason` of a decision may have.
 pub const MAX_DECISION_REASON: usize = 512;
 
+/// The most characters of a question an agent may ask, which are cut there, and of an answer
+/// the operator may give, which is refused past it.
+pub const MAX_QUESTION: usize = 1000;
+pub const MAX_ANSWER: usize = 4000;
+/// The most questions one start of a node may ask. After them the agent must report.
+pub const MAX_QUESTIONS: u32 = 3;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PlanReport {
@@ -243,6 +250,44 @@ pub fn validate(name: &str, text: &str) -> Result<Report, &'static str> {
     }
 }
 
+/// What an agent that may ask ended its step with: a question for the operator, or its
+/// report, as the text `validate` (or `free_text`) reads.
+#[derive(Debug, PartialEq)]
+pub enum Asked {
+    Question(String),
+    Report(String),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Envelope {
+    question: Option<String>,
+    report: Option<Value>,
+}
+
+/// Reads the envelope `asking_schema` describes: exactly one of a question and the report.
+/// An empty question counts as none. The question is cut at `MAX_QUESTION` characters.
+pub fn read_asking(name: &str, text: &str) -> Result<Asked, &'static str> {
+    const INVALID: &str = "invalid_report";
+    let text = unfenced(text);
+    if text.len() > MAX_REPORT_BYTES {
+        return Err(INVALID);
+    }
+    let envelope: Envelope = serde_json::from_str(text).map_err(|_| INVALID)?;
+    let question = envelope
+        .question
+        .map(|q| q.trim().chars().take(MAX_QUESTION).collect::<String>())
+        .filter(|q| !q.is_empty());
+    match (question, envelope.report) {
+        (Some(question), None) => Ok(Asked::Question(question)),
+        (None, Some(Value::String(text))) if !known(name) => Ok(Asked::Report(text)),
+        (None, Some(report @ Value::Object(_))) if known(name) => {
+            Ok(Asked::Report(report.to_string()))
+        }
+        _ => Err(INVALID),
+    }
+}
+
 /// A free-form final message, kept as text and cut at the limit.
 pub fn free_text(text: &str) -> String {
     let mut end = text.len().min(MAX_REPORT_BYTES);
@@ -287,6 +332,28 @@ fn object(fields: Vec<(&str, Value)>) -> Value {
 
 fn version(name: &str) -> Value {
     json!({"type": "string", "enum": [name]})
+}
+
+/// The schema of an agent that may ask: `question` or `report`, the other `null`. The report
+/// is `name`'s schema, or a string for a free-form profile.
+pub fn asking_schema(name: &str) -> Value {
+    let report = schema(name).unwrap_or_else(string);
+    object(vec![
+        (
+            "question",
+            json!({
+                "type": ["string", "null"],
+                "description": "One short question for the operator when you cannot go on without an answer, otherwise null."
+            }),
+        ),
+        (
+            "report",
+            json!({
+                "anyOf": [report, {"type": "null"}],
+                "description": "Your report when you are done, otherwise null."
+            }),
+        ),
+    ])
 }
 
 /// The JSON schema of report `name`, for the client's structured output.
@@ -602,5 +669,67 @@ mod tests {
         let text = serde_json::to_string(&report).unwrap();
         assert_eq!(serde_json::from_str::<TestReport>(&text).unwrap(), report);
         assert_eq!(report.version, TEST);
+    }
+
+    #[test]
+    fn the_asking_schema_wraps_the_report_and_requires_both_fields() {
+        for name in [PLAN, WORKER, REVIEW, DECISION, "free"] {
+            let schema = asking_schema(name);
+            assert_eq!(schema["required"], json!(["question", "report"]), "{name}");
+            assert_eq!(schema["additionalProperties"], json!(false), "{name}");
+            let inner = &schema["properties"]["report"]["anyOf"];
+            assert_eq!(inner[1], json!({"type": "null"}), "{name}");
+            assert_eq!(inner[0], self::schema(name).unwrap_or(string()), "{name}");
+        }
+    }
+
+    #[test]
+    fn an_asking_agent_ends_with_a_question_or_a_report_never_both() {
+        let report = serde_json::to_string(&worker()).unwrap();
+        let wrap = |q: &str, r: &str| format!(r#"{{"question": {q}, "report": {r}}}"#);
+        assert_eq!(
+            read_asking(WORKER, &wrap(r#""  Which one?  ""#, "null")),
+            Ok(Asked::Question("Which one?".into()))
+        );
+        let Ok(Asked::Report(text)) = read_asking(WORKER, &wrap("null", &report)) else {
+            panic!("a report");
+        };
+        assert!(validate(WORKER, &text).is_ok());
+        // An empty question counts as none, the way a model fills a field it has nothing for.
+        assert!(matches!(
+            read_asking(WORKER, &wrap(r#""""#, &report)),
+            Ok(Asked::Report(_))
+        ));
+        assert_eq!(
+            read_asking("free", &wrap("null", r#""done""#)),
+            Ok(Asked::Report("done".into()))
+        );
+        for bad in [
+            wrap("null", "null"),
+            wrap(r#""Which?""#, &report),
+            wrap("null", r#""text""#),
+            r#"{"question": "Which?", "report": null, "extra": 1}"#.to_owned(),
+            "not json".to_owned(),
+        ] {
+            assert_eq!(read_asking(WORKER, &bad), Err("invalid_report"), "{bad}");
+        }
+        assert_eq!(
+            read_asking("free", &wrap("null", &report)),
+            Err("invalid_report")
+        );
+        // A field that is missing is as good as one that is null.
+        assert_eq!(
+            read_asking(WORKER, r#"{"question": "Which?"}"#),
+            Ok(Asked::Question("Which?".into()))
+        );
+    }
+
+    #[test]
+    fn a_long_question_is_cut() {
+        let text = format!(r#"{{"question": "{}", "report": null}}"#, "é".repeat(5000));
+        let Ok(Asked::Question(q)) = read_asking(WORKER, &text) else {
+            panic!("a question");
+        };
+        assert_eq!(q.chars().count(), MAX_QUESTION);
     }
 }

@@ -75,8 +75,9 @@ leaves the status for the operator.
 
 - `awaiting_approval` means no node can progress until the operator decides. Nodes already
   running keep running.
-- A run that is stuck on a blocked node, or waits on any approval, is `awaiting_approval`.
-  The operator approves, retries or skips the node, or cancels the run.
+- A run that is stuck on a blocked node, or waits on any approval or on the answer to an
+  agent's question, is `awaiting_approval`. The operator approves, retries or skips the node,
+  answers the question, or cancels the run.
 - `failed` is final. The operator starts a new run. A run fails when the budget stops it,
   or when nothing can run and nothing waits, which is a bug and is reported as `stalled`.
 - `cancelled` is operator-initiated and final. Running agents are stopped with their
@@ -85,7 +86,7 @@ leaves the status for the operator.
   resumes or cancels it. See [Recovery](#recovery).
 
 Each node has its own status: `pending`, `ready`, `running`, `awaiting_approval`,
-`succeeded`, `failed`, `skipped`, `blocked`.
+`awaiting_answer`, `succeeded`, `failed`, `skipped`, `blocked`.
 
 ## Nodes
 
@@ -270,6 +271,41 @@ action asks again. An approval that passes its expiry is treated as rejected. An
 (the run ended or was interrupted) is recorded in the event trail. A rejection
 blocks the node. The operator can then retry it, which asks again, or cancel the run.
 
+## Questions
+
+An agent whose profile has `can_ask` (off by default) may end a step with a question for the
+operator instead of its report, and carry on from the answer in the same client session.
+
+- **The envelope.** Such an agent returns `{"question": string|null, "report": <its report>|null}`,
+  exactly one of the two set (`report::asking_schema`, `report::read_asking`). The report inside
+  is validated as any other. A question is cut at 1000 characters, redacted, and stored on the
+  node as untrusted text. An empty question counts as none.
+- **When it applies.** Only to a node with one instance (a fan-out or per-item node with
+  several instances never asks), and for the first three questions of a start of the node. The
+  fourth turn is told it may not ask and its schema is the report's own.
+- **Waiting.** The step that asked ends: its worktree is committed as for any step and the node
+  becomes `awaiting_answer`, which keeps the run `awaiting_approval` ("Waiting for you"). The
+  event trail records `question_asked` and `question_answered`, with no text. Waiting costs no
+  runtime, as for an approval.
+- **The answer.** `Command::Answer { run, node, text }` takes 1 to 4000 characters
+  (`invalid_answer` otherwise) of the operator's text for a node that is waiting
+  (`invalid_state` otherwise). The node is cleared and ready, so it starts without asking for
+  its start approval again, and counts as one more agent run against the budget and the run
+  limit.
+- **Continuing.** The client is started again on the session that asked: Claude Code with
+  `--resume <session>`, Codex with `exec resume <session>`, the answer as the prompt on
+  standard input and the same permissions, schema and limits. The worktree is rebuilt from the
+  node's own worker branch, which holds what the agent had done, so the conversation and the
+  files agree. A client that gives no session id, or one that is not plain text (letters,
+  digits and hyphens, at most 64), cannot be continued: the step fails with `client_mismatch`.
+- **Sessions are kept.** A step that may ask runs without `--no-session-persistence` (Claude
+  Code) or `--ephemeral` (Codex), so the client writes the conversation under its own folder
+  (`CLAUDE_CONFIG_DIR` or `~/.claude`, `CODEX_HOME` or `~/.codex`), outside `.saio/` and not
+  redacted. See [ADR-0011](../adr/0011-agent-questions.md) and the
+  [security model](../security.md).
+- **Starting over.** A retry, an automatic retry, a resume after the app closed and a rework
+  reset the node and its questions: the next start is a new session.
+
 ## Budget
 
 The project budget applies to the whole run. Every cost, token and run event is checked
@@ -339,14 +375,16 @@ express is refused at start with `permission_not_enforceable`, instead of being 
   reads, the commands of the [custom tools](#custom-tools) the profile is assigned (name,
   command and a description cut to 300 characters, as the operator's text), the reports of the
   steps before it, what reviewers asked for at earlier reworks and the report to return. The plan item is between BEGIN and END lines with a code made for that
-  prompt, and text in the item cannot close it (see [Dynamic nodes](#dynamic-nodes)). It is sent on standard input,
+  prompt, and text in the item cannot close it (see [Dynamic nodes](#dynamic-nodes)). An agent that may ask is
+  also told how to ask (see [Questions](#questions)). It is sent on standard input,
   never as an argument, so no task text reaches a shell command line. It is at most 256 KiB.
 - **Working directory.** The agent's worktree. Read-only roles get a worktree too and their
   changes are discarded.
 - **Claude Code.** Headless print mode with streamed JSON output (`-p --output-format
   stream-json --verbose`), the exact tools of the profile (`--tools`), `acceptEdits` for a
   profile that may write and `dontAsk` for the rest, `--permission-prompts none` so nothing
-  waits for an answer that no one can give, and the remaining run budget as
+  waits for an answer that no one can give (an agent that may [ask](#questions) does so in its
+  report, and is continued with `--resume`), and the remaining run budget as
   `--max-budget-usd`. The rules (allow and deny) and the permission mode go in a settings file
   SAIO writes, so no rule text is on the command line. No settings source is read besides it:
   `--setting-sources=` with an empty value excludes the user's settings (allow rules, extra
@@ -789,7 +827,9 @@ resizable list on the left, and the selected run fills the rest.
   on the right, then one line with the start and end, the run branch and the base commit; the
   cause of a failure is a notice under them, then one notice for each blocked or failed step
   with its cause, "Step tests: The tests failed.", at most three and a line for the rest: a run
-  that waits on a blocked step has no cause of its own), the pending approvals, then three views
+  that waits on a blocked step has no cause of its own), the pending approvals and the questions
+  agents asked (the question as plain text and a box for the answer, sent as `Command::Answer`),
+  then three views
   that scroll on their own: Overview (the totals, the steps and the dynamic steps), Agent (the
   conversation of a step), Log and Events (the event trail, newest event first). Choosing a
   step opens its Agent view.

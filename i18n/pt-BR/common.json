@@ -57,6 +57,7 @@
   "error.node_not_runnable": "Uma etapa do fluxo não pode executar da forma como está configurada: um nome ou modelo que não é texto simples, um revisor sem relatório de revisão, ou uma etapa dinâmica que não tem o que ela lê.",
   "error.agent_disabled": "O fluxo usa um agente desabilitado. Habilite-o primeiro.",
   "error.approval_decided": "Essa aprovação já foi decidida.",
+  "error.invalid_answer": "Escreva uma resposta de até 4000 caracteres.",
   "error.approval_expired": "Essa aprovação expirou e conta como rejeitada.",
   "error.not_a_git_repo": "Esta pasta não é um repositório Git com pelo menos um commit. Execute git init e faça um primeiro commit.",
   "error.git_missing": "O Git não foi encontrado no PATH. Instale o Git para executar fluxos.",

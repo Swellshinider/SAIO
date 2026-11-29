@@ -1794,3 +1794,26 @@ fn a_test_step_says_when_it_left_no_results_only_once_it_has_finished() {
         );
     }
 }
+
+#[test]
+fn an_answer_that_is_sent_leaves_no_draft_behind() {
+    let s = seed("runs-answer");
+    let mut state = State::default();
+    state
+        .answers
+        .insert("run-seed2/a".into(), "Postgres".into());
+    state.answers.insert("run-seed2/b".into(), "Other".into());
+    let mut toasts = Toasts::default();
+    let mut cx = ctx_of(&s, &mut toasts);
+    let answer = Command::Answer {
+        run: "run-seed2".into(),
+        node: "a".into(),
+        text: "Postgres".into(),
+    };
+    apply(&mut state, &mut cx, Act::Send(answer));
+    assert!(!state.answers.contains_key("run-seed2/a"));
+    assert!(
+        state.answers.contains_key("run-seed2/b"),
+        "another step's draft stays"
+    );
+}

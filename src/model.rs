@@ -208,6 +208,10 @@ pub struct AgentPermissions {
     /// Ids of the project's custom tools this agent may run, see `ToolPolicy::tools`.
     #[serde(default)]
     pub tools: Vec<String>,
+    /// The agent may end a step with a question for the operator and carry on, in the same
+    /// client session, once it is answered. Off unless the profile says so.
+    #[serde(default)]
+    pub can_ask: bool,
 }
 
 impl AgentPermissions {
@@ -229,6 +233,7 @@ impl AgentPermissions {
             network: NetworkMode::Disabled,
             secrets: SecretsMode::None,
             tools: Vec::new(),
+            can_ask: false,
         }
     }
 
@@ -813,6 +818,8 @@ pub enum NodeStatus {
     Ready,
     Running,
     AwaitingApproval,
+    /// The agent asked the operator a question and waits for the answer.
+    AwaitingAnswer,
     Succeeded,
     /// Stopped because the whole run failed.
     Failed,
@@ -889,6 +896,18 @@ pub struct NodeState {
     /// Why the node was left out without anyone asking, as a code (`not_chosen`).
     #[serde(default)]
     pub skip_reason: Option<String>,
+    /// The client session of the last start, kept only while the agent may be resumed.
+    #[serde(default)]
+    pub session: Option<String>,
+    /// What the agent asked, untrusted text, bounded and redacted, while the node waits.
+    #[serde(default)]
+    pub question: Option<String>,
+    /// What the operator answered, held until the resumed start takes it.
+    #[serde(default)]
+    pub answer: Option<String>,
+    /// Questions asked since the node last started fresh.
+    #[serde(default)]
+    pub asked: u32,
 }
 
 impl NodeState {
@@ -909,6 +928,10 @@ impl NodeState {
             items: Vec::new(),
             decision: None,
             skip_reason: None,
+            session: None,
+            question: None,
+            answer: None,
+            asked: 0,
         }
     }
 
@@ -1037,6 +1060,9 @@ pub enum EventKind {
     Reconciled,
     BranchPushed,
     PullRequestOpened,
+    /// An agent asked the operator a question. The question itself is on the node.
+    QuestionAsked,
+    QuestionAnswered,
 }
 
 /// One entry of a run's audit trail. Append-only.

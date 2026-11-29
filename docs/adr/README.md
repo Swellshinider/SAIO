@@ -18,6 +18,7 @@ Do not edit an accepted ADR to change the decision; write a new one that superse
 | [0008](0008-native-rust-desktop-app.md) | Native Rust desktop app | Accepted |
 | [0009](0009-workflow-runner.md) | Workflow runner | Accepted |
 | [0010](0010-custom-tools.md) | Custom tools are exact shell commands the client enforces | Accepted |
+| [0011](0011-agent-questions.md) | Agents ask the operator by ending the step and resuming the client session | Accepted |
 
 ## Template
 

@@ -13,18 +13,19 @@ pub const RUN_STATUSES: [RunStatus; 7] = [
     RunStatus::Cancelled,
 ];
 
-pub const NODE_STATUSES: [NodeStatus; 8] = [
+pub const NODE_STATUSES: [NodeStatus; 9] = [
     NodeStatus::Pending,
     NodeStatus::Ready,
     NodeStatus::Running,
     NodeStatus::AwaitingApproval,
+    NodeStatus::AwaitingAnswer,
     NodeStatus::Succeeded,
     NodeStatus::Failed,
     NodeStatus::Skipped,
     NodeStatus::Blocked,
 ];
 
-pub const EVENT_KINDS: [EventKind; 26] = [
+pub const EVENT_KINDS: [EventKind; 28] = [
     EventKind::RunCreated,
     EventKind::RunStarted,
     EventKind::RunResumed,
@@ -51,6 +52,8 @@ pub const EVENT_KINDS: [EventKind; 26] = [
     EventKind::Reconciled,
     EventKind::BranchPushed,
     EventKind::PullRequestOpened,
+    EventKind::QuestionAsked,
+    EventKind::QuestionAnswered,
 ];
 
 pub const APPROVAL_ACTIONS: [ApprovalAction; 5] = [
@@ -159,6 +162,14 @@ pub fn seed_runs(store: &Store, task: &str, flow: &str) -> Vec<String> {
             node.attempts = j as u32;
             node.instances = j as u32;
             node.finished = j as u32 / 2;
+            if node.status == NodeStatus::AwaitingAnswer {
+                // The agent's own text: long, with the marks a label must not read as markup.
+                node.question = Some(format!(
+                    "Which database? [a link](http://example.test) **bold** `code`
+{}",
+                    "A long question that goes on. ".repeat(40)
+                ));
+            }
             if matches!(node.status, NodeStatus::Failed | NodeStatus::Blocked) {
                 node.failure = Some(CODES[(i * 4 + j) % CODES.len()].to_owned());
             }

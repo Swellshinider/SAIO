@@ -330,6 +330,10 @@ impl Backend for RealBackend {
             job.budget_left_usd,
             &paths,
             !program.shim,
+            agent::Ask {
+                asking: job.asking,
+                resume: job.session.as_deref(),
+            },
         )?;
         // A shim goes through `cmd.exe`: only plain arguments, or nothing runs.
         if program.shim && !plan.args.iter().all(|arg| agent::shim_safe(arg)) {
@@ -348,14 +352,17 @@ impl Backend for RealBackend {
         let over_limit = Arc::new(AtomicBool::new(false));
         let mismatch = Arc::new(AtomicBool::new(false));
         let limits = (profile.limits.max_turns, profile.limits.max_tool_calls);
-        let stream = Arc::new(Mutex::new(Stream::new(
-            client,
-            redactor.clone(),
-            Some(log),
-            limits,
-            over_limit.clone(),
-            (plan.expect.clone(), mismatch.clone()),
-        )));
+        let stream = Arc::new(Mutex::new(
+            Stream::new(
+                client,
+                redactor.clone(),
+                Some(log),
+                limits,
+                over_limit.clone(),
+                (plan.expect.clone(), mismatch.clone()),
+            )
+            .asking(job.asking),
+        ));
         let args: Vec<OsString> = plan.args.iter().map(OsString::from).collect();
         let cancel = job.cancel.clone();
         let stop = move || {
