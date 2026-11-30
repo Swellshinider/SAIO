@@ -52,7 +52,7 @@ copied. The copy has its own ID and folder and changes independently of its sour
   confirmation.
 - **Runs.** Start a workflow on a task, follow the run (steps, approvals, totals against the
   budget, the end of each step's log and the event trail), and approve, reject, cancel,
-  resume, retry or skip. A workflow with dynamic steps (a fan-out, a decision, per-item or
+  resume, retry, extend a limit or skip. A workflow with dynamic steps (a fan-out, a decision, per-item or
   conditional agents) runs too, and the screen shows the plan items, the decision and the
   steps left out. The task editor has a Run button too. Closing the window with a run
   active asks first. A run needs `git` on the PATH and the `claude` or `codex` client the

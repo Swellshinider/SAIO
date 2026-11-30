@@ -20,6 +20,8 @@ type AgentHook = Box<dyn Fn(&AgentJob) + Send + Sync>;
 enum Step {
     Ok(AgentResult),
     Fail(Failure),
+    /// Stopped for going over its limits.
+    Over(AgentUsage),
     /// Fails after spending this much, as a client that was stopped late would.
     FailSpent(Failure, f64, u64),
     /// Runs until the engine cancels it, then reports what it spent meanwhile.
@@ -167,11 +169,16 @@ impl Backend for Fake {
                 Ok(result)
             }
             Some(Step::Fail(code)) => Err(code.into()),
+            Some(Step::Over(usage)) => Err(AgentFailure {
+                usage,
+                .."limit_exceeded".into()
+            }),
             Some(Step::FailSpent(code, cost_usd, tokens)) => Err(AgentFailure {
                 code,
                 cost_usd: Some(cost_usd),
                 tokens: Some(tokens),
                 usage: AgentUsage::default(),
+                checkpoint: None,
             }),
             Some(Step::HangSpent(cost_usd, tokens)) => {
                 while !job.cancel.load(Ordering::SeqCst) {
@@ -182,6 +189,7 @@ impl Backend for Fake {
                     cost_usd: Some(cost_usd),
                     tokens: Some(tokens),
                     usage: AgentUsage::default(),
+                    checkpoint: None,
                 })
             }
             Some(Step::Hang) => {
@@ -3663,6 +3671,164 @@ fn no_turn_is_launched_if_the_first_turn_exhausted_its_allowance() {
         rig.node(&id, "a").failure.as_deref(),
         Some("limit_exceeded")
     );
+}
+
+/// A client stopped for going over its limits, having used this much.
+fn over_limit(turns: u32, tool_calls: u32) -> Step {
+    Step::Over(AgentUsage {
+        turns,
+        tool_calls,
+        seconds: 0,
+    })
+}
+
+/// A profile with 5 turns and 4 tool calls.
+fn limited(store: &Store) -> String {
+    let mut input = agent_input("Limited", "worker");
+    input.limits.max_turns = 5;
+    input.limits.max_tool_calls = 4;
+    input.limits.max_instances = 4;
+    store.create_agent(input).unwrap().id
+}
+
+fn extend(run: &str, node: &str, by: u32) -> Command {
+    Command::ExtendLimit {
+        run: run.into(),
+        node: node.into(),
+        by,
+    }
+}
+
+fn turns_and_tool_calls(rig: &Rig) -> Vec<(u32, u32)> {
+    let limits = rig.fake.limits.lock().unwrap();
+    limits.iter().map(|l| (l.1, l.2)).collect()
+}
+
+#[test]
+fn a_limit_stop_blocks_the_step_at_once_and_keeps_its_work() {
+    let mut rig = Rig::new();
+    let p = limited(rig.store());
+    rig.fake.script("a", vec![over_limit(6, 2), ok()]);
+    let id = rig.start(vec![retrying(agent("a", &p, &[]), 1)], vec![]);
+
+    let a = rig.node(&id, "a");
+    assert_eq!(a.status, NodeStatus::Blocked);
+    assert_eq!(a.failure.as_deref(), Some("limit_exceeded"));
+    assert_eq!(rig.fake.launched(), vec!["a"], "no automatic retry");
+    assert!(a.agent_instances[0].stopped_at_limit);
+    assert!(a.agent_instances[0].checkpoint.is_some());
+}
+
+#[test]
+fn a_writer_stopped_at_its_limit_has_its_work_committed() {
+    let mut rig = Rig::new();
+    let mut input = agent_input("Writer", "worker");
+    input.permissions.filesystem.write = true;
+    let p = rig.store().create_agent(input).unwrap().id;
+    rig.fake.script("a", vec![over_limit(10_000, 0)]);
+    rig.start(vec![agent("a", &p, &[])], vec![]);
+    assert_eq!(rig.fake.vcs.commits.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn extending_the_limit_continues_only_the_stopped_instance_on_its_work() {
+    let mut rig = Rig::new();
+    let p = limited(rig.store());
+    let mut wide = agent("wide", &p, &[]);
+    wide.spawn = Spawn {
+        policy: SpawnPolicy::Fixed,
+        min_instances: 2,
+        max_instances: 2,
+        concurrency_cap: 1,
+    };
+    rig.fake.script("wide", vec![ok(), over_limit(6, 2), ok()]);
+    let id = rig.start(vec![wide], vec![]);
+    assert_eq!(rig.node(&id, "wide").status, NodeStatus::Blocked);
+
+    rig.send(extend(&id, "wide", 50));
+
+    assert_eq!(rig.run(&id).status, RunStatus::Succeeded);
+    // The one turn it went over by is forgiven, so exactly 50 more turns are left,
+    // and the tool calls it had left grow by 50.
+    assert_eq!(turns_and_tool_calls(&rig), [(5, 4), (5, 4), (50, 52)]);
+    let trees = rig.fake.vcs.trees.lock().unwrap().clone();
+    assert_eq!(trees.len(), 3);
+    assert_eq!(trees[2].name, "wide-1");
+    assert_eq!(trees[2].start, trees[2].branch);
+    let prompts = prompts_of(&rig, "wide");
+    assert!(!prompts[1].contains(agent::LIMIT_NOTE));
+    assert!(prompts[2].contains("# Task") && prompts[2].contains(agent::LIMIT_NOTE));
+    let instance = &rig.node(&id, "wide").agent_instances[1];
+    assert!(!instance.stopped_at_limit && instance.checkpoint.is_none());
+    let events = rig.store().events(&id).unwrap();
+    let extended = events.iter().find(|e| e.kind == EventKind::LimitExtended);
+    assert_eq!(extended.unwrap().detail.as_deref(), Some("50"));
+}
+
+#[test]
+fn only_a_step_stopped_by_its_limit_can_be_extended() {
+    let mut rig = Rig::new();
+    let p = limited(rig.store());
+    rig.fake.script("a", vec![Step::Fail("client_failed")]);
+    rig.fake.script("b", vec![over_limit(6, 2)]);
+    let id = rig.start(vec![agent("a", &p, &[]), agent("b", &p, &[])], vec![]);
+
+    rig.send(extend(&id, "a", 50));
+    assert_eq!(rig.failure(), Some("invalid_state"));
+    for by in [0, MAX_LIMIT_EXTENSION + 1] {
+        rig.send(extend(&id, "b", by));
+        assert_eq!(rig.failure(), Some("invalid_state"), "{by}");
+    }
+
+    // A step stopped before work was kept has nothing to continue.
+    let mut run = rig.run(&id);
+    let i = run.node_index("b").unwrap();
+    run.nodes[i].agent_instances[0].stopped_at_limit = false;
+    rig.store().save_run(&run).unwrap();
+    rig.send(extend(&id, "b", 50));
+    assert_eq!(rig.failure(), Some("invalid_state"));
+    assert_eq!(rig.node(&id, "b").status, NodeStatus::Blocked);
+}
+
+#[test]
+fn another_failure_in_the_same_step_wins_over_a_limit_stop() {
+    let mut rig = Rig::new();
+    let p = limited(rig.store());
+    let mut wide = agent("wide", &p, &[]);
+    wide.spawn = Spawn {
+        policy: SpawnPolicy::Fixed,
+        min_instances: 2,
+        max_instances: 2,
+        concurrency_cap: 1,
+    };
+    rig.fake
+        .script("wide", vec![over_limit(6, 2), Step::Fail("client_failed")]);
+    let id = rig.start(vec![wide], vec![]);
+    let node = rig.node(&id, "wide");
+    assert_eq!(node.failure.as_deref(), Some("client_failed"));
+    rig.send(extend(&id, "wide", 50));
+    assert_eq!(rig.failure(), Some("invalid_state"));
+}
+
+#[test]
+fn an_interrupted_extension_keeps_the_work_and_the_extension() {
+    let mut rig = Rig::new();
+    let p = limited(rig.store());
+    rig.fake
+        .script("a", vec![over_limit(6, 2), Step::Hang, ok()]);
+    let id = rig.start(vec![agent("a", &p, &[])], vec![]);
+    rig.engine.handle(Msg::Command(extend(&id, "a", 50)));
+    rig.until(|rig| rig.fake.started() == 2);
+
+    rig.engine.shutdown_waiting(Some(&rig.inbox));
+    assert!(rig.node(&id, "a").agent_instances[0].checkpoint.is_some());
+    rig.send(Command::Resume(id.clone()));
+
+    assert_eq!(rig.run(&id).status, RunStatus::Succeeded);
+    let trees = rig.fake.vcs.trees.lock().unwrap().clone();
+    assert_eq!(trees[2].start, trees[2].branch);
+    assert_eq!(turns_and_tool_calls(&rig)[2], (55, 54));
+    assert!(prompts_of(&rig, "a")[2].contains(agent::LIMIT_NOTE));
 }
 
 #[test]
