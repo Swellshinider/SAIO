@@ -31,13 +31,14 @@ cd SAIO
 cargo run -- <path-to-a-project-folder>
 ```
 
-Without a path, SAIO opens the current folder. A folder without `.saio/` starts at setup.
-Use two terminals with two different folders to compare two projects open at once. To
-install the binary, run `cargo install --path .` and then `saio` from any project.
+Without a path, SAIO restores the last project list and selection. With a path, it opens
+just that folder. Open more folders with **Add project** in the sidebar. A folder without
+`.saio/` starts at setup. To install the binary, run `cargo install --path .`.
 
 Set `SAIO_LOCALE` (`en`, `pt-BR` or `es`) to choose the starting language. The language
 menu in the window overrides it. `SAIO_CONFIG_DIR` moves the per-user state, which is the
-recent projects list, the language and the sidebar layout, away from the platform config
+recent projects, the open project list and selection, the language and the sidebar layout,
+away from the platform config
 directory. Use it to try SAIO without touching your own list.
 
 ## Try a run by hand
@@ -112,7 +113,7 @@ ownership, same-session resume, control enforcement and accounting.
 
 | Command | Purpose |
 | --- | --- |
-| `cargo run -- [path]` | Run SAIO on a project folder. |
+| `cargo run -- [path]` | Restore the saved projects or open the folder at `path`. |
 | `cargo fmt --check` | Check formatting. |
 | `cargo clippy --locked --all-targets -- -D warnings` | Lint with warnings denied. |
 | `cargo test --locked` | Run the tests, including the headless UI and catalog checks. |
@@ -137,8 +138,10 @@ form fields.
 ## Testing SAIO
 
 Tests use temporary project folders and need no provider credentials or paid calls. The
-UI is exercised headless: tests run each screen in every language and both themes without a
-window, and drive the app through a run (start, approval, success, close guard) on a fake
-backend. For UI changes also run the app and use it: create a project, copy settings from
-another one, edit a task and a workflow, restart and compare. See the
+UI is exercised headless: tests run screens in every language and both themes without a
+window, and drive the app through runs and close guards on fake backends. For a shell
+change, also use two scratch projects with one scratch `SAIO_CONFIG_DIR`. Open one with
+`cargo run -- <path>`, add the second in the sidebar, and launch another window with the
+first path to check the locked entry. Close that second window and use the first window to
+switch projects, test setup with copy-from, and close and reopen the saved session. See the
 [contribution guide](../CONTRIBUTING.md) for repository workflow.

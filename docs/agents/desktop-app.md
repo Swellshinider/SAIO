@@ -8,19 +8,21 @@ real and local.
 
 ## Launch
 
-- `saio` opens the project in the current folder. `saio <path>` opens the project in
-  `path`. `saio --help` prints usage.
+- `saio` restores the last project list and selection. An empty list offers **Add project**.
+  `saio <path>` opens just that folder. `saio --help` prints usage.
 - A folder without `.saio/` shows setup. Creating the project writes `.saio/` with the
   database, a lock file and a `.gitignore` containing `*`.
-- A project open in another process is refused with a message, and nothing changes.
-- The window title is the project name. A sidebar on the left shows the project name and
-  folder, then Tasks and Runs, then the settings screens (Agents, Workflows, Providers,
-  Limits and tools), with the language menu at its foot. Before a project is open, a slim
-  bar shows the app name and the language menu instead.
+- Each project open in another process appears locked. Its entry offers retry and can be
+  removed from the sidebar. The lock stays held until the project's workers finish.
+- The window title follows the selected open project. Use **Add project** to browse subfolders
+  or enter a path and open it with **[...]**. Select `../` to move up one folder.
+  Expand its sidebar entry to show Tasks, Runs and Settings (Agents, Workflows, Providers,
+  Limits and tools). Selecting a different project leaves its run and screen state in place.
+  Closing a project removes it from the saved list and keeps it in the recent list for setup.
 - The sidebar folds to a narrow icon rail with the toggle at its top (the labels become
   tooltips, the language menu a globe), or drag its edge to resize it between 200 and 420
   points. Dragging it narrower than the rail folds it. Whether it is folded and how wide it
-  is are kept per user, with the recent projects and the language.
+  is are kept per user, with the recent projects and the language. The rail has a project selector.
 - The language menu switches between English, Brazilian Portuguese and Spanish and the
   choice is remembered.
 - Screens share one visual language (`src/theme.rs`): a warm neutral palette in light and
@@ -54,8 +56,8 @@ copied. The copy has its own ID and folder and changes independently of its sour
   budget, the end of each step's log and the event trail), and approve, reject, cancel,
   resume, retry, extend a limit or skip. A workflow with dynamic steps (a fan-out, a decision, per-item or
   conditional agents) runs too, and the screen shows the plan items, the decision and the
-  steps left out. The task editor has a Run button too. Closing the window with a run
-  active asks first. A run needs `git` on the PATH and the `claude` or `codex` client the
+  steps left out. The task editor has a Run button too. Closing a project or the window
+  asks first if an affected run is active or preparing. A run needs `git` on the PATH and the `claude` or `codex` client the
   workflow's agents use. The [workflow runner](runner.md#screens) specifies the screen.
 - **Agents.** Profiles with role, provider and model, instructions, permissions and limits,
   listed as cards. The detail and the form lay the sections out in two columns (identity
@@ -95,7 +97,8 @@ copied. The copy has its own ID and folder and changes independently of its sour
 ## Acceptance criteria
 
 - Opening a project restores its tasks and settings exactly as left, after a restart.
-- A second process on the same project is refused. Another project opens normally.
+- Projects can run workflows concurrently in one window. A second process on a held
+  project shows it as locked and can retry after the holder closes it.
 - Creating a project by copying keeps agent references in the copied workflows, skips
   tasks and check results, and leaves source and copy independent.
 - A save that changes nothing creates no version.
@@ -115,3 +118,41 @@ copied. The copy has its own ID and folder and changes independently of its sour
 ## Not in this slice
 
 Artifacts, external task sources, and provider sign-in and quota checks.
+
+## Planned harness
+
+The following requirements apply as the harness is delivered. The launch and workspace
+sections above describe the current app.
+
+- **Projects.** The multi-project sidebar will add recent threads with status badges
+  and New Thread above Tasks, Runs and Settings. Close confirmation will also cover active turns.
+- **Threads.** Choose a profile, optionally override its model and use its default
+  permission mode or choose another between turns. The editable title starts from the
+  first message. Display operator and agent messages, reasoning summaries, tool calls
+  and their bounded output, file changes, approvals, errors, turn usage and run cards.
+  Disable Send while a turn runs. Stop interrupts the turn and keeps the thread usable.
+  Archive hides the thread after confirmation and removes its owned worktree while keeping
+  the branch. See [ADR-0015](../adr/0015-interactive-sessions.md) for live permissions and
+  session continuation.
+- **Changes.** Use an isolated worktree by default. Local requires an explicit choice
+  and warns that changes affect the project folder. Show changed files and unified diff
+  against the recorded base in a worktree or HEAD in Local. Worktree actions include
+  commit with an editable message, merge into the local base branch with conflict feedback,
+  separately approved push and PR, and discard with confirmation.
+- **Tasks and runs.** Start Thread from an existing task with the title, description and
+  criteria ready to edit before sending. Choose a workflow from the thread composer or
+  the task menu. The thread uses its linked task or creates one from its title and first
+  message. Its run card links to Runs and shows live status, approvals and agent questions.
+  Display turn and thread usage and offer Extend Limit when the thread hits its budget.
+
+### Harness acceptance
+
+- Two projects can run turns concurrently in one window. A second window shows the
+  existing holder's project as locked. Restart restores projects and thread history and
+  marks an active turn as interrupted.
+- Ask requires approval before writing or executing. Policy denials never prompt or run.
+  A worktree turn leaves the project checkout untouched until the operator explicitly merges.
+- The same run appears in the thread and in Runs. Approvals and answers in either view
+  update that run and appear in both views.
+- Automated checks use fake clients. All labels, states and errors are present in English,
+  Brazilian Portuguese and Spanish.

@@ -1,12 +1,16 @@
 //! The window: a header with the project and navigation, and the active screen.
 
+mod folder_picker;
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use eframe::egui::{self, PanelState, RichText};
+use folder_picker::FolderPicker;
 
+use crate::error::Error;
 use crate::i18n::Locale;
 use crate::project::{self, Registry, Workspace};
 use crate::run::{Backend, Notice, Runner};
@@ -67,6 +71,8 @@ enum Mode {
     /// The folder has no project yet.
     Setup,
     Project(Box<Workspace>),
+    Unavailable(Error),
+    Closing(JoinHandle<()>),
 }
 
 #[derive(Default)]
@@ -79,97 +85,79 @@ struct Screens {
     policies: ui::policies::State,
 }
 
-pub struct App {
+struct ProjectEntry {
     root: PathBuf,
     /// The engine of the open project. Declared before `mode` so it stops first, while the
     /// project's lock is still held: dropping it interrupts an active run.
     runner: Option<Runner>,
-    backend: BackendFactory,
     mode: Mode,
-    locale: Locale,
-    registry: Registry,
-    toasts: Toasts,
     tab: Tab,
     settings_tab: SettingsTab,
     screens: Screens,
     setup: ui::setup::State,
-    title: String,
-    quit: Quit,
     /// A run was active at the last change, so frames keep coming to show what it does.
     live: bool,
+    /// The previous pass saw preparation or a queued resume.
+    admitting: bool,
     /// The runner repaints the window when it has a notice.
     wired: bool,
-    /// Set by the thread that shuts the runner down, when it is done.
-    stopped: Option<Arc<AtomicBool>>,
     /// The tab drawn last, to tell when one is entered.
     drawn: Option<Tab>,
+    expanded: bool,
+}
+
+pub struct App {
+    projects: Vec<ProjectEntry>,
+    selected: Option<PathBuf>,
+    backend: BackendFactory,
+    locale: Locale,
+    registry: Registry,
+    toasts: Toasts,
+    title: String,
+    quit: Quit,
+    project_close: Option<PathBuf>,
+    picker: Option<FolderPicker>,
     /// The sidebar is open, not folded to its icon rail.
     sidebar_open: bool,
 }
 
-impl App {
-    pub fn new(
-        root: PathBuf,
-        workspace: Option<Workspace>,
-        locale: Locale,
-        registry: Registry,
-        backend: BackendFactory,
-    ) -> Self {
-        let sidebar_open = !registry.sidebar_collapsed;
-        let mut app = Self {
+impl ProjectEntry {
+    fn new(root: PathBuf) -> Self {
+        Self {
             root,
             runner: None,
-            backend,
             mode: Mode::Setup,
-            locale,
-            registry,
-            toasts: Toasts::default(),
             tab: Tab::Tasks,
             settings_tab: SettingsTab::Agents,
             screens: Screens::default(),
             setup: ui::setup::State::default(),
-            title: String::new(),
-            quit: Quit::Idle,
             live: false,
+            admitting: false,
             wired: false,
-            stopped: None,
             drawn: None,
-            sidebar_open,
-        };
-        if let Some(workspace) = workspace {
-            app.open(workspace);
+            expanded: false,
         }
-        app
     }
 
-    pub fn window_title(&self) -> String {
+    fn name(&self) -> String {
         match &self.mode {
-            Mode::Setup => "SAIO".into(),
-            Mode::Project(ws) => self
-                .locale
-                .format("app.window_title", &[("name", &ws.info.name)]),
+            Mode::Project(ws) => ws.info.name.clone(),
+            _ => self.root.file_name().map_or_else(
+                || self.root.display().to_string(),
+                |name| name.to_string_lossy().into_owned(),
+            ),
         }
     }
 
-    /// Makes `workspace` the open project and remembers it for copy-from.
-    fn open(&mut self, workspace: Workspace) {
-        if let Ok(now) = workspace.store.now() {
-            self.registry.touch(&workspace.info, &now);
-            self.registry.save();
+    fn status(&self, locale: Locale) -> Option<&str> {
+        match self.mode {
+            Mode::Setup => Some(locale.text("nav.project_loading")),
+            Mode::Unavailable(Error::Locked) => Some(locale.text("nav.project_locked")),
+            Mode::Unavailable(_) => Some(locale.text("nav.project_unavailable")),
+            Mode::Closing(_) => Some(locale.text("nav.project_closing")),
+            Mode::Project(_) if self.live => Some(locale.text("runs.status.running")),
+            Mode::Project(_) => None,
         }
-        // The runner has its own connection to the project's database.
-        let database = project::db_path(&self.root);
-        let backend = (self.backend)(&self.root);
-        match Runner::spawn(&database, backend) {
-            Ok(runner) => {
-                self.runner = Some(runner);
-                self.wired = false;
-            }
-            Err(error) => self
-                .toasts
-                .push(ui::error_text(self.locale, &error), Tone::Danger),
-        }
-        self.mode = Mode::Project(Box::new(workspace));
     }
 
     /// A run is active or a start is preparing one. When the store cannot say, it counts as
@@ -178,16 +166,7 @@ impl App {
         let (Some(runner), Mode::Project(ws)) = (&self.runner, &self.mode) else {
             return false;
         };
-        runner.starting() || ws.store.active_run().map_or(true, |run| run.is_some())
-    }
-
-    /// What happens on every pass, drawn or not: the runner's notices and the window's close
-    /// request. eframe calls it also while the window is minimized or hidden, when no screen
-    /// is drawn, so a run is never cut off by a close nobody was asked about.
-    pub fn logic(&mut self, ctx: &egui::Context) {
-        self.wire(ctx);
-        self.tick(ctx);
-        self.close_request(ctx);
+        runner.admitting() || ws.store.active_run().map_or(true, |run| run.is_some())
     }
 
     /// Has the runner repaint the window when it has something to say, so the result of a
@@ -201,13 +180,27 @@ impl App {
     }
 
     /// Takes what the runner reports: refresh the screens, and say what went wrong.
-    fn tick(&mut self, ctx: &egui::Context) {
+    fn tick(&mut self, ctx: &egui::Context, locale: Locale, toasts: &mut Toasts) {
+        self.wire(ctx);
+        if let Mode::Project(ws) = &self.mode {
+            ui::providers::tick(
+                &mut self.screens.providers,
+                ctx,
+                &mut Ctx {
+                    ws,
+                    locale,
+                    toasts,
+                    root: &self.root,
+                    runner: self.runner.as_ref(),
+                },
+            );
+        }
         let Some(runner) = &self.runner else {
             return;
         };
         // A start's notice can still be on its way when its flag clears: the waker repaints
         // when it arrives, so it is taken on the next pass.
-        let starting = runner.starting();
+        let admitting = runner.admitting();
         let mut changed = false;
         for notice in runner.notices() {
             changed = true;
@@ -217,20 +210,287 @@ impl App {
                     self.screens.tasks.refresh();
                 }
                 Notice::Failed(error) => {
-                    let text = ui::error_text(self.locale, &error);
-                    self.toasts.push(text, Tone::Danger);
+                    let text = ui::error_text(locale, &error);
+                    toasts.push(format!("{} · {text}", self.name()), Tone::Danger);
                     self.screens.runs.problem(error.code());
                     self.screens.runs.refused();
                 }
             }
         }
-        if starting || changed {
+        if self.admitting != admitting || changed {
             self.live = self.run_in_progress();
         }
-        if starting {
+        self.admitting = admitting;
+        if admitting {
             ctx.request_repaint_after(STARTING_REPAINT);
         } else if self.live {
             ctx.request_repaint_after(LIVE_REPAINT);
+        }
+    }
+
+    fn tabs(&mut self, ui: &mut egui::Ui, expanded: bool, locale: Locale) -> bool {
+        use theme::icon;
+        let text = |key| locale.text(key);
+        let (tasks, runs) = (text("nav.tasks"), text("runs.title"));
+        let live = self.live;
+        let running = locale.text("runs.status.running");
+        let mut selected_tab = false;
+        let mut go = |ui: &mut egui::Ui, tab, settings_tab, icon, label: &str, live| {
+            let selected =
+                self.tab == tab && (tab != Tab::Settings || self.settings_tab == settings_tab);
+            // The rail has no room for the dot's meaning, so it joins the label that is read
+            // aloud and shown on hover.
+            let label = if live && !expanded {
+                format!("{label}: {running}")
+            } else {
+                label.to_owned()
+            };
+            if theme::nav_item(ui, icon, &label, selected, live, !expanded).clicked() {
+                selected_tab = true;
+                self.tab = tab;
+                self.settings_tab = settings_tab;
+            }
+        };
+        go(
+            ui,
+            Tab::Tasks,
+            SettingsTab::Agents,
+            icon::CHECK_CIRCLE,
+            tasks,
+            false,
+        );
+        go(ui, Tab::Runs, SettingsTab::Agents, icon::PLAY, runs, live);
+        ui.add_space(18.0);
+        if expanded {
+            ui.label(theme::muted(ui, locale.text("nav.settings")).small());
+            ui.add_space(4.0);
+        } else {
+            // The caption is gone, and its room stays so the items do not jump.
+            ui.add_space(ui.text_style_height(&egui::TextStyle::Small) + 4.0);
+        }
+        for (tab, key, glyph) in [
+            (SettingsTab::Agents, "settings.agents", icon::ROBOT),
+            (
+                SettingsTab::Workflows,
+                "settings.workflows",
+                icon::ARROW_CLOCKWISE,
+            ),
+            (SettingsTab::Providers, "settings.providers", icon::PLUG),
+            (
+                SettingsTab::Policies,
+                "settings.policies",
+                icon::SHIELD_CHECK,
+            ),
+        ] {
+            go(ui, Tab::Settings, tab, glyph, locale.text(key), false);
+        }
+        selected_tab
+    }
+
+    fn stop(&mut self, ctx: &egui::Context) {
+        let Mode::Project(_) = self.mode else { return };
+        let Mode::Project(workspace) = std::mem::replace(&mut self.mode, Mode::Setup) else {
+            unreachable!()
+        };
+        let runner = self.runner.take();
+        if let Some(runner) = &runner {
+            runner.request_shutdown();
+        }
+        let ctx = ctx.clone();
+        self.mode = Mode::Closing(thread::spawn(move || {
+            drop(runner);
+            drop(workspace);
+            ctx.request_repaint();
+        }));
+    }
+}
+
+impl App {
+    pub fn launch(
+        requested: Option<PathBuf>,
+        locale: Locale,
+        registry: Registry,
+        backend: BackendFactory,
+    ) -> Self {
+        let desired = requested
+            .clone()
+            .or_else(|| registry.selected_project.clone());
+        let roots = requested.map_or_else(|| registry.open_projects.clone(), |root| vec![root]);
+        let mut app = Self::empty(locale, registry, backend);
+        for root in roots {
+            let root = project::canonical(&root).unwrap_or(root);
+            if app.entry(&root).is_none() {
+                app.add_entry(root);
+            }
+        }
+        let selected = desired
+            .map(|root| project::canonical(&root).unwrap_or(root))
+            .filter(|root| app.entry(root).is_some())
+            .or_else(|| app.projects.first().map(|entry| entry.root.clone()));
+        if let Some(root) = selected {
+            app.select(root);
+        }
+        app
+    }
+
+    fn empty(locale: Locale, registry: Registry, backend: BackendFactory) -> Self {
+        Self {
+            sidebar_open: !registry.sidebar_collapsed,
+            projects: Vec::new(),
+            selected: None,
+            backend,
+            locale,
+            registry,
+            toasts: Toasts::default(),
+            title: String::new(),
+            quit: Quit::Idle,
+            project_close: None,
+            picker: None,
+        }
+    }
+
+    #[cfg(test)]
+    fn new(
+        root: PathBuf,
+        workspace: Option<Workspace>,
+        locale: Locale,
+        registry: Registry,
+        backend: BackendFactory,
+    ) -> Self {
+        let mut app = Self::empty(locale, registry, backend);
+        app.projects.push(ProjectEntry::new(root.clone()));
+        if let Some(workspace) = workspace {
+            app.open(0, workspace);
+        }
+        app.select(root);
+        app
+    }
+
+    fn entry(&self, root: &Path) -> Option<&ProjectEntry> {
+        self.projects.iter().find(|entry| entry.root == root)
+    }
+
+    fn current(&self) -> Option<&ProjectEntry> {
+        self.entry(self.selected.as_ref()?)
+    }
+
+    fn select(&mut self, root: PathBuf) {
+        if let Some(entry) = self
+            .projects
+            .iter_mut()
+            .find(|entry| entry.root == root && !matches!(entry.mode, Mode::Closing(_)))
+            && self.selected.as_ref() != Some(&root)
+        {
+            entry.drawn = None;
+            entry.expanded = true;
+            self.selected = Some(root);
+            self.save_session();
+        }
+    }
+
+    fn save_session(&mut self) {
+        self.registry.open_projects = self
+            .projects
+            .iter()
+            .filter(|entry| !matches!(entry.mode, Mode::Closing(_)))
+            .map(|entry| entry.root.clone())
+            .collect();
+        self.registry.selected_project.clone_from(&self.selected);
+        self.registry.save();
+    }
+
+    fn add_entry(&mut self, root: PathBuf) {
+        self.projects.push(ProjectEntry::new(root));
+        self.load_entry(self.projects.len() - 1);
+    }
+
+    fn add_project(&mut self, root: PathBuf) {
+        if self.entry(&root).is_none() {
+            self.add_entry(root.clone());
+        }
+        self.select(root);
+    }
+
+    fn retry(&mut self, index: usize) {
+        let old = &self.projects[index].root;
+        if let Ok(root) = project::canonical(old)
+            && old != &root
+        {
+            if let Some(entry) = self.entry(&root) {
+                if !matches!(entry.mode, Mode::Closing(_)) {
+                    self.projects.remove(index);
+                    self.select(root);
+                }
+                return;
+            }
+            self.projects[index].root = root.clone();
+            self.selected = Some(root);
+        }
+        self.load_entry(index);
+        self.save_session();
+    }
+
+    fn load_entry(&mut self, index: usize) {
+        match project::open(&self.projects[index].root) {
+            Ok(workspace) => self.open(index, workspace),
+            Err(Error::NotInitialized) => self.projects[index].mode = Mode::Setup,
+            Err(error) => self.projects[index].mode = Mode::Unavailable(error),
+        }
+    }
+
+    fn open(&mut self, index: usize, workspace: Workspace) {
+        let entry = &mut self.projects[index];
+        if let Ok(now) = workspace.store.now() {
+            self.registry.touch(&workspace.info, &now);
+        }
+        match Runner::spawn(&project::db_path(&entry.root), (self.backend)(&entry.root)) {
+            Ok(runner) => entry.runner = Some(runner),
+            Err(error) => self
+                .toasts
+                .push(ui::error_text(self.locale, &error), Tone::Danger),
+        }
+        entry.mode = Mode::Project(Box::new(workspace));
+        entry.live = entry.run_in_progress();
+        entry.wired = false;
+    }
+
+    pub fn window_title(&self) -> String {
+        match self.current() {
+            Some(ProjectEntry {
+                mode: Mode::Project(ws),
+                ..
+            }) => self
+                .locale
+                .format("app.window_title", &[("name", &ws.info.name)]),
+            _ => "SAIO".into(),
+        }
+    }
+
+    fn run_in_progress(&self) -> bool {
+        self.projects.iter().any(ProjectEntry::run_in_progress)
+    }
+
+    /// Handles notices and close requests even when the window is hidden.
+    pub fn logic(&mut self, ctx: &egui::Context) {
+        self.projects
+            .retain(|entry| !matches!(&entry.mode, Mode::Closing(worker) if worker.is_finished()));
+        for entry in &mut self.projects {
+            entry.tick(ctx, self.locale, &mut self.toasts);
+        }
+        if self
+            .projects
+            .iter()
+            .any(|entry| matches!(entry.mode, Mode::Closing(_)))
+        {
+            ctx.request_repaint_after(STARTING_REPAINT);
+        }
+        self.close_request(ctx);
+        if let Some(root) = &self.project_close
+            && self
+                .entry(root)
+                .is_some_and(|entry| !entry.run_in_progress())
+        {
+            self.close_project(ctx, root.clone());
         }
     }
 
@@ -238,27 +498,23 @@ impl App {
     /// the question is open, or while the run is being stopped, is held back too.
     fn close_request(&mut self, ctx: &egui::Context) {
         let requested = ctx.input(|i| i.viewport().close_requested());
-        let hold = match self.quit {
-            Quit::Idle => requested && self.run_in_progress(),
-            Quit::Asking | Quit::Stopping => requested,
-            Quit::Leaving => false,
-        };
-        if hold {
+        if requested && self.quit != Quit::Leaving {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             if self.quit == Quit::Idle {
-                self.quit = Quit::Asking;
+                self.project_close = None;
+                self.picker = None;
+                if self.run_in_progress() {
+                    self.quit = Quit::Asking;
+                } else {
+                    self.leave(ctx);
+                }
             }
         }
         match self.quit {
             // It ended while the question was open: nothing is left to stop.
             Quit::Asking if !self.run_in_progress() => self.leave(ctx),
             // The runner is down: the window may close now.
-            Quit::Stopping
-                if self
-                    .stopped
-                    .as_ref()
-                    .is_some_and(|s| s.load(Ordering::SeqCst)) =>
-            {
+            Quit::Stopping if self.projects.is_empty() => {
                 self.quit = Quit::Leaving;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 ctx.request_repaint();
@@ -270,18 +526,37 @@ impl App {
     /// The question, or the wait while the run stops.
     fn close_dialog(&mut self, ctx: &egui::Context) {
         let (mut stay, mut stop) = (false, false);
+        let project = self
+            .project_close
+            .as_ref()
+            .and_then(|root| self.entry(root));
         let asking = match self.quit {
             Quit::Asking => true,
+            Quit::Idle if project.is_some() => true,
             Quit::Stopping => false,
             Quit::Idle | Quit::Leaving => return,
         };
         let modal = egui::Modal::new(egui::Id::unique("quit-guard")).show(ctx, |ui| {
             ui.set_width(440.0);
-            theme::heading(ui, self.locale.text("runs.close.title"));
             if asking {
-                ui.label(self.locale.text("runs.close.body"));
+                let (title, body, action) = if let Some(entry) = project {
+                    (
+                        self.locale
+                            .format("nav.close_project_title", &[("name", &entry.name())]),
+                        "nav.close_project_body",
+                        "nav.stop_project",
+                    )
+                } else {
+                    (
+                        self.locale.text("nav.close_window_title").to_owned(),
+                        "nav.close_window_body",
+                        "nav.stop_window",
+                    )
+                };
+                theme::heading(ui, &title);
+                ui.label(self.locale.text(body));
                 theme::dialog_actions(ui, |ui| {
-                    let quit = theme::danger_button(ui, self.locale.text("runs.close.quit"));
+                    let quit = theme::danger_button(ui, self.locale.text(action));
                     stop = ui.add(quit).clicked();
                     stay = ui
                         .add(theme::secondary_button(self.locale.text("runs.close.stay")))
@@ -290,7 +565,7 @@ impl App {
             } else {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label(self.locale.text("runs.close.stopping"));
+                    ui.label(self.locale.text("nav.window_closing"));
                 });
             }
         });
@@ -302,6 +577,12 @@ impl App {
     }
 
     fn answer(&mut self, ctx: &egui::Context, answer: Answer) {
+        if let Some(root) = self.project_close.take() {
+            if answer == Answer::Stop {
+                self.close_project(ctx, root);
+            }
+            return;
+        }
         match answer {
             Answer::Stay => self.quit = Quit::Idle,
             Answer::Stop => self.leave(ctx),
@@ -312,17 +593,46 @@ impl App {
     /// on Git, so it happens on its own thread while the window shows that it is stopping,
     /// and the window closes when it is done.
     fn leave(&mut self, ctx: &egui::Context) {
-        let runner = self.runner.take();
-        self.live = false;
+        self.save_session();
         self.quit = Quit::Stopping;
-        let done = Arc::new(AtomicBool::new(false));
-        self.stopped = Some(done.clone());
-        let ctx = ctx.clone();
-        std::thread::spawn(move || {
-            drop(runner);
-            done.store(true, Ordering::SeqCst);
-            ctx.request_repaint();
-        });
+        for entry in &mut self.projects {
+            entry.stop(ctx);
+        }
+        self.projects
+            .retain(|entry| matches!(entry.mode, Mode::Closing(_)));
+    }
+
+    fn request_project_close(&mut self, ctx: &egui::Context, root: PathBuf) {
+        if self.entry(&root).is_some_and(ProjectEntry::run_in_progress) {
+            self.project_close = Some(root);
+        } else {
+            self.close_project(ctx, root);
+        }
+    }
+
+    fn close_project(&mut self, ctx: &egui::Context, root: PathBuf) {
+        self.project_close = None;
+        if let Some(index) = self.projects.iter().position(|entry| entry.root == root) {
+            match self.projects[index].mode {
+                Mode::Project(_) => self.projects[index].stop(ctx),
+                Mode::Closing(_) => return,
+                _ => {
+                    self.projects.remove(index);
+                }
+            }
+        }
+        if self.selected.as_ref() == Some(&root) {
+            self.selected = None;
+            if let Some(entry) = self
+                .projects
+                .iter()
+                .find(|entry| !matches!(entry.mode, Mode::Closing(_)))
+            {
+                self.select(entry.root.clone());
+                return;
+            }
+        }
+        self.save_session();
     }
 
     /// Switches the language and remembers the choice.
@@ -379,23 +689,8 @@ impl App {
         }
     }
 
-    /// Before a project is open there is nothing to navigate: the name of the app, and the
-    /// language.
-    fn setup_bar(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.label(theme::semibold("SAIO", 18.0));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.set_width(180.0);
-                self.language_menu(ui);
-            });
-        });
-    }
-
-    /// The project, its screens and the language, down the left edge. `expanded` is the open
-    /// sidebar, else the icon rail. Returns whether the operator asked to fold or open it.
     fn sidebar(&mut self, ui: &mut egui::Ui, expanded: bool) -> bool {
         use theme::icon;
-        let p = theme::palette(ui);
         let (toggle_icon, toggle_label) = if expanded {
             (icon::CARET_DOUBLE_LEFT, self.locale.text("nav.collapse"))
         } else {
@@ -411,77 +706,175 @@ impl App {
                 .inner
                 .clicked()
         };
-        if let (true, Mode::Project(ws)) = (expanded, &self.mode) {
-            ui.add(egui::Label::new(theme::semibold(&ws.info.name, 18.0)).truncate());
-            ui.add(
-                egui::Label::new(RichText::new(&ws.info.path).small().color(p.muted)).truncate(),
-            )
-            .on_hover_text(&ws.info.path);
-        }
-        ui.add_space(20.0);
-        ui.spacing_mut().item_spacing.y = 2.0;
-        let text = |key| self.locale.text(key);
-        let (tasks, runs) = (text("nav.tasks"), text("runs.title"));
-        let live = self.live;
-        let running = self.locale.text("runs.status.running");
-        let mut go = |ui: &mut egui::Ui, tab, settings_tab, icon, label: &str, live| {
-            let selected =
-                self.tab == tab && (tab != Tab::Settings || self.settings_tab == settings_tab);
-            // The rail has no room for the dot's meaning, so it joins the label that is read
-            // aloud and shown on hover.
-            let label = if live && !expanded {
-                format!("{label}: {running}")
-            } else {
-                label.to_owned()
-            };
-            if theme::nav_item(ui, icon, &label, selected, live, !expanded).clicked() {
-                self.tab = tab;
-                self.settings_tab = settings_tab;
-            }
+        egui::Panel::bottom("nav-language")
+            .resizable(false)
+            .exact_size(36.0)
+            .frame(egui::Frame::NONE)
+            .show(ui, |ui| {
+                if expanded {
+                    self.language_menu(ui);
+                } else {
+                    ui.vertical_centered(|ui| self.language_button(ui));
+                }
+            });
+        let add = self.locale.text("nav.add_project");
+        let add_clicked = if expanded {
+            ui.button(theme::labeled(icon::PLUS, add)).clicked()
+        } else {
+            ui.vertical_centered(|ui| theme::icon_button(ui, icon::PLUS, add, true))
+                .inner
+                .clicked()
         };
-        go(
-            ui,
-            Tab::Tasks,
-            SettingsTab::Agents,
-            icon::CHECK_CIRCLE,
-            tasks,
-            false,
-        );
-        go(ui, Tab::Runs, SettingsTab::Agents, icon::PLAY, runs, live);
-        ui.add_space(18.0);
-        if expanded {
-            ui.label(theme::muted(ui, self.locale.text("nav.settings")).small());
-            ui.add_space(4.0);
-        } else {
-            // The caption is gone, and its room stays so the items do not jump.
-            ui.add_space(ui.text_style_height(&egui::TextStyle::Small) + 4.0);
+        if add_clicked {
+            let start = self
+                .selected
+                .clone()
+                .or_else(|| std::env::current_dir().ok());
+            self.picker = Some(FolderPicker::new(
+                start.unwrap_or_else(|| PathBuf::from(".")),
+            ));
         }
-        for (tab, key, glyph) in [
-            (SettingsTab::Agents, "settings.agents", icon::ROBOT),
-            (
-                SettingsTab::Workflows,
-                "settings.workflows",
-                icon::ARROW_CLOCKWISE,
-            ),
-            (SettingsTab::Providers, "settings.providers", icon::PLUG),
-            (
-                SettingsTab::Policies,
-                "settings.policies",
-                icon::SHIELD_CHECK,
-            ),
-        ] {
-            go(ui, Tab::Settings, tab, glyph, self.locale.text(key), false);
-        }
+        ui.add_space(10.0);
         if expanded {
-            ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-                self.language_menu(ui);
-            });
+            self.project_list(ui);
         } else {
-            ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
-                self.language_button(ui);
-            });
+            self.project_rail(ui);
         }
         toggled
+    }
+
+    fn project_list(&mut self, ui: &mut egui::Ui) {
+        use theme::icon;
+        let locale = self.locale;
+        let mut select = None;
+        let mut close = None;
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            for entry in &mut self.projects {
+                let selected = self.selected.as_ref() == Some(&entry.root);
+                let closing = matches!(entry.mode, Mode::Closing(_));
+                ui.push_id(entry.root.clone(), |ui| {
+                    let name = entry.name();
+                    ui.horizontal(|ui| {
+                        if matches!(entry.mode, Mode::Project(_)) {
+                            let (glyph, key) = if entry.expanded {
+                                (icon::ARROW_DOWN, "nav.collapse")
+                            } else {
+                                (icon::CARET_DOUBLE_RIGHT, "nav.expand")
+                            };
+                            if theme::icon_button(ui, glyph, locale.text(key), true).clicked() {
+                                entry.expanded = !entry.expanded;
+                            }
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if theme::icon_button(
+                                ui,
+                                icon::X,
+                                locale.text("nav.close_project"),
+                                !closing,
+                            )
+                            .clicked()
+                            {
+                                close = Some(entry.root.clone());
+                            }
+                            if ui
+                                .add_enabled(
+                                    !closing,
+                                    egui::Button::selectable(selected, &name).truncate(),
+                                )
+                                .on_hover_text(entry.root.display().to_string())
+                                .clicked()
+                            {
+                                select = Some(entry.root.clone());
+                            }
+                        });
+                    });
+                    if let Some(status) = entry.status(locale) {
+                        ui.label(theme::muted(ui, status).small());
+                    }
+                    if entry.expanded
+                        && matches!(entry.mode, Mode::Project(_))
+                        && entry.tabs(ui, true, locale)
+                    {
+                        select = Some(entry.root.clone());
+                    }
+                });
+                ui.add_space(8.0);
+            }
+        });
+        if let Some(root) = select {
+            self.select(root);
+        }
+        if let Some(root) = close {
+            self.request_project_close(ui.ctx(), root);
+        }
+    }
+
+    fn project_rail(&mut self, ui: &mut egui::Ui) {
+        let locale = self.locale;
+        let mut select = None;
+        let mut close = None;
+        ui.vertical_centered(|ui| {
+            let label = locale.text("nav.projects");
+            let caption = self.current().map(|entry| entry.name()).unwrap_or_default();
+            let glyph = caption
+                .chars()
+                .next()
+                .map_or("…".to_owned(), |letter| letter.to_string());
+            let button =
+                egui::Button::new(RichText::new(glyph).size(17.0)).min_size(egui::vec2(32.0, 32.0));
+            let (response, menu) = egui::menu::MenuButton::from_button(button).ui(ui, |ui| {
+                for entry in &self.projects {
+                    let name = entry.name();
+                    let enabled = !matches!(entry.mode, Mode::Closing(_));
+                    let selected = self.selected.as_ref() == Some(&entry.root);
+                    ui.push_id(&entry.root, |ui| {
+                        ui.horizontal(|ui| {
+                            let name = match entry.status(locale) {
+                                Some(status) => format!("{name} · {status}"),
+                                None => name,
+                            };
+                            if ui
+                                .add_enabled(enabled, egui::Button::selectable(selected, name))
+                                .clicked()
+                            {
+                                select = Some(entry.root.clone());
+                                ui.close();
+                            }
+                            if theme::icon_button(
+                                ui,
+                                theme::icon::X,
+                                locale.text("nav.close_project"),
+                                enabled,
+                            )
+                            .clicked()
+                            {
+                                close = Some(entry.root.clone());
+                                ui.close();
+                            }
+                        });
+                    });
+                }
+                if self.projects.is_empty() {
+                    ui.label(locale.text("nav.empty_projects"));
+                }
+            });
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+            if menu.is_none() {
+                response.on_hover_text(label);
+            }
+        });
+        if let Some(root) = select {
+            self.select(root);
+        }
+        if let Some(root) = close {
+            self.request_project_close(ui.ctx(), root);
+        }
+        if let Some(root) = &self.selected
+            && let Some(entry) = self.projects.iter_mut().find(|entry| &entry.root == root)
+            && matches!(entry.mode, Mode::Project(_))
+        {
+            entry.tabs(ui, false, locale);
+        }
     }
 
     /// Keeps the sidebar layout across runs: folded or open when that changes, and the width
@@ -508,60 +901,82 @@ impl App {
     }
 
     fn body(&mut self, ui: &mut egui::Ui) {
-        if matches!(self.mode, Mode::Setup) {
-            let created = ui::setup::show(
-                &mut self.setup,
-                ui,
-                self.locale,
-                &self.root,
-                &self.registry,
-                &mut self.toasts,
-            );
-            if let Some(workspace) = created {
-                self.open(workspace);
-            }
+        let Some(index) = self
+            .projects
+            .iter()
+            .position(|entry| Some(&entry.root) == self.selected.as_ref())
+        else {
+            ui.label(self.locale.text("nav.empty_projects"));
             return;
+        };
+        let entry = &mut self.projects[index];
+        match &entry.mode {
+            Mode::Setup => {
+                let created = ui::setup::show(
+                    &mut entry.setup,
+                    ui,
+                    self.locale,
+                    &entry.root,
+                    &self.registry,
+                    &mut self.toasts,
+                );
+                if let Some(workspace) = created {
+                    self.open(index, workspace);
+                    self.save_session();
+                }
+                return;
+            }
+            Mode::Unavailable(error) => {
+                let name = entry.name();
+                theme::heading(ui, &name);
+                ui.label(entry.root.display().to_string());
+                theme::notice(ui, Tone::Danger, &ui::error_text(self.locale, error));
+                if ui.button(self.locale.text("nav.retry_project")).clicked() {
+                    self.retry(index);
+                }
+                return;
+            }
+            Mode::Closing(_) => return,
+            Mode::Project(_) => {}
         }
-        if self.drawn != Some(self.tab) {
+        if entry.drawn != Some(entry.tab) {
             // What the Runs screen lists (tasks, workflows and what they need) may have changed
             // under the other tabs, so entering it reads again.
-            if self.tab == Tab::Runs {
-                self.screens.runs.entered();
+            if entry.tab == Tab::Runs {
+                entry.screens.runs.entered();
             }
-            self.drawn = Some(self.tab);
+            entry.drawn = Some(entry.tab);
         }
-        let Mode::Project(ws) = &self.mode else {
+        let Mode::Project(ws) = &entry.mode else {
             return;
         };
         let mut cx = Ctx {
             ws,
             locale: self.locale,
             toasts: &mut self.toasts,
-            root: &self.root,
-            runner: self.runner.as_ref(),
+            root: &entry.root,
+            runner: entry.runner.as_ref(),
         };
-        let egui_ctx = ui.ctx().clone();
-        ui::providers::tick(&mut self.screens.providers, &egui_ctx, &mut cx);
-        match (self.tab, self.settings_tab) {
+        match (entry.tab, entry.settings_tab) {
             (Tab::Tasks, _) => {
-                ui::tasks::show(&mut self.screens.tasks, ui, &mut cx);
-                if std::mem::take(&mut self.screens.tasks.go_to_runs) {
-                    self.screens.runs.follow_next();
-                    self.tab = Tab::Runs;
+                ui::tasks::show(&mut entry.screens.tasks, ui, &mut cx);
+                if std::mem::take(&mut entry.screens.tasks.go_to_runs) {
+                    entry.screens.runs.follow_next();
+                    entry.tab = Tab::Runs;
                 }
             }
-            (Tab::Runs, _) => ui::runs::show(&mut self.screens.runs, ui, &mut cx),
+            (Tab::Runs, _) => ui::runs::show(&mut entry.screens.runs, ui, &mut cx),
             (Tab::Settings, SettingsTab::Agents) => {
-                ui::agents::show(&mut self.screens.agents, ui, &mut cx)
+                ui::agents::show(&mut entry.screens.agents, ui, &mut cx)
             }
             (Tab::Settings, SettingsTab::Workflows) => {
-                ui::workflows::show(&mut self.screens.workflows, ui, &mut cx)
+                ui::workflows::show(&mut entry.screens.workflows, ui, &mut cx)
             }
             (Tab::Settings, SettingsTab::Providers) => {
-                ui::providers::show(&mut self.screens.providers, ui, &mut cx)
+                ui::providers::show(&mut entry.screens.providers, ui, &mut cx)
             }
             (Tab::Settings, SettingsTab::Policies) => {
-                ui::policies::show(&mut self.screens.policies, ui, &mut cx)
+                ui::policies::show(&mut entry.screens.policies, ui, &mut cx)
             }
         }
     }
@@ -581,14 +996,11 @@ impl App {
             self.title = title;
         }
         let p = theme::palette(ui);
-        if matches!(self.mode, Mode::Setup) {
-            egui::Panel::top("header")
-                .frame(
-                    egui::Frame::side_top_panel(ui.style())
-                        .inner_margin(egui::Margin::symmetric(24, 14)),
-                )
-                .show(ui, |ui| self.setup_bar(ui));
-        } else {
+        if matches!(self.quit, Quit::Stopping | Quit::Leaving) {
+            self.close_dialog(ui.ctx());
+            return;
+        }
+        {
             let frame = egui::Frame::new()
                 .fill(p.sidebar)
                 .inner_margin(egui::Margin::symmetric(14, 20));
@@ -622,7 +1034,20 @@ impl App {
                 egui::Frame::central_panel(ui.style())
                     .inner_margin(egui::Margin::symmetric(24, 20)),
             )
-            .show(ui, |ui| self.body(ui));
+            .show(ui, |ui| {
+                let project = self.selected.clone();
+                ui.push_id(project, |ui| self.body(ui));
+            });
+        if let Some(action) = self
+            .picker
+            .as_mut()
+            .and_then(|picker| picker.show(ui.ctx(), self.locale))
+        {
+            self.picker = None;
+            if let folder_picker::Action::Select(root) = action {
+                self.add_project(root);
+            }
+        }
         self.close_dialog(ui.ctx());
         self.toasts.show(ui.ctx());
     }
@@ -705,14 +1130,220 @@ mod tests {
     }
 
     fn store(app: &App) -> &crate::store::Store {
-        match &app.mode {
-            Mode::Project(ws) => &ws.store,
-            Mode::Setup => panic!("no project is open"),
-        }
+        let Mode::Project(ws) = &app.current().unwrap().mode else {
+            panic!("no project is open");
+        };
+        &ws.store
     }
 
     fn first_run(app: &App) -> Option<Run> {
         store(app).runs().unwrap().into_iter().next()
+    }
+
+    #[test]
+    fn restores_the_saved_list_and_selection_but_an_explicit_path_opens_alone() {
+        let fake = Scripted::shared();
+        let config = Scratch::new("session-registry");
+        let file = config.0.join("recent.json");
+        let first = Scratch::new("session-first");
+        let second = Scratch::new("session-second");
+        let a = project::canonical(&first.0).unwrap();
+        let b = project::canonical(&second.0).unwrap();
+        std::fs::write(&file, r#"{"projects":[],"locale":"es"}"#).unwrap();
+        let mut app = App::launch(
+            None,
+            Locale::Spanish,
+            Registry::load_from(&file).saving_to(file.clone()),
+            factory(&fake),
+        );
+        assert!(app.projects.is_empty());
+        let ctx = context();
+        run_frames(&mut app, &ctx, 2);
+        app.add_project(a.clone());
+        app.add_project(b.clone());
+        app.add_project(a.clone());
+        assert_eq!(app.projects.len(), 2);
+        app.leave(&ctx);
+        let saved = Registry::load_from(&file);
+        assert_eq!(saved.open_projects, [a.clone(), b.clone()]);
+        assert_eq!(saved.selected_project.as_ref(), Some(&a));
+
+        let restored = App::launch(None, Locale::Spanish, saved.clone(), factory(&fake));
+        assert_eq!(restored.selected, Some(a));
+        assert_eq!(restored.projects.len(), 2);
+        let explicit = App::launch(Some(b.clone()), Locale::Spanish, saved, factory(&fake));
+        assert_eq!(explicit.selected, Some(b));
+        assert_eq!(explicit.projects.len(), 1);
+    }
+
+    #[test]
+    fn a_locked_entry_starts_no_runner_and_can_be_retried() {
+        let fake = Scripted::shared();
+        let seed = seeded("lock-retry", flow_nodes);
+        let root = project::canonical(&seed.dir.0).unwrap();
+        let mut app = App::launch(
+            Some(root.clone()),
+            Locale::English,
+            Registry::default(),
+            factory(&fake),
+        );
+        let locked = app.entry(&root).unwrap();
+        assert!(matches!(locked.mode, Mode::Unavailable(Error::Locked)));
+        assert!(locked.runner.is_none());
+        let ctx = context();
+        run_frames(&mut app, &ctx, 2);
+        drop(seed.ws);
+        app.retry(0);
+        assert!(app.entry(&root).unwrap().runner.is_some());
+        assert_eq!(app.registry.projects.len(), 1);
+        app.request_project_close(&ctx, root.clone());
+        until(&mut app, &ctx, "the lock to be released", |app| {
+            app.entry(&root).is_none()
+        });
+        assert!(app.registry.open_projects.is_empty());
+        assert_eq!(
+            app.registry.projects.len(),
+            1,
+            "the project is still offered for copy-from"
+        );
+        assert!(project::open(&root).is_ok());
+    }
+
+    #[test]
+    fn the_sidebar_keeps_project_actions_visible_above_the_language_menu() {
+        fn visible_y(shapes: &[egui::epaint::ClippedShape], label: &str) -> Option<f32> {
+            fn text_position(shape: &egui::Shape, clip: egui::Rect, label: &str) -> Option<f32> {
+                match shape {
+                    egui::Shape::Vec(shapes) => shapes
+                        .iter()
+                        .find_map(|shape| text_position(shape, clip, label)),
+                    egui::Shape::Text(text)
+                        if text.galley.text().contains(label) && clip.contains(text.pos) =>
+                    {
+                        Some(text.pos.y)
+                    }
+                    _ => None,
+                }
+            }
+            shapes
+                .iter()
+                .find_map(|shape| text_position(&shape.shape, shape.clip_rect, label))
+        }
+        let fake = Scripted::shared();
+        let (_dir, mut app, ..) = app_on("sidebar-actions", &fake);
+        let ctx = context();
+        run_frames(&mut app, &ctx, 3);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 520.0),
+            )),
+            ..Default::default()
+        };
+        let output = ctx.run_ui(input, |ui| app.frame(ui));
+        let add = visible_y(&output.shapes, "Add project").expect("Add project is visible");
+        let tasks = visible_y(&output.shapes, "Tasks").expect("Tasks is visible");
+        let language = visible_y(&output.shapes, "English").expect("Language menu is visible");
+        assert!(add < tasks && tasks < language);
+    }
+
+    #[test]
+    fn runs_continue_in_both_projects_and_window_close_checks_the_background_project() {
+        let left = Scripted::shared();
+        let right = Scripted::shared();
+        let (_dir, mut app, left_task, left_flow) = app_on("parallel-left", &left);
+        let a = app.selected.clone().unwrap();
+        let seed = seeded("parallel-right", flow_nodes);
+        let b = project::canonical(&seed.dir.0).unwrap();
+        drop(seed.ws);
+        let backend_a = left.clone();
+        let backend_b = right.clone();
+        let root_a = a.clone();
+        app.backend = Box::new(move |root| {
+            if root == root_a {
+                backend_a.clone()
+            } else {
+                backend_b.clone()
+            }
+        });
+        app.add_project(b.clone());
+        for fake in [&left, &right] {
+            fake.hold_agent.store(true, Ordering::SeqCst);
+        }
+        app.entry(&a)
+            .unwrap()
+            .runner
+            .as_ref()
+            .unwrap()
+            .start(&left_task, &left_flow)
+            .unwrap();
+        app.entry(&b)
+            .unwrap()
+            .runner
+            .as_ref()
+            .unwrap()
+            .start(&seed.task, &seed.flow)
+            .unwrap();
+        let ctx = context();
+        until(&mut app, &ctx, "both projects to have a live run", |app| {
+            app.projects.iter().all(|entry| entry.live)
+        });
+        wait("both agents to launch", || {
+            !left.launched.lock().unwrap().is_empty() && !right.launched.lock().unwrap().is_empty()
+        });
+        app.request_project_close(&ctx, b.clone());
+        assert_eq!(app.project_close.as_ref(), Some(&b));
+        app.answer(&ctx, Answer::Stop);
+        until(
+            &mut app,
+            &ctx,
+            "only the background run to stay live",
+            |app| app.entry(&b).is_none(),
+        );
+        assert!(app.entry(&a).unwrap().run_in_progress());
+        // A setup selection has no runner, but closing the window still asks about A.
+        let setup = Scratch::new("parallel-setup");
+        app.add_project(project::canonical(&setup.0).unwrap());
+        assert!(matches!(app.current().unwrap().mode, Mode::Setup));
+        assert!(hidden_pass(&mut app, &ctx, true).contains(&egui::ViewportCommand::CancelClose));
+        assert_eq!(app.quit, Quit::Asking);
+    }
+
+    #[test]
+    fn project_close_holds_the_lock_while_a_run_is_preparing() {
+        let fake = Scripted::shared();
+        let (_dir, mut app, task, flow) = app_on("prepare-lock", &fake);
+        let root = app.selected.clone().unwrap();
+        let ctx = context();
+        fake.git.hold.store(true, Ordering::SeqCst);
+        app.current()
+            .unwrap()
+            .runner
+            .as_ref()
+            .unwrap()
+            .start(&task, &flow)
+            .unwrap();
+        wait("Git to begin preparation", || {
+            fake.git.entered.load(Ordering::SeqCst)
+        });
+        app.request_project_close(&ctx, root.clone());
+        assert_eq!(app.project_close.as_ref(), Some(&root));
+        app.answer(&ctx, Answer::Stop);
+        let other = Scratch::new("preparing-neighbor");
+        app.add_project(project::canonical(&other.0).unwrap());
+        run_frames(&mut app, &ctx, 2);
+        assert!(matches!(app.current().unwrap().mode, Mode::Setup));
+        assert!(matches!(project::open(&root), Err(Error::Locked)));
+        fake.git.hold.store(false, Ordering::SeqCst);
+        until(&mut app, &ctx, "the project shutdown to finish", |app| {
+            app.entry(&root).is_none()
+        });
+        let workspace = project::open(&root).unwrap();
+        assert_eq!(
+            workspace.store.runs().unwrap()[0].status,
+            RunStatus::Interrupted
+        );
+        assert!(fake.launched.lock().unwrap().is_empty());
     }
 
     /// An app on a seeded project (a task, and a flow of an agent, a gate and an agent)
@@ -745,17 +1376,22 @@ mod tests {
     }
 
     fn act(app: &mut App, act: ui::runs::Act) {
-        let Mode::Project(ws) = &app.mode else {
+        let entry = app
+            .projects
+            .iter_mut()
+            .find(|entry| Some(&entry.root) == app.selected.as_ref())
+            .unwrap();
+        let Mode::Project(ws) = &entry.mode else {
             panic!("no project is open");
         };
         let mut cx = Ctx {
             ws,
             locale: app.locale,
             toasts: &mut app.toasts,
-            root: &app.root,
-            runner: app.runner.as_ref(),
+            root: &entry.root,
+            runner: entry.runner.as_ref(),
         };
-        ui::runs::apply(&mut app.screens.runs, &mut cx, act);
+        ui::runs::apply(&mut entry.screens.runs, &mut cx, act);
     }
 
     /// Every screen draws in every language and both themes without panicking.
@@ -784,7 +1420,7 @@ mod tests {
                     (Tab::Settings, SettingsTab::Providers),
                     (Tab::Settings, SettingsTab::Policies),
                 ] {
-                    (app.tab, app.settings_tab) = (tab, settings_tab);
+                    (app.projects[0].tab, app.projects[0].settings_tab) = (tab, settings_tab);
                     // An animated swap of the sidebar takes more than one frame.
                     for open in [true, false] {
                         app.sidebar_open = open;
@@ -951,7 +1587,7 @@ mod tests {
             factory(&fake),
         );
         assert_eq!(app.window_title(), "SAIO");
-        assert!(app.runner.is_none());
+        assert!(app.projects[0].runner.is_none());
         let ctx = context();
         run_frames(&mut app, &ctx, 2);
 
@@ -965,10 +1601,14 @@ mod tests {
             },
         )
         .unwrap();
-        app.open(workspace);
+        app.open(0, workspace);
+        app.save_session();
         assert_eq!(app.window_title(), "Demo · SAIO");
         assert_eq!(app.registry.projects[0].name, "Demo");
-        assert!(app.runner.is_some(), "creating a project builds its runner");
+        assert!(
+            app.projects[0].runner.is_some(),
+            "creating a project builds its runner"
+        );
     }
 
     /// From the Runs screen's own state to a finished run, on a fake backend.
@@ -977,7 +1617,7 @@ mod tests {
         let fake = Scripted::shared();
         let (_dir, mut app, task, _flow) = app_on("flow", &fake);
         let ctx = context();
-        app.tab = Tab::Runs;
+        app.projects[0].tab = Tab::Runs;
         // The first frame fills the start form with the first task and workflow.
         run_frames(&mut app, &ctx, 2);
         act(&mut app, ui::runs::Act::Start);
@@ -1007,7 +1647,9 @@ mod tests {
         });
         assert_eq!(fake.launched.lock().unwrap().as_slice(), ["a", "b"]);
         // The runner reported the end, so nothing is left live.
-        until(&mut app, &ctx, "the app to see the end", |app| !app.live);
+        until(&mut app, &ctx, "the app to see the end", |app| {
+            !app.projects[0].live
+        });
         assert!(app.toasts.is_empty());
         assert_eq!(store(&app).tasks().unwrap()[0].id, task);
     }
@@ -1018,13 +1660,13 @@ mod tests {
         *fake.git.repo.lock().unwrap() = Err("not_a_git_repo");
         let (_dir, mut app, ..) = app_on("refused", &fake);
         let ctx = context();
-        app.tab = Tab::Runs;
+        app.projects[0].tab = Tab::Runs;
         run_frames(&mut app, &ctx, 2);
         act(&mut app, ui::runs::Act::Start);
         until(&mut app, &ctx, "the refusal", |app| !app.toasts.is_empty());
         assert!(store(&app).runs().unwrap().is_empty());
         // The refusal stays on the screen after the toast is gone.
-        assert!(app.screens.runs.has_problem("not_a_git_repo"));
+        assert!(app.projects[0].screens.runs.has_problem("not_a_git_repo"));
     }
 
     /// The owner's rule: Git can take a minute, and the window must not wait for it.
@@ -1034,7 +1676,7 @@ mod tests {
         fake.git.hold.store(true, Ordering::SeqCst);
         let (_dir, mut app, ..) = app_on("nonblocking", &fake);
         let ctx = context();
-        app.tab = Tab::Runs;
+        app.projects[0].tab = Tab::Runs;
         run_frames(&mut app, &ctx, 2);
 
         // Git is held, so a start that waited for it would never come back here.
@@ -1050,7 +1692,7 @@ mod tests {
         // A second start while one prepares is refused, and nothing else happens.
         act(&mut app, ui::runs::Act::Start);
         assert!(!app.toasts.is_empty());
-        assert!(app.screens.runs.has_problem("run_active"));
+        assert!(app.projects[0].screens.runs.has_problem("run_active"));
 
         fake.git.hold.store(false, Ordering::SeqCst);
         until(&mut app, &ctx, "the run to wait at its gate", |app| {
@@ -1062,27 +1704,32 @@ mod tests {
     }
 
     fn app_runner_starting(app: &App) -> bool {
-        app.runner.as_ref().is_some_and(|r| r.starting())
+        app.projects[0]
+            .runner
+            .as_ref()
+            .is_some_and(|r| r.starting())
     }
 
-    /// Without an active run the window closes at once.
     #[test]
-    fn closing_without_a_run_is_not_held_back() {
+    fn closing_without_a_run_skips_confirmation() {
         let fake = Scripted::shared();
         let (_dir, mut app, ..) = app_on("close-idle", &fake);
         let ctx = context();
         let commands = frame(&mut app, &ctx, true);
-        assert!(!commands.contains(&egui::ViewportCommand::CancelClose));
-        assert_eq!(app.quit, Quit::Idle);
+        assert!(commands.contains(&egui::ViewportCommand::CancelClose));
+        assert_eq!(app.quit, Quit::Stopping);
+        until(&mut app, &ctx, "idle shutdown", |app| {
+            app.quit == Quit::Leaving
+        });
     }
 
     #[test]
     fn closing_with_a_run_asks_and_stopping_interrupts_it() {
         let fake = Scripted::shared();
         fake.hold_agent.store(true, Ordering::SeqCst);
-        let (_dir, mut app, ..) = app_on("close-active", &fake);
+        let (dir, mut app, ..) = app_on("close-active", &fake);
         let ctx = context();
-        app.tab = Tab::Runs;
+        app.projects[0].tab = Tab::Runs;
         run_frames(&mut app, &ctx, 2);
         act(&mut app, ui::runs::Act::Start);
         until(&mut app, &ctx, "the agent to be running", |_| {
@@ -1105,7 +1752,7 @@ mod tests {
         // Staying keeps everything as it was, and a new close asks again.
         app.answer(&ctx, Answer::Stay);
         assert_eq!(app.quit, Quit::Idle);
-        assert!(app.runner.is_some());
+        assert!(app.projects[0].runner.is_some());
         assert_eq!(first_run(&app).unwrap().status, RunStatus::Running);
         let commands = frame(&mut app, &ctx, true);
         assert!(commands.contains(&egui::ViewportCommand::CancelClose));
@@ -1114,16 +1761,18 @@ mod tests {
         // Stopping stops the agents, interrupts the run and lets the window close.
         app.answer(&ctx, Answer::Stop);
         assert_eq!(app.quit, Quit::Stopping);
-        assert!(app.runner.is_none(), "the engine is shut down");
+        assert!(app.projects[0].runner.is_none(), "the engine is shut down");
         let seen = until(&mut app, &ctx, "the window to be told to close", |app| {
             app.quit == Quit::Leaving
         });
         assert!(seen.contains(&egui::ViewportCommand::Close));
-        assert_eq!(first_run(&app).unwrap().status, RunStatus::Interrupted);
+        let reopened = project::open(&dir.0).unwrap();
+        let runs = reopened.store.runs().unwrap();
+        assert_eq!(runs[0].status, RunStatus::Interrupted);
         let commands = frame(&mut app, &ctx, true);
         assert!(!commands.contains(&egui::ViewportCommand::CancelClose));
         // The run can be resumed the next time the project opens.
-        assert!(ui::runs::can_cancel(&first_run(&app).unwrap()));
+        assert!(ui::runs::can_cancel(&runs[0]));
     }
 
     #[test]
@@ -1132,7 +1781,7 @@ mod tests {
         fake.hold_agent.store(true, Ordering::SeqCst);
         let (_dir, mut app, ..) = app_on("close-ends", &fake);
         let ctx = context();
-        app.tab = Tab::Runs;
+        app.projects[0].tab = Tab::Runs;
         run_frames(&mut app, &ctx, 2);
         act(&mut app, ui::runs::Act::Start);
         until(&mut app, &ctx, "the run to be running", |app| {
@@ -1167,7 +1816,7 @@ mod tests {
         fake.hold_agent.store(true, Ordering::SeqCst);
         let (dir, mut app, ..) = app_on(label, fake);
         let ctx = context();
-        app.tab = Tab::Runs;
+        app.projects[0].tab = Tab::Runs;
         run_frames(&mut app, &ctx, 2);
         act(&mut app, ui::runs::Act::Start);
         until(&mut app, &ctx, "the run to be running", |app| {
@@ -1205,11 +1854,12 @@ mod tests {
         // The question is waiting when the window comes back.
         run_frames(&mut app, &ctx, 2);
         assert_eq!(app.quit, Quit::Asking);
-        // A hidden window with no run closes at once.
+        // A hidden window with no run starts shutdown without confirmation.
         let fake = Scripted::shared();
         let (_dir2, mut idle, ..) = app_on("close-hidden-idle", &fake);
         let ctx2 = context();
-        assert!(!hidden_pass(&mut idle, &ctx2, true).contains(&egui::ViewportCommand::CancelClose));
+        assert!(hidden_pass(&mut idle, &ctx2, true).contains(&egui::ViewportCommand::CancelClose));
+        assert_eq!(idle.quit, Quit::Stopping);
     }
 
     #[test]
@@ -1218,7 +1868,7 @@ mod tests {
         *fake.git.repo.lock().unwrap() = Err("not_a_git_repo");
         let (_dir, mut app, ..) = app_on("hidden-notices", &fake);
         let ctx = context();
-        app.tab = Tab::Runs;
+        app.projects[0].tab = Tab::Runs;
         run_frames(&mut app, &ctx, 2);
         act(&mut app, ui::runs::Act::Start);
         wait("the refusal to be taken", || {
@@ -1250,7 +1900,7 @@ mod tests {
     #[test]
     fn stopping_the_run_does_not_freeze_the_window() {
         let fake = Scripted::shared();
-        let (_dir, mut app, ctx) = running("close-stopping", &fake);
+        let (dir, mut app, ctx) = running("close-stopping", &fake);
         frame(&mut app, &ctx, true);
         // Git is busy removing worktrees, and the runner is shut down on its own thread.
         fake.git.hold_remove.store(true, Ordering::SeqCst);
@@ -1261,7 +1911,7 @@ mod tests {
             "answering returned at once"
         );
         assert_eq!(app.quit, Quit::Stopping);
-        assert!(app.runner.is_none());
+        assert!(app.projects[0].runner.is_none());
 
         // The window keeps drawing and shows that it is stopping, in every language, and a
         // close request meanwhile is held back too.
@@ -1272,8 +1922,9 @@ mod tests {
             assert_eq!(app.quit, Quit::Stopping);
         }
         for locale in Locale::ALL {
-            assert_ne!(locale.text("runs.close.stopping"), "runs.close.stopping");
+            assert_ne!(locale.text("nav.window_closing"), "nav.window_closing");
         }
+        assert!(matches!(project::open(&dir.0), Err(Error::Locked)));
 
         // Git lets go, the runner is down, and only then is the window told to close.
         fake.git.hold_remove.store(false, Ordering::SeqCst);
@@ -1284,7 +1935,9 @@ mod tests {
         });
         seen.extend(frame(&mut app, &ctx, false));
         assert!(seen.contains(&egui::ViewportCommand::Close));
-        assert_eq!(first_run(&app).unwrap().status, RunStatus::Interrupted);
+        let reopened = project::open(&dir.0).unwrap();
+        let runs = reopened.store.runs().unwrap();
+        assert_eq!(runs[0].status, RunStatus::Interrupted);
         assert!(!frame(&mut app, &ctx, true).contains(&egui::ViewportCommand::CancelClose));
     }
 
@@ -1304,12 +1957,12 @@ mod tests {
             factory(&fake),
         );
         let ctx = context();
-        app.tab = Tab::Runs;
+        app.projects[0].tab = Tab::Runs;
         run_frames(&mut app, &ctx, 30);
         assert!(app.toasts.is_empty(), "30 frames, no toast");
         // The same through the other tabs and back.
         for tab in [Tab::Tasks, Tab::Runs, Tab::Settings, Tab::Runs] {
-            app.tab = tab;
+            app.projects[0].tab = tab;
             run_frames(&mut app, &ctx, 3);
         }
         assert!(app.toasts.is_empty());
@@ -1320,12 +1973,12 @@ mod tests {
         let fake = Scripted::shared();
         let (_dir, mut app, task, flow) = app_on("entered", &fake);
         let ctx = context();
-        app.tab = Tab::Runs;
+        app.projects[0].tab = Tab::Runs;
         run_frames(&mut app, &ctx, 2);
-        assert_eq!(app.screens.runs.offered(), (1, 1));
+        assert_eq!(app.projects[0].screens.runs.offered(), (1, 1));
 
         // On another tab a workflow is broken and a task is added.
-        app.tab = Tab::Tasks;
+        app.projects[0].tab = Tab::Tasks;
         run_frames(&mut app, &ctx, 2);
         let s = store(&app);
         let mut input = crate::model::FlowInput::from_definition(&s.flow(&flow).unwrap());
@@ -1344,9 +1997,9 @@ mod tests {
         assert_eq!(s.tasks().unwrap().len(), 2);
         let _ = task;
 
-        app.tab = Tab::Runs;
+        app.projects[0].tab = Tab::Runs;
         run_frames(&mut app, &ctx, 2);
-        assert_eq!(app.screens.runs.offered(), (2, 0));
+        assert_eq!(app.projects[0].screens.runs.offered(), (2, 0));
     }
 
     #[test]
@@ -1379,9 +2032,9 @@ mod tests {
         *fake.git.repo.lock().unwrap() = Err("not_a_git_repo");
         let (_dir, mut app, ..) = app_on("repaint", &fake);
         let ctx = context();
-        app.tab = Tab::Runs;
+        app.projects[0].tab = Tab::Runs;
         run_frames(&mut app, &ctx, 2);
-        assert!(app.wired);
+        assert!(app.projects[0].wired);
         // Nothing is live and no frame is coming: only the wake-up can show the refusal.
         let _ = ctx.run_ui(egui::RawInput::default(), |_| {});
         act(&mut app, ui::runs::Act::Start);

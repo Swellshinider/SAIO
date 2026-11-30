@@ -19,7 +19,7 @@ use project::Registry;
 
 #[derive(Debug, PartialEq, Eq)]
 enum Cli {
-    /// Open the project at this path, or in the current folder.
+    /// Open this project, or restore the last window's projects.
     Open(Option<PathBuf>),
     Help,
 }
@@ -62,19 +62,12 @@ fn main() {
         eprintln!("{}", ui::error_text(locale, error));
         std::process::exit(1);
     };
-    let current = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let root = project::canonical(&requested.unwrap_or(current)).unwrap_or_else(|e| fail(&e));
-    // An initialized folder opens straight into its project; a new one starts at setup.
-    let workspace = if project::is_initialized(&root) {
-        Some(project::open(&root).unwrap_or_else(|e| fail(&e)))
-    } else {
-        None
-    };
+    let requested = requested.map(|path| project::canonical(&path).unwrap_or_else(|e| fail(&e)));
 
     // The real backend runs Git and the native clients of the project at `root`.
     let backend: app::BackendFactory =
         Box::new(|root| Arc::new(run::backend::RealBackend::new(root)));
-    let app = app::App::new(root, workspace, locale, registry, backend);
+    let app = app::App::launch(requested, locale, registry, backend);
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
         viewport: eframe::egui::ViewportBuilder::default()

@@ -1,11 +1,11 @@
 <h1 align="center">Super AI Orchestrator (SAIO)</h1>
 
 O SAIO é uma ferramenta local de fluxos de trabalho com IA para desenvolvedores
-que trabalham por conta própria. Abra a pasta de um projeto em uma janela nativa,
-mantenha as tarefas dele e configure seus agentes, fluxos de trabalho, provedores
-e limites, e execute um fluxo de trabalho em uma tarefa com o cliente do Claude Code ou do Codex
-que você já usa. Cada agente trabalha em seu próprio worktree do Git, e uma execução termina em
-uma branch local.
+que trabalham por conta própria. Abra vários projetos em uma janela nativa, gerencie
+suas tarefas e configure agentes, fluxos de trabalho, provedores e limites. Execute
+um fluxo de trabalho em uma tarefa com o cliente do Claude Code ou do Codex que você
+já usa. Cada agente trabalha em seu próprio worktree do Git, e uma execução termina
+em uma branch local.
 
 <p align="center">
   <a href="README.md">English</a> | <b>Português (Brasil)</b> | <a href="README.es.md">Español</a>
@@ -35,18 +35,24 @@ Consulte o [guia de desenvolvimento local](docs/development.md) para executá-lo
 
 Execute `cargo uninstall saio`. Os dados de um projeto ficam na pasta `.saio/` dele. Exclua essa
 pasta para removê-los. O SAIO também mantém um pequeno arquivo por usuário com seus projetos
-recentes, o idioma e o layout da barra lateral.
+recentes, a lista de projetos abertos e a seleção, o idioma e o layout da barra lateral.
 
 ## Uso
 
-Execute `saio` dentro da pasta de um projeto, ou `saio <path>` para abrir outra. Na primeira vez, o
-SAIO pergunta se deve criar o projeto e pode copiar configurações escolhidas de um projeto que você
-abriu antes. Depois disso, você gerencia as tarefas em um quadro e, em Configurações, os agentes,
-fluxos de trabalho, provedores e limites. A aba Execuções inicia um fluxo de trabalho em uma tarefa,
+Execute `saio` para restaurar a última lista de projetos e a seleção. Se a lista estiver vazia,
+use **Adicionar projeto**. Execute `saio <path>` para abrir apenas a pasta indicada. Ao abrir uma
+pasta nova, o SAIO pergunta se deve criar o projeto e pode copiar configurações escolhidas de
+um projeto que você abriu antes.
+
+Use a barra lateral para alternar entre os projetos da janela enquanto as execuções continuam.
+Se outra janela estiver usando um projeto, você pode tentar abri-lo novamente ou removê-lo da
+lista. O SAIO pede confirmação antes de fechar um projeto ou uma janela com execução ativa.
+Os dados de cada projeto ficam em `<project>/.saio/`, que o Git ignora.
+
+Você gerencia as tarefas em um quadro e, em Configurações, os agentes, fluxos de trabalho,
+provedores e limites. A aba Execuções inicia um fluxo de trabalho em uma tarefa,
 mostra suas etapas, logs, custo e aprovações, e permite aprovar, rejeitar, responder a uma pergunta
-de um agente ou deixar que ele decida, cancelar, retomar, tentar de novo ou ignorar. Cada pasta
-abre em sua própria janela, então vários projetos podem ficar abertos ao mesmo tempo. Os dados
-do projeto ficam em `<project>/.saio/`, que o Git ignora.
+de um agente ou deixar que ele decida, cancelar, retomar, tentar de novo ou ignorar.
 
 Uma execução inicia o cliente que você escolheu, com as permissões do perfil do agente, e nada é
 enviado por push nem aberto como pull request sem a sua aprovação. O próprio SAIO não faz chamadas
@@ -54,7 +60,7 @@ a provedores, e testar um provedor apenas verifica se o cliente dele está insta
 [executor de workflows](docs/agents/runner.md) e o [modelo de segurança](docs/security.md) trazem
 os detalhes, e o [guia de desenvolvimento](docs/development.md#try-a-run-by-hand) mostra como
 experimentar uma execução.
-[Decisão de arquitetura](docs/adr/0008-native-rust-desktop-app.md)
+[Decisão de arquitetura](docs/adr/0014-multi-project-harness.md)
 
 ## Desenvolvimento
 

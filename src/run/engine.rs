@@ -369,6 +369,9 @@ pub struct Engine {
     inbox: Sender<Msg>,
     notices: Sender<Notice>,
     flights: Vec<Flight>,
+    /// Writers that may outlive their scheduler flight or bounded shutdown wait.
+    workers: Vec<thread::JoinHandle<()>>,
+    closing: Arc<AtomicBool>,
     late_agents: HashSet<Dispatch>,
     staged: Vec<Staged>,
     /// The run that is running or waiting for the operator.
@@ -399,6 +402,8 @@ impl Engine {
             inbox,
             notices,
             flights: Vec::new(),
+            workers: Vec::new(),
+            closing: Arc::default(),
             late_agents: HashSet::new(),
             staged: Vec::new(),
             active: None,
@@ -413,24 +418,43 @@ impl Engine {
 
     /// Handles messages until shutdown. A quiet second counts as a tick, which
     /// is how expiring approvals, the runtime budget and lost jobs are noticed.
-    pub fn run_loop(mut self, rx: Receiver<Msg>) {
-        self.sweep();
-        loop {
-            match rx.recv_timeout(Duration::from_secs(1)) {
-                Ok(Msg::Command(Command::Shutdown)) | Err(RecvTimeoutError::Disconnected) => break,
-                Ok(msg) => self.handle(msg),
-                Err(RecvTimeoutError::Timeout) => self.handle(Msg::Tick),
+    pub fn run_loop(mut self, rx: Receiver<Msg>, closing: Arc<AtomicBool>) {
+        self.closing = closing;
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            self.sweep();
+            loop {
+                match rx.recv_timeout(Duration::from_secs(1)) {
+                    Ok(Msg::Command(Command::Shutdown)) | Err(RecvTimeoutError::Disconnected) => {
+                        break;
+                    }
+                    Ok(Msg::Command(_) | Msg::Resume(..))
+                        if self.closing.load(Ordering::SeqCst) => {}
+                    Ok(msg) => self.handle(msg),
+                    Err(RecvTimeoutError::Timeout) => self.handle(Msg::Tick),
+                }
             }
+            self.shutdown_waiting(Some(&rx));
+        }));
+        // The project cannot release its lock until no writer remains, even after a panic.
+        for flight in self.flights {
+            flight.cancel.store(true, Ordering::SeqCst);
         }
-        self.shutdown_waiting(Some(&rx));
+        for worker in self.workers {
+            let _ = worker.join();
+        }
+        if let Err(panic) = result {
+            std::panic::resume_unwind(panic);
+        }
     }
 
     pub fn handle(&mut self, msg: Msg) {
         let result = match msg {
             Msg::Command(command) => self.command(command),
+            Msg::Resume(id, _pending) => self.command(Command::Resume(id)),
             Msg::Finished(finished) => self.finished(finished),
             Msg::Tick => self.tick(),
         };
+        self.workers.retain(|worker| !worker.is_finished());
         if let Err(error) = result {
             let _ = self.notices.send(Notice::Failed(error));
         }
@@ -457,7 +481,7 @@ impl Engine {
             return;
         }
         let (backend, shared) = (self.backend.clone(), self.epochs.clone());
-        thread::spawn(move || {
+        self.workers.push(thread::spawn(move || {
             for (run, epoch, keep) in interrupted {
                 let current = || {
                     let map = shared.lock().unwrap_or_else(|e| e.into_inner());
@@ -470,7 +494,7 @@ impl Engine {
                 }
                 backend.cleanup_sessions(&run, &current);
             }
-        });
+        }));
     }
 
     /// Stops every agent and leaves the active run interrupted.
@@ -524,12 +548,12 @@ impl Engine {
                 })
                 .collect();
             let (done, finished) = std::sync::mpsc::channel();
-            thread::spawn(move || {
+            self.workers.push(thread::spawn(move || {
                 for (id, keep) in &list {
                     backend.vcs().remove_worktrees_except(id, keep, &|| true);
                 }
                 let _ = done.send(());
-            });
+            }));
             let _ = finished.recv_timeout(self.remove_wait);
         }
         for id in ids {
@@ -541,7 +565,7 @@ impl Engine {
     /// engine's thread. Branches stay. A process that is still stopping may hold
     /// a file, so it tries again a few times, and it stops trying as soon as the
     /// run is live again: its new worktrees are not for this clean up to remove.
-    fn clean_up(&self, run_id: &str) {
+    fn clean_up(&mut self, run_id: &str) {
         let epoch = self.epoch(run_id);
         let (backend, epochs, pause) = (
             self.backend.clone(),
@@ -550,7 +574,7 @@ impl Engine {
         );
         let run_id = run_id.to_owned();
         let done = self.cleanups_done.clone();
-        thread::spawn(move || {
+        self.workers.push(thread::spawn(move || {
             let current = || {
                 let map = epochs.lock().unwrap_or_else(|e| e.into_inner());
                 map.get(&run_id).copied().unwrap_or(0) == epoch
@@ -564,18 +588,18 @@ impl Engine {
                 }
             }
             done.fetch_add(1, Ordering::SeqCst);
-        });
+        }));
     }
 
-    fn clean_up_sessions(&self, run: Run) {
+    fn clean_up_sessions(&mut self, run: Run) {
         let epoch = self.epoch(&run.id);
         let (backend, epochs) = (self.backend.clone(), self.epochs.clone());
-        thread::spawn(move || {
+        self.workers.push(thread::spawn(move || {
             backend.cleanup_sessions(&run, &|| {
                 let map = epochs.lock().unwrap_or_else(|e| e.into_inner());
                 map.get(&run.id).copied().unwrap_or(0) == epoch
             });
-        });
+        }));
     }
 
     fn epoch(&self, run_id: &str) -> u64 {
@@ -1106,12 +1130,15 @@ impl Engine {
     /// Starts the jobs an update staged, now that it is saved.
     fn start_staged(&mut self) {
         for Staged { flight, launch } in std::mem::take(&mut self.staged) {
+            if self.closing.load(Ordering::SeqCst) {
+                break;
+            }
             let (backend, inbox) = (self.backend.clone(), self.inbox.clone());
             let (run_id, node_id) = (flight.run_id.clone(), flight.node_id.clone());
             let (round, instance, dispatch) = (flight.round, flight.instance, flight.dispatch);
             let (kind, cancel) = (flight.kind, flight.cancel.clone());
             self.flights.push(flight);
-            thread::spawn(move || {
+            self.workers.push(thread::spawn(move || {
                 let outcome =
                     catch_unwind(AssertUnwindSafe(|| execute(&*backend, launch, &cancel)))
                         .unwrap_or_else(|_| kind.failed("crashed"));
@@ -1123,7 +1150,7 @@ impl Engine {
                     dispatch,
                     outcome,
                 }));
-            });
+            }));
         }
     }
 

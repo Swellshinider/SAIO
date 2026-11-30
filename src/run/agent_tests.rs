@@ -1084,6 +1084,25 @@ fn the_log_stops_at_its_limit_and_the_stream_is_read_to_its_end() {
     assert_eq!(fs::read_to_string(&path).unwrap(), log);
 }
 
+#[test]
+fn closing_a_stream_reserves_its_last_session_metadata_for_the_caller() {
+    let id = "0b44c212-ef2b-4e6d-a1ea-818f86985d61";
+    let mut stream = Stream::new(
+        Client::Codex,
+        Arc::new(Redactor::new([])),
+        None,
+        (100, 1),
+        Arc::new(AtomicBool::new(false)),
+        (None, Arc::new(AtomicBool::new(false))),
+    )
+    .native(None);
+    let line = format!(r#"{{"type":"thread.started","thread_id":"{id}"}}"#);
+    stream.feed(line.as_bytes());
+    assert_eq!(stream.native_session(), None);
+    assert_eq!(stream.close().native_session(), Some(id));
+    assert_eq!(stream.native_session(), None);
+}
+
 /// Feeds the lines to a stream with a log and returns the log's lines.
 fn logged(client: Client, lines: &[String]) -> Vec<String> {
     logged_with(client, Redactor::new([]), lines)

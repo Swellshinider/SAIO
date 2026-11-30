@@ -1,7 +1,7 @@
 <h1 align="center">Super AI Orchestrator (SAIO)</h1>
 
-SAIO is a local AI workflow tool for solo developers. Open a project folder in a native
-window, keep its tasks, configure its agents, workflows, providers and limits, and run a
+SAIO is a local AI workflow tool for solo developers. Open project folders in a native
+window, keep their tasks, configure their agents, workflows, providers and limits, and run a
 workflow on a task with the Claude Code or Codex client you already use. Each agent works in
 its own Git worktree, and a run ends on a local branch.
 
@@ -33,25 +33,27 @@ See the [local development guide](docs/development.md) to run it without install
 
 Run `cargo uninstall saio`. A project's data lives in its `.saio/` folder. Delete that folder to
 remove it. SAIO also keeps a small per-user file with your recent projects, language and
-sidebar layout.
+sidebar layout, plus the open project list and selection.
 
 ## Usage
 
-Run `saio` inside a project folder, or `saio <path>` for another one. The first time, SAIO asks
-to create the project and can copy selected settings from a project you opened before. After
-that you can manage tasks on a board, and under Settings the agents, workflows, providers
-and limits. The Runs tab starts a workflow on a task, shows its steps, logs, cost and
-approvals, and lets you approve, reject, answer or decline an agent's question, cancel, resume, retry or
-skip. Each folder opens in
-its own window, so several projects can be open at once. Project data stays in
-`<project>/.saio/`, which is ignored by Git.
+Run `saio` to restore the last project list and selection, or `saio <path>` to open just
+that folder. Use **Add project** in the sidebar to open more folders in the same window
+or get started from an empty list.
+For a new project, the setup can copy selected settings from a project you opened before.
+
+Each project has its own Tasks board, Runs and Settings. In Runs you can start a workflow,
+follow its steps, logs, cost and approvals, answer questions, cancel, resume, retry or skip.
+Runs continue when you switch projects. If another window holds a project, it appears locked
+and you can retry or remove it from the list. Closing a project or window with an active run
+asks for confirmation. Project data stays in `<project>/.saio/`, which is ignored by Git.
 
 A run starts the client you chose, with the permissions of the agent's profile, and nothing is
 pushed or opened as a pull request without your approval. SAIO itself makes no provider calls, and
 testing a provider only checks that its client is installed. The [workflow runner](docs/agents/runner.md)
 and the [security model](docs/security.md) have the details, and the
 [development guide](docs/development.md#try-a-run-by-hand) shows how to try a run.
-[Architecture decision](docs/adr/0008-native-rust-desktop-app.md)
+[Architecture decision](docs/adr/0014-multi-project-harness.md)
 
 ## Development
 

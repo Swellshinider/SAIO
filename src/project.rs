@@ -308,6 +308,10 @@ pub struct Recent {
 pub struct Registry {
     pub locale: Option<String>,
     pub projects: Vec<Recent>,
+    #[serde(default)]
+    pub open_projects: Vec<PathBuf>,
+    #[serde(default)]
+    pub selected_project: Option<PathBuf>,
     /// The sidebar is folded to its icon rail.
     #[serde(default)]
     pub sidebar_collapsed: bool,
