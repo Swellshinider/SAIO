@@ -254,14 +254,14 @@ What remains exposed, and is not neutralized:
 - **A race on the logs folder.** SAIO checks that `.saio/runs` and the run's folder are not
   links and creates files new, but a process that can write into `.saio` between the check
   and the creation, such as an agent whose shell is not confined, could swap a folder.
-- **Agent questions keep a session on disk.** An agent with the `can_ask` permission runs
-  without `--no-session-persistence` or `--ephemeral`, so the client writes its conversation
-  (prompt, tool calls and output, unredacted) to its own folder outside `.saio/` and so beyond
-  what SAIO's redaction and the project's deletion reach. Only agents the operator opted in
-  have it, and SAIO passes the client a session id only after checking it is plain text. The
-  question is untrusted agent text: cut to 1000 characters, redacted, drawn as plain text. The
-  answer is the operator's text, at most 4000 characters, and tells the agent nothing that
-  widens its permissions: the same sandbox, tools and limits apply to the continued session.
+- **Agent questions use ephemeral clients.** SAIO retains the conversation data it needs
+  in the instance history. The question is untrusted agent text, cut to 1000 characters,
+  redacted and drawn as plain text. The operator's answer is redacted and bounded to
+  4000 characters. Fresh prompts label and delimit that history as data. An answer grants
+  no tool, sandbox, or approval permissions. A continued instance gets its remaining
+  allowance and can reuse its worktree after the Git ownership checks pass. Old transcripts
+  created by older versions may remain in provider homes. [ADR-0012](adr/0012-durable-agent-questions.md)
+  records the manual measurements and the ownership required for native resume and cleanup.
 - **Plan items and decisions are untrusted text.** A fan-out takes at most 16 items (more block
   the step, they are never cut), each cut to 200 characters (title), 8,192 (description) and
   16 paths of 300, redacted with the report that held them. A decision's choice must equal one

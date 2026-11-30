@@ -1799,15 +1799,23 @@ fn a_test_step_says_when_it_left_no_results_only_once_it_has_finished() {
 fn an_answer_that_could_not_be_sent_keeps_its_draft() {
     let s = seed("runs-answer");
     let mut state = State::default();
+    let target = QuestionTarget {
+        instance: 0,
+        round: 1,
+        asked: 1,
+    };
     state
         .answers
-        .insert("run-seed2/a".into(), "Postgres".into());
-    state.answers.insert("run-seed2/b".into(), "Other".into());
+        .insert(("run-seed2".into(), "a".into(), target), "Postgres".into());
+    state
+        .answers
+        .insert(("run-seed2".into(), "b".into(), target), "Other".into());
     let mut toasts = Toasts::default();
     let mut cx = ctx_of(&s, &mut toasts);
     let answer = Command::Answer {
         run: "run-seed2".into(),
         node: "a".into(),
+        target,
         text: "Postgres".into(),
     };
     // Without a runner nothing is sent, and the text is not lost with it.

@@ -20,7 +20,7 @@ use crate::run::dynamic;
 use crate::run::logs::{self, LogFile, Tail};
 use crate::run::report::{self, Report, TestReport};
 use crate::run::transcript::{self, Entry, Tool, ToolState};
-use crate::run::{Command, Runner};
+use crate::run::{Command, QuestionTarget, Runner};
 use crate::store::Store;
 use crate::theme::{self, Tone};
 
@@ -64,7 +64,7 @@ pub struct State {
     /// The start dialog is open.
     start_open: bool,
     /// What the operator is typing as the answer to a question, by `<run>/<node>`.
-    answers: HashMap<String, String>,
+    answers: HashMap<(String, String, QuestionTarget), String>,
 }
 
 impl Default for State {
@@ -392,6 +392,7 @@ fn event_key(kind: EventKind) -> &'static str {
         EventKind::PullRequestOpened => "pull_request_opened",
         EventKind::QuestionAsked => "question_asked",
         EventKind::QuestionAnswered => "question_answered",
+        EventKind::QuestionDeclined => "question_declined",
     }
 }
 
@@ -1215,11 +1216,30 @@ fn questions(state: &mut State, run: &Run, ui: &mut egui::Ui, cx: &Ctx, act: &mu
     let asking = run
         .nodes
         .iter()
-        .filter(|n| n.status == NodeStatus::AwaitingAnswer);
-    for node in asking {
-        let Some(question) = &node.question else {
-            continue;
-        };
+        .filter(|node| node.status == NodeStatus::AwaitingAnswer)
+        .flat_map(|node| {
+            node.agent_instances
+                .iter()
+                .enumerate()
+                .filter_map(move |(index, instance)| {
+                    let target = QuestionTarget {
+                        instance: index as u32,
+                        round: node.round,
+                        asked: instance.asked,
+                    };
+                    instance
+                        .question
+                        .as_deref()
+                        .map(|question| (node, target, question))
+                })
+        });
+    state.answers.retain(|(run_id, node, target), _| {
+        run_id != &run.id
+            || asking
+                .clone()
+                .any(|(pending, current, _)| &pending.node_id == node && current == *target)
+    });
+    for (node, target, question) in asking {
         gap(ui);
         egui::Frame::new()
             .fill(p.warning_bg)
@@ -1230,12 +1250,14 @@ fn questions(state: &mut State, run: &Run, ui: &mut egui::Ui, cx: &Ctx, act: &mu
                 ui.set_width(ui.available_width());
                 let title = theme::labeled(theme::icon::WARNING, cx.t("runs.questions.title"));
                 ui.label(theme::semibold(title, 15.0).color(p.warning));
-                let text = cx
-                    .locale
-                    .format("runs.questions.for_node", &[("node", &node.node_id)]);
+                let instance = (target.instance + 1).to_string();
+                let text = cx.locale.format(
+                    "runs.questions.for_instance",
+                    &[("node", &node.node_id), ("instance", &instance)],
+                );
                 ui.label(RichText::new(text).color(p.secondary));
                 egui::ScrollArea::vertical()
-                    .id_salt(("question", &node.node_id))
+                    .id_salt(("question", &node.node_id, target))
                     .max_height(APPROVAL_HEIGHT)
                     .show(ui, |ui| {
                         // A line at a time: `plain` turns a line break into a space.
@@ -1247,7 +1269,7 @@ fn questions(state: &mut State, run: &Run, ui: &mut egui::Ui, cx: &Ctx, act: &mu
                 ui.add_space(4.0);
                 let draft = state
                     .answers
-                    .entry(format!("{}/{}", run.id, node.node_id))
+                    .entry((run.id.clone(), node.node_id.clone(), target))
                     .or_default();
                 widgets::text_area(ui, cx.t("runs.questions.answer"), draft, 3);
                 let too_long = draft.trim().chars().count() > report::MAX_ANSWER;
@@ -1259,15 +1281,29 @@ fn questions(state: &mut State, run: &Run, ui: &mut egui::Ui, cx: &Ctx, act: &mu
                     ui.label(RichText::new(text).color(p.danger));
                 }
                 let ready = is_live(run) && !draft.trim().is_empty() && !too_long;
-                let send =
-                    ui.add_enabled(ready, theme::primary_button(ui, cx.t("runs.action.answer")));
-                if send.clicked() {
-                    *act = Some(Act::Send(Command::Answer {
-                        run: run.id.clone(),
-                        node: node.node_id.clone(),
-                        text: draft.trim().to_owned(),
-                    }));
-                }
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .add_enabled(ready, theme::primary_button(ui, cx.t("runs.action.answer")))
+                        .clicked()
+                    {
+                        *act = Some(Act::Send(Command::Answer {
+                            run: run.id.clone(),
+                            node: node.node_id.clone(),
+                            target,
+                            text: draft.trim().to_owned(),
+                        }));
+                    }
+                    if ui
+                        .add_enabled(is_live(run), egui::Button::new(cx.t("runs.action.decline")))
+                        .clicked()
+                    {
+                        *act = Some(Act::Send(Command::Decline {
+                            run: run.id.clone(),
+                            node: node.node_id.clone(),
+                            target,
+                        }));
+                    }
+                });
             });
     }
 }
@@ -2119,14 +2155,7 @@ pub fn apply(state: &mut State, cx: &mut Ctx, act: Act) {
             state.confirm_cancel = false;
             state.stale = true;
             match cx.runner {
-                Some(runner) => {
-                    // The draft goes once the runner has it, not before: a text that was never
-                    // sent is still the operator's to send.
-                    if let Command::Answer { run, node, .. } = &command {
-                        state.answers.remove(&format!("{run}/{node}"));
-                    }
-                    runner.send(command);
-                }
+                Some(runner) => runner.send(command),
                 None => cx.fail(&Error::Validation("invalid_state")),
             }
         }

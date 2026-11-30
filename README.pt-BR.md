@@ -44,9 +44,9 @@ SAIO pergunta se deve criar o projeto e pode copiar configurações escolhidas d
 abriu antes. Depois disso, você gerencia as tarefas em um quadro e, em Configurações, os agentes,
 fluxos de trabalho, provedores e limites. A aba Execuções inicia um fluxo de trabalho em uma tarefa,
 mostra suas etapas, logs, custo e aprovações, e permite aprovar, rejeitar, responder a uma pergunta
-de um agente, cancelar, retomar, tentar de novo ou ignorar. Cada pasta abre em sua própria janela,
-então vários projetos podem ficar abertos ao mesmo tempo. Os dados do projeto ficam em
-`<project>/.saio/`, que o Git ignora.
+de um agente ou deixar que ele decida, cancelar, retomar, tentar de novo ou ignorar. Cada pasta
+abre em sua própria janela, então vários projetos podem ficar abertos ao mesmo tempo. Os dados
+do projeto ficam em `<project>/.saio/`, que o Git ignora.
 
 Uma execução inicia o cliente que você escolheu, com as permissões do perfil do agente, e nada é
 enviado por push nem aberto como pull request sem a sua aprovação. O próprio SAIO não faz chamadas

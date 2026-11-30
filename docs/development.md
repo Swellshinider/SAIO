@@ -69,6 +69,33 @@ specification](agents/runner.md#permissions) lists what each client can enforce.
 on the local branch `saio/<task>-<run>`, and a push or a pull request waits for your
 approval. Worktrees live in `.saio/worktrees/` while the run is active.
 
+## Try a question by hand
+
+The [two-turn PowerShell probe](../scripts/probe-agent-question.ps1) calls the selected
+installed client using its native sign-in. It can incur charges. Get approval for the
+specific calls before running it. Use PowerShell 7 and an existing empty scratch directory.
+Run one pair per client with its default home, then one pair per client with an alternate
+home already signed in through the client. Keep the alternate homes outside the scratch
+worktree and do not copy credentials into it.
+
+```powershell
+./scripts/probe-agent-question.ps1 -Client claude -Scratch <scratch-directory>
+./scripts/probe-agent-question.ps1 -Client codex -Scratch <scratch-directory>
+```
+
+Add `-ProviderHome <signed-in-alternate-home>` for the override pairs. Each invocation
+uses up to two paid turns. The probe reports versions, exit statuses, usage, and
+transcript path patterns with session IDs and machine-specific path components removed.
+It leaves the scratch worktree and any provider transcripts for inspection.
+
+Compare the two cost and token results for Claude Code and record whether the resume
+reports the turn or the entire session. Record the tested budget flag and any limit event
+separately from reported cost. A larger second cost alone cannot establish cumulative
+accounting. For Codex, check for a successful JSON resume with the requested schema,
+whether the thread start event repeats, and whether workspace-write created its marker
+before the read-only resume recorded a denied write and left its marker absent.
+If a measurement is inconclusive, record it as such in the ADR before relying on it.
+
 ## Commands
 
 | Command | Purpose |

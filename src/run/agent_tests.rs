@@ -388,7 +388,7 @@ fn claude_code_is_started_read_only_with_its_own_controls() {
     // No settings source at all: not the user's, the project's or the local ones.
     assert!(a.contains(&"--setting-sources=".to_owned()));
     assert!(!a.contains(&"--setting-sources".to_owned()) && !a.contains(&"user".to_owned()));
-    assert_eq!(value(a, "--max-budget-usd"), Some("2.5000"));
+    assert_eq!(value(a, "--max-budget-usd"), Some("2.5"));
     for flag in [
         "--strict-mcp-config",
         "--disable-slash-commands",
@@ -449,14 +449,14 @@ fn claude_code_flags_follow_the_permissions() {
         Client::ClaudeCode,
         &c,
         &known,
-        Some(0.0),
+        Some(0.00001),
         &paths(),
         false,
         Ask::default(),
     )
     .unwrap()
     .args;
-    assert_eq!(value(&tiny, "--max-budget-usd"), Some("0.0001"));
+    assert_eq!(value(&tiny, "--max-budget-usd"), Some("0.00001"));
 }
 
 #[test]
@@ -1351,7 +1351,8 @@ fn a_failure_carries_what_was_spent_whatever_ended_it() {
         AgentFailure {
             code: "invalid_report",
             cost_usd: Some(3.0),
-            tokens: Some(11)
+            tokens: Some(11),
+            usage: Default::default()
         }
     );
     // A run stopped before its result has the tokens its messages used, and no cost.
@@ -1754,6 +1755,7 @@ fn a_tool_runs_git_only_as_far_as_the_profile_may() {
 
 const ASKING: Ask = Ask {
     asking: true,
+    persist: true,
     resume: None,
 };
 
@@ -1776,6 +1778,7 @@ fn an_agent_that_may_ask_keeps_its_session_and_an_answer_continues_it() {
     assert_eq!(schema, report::asking_schema("WorkerReport.v1"));
     let resume = Ask {
         asking: false,
+        persist: true,
         resume: Some("3f2a-bc"),
     };
     let a = asking_plan(Client::ClaudeCode, &known, resume)
@@ -1811,6 +1814,7 @@ fn a_session_name_that_is_not_plain_is_never_an_argument() {
     for bad in ["", "--last", "a b", "a;b", "a\nb", &"x".repeat(65)] {
         let ask = Ask {
             asking: false,
+            persist: true,
             resume: Some(bad),
         };
         for client in [Client::ClaudeCode, Client::Codex] {

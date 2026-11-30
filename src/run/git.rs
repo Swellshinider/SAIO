@@ -11,6 +11,7 @@
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::fs;
+use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
@@ -48,6 +49,45 @@ const NETWORK_TIMEOUT: Duration = Duration::from_secs(300);
 /// What a start of a run waits for Git, so the caller is not held for minutes.
 const INSPECT_TIMEOUT: Duration = Duration::from_secs(60);
 const OUTPUT_LIMIT: u64 = 64 * 1024;
+const MAX_WORKTREE_POINTER: u64 = 32 * 1024;
+
+fn is_link(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        meta.file_attributes() & 0x400 != 0
+    }
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
+}
+
+fn plain_dir(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir() && !is_link(&meta))
+}
+
+fn worktree_pointer(path: &Path) -> Result<String, Failure> {
+    let meta = fs::symlink_metadata(path).map_err(|_| "worktree_failed")?;
+    if !meta.is_file() || is_link(&meta) || meta.len() > MAX_WORKTREE_POINTER {
+        return Err("worktree_failed");
+    }
+    let mut text = String::new();
+    fs::File::open(path)
+        .and_then(|file| {
+            file.take(MAX_WORKTREE_POINTER + 1)
+                .read_to_string(&mut text)
+        })
+        .map_err(|_| "worktree_failed")?;
+    if text.len() as u64 > MAX_WORKTREE_POINTER {
+        return Err("worktree_failed");
+    }
+    Ok(text)
+}
+
+fn pointer_path(parent: &Path, pointer: &str) -> PathBuf {
+    parent.join(pointer.trim_end_matches(['\r', '\n']))
+}
 
 /// The only variables a `git` or `gh` process inherits, with `PATH` rebuilt
 /// without the project. Home folders let them find the operator's own
@@ -591,15 +631,21 @@ impl Git {
         if !is_safe_name(run_id) || !is_safe_name(name) {
             return Err("worktree_failed");
         }
+        if !plain_dir(&self.root.join(crate::project::DIR)) {
+            return Err("worktree_failed");
+        }
         let base = self.trees_dir();
         let run_dir = base.join(run_id);
         for folder in [&base, &run_dir] {
             match fs::symlink_metadata(folder) {
-                Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => {
+                Ok(meta) if is_link(&meta) || !meta.is_dir() => {
                     return Err("worktree_failed");
                 }
                 Ok(_) => {}
-                Err(_) => fs::create_dir(folder).map_err(|_| "worktree_failed")?,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    fs::create_dir(folder).map_err(|_| "worktree_failed")?;
+                }
+                Err(_) => return Err("worktree_failed"),
             }
         }
         Ok(run_dir.join(name))
@@ -609,7 +655,8 @@ impl Git {
     fn check_tree(&self, dir: &Path) -> Result<(), Failure> {
         let inside = dir.starts_with(self.trees_dir())
             && !dir.components().any(|c| c == Component::ParentDir);
-        if inside {
+        let mut ancestors = dir.ancestors().take_while(|path| *path != self.root);
+        if inside && ancestors.all(plain_dir) {
             Ok(())
         } else {
             Err("worktree_failed")
@@ -637,17 +684,57 @@ impl Git {
         {
             return Err("worktree_failed");
         }
-        let dot_git = fs::read_to_string(dir.join(".git")).map_err(|_| "worktree_failed")?;
+        let dot_git = worktree_pointer(&dir.join(".git"))?;
         let tree = Tree {
             git_dir,
             dot_git,
             branch: branch.map(str::to_owned),
         };
+        self.remember_tree(dir, tree);
+        Ok(())
+    }
+
+    fn remember_tree(&self, dir: &Path, tree: Tree) {
         self.trees
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(normal(dir), tree);
-        Ok(())
+    }
+
+    /// Restores the registration from the checkpoint without trusting a replacement `.git` file.
+    fn restore_tree(&self, dir: &Path, branch: &str, dot_git: &str) -> Result<Tree, Failure> {
+        self.check_tree(dir)?;
+        let dot_git_path = dir.join(".git");
+        if worktree_pointer(&dot_git_path)? != dot_git {
+            return Err("worktree_failed");
+        }
+        let pointer = dot_git.strip_prefix("gitdir: ").ok_or("worktree_failed")?;
+        let target = pointer_path(dir, pointer);
+        let common = self.root.join(".git");
+        let worktrees = common.join("worktrees");
+        let git_dir = worktrees.join(target.file_name().ok_or("worktree_failed")?);
+        if ![&common, &worktrees, &git_dir]
+            .into_iter()
+            .all(|path| plain_dir(path))
+            || normal(&target) != normal(&git_dir)
+            || normal(&pointer_path(
+                &git_dir,
+                &worktree_pointer(&git_dir.join("commondir"))?,
+            )) != normal(&common)
+            || normal(&pointer_path(
+                &git_dir,
+                &worktree_pointer(&git_dir.join("gitdir"))?,
+            )) != normal(&dot_git_path)
+        {
+            return Err("worktree_failed");
+        }
+        let tree = Tree {
+            git_dir,
+            dot_git: dot_git.to_owned(),
+            branch: Some(branch.to_owned()),
+        };
+        self.check_tree_identity(dir, &tree)?;
+        Ok(tree)
     }
 
     /// The worktree at `dir` as it was made, if it still is that: the same Git
@@ -662,11 +749,16 @@ impl Git {
             .get(&normal(dir))
             .cloned();
         let tree = found.ok_or("worktree_failed")?;
-        if fs::read_to_string(dir.join(".git")).ok().as_deref() != Some(tree.dot_git.as_str()) {
+        self.check_tree_identity(dir, &tree)?;
+        Ok(tree)
+    }
+
+    fn check_tree_identity(&self, dir: &Path, tree: &Tree) -> Result<(), Failure> {
+        if worktree_pointer(&dir.join(".git"))? != tree.dot_git {
             return Err("worktree_failed");
         }
         let opts = Opts {
-            tree: Some(&tree),
+            tree: Some(tree),
             ..Opts::default()
         };
         let head = self
@@ -677,7 +769,7 @@ impl Git {
         if on != wanted {
             return Err("worktree_failed");
         }
-        Ok(tree)
+        Ok(())
     }
 
     fn in_tree(
@@ -995,6 +1087,52 @@ impl Vcs for Git {
         Ok(dir)
     }
 
+    fn checkpoint_worktree(&self, dir: &Path) -> Result<String, Failure> {
+        let _gate = self.lock();
+        Ok(self.tree(dir)?.dot_git)
+    }
+
+    fn resume_worktree(
+        &self,
+        spec: &TreeSpec,
+        checkpoint: Option<&str>,
+    ) -> Result<PathBuf, Failure> {
+        let branch = spec.branch.as_deref().ok_or("worktree_failed")?;
+        if !is_safe_branch(branch)
+            || branch != format!("saio/{}/{}", spec.run_id, spec.name)
+            || !spec.merge.is_empty()
+        {
+            return Err("worktree_failed");
+        }
+        let _gate = self.lock();
+        let dir = self.tree_dir(&spec.run_id, &spec.name)?;
+        if !self.has_branch(branch) {
+            return Err("worktree_failed");
+        }
+        match fs::symlink_metadata(&dir) {
+            Ok(_) => {
+                if let Some(checkpoint) = checkpoint {
+                    let tree = self.restore_tree(&dir, branch, checkpoint)?;
+                    self.remember_tree(&dir, tree);
+                } else if self.tree(&dir)?.branch.as_deref() != Some(branch) {
+                    return Err("worktree_failed");
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let _ = self.git(&self.root, &["worktree", "prune"]);
+                let path = dir.to_str().ok_or("worktree_failed")?;
+                let args = ["worktree", "add", "--quiet", "--", path, branch];
+                if !self.git_ok(&self.root, &args) {
+                    return Err("worktree_failed");
+                }
+                self.register(&dir, Some(branch))?;
+                self.tree(&dir)?;
+            }
+            Err(_) => return Err("worktree_failed"),
+        }
+        Ok(dir)
+    }
+
     fn commit(&self, dir: &Path, author: &Author, message: &str) -> Result<(), Failure> {
         let tree = self.tree(dir)?;
         let run = |args: &[&str], who: Option<&Author>| self.in_tree(dir, &tree, args, who);
@@ -1125,6 +1263,15 @@ impl Vcs for Git {
     }
 
     fn remove_worktrees(&self, run_id: &str, current: &dyn Fn() -> bool) -> bool {
+        self.remove_worktrees_except(run_id, &[], current)
+    }
+
+    fn remove_worktrees_except(
+        &self,
+        run_id: &str,
+        keep: &[String],
+        current: &dyn Fn() -> bool,
+    ) -> bool {
         if !is_safe_name(run_id) {
             return true;
         }
@@ -1136,22 +1283,31 @@ impl Vcs for Git {
             return true;
         }
         // Never through a link: not the worktrees folder, not the run's.
-        for folder in [self.trees_dir(), run_dir.clone()] {
-            match fs::symlink_metadata(&folder) {
-                Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => return true,
-                Ok(_) => {}
-                Err(_) => return true,
-            }
+        if ![
+            self.root.join(crate::project::DIR),
+            self.trees_dir(),
+            run_dir.clone(),
+        ]
+        .iter()
+        .all(|folder| plain_dir(folder))
+        {
+            return true;
         }
+        let retained = |name: &OsStr| keep.iter().any(|n| OsStr::new(n) == name);
         if let Ok(entries) = fs::read_dir(&run_dir) {
             for entry in entries.flatten() {
-                self.drop_tree(&entry.path());
+                if !retained(&entry.file_name()) {
+                    self.drop_tree(&entry.path());
+                }
             }
         }
         // Only an empty folder goes. What a stuck process holds is left for next time.
         let _ = fs::remove_dir(&run_dir);
         let _ = self.git(&self.root, &["worktree", "prune"]);
-        fs::symlink_metadata(&run_dir).is_err()
+        match fs::read_dir(&run_dir) {
+            Ok(mut entries) => entries.all(|entry| entry.is_ok_and(|e| retained(&e.file_name()))),
+            Err(error) => error.kind() == io::ErrorKind::NotFound,
+        }
     }
 }
 

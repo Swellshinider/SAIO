@@ -273,44 +273,38 @@ blocks the node. The operator can then retry it, which asks again, or cancel the
 
 ## Questions
 
-An agent whose profile has `can_ask` (off by default) may end a step with a question for the
-operator instead of its report, and carry on from the answer in the same client session.
+An agent whose profile has `can_ask` (off by default) may end a turn with a question for
+the operator. Each agent instance can ask independently, including fan-out and per-item
+instances.
 
-- **The envelope.** Such an agent returns `{"question": string|null, "report": <its report>|null}`,
-  exactly one of the two set (`report::asking_schema`, `report::read_asking`). The report inside
-  is validated as any other. A question is cut at 1000 characters, redacted, and stored on the
-  node as untrusted text. An empty question counts as none.
-- **When it applies.** Only to a node with one instance (a fan-out or per-item node with
-  several instances never asks), and for the first three questions of a start of the node. The
-  fourth turn is told it may not ask, is given the report's own schema in its prompt (the
-  conversation so far used the envelope), and is read as a plain report.
-- **Waiting.** The step that asked ends: its worktree is committed as for any step and the node
-  becomes `awaiting_answer`, which keeps the run `awaiting_approval` ("Waiting for you"). The
-  event trail records `question_asked` and `question_answered`, with no text. Waiting costs no
-  runtime, as for an approval.
-- **The answer.** `Command::Answer { run, node, text }` takes 1 to 4000 characters
-  (`invalid_answer` otherwise) of the operator's text for a node that is waiting
-  (`invalid_state` otherwise). The node is cleared and ready, so it starts without asking for
-  its start approval again. The continued turn counts as one more agent run in the totals and
-  its cost counts against the budget, but the run limit does not hold it back (it continues a
-  start the limit already let through), so a run at its limit can still be answered.
-- **Continuing.** The client is started again on the session that asked: Claude Code with
-  `--resume <session>`, Codex with `exec resume <session>`, the answer as the prompt on
-  standard input and the same permissions, schema and limits. The worktree is rebuilt from the
-  node's own worker branch, which holds what the agent had done, so the conversation and the
-  files agree. A client that gives no session id, or one that is not plain text (letters,
-  digits and hyphens, at most 64), cannot be continued: the step fails with `client_mismatch`.
-  A continued turn keeps the session it was started on if the client does not name one again.
-  Limits (`max_turns`, `max_tool_calls`, the timeout and `--max-budget-usd`) apply to each turn.
-  Only what the step committed survives into the continued turn, so files Git ignores are gone.
-  There is no way to dismiss a question: the operator answers it or cancels the run.
-- **Sessions are kept.** A step that may ask runs without `--no-session-persistence` (Claude
-  Code) or `--ephemeral` (Codex), so the client writes the conversation under its own folder
-  (`CLAUDE_CONFIG_DIR` or `~/.claude`, `CODEX_HOME` or `~/.codex`), outside `.saio/` and not
-  redacted. See [ADR-0011](../adr/0011-agent-questions.md) and the
-  [security model](../security.md).
-- **Starting over.** A retry, an automatic retry, a resume after the app closed and a rework
-  reset the node and its questions: the next start is a new session.
+- **The envelope.** The response sets exactly one of `question` or `report`. The runner
+  accepts one bounded JSON object with optional surrounding prose or a Markdown fence.
+  This also covers the Windows Claude Code `.cmd` path, where SAIO gives the schema in
+  the prompt. Ambiguous responses and unknown fields are invalid. The report follows
+  its usual schema. Questions are redacted, bounded to 1000 characters and shown as
+  plain text with the instance number.
+- **Waiting.** A question ends that instance's turn. Writer changes are committed and
+  the worktree is kept. The node shows `awaiting_answer` while any instance has a pending
+  question. Siblings continue normally. When the run has no work in flight it waits for
+  the operator, and waiting uses no runtime.
+- **Answering.** Answer with 1 to 4000 characters or choose **Let the agent decide**.
+  Declining asks the agent to choose and report its assumptions. The runner saves the
+  redacted answer and an event before starting that instance again. Question events
+  identify the instance by number and carry no question or answer text.
+- **Continuing.** Only the addressed instance continues, without repeating its start
+  approval. The runner revalidates and reuses its worktree, including ignored files.
+  A missing worktree is rebuilt from the worker branch. The real adapters continue
+  in a fresh prompt that includes the instance's earlier questions and answers.
+  Continuations count toward run totals and share the originating start's remaining
+  time, turns, tool calls and applicable USD allowance.
+- **Reopening and retrying.** Reopen and resume an interrupted run to see its pending
+  questions. Accepted answers stay in the history through automatic and manual retries
+  and are included in fresh prompts. An instance interrupted mid-turn starts afresh and
+  counts as a new start. Rework clears the history. An instance may ask up to
+  three questions per start, with at most 33 answered questions in its history.
+- **Provider sessions.** The adapters start with transcript persistence disabled.
+  [ADR-0012](../adr/0012-durable-agent-questions.md) records the manual measurements and
+  requirements for enabling owned native sessions.
 
 ## Budget
 

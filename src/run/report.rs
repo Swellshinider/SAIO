@@ -7,7 +7,7 @@
 //! report has one definition. Every field is required (the clients' structured
 //! output modes demand it), so "nothing" is an empty string or list.
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
 
 use crate::model::Verdict;
@@ -260,32 +260,82 @@ pub enum Asked {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Envelope {
+struct Envelope<R> {
     question: Option<String>,
-    report: Option<Value>,
+    report: Option<R>,
 }
 
 /// Reads the envelope `asking_schema` describes: exactly one of a question and the report.
 /// An empty question counts as none. The question is cut at `MAX_QUESTION` characters.
 pub fn read_asking(name: &str, text: &str) -> Result<Asked, &'static str> {
     const INVALID: &str = "invalid_report";
-    let text = unfenced(text);
     if text.len() > MAX_REPORT_BYTES {
         return Err(INVALID);
     }
-    let envelope: Envelope = serde_json::from_str(text).map_err(|_| INVALID)?;
-    let question = envelope
-        .question
-        .map(|q| q.trim().chars().take(MAX_QUESTION).collect::<String>())
-        .filter(|q| !q.is_empty());
-    match (question, envelope.report) {
-        (Some(question), None) => Ok(Asked::Question(question)),
+    let text = asking_object(text).ok_or(INVALID)?;
+    let envelope: Envelope<Value> = serde_json::from_str(text).map_err(|_| INVALID)?;
+    let question = envelope.question.as_deref().map(str::trim);
+    match (question.filter(|q| !q.is_empty()), envelope.report) {
+        (Some(question), None) => Ok(Asked::Question(
+            question.chars().take(MAX_QUESTION).collect(),
+        )),
         (None, Some(Value::String(text))) if !known(name) => Ok(Asked::Report(text)),
-        (None, Some(report @ Value::Object(_))) if known(name) => {
-            Ok(Asked::Report(report.to_string()))
+        (None, Some(Value::Object(_))) => {
+            // Read the original fields again because Value has already dropped duplicate keys.
+            fn read<R: DeserializeOwned + Serialize>(text: &str) -> Result<Asked, &'static str> {
+                let envelope: Envelope<R> = serde_json::from_str(text).map_err(|_| INVALID)?;
+                let report = envelope.report.ok_or(INVALID)?;
+                serde_json::to_string(&report)
+                    .map(Asked::Report)
+                    .map_err(|_| INVALID)
+            }
+            match name {
+                PLAN => read::<PlanReport>(text),
+                WORKER => read::<WorkerReport>(text),
+                REVIEW => read::<ReviewReport>(text),
+                DECISION => read::<DecisionReport>(text),
+                _ => Err(INVALID),
+            }
         }
         _ => Err(INVALID),
     }
+}
+
+/// Take one object as a whole, so an invalid object cannot expose a valid nested fragment.
+fn asking_object(text: &str) -> Option<&str> {
+    let delimiters = ['{', '}', '[', ']'];
+    let start = text.find(delimiters)?;
+    let end = text.rfind(delimiters)?;
+    if text.as_bytes()[start] != b'{' || text.as_bytes()[end] != b'}' {
+        return None;
+    }
+    let (before, after) = (&text[..start], &text[end + 1..]);
+    let (before, after) = if before.contains("```") || after.contains("```") {
+        let (before, indent) = before.rsplit_once('\n')?;
+        let (trailing, after) = after.split_once('\n')?;
+        if !indent.trim().is_empty() || !trailing.trim().is_empty() {
+            return None;
+        }
+        let before = before.trim_end();
+        let after = after.trim_start();
+        let (before, opening) = before.rsplit_once('\n').unwrap_or(("", before));
+        let (closing, after) = after.split_once('\n').unwrap_or((after, ""));
+        if !(opening.trim() == "```" || opening.trim().eq_ignore_ascii_case("```json"))
+            || closing.trim() != "```"
+        {
+            return None;
+        }
+        (before, after)
+    } else {
+        (before, after)
+    };
+    [before, after]
+        .into_iter()
+        .all(|prose| {
+            !prose.contains("```")
+                && serde_json::from_str::<serde::de::IgnoredAny>(prose.trim()).is_err()
+        })
+        .then_some(&text[start..=end])
 }
 
 /// A free-form final message, kept as text and cut at the limit.
@@ -722,6 +772,60 @@ mod tests {
             read_asking(WORKER, r#"{"question": "Which?"}"#),
             Ok(Asked::Question("Which?".into()))
         );
+    }
+
+    #[test]
+    fn a_single_asking_object_can_be_surrounded_by_prose_and_a_fence() {
+        let question = r#"Use "{a}" or "[b]" with ```?"#;
+        let object = json!({"question": question, "report": null});
+        for text in [
+            format!("One question: {object} Please advise."),
+            format!("  ```\n{object}\n```\n"),
+            format!("One question:\r\n```JSON\r\n\r\n{object}\r\n```\r\nPlease advise."),
+        ] {
+            assert_eq!(
+                read_asking(WORKER, &text),
+                Ok(Asked::Question(question.into()))
+            );
+        }
+        let object = json!({"report": worker()});
+        let Ok(Asked::Report(text)) = read_asking(WORKER, &format!("Done.\n{object}")) else {
+            panic!("a report");
+        };
+        assert!(validate(WORKER, &text).is_ok());
+    }
+
+    #[test]
+    fn asking_objects_with_extra_json_or_invalid_wrappers_are_rejected() {
+        let object = r#"{"question":"Which?","report":null}"#;
+        for bad in [
+            format!("{object}\n{object}"),
+            format!("{object}\n{{}}"),
+            format!("null\n{object}"),
+            format!("[{object}]"),
+            format!("{{\"wrapper\":{object}}}"),
+            format!("{{{object}}}"),
+            format!("```json\n{object}"),
+            format!("{object}\n```"),
+            format!("```json\nProse inside the fence\n{object}\n```"),
+            format!("```json\n{object}\n```\n```\n```"),
+            format!("{}{object}", "x".repeat(MAX_REPORT_BYTES)),
+        ] {
+            assert_eq!(read_asking(WORKER, &bad), Err("invalid_report"));
+        }
+    }
+
+    #[test]
+    fn asking_envelopes_and_reports_must_have_unique_recognized_fields() {
+        for bad in [
+            r#"{"question":null,"question":"Which?"}"#,
+            r#"{"report":null,"report":{"version":"WorkerReport.v1","summary":"Done","changed_paths":[],"notes":""}}"#,
+            r#"{"report":{"version":"WorkerReport.v1","summary":"First","summary":"Done","changed_paths":[],"notes":""}}"#,
+            r#"{"report":{"version":"WorkerReport.v1","summary":"Done","changed_paths":[],"notes":"","extra":true}}"#,
+            r#"{"report":["WorkerReport.v1","Done",[],""]}"#,
+        ] {
+            assert_eq!(read_asking(WORKER, bad), Err("invalid_report"), "{bad}");
+        }
     }
 
     #[test]
