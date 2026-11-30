@@ -182,6 +182,17 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+pub(crate) fn redact_answer(text: &str) -> String {
+    let env: Vec<_> = std::env::vars_os().collect();
+    let text = text.trim();
+    let text: String = text.chars().take(super::report::MAX_ANSWER).collect();
+    Redactor::new(secret_values(&env))
+        .text(&text)
+        .chars()
+        .take(super::report::MAX_ANSWER)
+        .collect()
+}
+
 // ---- The files of a run ---------------------------------------------------------------
 
 /// A folder, and not a link to one.
@@ -299,6 +310,11 @@ impl Backend for RealBackend {
         &self.git
     }
 
+    fn session_available(&self, _job: &AgentJob, _id: &str) -> bool {
+        // Persistent launches need verified resume controls and ownership before launch.
+        false
+    }
+
     fn run_agent(&self, job: &AgentJob) -> Result<AgentResult, AgentFailure> {
         let profile = &job.profile;
         let client =
@@ -323,6 +339,10 @@ impl Backend for RealBackend {
             settings: &settings,
             schema: &schema,
         };
+        let resume = job
+            .session
+            .as_deref()
+            .filter(|id| self.session_available(job, id));
         let plan = agent::plan(
             client,
             &controls,
@@ -332,7 +352,8 @@ impl Backend for RealBackend {
             !program.shim,
             agent::Ask {
                 asking: job.asking,
-                resume: job.session.as_deref(),
+                persist: false,
+                resume,
             },
         )?;
         // A shim goes through `cmd.exe`: only plain arguments, or nothing runs.
@@ -361,7 +382,7 @@ impl Backend for RealBackend {
                 over_limit.clone(),
                 (plan.expect.clone(), mismatch.clone()),
             )
-            .asking(job.asking, job.session.as_deref()),
+            .asking(job.asking, resume),
         ));
         let args: Vec<OsString> = plan.args.iter().map(OsString::from).collect();
         let cancel = job.cancel.clone();
@@ -388,9 +409,25 @@ impl Backend for RealBackend {
             stop: &stop,
         };
         let sink = stream.clone();
+        let started = Instant::now();
         let ran = process::run(&spec, move |chunk| lock(&sink).feed(chunk));
+        let elapsed = started.elapsed();
+        let seconds = elapsed
+            .as_secs()
+            .saturating_add(u64::from(elapsed.subsec_nanos() != 0))
+            .min(u64::from(u32::MAX)) as u32;
         let mut stream = lock(&stream);
-        stream.close().result(ran.end, profile, &redactor)
+        let mut result = stream.close().result(ran.end, profile, &redactor);
+        match &mut result {
+            Ok(result) => {
+                result.usage.seconds = seconds;
+                if resume.is_none() {
+                    result.session = None;
+                }
+            }
+            Err(failure) => failure.usage.seconds = seconds,
+        }
+        result
     }
 
     fn run_tests(&self, job: &TestJob) -> Result<TestResult, Failure> {

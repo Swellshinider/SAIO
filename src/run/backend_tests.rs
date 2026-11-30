@@ -377,6 +377,40 @@ fn codex_result(text: &str) -> String {
     format!("say {message}\nsay {done}")
 }
 
+#[test]
+fn questions_use_the_envelope_without_persisting_an_unowned_session() {
+    let question = r#"{"question":"Which?","report":null}"#;
+    let fx = Fx::claude(&format!("argv\n{}", claude_result(question)));
+    let mut job = fx.job(reader());
+    job.asking = true;
+    job.session = Some("old-session".into());
+    let asked = fx.backend.run_agent(&job).unwrap();
+    assert_eq!(asked.question.as_deref(), Some("Which?"));
+    assert!(asked.session.is_none());
+    let args = fx.saw("argv-0.txt");
+    assert!(args.lines().any(|arg| arg == "--no-session-persistence"));
+    assert!(
+        !args
+            .lines()
+            .any(|arg| arg == "--resume" || arg == "old-session")
+    );
+
+    let thread = r#"say {"type":"thread.started","thread_id":"unowned-1"}"#;
+    let fx = Fx::new(
+        "codex",
+        &format!("argv\n{thread}\n{}", codex_result(question)),
+    );
+    let mut job = fx.job(codex_profile(|_| {}));
+    job.policy = open_policy();
+    job.asking = true;
+    let asked = fx.backend.run_agent(&job).unwrap();
+    assert_eq!(asked.question.as_deref(), Some("Which?"));
+    assert!(asked.session.is_none());
+    let args = fx.saw("argv-0.txt");
+    assert!(args.lines().any(|arg| arg == "--ephemeral"));
+    assert!(!args.lines().any(|arg| arg == "resume"));
+}
+
 fn eventually(what: &str, done: impl Fn() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(180);
     while !done() {
@@ -845,6 +879,18 @@ fn the_profile_limits_stop_a_client_that_goes_on_calling_tools() {
 }
 
 #[test]
+fn a_successful_exit_cannot_hide_a_tool_call_over_the_limit() {
+    let result = claude_result("done");
+    let tool = r#"say {"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"t1","name":"Read"}]}}"#;
+    let fx = Fx::claude(&format!("{tool}\n{result}"));
+    let mut job = fx.job(reader());
+    job.profile.limits.max_tool_calls = 0;
+    let failure = fx.backend.run_agent(&job).unwrap_err();
+    assert_eq!(failure, "limit_exceeded");
+    assert_eq!(failure.usage.tool_calls, 1);
+}
+
+#[test]
 fn a_client_planted_in_the_project_is_never_used() {
     let fx = Fx::claude("stdin\nexit 0");
     // The PATH names a folder inside the project, and a relative one.
@@ -1228,7 +1274,7 @@ fn only_plain_arguments_pass_for_a_shim() {
         "Read,Grep,Glob",
         "approval_policy=never",
         "../../../runs/run-1/a-0-1.claude.json",
-        "1.5000",
+        "1.5",
         "-",
     ] {
         assert!(agent::shim_safe(good), "{good}");

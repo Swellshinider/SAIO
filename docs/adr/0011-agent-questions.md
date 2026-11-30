@@ -1,7 +1,10 @@
 # 0011. Agents ask the operator by ending the step and resuming the client session
 
-- Status: Accepted
+- Status: Superseded by [0012](0012-durable-agent-questions.md)
 - Date: 2026-11-29
+
+See [ADR-0012](0012-durable-agent-questions.md) for durable questions and the manual
+client measurements.
 
 ## Context
 

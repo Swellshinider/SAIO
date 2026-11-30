@@ -41,7 +41,7 @@ Run `saio` inside a project folder, or `saio <path>` for another one. The first 
 to create the project and can copy selected settings from a project you opened before. After
 that you can manage tasks on a board, and under Settings the agents, workflows, providers
 and limits. The Runs tab starts a workflow on a task, shows its steps, logs, cost and
-approvals, and lets you approve, reject, answer an agent's question, cancel, resume, retry or
+approvals, and lets you approve, reject, answer or decline an agent's question, cancel, resume, retry or
 skip. Each folder opens in
 its own window, so several projects can be open at once. Project data stays in
 `<project>/.saio/`, which is ignored by Git.

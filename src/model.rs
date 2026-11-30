@@ -862,6 +862,51 @@ pub struct NodeDecision {
     pub count: Option<u32>,
 }
 
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum InstanceStatus {
+    #[default]
+    Queued,
+    Running,
+    AwaitingAnswer,
+    Answered,
+    Finished,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct AnsweredQuestion {
+    pub question: String,
+    pub answer: String,
+    pub declined: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct AgentUsage {
+    pub turns: u32,
+    pub tool_calls: u32,
+    pub seconds: u32,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct AgentInstance {
+    pub status: InstanceStatus,
+    pub started: bool,
+    pub question: Option<String>,
+    pub question_id: u32,
+    pub session: Option<String>,
+    pub checkpoint: Option<String>,
+    pub resume_worktree: bool,
+    pub asked: u32,
+    pub history: Vec<AnsweredQuestion>,
+    pub usage: AgentUsage,
+    pub budget_usd: Option<f64>,
+    pub spent_usd: f64,
+    pub session_cost_usd: f64,
+}
+
 /// The progress of one flow node inside a run.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct NodeState {
@@ -908,6 +953,13 @@ pub struct NodeState {
     /// Questions asked since the node last started fresh.
     #[serde(default)]
     pub asked: u32,
+    #[serde(default)]
+    pub agent_instances: Vec<AgentInstance>,
+    /// The last agent log suffix, independent of the node's round.
+    #[serde(default)]
+    pub dispatch: u32,
+    #[serde(default)]
+    pub agent_log_round: u32,
 }
 
 impl NodeState {
@@ -932,6 +984,9 @@ impl NodeState {
             question: None,
             answer: None,
             asked: 0,
+            agent_instances: Vec::new(),
+            dispatch: 0,
+            agent_log_round: 0,
         }
     }
 
@@ -939,8 +994,65 @@ impl NodeState {
     pub fn reset(&mut self) {
         *self = Self {
             round: self.round + 1,
+            dispatch: self.dispatch,
             ..Self::new(&self.node_id)
         };
+    }
+
+    /// Retry the node's work while keeping decisions the operator already made.
+    pub fn reset_for_retry(&mut self) {
+        let mut instances = std::mem::take(&mut self.agent_instances);
+        for instance in &mut instances {
+            *instance = AgentInstance {
+                history: std::mem::take(&mut instance.history),
+                ..AgentInstance::default()
+            };
+        }
+        self.reset();
+        self.agent_instances = instances;
+    }
+
+    pub fn restore_legacy_question(&mut self, redact: impl FnOnce(&str) -> String) {
+        let awaiting = self.status == NodeStatus::AwaitingAnswer && self.question.is_some();
+        let answered = self.status == NodeStatus::Ready && self.answer.is_some();
+        if !self.agent_instances.is_empty() || !(awaiting || answered) {
+            return;
+        }
+        let history = self.answer.take().map(|answer| AnsweredQuestion {
+            answer: redact(&answer),
+            ..AnsweredQuestion::default()
+        });
+        self.agent_instances.push(AgentInstance {
+            status: if history.is_some() {
+                InstanceStatus::Answered
+            } else {
+                InstanceStatus::AwaitingAnswer
+            },
+            question: self.question.take(),
+            question_id: self.round,
+            started: true,
+            session: self.session.take(),
+            asked: std::mem::take(&mut self.asked),
+            history: history.into_iter().collect(),
+            ..AgentInstance::default()
+        });
+        self.instances = 1;
+        self.dispatch = self.dispatch.max(self.round);
+        self.agent_log_round = self.round;
+        self.launched = 1;
+        self.status = self.agent_status();
+    }
+
+    pub fn agent_status(&self) -> NodeStatus {
+        if self
+            .agent_instances
+            .iter()
+            .any(|instance| instance.status == InstanceStatus::AwaitingAnswer)
+        {
+            NodeStatus::AwaitingAnswer
+        } else {
+            NodeStatus::Running
+        }
     }
 }
 
@@ -1063,6 +1175,7 @@ pub enum EventKind {
     /// An agent asked the operator a question. The question itself is on the node.
     QuestionAsked,
     QuestionAnswered,
+    QuestionDeclined,
 }
 
 /// One entry of a run's audit trail. Append-only.

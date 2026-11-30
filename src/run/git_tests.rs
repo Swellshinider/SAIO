@@ -37,13 +37,17 @@ fn run(dir: &Path, home: &Path, args: &[&str]) -> std::process::Output {
 }
 
 impl Fx {
+    fn isolated_git(root: &Path, home: &Path) -> Git {
+        Git::with_hooks(root, home.join("hooks"))
+            .with_env("GIT_CONFIG_GLOBAL", home.join("gitconfig"))
+            .with_env("GIT_CONFIG_SYSTEM", home.join("gitconfig-system"))
+            .with_env("GIT_CONFIG_NOSYSTEM", "1")
+    }
+
     fn bare(label: &str) -> Self {
         let (root, home) = (Scratch::new(label), Scratch::new("home"));
         fs::write(home.0.join("gitconfig"), "").unwrap();
-        let git = Git::with_hooks(&root.0, home.0.join("hooks"))
-            .with_env("GIT_CONFIG_GLOBAL", home.0.join("gitconfig"))
-            .with_env("GIT_CONFIG_SYSTEM", home.0.join("gitconfig-system"))
-            .with_env("GIT_CONFIG_NOSYSTEM", "1");
+        let git = Self::isolated_git(&root.0, &home.0);
         fs::write(home.0.join("gitconfig-system"), "").unwrap();
         Self { root, home, git }
     }
@@ -1444,23 +1448,101 @@ fn a_run_that_started_again_keeps_its_worktrees_when_an_old_clean_up_asks() {
 }
 
 #[test]
-fn an_answer_continues_on_the_workers_own_branch_with_what_it_committed() {
+fn an_answer_keeps_the_owned_worktree_and_its_ignored_files_after_reopen() {
     let fx = Fx::new("resume");
     let first = fx.committing("a-0", "saved.txt", "kept");
-    // The step that asked is committed, then the worktree is made again from the same branch.
-    let mut again = fx.spec("a-0", Some("saio/run-1/a-0"), &[]);
-    again.start = Some("saio/run-1/a-0".into());
-    let tree = fx.git.worktree(&again).unwrap();
+    let other = fx.worker("b-0");
+    let checkpoint = fx.git.checkpoint_worktree(&first).unwrap();
+    fs::write(fx.root.0.join(".git/info/exclude"), "scratch.txt\n").unwrap();
+    fs::write(first.join("scratch.txt"), "ignored").unwrap();
+    let spec = fx.spec("a-0", Some("saio/run-1/a-0"), &[]);
+    assert!(fx.sh_in(&first, &["status", "--porcelain"]).is_empty());
+
+    let reopened = Fx::isolated_git(&fx.root.0, &fx.home.0);
+    assert!(reopened.remove_worktrees_except("run-1", &["a-0".into()], &|| true));
+    assert!(!other.exists());
+    let tree = reopened.resume_worktree(&spec, Some(&checkpoint)).unwrap();
     assert_eq!(
         tree, first,
         "the same folder, so the client finds its session"
     );
     assert_eq!(fs::read_to_string(tree.join("saved.txt")).unwrap(), "kept");
-    // A read-only role's branch is still at the base commit, and is just as good a start.
-    let reader = fx.worker("r-0");
-    fx.git.discard(&reader).unwrap();
-    let mut again = fx.spec("r-0", Some("saio/run-1/r-0"), &[]);
-    again.start = Some("saio/run-1/r-0".into());
-    let tree = fx.git.worktree(&again).unwrap();
-    assert_eq!(fx.sh_in(&tree, &["rev-parse", "HEAD"]), fx.head());
+    assert_eq!(
+        fs::read_to_string(tree.join("scratch.txt")).unwrap(),
+        "ignored"
+    );
+    assert_eq!(reopened.checkpoint_worktree(&tree).unwrap(), checkpoint);
+}
+
+#[test]
+fn a_missing_worktree_is_rebuilt_from_its_worker_branch() {
+    let fx = Fx::new("resume-missing");
+    let first = fx.committing("a-0", "saved.txt", "kept");
+    let checkpoint = fx.git.checkpoint_worktree(&first).unwrap();
+    let spec = fx.spec("a-0", Some("saio/run-1/a-0"), &[]);
+    let expected = fx.sh_in(&first, &["rev-parse", "HEAD"]);
+    fs::remove_dir_all(&first).unwrap();
+    let reopened = Fx::isolated_git(&fx.root.0, &fx.home.0);
+    let rebuilt = reopened.resume_worktree(&spec, Some(&checkpoint)).unwrap();
+    assert_eq!(rebuilt, first);
+    assert_eq!(fx.sh_in(&rebuilt, &["rev-parse", "HEAD"]), expected);
+    assert_eq!(
+        fs::read_to_string(rebuilt.join("saved.txt")).unwrap(),
+        "kept"
+    );
+
+    assert!(reopened.remove_worktrees("run-1", &|| true));
+    fx.sh(&["branch", "-D", "saio/run-1/a-0"]);
+    assert_eq!(
+        reopened.resume_worktree(&spec, Some(&checkpoint)),
+        Err("worktree_failed")
+    );
+    assert!(!rebuilt.exists());
+}
+
+#[test]
+fn a_legacy_question_rebuilds_a_verified_worktree_from_its_branch() {
+    let fx = Fx::new("resume-legacy");
+    let first = fx.committing("a-0", "saved.txt", "kept");
+    let spec = fx.spec("a-0", Some("saio/run-1/a-0"), &[]);
+    fs::write(first.join("scratch.txt"), "uncommitted").unwrap();
+    let reopened = Fx::isolated_git(&fx.root.0, &fx.home.0);
+    let rebuilt = reopened.resume_worktree(&spec, None).unwrap();
+    assert_eq!(rebuilt, first);
+    assert_eq!(
+        fs::read_to_string(rebuilt.join("saved.txt")).unwrap(),
+        "kept"
+    );
+    assert!(!rebuilt.join("scratch.txt").exists());
+}
+
+#[test]
+fn resume_refuses_an_intact_worktree_whose_ownership_changed() {
+    let fx = Fx::new("resume-mismatch");
+    let first = fx.committing("a-0", "saved.txt", "kept");
+    let checkpoint = fx.git.checkpoint_worktree(&first).unwrap();
+    let spec = fx.spec("a-0", Some("saio/run-1/a-0"), &[]);
+    let reopened = Fx::isolated_git(&fx.root.0, &fx.home.0);
+    fx.sh_in(&first, &["switch", "-qc", "elsewhere"]);
+    assert_eq!(
+        reopened.resume_worktree(&spec, None),
+        Err("worktree_failed")
+    );
+    assert_eq!(
+        reopened.resume_worktree(&spec, Some(&checkpoint)),
+        Err("worktree_failed")
+    );
+    fx.sh_in(&first, &["switch", "-q", "saio/run-1/a-0"]);
+
+    let tree = fx.git.tree(&first).unwrap();
+    fs::write(
+        tree.git_dir.join("gitdir"),
+        slashes(&fx.root.0.join(".git")),
+    )
+    .unwrap();
+    assert_eq!(
+        reopened.resume_worktree(&spec, Some(&checkpoint)),
+        Err("worktree_failed")
+    );
+    assert_eq!(fs::read_to_string(first.join("saved.txt")).unwrap(), "kept");
 }

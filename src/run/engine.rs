@@ -6,7 +6,7 @@
 //! and the running agents agreeing. The stored run is the truth, so a crash
 //! loses nothing but the agents that were running.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -21,7 +21,7 @@ use super::git::{is_safe_name, one_line, tree_name, worker_branch};
 use super::report;
 use super::{
     AgentFailure, AgentJob, AgentResult, Author, Backend, Command, Failure, Finished, Msg, Notice,
-    Outcome, Remote, TestJob, TreeSpec,
+    Outcome, QuestionTarget, Remote, TestJob, TreeSpec,
 };
 use crate::error::{Error, Result};
 use crate::flow::PROJECT_CONCURRENCY_CAP;
@@ -56,6 +56,9 @@ const CLEANUP_PAUSE: Duration = Duration::from_secs(2);
 /// opened again, or when the run resumes or is cancelled.
 const STOP_GRACE: Duration = Duration::from_secs(3);
 const REMOVE_WAIT: Duration = Duration::from_secs(5);
+const MAX_ANSWER_HISTORY: usize = 33;
+const DECLINED: &str =
+    "Choose a reasonable option yourself and state your assumptions in the report.";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum JobKind {
@@ -87,6 +90,7 @@ struct Flight {
     node_id: String,
     round: u32,
     instance: u32,
+    dispatch: u32,
     kind: JobKind,
     cancel: Arc<AtomicBool>,
     /// Backend clock second after which the job counts as lost.
@@ -96,6 +100,19 @@ struct Flight {
     stopping: bool,
 }
 
+type Dispatch = (String, String, u32, u32);
+
+impl Flight {
+    fn dispatch_key(&self) -> Dispatch {
+        (
+            self.run_id.clone(),
+            self.node_id.clone(),
+            self.instance,
+            self.dispatch,
+        )
+    }
+}
+
 /// What a worker thread does. Git work happens here, never in a transaction.
 pub(super) enum Launch {
     /// A worktree, the agent, then a commit (a writer) or a discard (the rest).
@@ -103,6 +120,7 @@ pub(super) enum Launch {
         job: Box<AgentJob>,
         tree: TreeSpec,
         commit: Option<Author>,
+        continuation: Option<Continuation>,
     },
     Tests {
         job: TestJob,
@@ -126,6 +144,12 @@ pub(super) enum Launch {
         title: String,
         body: String,
     },
+}
+
+pub(super) struct Continuation {
+    checkpoint: Option<String>,
+    prompt: String,
+    reported_cost_usd: f64,
 }
 
 impl Launch {
@@ -153,26 +177,72 @@ pub(super) fn execute(backend: &dyn Backend, launch: Launch, cancel: &AtomicBool
             mut job,
             tree,
             commit,
+            continuation,
         } => Outcome::Agent((|| -> std::result::Result<AgentResult, AgentFailure> {
             // A stop that came before this thread started leaves nothing behind.
             if stopped() {
                 return Err("cancelled".into());
             }
-            job.workdir = vcs.worktree(&tree)?;
+            job.workdir = if let Some(continuation) = &continuation {
+                vcs.resume_worktree(&tree, continuation.checkpoint.as_deref())?
+            } else {
+                vcs.worktree(&tree)?
+            };
+            let mut previous_cost_usd = 0.0;
+            if let Some(continuation) = continuation {
+                if job
+                    .session
+                    .as_deref()
+                    .is_some_and(|id| backend.session_available(&job, id))
+                {
+                    job.prompt = continuation.prompt;
+                    previous_cost_usd = continuation.reported_cost_usd;
+                } else {
+                    job.session = None;
+                }
+            }
             // The backend sees the stop signal at once, so once it is made it is called.
-            let result = backend.run_agent(&job)?;
+            let mut result = backend.run_agent(&job);
+            if backend.cumulative_session_cost(&job) {
+                match &mut result {
+                    Ok(result) => {
+                        result.reported_session_cost_usd =
+                            cumulative_cost(&mut result.cost_usd, previous_cost_usd);
+                    }
+                    Err(failure) => {
+                        cumulative_cost(&mut failure.cost_usd, previous_cost_usd);
+                    }
+                }
+            }
+            let mut result = result?;
+            if stopped() {
+                return Err(AgentFailure {
+                    code: "cancelled",
+                    cost_usd: result.cost_usd,
+                    tokens: result.tokens,
+                    usage: result.usage,
+                });
+            }
             let kept = match commit {
                 Some(author) => {
                     let message = format!("saio: {} {}", tree.run_id, tree.name);
                     vcs.commit(&job.workdir, &author, &message)
                 }
+                None if result.question.is_some() => Ok(()),
                 None => vcs.discard(&job.workdir),
             };
+            let kept = kept.and_then(|()| {
+                if result.question.is_some() {
+                    result.checkpoint = Some(vcs.checkpoint_worktree(&job.workdir)?);
+                }
+                Ok(())
+            });
             // What the agent spent counts even when keeping its work failed.
             kept.map_err(|code| AgentFailure {
                 code,
                 cost_usd: result.cost_usd,
                 tokens: result.tokens,
+                usage: result.usage,
             })?;
             Ok(result)
         })()),
@@ -247,6 +317,7 @@ pub struct Engine {
     inbox: Sender<Msg>,
     notices: Sender<Notice>,
     flights: Vec<Flight>,
+    late_agents: HashSet<Dispatch>,
     staged: Vec<Staged>,
     /// The run that is running or waiting for the operator.
     active: Option<String>,
@@ -276,6 +347,7 @@ impl Engine {
             inbox,
             notices,
             flights: Vec::new(),
+            late_agents: HashSet::new(),
             staged: Vec::new(),
             active: None,
             last_clock,
@@ -316,28 +388,30 @@ impl Engine {
     /// that could not be removed when the window closed (a client still held one, or Git was
     /// busy) or that a crash left. A run that resumes meanwhile is left alone. Branches stay.
     fn sweep(&mut self) {
-        let ids: Vec<String> = self
+        let interrupted: Vec<_> = self
             .store
             .list_lenient::<Run>(crate::store::RUN)
             .map(|(runs, _)| runs)
             .unwrap_or_default()
             .into_iter()
             .filter(|run| run.status == RunStatus::Interrupted)
-            .map(|run| run.id)
+            .map(|run| {
+                let keep = checkpoint_worktrees(&run);
+                let epoch = self.epoch(&run.id);
+                (run.id, epoch, keep)
+            })
             .collect();
-        if ids.is_empty() {
+        if interrupted.is_empty() {
             return;
         }
-        let epochs: Vec<(String, u64)> =
-            ids.iter().map(|id| (id.clone(), self.epoch(id))).collect();
         let (backend, shared) = (self.backend.clone(), self.epochs.clone());
         thread::spawn(move || {
-            for (id, epoch) in epochs {
+            for (id, epoch, keep) in interrupted {
                 let current = || {
                     let map = shared.lock().unwrap_or_else(|e| e.into_inner());
                     map.get(&id).copied().unwrap_or(0) == epoch
                 };
-                backend.vcs().remove_worktrees(&id, &current);
+                backend.vcs().remove_worktrees_except(&id, &keep, &current);
             }
         });
     }
@@ -362,7 +436,10 @@ impl Engine {
             while running > 0 {
                 let left = deadline.saturating_duration_since(Instant::now());
                 match inbox.recv_timeout(left) {
-                    Ok(Msg::Finished(_)) => running -= 1,
+                    Ok(Msg::Finished(done)) => {
+                        running -= 1;
+                        let _ = self.charge_late(&done.run_id, &done.outcome);
+                    }
                     Ok(_) => {}
                     Err(_) => break,
                 }
@@ -370,11 +447,19 @@ impl Engine {
         }
         let ids = self.store.interrupt_runs().unwrap_or_default();
         if !ids.is_empty() {
-            let (backend, list) = (self.backend.clone(), ids.clone());
+            let backend = self.backend.clone();
+            let list: Vec<_> = ids
+                .iter()
+                .filter_map(|id| self.store.run(id).ok())
+                .map(|run| {
+                    let keep = checkpoint_worktrees(&run);
+                    (run.id, keep)
+                })
+                .collect();
             let (done, finished) = std::sync::mpsc::channel();
             thread::spawn(move || {
-                for id in &list {
-                    backend.vcs().remove_worktrees(id, &|| true);
+                for (id, keep) in &list {
+                    backend.vcs().remove_worktrees_except(id, keep, &|| true);
                 }
                 let _ = done.send(());
             });
@@ -470,7 +555,7 @@ impl Engine {
                 for id in dynamic::sources_to_reset(run, &node) {
                     if let Some(j) = run.node_index(&id) {
                         me.withdraw_approvals(run, Some(&id))?;
-                        run.nodes[j].reset();
+                        run.nodes[j].reset_for_retry();
                         me.event(
                             run,
                             Actor::Operator,
@@ -480,7 +565,7 @@ impl Engine {
                         )?;
                     }
                 }
-                run.nodes[i].reset();
+                run.nodes[i].reset_for_retry();
                 me.event(
                     run,
                     Actor::Operator,
@@ -506,34 +591,69 @@ impl Engine {
                     None,
                 )
             }),
-            Command::Answer { run, node, text } => self.update(&run, |me, run| {
-                let text = text.trim();
-                if text.is_empty() || text.chars().count() > report::MAX_ANSWER {
-                    return Err(Error::Validation("invalid_answer"));
-                }
-                let i = match run.node_index(&node) {
-                    Some(i) if live(run) && run.nodes[i].status == NodeStatus::AwaitingAnswer => i,
-                    _ => return Err(invalid()),
-                };
-                // The node starts again as an approved start does, and the agent is continued.
-                let state = &mut run.nodes[i];
-                state.answer = Some(text.to_owned());
-                state.question = None;
-                state.cleared = true;
-                state.status = NodeStatus::Ready;
-                me.event(
-                    run,
-                    Actor::Operator,
-                    EventKind::QuestionAnswered,
-                    Some(&node),
-                    None,
-                )
-            }),
+            Command::Answer {
+                run,
+                node,
+                target,
+                text,
+            } => self.update(&run, |me, run| me.answer(run, &node, target, Some(&text))),
+            Command::Decline { run, node, target } => {
+                self.update(&run, |me, run| me.answer(run, &node, target, None))
+            }
             Command::Shutdown => {
                 self.shutdown();
                 Ok(())
             }
         }
+    }
+
+    fn answer(
+        &self,
+        run: &mut Run,
+        node: &str,
+        target: QuestionTarget,
+        text: Option<&str>,
+    ) -> Result<()> {
+        let invalid = || Error::Validation("invalid_state");
+        let text = text.map(str::trim);
+        if text.is_some_and(|text| text.is_empty() || text.chars().count() > report::MAX_ANSWER) {
+            return Err(Error::Validation("invalid_answer"));
+        }
+        let i = run
+            .node_index(node)
+            .filter(|_| live(run))
+            .ok_or_else(invalid)?;
+        let state = &mut run.nodes[i];
+        let instance = state
+            .agent_instances
+            .get_mut(target.instance as usize)
+            .filter(|instance| {
+                state.round == target.round
+                    && instance.question_id == target.question
+                    && instance.status == InstanceStatus::AwaitingAnswer
+                    && instance.history.len() < MAX_ANSWER_HISTORY
+            })
+            .ok_or_else(invalid)?;
+        let question = instance.question.take().ok_or_else(invalid)?;
+        instance.history.push(AnsweredQuestion {
+            question,
+            answer: text.map_or_else(|| DECLINED.to_owned(), super::redact_answer),
+            declined: text.is_none(),
+        });
+        instance.status = InstanceStatus::Answered;
+        state.status = state.agent_status();
+        let event = if text.is_some() {
+            EventKind::QuestionAnswered
+        } else {
+            EventKind::QuestionDeclined
+        };
+        self.event(
+            run,
+            Actor::Operator,
+            event,
+            Some(node),
+            Some(&(target.instance + 1).to_string()),
+        )
     }
 
     fn decide(&mut self, approval_id: &str, approve: bool) -> Result<()> {
@@ -578,8 +698,14 @@ impl Engine {
     fn reap(&mut self) -> Result<()> {
         let now = self.backend.seconds();
         // Jobs that were told to stop and never ended are given up on.
-        self.flights.retain(|f| !(f.stopping && f.deadline <= now));
-        let overdue: Vec<(String, String, u32, u32, JobKind)> = self
+        self.flights.retain(|f| {
+            let expired = f.stopping && f.deadline <= now;
+            if expired && f.kind == JobKind::Agent {
+                self.late_agents.insert(f.dispatch_key());
+            }
+            !expired
+        });
+        let overdue: Vec<_> = self
             .flights
             .iter()
             .filter(|f| f.deadline <= now)
@@ -589,28 +715,34 @@ impl Engine {
                     f.node_id.clone(),
                     f.round,
                     f.instance,
+                    f.dispatch,
                     f.kind,
                 )
             })
             .collect();
         let mut first_error = Ok(());
-        for (run_id, node_id, round, instance, kind) in overdue {
+        for (run_id, node_id, round, instance, dispatch, kind) in overdue {
             for flight in &self.flights {
                 if flight.run_id == run_id
                     && flight.node_id == node_id
                     && flight.round == round
                     && flight.instance == instance
+                    && flight.dispatch == dispatch
                 {
                     flight.cancel.store(true, Ordering::SeqCst);
                 }
             }
+            let late = (kind == JobKind::Agent)
+                .then(|| (run_id.clone(), node_id.clone(), instance, dispatch));
             let result = self.finished(Finished {
                 run_id,
                 node_id,
                 round,
                 instance,
+                dispatch,
                 outcome: kind.failed("timeout"),
             });
+            self.late_agents.extend(late);
             first_error = first_error.and(result);
         }
         first_error
@@ -622,9 +754,19 @@ impl Engine {
                 && f.node_id == done.node_id
                 && f.round == done.round
                 && f.instance == done.instance
+                && f.dispatch == done.dispatch
         };
         let Some(position) = self.flights.iter().position(matches) else {
-            return Ok(()); // given up on, or from before a restart
+            let key = (
+                done.run_id.clone(),
+                done.node_id,
+                done.instance,
+                done.dispatch,
+            );
+            if self.late_agents.remove(&key) {
+                return self.charge_late(&done.run_id, &done.outcome);
+            }
+            return Ok(());
         };
         if self.flights[position].stopping {
             // It was told to stop and has now ended. Its result no longer changes the
@@ -650,6 +792,7 @@ impl Engine {
                     && f.node_id == done.node_id
                     && f.round == done.round
                     && f.instance == done.instance
+                    && f.dispatch == done.dispatch
             });
             if let Some(ended) = ended {
                 me.flights.remove(ended);
@@ -752,7 +895,12 @@ impl Engine {
             self.active = None;
         }
         let _ = self.store.interrupt_runs();
-        self.clean_up(run_id);
+        if let Ok(run) = self.store.run(run_id) {
+            let keep = checkpoint_worktrees(&run);
+            if keep.is_empty() {
+                self.clean_up(run_id);
+            }
+        }
         let _ = self.notices.send(Notice::Changed(run_id.to_owned()));
     }
 
@@ -761,7 +909,7 @@ impl Engine {
         for Staged { flight, launch } in std::mem::take(&mut self.staged) {
             let (backend, inbox) = (self.backend.clone(), self.inbox.clone());
             let (run_id, node_id) = (flight.run_id.clone(), flight.node_id.clone());
-            let (round, instance) = (flight.round, flight.instance);
+            let (round, instance, dispatch) = (flight.round, flight.instance, flight.dispatch);
             let (kind, cancel) = (flight.kind, flight.cancel.clone());
             self.flights.push(flight);
             thread::spawn(move || {
@@ -773,6 +921,7 @@ impl Engine {
                     node_id,
                     round,
                     instance,
+                    dispatch,
                     outcome,
                 }));
             });
@@ -808,6 +957,10 @@ impl Engine {
             node_id: node_id.to_owned(),
             round,
             instance,
+            dispatch: match launch {
+                Launch::Agent { job, .. } => job.round,
+                _ => round,
+            },
             kind: launch.kind(),
             cancel,
             deadline: self.backend.seconds() + u64::from(timeout_seconds) + WATCHDOG_GRACE_SECONDS,
@@ -837,7 +990,11 @@ impl Engine {
                 }
                 progressed |= match run.nodes[i].status {
                     NodeStatus::Ready => self.start_node(run, i)?,
-                    NodeStatus::Running => self.top_up(run, i)?,
+                    NodeStatus::Running | NodeStatus::AwaitingAnswer
+                        if !run.nodes[i].agent_instances.is_empty() =>
+                    {
+                        self.top_up(run, i)?
+                    }
                     _ => false,
                 };
             }
@@ -854,17 +1011,23 @@ impl Engine {
     fn check_run_limit(&mut self, run: &mut Run) -> Result<()> {
         // An answered node is not held by the run limit: it continues a start already counted.
         let waiting = run.nodes.iter().any(|n| {
-            (n.status == NodeStatus::Ready && n.answer.is_none())
+            n.status == NodeStatus::Ready
                 || (n.status == NodeStatus::Running
-                    && n.launched < n.instances
-                    && n.answer.is_none())
+                    && n.agent_instances
+                        .iter()
+                        .any(|a| a.status == InstanceStatus::Queued))
         });
+        let pending_question = run
+            .nodes
+            .iter()
+            .any(|n| n.status == NodeStatus::AwaitingAnswer);
         let idle = !self.jobs().any(|f| f.run_id == run.id);
         if live(run)
             && run.budget_approval.is_none()
             && run.totals.agent_runs >= run.budget.max_agent_runs
             && idle
             && waiting
+            && !pending_question
         {
             return self.budget_exceeded(run);
         }
@@ -877,7 +1040,8 @@ impl Engine {
             return Ok(());
         }
         let any = |status| run.nodes.iter().any(|n| n.status == status);
-        let next = if any(NodeStatus::Running) {
+        let busy = self.jobs().any(|job| job.run_id == run.id && !job.stopping);
+        let next = if busy {
             RunStatus::Running
         } else if run.nodes.iter().all(|n| n.status.satisfies_dependents()) {
             RunStatus::Succeeded
@@ -985,18 +1149,22 @@ impl Engine {
             NodeKind::Integration => self.launch_integration(run, i, &node),
             NodeKind::SourceControl => self.launch_remote(run, i, &node),
             NodeKind::Agent => {
-                let answered = run.nodes[i].answer.is_some();
                 if self.agent_jobs() >= concurrency_limit(run)
-                    || (run.totals.agent_runs >= run.budget.max_agent_runs && !answered)
+                    || run.totals.agent_runs >= run.budget.max_agent_runs
                 {
                     return Ok(false);
                 }
                 let state = &mut run.nodes[i];
                 state.status = NodeStatus::Running;
                 state.round += 1;
+                state.dispatch = state.dispatch.saturating_add(1).max(state.round);
+                state.agent_log_round = state.dispatch;
                 state.cleared = false;
                 state.approval_id = None;
                 state.instances = count;
+                state
+                    .agent_instances
+                    .resize(count as usize, AgentInstance::default());
                 state.launched = 0;
                 state.finished = 0;
                 state.failure = None;
@@ -1032,53 +1200,124 @@ impl Engine {
         let mut staged_any = false;
         while live(run)
             && run.budget_approval.is_none()
-            && run.nodes[i].status == NodeStatus::Running
-            && run.nodes[i].launched < run.nodes[i].instances
+            && matches!(
+                run.nodes[i].status,
+                NodeStatus::Running | NodeStatus::AwaitingAnswer
+            )
         {
+            let state = &run.nodes[i];
+            let continuation = state
+                .agent_instances
+                .iter()
+                .position(|a| a.status == InstanceStatus::Answered);
+            let Some(index) = continuation.or_else(|| {
+                state
+                    .agent_instances
+                    .iter()
+                    .position(|a| a.status == InstanceStatus::Queued)
+            }) else {
+                break;
+            };
             let on_node = self
                 .jobs()
                 .filter(|f| f.kind == JobKind::Agent && f.run_id == run.id && f.node_id == node.id)
                 .count();
-            let answered = run.nodes[i].answer.is_some();
+            let answered = continuation.is_some();
             if on_node >= node.spawn.concurrency_cap.max(1) as usize
                 || self.agent_jobs() >= concurrency_limit(run)
                 || (run.totals.agent_runs >= run.budget.max_agent_runs && !answered)
             {
                 break;
             }
-            let profile = run
+            let mut profile = run
                 .profiles
                 .iter()
                 .find(|p| Some(&p.id) == node.profile_id.as_ref())
                 .cloned()
                 .ok_or(Error::Validation("flow_invalid"))?;
             let cancel = Arc::new(AtomicBool::new(false));
-            let timeout_seconds = node.timeout_seconds.min(profile.limits.max_runtime_seconds);
-            let instance = run.nodes[i].launched;
+            let run_budget = budget_left(run);
+            let state = &mut run.nodes[i];
+            let progress = &mut state.agent_instances[index];
+            if !answered {
+                progress.budget_usd = run_budget;
+            }
+            let timeout_seconds = node
+                .timeout_seconds
+                .min(profile.limits.max_runtime_seconds)
+                .saturating_sub(progress.usage.seconds);
+            profile.limits.max_turns = profile
+                .limits
+                .max_turns
+                .saturating_sub(progress.usage.turns);
+            profile.limits.max_tool_calls = profile
+                .limits
+                .max_tool_calls
+                .saturating_sub(progress.usage.tool_calls);
+            let budget_left_usd = match (run_budget, progress.budget_usd) {
+                (Some(current), Some(start)) => Some(current.min(start - progress.spent_usd)),
+                (current, _) => current,
+            };
+            let failure = if timeout_seconds == 0 {
+                Some("timeout")
+            } else if profile.limits.max_turns == 0 {
+                Some("limit_exceeded")
+            } else if budget_left_usd.is_some_and(|usd| usd <= 0.0) {
+                Some("budget_exceeded")
+            } else {
+                None
+            };
+            if let Some(code) = failure {
+                self.finish_instance(run, i, index, Some(code))?;
+                staged_any = true;
+                continue;
+            }
+            let instance = index as u32;
+            let asking = profile.permissions.can_ask
+                && progress.asked < report::MAX_QUESTIONS
+                && progress.history.len() < MAX_ANSWER_HISTORY;
+            let recover_work =
+                answered || progress.checkpoint.is_some() || progress.resume_worktree;
+            let continuation = recover_work.then(|| Continuation {
+                checkpoint: progress.checkpoint.clone(),
+                reported_cost_usd: progress.session_cost_usd,
+                prompt: agent::answer_prompt(
+                    progress
+                        .history
+                        .last()
+                        .map_or("", |pair| pair.answer.as_str()),
+                    asking,
+                    profile.output_schema.trim(),
+                ),
+            });
+            let history = progress.history.clone();
+            let session = progress.session.clone();
+            let round = state.round;
+            let dispatch = if progress.started {
+                state.dispatch = state.dispatch.saturating_add(1);
+                state.dispatch
+            } else {
+                state.launched += 1;
+                progress.started = true;
+                state.agent_log_round
+            };
+            progress.status = InstanceStatus::Running;
+            progress.resume_worktree = recover_work;
+            state.status = state.agent_status();
             let tree = TreeSpec {
                 run_id: run.id.clone(),
                 name: tree_name(&node.id, instance),
                 branch: Some(worker_branch(&run.id, &node.id, instance)),
                 // Later stages build on the run branch, the first on the base commit.
-                start: after_integration(run, &node.id).then(|| run.branch.clone()),
+                start: if recover_work {
+                    Some(worker_branch(&run.id, &node.id, instance))
+                } else {
+                    after_integration(run, &node.id).then(|| run.branch.clone())
+                },
                 base: run.base_commit.clone(),
                 merge: Vec::new(),
             };
             let commit = writes(&profile, &node).then(|| author(&profile));
-            // An agent that may ask has one instance, and a few questions. An answer continues
-            // the session that asked, on the branch its work was saved to.
-            let asking = profile.permissions.can_ask
-                && run.nodes[i].instances == 1
-                && run.nodes[i].asked < report::MAX_QUESTIONS;
-            let state = &mut run.nodes[i];
-            let resume = state.answer.take().zip(state.session.take());
-            let tree = TreeSpec {
-                start: resume
-                    .as_ref()
-                    .map(|_| worker_branch(&run.id, &node.id, instance))
-                    .or(tree.start),
-                ..tree
-            };
             // A plan item goes to its own instance, which is not shown the others, and an
             // agent that a decision reads is told what it may choose.
             let items = dynamic::items_of(run, &node);
@@ -1091,46 +1330,43 @@ impl Engine {
                 let hidden = dynamic::hidden_from_item(run, &node);
                 upstream.retain(|(id, _)| !hidden.contains(id));
             }
+            let mut prompt = agent::prompt(
+                &run.task,
+                &profile,
+                &upstream,
+                &feedback_for(run, &node.id),
+                &agent::Dynamic {
+                    item,
+                    options: &options,
+                    nonce: None,
+                    tools: assigned(&profile.permissions, &run.tool_policy).collect(),
+                    asking,
+                },
+            );
+            agent::append_question_history(&mut prompt, &history);
             let job = AgentJob {
                 run_id: run.id.clone(),
                 node_id: node.id.clone(),
                 instance,
-                round: run.nodes[i].round,
+                round: dispatch,
                 workdir: PathBuf::new(),
                 timeout_seconds,
                 policy: run.tool_policy.clone(),
-                prompt: match &resume {
-                    Some((answer, _)) => {
-                        agent::answer_prompt(answer, asking, profile.output_schema.trim())
-                    }
-                    None => agent::prompt(
-                        &run.task,
-                        &profile,
-                        &upstream,
-                        &feedback_for(run, &node.id),
-                        &agent::Dynamic {
-                            item,
-                            options: &options,
-                            nonce: None,
-                            tools: assigned(&profile.permissions, &run.tool_policy).collect(),
-                            asking,
-                        },
-                    ),
-                },
-                budget_left_usd: budget_left(run),
+                prompt,
+                budget_left_usd,
                 profile,
                 cancel: cancel.clone(),
                 asking,
-                session: resume.map(|(_, session)| session),
+                session,
             };
             run.totals.agent_runs += 1;
-            run.nodes[i].launched += 1;
             let launch = Launch::Agent {
                 job: Box::new(job),
                 tree,
                 commit,
+                continuation,
             };
-            let key = (run.nodes[i].round, run.nodes[i].launched - 1);
+            let key = (round, instance);
             let flight = self.new_flight(run, &node.id, key, &launch, timeout_seconds, cancel);
             self.stage(flight, launch);
             staged_any = true;
@@ -1268,7 +1504,9 @@ impl Engine {
             let mut run = store.run(run_id)?;
             charge(&mut run, outcome);
             store.save_run(&run)
-        })
+        })?;
+        let _ = self.notices.send(Notice::Changed(run_id.to_owned()));
+        Ok(())
     }
 
     fn apply_outcome(&mut self, run: &mut Run, done: Finished) -> Result<()> {
@@ -1276,47 +1514,62 @@ impl Engine {
             return Ok(());
         };
         let state = &run.nodes[i];
-        if state.round != done.round || state.status != NodeStatus::Running {
+        if state.round != done.round
+            || !matches!(
+                state.status,
+                NodeStatus::Running | NodeStatus::AwaitingAnswer
+            )
+        {
             return Ok(());
         }
+        let index = done.instance as usize;
         match done.outcome {
-            // A question that cannot be continued is a client that was not as asked.
-            Outcome::Agent(Ok(result)) if result.question.is_some() && result.session.is_none() => {
-                let state = &mut run.nodes[i];
-                state
-                    .failure
-                    .get_or_insert_with(|| "client_mismatch".to_owned());
-                state.finished += 1;
-            }
             Outcome::Agent(Ok(result)) if result.question.is_some() => {
-                // The agent asks instead of reporting. The node waits for the operator, and the
-                // session, kept with the work its commit saved, is what the answer continues.
                 let state = &mut run.nodes[i];
+                let instance = &mut state.agent_instances[index];
+                if instance.asked >= report::MAX_QUESTIONS
+                    || instance.history.len() >= MAX_ANSWER_HISTORY
+                {
+                    return self.finish_instance(run, i, index, Some("invalid_report"));
+                }
+                add_usage(instance, result.usage, result.cost_usd);
+                instance.status = InstanceStatus::AwaitingAnswer;
+                instance.question = result.question;
+                instance.question_id = done.dispatch;
+                instance.session = result.session;
+                instance.session_cost_usd = result.reported_session_cost_usd.unwrap_or(0.0);
+                instance.checkpoint = result.checkpoint;
+                instance.asked += 1;
                 state.status = NodeStatus::AwaitingAnswer;
-                state.question = result.question;
-                state.session = result.session;
-                state.asked += 1;
                 return self.event(
                     run,
                     Actor::Agent,
                     EventKind::QuestionAsked,
                     Some(&done.node_id),
-                    None,
+                    Some(&(done.instance + 1).to_string()),
                 );
             }
             Outcome::Agent(Ok(result)) => {
                 let state = &mut run.nodes[i];
+                add_usage(
+                    &mut state.agent_instances[index],
+                    result.usage,
+                    result.cost_usd,
+                );
                 // One reviewer asking for changes is enough to ask for them.
                 if result.verdict == Some(Verdict::ChangesRequested) || state.verdict.is_none() {
                     state.verdict = result.verdict.or(state.verdict);
                 }
                 state.reports.extend(result.report);
-                state.finished += 1;
+                return self.finish_instance(run, i, index, None);
             }
             Outcome::Agent(Err(failure)) => {
-                let state = &mut run.nodes[i];
-                state.failure.get_or_insert_with(|| failure.code.to_owned());
-                state.finished += 1;
+                add_usage(
+                    &mut run.nodes[i].agent_instances[index],
+                    failure.usage,
+                    failure.cost_usd,
+                );
+                return self.finish_instance(run, i, index, Some(failure.code));
             }
             Outcome::Tests(Ok(result)) if result.passed => {
                 run.nodes[i].reports.extend(result.report);
@@ -1369,6 +1622,32 @@ impl Engine {
             return Ok(());
         }
         if run.nodes[i].failure.is_some() {
+            self.node_failed(run, i)
+        } else {
+            self.node_succeeded(run, i)
+        }
+    }
+
+    fn finish_instance(
+        &mut self,
+        run: &mut Run,
+        i: usize,
+        index: usize,
+        failure: Option<Failure>,
+    ) -> Result<()> {
+        let state = &mut run.nodes[i];
+        let instance = &mut state.agent_instances[index];
+        instance.status = InstanceStatus::Finished;
+        instance.session = None;
+        instance.checkpoint = None;
+        if let Some(failure) = failure {
+            state.failure.get_or_insert_with(|| failure.to_owned());
+        }
+        state.finished += 1;
+        state.status = state.agent_status();
+        if state.finished < state.instances {
+            Ok(())
+        } else if state.failure.is_some() {
             self.node_failed(run, i)
         } else {
             self.node_succeeded(run, i)
@@ -1462,7 +1741,7 @@ impl Engine {
             && !DETERMINISTIC.contains(&code.as_str())
         {
             let attempts = run.nodes[i].attempts + 1;
-            run.nodes[i].reset();
+            run.nodes[i].reset_for_retry();
             run.nodes[i].attempts = attempts;
             self.event(
                 run,
@@ -1858,6 +2137,38 @@ fn charge(run: &mut Run, outcome: &Outcome) {
     let (cost, tokens) = spent(outcome);
     run.totals.cost_usd += cost;
     run.totals.tokens += tokens;
+}
+
+fn cumulative_cost(reported: &mut Option<f64>, previous: f64) -> Option<f64> {
+    let total = reported.filter(|total| total.is_finite() && *total >= previous);
+    *reported = total.map(|total| total - previous);
+    Some(total.unwrap_or(previous))
+}
+
+fn add_usage(instance: &mut AgentInstance, usage: AgentUsage, cost: Option<f64>) {
+    instance.usage.turns = instance.usage.turns.saturating_add(usage.turns);
+    instance.usage.tool_calls = instance.usage.tool_calls.saturating_add(usage.tool_calls);
+    instance.usage.seconds = instance.usage.seconds.saturating_add(usage.seconds);
+    instance.spent_usd += cost
+        .filter(|cost| cost.is_finite() && *cost > 0.0)
+        .unwrap_or(0.0);
+}
+
+fn checkpoint_worktrees(run: &Run) -> Vec<String> {
+    run.nodes
+        .iter()
+        .flat_map(|node| {
+            node.agent_instances
+                .iter()
+                .enumerate()
+                .filter_map(move |(index, instance)| {
+                    instance
+                        .checkpoint
+                        .as_ref()
+                        .map(|_| tree_name(&node.node_id, index as u32))
+                })
+        })
+        .collect()
 }
 
 fn live(run: &Run) -> bool {

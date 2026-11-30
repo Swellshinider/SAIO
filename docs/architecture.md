@@ -117,7 +117,9 @@ hook (which also runs while the window is hidden) and shuts it down when it drop
 interrupts an active run. The runner repaints the window through a wake-up the shell installs.
 Closing the window with a run active is held back and asked about first, and the runner is
 shut down on a thread so the window does not freeze. The engine bounds what it waits for on
-shutdown and removes the worktrees of interrupted runs again when a project opens. `src/ui/runs.rs` reads runs, events,
+shutdown and sweeps interrupted worktrees when a project opens. It preserves the
+worktrees of instances with question checkpoints and revalidates them before reuse.
+`src/ui/runs.rs` reads runs, events,
 approvals and the log tail from the `Store` and `run::logs` when a notice says something
 changed, when the tab is entered and about once a second while a run is live, and sends the
 runner `Command`s. It reads only the newest runs and finds the active one with an SQL filter, and

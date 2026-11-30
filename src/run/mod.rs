@@ -17,6 +17,8 @@ pub mod logs;
 pub mod process;
 mod redact;
 pub mod report;
+#[cfg(test)]
+mod sessions;
 pub mod transcript;
 
 use std::path::{Path, PathBuf};
@@ -42,6 +44,8 @@ mod tests;
 
 /// Why a job failed, as a machine-readable code such as `timeout`.
 pub type Failure = &'static str;
+
+pub(crate) use backend::redact_answer;
 
 /// One agent instance to run.
 pub struct AgentJob {
@@ -87,6 +91,9 @@ pub struct AgentResult {
     pub question: Option<String>,
     /// The client's session, for an agent that may ask.
     pub session: Option<String>,
+    pub usage: crate::model::AgentUsage,
+    pub checkpoint: Option<String>,
+    pub reported_session_cost_usd: Option<f64>,
 }
 
 /// Why an agent job failed, and what it spent before it did. The cost reaches the
@@ -97,6 +104,7 @@ pub struct AgentFailure {
     /// What the client reported (or was seen to use) before it ended. `None` when unknown.
     pub cost_usd: Option<f64>,
     pub tokens: Option<u64>,
+    pub usage: crate::model::AgentUsage,
 }
 
 impl From<Failure> for AgentFailure {
@@ -105,6 +113,7 @@ impl From<Failure> for AgentFailure {
             code,
             cost_usd: None,
             tokens: None,
+            usage: Default::default(),
         }
     }
 }
@@ -190,6 +199,16 @@ pub trait Vcs: Send + Sync {
     /// Makes the worktree, replacing a stale one of the same name. A conflict
     /// while merging fails with `merge_conflict` and leaves nothing half merged.
     fn worktree(&self, spec: &TreeSpec) -> std::result::Result<PathBuf, Failure>;
+    fn checkpoint_worktree(&self, _dir: &Path) -> std::result::Result<String, Failure> {
+        Ok(String::new())
+    }
+    fn resume_worktree(
+        &self,
+        spec: &TreeSpec,
+        _checkpoint: Option<&str>,
+    ) -> std::result::Result<PathBuf, Failure> {
+        self.worktree(spec)
+    }
     /// Commits what changed in `dir`. Nothing changed, nothing committed.
     fn commit(
         &self,
@@ -214,6 +233,14 @@ pub trait Vcs: Send + Sync {
     /// worktree is being made, and a `false` means the run started again since:
     /// nothing is removed then. Returns whether none is left.
     fn remove_worktrees(&self, run_id: &str, current: &dyn Fn() -> bool) -> bool;
+    fn remove_worktrees_except(
+        &self,
+        run_id: &str,
+        keep: &[String],
+        current: &dyn Fn() -> bool,
+    ) -> bool {
+        keep.is_empty() && self.remove_worktrees(run_id, current)
+    }
 }
 
 /// What the engine needs from the outside world. Called from worker threads.
@@ -222,6 +249,12 @@ pub trait Backend: Send + Sync {
     fn vcs(&self) -> &dyn Vcs;
     /// A failure carries what the agent spent before it, so the run's budget sees it.
     fn run_agent(&self, job: &AgentJob) -> std::result::Result<AgentResult, AgentFailure>;
+    fn session_available(&self, _job: &AgentJob, _id: &str) -> bool {
+        true
+    }
+    fn cumulative_session_cost(&self, _job: &AgentJob) -> bool {
+        false
+    }
     /// `passed` when every command passed, not when a test failed, and `Err`
     /// when the commands could not run.
     fn run_tests(&self, job: &TestJob) -> std::result::Result<TestResult, Failure>;
@@ -230,6 +263,13 @@ pub trait Backend: Send + Sync {
         static START: OnceLock<Instant> = OnceLock::new();
         START.get_or_init(Instant::now).elapsed().as_secs()
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct QuestionTarget {
+    pub instance: u32,
+    pub round: u32,
+    pub question: u32,
 }
 
 /// What the operator can ask of the engine. Errors come back as `Notice::Failed`.
@@ -256,7 +296,13 @@ pub enum Command {
     Answer {
         run: String,
         node: String,
+        target: QuestionTarget,
         text: String,
+    },
+    Decline {
+        run: String,
+        node: String,
+        target: QuestionTarget,
     },
     /// Stop everything and mark the active run interrupted.
     Shutdown,
@@ -280,6 +326,7 @@ pub struct Finished {
     pub round: u32,
     /// Which instance of the node, `0` for a test pipeline.
     pub instance: u32,
+    pub dispatch: u32,
     pub outcome: Outcome,
 }
 

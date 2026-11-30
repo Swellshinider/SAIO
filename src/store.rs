@@ -544,7 +544,11 @@ impl Store {
     }
 
     pub fn run(&self, id: &str) -> Result<Run> {
-        self.get(RUN, id)
+        let mut run: Run = self.get(RUN, id)?;
+        for node in &mut run.nodes {
+            node.restore_legacy_question(crate::run::redact_answer);
+        }
+        Ok(run)
     }
 
     pub fn save_run(&self, run: &Run) -> Result<()> {
@@ -691,9 +695,33 @@ impl Store {
                     continue;
                 }
                 for node in &mut run.nodes {
+                    node.restore_legacy_question(crate::run::redact_answer);
                     if !node.status.satisfies_dependents() && node.status != NodeStatus::Blocked {
+                        if node.status == NodeStatus::AwaitingAnswer
+                            || (node.status == NodeStatus::Running
+                                && !node.agent_instances.is_empty()
+                                && node.agent_instances.iter().any(|instance| {
+                                    !instance.history.is_empty()
+                                        || instance.status == InstanceStatus::Finished
+                                }))
+                        {
+                            for instance in &mut node.agent_instances {
+                                if instance.status == InstanceStatus::Running {
+                                    // A process interrupted mid-turn cannot prove its remaining
+                                    // allowance. Its next launch is charged as a fresh start.
+                                    *instance = AgentInstance {
+                                        history: std::mem::take(&mut instance.history),
+                                        checkpoint: instance.checkpoint.take(),
+                                        resume_worktree: instance.resume_worktree,
+                                        started: true,
+                                        ..AgentInstance::default()
+                                    };
+                                }
+                            }
+                            continue;
+                        }
                         let attempts = node.attempts;
-                        node.reset();
+                        node.reset_for_retry();
                         node.attempts = attempts;
                     }
                 }
