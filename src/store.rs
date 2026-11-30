@@ -703,6 +703,7 @@ impl Store {
                                 && node.agent_instances.iter().any(|instance| {
                                     !instance.history.is_empty()
                                         || instance.status == InstanceStatus::Finished
+                                        || instance.stopped_at_limit
                                 }))
                         {
                             for instance in &mut node.agent_instances {
@@ -714,6 +715,8 @@ impl Store {
                                         checkpoint: instance.checkpoint.take(),
                                         resume_worktree: instance.resume_worktree,
                                         started: true,
+                                        extra_limit: instance.extra_limit,
+                                        stopped_at_limit: instance.stopped_at_limit,
                                         ..AgentInstance::default()
                                     };
                                 }

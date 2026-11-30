@@ -25,7 +25,7 @@ pub const NODE_STATUSES: [NodeStatus; 9] = [
     NodeStatus::Blocked,
 ];
 
-pub const EVENT_KINDS: [EventKind; 29] = [
+pub const EVENT_KINDS: [EventKind; 30] = [
     EventKind::RunCreated,
     EventKind::RunStarted,
     EventKind::RunResumed,
@@ -55,6 +55,7 @@ pub const EVENT_KINDS: [EventKind; 29] = [
     EventKind::QuestionAsked,
     EventKind::QuestionAnswered,
     EventKind::QuestionDeclined,
+    EventKind::LimitExtended,
 ];
 
 pub const APPROVAL_ACTIONS: [ApprovalAction; 5] = [

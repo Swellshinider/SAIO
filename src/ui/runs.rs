@@ -20,7 +20,7 @@ use crate::run::dynamic;
 use crate::run::logs::{self, LogFile, Tail};
 use crate::run::report::{self, Report, TestReport};
 use crate::run::transcript::{self, Entry, Tool, ToolState};
-use crate::run::{Command, QuestionTarget, Runner};
+use crate::run::{Command, MAX_LIMIT_EXTENSION, QuestionTarget, Runner};
 use crate::store::Store;
 use crate::theme::{self, Tone};
 
@@ -65,6 +65,8 @@ pub struct State {
     start_open: bool,
     /// What the operator is typing as the answer to a question, by `<run>/<node>`.
     answers: HashMap<(String, String, QuestionTarget), String>,
+    /// How much the operator is about to add to a stopped step's limit, by run and step.
+    extend: HashMap<(String, String), u32>,
 }
 
 impl Default for State {
@@ -88,6 +90,7 @@ impl Default for State {
             tab: Tab::default(),
             start_open: false,
             answers: HashMap::new(),
+            extend: HashMap::new(),
         }
     }
 }
@@ -236,6 +239,15 @@ pub fn can_retry(run: &Run, node: &str) -> bool {
         && run
             .node(node)
             .is_some_and(|n| n.status == NodeStatus::Blocked)
+}
+
+/// Agents stopped at their limit can go on from the work that was kept.
+pub fn can_extend(run: &Run, node: &str) -> bool {
+    can_retry(run, node)
+        && run.node(node).is_some_and(|n| {
+            n.failure.as_deref() == Some("limit_exceeded")
+                && n.agent_instances.iter().any(|a| a.stopped_at_limit)
+        })
 }
 
 /// Only a node whose failure action is `await_decision` can be left out.
@@ -392,6 +404,7 @@ fn event_key(kind: EventKind) -> &'static str {
         EventKind::PullRequestOpened => "pull_request_opened",
         EventKind::QuestionAsked => "question_asked",
         EventKind::QuestionAnswered => "question_answered",
+        EventKind::LimitExtended => "limit_extended",
         EventKind::QuestionDeclined => "question_declined",
     }
 }
@@ -415,6 +428,7 @@ fn event_detail(locale: Locale, kind: EventKind, detail: &str) -> String {
             EventKind::NodeRetried => "runs.note.attempt",
             EventKind::Rework => "runs.note.loop",
             EventKind::NodeFailed => "runs.note.command",
+            EventKind::LimitExtended => "runs.note.extended",
             _ => return detail.to_owned(),
         };
         return locale.format(key, &[("n", detail)]);
@@ -988,7 +1002,7 @@ fn detail(state: &mut State, data: &Data, ui: &mut egui::Ui, cx: &Ctx) -> Option
     });
     ui.add_space(4.0);
     match state.tab {
-        Tab::Overview => overview(data, run, ui, cx, &mut act),
+        Tab::Overview => overview(&mut state.extend, data, run, ui, cx, &mut act),
         Tab::Agent => agent(data, run, ui, cx, &mut act),
         Tab::Log => log(data, run, ui, cx, &mut act),
         Tab::Events => trail(data, ui, cx),
@@ -1546,13 +1560,20 @@ fn plan_items(
     }
 }
 
-fn overview(data: &Data, run: &Run, ui: &mut egui::Ui, cx: &Ctx, act: &mut Option<Act>) {
+fn overview(
+    extend: &mut HashMap<(String, String), u32>,
+    data: &Data,
+    run: &Run,
+    ui: &mut egui::Ui,
+    cx: &Ctx,
+    act: &mut Option<Act>,
+) {
     egui::ScrollArea::vertical()
         .id_salt("run-overview")
         .auto_shrink([false, false])
         .show(ui, |ui| {
             totals(ui, cx, run);
-            nodes(data, run, ui, cx, act);
+            nodes(extend, data, run, ui, cx, act);
             dynamic_steps(run, ui, cx);
         });
 }
@@ -1598,7 +1619,17 @@ fn totals(ui: &mut egui::Ui, cx: &Ctx, run: &Run) {
     });
 }
 
-fn nodes(data: &Data, run: &Run, ui: &mut egui::Ui, cx: &Ctx, act: &mut Option<Act>) {
+/// How much a limit is extended by, unless the operator types another number.
+const EXTEND_BY: u32 = 50;
+
+fn nodes(
+    extend: &mut HashMap<(String, String), u32>,
+    data: &Data,
+    run: &Run,
+    ui: &mut egui::Ui,
+    cx: &Ctx,
+    act: &mut Option<Act>,
+) {
     theme::section(ui, cx.t("runs.nodes.title"), None, |ui| {
         egui::Grid::new("run-nodes")
             .num_columns(7)
@@ -1659,6 +1690,25 @@ fn nodes(data: &Data, run: &Run, ui: &mut egui::Ui, cx: &Ctx, act: &mut Option<A
                         }
                     }
                     ui.horizontal(|ui| {
+                        if can_extend(run, &node.node_id) {
+                            let key = (run.id.clone(), node.node_id.clone());
+                            let by = extend.entry(key).or_insert(EXTEND_BY);
+                            ui.add(egui::DragValue::new(by).range(1..=MAX_LIMIT_EXTENSION));
+                            let hint = cx
+                                .locale
+                                .format("runs.action.extend_hint", &[("n", &by.to_string())]);
+                            if ui
+                                .add(theme::ghost_button(cx.t("runs.action.extend")))
+                                .on_hover_text(hint)
+                                .clicked()
+                            {
+                                *act = Some(Act::Send(Command::ExtendLimit {
+                                    run: run.id.clone(),
+                                    node: node.node_id.clone(),
+                                    by: *by,
+                                }));
+                            }
+                        }
                         if can_retry(run, &node.node_id)
                             && theme::icon_button(
                                 ui,

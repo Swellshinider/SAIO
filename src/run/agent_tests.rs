@@ -1352,7 +1352,8 @@ fn a_failure_carries_what_was_spent_whatever_ended_it() {
             code: "invalid_report",
             cost_usd: Some(3.0),
             tokens: Some(11),
-            usage: Default::default()
+            usage: Default::default(),
+            checkpoint: None,
         }
     );
     // A run stopped before its result has the tokens its messages used, and no cost.

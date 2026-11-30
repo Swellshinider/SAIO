@@ -76,8 +76,8 @@ leaves the status for the operator.
 - `awaiting_approval` means no node can progress until the operator decides. Nodes already
   running keep running.
 - A run that is stuck on a blocked node, or waits on any approval or on the answer to an
-  agent's question, is `awaiting_approval`. The operator approves, retries or skips the node,
-  answers the question, or cancels the run.
+  agent's question, is `awaiting_approval`. The operator approves, retries, extends or skips
+  the node, answers the question, or cancels the run.
 - `failed` is final. The operator starts a new run. A run fails when the budget stops it,
   or when nothing can run and nothing waits, which is a bug and is reported as `stalled`.
 - `cancelled` is operator-initiated and final. Running agents are stopped with their
@@ -231,7 +231,9 @@ how many of them run at once, so a node with more instances than its cap runs th
 - **Failure.** `on_failure` applies: `Retry` runs again up to `max_retries` and then blocks,
   `Block` stops the node and the run waits for the operator, and `AwaitDecision` also
   lets the operator skip the node. The operator can always retry a blocked node, which
-  starts it fresh, or cancel the run. A `TestPipeline` whose tests fail is deterministic. It is never
+  starts it fresh, or cancel the run. An agent stopped at its turn or tool call limit is
+  never retried automatically, and its limit can be [extended](#agent-execution) instead.
+  A `TestPipeline` whose tests fail is deterministic. It is never
   retried automatically and always blocks the node. One whose commands could not run (a
   timeout, a crash) is a runtime failure and follows the node's failure action.
 - **Rework.** When a `ReviewReport` says `changes_requested`, the run follows the rework
@@ -421,6 +423,16 @@ express is refused at start with `permission_not_enforceable`, instead of being 
   turn is a distinct message id and a tool call a distinct tool use id. A Codex item completes
   once, and a turn is a completed `agent_message` item and a call a completed command, file
   change, tool or search item, each counted once by its id.
+- **Extending a limit.** A limit stop keeps the instance's work (a writer's is committed to
+  its worker branch, any other stays in its worktree) and blocks the node at once, whatever
+  its failure action. On the blocked node the operator can **Extend limit** by 1 to 10,000
+  (50 unless changed). Only the stopped instances start again, on that work, each with that
+  many more turns and tool calls: what it used beyond its limit is not held against it, and
+  the extension is not counted against `max_agent_runs`. It is a fresh client, given the
+  task again and told to continue from the changes in its worktree. The rest of its time and
+  USD allowance carries over. If another instance of the node failed for a different reason,
+  the node takes that failure and only a retry is offered. A run blocked by an earlier
+  version of SAIO kept no work and offers only a retry.
 - **Cost.** A client that reports its cost and tokens is trusted for them. Claude Code gives
   `total_cost_usd` and `usage` (input, output and cache creation tokens are counted, cache
   reads are not). Codex gives tokens only (input and output). A failure carries them too:
@@ -836,7 +848,8 @@ resizable list on the left, and the selected run fills the rest.
   step opens its Agent view.
   - *Actions.* Cancel (it asks first) while the run is active or interrupted, and Resume on
     an interrupted run (disabled while another run is active). On a blocked step of a run
-    that is running or waiting: Retry, and Skip only where the step's failure action is
+    that is running or waiting: Retry, Extend limit (with its number) only where agents were
+    stopped at their limit, and Skip only where the step's failure action is
     `await_decision`, as the engine accepts. Retry on a blocked fan-out, decision or per-item
     node also starts over the planner or orchestrator behind it (see
     [Dynamic nodes](#dynamic-nodes)). Approve and Reject for a pending approval of a

@@ -105,6 +105,8 @@ pub struct AgentFailure {
     pub cost_usd: Option<f64>,
     pub tokens: Option<u64>,
     pub usage: crate::model::AgentUsage,
+    /// The kept work of a client stopped at its limit, to continue from.
+    pub checkpoint: Option<String>,
 }
 
 impl From<Failure> for AgentFailure {
@@ -114,6 +116,7 @@ impl From<Failure> for AgentFailure {
             cost_usd: None,
             tokens: None,
             usage: Default::default(),
+            checkpoint: None,
         }
     }
 }
@@ -272,6 +275,9 @@ pub struct QuestionTarget {
     pub question: u32,
 }
 
+/// The most one `Command::ExtendLimit` may add.
+pub const MAX_LIMIT_EXTENSION: u32 = 10_000;
+
 /// What the operator can ask of the engine. Errors come back as `Notice::Failed`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
@@ -286,6 +292,13 @@ pub enum Command {
     Retry {
         run: String,
         node: String,
+    },
+    /// Continue the agents a blocked node stopped at their limit, with `by` more turns and
+    /// tool calls each. Their work is kept.
+    ExtendLimit {
+        run: String,
+        node: String,
+        by: u32,
     },
     /// Leave out a blocked node whose failure action is `await_decision`.
     Skip {

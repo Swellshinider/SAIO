@@ -887,6 +887,11 @@ pub fn prompt(
     out
 }
 
+/// Added to the prompt of an agent that continues after the operator extended its limit.
+pub const LIMIT_NOTE: &str = "\n# Earlier attempt\n\nAn earlier attempt at this task was \
+    stopped when it reached its limit. Its changes are already in your working tree: read them \
+    and continue from there rather than starting over.\n";
+
 /// What the agent is told when it is continued: the operator's answer. `may_ask` is whether it
 /// may ask again, and if not it is told to report now.
 pub fn answer_prompt(answer: &str, may_ask: bool, schema: &str) -> String {
@@ -1190,6 +1195,7 @@ impl Events {
             cost_usd: self.cost,
             tokens: self.used_tokens(),
             usage: self.usage(),
+            checkpoint: None,
         }
     }
 

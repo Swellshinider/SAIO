@@ -237,6 +237,14 @@ fn actions_are_enabled_only_where_the_engine_accepts_them() {
             "only await_decision steps can be skipped"
         );
         assert_eq!(can_skip(&run, "b"), live);
+        // Only a limit stop with kept work can be extended.
+        run.nodes[0].failure = Some("limit_exceeded".into());
+        run.nodes[0].agent_instances = vec![AgentInstance::default()];
+        assert!(!can_extend(&run, "a"), "no work was kept");
+        run.nodes[0].agent_instances[0].stopped_at_limit = true;
+        assert_eq!(can_extend(&run, "a"), live);
+        run.nodes[0].failure = Some("timeout".into());
+        assert!(!can_extend(&run, "a"));
         run.nodes[1].status = NodeStatus::Failed;
         assert!(!can_retry(&run, "b") && !can_skip(&run, "b"));
         assert!(!can_retry(&run, "nope") && !can_skip(&run, "nope"));

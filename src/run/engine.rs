@@ -20,18 +20,24 @@ use super::dynamic::{self, Instances};
 use super::git::{is_safe_name, one_line, tree_name, worker_branch};
 use super::report;
 use super::{
-    AgentFailure, AgentJob, AgentResult, Author, Backend, Command, Failure, Finished, Msg, Notice,
-    Outcome, QuestionTarget, Remote, TestJob, TreeSpec,
+    AgentFailure, AgentJob, AgentResult, Author, Backend, Command, Failure, Finished,
+    MAX_LIMIT_EXTENSION, Msg, Notice, Outcome, QuestionTarget, Remote, TestJob, TreeSpec,
 };
 use crate::error::{Error, Result};
 use crate::flow::PROJECT_CONCURRENCY_CAP;
 use crate::model::*;
 use crate::store::{Store, actor};
 
+/// The failure of a client stopped for going over its turns or tool calls.
+const LIMIT: &str = "limit_exceeded";
+
 /// Failures that come from what was asked and not from a bad moment: the report did not fit
 /// (and the attempt was paid for), the client could not be started, found or trusted to be as
-/// asked, or a command cannot run. They block the node at once, whatever its failure action.
-const DETERMINISTIC: [&str; 8] = [
+/// asked, or a command cannot run. A limit stop is here too, because a retry would throw
+/// away the work the operator can still continue. They block the node at once, whatever its
+/// failure action.
+const DETERMINISTIC: [&str; 9] = [
+    LIMIT,
     "invalid_report",
     "permission_not_enforceable",
     "client_missing",
@@ -214,35 +220,50 @@ pub(super) fn execute(backend: &dyn Backend, launch: Launch, cancel: &AtomicBool
                     }
                 }
             }
-            let mut result = result?;
+            // Commits a writer's work and says where to continue from.
+            let keep = |dir: &std::path::Path| -> std::result::Result<String, Failure> {
+                if let Some(author) = &commit {
+                    let message = format!("saio: {} {}", tree.run_id, tree.name);
+                    vcs.commit(dir, author, &message)?;
+                }
+                vcs.checkpoint_worktree(dir)
+            };
+            let mut result = match result {
+                Ok(result) => result,
+                Err(mut failure) => {
+                    if failure.code == LIMIT && !stopped() {
+                        match keep(&job.workdir) {
+                            Ok(checkpoint) => failure.checkpoint = Some(checkpoint),
+                            Err(code) => failure.code = code,
+                        }
+                    }
+                    return Err(failure);
+                }
+            };
             if stopped() {
                 return Err(AgentFailure {
                     code: "cancelled",
                     cost_usd: result.cost_usd,
                     tokens: result.tokens,
                     usage: result.usage,
+                    checkpoint: None,
                 });
             }
-            let kept = match commit {
-                Some(author) => {
-                    let message = format!("saio: {} {}", tree.run_id, tree.name);
-                    vcs.commit(&job.workdir, &author, &message)
-                }
-                None if result.question.is_some() => Ok(()),
-                None => vcs.discard(&job.workdir),
+            let kept = if result.question.is_some() {
+                keep(&job.workdir).map(|checkpoint| result.checkpoint = Some(checkpoint))
+            } else if let Some(author) = &commit {
+                let message = format!("saio: {} {}", tree.run_id, tree.name);
+                vcs.commit(&job.workdir, author, &message)
+            } else {
+                vcs.discard(&job.workdir)
             };
-            let kept = kept.and_then(|()| {
-                if result.question.is_some() {
-                    result.checkpoint = Some(vcs.checkpoint_worktree(&job.workdir)?);
-                }
-                Ok(())
-            });
             // What the agent spent counts even when keeping its work failed.
             kept.map_err(|code| AgentFailure {
                 code,
                 cost_usd: result.cost_usd,
                 tokens: result.tokens,
                 usage: result.usage,
+                checkpoint: None,
             })?;
             Ok(result)
         })()),
@@ -574,6 +595,9 @@ impl Engine {
                     None,
                 )
             }),
+            Command::ExtendLimit { run, node, by } => {
+                self.update(&run, |me, run| me.extend_limit(run, &node, by))
+            }
             Command::Skip { run, node } => self.update(&run, |me, run| {
                 let i = blocked_node(run, &node)?;
                 let awaits = run
@@ -653,6 +677,55 @@ impl Engine {
             event,
             Some(node),
             Some(&(target.instance + 1).to_string()),
+        )
+    }
+
+    /// Queues the instances a blocked node stopped at their limit to continue, as an
+    /// answered question would, with `by` more turns and tool calls each.
+    fn extend_limit(&self, run: &mut Run, node: &str, by: u32) -> Result<()> {
+        let invalid = || Error::Validation("invalid_state");
+        let i = blocked_node(run, node)?;
+        let profile = flow_node(run, i)?.profile_id;
+        let limits = run
+            .profiles
+            .iter()
+            .find(|p| Some(&p.id) == profile.as_ref())
+            .map(|p| p.limits.clone())
+            .ok_or_else(invalid)?;
+        let state = &mut run.nodes[i];
+        if state.failure.as_deref() != Some(LIMIT) || !(1..=MAX_LIMIT_EXTENSION).contains(&by) {
+            return Err(invalid());
+        }
+        let mut extended = 0;
+        for instance in state
+            .agent_instances
+            .iter_mut()
+            .filter(|a| a.stopped_at_limit)
+        {
+            // What it used beyond its limit is forgiven, so `by` is what it gets.
+            let had = instance.extra_limit;
+            let usage = &mut instance.usage;
+            usage.turns = usage.turns.min(limits.max_turns.saturating_add(had));
+            usage.tool_calls = usage
+                .tool_calls
+                .min(limits.max_tool_calls.saturating_add(had));
+            instance.extra_limit = had.saturating_add(by);
+            instance.status = InstanceStatus::Answered;
+            extended += 1;
+        }
+        // A step stopped before work was kept has nothing to continue: only a retry.
+        if extended == 0 {
+            return Err(invalid());
+        }
+        state.finished = state.finished.saturating_sub(extended);
+        state.failure = None;
+        state.status = state.agent_status();
+        self.event(
+            run,
+            Actor::Operator,
+            EventKind::LimitExtended,
+            Some(node),
+            Some(&by.to_string()),
         )
     }
 
@@ -1249,10 +1322,12 @@ impl Engine {
             profile.limits.max_turns = profile
                 .limits
                 .max_turns
+                .saturating_add(progress.extra_limit)
                 .saturating_sub(progress.usage.turns);
             profile.limits.max_tool_calls = profile
                 .limits
                 .max_tool_calls
+                .saturating_add(progress.extra_limit)
                 .saturating_sub(progress.usage.tool_calls);
             let budget_left_usd = match (run_budget, progress.budget_usd) {
                 (Some(current), Some(start)) => Some(current.min(start - progress.spent_usd)),
@@ -1261,7 +1336,7 @@ impl Engine {
             let failure = if timeout_seconds == 0 {
                 Some("timeout")
             } else if profile.limits.max_turns == 0 {
-                Some("limit_exceeded")
+                Some(LIMIT)
             } else if budget_left_usd.is_some_and(|usd| usd <= 0.0) {
                 Some("budget_exceeded")
             } else {
@@ -1292,6 +1367,7 @@ impl Engine {
             });
             let history = progress.history.clone();
             let session = progress.session.clone();
+            let stopped_at_limit = progress.stopped_at_limit;
             let round = state.round;
             let dispatch = if progress.started {
                 state.dispatch = state.dispatch.saturating_add(1);
@@ -1344,6 +1420,9 @@ impl Engine {
                 },
             );
             agent::append_question_history(&mut prompt, &history);
+            if stopped_at_limit {
+                prompt.push_str(agent::LIMIT_NOTE);
+            }
             let job = AgentJob {
                 run_id: run.id.clone(),
                 node_id: node.id.clone(),
@@ -1564,11 +1643,11 @@ impl Engine {
                 return self.finish_instance(run, i, index, None);
             }
             Outcome::Agent(Err(failure)) => {
-                add_usage(
-                    &mut run.nodes[i].agent_instances[index],
-                    failure.usage,
-                    failure.cost_usd,
-                );
+                let instance = &mut run.nodes[i].agent_instances[index];
+                add_usage(instance, failure.usage, failure.cost_usd);
+                if failure.code == LIMIT {
+                    instance.checkpoint = failure.checkpoint;
+                }
                 return self.finish_instance(run, i, index, Some(failure.code));
             }
             Outcome::Tests(Ok(result)) if result.passed => {
@@ -1639,9 +1718,16 @@ impl Engine {
         let instance = &mut state.agent_instances[index];
         instance.status = InstanceStatus::Finished;
         instance.session = None;
-        instance.checkpoint = None;
+        instance.stopped_at_limit = failure == Some(LIMIT);
+        if !instance.stopped_at_limit {
+            instance.checkpoint = None;
+        }
         if let Some(failure) = failure {
-            state.failure.get_or_insert_with(|| failure.to_owned());
+            // The first failure names the node's, but any other outranks a limit stop:
+            // extending the limit would leave that one behind.
+            if matches!(state.failure.as_deref(), None | Some(LIMIT)) {
+                state.failure = Some(failure.to_owned());
+            }
         }
         state.finished += 1;
         state.status = state.agent_status();

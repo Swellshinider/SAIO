@@ -254,7 +254,7 @@ pub struct AgentLimits {
 impl Default for AgentLimits {
     fn default() -> Self {
         Self {
-            max_turns: 50,
+            max_turns: 150,
             max_runtime_seconds: 1800,
             max_tool_calls: 200,
             max_instances: 1,
@@ -905,6 +905,10 @@ pub struct AgentInstance {
     pub budget_usd: Option<f64>,
     pub spent_usd: f64,
     pub session_cost_usd: f64,
+    /// Turns and tool calls the operator added on top of the profile's limits.
+    pub extra_limit: u32,
+    /// The agent was stopped at its limit and its work is kept, so it can be continued.
+    pub stopped_at_limit: bool,
 }
 
 /// The progress of one flow node inside a run.
@@ -1176,6 +1180,8 @@ pub enum EventKind {
     QuestionAsked,
     QuestionAnswered,
     QuestionDeclined,
+    /// The operator let the agents stopped at their limit continue. The detail is by how much.
+    LimitExtended,
 }
 
 /// One entry of a run's audit trail. Append-only.
