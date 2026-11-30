@@ -11,6 +11,12 @@
   "providers.never_checked": "Nunca comprobado",
   "providers.test": "Probar",
   "providers.checking": "Comprobando…",
+  "providers.recovery.prepare": "Preparar perfil de reanudación",
+  "providers.recovery.enable": "Usar perfil de reanudación",
+  "providers.recovery.instructions": "Inicia sesión con el cliente desde un terminal usando este perfil. El cliente guarda el historial de la sesión en texto sin cifrar.",
+  "providers.recovery.unverified": "La reanudación de sesiones aún está pendiente de verificar en esta versión del cliente y plataforma.",
+  "providers.recovery.ready": "Perfil de reanudación activo",
+  "providers.recovery.failed": "No se pudo preparar un perfil privado de reanudación.",
   "providers.api_note": "SAIO no hace llamadas al proveedor, así que aquí no hay nada que probar.",
   "providers.models": "Modelos sugeridos",
   "providers.models_none": "Sin sugerencias. Los agentes pueden usar cualquier modelo que este proveedor acepte."

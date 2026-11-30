@@ -8,13 +8,17 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use super::Failure;
-use super::agent::{Client, safe_session};
-use super::git::is_safe_name;
+use super::agent::{Client, safe_session, session_uuid};
+use super::git::{is_safe_name, tree_name};
+use super::process::normal;
 
 const MANIFEST: &str = "sessions.json";
 const MAX_BYTES: usize = 4 * 1024 * 1024;
+const MAX_HEADER: u64 = 512 * 1024;
+const MAX_ENTRIES: usize = 16_384;
 const UNSAFE: Failure = "unsafe_path";
 const FAILED: Failure = "log_failed";
 
@@ -26,6 +30,23 @@ pub(super) struct Session {
     pub path: PathBuf,
     pub node: String,
     pub instance: u32,
+    #[serde(default)]
+    pub dispatch: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct NativeLaunch {
+    pub client: String,
+    pub home: PathBuf,
+    pub run: String,
+    pub node: String,
+    pub instance: u32,
+    pub dispatch: u32,
+    pub worktree: PathBuf,
+    pub checkpoint: String,
+    pub expected: Option<String>,
+    pub resuming: bool,
 }
 
 /// Produced from a client location and ownership evidence independent of the manifest.
@@ -45,6 +66,127 @@ impl Sessions {
             project: project.to_path_buf(),
             lock: Mutex::new(()),
         }
+    }
+
+    pub fn begin_native(&self, launch: &NativeLaunch) -> Result<(), Failure> {
+        let worktree = self.worktree(&launch.run, &launch.node, launch.instance)?;
+        if !absolute(&launch.home)
+            || !real_dirs(&launch.home)?
+            || normal(&launch.worktree) != normal(&worktree)
+            || launch.checkpoint.is_empty()
+            || launch.expected.as_deref().is_some_and(|id| {
+                !session_uuid(id)
+                    || (!launch.resuming
+                        && found_transcript(&launch.home, &launch.client, id) != Ok(None))
+            })
+        {
+            return Err(UNSAFE);
+        }
+        let dir = self.dir(&launch.run)?;
+        ensure_dirs(&self.project, &dir)?;
+        write_new(
+            &dir,
+            &receipt_name(&launch.node, launch.instance, launch.dispatch),
+            launch,
+        )
+    }
+
+    pub fn record_started(&self, launch: &NativeLaunch, id: &str) -> Result<(), Failure> {
+        if !session_uuid(id)
+            || launch
+                .expected
+                .as_deref()
+                .is_some_and(|expected| expected != id)
+        {
+            return Err(UNSAFE);
+        }
+        let dir = self.dir(&launch.run)?;
+        let name = started_name(&launch.node, launch.instance, launch.dispatch);
+        if read_note::<String>(&dir, &name)?.as_deref() == Some(id) {
+            return Ok(());
+        }
+        write_new(&dir, &name, &id)
+    }
+
+    pub fn register_native(&self, launch: &NativeLaunch, id: &str) -> Result<bool, Failure> {
+        self.record_started(launch, id)?;
+        let Some(path) = found_transcript(&launch.home, &launch.client, id)? else {
+            return Ok(false);
+        };
+        let entry = Session {
+            client: launch.client.clone(),
+            id: id.to_owned(),
+            path,
+            node: launch.node.clone(),
+            instance: launch.instance,
+            dispatch: launch.dispatch,
+        };
+        self.register(&launch.run, entry, |entry| {
+            self.authorize_native(&launch.run, &launch.home, entry, Some(&launch.checkpoint))
+        })?;
+        Ok(true)
+    }
+
+    pub fn authorize_native(
+        &self,
+        run: &str,
+        home: &Path,
+        entry: &Session,
+        checkpoint: Option<&str>,
+    ) -> Option<OwnedPath> {
+        if !session_uuid(&entry.id) {
+            return None;
+        }
+        let worktree = self.worktree(run, &entry.node, entry.instance).ok()?;
+        let dir = self.dir(run).ok()?;
+        let launch: NativeLaunch = read_note(
+            &dir,
+            &receipt_name(&entry.node, entry.instance, entry.dispatch),
+        )
+        .ok()??;
+        let observed: String = read_note(
+            &dir,
+            &started_name(&entry.node, entry.instance, entry.dispatch),
+        )
+        .ok()??;
+        if launch.client != entry.client
+            || launch.home != home
+            || launch.run != run
+            || launch.node != entry.node
+            || launch.instance != entry.instance
+            || launch.dispatch != entry.dispatch
+            || launch.resuming
+            || launch.checkpoint.is_empty()
+            || checkpoint.is_some_and(|expected| launch.checkpoint != expected)
+            || launch
+                .expected
+                .as_ref()
+                .is_some_and(|expected| expected != &entry.id)
+            || observed != entry.id
+            || normal(&launch.worktree) != normal(&worktree)
+        {
+            return None;
+        }
+        let path = found_transcript(home, &entry.client, &entry.id).ok()??;
+        if path != entry.path || !transcript_matches(&path, &entry.client, &entry.id, &worktree) {
+            return None;
+        }
+        Some(OwnedPath {
+            root: home.to_path_buf(),
+            path,
+        })
+    }
+
+    fn worktree(&self, run: &str, node: &str, instance: u32) -> Result<PathBuf, Failure> {
+        if !is_safe_name(run) || !is_safe_name(node) {
+            return Err(UNSAFE);
+        }
+        Ok(self
+            .project
+            .join(crate::project::DIR)
+            .join("worktrees")
+            .join(run)
+            .join(tree_name(node, instance)))
     }
 
     /// Record a session before using it. A write-ahead entry may name a file that is not yet there.
@@ -103,6 +245,7 @@ impl Sessions {
         run: &str,
         mut keep: impl FnMut(&Session) -> bool,
         mut authorize: impl FnMut(&Session) -> Option<OwnedPath>,
+        current: &dyn Fn() -> bool,
     ) -> Result<(), Failure> {
         let _guard = self.lock.lock().map_err(|_| FAILED)?;
         let dir = self.dir(run)?;
@@ -110,12 +253,15 @@ impl Sessions {
         let before = entries.len();
         let mut failure = None;
         entries.retain(|entry| {
-            if keep(entry) {
+            if !current() || keep(entry) {
                 return true;
             }
             let removed = check_transcript(entry, &mut authorize).and_then(|exists| {
                 if !exists {
                     return Ok(());
+                }
+                if !current() {
+                    return Err(UNSAFE);
                 }
                 match fs::remove_file(&entry.path) {
                     Ok(()) => Ok(()),
@@ -148,6 +294,173 @@ impl Sessions {
     }
 }
 
+fn receipt_name(node: &str, instance: u32, dispatch: u32) -> String {
+    format!("{node}-{instance}-{dispatch}.session-start.json")
+}
+
+fn started_name(node: &str, instance: u32, dispatch: u32) -> String {
+    format!("{node}-{instance}-{dispatch}.session-id.json")
+}
+
+fn write_new(dir: &Path, name: &str, data: &impl Serialize) -> Result<(), Failure> {
+    if !real_dirs(dir)? {
+        return Err(FAILED);
+    }
+    let bytes = serde_json::to_vec(data).map_err(|_| FAILED)?;
+    if bytes.len() as u64 > MAX_HEADER {
+        return Err(FAILED);
+    }
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(dir.join(name))
+        .map_err(|_| FAILED)?;
+    file.write_all(&bytes)
+        .and_then(|()| file.sync_all())
+        .map_err(|_| FAILED)?;
+    #[cfg(unix)]
+    File::open(dir)
+        .and_then(|directory| directory.sync_all())
+        .map_err(|_| FAILED)?;
+    Ok(())
+}
+
+fn read_note<T: serde::de::DeserializeOwned>(dir: &Path, name: &str) -> Result<Option<T>, Failure> {
+    if !real_dirs(dir)? {
+        return Ok(None);
+    }
+    let Some(file) = open_file(&dir.join(name))? else {
+        return Ok(None);
+    };
+    let mut bytes = Vec::new();
+    file.take(MAX_HEADER + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| FAILED)?;
+    if bytes.len() as u64 > MAX_HEADER {
+        return Err(FAILED);
+    }
+    serde_json::from_slice(&bytes).map(Some).map_err(|_| FAILED)
+}
+
+fn found_transcript(home: &Path, provider: &str, id: &str) -> Result<Option<PathBuf>, Failure> {
+    let mut remaining = MAX_ENTRIES;
+    let mut found = None;
+    match Client::for_provider(provider).ok_or(UNSAFE)? {
+        Client::ClaudeCode => {
+            let name = format!("{id}.jsonl");
+            find_in(
+                &home.join("projects"),
+                &[0],
+                &mut remaining,
+                &mut found,
+                &|entry| entry == name,
+            )?;
+        }
+        Client::Codex => {
+            let suffix = format!("-{id}.jsonl");
+            let matches = |entry: &str| {
+                entry
+                    .strip_prefix("rollout-")
+                    .and_then(|name| name.strip_suffix(&suffix))
+                    .is_some_and(valid_rollout_stamp)
+            };
+            find_in(
+                &home.join("sessions"),
+                &[4, 2, 2],
+                &mut remaining,
+                &mut found,
+                &matches,
+            )?;
+            find_in(
+                &home.join("archived_sessions"),
+                &[],
+                &mut remaining,
+                &mut found,
+                &matches,
+            )?;
+        }
+    }
+    Ok(found)
+}
+
+fn valid_rollout_stamp(stamp: &str) -> bool {
+    stamp.len() == 19
+        && stamp.bytes().enumerate().all(|(index, byte)| match index {
+            4 | 7 | 13 | 16 => byte == b'-',
+            10 => byte == b'T',
+            _ => byte.is_ascii_digit(),
+        })
+}
+
+fn find_in(
+    dir: &Path,
+    levels: &[usize],
+    remaining: &mut usize,
+    found: &mut Option<PathBuf>,
+    matches: &dyn Fn(&str) -> bool,
+) -> Result<(), Failure> {
+    if !real_dirs(dir)? {
+        return Ok(());
+    }
+    for entry in fs::read_dir(dir).map_err(|_| FAILED)? {
+        *remaining = remaining.checked_sub(1).ok_or(FAILED)?;
+        let entry = entry.map_err(|_| FAILED)?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if let Some((digits, next)) = levels.split_first() {
+            if (*digits == 0 || (name.len() == *digits && name.bytes().all(|b| b.is_ascii_digit())))
+                && metadata(&entry.path())?.is_some_and(|meta| meta.is_dir())
+            {
+                find_in(&entry.path(), next, remaining, found, matches)?;
+            }
+        } else if matches(name) && found.replace(entry.path()).is_some() {
+            return Err(UNSAFE);
+        }
+    }
+    Ok(())
+}
+
+fn transcript_matches(path: &Path, provider: &str, id: &str, worktree: &Path) -> bool {
+    let Ok(Some(file)) = open_file(path) else {
+        return false;
+    };
+    let mut bytes = Vec::new();
+    if file.take(MAX_HEADER).read_to_end(&mut bytes).is_err() {
+        return false;
+    }
+    let Some(end) = bytes.iter().rposition(|&byte| byte == b'\n') else {
+        return false;
+    };
+    let records = bytes[..end].split(|&byte| byte == b'\n');
+    let cwd_matches = |value: &Value| {
+        value
+            .as_str()
+            .map(Path::new)
+            .is_some_and(|cwd| absolute(cwd) && normal(cwd) == normal(worktree))
+    };
+    match Client::for_provider(provider) {
+        Some(Client::ClaudeCode) => records
+            .take(128)
+            .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
+            .any(|record| {
+                matches!(record["type"].as_str(), Some("user" | "assistant"))
+                    && record["sessionId"].as_str() == Some(id)
+                    && cwd_matches(&record["cwd"])
+            }),
+        Some(Client::Codex) => records
+            .take(1)
+            .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
+            .any(|record| {
+                record["type"] == "session_meta"
+                    && record["payload"]["id"].as_str() == Some(id)
+                    && cwd_matches(&record["payload"]["cwd"])
+            }),
+        None => false,
+    }
+}
+
 fn check_transcript(
     session: &Session,
     authorize: impl FnOnce(&Session) -> Option<OwnedPath>,
@@ -176,7 +489,7 @@ fn check_transcript(
     Ok(open_file(&path)?.is_some())
 }
 
-fn absolute(path: &Path) -> bool {
+pub(super) fn absolute(path: &Path) -> bool {
     path.is_absolute()
         && !path.components().any(|component| match component {
             Component::CurDir | Component::ParentDir => true,
@@ -200,7 +513,7 @@ fn is_link(meta: &Metadata) -> bool {
     meta.file_type().is_symlink()
 }
 
-fn metadata(path: &Path) -> Result<Option<Metadata>, Failure> {
+pub(super) fn metadata(path: &Path) -> Result<Option<Metadata>, Failure> {
     match fs::symlink_metadata(path) {
         Ok(meta) if !is_link(&meta) => Ok(Some(meta)),
         Ok(_) => Err(UNSAFE),
@@ -209,7 +522,7 @@ fn metadata(path: &Path) -> Result<Option<Metadata>, Failure> {
     }
 }
 
-fn real_dirs(dir: &Path) -> Result<bool, Failure> {
+pub(super) fn real_dirs(dir: &Path) -> Result<bool, Failure> {
     if !absolute(dir) {
         return Err(UNSAFE);
     }
@@ -381,6 +694,7 @@ mod tests {
             path: root.join(format!("session-{id}.jsonl")),
             node: "worker".into(),
             instance,
+            dispatch: 0,
         }
     }
 
@@ -420,7 +734,7 @@ mod tests {
         }
         let reopened = Sessions::new(&sessions.project);
         reopened
-            .sweep(RUN, |entry| entry.instance == 1, validate)
+            .sweep(RUN, |entry| entry.instance == 1, validate, &|| true)
             .unwrap();
         assert!(!a.path.exists());
         assert!(b.path.is_file() && unrelated.path.is_file());
@@ -434,8 +748,8 @@ mod tests {
             Err(UNSAFE)
         );
         fs::remove_file(&b.path).unwrap();
-        reopened.sweep(RUN, |_| false, validate).unwrap();
-        reopened.sweep(RUN, |_| false, validate).unwrap();
+        reopened.sweep(RUN, |_| false, validate, &|| true).unwrap();
+        reopened.sweep(RUN, |_| false, validate, &|| true).unwrap();
         assert!(read(&sessions.dir(RUN).unwrap()).unwrap().is_empty());
         assert!(unrelated.path.is_file());
     }
@@ -460,7 +774,8 @@ mod tests {
                         root: root.clone(),
                         path: outside.path.clone(),
                     })
-                }
+                },
+                &|| true,
             ),
             Err(UNSAFE)
         );
@@ -477,7 +792,10 @@ mod tests {
         let original = temp.0.join("original.jsonl");
         fs::write(&original, "unrelated").unwrap();
         fs::hard_link(&original, &entry.path).unwrap();
-        assert_eq!(sessions.sweep(RUN, |_| false, validate), Err(UNSAFE));
+        assert_eq!(
+            sessions.sweep(RUN, |_| false, validate, &|| true),
+            Err(UNSAFE)
+        );
         assert!(entry.path.is_file() && original.is_file());
     }
 
@@ -492,7 +810,10 @@ mod tests {
         let outside = session(&temp.0, "session", 0);
         fs::write(&outside.path, "unrelated").unwrap();
         std::os::unix::fs::symlink(&temp.0, &subdir).unwrap();
-        assert_eq!(sessions.sweep(RUN, |_| false, validate), Err(UNSAFE));
+        assert_eq!(
+            sessions.sweep(RUN, |_| false, validate, &|| true),
+            Err(UNSAFE)
+        );
         assert!(outside.path.is_file());
     }
 }

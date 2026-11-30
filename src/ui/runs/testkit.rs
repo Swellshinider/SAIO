@@ -13,7 +13,7 @@ pub const RUN_STATUSES: [RunStatus; 7] = [
     RunStatus::Cancelled,
 ];
 
-pub const NODE_STATUSES: [NodeStatus; 9] = [
+pub const NODE_STATUSES: [NodeStatus; 10] = [
     NodeStatus::Pending,
     NodeStatus::Ready,
     NodeStatus::Running,
@@ -23,9 +23,10 @@ pub const NODE_STATUSES: [NodeStatus; 9] = [
     NodeStatus::Failed,
     NodeStatus::Skipped,
     NodeStatus::Blocked,
+    NodeStatus::AwaitingResume,
 ];
 
-pub const EVENT_KINDS: [EventKind; 30] = [
+pub const EVENT_KINDS: [EventKind; 32] = [
     EventKind::RunCreated,
     EventKind::RunStarted,
     EventKind::RunResumed,
@@ -56,6 +57,8 @@ pub const EVENT_KINDS: [EventKind; 30] = [
     EventKind::QuestionAnswered,
     EventKind::QuestionDeclined,
     EventKind::LimitExtended,
+    EventKind::AgentPaused,
+    EventKind::AgentResumed,
 ];
 
 pub const APPROVAL_ACTIONS: [ApprovalAction; 5] = [
@@ -68,11 +71,12 @@ pub const APPROVAL_ACTIONS: [ApprovalAction; 5] = [
 
 /// Every code a run's steps and causes can carry: the failure codes of the backend, the
 /// engine and Git. `every_failure_code_in_the_run_module_is_in_the_list` keeps it whole.
-pub const CODES: [&str; 40] = [
+pub const CODES: [&str; 41] = [
     "timeout",
     "cancelled",
     "limit_exceeded",
     "client_failed",
+    "session_unavailable",
     "client_missing",
     "client_unsafe",
     "client_mismatch",
@@ -175,6 +179,15 @@ pub fn seed_runs(store: &Store, task: &str, flow: &str) -> Vec<String> {
                     status: InstanceStatus::AwaitingAnswer,
                     question: Some(question),
                     asked: 1,
+                    ..AgentInstance::default()
+                }];
+            }
+            if node.status == NodeStatus::AwaitingResume {
+                node.agent_instances = vec![AgentInstance {
+                    status: InstanceStatus::AwaitingResume,
+                    session: Some("thread-seed".into()),
+                    checkpoint: Some("gitdir: seed".into()),
+                    native_recovery: true,
                     ..AgentInstance::default()
                 }];
             }

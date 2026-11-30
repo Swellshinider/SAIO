@@ -18,9 +18,12 @@ use super::agent::{self, Client, Paths, Stream};
 use super::engine::is_denied;
 use super::git::{Git, is_safe_name, one_line};
 use super::process::{self, End, Program, Spec, normal};
+use super::recovery_profile;
 use super::redact::{Redactor, Scrub};
 use super::report::{CommandResult, MAX_REPORT_BYTES, TestReport};
+use super::sessions::{NativeLaunch, Sessions};
 use super::{AgentFailure, AgentJob, AgentResult, Backend, Failure, TestJob, TestResult, Vcs};
+use crate::model::{AgentProfile, InstanceStatus, Run, RunStatus};
 
 /// What a client or a test command inherits from SAIO, and nothing else:
 /// the system and temporary folders, the home and `XDG_*` variables a program
@@ -97,8 +100,11 @@ pub struct RealBackend {
     /// `root` as `normal` makes it.
     root_key: PathBuf,
     git: Git,
+    sessions: Arc<Sessions>,
     /// Looked up instead of the `PATH` variable. Tests use it.
     path: Option<OsString>,
+    #[cfg(test)]
+    recovery_home: Option<PathBuf>,
 }
 
 impl RealBackend {
@@ -107,7 +113,10 @@ impl RealBackend {
             root: root.to_path_buf(),
             root_key: normal(root),
             git: Git::new(root),
+            sessions: Arc::new(Sessions::new(root)),
             path: None,
+            #[cfg(test)]
+            recovery_home: None,
         }
     }
 
@@ -140,6 +149,52 @@ impl RealBackend {
             .path_var()
             .and_then(|path| process::clean_path(&path, &self.root_key));
         child_env(&|name| std::env::var_os(name), path, client)
+    }
+
+    fn owned_home(&self, provider: &str) -> Option<PathBuf> {
+        #[cfg(test)]
+        if let Some(home) = &self.recovery_home {
+            return Some(home.clone());
+        }
+        recovery_profile::owned(provider, &self.root)
+    }
+
+    fn active_home(&self, job: &AgentJob, program: &Program) -> Option<PathBuf> {
+        job.recovery_checkpoint.as_ref()?;
+        #[cfg(test)]
+        if let Some(home) = &self.recovery_home {
+            return Some(home.clone());
+        }
+        let version = self.client_version(program, &job.cancel)?;
+        recovery_profile::active(&job.profile.model_policy.provider, &self.root, &version)
+    }
+
+    fn client_version(&self, program: &Program, cancel: &AtomicBool) -> Option<String> {
+        let out = Arc::new(Mutex::new(Vec::with_capacity(256)));
+        let sink = out.clone();
+        let ran = process::run(
+            &Spec {
+                program: &program.path,
+                args: &["--version".into()],
+                dir: program.path.parent()?,
+                env: &self.env(None),
+                input: None,
+                merge_stderr: false,
+                timeout: Duration::from_secs(2),
+                drain: None,
+                stop: &|| cancel.load(Ordering::SeqCst).then_some("cancelled"),
+            },
+            move |bytes| {
+                let mut out = lock(&sink);
+                let remaining = 256_usize.saturating_sub(out.len());
+                out.extend_from_slice(&bytes[..bytes.len().min(remaining)]);
+            },
+        );
+        let out = lock(&out);
+        if ran.end != End::Exit(Some(0)) || !ran.drained || out.len() >= 256 {
+            return None;
+        }
+        Some(std::str::from_utf8(&out).ok()?.trim().to_owned())
     }
 }
 
@@ -305,14 +360,88 @@ fn shim_path_safe(path: &Path) -> bool {
     })
 }
 
+fn claude_session_id() -> Result<String, Failure> {
+    let conn = rusqlite::Connection::open_in_memory().map_err(|_| "log_failed")?;
+    conn.query_row(
+        "SELECT lower(hex(randomblob(4))||'-'||hex(randomblob(2))||'-4'||\
+         substr(hex(randomblob(2)),2)||'-8'||substr(hex(randomblob(2)),2)||'-'||hex(randomblob(6)))",
+        [],
+        |row| row.get(0),
+    )
+    .map_err(|_| "log_failed")
+}
+
 impl Backend for RealBackend {
     fn vcs(&self) -> &dyn Vcs {
         &self.git
     }
 
-    fn session_available(&self, _job: &AgentJob, _id: &str) -> bool {
-        // Persistent launches need verified resume controls and ownership before launch.
-        false
+    fn recovery_configured(&self, profile: &AgentProfile) -> bool {
+        #[cfg(test)]
+        if self.recovery_home.is_some() {
+            return true;
+        }
+        recovery_profile::configured(&profile.model_policy.provider, &self.root)
+    }
+
+    fn session_available(&self, job: &AgentJob, id: &str) -> bool {
+        let provider = &job.profile.model_policy.provider;
+        let (Some(home), Some(checkpoint)) = (
+            self.owned_home(provider),
+            job.recovery_checkpoint.as_deref(),
+        ) else {
+            return false;
+        };
+        self.sessions
+            .available(
+                &job.run_id,
+                &job.node_id,
+                job.instance,
+                provider,
+                id,
+                |entry| {
+                    self.sessions
+                        .authorize_native(&job.run_id, &home, entry, Some(checkpoint))
+                },
+            )
+            .unwrap_or(false)
+    }
+
+    fn cleanup_sessions(&self, run: &Run, current: &dyn Fn() -> bool) {
+        let terminal = matches!(
+            run.status,
+            RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled
+        );
+        let _ = self.sessions.sweep(
+            &run.id,
+            |entry| {
+                let Some(node) = run.nodes.iter().find(|node| node.node_id == entry.node) else {
+                    return !terminal && run.status != RunStatus::Interrupted;
+                };
+                if terminal {
+                    return false;
+                }
+                if node
+                    .agent_instances
+                    .get(entry.instance as usize)
+                    .is_some_and(|instance| {
+                        instance.status == InstanceStatus::Running
+                            || instance.session.as_ref() == Some(&entry.id)
+                            || (instance.native_recovery
+                                && instance.status == InstanceStatus::AwaitingResume
+                                && instance.dispatch == entry.dispatch)
+                    })
+                {
+                    return true;
+                }
+                run.status != RunStatus::Interrupted && !node.status.satisfies_dependents()
+            },
+            |entry| {
+                let home = self.owned_home(&entry.client)?;
+                self.sessions.authorize_native(&run.id, &home, entry, None)
+            },
+            current,
+        );
     }
 
     fn run_agent(&self, job: &AgentJob) -> Result<AgentResult, AgentFailure> {
@@ -339,10 +468,39 @@ impl Backend for RealBackend {
             settings: &settings,
             schema: &schema,
         };
-        let resume = job
-            .session
-            .as_deref()
-            .filter(|id| self.session_available(job, id));
+        let resume = job.recovery_checkpoint.as_ref().and(job.session.as_deref());
+        let home = self.active_home(job, &program);
+        if resume.is_some_and(|id| home.is_none() || !self.session_available(job, id)) {
+            return Err("session_unavailable".into());
+        }
+        let mut env = self.env(Some(client));
+        let fresh_id = if home.is_some() && resume.is_none() && client == Client::ClaudeCode {
+            Some(claude_session_id()?)
+        } else {
+            None
+        };
+        let launch = home
+            .zip(job.recovery_checkpoint.as_ref())
+            .map(|(home, checkpoint)| {
+                let name = match client {
+                    Client::ClaudeCode => "CLAUDE_CONFIG_DIR",
+                    Client::Codex => "CODEX_HOME",
+                };
+                env.retain(|(key, _)| key != name);
+                env.push((name.into(), home.as_os_str().to_owned()));
+                NativeLaunch {
+                    client: profile.model_policy.provider.clone(),
+                    home,
+                    run: job.run_id.clone(),
+                    node: job.node_id.clone(),
+                    instance: job.instance,
+                    dispatch: job.round,
+                    worktree: job.workdir.clone(),
+                    checkpoint: checkpoint.clone(),
+                    expected: fresh_id.as_deref().or(resume).map(str::to_owned),
+                    resuming: resume.is_some(),
+                }
+            });
         let plan = agent::plan(
             client,
             &controls,
@@ -352,8 +510,9 @@ impl Backend for RealBackend {
             !program.shim,
             agent::Ask {
                 asking: job.asking,
-                persist: false,
+                persist: launch.is_some(),
                 resume,
+                start_id: fresh_id.as_deref(),
             },
         )?;
         // A shim goes through `cmd.exe`: only plain arguments, or nothing runs.
@@ -368,22 +527,26 @@ impl Backend for RealBackend {
         }
         let log = files.create("jsonl")?;
 
-        let env = self.env(Some(client));
+        if let Some(launch) = &launch {
+            self.sessions.begin_native(launch)?;
+        }
         let redactor = Arc::new(Redactor::new(secret_values(&env)));
         let over_limit = Arc::new(AtomicBool::new(false));
         let mismatch = Arc::new(AtomicBool::new(false));
         let limits = (profile.limits.max_turns, profile.limits.max_tool_calls);
-        let stream = Arc::new(Mutex::new(
-            Stream::new(
-                client,
-                redactor.clone(),
-                Some(log),
-                limits,
-                over_limit.clone(),
-                (plan.expect.clone(), mismatch.clone()),
-            )
-            .asking(job.asking, resume),
-        ));
+        let stream = Stream::new(
+            client,
+            redactor.clone(),
+            Some(log),
+            limits,
+            over_limit.clone(),
+            (plan.expect.clone(), mismatch.clone()),
+        )
+        .asking(job.asking, resume);
+        let stream = Arc::new(Mutex::new(match &launch {
+            Some(launch) => stream.native(launch.expected.as_deref()),
+            None => stream,
+        }));
         let args: Vec<OsString> = plan.args.iter().map(OsString::from).collect();
         let cancel = job.cancel.clone();
         let stop = move || {
@@ -409,23 +572,76 @@ impl Backend for RealBackend {
             stop: &stop,
         };
         let sink = stream.clone();
+        let sessions = self.sessions.clone();
+        let observed_launch = launch.clone();
+        let mut recorded = false;
         let started = Instant::now();
-        let ran = process::run(&spec, move |chunk| lock(&sink).feed(chunk));
+        let ran = process::run(&spec, move |chunk| {
+            let mut stream = lock(&sink);
+            stream.feed(chunk);
+            if !recorded
+                && let (Some(launch), Some(id)) = (&observed_launch, stream.native_session())
+            {
+                let _ = sessions.record_started(launch, id);
+                recorded = true;
+            }
+        });
         let elapsed = started.elapsed();
         let seconds = elapsed
             .as_secs()
             .saturating_add(u64::from(elapsed.subsec_nanos() != 0))
             .min(u64::from(u32::MAX)) as u32;
         let mut stream = lock(&stream);
-        let mut result = stream.close().result(ran.end, profile, &redactor);
+        let events = stream.close();
+        let observed = events.native_session();
+        let mut result = events.result(ran.end, profile, &redactor);
+        let recoverable = launch.as_ref().and_then(|launch| {
+            if events.mismatched() || !ran.drained {
+                return None;
+            }
+            if let Some(id) = observed {
+                if self.sessions.record_started(launch, id).is_err() {
+                    return None;
+                }
+                if !launch.resuming {
+                    return self
+                        .sessions
+                        .register_native(launch, id)
+                        .ok()
+                        .filter(|&registered| registered)
+                        .map(|_| id);
+                }
+            }
+            resume.filter(|id| self.session_available(job, id))
+        });
         match &mut result {
             Ok(result) => {
                 result.usage.seconds = seconds;
-                if resume.is_none() {
-                    result.session = None;
+                // A normal answer still uses a fresh prompt. A completed native
+                // turn can be kept if shutdown wins the race to the Git step.
+                result.session = result
+                    .question
+                    .is_none()
+                    .then_some(recoverable)
+                    .flatten()
+                    .map(str::to_owned);
+            }
+            Err(failure) => {
+                failure.usage.seconds = seconds;
+                match failure.code {
+                    "client_failed" if launch.is_some() && ran.end != End::NotStarted => {
+                        failure.session = recoverable.map(Box::from);
+                        failure.code = if failure.session.is_some() {
+                            "session_interrupted"
+                        } else {
+                            "session_unavailable"
+                        };
+                    }
+                    "client_mismatch" if resume.is_some() => failure.code = "session_unavailable",
+                    "cancelled" => failure.session = recoverable.map(Box::from),
+                    _ => {}
                 }
             }
-            Err(failure) => failure.usage.seconds = seconds,
         }
         result
     }

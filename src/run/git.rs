@@ -1137,6 +1137,28 @@ impl Vcs for Git {
         Ok(dir)
     }
 
+    fn resume_existing_worktree(
+        &self,
+        spec: &TreeSpec,
+        checkpoint: &str,
+    ) -> Result<PathBuf, Failure> {
+        let branch = spec.branch.as_deref().ok_or("worktree_failed")?;
+        if !is_safe_branch(branch)
+            || branch != format!("saio/{}/{}", spec.run_id, spec.name)
+            || !spec.merge.is_empty()
+        {
+            return Err("worktree_failed");
+        }
+        let _gate = self.lock();
+        let dir = self.tree_dir(&spec.run_id, &spec.name)?;
+        if !self.has_branch(branch) {
+            return Err("worktree_failed");
+        }
+        let tree = self.restore_tree(&dir, branch, checkpoint)?;
+        self.remember_tree(&dir, tree);
+        Ok(dir)
+    }
+
     fn commit(&self, dir: &Path, author: &Author, message: &str) -> Result<(), Failure> {
         let tree = self.tree(dir)?;
         let run = |args: &[&str], who: Option<&Author>| self.in_tree(dir, &tree, args, who);

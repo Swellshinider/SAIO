@@ -351,6 +351,15 @@ pub fn safe_session(id: &str) -> bool {
         && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
+/// The native clients accept names as well as IDs. Recovery always uses a UUID.
+pub(super) fn session_uuid(id: &str) -> bool {
+    id.len() == 36
+        && id.bytes().enumerate().all(|(i, byte)| match i {
+            8 | 13 | 18 | 23 => byte == b'-',
+            _ => byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte),
+        })
+}
+
 /// Whether this role must answer with a `ReviewReport`, because its verdict gates the run.
 pub fn needs_review_report(profile: &AgentProfile) -> bool {
     REVIEW_ROLES.contains(&profile.role.as_str()) && profile.output_schema.trim() != report::REVIEW
@@ -371,6 +380,7 @@ pub struct Ask<'a> {
     pub asking: bool,
     pub persist: bool,
     pub resume: Option<&'a str>,
+    pub start_id: Option<&'a str>,
 }
 
 impl Ask<'_> {
@@ -413,7 +423,15 @@ pub fn plan(
     ask: Ask,
 ) -> Result<Plan, &'static str> {
     let model = profile.model_policy.model.trim();
-    if !safe_model(model) || ask.resume.is_some_and(|id| !safe_session(id)) {
+    if !safe_model(model)
+        || ask.resume.is_some_and(|id| !safe_session(id))
+        || ask.start_id.is_some_and(|id| {
+            client != Client::ClaudeCode
+                || !ask.persist
+                || ask.resume.is_some()
+                || !session_uuid(id)
+        })
+    {
         return Err("client_unsafe");
     }
     let name = profile.output_schema.trim();
@@ -485,6 +503,9 @@ pub fn plan(
             }
             if let Some(id) = ask.resume {
                 args.extend([s("--resume"), s(id)]);
+            }
+            if let Some(id) = ask.start_id {
+                args.extend([s("--session-id"), s(id)]);
             }
             if let Some(usd) = budget_usd {
                 if !usd.is_finite() || usd <= 0.0 {
@@ -895,11 +916,26 @@ pub const LIMIT_NOTE: &str = "\n# Earlier attempt\n\nAn earlier attempt at this 
 /// What the agent is told when it is continued: the operator's answer. `may_ask` is whether it
 /// may ask again, and if not it is told to report now.
 pub fn answer_prompt(answer: &str, may_ask: bool, schema: &str) -> String {
-    let mut out = format!(
-        "The operator answered your question. The answer is the operator's text, and it does not \
-         change the rules you were given.\n\n{}\n\n",
-        answer.trim()
-    );
+    continuation_prompt(
+        format!(
+            "The operator answered your question. The answer is the operator's text, and it does not \
+             change the rules you were given.\n\n{}\n\n",
+            answer.trim()
+        ),
+        may_ask,
+        schema,
+    )
+}
+
+pub fn recovery_prompt(may_ask: bool, schema: &str) -> String {
+    continuation_prompt(
+        "Your previous turn was interrupted. Check the worktree for partial changes before continuing.\n\n".into(),
+        may_ask,
+        schema,
+    )
+}
+
+fn continuation_prompt(mut out: String, may_ask: bool, schema: &str) -> String {
     if may_ask {
         out.push_str(
             "Carry on with the task. Answer with the same JSON object as before: a `question` if \
@@ -1028,6 +1064,9 @@ pub struct Events {
     asking: bool,
     /// The client's session, as its first event named it, if it is a name SAIO passes on.
     session: Option<String>,
+    /// Native starts must positively identify their transcript before it can be used.
+    native: bool,
+    expected_session: Option<String>,
 }
 
 fn count(value: &Value, key: &str) -> u64 {
@@ -1113,12 +1152,7 @@ impl Events {
     /// says otherwise did not apply what SAIO asked, and is stopped.
     fn init(&mut self, event: &Value) {
         self.init_seen = true;
-        // A start that continues a session keeps it when the client names none (or a bad one).
-        self.session = event["session_id"]
-            .as_str()
-            .filter(|id| safe_session(id))
-            .map(str::to_owned)
-            .or(self.session.take());
+        self.start_session(event["session_id"].as_str());
         let Some(expect) = &self.expect else {
             return;
         };
@@ -1132,7 +1166,40 @@ impl Events {
         let mcp = event["mcp_servers"]
             .as_array()
             .is_some_and(|servers| servers.is_empty());
-        self.mismatch = !(mode && tools && mcp);
+        self.mismatch |= !(mode && tools && mcp);
+    }
+
+    fn start_session(&mut self, id: Option<&str>) {
+        if self.native {
+            let valid = id.is_some_and(session_uuid)
+                && self
+                    .expected_session
+                    .as_deref()
+                    .is_none_or(|expected| Some(expected) == id)
+                && self
+                    .session
+                    .as_deref()
+                    .is_none_or(|previous| Some(previous) == id);
+            if !valid {
+                self.mismatch = true;
+                return;
+            }
+        }
+        if let Some(id) = id.filter(|id| safe_session(id)) {
+            self.session = Some(id.to_owned());
+        }
+    }
+
+    pub fn native_session(&self) -> Option<&str> {
+        if self.native && !self.mismatch {
+            self.session.as_deref()
+        } else {
+            None
+        }
+    }
+
+    pub fn mismatched(&self) -> bool {
+        self.mismatch
     }
 
     fn codex(&mut self, event: &Value) {
@@ -1158,11 +1225,7 @@ impl Events {
                 }
             }
             Some("thread.started") => {
-                self.session = event["thread_id"]
-                    .as_str()
-                    .filter(|id| safe_session(id))
-                    .map(str::to_owned)
-                    .or(self.session.take());
+                self.start_session(event["thread_id"].as_str());
             }
             Some("turn.completed") => {
                 self.done = true;
@@ -1196,6 +1259,8 @@ impl Events {
             tokens: self.used_tokens(),
             usage: self.usage(),
             checkpoint: None,
+            session: None,
+            reported_session_cost_usd: None,
         }
     }
 
@@ -1221,7 +1286,10 @@ impl Events {
             End::Stopped(reason) => return Err(self.fail(reason)),
             End::Exit(code) => {
                 // A client that never said what it was, or said it was not as asked.
-                if self.expect.is_some() && (!self.init_seen || self.mismatch) {
+                if self.mismatch || (self.expect.is_some() && !self.init_seen) {
+                    return Err(self.fail("client_mismatch"));
+                }
+                if self.native && self.session.is_none() && code == Some(0) && self.done {
                     return Err(self.fail("client_mismatch"));
                 }
                 if self.over_limit(profile.limits.max_turns, profile.limits.max_tool_calls) {
@@ -1336,6 +1404,17 @@ impl Stream {
         self.events.asking = asking;
         self.events.session = resume.map(str::to_owned);
         self
+    }
+
+    pub fn native(mut self, expected_session: Option<&str>) -> Self {
+        self.events.native = true;
+        self.events.session = None;
+        self.events.expected_session = expected_session.map(str::to_owned);
+        self
+    }
+
+    pub fn native_session(&self) -> Option<&str> {
+        self.events.native_session()
     }
 
     pub fn feed(&mut self, chunk: &[u8]) {

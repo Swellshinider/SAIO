@@ -1475,6 +1475,35 @@ fn an_answer_keeps_the_owned_worktree_and_its_ignored_files_after_reopen() {
 }
 
 #[test]
+fn session_recovery_requires_the_original_worktree_with_partial_edits() {
+    let fx = Fx::new("session-worktree");
+    let first = fx.worker("a-0");
+    let checkpoint = fx.git.checkpoint_worktree(&first).unwrap();
+    let spec = fx.spec("a-0", Some("saio/run-1/a-0"), &[]);
+    fs::write(first.join("unfinished.txt"), "uncommitted").unwrap();
+
+    let reopened = Fx::isolated_git(&fx.root.0, &fx.home.0);
+    assert_eq!(
+        reopened.resume_existing_worktree(&spec, &checkpoint),
+        Ok(first.clone())
+    );
+    assert_eq!(
+        fs::read_to_string(first.join("unfinished.txt")).unwrap(),
+        "uncommitted"
+    );
+    assert_eq!(
+        reopened.resume_existing_worktree(&spec, "other"),
+        Err("worktree_failed")
+    );
+    assert!(reopened.remove_worktrees("run-1", &|| true));
+    assert_eq!(
+        reopened.resume_existing_worktree(&spec, &checkpoint),
+        Err("worktree_failed")
+    );
+    assert!(!first.exists());
+}
+
+#[test]
 fn a_missing_worktree_is_rebuilt_from_its_worker_branch() {
     let fx = Fx::new("resume-missing");
     let first = fx.committing("a-0", "saved.txt", "kept");

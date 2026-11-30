@@ -359,6 +359,7 @@ fn node_status_key(status: NodeStatus) -> &'static str {
         NodeStatus::Running => "running",
         NodeStatus::AwaitingApproval => "awaiting_approval",
         NodeStatus::AwaitingAnswer => "awaiting_answer",
+        NodeStatus::AwaitingResume => "awaiting_resume",
         NodeStatus::Succeeded => "succeeded",
         NodeStatus::Failed => "failed",
         NodeStatus::Skipped => "skipped",
@@ -380,6 +381,8 @@ fn event_key(kind: EventKind) -> &'static str {
         EventKind::RunStarted => "run_started",
         EventKind::RunResumed => "run_resumed",
         EventKind::RunInterrupted => "run_interrupted",
+        EventKind::AgentPaused => "agent_paused",
+        EventKind::AgentResumed => "agent_resumed",
         EventKind::RunSucceeded => "run_succeeded",
         EventKind::RunFailed => "run_failed",
         EventKind::RunCancelled => "run_cancelled",
@@ -458,7 +461,9 @@ fn node_tone(status: NodeStatus) -> Tone {
     match status {
         NodeStatus::Pending | NodeStatus::Skipped => Tone::Neutral,
         NodeStatus::Ready | NodeStatus::Running => Tone::Info,
-        NodeStatus::AwaitingApproval | NodeStatus::AwaitingAnswer => Tone::Warning,
+        NodeStatus::AwaitingApproval | NodeStatus::AwaitingAnswer | NodeStatus::AwaitingResume => {
+            Tone::Warning
+        }
         NodeStatus::Succeeded => Tone::Success,
         NodeStatus::Failed | NodeStatus::Blocked => Tone::Danger,
     }
@@ -519,6 +524,7 @@ fn default_node(run: &Run) -> Option<String> {
         .or_else(|| first(NodeStatus::Blocked))
         .or_else(|| first(NodeStatus::AwaitingApproval))
         .or_else(|| first(NodeStatus::AwaitingAnswer))
+        .or_else(|| first(NodeStatus::AwaitingResume))
         .or_else(|| {
             run.nodes
                 .iter()
@@ -994,6 +1000,7 @@ fn detail(state: &mut State, data: &Data, ui: &mut egui::Ui, cx: &Ctx) -> Option
     header(state, ui, cx, run, others, &mut act);
     approvals(data, run, ui, cx, &mut act);
     questions(state, run, ui, cx, &mut act);
+    interrupted_agents(run, ui, cx, &mut act);
     gap(ui);
     ui.horizontal(|ui| {
         for tab in Tab::ALL {
@@ -1225,6 +1232,66 @@ fn approvals(data: &Data, run: &Run, ui: &mut egui::Ui, cx: &Ctx, act: &mut Opti
 
 /// What an agent asked, in the warning tone like an approval, with a box for the answer. The
 /// question is the agent's text: drawn as a plain label, cleaned and bounded, never as Markdown.
+fn interrupted_agents(run: &Run, ui: &mut egui::Ui, cx: &Ctx, act: &mut Option<Act>) {
+    let live = is_live(run);
+    if !live && run.status != RunStatus::Interrupted {
+        return;
+    }
+    for node in &run.nodes {
+        let mut paused = node
+            .agent_instances
+            .iter()
+            .enumerate()
+            .filter(|(_, agent)| agent.status == InstanceStatus::AwaitingResume)
+            .peekable();
+        if paused.peek().is_none() {
+            continue;
+        }
+        gap(ui);
+        theme::subheading(ui, cx.t("runs.resume.title"));
+        ui.label(&node.node_id);
+        for (index, agent) in paused {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(cx.locale.format(
+                    "runs.resume.agent",
+                    &[("instance", &(index + 1).to_string())],
+                ));
+                if agent.session.is_some() {
+                    if ui
+                        .add_enabled(
+                            live,
+                            theme::primary_button(ui, cx.t("runs.action.resume_agent")),
+                        )
+                        .clicked()
+                    {
+                        *act = Some(Act::Send(Command::ResumeAgent {
+                            run: run.id.clone(),
+                            node: node.node_id.clone(),
+                            instance: index as u32,
+                            dispatch: agent.dispatch,
+                        }));
+                    }
+                } else if let Some(code) = &agent.resume_failure {
+                    ui.label(lookup(cx.locale, "runs.code", code));
+                } else {
+                    ui.label(cx.t("runs.resume.unavailable"));
+                }
+            });
+        }
+        if live
+            && node.can_restart_interrupted()
+            && ui
+                .add(theme::secondary_button(cx.t("runs.action.restart_step")))
+                .clicked()
+        {
+            *act = Some(Act::Send(Command::Retry {
+                run: run.id.clone(),
+                node: node.node_id.clone(),
+            }));
+        }
+    }
+}
+
 fn questions(state: &mut State, run: &Run, ui: &mut egui::Ui, cx: &Ctx, act: &mut Option<Act>) {
     let p = theme::palette(ui);
     let asking = run

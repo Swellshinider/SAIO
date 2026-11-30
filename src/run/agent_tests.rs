@@ -1354,6 +1354,8 @@ fn a_failure_carries_what_was_spent_whatever_ended_it() {
             tokens: Some(11),
             usage: Default::default(),
             checkpoint: None,
+            session: None,
+            reported_session_cost_usd: None,
         }
     );
     // A run stopped before its result has the tokens its messages used, and no cost.
@@ -1758,6 +1760,7 @@ const ASKING: Ask = Ask {
     asking: true,
     persist: true,
     resume: None,
+    start_id: None,
 };
 
 fn asking_plan(client: Client, profile: &AgentProfile, ask: Ask) -> Result<Plan, &'static str> {
@@ -1781,6 +1784,7 @@ fn an_agent_that_may_ask_keeps_its_session_and_an_answer_continues_it() {
         asking: false,
         persist: true,
         resume: Some("3f2a-bc"),
+        start_id: None,
     };
     let a = asking_plan(Client::ClaudeCode, &known, resume)
         .unwrap()
@@ -1817,6 +1821,7 @@ fn a_session_name_that_is_not_plain_is_never_an_argument() {
             asking: false,
             persist: true,
             resume: Some(bad),
+            start_id: None,
         };
         for client in [Client::ClaudeCode, Client::Codex] {
             assert_eq!(

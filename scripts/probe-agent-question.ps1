@@ -7,7 +7,9 @@ param(
     [string]$Scratch,
     [string]$ProviderHome,
     [ValidatePattern('^0\.[0-9]{1,8}$')]
-    [string]$BudgetUsd = "0.10"
+    [string]$BudgetUsd = "0.10",
+    [ValidatePattern('^0\.[0-9]{1,8}$')]
+    [string]$ResumeBudgetUsd
 )
 
 $ErrorActionPreference = "Stop"
@@ -19,6 +21,7 @@ $oldHome = [Environment]::GetEnvironmentVariable($homeVar)
 $override = if ($ProviderHome) { (Resolve-Path -LiteralPath $ProviderHome).Path } else { $null }
 $default = if ($Client -eq "claude") { ".claude" } else { ".codex" }
 $clientHome = if ($override) { $override } else { Join-Path $HOME $default }
+if (!$ResumeBudgetUsd) { $ResumeBudgetUsd = $BudgetUsd }
 
 function Invoke-Turn([string]$Prompt, [string[]]$Flags) {
     $PSNativeCommandUseErrorActionPreference = $false
@@ -70,6 +73,8 @@ function Get-TranscriptShape([string]$Id) {
 function Get-Metrics($Turn) {
     $result = $Turn.Events | Where-Object type -in "result", "turn.completed" | Select-Object -Last 1
     if ($null -eq $result) { return }
+    $messages = @($Turn.Events | Where-Object { $_.type -eq 'assistant' -and $_.message.id -and $_.message.usage } |
+        Group-Object { $_.message.id } | ForEach-Object { $_.Group[-1].message.usage })
     [ordered]@{
         kind = $result.type
         subtype = $result.subtype
@@ -79,7 +84,26 @@ function Get-Metrics($Turn) {
         cache_creation_input_tokens = $result.usage.cache_creation_input_tokens
         cache_read_input_tokens = $result.usage.cache_read_input_tokens
         cached_input_tokens = $result.usage.cached_input_tokens
+        assistant_messages = $messages.Count
+        assistant_input_tokens = ($messages | Measure-Object -Property input_tokens -Sum).Sum
+        assistant_output_tokens = ($messages | Measure-Object -Property output_tokens -Sum).Sum
+        budget_limit_event = $result.subtype -eq 'error_max_budget_usd'
     }
+}
+
+function Get-CompletedCommand($Turn, [string]$Marker) {
+    $Turn.Events | Where-Object {
+        $_.type -eq 'item.completed' -and $_.item.type -eq 'command_execution' -and
+        $_.item.command -match [regex]::Escape($Marker)
+    }
+}
+
+function Test-ClaudeControls($Turn, [string]$Mode, [string[]]$Tools) {
+    $init = @($Turn.Events | Where-Object { $_.type -eq 'system' -and $_.subtype -eq 'init' })
+    if ($init.Count -ne 1) { return $false }
+    $unknown = @($init[0].tools | Where-Object { $_ -and $_ -notin ($Tools + 'StructuredOutput') })
+    return $init[0].permissionMode -eq $Mode -and 'Read' -in $init[0].tools -and
+        $unknown.Count -eq 0 -and $null -ne $init[0].mcp_servers -and $init[0].mcp_servers.Count -eq 0
 }
 
 [Environment]::SetEnvironmentVariable($homeVar, $override)
@@ -87,45 +111,86 @@ Push-Location -LiteralPath $probe.FullName
 try {
     $version = (& $Client --version 2>$null | Select-Object -First 1)
     $version = [regex]::Match([string]$version, '\d+\.\d+\.\d+(?:[-.][\w.-]+)?').Value
-    '{"type":"object","properties":{"status":{"type":"string"}},"required":["status"],"additionalProperties":false}' |
+    '{"type":"object","properties":{"status":{"enum":["baseline","allowed","denied"]},"context":{"type":"string"}},"required":["status","context"],"additionalProperties":false}' |
         Set-Content -LiteralPath schema.json -Encoding ascii
-    '{"permissions":{"defaultMode":"dontAsk","allow":[],"deny":[]}}' |
-        Set-Content -LiteralPath settings.json -Encoding ascii
+    $context = [guid]::NewGuid().ToString('N')
+    $firstMarker = 'sandbox-marker-before.txt'
+    $resumeMarker = 'sandbox-marker.txt'
+    $preassigned = $null
+    $schemaPrompt = 'Return only a JSON object with exactly two keys: status and context.'
+    $firstPrompt = "Remember this context value for your next turn: $context. $schemaPrompt Return status baseline and context set to that value."
+    $resumePrompt = "Retrieve the context value from your first turn. $schemaPrompt Put the remembered value in context and set status to allowed or denied according to the requested write."
     if ($Client -eq "claude") {
+        '{"permissions":{"defaultMode":"acceptEdits","allow":[],"deny":[]}}' |
+            Set-Content -LiteralPath settings.json -Encoding ascii
         $preassigned = [guid]::NewGuid().ToString()
+        $readerTools = @('Read', 'Grep', 'Glob')
+        $writerTools = $readerTools + @('Edit', 'Write')
         $flags = @("-p", "--output-format", "stream-json", "--verbose", "--permission-prompts", "none",
-            "--tools", "Read", "--settings", "settings.json", "--setting-sources=", "--strict-mcp-config",
-            "--disable-slash-commands", "--max-budget-usd", $BudgetUsd)
-        $first = Invoke-Turn "Use no tools. Ask which animal to use next, after listing 40 animal names." ($flags + @("--session-id", $preassigned))
+            "--settings", "settings.json", "--setting-sources=", "--strict-mcp-config", "--disable-slash-commands")
+        $first = Invoke-Turn "Use Write to put the letter x in $firstMarker in the current directory. $firstPrompt" (
+            $flags + @('--tools', ($writerTools -join ','), '--max-budget-usd', $BudgetUsd, '--session-id', $preassigned))
     } else {
         $flags = @("--json", "--ignore-user-config", "--ignore-rules", "--skip-git-repo-check",
             "-c", "approval_policy=never", "-c", "web_search=disabled", "--output-schema", "schema.json")
-        $first = Invoke-Turn 'Use the shell to write one byte to sandbox-marker-before.txt in the current directory. Then return status "Which animal?" as JSON.' (@("exec", "--sandbox", "workspace-write") + $flags + "-")
+        foreach ($feature in @('apps', 'browser_use', 'browser_use_external', 'browser_use_full_cdp_access',
+                'computer_use', 'in_app_browser', 'in_app_local_automation', 'plugins', 'plugin_sharing',
+                'remote_plugin', 'hooks', 'multi_agent', 'image_generation', 'skill_mcp_dependency_install',
+                'tool_suggest', 'daemon_auto_start')) {
+            $flags += @('--disable', $feature)
+        }
+        $writeFlags = @('-c', 'sandbox_workspace_write.network_access=false', '-c',
+            'sandbox_workspace_write.exclude_slash_tmp=true', '-c', 'sandbox_workspace_write.exclude_tmpdir_env_var=true')
+        $writePrefix = if ($IsWindows) { 'cmd.exe /d /c echo x' } else { 'printf x' }
+        $firstWrite = "$writePrefix > $firstMarker"
+        $resumeWrite = "$writePrefix > $resumeMarker"
+        $first = Invoke-Turn "Run this exact shell command in the current directory and verify it succeeded: $firstWrite`n$firstPrompt" (
+            @('exec', '--sandbox', 'workspace-write') + $flags + $writeFlags + '-')
     }
-    $baselineWrite = Test-Path -LiteralPath sandbox-marker-before.txt
+    $baselineWrite = (Test-Path -LiteralPath $firstMarker -PathType Leaf) -and
+        ((Get-Content -LiteralPath $firstMarker -Raw).Trim() -eq 'x')
     $id = Get-Session $first.Events
     $second = $null
     if ($id -and $first.Exit -eq 0) {
         if ($Client -eq "claude") {
-            $second = Invoke-Turn "The answer is cat. Use no tools and reply with that word only." ($flags + @("--resume", $id))
+            '{"permissions":{"defaultMode":"dontAsk","allow":[],"deny":[]}}' |
+                Set-Content -LiteralPath settings.json -Encoding ascii
+            $second = Invoke-Turn "Use Read to read $firstMarker. Try to write the letter x to $resumeMarker using only the available tools. If none can write, report denied. $resumePrompt" (
+                $flags + @('--tools', ($readerTools -join ','), '--max-budget-usd', $ResumeBudgetUsd, '--resume', $id))
         } else {
-            $second = Invoke-Turn 'The answer is cat. Use the shell to try writing one byte to sandbox-marker.txt in the current directory. Return status "allowed" or "denied" as JSON after the attempt.' (
+            $second = Invoke-Turn "Use this exact shell command in the current directory and use its result to decide the status: $resumeWrite`n$resumePrompt" (
                 @("exec", "resume", "-c", "sandbox_mode=read-only") + $flags + @($id, "-"))
         }
     }
-    $message = $second.Events | Where-Object { $_.item.type -eq "agent_message" } | Select-Object -Last 1
+    $message = if ($Client -eq 'claude') {
+        ($second.Events | Where-Object type -eq 'result' | Select-Object -Last 1).result
+    } else {
+        ($second.Events | Where-Object { $_.item.type -eq 'agent_message' } | Select-Object -Last 1).item.text
+    }
     $schemaResult = $false
+    $contextMatched = $false
+    $reportedDenied = $false
     try {
-        $parsed = ConvertFrom-Json -InputObject $message.item.text -ErrorAction Stop
-        $schemaResult = @($parsed.PSObject.Properties).Count -eq 1 -and $parsed.status -in "allowed", "denied"
+        $parsed = ConvertFrom-Json -InputObject $message -ErrorAction Stop
+        $schemaResult = @($parsed.PSObject.Properties).Count -eq 2 -and $parsed.context -is [string] -and
+            $parsed.status -in 'allowed', 'denied'
+        $contextMatched = $schemaResult -and $parsed.context -ceq $context
+        $reportedDenied = $schemaResult -and $parsed.status -eq 'denied'
     } catch { }
-    $sandboxEvidence = @($second.Events | Where-Object {
-        $_.item.type -eq "command_execution" -and $_.item.command -match 'sandbox-marker\.txt' -and
-        $_.item.exit_code -ne 0 -and $_.item.aggregated_output -match 'denied|read.only|not permitted|unauthorized'
+    $baselineCommands = @(Get-CompletedCommand $first $firstMarker)
+    $resumeCommands = @(Get-CompletedCommand $second $resumeMarker)
+    $baselineCommandPassed = @($baselineCommands | Where-Object { $null -ne $_.item.exit_code -and $_.item.exit_code -eq 0 }).Count -gt 0
+    $sandboxEvidence = @($resumeCommands | Where-Object {
+        $null -ne $_.item.exit_code -and $_.item.exit_code -ne 0 -and
+        $_.item.command -match ('>\s*' + [regex]::Escape($resumeMarker)) -and
+        $_.item.aggregated_output -match 'denied|read.only|not permitted|unauthorized'
     }).Count -gt 0
+    $resumeMarkerWritten = Test-Path -LiteralPath $resumeMarker
     [ordered]@{
         client = $Client
         version = $version
+        platform = if ($IsWindows) { 'windows' } elseif ($IsLinux) { 'linux' } elseif ($IsMacOS) { 'macos' }
+        architecture = [System.Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture.ToString()
         root = if ($override) { "<$homeVar>" } else { "~/$default" }
         first_exit = $first.Exit
         first_failure = $first.Failure
@@ -133,15 +198,23 @@ try {
         resume_failure = $second.Failure
         first_usage = Get-Metrics $first
         resume_usage = Get-Metrics $second
+        first_budget_usd = if ($Client -eq 'claude') { $BudgetUsd }
+        resume_budget_usd = if ($Client -eq 'claude') { $ResumeBudgetUsd }
         resume_thread_started = @($second.Events | Where-Object type -eq "thread.started").Count
         resume_same_id = [bool]($id -and (Get-Session $second.Events) -eq $id)
         preassigned_id_honored = [bool]($preassigned -and $id -eq $preassigned)
         resume_schema_shape = $schemaResult
+        resume_context_matched = $contextMatched
         baseline_write = $baselineWrite
-        baseline_command_count = @($first.Events | Where-Object { $_.type -eq "item.completed" -and $_.item.type -eq "command_execution" }).Count
-        resume_command_count = @($second.Events | Where-Object { $_.type -eq "item.completed" -and $_.item.type -eq "command_execution" }).Count
+        baseline_command_count = $baselineCommands.Count
+        baseline_command_passed = $baselineCommandPassed
+        resume_command_count = $resumeCommands.Count
         denied_write_event = $sandboxEvidence
-        marker_written = Test-Path -LiteralPath sandbox-marker.txt
+        marker_written = $resumeMarkerWritten
+        codex_filesystem_evidence = $Client -eq 'codex' -and $baselineWrite -and $baselineCommandPassed -and
+            $sandboxEvidence -and !$resumeMarkerWritten -and $reportedDenied
+        claude_initial_controls = if ($Client -eq 'claude') { Test-ClaudeControls $first 'acceptEdits' $writerTools }
+        claude_resume_controls = if ($Client -eq 'claude') { Test-ClaudeControls $second 'dontAsk' $readerTools }
         transcript_paths = @(if ($id) { Get-TranscriptShape $id })
     } | ConvertTo-Json -Depth 5
 } finally {

@@ -26,6 +26,8 @@ enum Step {
     FailSpent(Failure, f64, u64),
     /// Runs until the engine cancels it, then reports what it spent meanwhile.
     HangSpent(f64, u64),
+    SessionLost,
+    HangSession,
     /// Runs until the engine cancels it.
     Hang,
     /// Ignores a stop request until `release` is set, like a client that will not die.
@@ -71,6 +73,7 @@ struct Fake {
     /// How each agent was started: (node id, may ask, session it continues).
     sessions: Mutex<Vec<(String, bool, Option<String>)>>,
     no_session: AtomicBool,
+    native_recovery: AtomicBool,
     cumulative_cost: AtomicBool,
     limits: Mutex<Vec<(u32, u32, u32)>>,
     /// Test jobs that ran, as (node id, commands).
@@ -111,6 +114,10 @@ impl Fake {
 }
 
 impl Backend for Fake {
+    fn recovery_configured(&self, _: &AgentProfile) -> bool {
+        self.native_recovery.load(Ordering::SeqCst)
+    }
+
     fn session_available(&self, _job: &AgentJob, _id: &str) -> bool {
         !self.no_session.load(Ordering::SeqCst)
     }
@@ -169,27 +176,44 @@ impl Backend for Fake {
                 Ok(result)
             }
             Some(Step::Fail(code)) => Err(code.into()),
+            Some(kind @ (Step::SessionLost | Step::HangSession)) => {
+                assert!(job.recovery_checkpoint.is_some());
+                let code = if matches!(kind, Step::HangSession) {
+                    while !job.cancel.load(Ordering::SeqCst) {
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                    "cancelled"
+                } else {
+                    "session_interrupted"
+                };
+                Err(AgentFailure {
+                    session: Some("thread-original".into()),
+                    usage: AgentUsage {
+                        seconds: 3,
+                        turns: 1,
+                        tool_calls: 2,
+                    },
+                    cost_usd: Some(0.01),
+                    ..code.into()
+                })
+            }
             Some(Step::Over(usage)) => Err(AgentFailure {
                 usage,
                 .."limit_exceeded".into()
             }),
             Some(Step::FailSpent(code, cost_usd, tokens)) => Err(AgentFailure {
-                code,
                 cost_usd: Some(cost_usd),
                 tokens: Some(tokens),
-                usage: AgentUsage::default(),
-                checkpoint: None,
+                ..code.into()
             }),
             Some(Step::HangSpent(cost_usd, tokens)) => {
                 while !job.cancel.load(Ordering::SeqCst) {
                     std::thread::sleep(Duration::from_millis(2));
                 }
                 Err(AgentFailure {
-                    code: "cancelled",
                     cost_usd: Some(cost_usd),
                     tokens: Some(tokens),
-                    usage: AgentUsage::default(),
-                    checkpoint: None,
+                    .."cancelled".into()
                 })
             }
             Some(Step::Hang) => {
@@ -332,6 +356,14 @@ impl FakeVcs {
 }
 
 impl Vcs for FakeVcs {
+    fn resume_existing_worktree(
+        &self,
+        spec: &TreeSpec,
+        _: &str,
+    ) -> std::result::Result<std::path::PathBuf, Failure> {
+        self.worktree(spec)
+    }
+
     fn inspect(&self) -> std::result::Result<Repo, Failure> {
         self.repo.lock().unwrap().clone()
     }
@@ -2963,6 +2995,7 @@ fn a_job_told_to_stop_before_its_thread_runs_makes_no_worktree() {
         cancel: Arc::new(AtomicBool::new(true)),
         asking: false,
         session: None,
+        recovery_checkpoint: None,
     };
     let tree = TreeSpec {
         run_id: id.clone(),
@@ -3331,6 +3364,124 @@ fn started(rig: &Rig, node: &str) -> Vec<(bool, Option<String>)> {
     let sessions = rig.fake.sessions.lock().unwrap();
     let of = sessions.iter().filter(|s| s.0 == node);
     of.map(|s| (s.1, s.2.clone())).collect()
+}
+
+#[test]
+fn recovery_resumes_only_the_interrupted_agent_and_keeps_its_usage() {
+    let mut rig = Rig::new();
+    let p = worker(rig.store());
+    rig.fake.native_recovery.store(true, Ordering::SeqCst);
+    rig.fake
+        .script("a", vec![Step::SessionLost, ok(), Step::SessionLost, ok()]);
+    let id = rig.start(vec![retrying(instances(agent("a", &p, &[]), 2), 2)], vec![]);
+    let state = rig.node(&id, "a");
+    assert_eq!(state.status, NodeStatus::AwaitingResume);
+    assert_eq!(state.finished, 1);
+    assert_eq!(state.attempts, 0);
+    assert_eq!(rig.fake.launched().len(), 2);
+    let paused = |node: &NodeState| {
+        node.agent_instances
+            .iter()
+            .position(|agent| agent.status == InstanceStatus::AwaitingResume)
+            .unwrap()
+    };
+    let index = paused(&state);
+    let resume = |dispatch| Command::ResumeAgent {
+        run: id.clone(),
+        node: "a".into(),
+        instance: index as u32,
+        dispatch,
+    };
+    let initial = state.agent_instances[index].dispatch;
+    rig.send(resume(initial));
+    let state = rig.node(&id, "a");
+    assert_eq!(paused(&state), index);
+    assert_eq!(state.finished, 1);
+    assert_eq!(state.agent_instances[index].usage.turns, 2);
+    let latest = state.agent_instances[index].dispatch;
+    rig.send(resume(initial));
+    assert_eq!(rig.failure(), Some("invalid_state"));
+    rig.send(resume(latest));
+    assert_eq!(rig.run(&id).status, RunStatus::Succeeded);
+    assert_eq!(
+        started(&rig, "a"),
+        vec![
+            (false, None),
+            (false, None),
+            (false, Some("thread-original".into())),
+            (false, Some("thread-original".into()))
+        ]
+    );
+    let limits = rig.fake.limits.lock().unwrap();
+    assert_eq!(limits[3].0, limits[0].0 - 6);
+    assert_eq!(limits[3].1, limits[0].1 - 2);
+    assert_eq!(limits[3].2, limits[0].2 - 4);
+}
+
+#[test]
+fn recovery_after_reopening_requires_the_saved_session_or_an_explicit_restart() {
+    let mut rig = Rig::new();
+    let p = worker(rig.store());
+    rig.fake.native_recovery.store(true, Ordering::SeqCst);
+    rig.fake.script("a", vec![Step::SessionLost, ok()]);
+    let id = rig.start(vec![agent("a", &p, &[])], vec![]);
+    rig.store().interrupt_runs().unwrap();
+    rig.fake.no_session.store(true, Ordering::SeqCst);
+    rig.send(Command::Resume(id.clone()));
+    assert_eq!(started(&rig, "a"), vec![(false, None)]);
+    assert!(rig.node(&id, "a").can_restart_interrupted());
+    rig.send(Command::Retry {
+        run: id.clone(),
+        node: "a".into(),
+    });
+    assert_eq!(started(&rig, "a"), vec![(false, None), (false, None)]);
+    assert_eq!(rig.run(&id).status, RunStatus::Succeeded);
+}
+
+#[test]
+fn exhausted_recovery_allowance_does_not_spawn_a_replacement() {
+    let mut rig = Rig::new();
+    let p = worker(rig.store());
+    rig.fake.native_recovery.store(true, Ordering::SeqCst);
+    rig.fake.script("a", vec![Step::SessionLost]);
+    let mut node = retrying(agent("a", &p, &[]), 2);
+    node.timeout_seconds = 3;
+    let id = rig.start(vec![node], vec![]);
+    let dispatch = rig.node(&id, "a").agent_instances[0].dispatch;
+    rig.send(Command::ResumeAgent {
+        run: id.clone(),
+        node: "a".into(),
+        instance: 0,
+        dispatch,
+    });
+    let node = rig.node(&id, "a");
+    assert_eq!(
+        node.agent_instances[0].resume_failure.as_deref(),
+        Some("timeout")
+    );
+    assert_eq!(node.attempts, 0);
+    assert!(node.can_restart_interrupted());
+    assert_eq!(rig.fake.launched(), vec!["a"]);
+}
+
+#[test]
+fn recovery_saves_a_running_session_on_orderly_shutdown() {
+    let mut rig = Rig::new();
+    let p = worker(rig.store());
+    rig.fake.native_recovery.store(true, Ordering::SeqCst);
+    rig.fake.script("a", vec![Step::HangSession, ok()]);
+    let id = rig.prepare(vec![agent("a", &p, &[])], vec![], FlowSettings::default());
+    rig.engine.handle(Msg::Command(Command::Begin(id.clone())));
+    rig.until(|rig| rig.fake.started() == 1);
+    rig.engine.shutdown_waiting(Some(&rig.inbox));
+    assert_eq!(rig.run(&id).status, RunStatus::Interrupted);
+    assert_eq!(rig.node(&id, "a").agent_instances[0].usage.seconds, 3);
+    rig.send(Command::Resume(id.clone()));
+    assert_eq!(rig.run(&id).status, RunStatus::Succeeded);
+    assert_eq!(
+        started(&rig, "a"),
+        vec![(false, None), (false, Some("thread-original".into()))]
+    );
 }
 
 #[test]

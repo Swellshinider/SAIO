@@ -820,6 +820,7 @@ pub enum NodeStatus {
     AwaitingApproval,
     /// The agent asked the operator a question and waits for the answer.
     AwaitingAnswer,
+    AwaitingResume,
     Succeeded,
     /// Stopped because the whole run failed.
     Failed,
@@ -869,6 +870,7 @@ pub enum InstanceStatus {
     Queued,
     Running,
     AwaitingAnswer,
+    AwaitingResume,
     Answered,
     Finished,
 }
@@ -897,6 +899,10 @@ pub struct AgentInstance {
     pub question: Option<String>,
     pub question_id: u32,
     pub session: Option<String>,
+    /// The dispatch that owns the current worktree and native session.
+    pub dispatch: u32,
+    pub native_recovery: bool,
+    pub resume_failure: Option<String>,
     pub checkpoint: Option<String>,
     pub resume_worktree: bool,
     pub asked: u32,
@@ -1054,9 +1060,24 @@ impl NodeState {
             .any(|instance| instance.status == InstanceStatus::AwaitingAnswer)
         {
             NodeStatus::AwaitingAnswer
+        } else if self
+            .agent_instances
+            .iter()
+            .any(|instance| instance.status == InstanceStatus::AwaitingResume)
+        {
+            NodeStatus::AwaitingResume
         } else {
             NodeStatus::Running
         }
+    }
+
+    pub fn can_restart_interrupted(&self) -> bool {
+        self.status == NodeStatus::AwaitingResume
+            && self.agent_instances.iter().all(|agent| match agent.status {
+                InstanceStatus::AwaitingResume => agent.session.is_none(),
+                InstanceStatus::Finished | InstanceStatus::Queued => true,
+                _ => false,
+            })
     }
 }
 
@@ -1151,6 +1172,8 @@ pub enum EventKind {
     RunStarted,
     RunResumed,
     RunInterrupted,
+    AgentPaused,
+    AgentResumed,
     RunSucceeded,
     RunFailed,
     RunCancelled,

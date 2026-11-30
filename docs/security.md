@@ -254,14 +254,20 @@ What remains exposed, and is not neutralized:
 - **A race on the logs folder.** SAIO checks that `.saio/runs` and the run's folder are not
   links and creates files new, but a process that can write into `.saio` between the check
   and the creation, such as an agent whose shell is not confined, could swap a folder.
-- **Agent questions use ephemeral clients.** SAIO retains the conversation data it needs
+- **Agent questions use saved answer history.** SAIO retains the conversation data it needs
   in the instance history. The question is untrusted agent text, cut to 1000 characters,
   redacted and drawn as plain text. The operator's answer is redacted and bounded to
   4000 characters. Fresh prompts label and delimit that history as data. An answer grants
   no tool, sandbox, or approval permissions. A continued instance gets its remaining
-  allowance and can reuse its worktree after the Git ownership checks pass. Old transcripts
-  created by older versions may remain in provider homes. [ADR-0012](adr/0012-durable-agent-questions.md)
-  records the manual measurements and the ownership required for native resume and cleanup.
+  allowance and can reuse its worktree after the Git ownership checks pass.
+- **Session recovery stores plaintext in a dedicated local profile.** The operator opts in
+  and signs in through the client. SAIO keeps IDs, worktree checkpoints and usage with
+  the run, and uses the client's own transcript for context. It resumes only from the
+  expected profile and verifies the session, worktree and file ownership. It reapplies
+  the run's saved controls and remaining limits. Cleanup checks manifest ownership again
+  and removes only verified transcripts for work that completed or ended. The client can
+  retain other profile files, and older transcripts in ordinary provider homes are outside
+  this cleanup. [ADR-0013](adr/0013-native-session-recovery.md) defines the release gate.
 - **Plan items and decisions are untrusted text.** A fan-out takes at most 16 items (more block
   the step, they are never cut), each cut to 200 characters (title), 8,192 (description) and
   16 paths of 300, redacted with the report that held them. A decision's choice must equal one
