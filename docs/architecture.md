@@ -2,16 +2,16 @@
 
 SAIO helps one developer coordinate AI workflows on local software projects. It is a
 native desktop app written in Rust. [ADR-0008](adr/0008-native-rust-desktop-app.md)
-records the choice and [ADR-0007](adr/0007-local-solo-projects.md) the local, one-project
-direction. The workflow runner is wired into the Runs screen and runs on the native clients.
+records the choice, [ADR-0007](adr/0007-local-solo-projects.md) the local direction and
+[ADR-0014](adr/0014-multi-project-harness.md) the multi-project shell. The workflow runner
+is wired into the Runs screen and runs on the native clients.
 
 ## Process model
 
-`saio [path]` opens the project in `path`, or in the current folder, in its own window.
-One process owns one project. Several projects can be open at once, each in its own
-process. A folder without `.saio/` starts at setup, where the operator creates the
-project. The process holds `.saio/lock` while it runs. A second process for the same
-project fails at startup with a message instead of opening it.
+`saio <path>` opens just that folder. `saio` restores the last list and selection.
+One process can own several canonical project folders. A folder without `.saio/` starts
+at setup. Each open project holds `.saio/lock` until its writers have stopped. A second
+process can list that folder as locked and retry later.
 
 There is no server and no network listener. The window, the data access and the
 validation run in one process.
@@ -20,7 +20,7 @@ validation run in one process.
 
 ```text
 src/main.rs       arguments, startup errors, window
-src/app.rs        shell: sidebar navigation, active screen, the project's runner, close guard
+src/app.rs        shell: project sidebar, project-owned screens and runners, close guards
 src/ui/           one module per screen, plus shared widgets (runs.rs is the Runs screen)
 src/model.rs      domain types, serialized as the stored JSON
 src/store.rs      SQLite access, validation and version history
@@ -72,7 +72,8 @@ refused, because a cloned repository is untrusted and could use it to redirect w
 
 Per-user state lives outside any project, in the platform config directory (or
 `SAIO_CONFIG_DIR`): the recent projects, which feed copy-from, the chosen language and the
-sidebar layout (folded or open, and its width). Losing it never blocks the app.
+sidebar layout (folded or open, and its width), plus the window's open projects and
+selection. Losing it never blocks the app.
 
 ## Workflow definitions and the engine
 
@@ -111,13 +112,13 @@ for each answer, so the app never calls it on the UI thread: `Runner::start` run
 worker thread with its own `Store` connection, and a refusal comes back as a notice. It also
 refuses a workflow whose permissions the agent's client cannot enforce.
 
-The shell (`src/app.rs`) builds one `Runner` for the open project from a backend factory
+The shell (`src/app.rs`) builds one `Runner` per open project from a backend factory
 (`RealBackend::new(root)` in `main`, a fake in the tests), takes its notices in eframe's `logic`
 hook (which also runs while the window is hidden) and shuts it down when it drops it, which
 interrupts an active run. The runner repaints the window through a wake-up the shell installs.
-Closing the window with a run active is held back and asked about first, and the runner is
-shut down on a thread so the window does not freeze. The engine bounds what it waits for on
-shutdown and sweeps abandoned worktrees and owned transcripts when a project opens.
+Closing a project or window with a run active or preparing asks first. Runners shut down
+on background threads and finish reconciliation before releasing each project's lock.
+The engine sweeps abandoned worktrees and owned transcripts when a project opens.
 It preserves and revalidates worktrees needed by pending questions and recoverable native
 sessions. Native transcript checks and cleanup belong to the backend. The scheduler
 records recovery and usage per instance in the run document and treats a resume as an
@@ -163,3 +164,21 @@ workers into a run branch, failing on a conflict and recording drift, before a r
 local branch. Pushing and opening a pull request each require their own approval.
 Machine-read outputs use versioned schemas validated before they drive workflow state. See
 the [security model](security.md) and the [development guide](development.md).
+
+## Planned harness
+
+Each open project will add a thread supervisor alongside its workflow runner. It uses a
+worker-side `Store` connection and keeps one interactive process per active thread
+behind `Backend`. The worker serializes turn admission, approval resolution and session
+shutdown. Thread documents carry identity, profile and optional model override, execution
+location, permission mode, linked task, session reference, usage, status and timestamps.
+Ordered item documents carry the transcript and reference workflow runs by ID. Both fit
+the existing JSON document table. When the project opens, the lock allows recovery to
+mark active turns interrupted and resolve pending approvals before new work starts.
+
+Both the thread card and Runs read the same run, approval and question records and
+send commands to the owning `Runner`. Preparing a run from a thread stores its run card
+and any new task link in the same transaction as the run. Git checks and process I/O stay
+off the UI thread. Thread worktrees are owned and checked by the Git layer independently
+of run worktrees. [ADR-0015](adr/0015-interactive-sessions.md) specifies the interactive
+session controls and verification gates.

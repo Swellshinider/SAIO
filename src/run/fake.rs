@@ -253,6 +253,7 @@ mod tests {
         // Git is held, and the call still returns at once.
         runner.start(&seed.task, &seed.flow).unwrap();
         assert!(runner.starting());
+        assert!(runner.admitting());
         wait("git was asked", || fake.git.entered.load(Ordering::SeqCst));
         assert_eq!(
             runner.start(&seed.task, &seed.flow),
@@ -293,8 +294,24 @@ mod tests {
 #[cfg(test)]
 mod runner_tests {
     use super::*;
-    use crate::run::Command;
+    use crate::run::{Command, Engine, Msg};
+    use crate::store::Store;
     use std::sync::atomic::AtomicUsize;
+    use std::sync::mpsc;
+
+    fn close_while_held(runner: Runner, held: &AtomicBool) {
+        let closing = runner.closing.clone();
+        let (done, finished) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            drop(runner);
+            let _ = done.send(());
+        });
+        wait("shutdown to start", || closing.load(Ordering::SeqCst));
+        let early = finished.recv_timeout(Duration::from_millis(100));
+        held.store(false, Ordering::SeqCst);
+        worker.join().unwrap();
+        assert_eq!(early, Err(mpsc::RecvTimeoutError::Timeout));
+    }
 
     fn codes(runner: &Runner) -> Vec<&'static str> {
         runner
@@ -338,9 +355,7 @@ mod runner_tests {
         let runner = Runner::spawn(&project::db_path(&seed.dir.0), fake.clone()).unwrap();
         runner.start(&seed.task, &seed.flow).unwrap();
         wait("git was asked", || fake.git.entered.load(Ordering::SeqCst));
-        // The app closes while Git is still being asked: the engine is gone when it answers.
-        drop(runner);
-        fake.git.hold.store(false, Ordering::SeqCst);
+        close_while_held(runner, &fake.git.hold);
         wait("the run to be interrupted", || {
             seed.ws
                 .store
@@ -351,6 +366,54 @@ mod runner_tests {
         });
         assert!(seed.ws.store.active_run().unwrap().is_none());
         assert!(fake.launched.lock().unwrap().is_empty(), "it never began");
+    }
+
+    #[test]
+    fn a_resume_waiting_to_write_counts_as_admitting() {
+        let seed = seeded("resume-admitting", one_agent);
+        let fake = Scripted::shared();
+        let store = &seed.ws.store;
+        let run = crate::run::prepare(store, &fake.git, &seed.task, &seed.flow).unwrap();
+        store.interrupt_runs().unwrap();
+        let runner = Runner::spawn(&project::db_path(&seed.dir.0), fake.clone()).unwrap();
+
+        store.begin().unwrap();
+        runner.send(Command::Resume(run.id.clone()));
+        let admitting = runner.admitting();
+        store.rollback().unwrap();
+        assert!(admitting);
+        assert!(!runner.starting());
+
+        wait("resume to admit the run", || !runner.admitting());
+        wait("the run to finish", || {
+            store.run(&run.id).unwrap().status == RunStatus::Succeeded
+        });
+    }
+
+    #[test]
+    fn a_queued_begin_does_not_launch_when_the_runner_is_closing() {
+        let seed = seeded("begin-closing", one_agent);
+        let fake = Scripted::shared();
+        let store = &seed.ws.store;
+        let run = crate::run::prepare(store, &fake.git, &seed.task, &seed.flow).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let (notices, _) = mpsc::channel();
+        let engine_store = Store::open(&project::db_path(&seed.dir.0)).unwrap();
+        let engine = Engine::new(engine_store, fake, tx.clone(), notices);
+
+        tx.send(Msg::Command(Command::Begin(run.id.clone())))
+            .unwrap();
+        tx.send(Msg::Command(Command::Shutdown)).unwrap();
+        engine.run_loop(rx, Arc::new(AtomicBool::new(true)));
+
+        assert_eq!(store.run(&run.id).unwrap().status, RunStatus::Interrupted);
+        assert!(
+            store
+                .events(&run.id)
+                .unwrap()
+                .iter()
+                .all(|event| event.kind != EventKind::RunStarted)
+        );
     }
 
     #[test]
@@ -386,13 +449,11 @@ mod runner_tests {
         done.status = RunStatus::Succeeded;
         store.save_run(&done).unwrap();
 
+        fake.git.hold_remove.store(true, Ordering::SeqCst);
         let runner = Runner::spawn(&project::db_path(&seed.dir.0), fake.clone()).unwrap();
-        wait("the sweep", || {
-            fake.git.removed.lock().unwrap().contains(&left.id)
-        });
+        close_while_held(runner, &fake.git.hold_remove);
         // Only the interrupted run is swept: a finished run's leftovers are not a recovery.
         assert_eq!(*fake.git.removed.lock().unwrap(), vec![left.id.clone()]);
-        drop(runner);
     }
 
     #[test]

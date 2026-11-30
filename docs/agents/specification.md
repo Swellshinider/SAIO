@@ -3,12 +3,14 @@
 ## Intent
 
 SAIO helps a solo developer coordinate AI agents on software projects on their own
-machine. Each project has its own configuration. A developer can reuse settings from
-another project and keep several projects open at once, each in its own process.
+machine. Each project has its own configuration, which a developer can copy to another
+project. The harness will bring conversations and workflows for several projects into one
+window. The multi-project shell already brings workflows and project settings together.
 
 ## Current deliverable
 
-A native Rust desktop app. `saio [path]` opens a project folder, stores its data in
+A native Rust desktop app. `saio` restores the last project list and selection, and
+`saio <path>` opens just the named project. The app stores each project's data in
 `.saio/`, and lets the developer manage tasks, agent profiles, workflow definitions,
 providers, budget and tool policy (with custom command tools assigned to agents), and run a workflow on a task with Claude Code or Codex,
 including workflows with dynamic nodes (a fan-out over a plan, a decision, and per-item,
@@ -17,7 +19,8 @@ orchestrated and conditional agents). The
 
 ## Accepted decisions
 
-- One local operator and one project per SAIO process, each with its own data directory.
+- One local operator and exclusive ownership of each open project's data directory.
+  A window may own several projects under [ADR-0014](../adr/0014-multi-project-harness.md).
 - The UI is native egui. There is no browser, WebView or local server
   ([ADR-0008](../adr/0008-native-rust-desktop-app.md)).
 - Project configuration starts from defaults or from settings copied from another
@@ -29,6 +32,22 @@ orchestrated and conditional agents). The
 
 See the [architecture](../architecture.md), [security model](../security.md) and
 [local solo projects decision](../adr/0007-local-solo-projects.md).
+
+## Harness deliverable
+
+The main view becomes a multi-turn conversation with a native agent. A project can have
+several threads, with or without tasks. The operator follows streaming messages, tool
+activity, changes and usage in the thread, and approves individual effects there. The
+workflow engine remains the orchestrated mode. Runs started from a thread are also
+available in Runs, with the same approvals and questions in both views.
+
+The [desktop requirements](desktop-app.md#planned-harness) define the planned workflow
+and acceptance checks. [ADR-0015](../adr/0015-interactive-sessions.md) governs client
+verification and live permissions. With the multi-project shell in place, delivery
+continues with fake-backed threads, real adapters, Git workspaces and finally
+workflow, task and budget integration. Provider login, direct APIs, cloud, scheduled
+automation, MCP settings, embedded browsing, image attachments and queued messages are
+outside this deliverable.
 
 ## Feature specifications
 

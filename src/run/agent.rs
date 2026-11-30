@@ -1414,6 +1414,9 @@ impl Stream {
     }
 
     pub fn native_session(&self) -> Option<&str> {
+        if self.closed {
+            return None;
+        }
         self.events.native_session()
     }
 

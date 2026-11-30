@@ -11,8 +11,9 @@ and the [native app decision](adr/0008-native-rust-desktop-app.md).
 ## Local access
 
 The app opens no network port and makes no provider calls, so there is no listener to
-protect. Each process owns one project and takes an exclusive lock on its data
-directory, so two processes never write the same project. Project data lives in
+protect. A process may own several projects, each with an exclusive lock on its data
+directory. A locked entry starts no workers and opens no store. Closing an owned project
+waits for workers that can write its state before releasing the lock. Project data lives in
 `.saio/` inside the project and stays out of version control through its own
 `.gitignore`. Validate every path at the filesystem boundary before reading or writing
 it. If a local service is added later, bind it to loopback and protect state-changing
@@ -346,3 +347,25 @@ Record important decisions and side effects with the project, run and actor
 redact secrets. Record base commits and detect drift before integrating agent
 changes. Preserve deterministic test results and reject malformed
 machine-readable artifacts at the workflow boundary.
+
+## Planned interactive sessions
+
+The [multi-project shell](adr/0014-multi-project-harness.md) will apply the same lock to
+thread workers. A turn interrupted by a shutdown or crash has any pending approval denied.
+
+[ADR-0015](adr/0015-interactive-sessions.md) adds native stdio sessions behind the runner's
+`Backend`, using the existing process and environment boundary. It adds no listener or MCP
+server. Before a client can act, verify the requested sandbox, project and profile policy,
+and ownership of the workspace. Worktrees must protect the main checkout, shared Git
+metadata and project data. Local turns explicitly use the project checkout, with one
+active Local turn per project. Push and PR creation still require separate approvals.
+
+All modes enforce denied paths and commands and restrictions on network and hosts. In Ask,
+the operator sees the exact requested effect in redacted form and authorizes only that
+request. Deny effects outside policy before showing an approval. Bind replies to the live
+request and refuse unsupported controls, including cases where a shell, repository config,
+native escalation or subprocess could bypass the required checks. Render tool and agent
+output as untrusted text. Redact bounded strings before writing history or logs and
+account for sensitive values split across stream fragments. Native reference ownership
+and the exact verified client combination govern whether a session can resume after its
+process exits.

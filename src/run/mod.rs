@@ -21,8 +21,9 @@ pub mod report;
 mod sessions;
 pub mod transcript;
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
@@ -352,6 +353,7 @@ pub enum Notice {
 
 pub enum Msg {
     Command(Command),
+    Resume(String, PendingResume),
     Finished(Finished),
     Tick,
 }
@@ -406,6 +408,8 @@ pub struct Runner {
     backend: Arc<dyn Backend>,
     /// A `start` is still preparing its run.
     starting: Arc<AtomicBool>,
+    preparing: RefCell<Option<JoinHandle<()>>>,
+    pending_resumes: Arc<AtomicUsize>,
     /// The runner is being dropped, so a start that finishes now must not begin its run.
     closing: Arc<AtomicBool>,
 }
@@ -416,6 +420,22 @@ struct Starting(Arc<AtomicBool>);
 impl Drop for Starting {
     fn drop(&mut self) {
         self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Keeps an interrupted run busy for the close guard until the engine handles its Resume.
+pub struct PendingResume(Arc<AtomicUsize>);
+
+impl PendingResume {
+    fn new(pending: &Arc<AtomicUsize>) -> Self {
+        pending.fetch_add(1, Ordering::SeqCst);
+        Self(pending.clone())
+    }
+}
+
+impl Drop for PendingResume {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -439,7 +459,9 @@ impl Runner {
             }
         });
         let engine = Engine::new(store, backend.clone(), tx.clone(), notice_tx.clone());
-        let thread = std::thread::spawn(move || engine.run_loop(rx));
+        let closing = Arc::<AtomicBool>::default();
+        let stop = closing.clone();
+        let thread = std::thread::spawn(move || engine.run_loop(rx, stop));
         Ok(Self {
             tx,
             notices,
@@ -449,7 +471,9 @@ impl Runner {
             database: database.to_path_buf(),
             backend,
             starting: Arc::default(),
-            closing: Arc::default(),
+            preparing: RefCell::default(),
+            pending_resumes: Arc::default(),
+            closing,
         })
     }
 
@@ -459,7 +483,11 @@ impl Runner {
     }
 
     pub fn send(&self, command: Command) {
-        let _ = self.tx.send(Msg::Command(command));
+        let msg = match command {
+            Command::Resume(id) => Msg::Resume(id, PendingResume::new(&self.pending_resumes)),
+            command => Msg::Command(command),
+        };
+        let _ = self.tx.send(msg);
     }
 
     /// Starts a run of `flow_id` on `task_id` without blocking the caller: `prepare`
@@ -469,6 +497,9 @@ impl Runner {
     /// panics reports `invalid_state`, and one that finishes while the runner is being
     /// dropped leaves its run `interrupted` instead of beginning it.
     pub fn start(&self, task_id: &str, flow_id: &str) -> Result<()> {
+        if self.closing.load(Ordering::SeqCst) {
+            return Err(Error::Validation("invalid_state"));
+        }
         let free = Ordering::SeqCst;
         if self
             .starting
@@ -482,7 +513,7 @@ impl Runner {
         let (tx, notices) = (self.tx.clone(), self.notice_tx.clone());
         let closing = self.closing.clone();
         let (task_id, flow_id) = (task_id.to_owned(), flow_id.to_owned());
-        std::thread::spawn(move || {
+        let worker = std::thread::spawn(move || {
             let _guard = guard;
             let work = std::panic::AssertUnwindSafe(|| {
                 let store = Store::open(&database)?;
@@ -509,12 +540,26 @@ impl Runner {
                 }
             }
         });
+        // An earlier preparation can only have cleared `starting` after it last wrote.
+        *self.preparing.borrow_mut() = Some(worker);
         Ok(())
     }
 
     /// A start is still preparing its run, so the run is not in the store yet.
     pub fn starting(&self) -> bool {
         self.starting.load(Ordering::SeqCst)
+    }
+
+    /// A start or resume may still be missing from `Store::active_run`.
+    pub fn admitting(&self) -> bool {
+        self.starting() || self.pending_resumes.load(Ordering::SeqCst) > 0
+    }
+
+    /// Stops dispatch before the caller moves this runner to its shutdown thread.
+    pub fn request_shutdown(&self) {
+        if !self.closing.swap(true, Ordering::SeqCst) {
+            self.send(Command::Shutdown);
+        }
     }
 
     /// What happened since the last call.
@@ -525,8 +570,10 @@ impl Runner {
 
 impl Drop for Runner {
     fn drop(&mut self) {
-        self.closing.store(true, Ordering::SeqCst);
-        self.send(Command::Shutdown);
+        self.request_shutdown();
+        if let Some(worker) = self.preparing.get_mut().take() {
+            let _ = worker.join();
+        }
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }

@@ -18,8 +18,7 @@ pub struct State {
     started: bool,
     name: String,
     description: String,
-    /// Index into the registry's other projects.
-    source: Option<usize>,
+    source: Option<PathBuf>,
     /// Checked sections, in `Section::ALL` order.
     sections: [bool; Section::ALL.len()],
 }
@@ -50,7 +49,7 @@ impl State {
         if self.name.trim().is_empty() {
             return Some("name_required");
         }
-        self.source?;
+        self.source.as_ref()?;
         let chosen = self.chosen();
         if chosen.is_empty() {
             Some("sections_required")
@@ -61,12 +60,12 @@ impl State {
         }
     }
 
-    fn request(&self, source: Option<&Path>) -> CreateRequest {
+    fn request(&self) -> CreateRequest {
         CreateRequest {
             name: self.name.clone(),
             description: self.description.clone(),
-            copy: source.map(|source| CopyRequest {
-                source: source.to_owned(),
+            copy: self.source.clone().map(|source| CopyRequest {
+                source,
                 sections: self.chosen(),
             }),
             defaults: true,
@@ -90,7 +89,12 @@ pub fn show(
             .map_or_else(|| "project".into(), |n| n.to_string_lossy().into_owned());
     }
     let others = registry.others(root);
-    if state.source.is_some_and(|i| i >= others.len()) {
+    let mut source_index = state.source.as_deref().and_then(|source| {
+        others
+            .iter()
+            .position(|recent| Path::new(&recent.path) == source)
+    });
+    if source_index.is_none() {
         state.source = None;
     }
     let mut created = None;
@@ -152,10 +156,13 @@ pub fn show(
                         ui,
                         locale.text("setup.copy_from"),
                         "setup-copy-from",
-                        &mut state.source,
+                        &mut source_index,
                         &options,
                     );
                 }
+                state.source = source_index
+                    .and_then(|i| others.get(i))
+                    .map(|p| PathBuf::from(&p.path));
                 if state.source.is_some() {
                     theme::subheading(ui, locale.text("setup.copy_sections"));
                     ui.columns(2, |columns| {
@@ -175,11 +182,7 @@ pub fn show(
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let button = theme::primary_button(ui, locale.text("common.create"));
                 if ui.add_enabled(issue.is_none(), button).clicked() {
-                    let source = state
-                        .source
-                        .and_then(|i| others.get(i))
-                        .map(|p| PathBuf::from(&p.path));
-                    match project::create(root, state.request(source.as_deref())) {
+                    match project::create(root, state.request()) {
                         Ok(workspace) => created = Some(workspace),
                         Err(error) => toasts.push(error_text(locale, &error), Tone::Danger),
                     }
@@ -208,7 +211,7 @@ mod tests {
         assert_eq!(named("Demo").issue(), None);
 
         let mut state = named("Demo");
-        state.source = Some(0);
+        state.source = Some(PathBuf::from("/other"));
         assert_eq!(state.issue(), None);
         state.sections = [false, true, false, false, false];
         assert_eq!(state.issue(), Some("agents_required"));
@@ -225,7 +228,7 @@ mod tests {
     fn request_carries_the_form() {
         let mut state = named("Demo");
         state.description = "d".into();
-        let plain = state.request(None);
+        let plain = state.request();
         assert_eq!(
             (plain.name.as_str(), plain.description.as_str()),
             ("Demo", "d")
@@ -233,7 +236,8 @@ mod tests {
         assert!(plain.copy.is_none());
 
         state.sections = [true, false, true, false, false];
-        let copy = state.request(Some(Path::new("/other"))).copy.unwrap();
+        state.source = Some(PathBuf::from("/other"));
+        let copy = state.request().copy.unwrap();
         assert_eq!(copy.source, Path::new("/other"));
         assert_eq!(copy.sections, vec![Section::Agents, Section::Providers]);
     }
@@ -281,8 +285,15 @@ mod tests {
         let mut state = State::default();
         render(&mut state, &target.0, &Registry::default());
         render(&mut state, &target.0, &registry);
-        state.source = Some(0);
+        state.source = Some(PathBuf::from(&ws.info.path));
+        let other = Scratch::new("setup-more-recent");
+        let other_ws = project::create(&other.0, state_request("More recent")).unwrap();
+        registry.touch(&other_ws.info, &now);
         render(&mut state, &target.0, &registry);
+        assert_eq!(
+            state.request().copy.unwrap().source,
+            Path::new(&ws.info.path)
+        );
         assert_eq!(
             state.name,
             target.0.file_name().unwrap().to_string_lossy().as_ref()
@@ -290,6 +301,6 @@ mod tests {
     }
 
     fn state_request(name: &str) -> CreateRequest {
-        named(name).request(None)
+        named(name).request()
     }
 }
