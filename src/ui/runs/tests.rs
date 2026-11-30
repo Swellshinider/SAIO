@@ -1802,7 +1802,7 @@ fn an_answer_that_could_not_be_sent_keeps_its_draft() {
     let target = QuestionTarget {
         instance: 0,
         round: 1,
-        asked: 1,
+        question: 1,
     };
     state
         .answers

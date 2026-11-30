@@ -1114,22 +1114,26 @@ impl Vcs for Git {
                 if let Some(checkpoint) = checkpoint {
                     let tree = self.restore_tree(&dir, branch, checkpoint)?;
                     self.remember_tree(&dir, tree);
-                } else if self.tree(&dir)?.branch.as_deref() != Some(branch) {
-                    return Err("worktree_failed");
+                    return Ok(dir);
                 }
+                // A legacy question has no checkpoint. Require Git's reciprocal
+                // registration before replacing its checkout.
+                self.check_tree(&dir)?;
+                let pointer = worktree_pointer(&dir.join(".git"))?;
+                self.restore_tree(&dir, branch, &pointer)?;
+                self.drop_tree(&dir);
             }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                let _ = self.git(&self.root, &["worktree", "prune"]);
-                let path = dir.to_str().ok_or("worktree_failed")?;
-                let args = ["worktree", "add", "--quiet", "--", path, branch];
-                if !self.git_ok(&self.root, &args) {
-                    return Err("worktree_failed");
-                }
-                self.register(&dir, Some(branch))?;
-                self.tree(&dir)?;
-            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(_) => return Err("worktree_failed"),
         }
+        let _ = self.git(&self.root, &["worktree", "prune"]);
+        let path = dir.to_str().ok_or("worktree_failed")?;
+        let args = ["worktree", "add", "--quiet", "--", path, branch];
+        if !self.git_ok(&self.root, &args) {
+            return Err("worktree_failed");
+        }
+        self.register(&dir, Some(branch))?;
+        self.tree(&dir)?;
         Ok(dir)
     }
 

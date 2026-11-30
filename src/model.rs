@@ -895,8 +895,10 @@ pub struct AgentInstance {
     pub status: InstanceStatus,
     pub started: bool,
     pub question: Option<String>,
+    pub question_id: u32,
     pub session: Option<String>,
     pub checkpoint: Option<String>,
+    pub resume_worktree: bool,
     pub asked: u32,
     pub history: Vec<AnsweredQuestion>,
     pub usage: AgentUsage,
@@ -1027,6 +1029,7 @@ impl NodeState {
                 InstanceStatus::AwaitingAnswer
             },
             question: self.question.take(),
+            question_id: self.round,
             started: true,
             session: self.session.take(),
             asked: std::mem::take(&mut self.asked),

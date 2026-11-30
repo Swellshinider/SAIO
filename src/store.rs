@@ -711,6 +711,8 @@ impl Store {
                                     // allowance. Its next launch is charged as a fresh start.
                                     *instance = AgentInstance {
                                         history: std::mem::take(&mut instance.history),
+                                        checkpoint: instance.checkpoint.take(),
+                                        resume_worktree: instance.resume_worktree,
                                         started: true,
                                         ..AgentInstance::default()
                                     };

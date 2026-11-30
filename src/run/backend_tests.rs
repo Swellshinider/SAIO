@@ -879,6 +879,18 @@ fn the_profile_limits_stop_a_client_that_goes_on_calling_tools() {
 }
 
 #[test]
+fn a_successful_exit_cannot_hide_a_tool_call_over_the_limit() {
+    let result = claude_result("done");
+    let tool = r#"say {"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"t1","name":"Read"}]}}"#;
+    let fx = Fx::claude(&format!("{tool}\n{result}"));
+    let mut job = fx.job(reader());
+    job.profile.limits.max_tool_calls = 0;
+    let failure = fx.backend.run_agent(&job).unwrap_err();
+    assert_eq!(failure, "limit_exceeded");
+    assert_eq!(failure.usage.tool_calls, 1);
+}
+
+#[test]
 fn a_client_planted_in_the_project_is_never_used() {
     let fx = Fx::claude("stdin\nexit 0");
     // The PATH names a folder inside the project, and a relative one.

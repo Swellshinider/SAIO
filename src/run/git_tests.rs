@@ -1501,17 +1501,33 @@ fn a_missing_worktree_is_rebuilt_from_its_worker_branch() {
 }
 
 #[test]
+fn a_legacy_question_rebuilds_a_verified_worktree_from_its_branch() {
+    let fx = Fx::new("resume-legacy");
+    let first = fx.committing("a-0", "saved.txt", "kept");
+    let spec = fx.spec("a-0", Some("saio/run-1/a-0"), &[]);
+    fs::write(first.join("scratch.txt"), "uncommitted").unwrap();
+    let reopened = Fx::isolated_git(&fx.root.0, &fx.home.0);
+    let rebuilt = reopened.resume_worktree(&spec, None).unwrap();
+    assert_eq!(rebuilt, first);
+    assert_eq!(
+        fs::read_to_string(rebuilt.join("saved.txt")).unwrap(),
+        "kept"
+    );
+    assert!(!rebuilt.join("scratch.txt").exists());
+}
+
+#[test]
 fn resume_refuses_an_intact_worktree_whose_ownership_changed() {
     let fx = Fx::new("resume-mismatch");
     let first = fx.committing("a-0", "saved.txt", "kept");
     let checkpoint = fx.git.checkpoint_worktree(&first).unwrap();
     let spec = fx.spec("a-0", Some("saio/run-1/a-0"), &[]);
     let reopened = Fx::isolated_git(&fx.root.0, &fx.home.0);
+    fx.sh_in(&first, &["switch", "-qc", "elsewhere"]);
     assert_eq!(
         reopened.resume_worktree(&spec, None),
         Err("worktree_failed")
     );
-    fx.sh_in(&first, &["switch", "-qc", "elsewhere"]);
     assert_eq!(
         reopened.resume_worktree(&spec, Some(&checkpoint)),
         Err("worktree_failed")

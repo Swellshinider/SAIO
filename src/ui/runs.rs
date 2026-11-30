@@ -1225,7 +1225,7 @@ fn questions(state: &mut State, run: &Run, ui: &mut egui::Ui, cx: &Ctx, act: &mu
                     let target = QuestionTarget {
                         instance: index as u32,
                         round: node.round,
-                        asked: instance.asked,
+                        question: instance.question_id,
                     };
                     instance
                         .question

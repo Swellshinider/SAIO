@@ -932,13 +932,13 @@ pub(super) fn append_question_history(
     for pair in history {
         prompt.push_str(&format!(
             "Question: {}\n{}: {}\n\n",
-            neutralised(&pair.question, &code),
+            serde_json::to_string(&pair.question).expect("serialize question text"),
             if pair.declined {
                 "Delegated decision"
             } else {
                 "Answer"
             },
-            neutralised(&pair.answer, &code)
+            serde_json::to_string(&pair.answer).expect("serialize answer text")
         ));
     }
     prompt.push_str(&format!("-----END ANSWERS {code}-----\n"));
@@ -1218,6 +1218,9 @@ impl Events {
                 if self.expect.is_some() && (!self.init_seen || self.mismatch) {
                     return Err(self.fail("client_mismatch"));
                 }
+                if self.over_limit(profile.limits.max_turns, profile.limits.max_tool_calls) {
+                    return Err(self.fail("limit_exceeded"));
+                }
                 if self.over_budget {
                     return Err(self.fail("budget_exceeded"));
                 }
@@ -1234,7 +1237,6 @@ impl Events {
                 .ok_or_else(|| self.fail("invalid_report"))?;
             match report::read_asking(name, text).map_err(|code| self.fail(code))? {
                 report::Asked::Report(text) => Some(text),
-                // With no session the engine fails the step: there is nothing to continue.
                 report::Asked::Question(question) => {
                     return Ok(AgentResult {
                         cost_usd: self.cost,

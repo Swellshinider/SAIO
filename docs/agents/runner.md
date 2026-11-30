@@ -457,7 +457,7 @@ in `permission_not_enforceable` at the start of a run.
 | Git push | Refused. The source control step pushes, after an approval. | The same. |
 | Git read (`git.read`) | Without the shell there is no way to run Git, so there is nothing to hold. With it, off adds the text rules `Bash(git)` and `Bash(git *)`, which a shell can get around. | Refused when off: its commands run whatever `shell_execute` says, and the sandbox has no rule about Git. |
 | Git commit (`git.commit`) | As for read: with the shell, off adds `Bash(git commit)` and `Bash(git commit *)`. On changes nothing, because the runner commits a writer's work itself. | Nothing to enforce: the sandbox keeps a read-only profile from committing, and a commit in the agent's own worktree stays on its own branch. |
-| Questions (`can_ask`) | The start keeps its session (no `--no-session-persistence`) and is continued with `--resume`. See [Questions](#questions). | The start keeps its session (no `--ephemeral`) and is continued with `exec resume`, the sandbox passed as `-c sandbox_mode=`. |
+| Questions (`can_ask`) | Each turn uses `--no-session-persistence` and a continuation receives the saved answers in its prompt. | Each turn uses `--ephemeral` and a continuation receives the saved answers in its prompt. See [Questions](#questions). |
 | MCP servers | None: `--strict-mcp-config` with no config, checked in the client's start-up event. | The user's configuration is not loaded. A project's own applies only if Codex trusts the project, which SAIO never asks. Not verified at run time. |
 | Other features | Skills, slash commands, hooks and plugins of the repository and the user are not loaded. | Sixteen features that act outside the profile are turned off (see Codex above). |
 

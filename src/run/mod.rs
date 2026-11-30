@@ -269,7 +269,7 @@ pub trait Backend: Send + Sync {
 pub struct QuestionTarget {
     pub instance: u32,
     pub round: u32,
-    pub asked: u32,
+    pub question: u32,
 }
 
 /// What the operator can ask of the engine. Errors come back as `Notice::Failed`.

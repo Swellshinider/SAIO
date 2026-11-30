@@ -629,7 +629,7 @@ impl Engine {
             .get_mut(target.instance as usize)
             .filter(|instance| {
                 state.round == target.round
-                    && instance.asked == target.asked
+                    && instance.question_id == target.question
                     && instance.status == InstanceStatus::AwaitingAnswer
                     && instance.history.len() < MAX_ANSWER_HISTORY
             })
@@ -1276,7 +1276,9 @@ impl Engine {
             let asking = profile.permissions.can_ask
                 && progress.asked < report::MAX_QUESTIONS
                 && progress.history.len() < MAX_ANSWER_HISTORY;
-            let continuation = answered.then(|| Continuation {
+            let recover_work =
+                answered || progress.checkpoint.is_some() || progress.resume_worktree;
+            let continuation = recover_work.then(|| Continuation {
                 checkpoint: progress.checkpoint.clone(),
                 reported_cost_usd: progress.session_cost_usd,
                 prompt: agent::answer_prompt(
@@ -1300,13 +1302,14 @@ impl Engine {
                 state.agent_log_round
             };
             progress.status = InstanceStatus::Running;
+            progress.resume_worktree = recover_work;
             state.status = state.agent_status();
             let tree = TreeSpec {
                 run_id: run.id.clone(),
                 name: tree_name(&node.id, instance),
                 branch: Some(worker_branch(&run.id, &node.id, instance)),
                 // Later stages build on the run branch, the first on the base commit.
-                start: if answered {
+                start: if recover_work {
                     Some(worker_branch(&run.id, &node.id, instance))
                 } else {
                     after_integration(run, &node.id).then(|| run.branch.clone())
@@ -1532,6 +1535,7 @@ impl Engine {
                 add_usage(instance, result.usage, result.cost_usd);
                 instance.status = InstanceStatus::AwaitingAnswer;
                 instance.question = result.question;
+                instance.question_id = done.dispatch;
                 instance.session = result.session;
                 instance.session_cost_usd = result.reported_session_cost_usd.unwrap_or(0.0);
                 instance.checkpoint = result.checkpoint;

@@ -3310,10 +3310,10 @@ fn answer_instance(rig: &Rig, run: &str, node: &str, index: u32, text: &str) -> 
         target: super::QuestionTarget {
             instance: index,
             round: state.round,
-            asked: state
+            question: state
                 .agent_instances
                 .get(index as usize)
-                .map_or(0, |a| a.asked),
+                .map_or(0, |a| a.question_id),
         },
         text: text.into(),
     }
@@ -3535,7 +3535,61 @@ fn reopening_while_a_retry_asks_for_approval_keeps_the_answer() {
     let approval = rig.node(&id, "a").approval_id.unwrap();
     rig.send(Command::Approve(approval));
     assert_eq!(rig.run(&id).status, RunStatus::Succeeded);
-    assert!(prompts_of(&rig, "a")[2].contains("Answer: SQLite"));
+    assert!(prompts_of(&rig, "a")[2].contains(r#"Answer: "SQLite""#));
+}
+
+#[test]
+fn an_interrupted_answer_keeps_its_checkpoint_and_gets_a_new_question_id() {
+    let mut rig = Rig::new();
+    let p = asker(rig.store());
+    rig.fake.script(
+        "a",
+        vec![asks("Which?"), Step::Hang, asks("One more?"), ok()],
+    );
+    let id = rig.start(vec![agent("a", &p, &[])], vec![]);
+    let answer_text = "Use this YAML:\n---\ndatabase: SQLite";
+    let previous = answer(&rig, &id, "a", answer_text);
+    rig.engine.handle(Msg::Command(previous.clone()));
+    rig.until(|rig| rig.fake.started() == 2);
+
+    rig.engine.shutdown_waiting(Some(&rig.inbox));
+    assert_eq!(rig.run(&id).status, RunStatus::Interrupted);
+    assert!(rig.node(&id, "a").agent_instances[0].checkpoint.is_some());
+    rig.send(Command::Resume(id.clone()));
+    let trees = rig.fake.vcs.trees.lock().unwrap();
+    assert_eq!(trees[2].start, trees[2].branch);
+    drop(trees);
+    let fresh = &prompts_of(&rig, "a")[2];
+    assert!(fresh.contains("# Earlier questions and answers"));
+    assert!(fresh.contains(&serde_json::to_string(answer_text).unwrap()));
+    assert_eq!(started(&rig, "a")[2].1, None);
+
+    rig.send(previous);
+    assert_eq!(rig.failure(), Some("invalid_state"));
+    rig.send(answer(&rig, &id, "a", "Proceed"));
+    assert_eq!(rig.run(&id).status, RunStatus::Succeeded);
+}
+
+#[test]
+fn interrupting_a_fresh_retry_with_answers_still_restarts_from_the_original_base() {
+    let mut rig = Rig::new();
+    let p = asker(rig.store());
+    let node = retrying(agent("a", &p, &[]), 1);
+    rig.fake.script(
+        "a",
+        vec![asks("Which?"), Step::Fail("timeout"), Step::Hang, ok()],
+    );
+    let id = rig.start(vec![node], vec![]);
+    let answer = answer(&rig, &id, "a", "SQLite");
+    rig.engine.handle(Msg::Command(answer));
+    rig.until(|rig| rig.fake.started() == 3);
+
+    rig.engine.shutdown_waiting(Some(&rig.inbox));
+    rig.send(Command::Resume(id.clone()));
+
+    assert_eq!(rig.run(&id).status, RunStatus::Succeeded);
+    assert_eq!(rig.fake.vcs.trees.lock().unwrap()[3].start, None);
+    assert!(prompts_of(&rig, "a")[3].contains(r#"Answer: "SQLite""#));
 }
 
 #[test]
