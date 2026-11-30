@@ -102,8 +102,8 @@ agent's worktree, runs the agent and commits (or discards) its changes, and an I
 or SourceControl node is a job too. It reports back through the same `Finished` message as
 an agent, and the engine records what it found (a drift event, what the remote already has)
 in a transaction of its own. Pushing and opening a pull request are separate jobs the engine
-starts only after the operator approved that one action. When a run ends or is interrupted
-the engine removes its worktrees on a thread, and every branch stays. A job works only on
+starts only after the operator approved that one action. Cleanup runs on a thread
+and retains worktrees needed for recovery. Every branch stays. A job works only on
 a worktree SAIO made, and checks before it commits that the worktree is still the one it
 made. `prepare` is the one place Git is asked outside a job:
 it starts `git` on its caller's thread, before its transaction, and waits up to a minute
@@ -117,8 +117,11 @@ hook (which also runs while the window is hidden) and shuts it down when it drop
 interrupts an active run. The runner repaints the window through a wake-up the shell installs.
 Closing the window with a run active is held back and asked about first, and the runner is
 shut down on a thread so the window does not freeze. The engine bounds what it waits for on
-shutdown and sweeps interrupted worktrees when a project opens. It preserves the
-worktrees of instances with question checkpoints and revalidates them before reuse.
+shutdown and sweeps abandoned worktrees and owned transcripts when a project opens.
+It preserves and revalidates worktrees needed by pending questions and recoverable native
+sessions. Native transcript checks and cleanup belong to the backend. The scheduler
+records recovery and usage per instance in the run document and treats a resume as an
+operator decision. [Session recovery](agents/runner.md#recovery) describes the lifecycle.
 `src/ui/runs.rs` reads runs, events,
 approvals and the log tail from the `Store` and `run::logs` when a notice says something
 changed, when the tab is entered and about once a second while a run is live, and sends the

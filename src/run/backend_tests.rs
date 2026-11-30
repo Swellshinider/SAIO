@@ -110,13 +110,31 @@ fn main() {
                     }
                 }
                 let tools: Vec<String> = tools.iter().map(|t| format!("\"{t}\"")).collect();
+                let session = after("--session-id").or_else(|| after("--resume"));
+                let session = session.map(|id| format!(",\"session_id\":\"{id}\"")).unwrap_or_default();
                 writeln!(
                     out,
-                    "{{\"type\":\"system\",\"subtype\":\"init\",\"tools\":[{}],\"permissionMode\":\"{mode}\",\"mcp_servers\":{mcp}}}",
+                    "{{\"type\":\"system\",\"subtype\":\"init\",\"tools\":[{}],\"permissionMode\":\"{mode}\",\"mcp_servers\":{mcp}{session}}}",
                     tools.join(",")
                 )
                 .unwrap();
                 out.flush().unwrap();
+            }
+            "transcript" => {
+                let cwd = std::env::current_dir().unwrap().to_string_lossy().replace('\\', "\\\\");
+                let (path, line) = if rest == "claude" {
+                    let i = args.iter().position(|a| a == "--session-id").unwrap();
+                    let id = &args[i + 1];
+                    let path = std::path::PathBuf::from(std::env::var_os("CLAUDE_CONFIG_DIR").unwrap())
+                        .join("projects/worktree").join(format!("{id}.jsonl"));
+                    (path, format!("{{\"type\":\"user\",\"sessionId\":\"{id}\",\"cwd\":\"{cwd}\"}}"))
+                } else {
+                    let path = std::path::PathBuf::from(std::env::var_os("CODEX_HOME").unwrap())
+                        .join("sessions/2026/11/30").join(format!("rollout-2026-11-30T02-03-04-{rest}.jsonl"));
+                    (path, format!("{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"{rest}\",\"cwd\":\"{cwd}\"}}}}"))
+                };
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, format!("{line}\n")).unwrap();
             }
             "say" => {
                 writeln!(out, "{rest}").unwrap();
@@ -299,6 +317,7 @@ impl Fx {
             cancel: Arc::new(AtomicBool::new(false)),
             asking: false,
             session: None,
+            recovery_checkpoint: None,
         }
     }
 
@@ -409,6 +428,88 @@ fn questions_use_the_envelope_without_persisting_an_unowned_session() {
     let args = fx.saw("argv-0.txt");
     assert!(args.lines().any(|arg| arg == "--ephemeral"));
     assert!(!args.lines().any(|arg| arg == "resume"));
+}
+
+#[test]
+fn codex_retries_an_owned_native_session_and_refuses_an_ambiguous_one() {
+    const ID: &str = "019e0a1c-7b3d-7f10-8a55-0123456789ab";
+    let home = Scratch::new("recovery-codex");
+    let start = json!({"type": "thread.started", "thread_id": ID});
+    let mut fx = Fx::new(
+        "codex",
+        &format!(
+            "argv\ntranscript {ID}\nsay {start}\nsay {{\"type\":\"turn.failed\"}}\nexit 1\n---\nargv\nsay {start}\n{}",
+            codex_result("continued")
+        ),
+    );
+    fx.backend.recovery_home = Some(home.0.clone());
+    let mut job = fx.job(codex_profile(|_| {}));
+    job.policy = open_policy();
+    job.recovery_checkpoint = Some("verified-git-pointer".into());
+    let failed = fx.backend.run_agent(&job).unwrap_err();
+    assert_eq!(failed.code, "session_interrupted");
+    assert_eq!(failed.session.as_deref(), Some(ID));
+    assert!(!fx.saw("argv-0.txt").lines().any(|arg| arg == "--ephemeral"));
+    assert!(fx.backend.session_available(&job, ID));
+    let checkpoint = job
+        .recovery_checkpoint
+        .replace("different-git-pointer".into());
+    assert!(!fx.backend.session_available(&job, ID));
+    job.recovery_checkpoint = checkpoint;
+
+    job.round += 1;
+    job.session = failed.session.map(String::from);
+    assert_eq!(
+        fx.backend.run_agent(&job).unwrap().report.as_deref(),
+        Some("continued")
+    );
+    let args = fx.saw("argv-1.txt");
+    assert!(args.starts_with("exec\nresume\n"));
+    assert!(args.ends_with(&format!("\n{ID}\n-")));
+    assert!(args.lines().any(|arg| arg == "sandbox_mode=read-only"));
+
+    let name = format!("rollout-2026-11-30T02-03-04-{ID}.jsonl");
+    let archive = home.0.join("archived_sessions");
+    fs::create_dir(&archive).unwrap();
+    fs::copy(
+        home.0.join("sessions/2026/11/30").join(&name),
+        archive.join(&name),
+    )
+    .unwrap();
+    job.round += 1;
+    assert_eq!(
+        fx.backend.run_agent(&job).unwrap_err().code,
+        "session_unavailable"
+    );
+    assert_eq!(fx.saw("calls.txt"), "2");
+}
+
+#[test]
+fn claude_preassigns_an_owned_session_and_rechecks_permissions_on_resume() {
+    let home = Scratch::new("recovery-claude");
+    let mut fx = Fx::new(
+        "claude",
+        "argv\ninit\ntranscript claude\nexit 1\n---\nargv\ninit tool=UnexpectedTool\nexit 1",
+    );
+    fx.backend.recovery_home = Some(home.0.clone());
+    let mut job = fx.job(reader());
+    job.recovery_checkpoint = Some("verified-git-pointer".into());
+    let failed = fx.backend.run_agent(&job).unwrap_err();
+    assert_eq!(failed.code, "session_interrupted");
+    let id = failed.session.unwrap();
+    let args = fx.saw("argv-0.txt");
+    assert!(args.contains(&format!("--session-id\n{id}")));
+    assert!(!args.contains("--no-session-persistence"));
+
+    job.round += 1;
+    job.session = Some(id.to_string());
+    assert_eq!(
+        fx.backend.run_agent(&job).unwrap_err().code,
+        "session_unavailable"
+    );
+    let args = fx.saw("argv-1.txt");
+    assert!(args.contains(&format!("--resume\n{id}")));
+    assert!(!args.contains("--session-id"));
 }
 
 fn eventually(what: &str, done: impl Fn() -> bool) {
@@ -1813,6 +1914,7 @@ fn two_agents_of_a_run_can_start_together() {
                     cancel: Arc::new(AtomicBool::new(false)),
                     asking: false,
                     session: None,
+                    recovery_checkpoint: None,
                 };
                 barrier.wait();
                 RunFiles::new(&root, &job).map(|_| ())

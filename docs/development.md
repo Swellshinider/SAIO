@@ -69,32 +69,44 @@ specification](agents/runner.md#permissions) lists what each client can enforce.
 on the local branch `saio/<task>-<run>`, and a push or a pull request waits for your
 approval. Worktrees live in `.saio/worktrees/` while the run is active.
 
-## Try a question by hand
+<a id="try-a-question-by-hand"></a>
+
+## Verify session recovery by hand
 
 The [two-turn PowerShell probe](../scripts/probe-agent-question.ps1) calls the selected
 installed client using its native sign-in. It can incur charges. Get approval for the
-specific calls before running it. Use PowerShell 7 and an existing empty scratch directory.
-Run one pair per client with its default home, then one pair per client with an alternate
-home already signed in through the client. Keep the alternate homes outside the scratch
-worktree and do not copy credentials into it.
+specific calls before running it. Use PowerShell 7, an existing empty scratch directory
+and a dedicated profile signed in through the client. Keep the profile outside the scratch
+directory. The client manages its own credentials.
 
 ```powershell
-./scripts/probe-agent-question.ps1 -Client claude -Scratch <scratch-directory>
-./scripts/probe-agent-question.ps1 -Client codex -Scratch <scratch-directory>
+./scripts/probe-agent-question.ps1 -Client claude -Scratch <scratch-directory> -ProviderHome <signed-in-claude-home>
+./scripts/probe-agent-question.ps1 -Client codex -Scratch <scratch-directory> -ProviderHome <signed-in-codex-home>
 ```
 
-Add `-ProviderHome <signed-in-alternate-home>` for the override pairs. Each invocation
-uses up to two paid turns. The probe reports versions, exit statuses, usage, and
-transcript path patterns with session IDs and machine-specific path components removed.
-It leaves the scratch worktree and any provider transcripts for inspection.
+Each invocation makes one start and at most one resume request. The output includes
+version, OS, architecture, exit statuses, usage and path patterns. It omits session IDs,
+context values and machine-specific path components. It leaves its scratch files and
+provider transcripts for inspection.
 
-Compare the two cost and token results for Claude Code and record whether the resume
-reports the turn or the entire session. Record the tested budget flag and any limit event
-separately from reported cost. A larger second cost alone cannot establish cumulative
-accounting. For Codex, check for a successful JSON resume with the requested schema,
-whether the thread start event repeats, and whether workspace-write created its marker
-before the read-only resume recorded a denied write and left its marker absent.
-If a measurement is inconclusive, record it as such in the ADR before relying on it.
+- For both clients, require two successful exits and a resume that reports the same ID
+  and returns the context value supplied only to the first turn. Inspect the transcript
+  locally for the same ID and working directory. Record only sanitized results.
+- For Codex, require `resume_schema_shape` and `codex_filesystem_evidence`. This means
+  workspace-write executed a successful command and created the expected marker, then the
+  read-only resume ran the write command, returned a permission error, and created no
+  marker. With no completed command, the sandbox result is inconclusive.
+- For Claude Code, require the preassigned ID, the expected controls in both startup
+  events, a written baseline marker and an absent resume marker. Compare first and resumed
+  result usage to each turn's assistant messages to establish which counters are per turn
+  and which are cumulative. Compare costs against provider accounting evidence. A higher
+  second cost alone is inconclusive. `-BudgetUsd` and `-ResumeBudgetUsd` set the two Claude
+  Code caps (both default to `0.10`). With separate approval for another pair, use a smaller
+  resume cap and require an explicit budget-limit event to confirm the flag is enforced.
+
+Record the evidence and any inconclusive results for each client, version, OS and architecture
+in [ADR-0013](adr/0013-native-session-recovery.md). Enable only combinations with verified
+ownership, same-session resume, control enforcement and accounting.
 
 ## Commands
 

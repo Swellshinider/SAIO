@@ -20,6 +20,7 @@ Do not edit an accepted ADR to change the decision; write a new one that superse
 | [0010](0010-custom-tools.md) | Custom tools are exact shell commands the client enforces | Accepted |
 | [0011](0011-agent-questions.md) | Agents ask the operator by ending the step and resuming the client session | Superseded by [0012](0012-durable-agent-questions.md) |
 | [0012](0012-durable-agent-questions.md) | Agent questions survive client sessions | Accepted for fresh continuations |
+| [0013](0013-native-session-recovery.md) | Resume interrupted native agent sessions | Accepted, pending client verification |
 
 ## Template
 

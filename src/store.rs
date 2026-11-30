@@ -683,9 +683,10 @@ impl Store {
 
     /// Marks every active run `interrupted`. A run is active only while its
     /// process is alive, so this runs when a project opens, and on shutdown.
-    /// Work in flight is gone: its nodes start over (keeping the retries they
-    /// used) and open approvals are withdrawn. A budget hold is raised again when
-    /// the run resumes, because the threshold fires again.
+    /// Preserve saved questions and paused agents. A native turn that was still
+    /// running has no final usage checkpoint, so its worktree stays for inspection.
+    /// Other unfinished turns restart with the retries they used. A pending
+    /// approval is withdrawn and a budget hold is raised again at the threshold.
     pub fn interrupt_runs(&self) -> Result<Vec<String>> {
         self.atomic(|store| {
             let mut changed = Vec::new();
@@ -697,17 +698,25 @@ impl Store {
                 for node in &mut run.nodes {
                     node.restore_legacy_question(crate::run::redact_answer);
                     if !node.status.satisfies_dependents() && node.status != NodeStatus::Blocked {
-                        if node.status == NodeStatus::AwaitingAnswer
-                            || (node.status == NodeStatus::Running
-                                && !node.agent_instances.is_empty()
-                                && node.agent_instances.iter().any(|instance| {
-                                    !instance.history.is_empty()
-                                        || instance.status == InstanceStatus::Finished
-                                        || instance.stopped_at_limit
-                                }))
+                        if matches!(
+                            node.status,
+                            NodeStatus::AwaitingAnswer | NodeStatus::AwaitingResume
+                        ) || (node.status == NodeStatus::Running
+                            && !node.agent_instances.is_empty()
+                            && node.agent_instances.iter().any(|instance| {
+                                !instance.history.is_empty()
+                                    || instance.status == InstanceStatus::Finished
+                                    || instance.stopped_at_limit
+                                    || instance.native_recovery
+                            }))
                         {
                             for instance in &mut node.agent_instances {
                                 if instance.status == InstanceStatus::Running {
+                                    if instance.native_recovery {
+                                        instance.status = InstanceStatus::AwaitingResume;
+                                        instance.session = None;
+                                        continue;
+                                    }
                                     // A process interrupted mid-turn cannot prove its remaining
                                     // allowance. Its next launch is charged as a fresh start.
                                     *instance = AgentInstance {
@@ -721,6 +730,7 @@ impl Store {
                                     };
                                 }
                             }
+                            node.status = node.agent_status();
                             continue;
                         }
                         let attempts = node.attempts;

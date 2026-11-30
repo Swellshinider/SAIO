@@ -75,9 +75,9 @@ leaves the status for the operator.
 
 - `awaiting_approval` means no node can progress until the operator decides. Nodes already
   running keep running.
-- A run that is stuck on a blocked node, or waits on any approval or on the answer to an
-  agent's question, is `awaiting_approval`. The operator approves, retries, extends or skips
-  the node, answers the question, or cancels the run.
+- A run that is stuck on a blocked node, waits on an approval or an agent question, or has
+  a session to resume is `awaiting_approval` once its running jobs finish. The operator can
+  act on what is waiting or cancel the run.
 - `failed` is final. The operator starts a new run. A run fails when the budget stops it,
   or when nothing can run and nothing waits, which is a bug and is reported as `stalled`.
 - `cancelled` is operator-initiated and final. Running agents are stopped with their
@@ -86,7 +86,7 @@ leaves the status for the operator.
   resumes or cancels it. See [Recovery](#recovery).
 
 Each node has its own status: `pending`, `ready`, `running`, `awaiting_approval`,
-`awaiting_answer`, `succeeded`, `failed`, `skipped`, `blocked`.
+`awaiting_answer`, `awaiting_resume`, `succeeded`, `failed`, `skipped`, `blocked`.
 
 ## Nodes
 
@@ -197,9 +197,9 @@ how many of them run at once, so a node with more instances than its cap runs th
   works out its instances again. A rework resets the nodes after its target, which clears their
   items, decisions and skip reasons, and they are worked out again from what comes upstream (a
   reviewer's findings still reach them, a decision that is on the rework path is made again).
-  An interruption keeps the items and decisions of the nodes that finished and starts the
-  others over, and resume works them out again, so a finished fan-out or decision is not run
-  again. Integration merges the branches of a node's instances in instance order, and a node
+  An interruption keeps the items and decisions of the nodes that finished. Incomplete
+  dynamic nodes follow [the recovery rules](#recovery). Integration merges the branches
+  of a node's instances in instance order, and a node
   that was left out has none. A failed attempt's cost counts as everywhere else.
 - **Untrusted text.** Plan items, choices and reports are text an agent wrote. They are
   bounded as above (a decision's `reason` at 512 characters, its `count` at 32), redacted with
@@ -236,6 +236,8 @@ how many of them run at once, so a node with more instances than its cap runs th
   A `TestPipeline` whose tests fail is deterministic. It is never
   retried automatically and always blocks the node. One whose commands could not run (a
   timeout, a crash) is a runtime failure and follows the node's failure action.
+  A native client turn with a recovery profile can wait for the operator after a client failure.
+  See [Recovery](#recovery).
 - **Rework.** When a `ReviewReport` says `changes_requested`, the run follows the rework
   edge from that node. It resets the target and every node downstream of it to `pending`
   and counts one loop. At the edge's `max_loops` the review blocks the run instead. With
@@ -301,12 +303,11 @@ instances.
   time, turns, tool calls and applicable USD allowance.
 - **Reopening and retrying.** Reopen and resume an interrupted run to see its pending
   questions. Accepted answers stay in the history through automatic and manual retries
-  and are included in fresh prompts. An instance interrupted mid-turn starts afresh and
-  counts as a new start. Rework clears the history. An instance may ask up to
+  and are included in fresh prompts. A fresh start after an interruption counts as a new
+  start. Rework clears the history. An instance may ask up to
   three questions per start, with at most 33 answered questions in its history.
-- **Provider sessions.** The adapters start with transcript persistence disabled.
-  [ADR-0012](../adr/0012-durable-agent-questions.md) records the manual measurements and
-  requirements for enabling owned native sessions.
+- **Provider sessions.** Answering a question uses a fresh prompt built from the saved
+  history. [Recovery](#recovery) covers resuming an interrupted client turn.
 
 ## Budget
 
@@ -386,7 +387,7 @@ express is refused at start with `permission_not_enforceable`, instead of being 
   stream-json --verbose`), the exact tools of the profile (`--tools`), `acceptEdits` for a
   profile that may write and `dontAsk` for the rest, `--permission-prompts none` so nothing
   waits for an answer that no one can give (an agent that may [ask](#questions) does so in its
-  report, and is continued with `--resume`), and the remaining run budget as
+  report), and the remaining run budget as
   `--max-budget-usd`. The rules (allow and deny) and the permission mode go in a settings file
   SAIO writes, so no rule text is on the command line. No settings source is read besides it:
   `--setting-sources=` with an empty value excludes the user's settings (allow rules, extra
@@ -469,7 +470,7 @@ in `permission_not_enforceable` at the start of a run.
 | Git push | Refused. The source control step pushes, after an approval. | The same. |
 | Git read (`git.read`) | Without the shell there is no way to run Git, so there is nothing to hold. With it, off adds the text rules `Bash(git)` and `Bash(git *)`, which a shell can get around. | Refused when off: its commands run whatever `shell_execute` says, and the sandbox has no rule about Git. |
 | Git commit (`git.commit`) | As for read: with the shell, off adds `Bash(git commit)` and `Bash(git commit *)`. On changes nothing, because the runner commits a writer's work itself. | Nothing to enforce: the sandbox keeps a read-only profile from committing, and a commit in the agent's own worktree stays on its own branch. |
-| Questions (`can_ask`) | Each turn uses `--no-session-persistence` and a continuation receives the saved answers in its prompt. | Each turn uses `--ephemeral` and a continuation receives the saved answers in its prompt. See [Questions](#questions). |
+| Questions (`can_ask`) | A continuation receives the saved answers in its prompt. | A continuation receives the saved answers in its prompt. See [Questions](#questions). |
 | MCP servers | None: `--strict-mcp-config` with no config, checked in the client's start-up event. | The user's configuration is not loaded. A project's own applies only if Codex trusts the project, which SAIO never asks. Not verified at run time. |
 | Other features | Skills, slash commands, hooks and plugins of the repository and the user are not loaded. | Sixteen features that act outside the profile are turned off (see Codex above). |
 
@@ -681,9 +682,9 @@ fails (the rest are counted in `not_run`).
   push or a pull request is under way and it still reaches the remote, the event is
   recorded (`branch_pushed` or `pull_request_opened`, with the detail `after_stop`) and
   the run stays cancelled.
-- When a run ends, or is interrupted, its worktrees are removed (the engine retries for a
-  few seconds when a stopped process still holds a file, and stops retrying as soon as the
-  run is live again, so a resumed run's new worktrees are never removed). A link is
+- When a run ends or is interrupted, cleanup keeps worktrees required by pending questions
+  and recoverable sessions. The engine retries for a few seconds when a stopped process
+  still holds a file and stops retrying as soon as the run is live again. A link is
   removed as a link and never followed, and a run folder or worktrees folder that is a
   link is left alone. All branches stay.
 
@@ -707,26 +708,31 @@ details are codes.
 
 ## Recovery
 
-On opening a project, a run left `queued`, `running` or `awaiting_approval` becomes
-`interrupted`, and the agents that were running are gone. A run record this version cannot read
-(damaged, or written by a newer SAIO) is left as it is, so the project still opens. Open approvals are withdrawn, so
-resuming asks again, a budget hold included. Nodes that did not finish start over but keep
-the retries they used. Only one run can be active, so a run cannot resume while another is.
-Resume re-runs the nodes that did not finish, in
-fresh worktrees from the recorded base (a worktree left over from the interrupted attempt is
-replaced), and keeps finished nodes, their reports, the plan items and decisions of finished
-dynamic steps, and their branches. A node
-with an external effect (push, pull request) is reconciled first, as described in
-[Git](#git). Closing the window with an active run asks for confirmation (Stay, or Stop the
-run and quit), then stops the agents, gives them up to 3 seconds to end (a client whose working
-folder is a worktree holds it, so removing it first can fail), marks the run `interrupted` and
-removes the run's worktrees, waiting up to 5 seconds for that (Git may be busy, and a job holds
-Git's gate for as long as one `git worktree add` takes). Whatever was left is not lost: **every
-time a project is opened, the engine removes the worktrees of every run that is `interrupted`**,
-on a thread, skipping a run that resumes meanwhile. A crash, a stuck client or a busy Git
-therefore leave worktrees only until the next open, or until the run is resumed (which replaces
-them) or cancelled. The branches always stay. A start that was still preparing when the app
-closed leaves its run `queued` at worst, and the next open makes it `interrupted` like any other.
+- **Setup.** In Settings → Providers, prepare and opt in to a dedicated recovery
+  profile. Sign in through the selected native client using the profile path shown.
+  The profile is local to the user and shared by their SAIO projects. The runner uses
+  native persistence only for client, version, OS and architecture combinations verified
+  against [the recovery probe](../development.md#verify-session-recovery-by-hand).
+  The allowlist starts empty pending those measurements.
+- **Client failure.** A recoverable native turn pauses its agent instance. In Runs,
+  **Resume agent** starts the client with the recorded session ID, the same worktree,
+  the run's snapshotted controls and the remaining instance limits. Finished siblings
+  keep their results, and running siblings can finish. Another interruption waits for
+  another manual resume. A missing or unverifiable session or worktree produces an
+  unavailable state. **Restart step** is the explicit fresh attempt once the step is idle.
+- **Closing and reopening.** Closing the window with an active run asks for confirmation
+  before stopping the clients. The runner waits up to 3 seconds for their results and up
+  to 5 seconds for worktree cleanup. On opening the project, any run left active becomes
+  `interrupted`. **Resume** can continue saved sessions with trusted checkpoints and
+  recorded usage. A native turn cut short before saving sufficient recovery state is
+  unavailable. The original worktree can keep uncommitted and ignored files and must
+  pass the Git checks before reuse. Completed work and branches are retained.
+- **Other recovery.** Open approvals are withdrawn and raised again when needed. Legacy
+  executions and clients in ephemeral mode use existing fresh-start recovery. Pending
+  questions keep their saved answer history and worktree checkpoints. External effects
+  are reconciled before repeating a push or pull request. Only one run can be active
+  per project. Project open sweeps abandoned resources while protecting saved recovery
+  state and worktrees associated with a run that resumes meanwhile.
 
 ## Denied commands
 
@@ -796,8 +802,8 @@ the client before a run can start.
 The app owns one `Runner` per open project, built on `RealBackend` for the project folder.
 The backend is handed in when the app is made, so tests build the app on a fake and no test
 starts a client. Dropping the runner (closing the app, or choosing Stop the run and quit)
-shuts the engine down: agents are stopped, the run is marked `interrupted` and its worktrees
-removed (see [Recovery](#recovery) for what is bounded). The runner sends its notices through a
+shuts the engine down. Agents stop, the run becomes `interrupted`, and checkpointed worktrees
+are kept for [recovery](#recovery). The runner sends its notices through a
 small forwarding thread, so the app can install a wake-up (`Runner::on_notice`) that repaints the
 window whenever one is sent. The result of Resume, Retry or Approve therefore shows at once, even
 when no run is live and no frame was coming.
@@ -847,7 +853,9 @@ resizable list on the left, and the selected run fills the rest.
   conversation of a step), Log and Events (the event trail, newest event first). Choosing a
   step opens its Agent view.
   - *Actions.* Cancel (it asks first) while the run is active or interrupted, and Resume on
-    an interrupted run (disabled while another run is active). On a blocked step of a run
+    an interrupted run (disabled while another run is active). Resume agent continues an
+    individual interrupted session. Restart step starts a fresh attempt when a session
+    cannot be recovered and the step is idle. On a blocked step of a run
     that is running or waiting: Retry, Extend limit (with its number) only where agents were
     stopped at their limit, and Skip only where the step's failure action is
     `await_decision`, as the engine accepts. Retry on a blocked fan-out, decision or per-item

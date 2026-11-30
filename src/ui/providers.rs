@@ -10,6 +10,7 @@ use super::{Ctx, error_text};
 use crate::error::Result;
 use crate::model::{Provider, ProviderKind, ProviderStatus};
 use crate::providers::{self, CheckResult};
+use crate::run::recovery_profile;
 use crate::store::Store;
 use crate::theme::{self, Tone};
 
@@ -174,6 +175,7 @@ fn row(state: &mut State, ui: &mut egui::Ui, cx: &mut Ctx, provider: &Provider) 
                     .push((provider.id.clone(), providers::spawn_check(&provider.id)));
                 ui.ctx().request_repaint_after(Duration::from_millis(100));
             }
+            recovery(ui, cx, provider);
         } else {
             ui.label(theme::muted(ui, cx.t("providers.api_note")));
         }
@@ -191,6 +193,43 @@ fn row(state: &mut State, ui: &mut egui::Ui, cx: &mut Ctx, provider: &Provider) 
         }
     });
 }
+
+fn recovery(ui: &mut egui::Ui, cx: &mut Ctx, provider: &Provider) {
+    let id = &provider.id;
+    let version = provider.version.as_deref().unwrap_or_default();
+    let supported = recovery_profile::supported(id, version);
+    if let Some(home) = recovery_profile::owned(id, cx.root) {
+        ui.label(cx.t("providers.recovery.instructions"));
+        if let Some(command) = recovery_profile::login_command(id, &home) {
+            ui.add(egui::Label::new(RichText::new(command).monospace()).selectable(true));
+            let mut enabled = recovery_profile::enabled(id, cx.root);
+            ui.add_enabled_ui(supported || enabled, |ui| {
+                if theme::switch(ui, cx.t("providers.recovery.enable"), &mut enabled).changed()
+                    && !recovery_profile::set_enabled(id, cx.root, version, enabled)
+                {
+                    cx.toasts
+                        .push(cx.t("providers.recovery.failed"), Tone::Danger);
+                }
+            });
+            if recovery_profile::active(id, cx.root, version).is_some() {
+                theme::badge(ui, Tone::Success, cx.t("providers.recovery.ready"));
+            }
+        } else {
+            theme::notice(ui, Tone::Danger, cx.t("providers.recovery.failed"));
+        }
+    } else if ui
+        .add(theme::secondary_button(cx.t("providers.recovery.prepare")))
+        .clicked()
+        && !recovery_profile::prepare(id, cx.root)
+    {
+        cx.toasts
+            .push(cx.t("providers.recovery.failed"), Tone::Danger);
+    }
+    if !supported {
+        ui.label(theme::muted(ui, cx.t("providers.recovery.unverified")));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

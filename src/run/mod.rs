@@ -15,9 +15,9 @@ mod engine;
 pub mod git;
 pub mod logs;
 pub mod process;
+pub(crate) mod recovery_profile;
 mod redact;
 pub mod report;
-#[cfg(test)]
 mod sessions;
 pub mod transcript;
 
@@ -75,6 +75,8 @@ pub struct AgentJob {
     pub asking: bool,
     /// The client session to continue, with `prompt` as the operator's answer.
     pub session: Option<String>,
+    /// The verified worktree of a launch eligible for native session recovery.
+    pub recovery_checkpoint: Option<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -107,6 +109,8 @@ pub struct AgentFailure {
     pub usage: crate::model::AgentUsage,
     /// The kept work of a client stopped at its limit, to continue from.
     pub checkpoint: Option<String>,
+    pub session: Option<Box<str>>,
+    pub reported_session_cost_usd: Option<f64>,
 }
 
 impl From<Failure> for AgentFailure {
@@ -117,6 +121,8 @@ impl From<Failure> for AgentFailure {
             tokens: None,
             usage: Default::default(),
             checkpoint: None,
+            session: None,
+            reported_session_cost_usd: None,
         }
     }
 }
@@ -212,6 +218,13 @@ pub trait Vcs: Send + Sync {
     ) -> std::result::Result<PathBuf, Failure> {
         self.worktree(spec)
     }
+    fn resume_existing_worktree(
+        &self,
+        _spec: &TreeSpec,
+        _checkpoint: &str,
+    ) -> std::result::Result<PathBuf, Failure> {
+        Err("worktree_failed")
+    }
     /// Commits what changed in `dir`. Nothing changed, nothing committed.
     fn commit(
         &self,
@@ -255,6 +268,10 @@ pub trait Backend: Send + Sync {
     fn session_available(&self, _job: &AgentJob, _id: &str) -> bool {
         true
     }
+    fn recovery_configured(&self, _profile: &AgentProfile) -> bool {
+        false
+    }
+    fn cleanup_sessions(&self, _run: &Run, _current: &dyn Fn() -> bool) {}
     fn cumulative_session_cost(&self, _job: &AgentJob) -> bool {
         false
     }
@@ -285,6 +302,12 @@ pub enum Command {
     Begin(String),
     /// Continue an interrupted run.
     Resume(String),
+    ResumeAgent {
+        run: String,
+        node: String,
+        instance: u32,
+        dispatch: u32,
+    },
     Cancel(String),
     Approve(String),
     Reject(String),
