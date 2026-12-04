@@ -193,14 +193,35 @@ fn ensure_budget_inputs(
         subs.push(cx.subscribe_in(
             &max_cost,
             window,
-            move |app, inp, ev: &InputEvent, _, cx| {
-                if matches!(ev, InputEvent::Change)
-                    && let Ok(v) = inp.read(cx).value().trim().parse::<f64>()
-                    && let Some(i) = app.entry_index(&r)
-                    && let Some(edit) = &mut app.projects[i].screens.policies.budget
-                {
-                    edit.draft.max_cost_per_task = v;
-                    cx.notify();
+            move |app, inp, ev: &InputEvent, window, cx| {
+                let Some(i) = app.entry_index(&r) else {
+                    return;
+                };
+                let Some(edit) = &mut app.projects[i].screens.policies.budget else {
+                    return;
+                };
+                match ev {
+                    InputEvent::Change => {
+                        if let Ok(v) = inp.read(cx).value().trim().parse::<f64>()
+                            && v.is_finite()
+                        {
+                            edit.draft.max_cost_per_task = v;
+                            cx.notify();
+                        }
+                    }
+                    InputEvent::Blur => {
+                        let raw = inp.read(cx).value().to_string();
+                        if let Ok(v) = raw.trim().parse::<f64>()
+                            && v.is_finite()
+                        {
+                            edit.draft.max_cost_per_task = v;
+                        } else {
+                            let canonical = format!("{:.2}", edit.draft.max_cost_per_task);
+                            inp.update(cx, |s, cx| s.set_value(canonical, window, cx));
+                        }
+                        cx.notify();
+                    }
+                    _ => {}
                 }
             },
         ));
@@ -225,18 +246,37 @@ fn ensure_budget_inputs(
     macro_rules! bind_u32 {
         ($input:expr, $field:ident, $step:expr, $range:expr) => {{
             let r = root.to_path_buf();
-            subs.push(
-                cx.subscribe_in(&$input, window, move |app, inp, ev: &InputEvent, _, cx| {
-                    if matches!(ev, InputEvent::Change)
-                        && let Ok(v) = inp.read(cx).value().trim().parse::<u32>()
-                        && let Some(i) = app.entry_index(&r)
-                        && let Some(edit) = &mut app.projects[i].screens.policies.budget
-                    {
-                        edit.draft.$field = v;
-                        cx.notify();
+            subs.push(cx.subscribe_in(
+                &$input,
+                window,
+                move |app, inp, ev: &InputEvent, window, cx| {
+                    let Some(i) = app.entry_index(&r) else {
+                        return;
+                    };
+                    let Some(edit) = &mut app.projects[i].screens.policies.budget else {
+                        return;
+                    };
+                    match ev {
+                        InputEvent::Change => {
+                            if let Ok(v) = inp.read(cx).value().trim().parse::<u32>() {
+                                edit.draft.$field = v;
+                                cx.notify();
+                            }
+                        }
+                        InputEvent::Blur => {
+                            let raw = inp.read(cx).value().to_string();
+                            if let Ok(v) = raw.trim().parse::<u32>() {
+                                edit.draft.$field = v;
+                            } else {
+                                let canonical = edit.draft.$field.to_string();
+                                inp.update(cx, |s, cx| s.set_value(canonical, window, cx));
+                            }
+                            cx.notify();
+                        }
+                        _ => {}
                     }
-                }),
-            );
+                },
+            ));
             let r = root.to_path_buf();
             subs.push(cx.subscribe_in(
                 &$input,
@@ -264,14 +304,31 @@ fn ensure_budget_inputs(
         subs.push(cx.subscribe_in(
             &max_tokens,
             window,
-            move |app, inp, ev: &InputEvent, _, cx| {
-                if matches!(ev, InputEvent::Change)
-                    && let Ok(v) = inp.read(cx).value().trim().parse::<u64>()
-                    && let Some(i) = app.entry_index(&r)
-                    && let Some(edit) = &mut app.projects[i].screens.policies.budget
-                {
-                    edit.draft.max_total_tokens = v;
-                    cx.notify();
+            move |app, inp, ev: &InputEvent, window, cx| {
+                let Some(i) = app.entry_index(&r) else {
+                    return;
+                };
+                let Some(edit) = &mut app.projects[i].screens.policies.budget else {
+                    return;
+                };
+                match ev {
+                    InputEvent::Change => {
+                        if let Ok(v) = inp.read(cx).value().trim().parse::<u64>() {
+                            edit.draft.max_total_tokens = v;
+                            cx.notify();
+                        }
+                    }
+                    InputEvent::Blur => {
+                        let raw = inp.read(cx).value().to_string();
+                        if let Ok(v) = raw.trim().parse::<u64>() {
+                            edit.draft.max_total_tokens = v;
+                        } else {
+                            let canonical = edit.draft.max_total_tokens.to_string();
+                            inp.update(cx, |s, cx| s.set_value(canonical, window, cx));
+                        }
+                        cx.notify();
+                    }
+                    _ => {}
                 }
             },
         ));
@@ -618,6 +675,9 @@ fn render_budget_section(
                         runner: runner.as_ref(),
                     };
                     save_budget(edit, &mut ctx);
+                    if edit.error.is_none() {
+                        screens.policies.budget_inputs = None;
+                    }
                 }
                 cx.notify();
             }),
@@ -747,13 +807,7 @@ fn render_policy_section(
                 .child(locale.text("policies.custom.empty").to_owned()),
         );
     } else {
-        for (idx, (tool, key)) in edit
-            .draft
-            .tools
-            .iter()
-            .zip(&edit.draft.tool_keys)
-            .enumerate()
-        {
+        for (tool, key) in edit.draft.tools.iter().zip(&edit.draft.tool_keys) {
             let Some(row_inputs) = inputs.tools.get(key) else {
                 continue;
             };
@@ -806,7 +860,7 @@ fn render_policy_section(
                             .items_center()
                             .justify_between()
                             .child(widgets::toggle_switch(
-                                ("policy-tool-enabled", idx),
+                                ("policy-tool-enabled", key_val as usize),
                                 locale.text("policies.custom.enabled").to_owned(),
                                 tool.enabled,
                                 false,
@@ -823,7 +877,7 @@ fn render_policy_section(
                                 }),
                             ))
                             .child(
-                                Button::new(("policy-tool-del", idx))
+                                Button::new(("policy-tool-del", key_val as usize))
                                     .danger()
                                     .xsmall()
                                     .icon(theme::icon::TRASH)

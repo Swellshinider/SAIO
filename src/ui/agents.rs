@@ -918,17 +918,40 @@ fn ensure_form_inputs(
     macro_rules! bind_lim {
         ($inp:expr, $field:ident, $step:expr) => {{
             let r = root.clone();
-            subs.push(
-                cx.subscribe_in(&$inp, window, move |app, inp, ev: &InputEvent, _, cx| {
-                    if matches!(ev, InputEvent::Change)
-                        && let Ok(v) = inp.read(cx).value().trim().parse::<u32>()
-                        && let Some(i) = app.entry_index(&r)
-                    {
-                        app.projects[i].screens.agents.form.limits.$field = v;
-                        cx.notify();
+            subs.push(cx.subscribe_in(
+                &$inp,
+                window,
+                move |app, inp, ev: &InputEvent, window, cx| {
+                    let Some(i) = app.entry_index(&r) else {
+                        return;
+                    };
+                    match ev {
+                        InputEvent::Change => {
+                            if let Ok(v) = inp.read(cx).value().trim().parse::<u32>() {
+                                app.projects[i].screens.agents.form.limits.$field = v;
+                                cx.notify();
+                            }
+                        }
+                        InputEvent::Blur => {
+                            let raw = inp.read(cx).value().to_string();
+                            if let Ok(v) = raw.trim().parse::<u32>() {
+                                app.projects[i].screens.agents.form.limits.$field = v;
+                            } else {
+                                let canonical = app.projects[i]
+                                    .screens
+                                    .agents
+                                    .form
+                                    .limits
+                                    .$field
+                                    .to_string();
+                                inp.update(cx, |s, cx| s.set_value(canonical, window, cx));
+                            }
+                            cx.notify();
+                        }
+                        _ => {}
                     }
-                }),
-            );
+                },
+            ));
             let r = root.clone();
             subs.push(cx.subscribe_in(
                 &$inp,

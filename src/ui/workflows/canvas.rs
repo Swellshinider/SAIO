@@ -10,6 +10,7 @@ use std::path::Path;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenuItem};
 use gpui_kit::component::theme::ActiveTheme;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -179,8 +180,6 @@ pub struct State {
     /// Last measured canvas viewport bounds in window pixels.
     pub viewport_bounds: Bounds<Pixels>,
     drag: Option<DragMode>,
-    context_scene: Pt,
-    context_edge: Option<(String, String)>,
     focus_handle: Option<FocusHandle>,
 }
 
@@ -195,8 +194,6 @@ impl Default for State {
             pointer_scene: None,
             viewport_bounds: Bounds::default(),
             drag: None,
-            context_scene: Pt::ZERO,
-            context_edge: None,
             focus_handle: None,
         }
     }
@@ -620,8 +617,6 @@ pub fn render(
         snap_target,
         pointer_scene,
         focus_handle,
-        ctx_edge,
-        ctx_scene,
     ) = {
         let Some(ed) = app.projects[index].screens.workflows.editing.as_mut() else {
             return div().into_any_element();
@@ -670,8 +665,6 @@ pub fn render(
             snap,
             ed.canvas.pointer_scene,
             fh,
-            ed.canvas.context_edge.clone(),
-            ed.canvas.context_scene,
         )
     };
 
@@ -705,7 +698,7 @@ pub fn render(
 
     let vector_layer = canvas(
         move |bounds, _, cx| {
-            app_bounds_handle.update(cx, |app, _| {
+            app_bounds_handle.update(cx, |app, cx| {
                 if let Some(i) = app.entry_index(&r_bounds)
                     && let Some(ed) = app.projects[i].screens.workflows.editing.as_mut()
                 {
@@ -714,6 +707,7 @@ pub fn render(
                     if was_empty && bounds.size.width > px(40.0) {
                         let cards = card_rects(&ed.form);
                         ed.canvas.fit_to(&cards);
+                        cx.notify();
                     }
                 }
             });
@@ -846,8 +840,8 @@ pub fn render(
             continue;
         };
         let local = Pt::new((rect.min.x - pan.x) * zoom, (rect.min.y - pan.y) * zoom);
-        let w = (CARD.x * zoom).max(110.0);
-        let h = (CARD.y * zoom).max(52.0);
+        let w = CARD.x * zoom;
+        let h = CARD.y * zoom;
         let is_selected = selected_id.as_deref() == Some(&meta.id);
         let is_snap = snap_target.as_deref() == Some(&meta.id);
         let is_connecting_from = connecting.as_deref() == Some(&meta.id);
@@ -968,10 +962,17 @@ pub fn render(
                                 } else {
                                     warn_color
                                 };
+                                let tip = meta.tip.clone();
                                 row.child(
                                     h_flex()
+                                        .id(("wf-card-issues", idx))
                                         .items_center()
                                         .gap(px(3.0))
+                                        .when(!tip.is_empty(), |badge| {
+                                            badge.tooltip(move |window, cx| {
+                                                Tooltip::new(tip.clone()).build(window, cx)
+                                            })
+                                        })
                                         .child(
                                             Icon::new(theme::icon::WARNING)
                                                 .xsmall()
@@ -1087,7 +1088,6 @@ pub fn render(
             )
             .into_any_element();
 
-        let _ = meta.tip; // accessible on inspector & card marker
         card_elements.push(card_el);
     }
 
@@ -1290,9 +1290,9 @@ pub fn render(
         .child(loc.text("workflows.canvas.hint").to_owned());
 
     let r_down = root.to_path_buf();
-    let r_rdown = root.to_path_buf();
     let r_move = root.to_path_buf();
     let r_up = root.to_path_buf();
+    let r_up_out = root.to_path_buf();
     let r_wheel = root.to_path_buf();
     let r_key = root.to_path_buf();
     let r_ctx_bg = root.to_path_buf();
@@ -1333,23 +1333,6 @@ pub fn render(
                 }
             }),
         )
-        .on_mouse_down(
-            MouseButton::Right,
-            cx.listener(move |app, ev: &MouseDownEvent, _, cx| {
-                if let Some(i) = app.entry_index(&r_rdown)
-                    && let Some(ed) = app.projects[i].screens.workflows.editing.as_mut()
-                {
-                    let scene = ed.canvas.screen_to_scene(ev.position);
-                    let cards = card_rects(&ed.form);
-                    ed.canvas.context_scene = scene;
-                    ed.canvas.context_edge = dependency_edges(&ed.form, &cards)
-                        .into_iter()
-                        .find(|(_, _, f, t)| edge_hit(*f, *t, scene, ed.canvas.zoom))
-                        .map(|(f, t, _, _)| (f, t));
-                    cx.notify();
-                }
-            }),
-        )
         .on_mouse_move(cx.listener(move |app, ev: &MouseMoveEvent, _, cx| {
             let Some(i) = app.entry_index(&r_move) else {
                 return;
@@ -1359,6 +1342,12 @@ pub fn render(
             };
             let scene = ed.canvas.screen_to_scene(ev.position);
             ed.canvas.pointer_scene = Some(scene);
+            if ev.pressed_button != Some(MouseButton::Left) {
+                if ed.canvas.drag.take().is_some() || ed.canvas.connecting.take().is_some() {
+                    cx.notify();
+                }
+                return;
+            }
             let Some(drag) = ed.canvas.drag.clone() else {
                 return;
             };
@@ -1417,6 +1406,17 @@ pub fn render(
                 cx.notify();
             }),
         )
+        .on_mouse_up_out(
+            MouseButton::Left,
+            cx.listener(move |app, _, _, cx| {
+                if let Some(i) = app.entry_index(&r_up_out)
+                    && let Some(ed) = app.projects[i].screens.workflows.editing.as_mut()
+                    && (ed.canvas.drag.take().is_some() || ed.canvas.connecting.take().is_some())
+                {
+                    cx.notify();
+                }
+            }),
+        )
         .on_scroll(cx.listener(move |app, ev: &ScrollEvent, _, cx| {
             let Some(i) = app.entry_index(&r_wheel) else {
                 return;
@@ -1470,12 +1470,26 @@ pub fn render(
                 _ => {}
             }
         }))
-        .context_menu(move |mut menu, _, _| {
-            if let Some((from, to)) = &ctx_edge {
+        .context_menu(move |mut menu, window, cx| {
+            // Compute live target at the current right-click position (never a stale frame snapshot).
+            let (live_edge, live_scene) = {
+                let app = app_ctx_bg.read(cx);
+                app.entry_index(&r_ctx_bg)
+                    .and_then(|i| app.projects[i].screens.workflows.editing.as_ref())
+                    .map(|ed| {
+                        let scene = ed.canvas.screen_to_scene(window.mouse_position());
+                        let cards = card_rects(&ed.form);
+                        let edge = dependency_edges(&ed.form, &cards)
+                            .into_iter()
+                            .find(|(_, _, f, t)| edge_hit(*f, *t, scene, ed.canvas.zoom))
+                            .map(|(f, t, _, _)| (f, t));
+                        (edge, scene)
+                    })
+                    .unwrap_or((None, Pt::ZERO))
+            };
+            if let Some((from, to)) = live_edge {
                 let h = app_ctx_bg.clone();
                 let r = r_ctx_bg.clone();
-                let f = from.clone();
-                let t = to.clone();
                 menu = menu.item(
                     PopupMenuItem::new(remove_edge_label.clone())
                         .icon(theme::icon::TRASH)
@@ -1486,7 +1500,7 @@ pub fn render(
                                     && let Some(ed) =
                                         app.projects[i].screens.workflows.editing.as_mut()
                                 {
-                                    ed.form.disconnect(&f, &t);
+                                    ed.form.disconnect(&from, &to);
                                     ed.canvas.edge = None;
                                     cx.notify();
                                 }
@@ -1499,7 +1513,7 @@ pub fn render(
                     let r = r_ctx_bg.clone();
                     let kind = item.kind;
                     let prof = item.profile.clone();
-                    let at = [ctx_scene.x - CARD.x * 0.5, ctx_scene.y - CARD.y * 0.5];
+                    let at = [live_scene.x - CARD.x * 0.5, live_scene.y - CARD.y * 0.5];
                     menu = menu.item(PopupMenuItem::new(item.label.clone()).on_click(
                         move |_, _, cx| {
                             h.update(cx, |app, cx| {

@@ -1556,3 +1556,92 @@ fn dismiss_overlay_closes_start_dialog_then_cancel_confirmation() {
     assert!(!state.confirm_cancel);
     assert!(!state.dismiss_overlay());
 }
+
+#[test]
+fn fold_state_is_pruned_for_runs_outside_the_loaded_window() {
+    let s = seed("runs-folds-prune");
+    let mut state = State::default();
+    state
+        .folds
+        .insert("run:run-seed6:chat:a:0:0:0".into(), true);
+    state
+        .folds
+        .insert("run:run-vanished:chat:a:0:0:0".into(), true);
+    let mut toasts = Toasts::default();
+    let mut cx = ctx_of(&s, &mut toasts);
+    step(&mut state, &mut cx);
+    assert!(state.folds.contains_key("run:run-seed6:chat:a:0:0:0"));
+    assert!(!state.folds.contains_key("run:run-vanished:chat:a:0:0:0"));
+}
+
+#[gpui_kit::test]
+fn switching_runs_prunes_answer_and_extend_inputs(cx: &mut TestAppContext) {
+    init_gpui(cx);
+    let s = seed("runs-inputs-prune");
+    // Give run-seed1 an active question AND a limit_exceeded extendable node.
+    let mut r1 = s.ws.store.run("run-seed1").unwrap();
+    r1.nodes[0].status = NodeStatus::AwaitingAnswer;
+    r1.nodes[0].agent_instances = vec![AgentInstance {
+        status: InstanceStatus::AwaitingAnswer,
+        question: Some("Which port?".into()),
+        question_id: 1,
+        ..AgentInstance::default()
+    }];
+    r1.nodes[1].status = NodeStatus::Blocked;
+    r1.nodes[1].failure = Some("limit_exceeded".into());
+    r1.nodes[1].agent_instances = vec![AgentInstance {
+        stopped_at_limit: true,
+        ..AgentInstance::default()
+    }];
+    s.ws.store.save_run(&r1).unwrap();
+
+    let fake = Scripted::shared();
+    let root = s.dir.0.clone();
+    let (window, visual_cx) = cx.add_window_view(|window, cx| {
+        let app = cx.new(|cx| {
+            SaioApp::new_for_test(
+                root,
+                Some(s.ws),
+                Locale::English,
+                Registry::default(),
+                fake_factory(&fake),
+                cx,
+            )
+        });
+        gpui_kit::component::Root::new(app, window, cx)
+    });
+    let app = window.read_with(visual_cx, |root, _| {
+        root.view().clone().downcast::<SaioApp>().unwrap()
+    });
+
+    // Open run-seed1 -> creates answer_inputs and extend_inputs (with owned Subscriptions).
+    visual_cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.projects[0].tab = AppTab::Runs;
+            app.projects[0].screens.runs.selected = Some("run-seed1".into());
+            app.projects[0].screens.runs.stale = true;
+            cx.notify();
+        });
+    });
+    visual_cx.run_until_parked();
+    app.read_with(visual_cx, |app, _| {
+        let r = &app.projects[0].screens.runs;
+        assert_eq!(r.answer_inputs.len(), 1);
+        assert_eq!(r.extend_inputs.len(), 1);
+    });
+
+    // Switch to run-seed6 (Cancelled, no AwaitingAnswer or extendable nodes) -> both maps prune to 0.
+    visual_cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.projects[0].screens.runs.selected = Some("run-seed6".into());
+            app.projects[0].screens.runs.stale = true;
+            cx.notify();
+        });
+    });
+    visual_cx.run_until_parked();
+    app.read_with(visual_cx, |app, _| {
+        let r = &app.projects[0].screens.runs;
+        assert!(r.answer_inputs.is_empty());
+        assert!(r.extend_inputs.is_empty());
+    });
+}

@@ -375,6 +375,17 @@ impl State {
     pub fn open_new(&mut self) {
         self.editing = Some(Editing::blank());
     }
+
+    /// Dismisses the unsaved-changes confirmation modal on Escape.
+    pub fn dismiss_overlay(&mut self) -> bool {
+        if let Some(ed) = self.editing.as_mut()
+            && ed.confirm_leave
+        {
+            ed.confirm_leave = false;
+            return true;
+        }
+        false
+    }
 }
 
 fn date(iso: &str) -> String {
@@ -547,14 +558,31 @@ fn ensure_flow_inputs(
         subs.push(cx.subscribe_in(
             &max_concurrency,
             window,
-            move |app, inp, ev: &InputEvent, _, cx| {
-                if matches!(ev, InputEvent::Change)
-                    && let Ok(v) = inp.read(cx).value().trim().parse::<u32>()
-                    && let Some(i) = app.entry_index(&r)
-                    && let Some(ed) = app.projects[i].screens.workflows.editing.as_mut()
-                {
-                    ed.form.settings.max_concurrency = v;
-                    cx.notify();
+            move |app, inp, ev: &InputEvent, window, cx| {
+                let Some(i) = app.entry_index(&r) else {
+                    return;
+                };
+                let Some(ed) = app.projects[i].screens.workflows.editing.as_mut() else {
+                    return;
+                };
+                match ev {
+                    InputEvent::Change => {
+                        if let Ok(v) = inp.read(cx).value().trim().parse::<u32>() {
+                            ed.form.settings.max_concurrency = v;
+                            cx.notify();
+                        }
+                    }
+                    InputEvent::Blur => {
+                        let raw = inp.read(cx).value().to_string();
+                        if let Ok(v) = raw.trim().parse::<u32>() {
+                            ed.form.settings.max_concurrency = v;
+                        } else {
+                            let canonical = ed.form.settings.max_concurrency.to_string();
+                            inp.update(cx, |s, cx| s.set_value(canonical, window, cx));
+                        }
+                        cx.notify();
+                    }
+                    _ => {}
                 }
             },
         ));
@@ -585,14 +613,31 @@ fn ensure_flow_inputs(
         subs.push(cx.subscribe_in(
             &max_loops,
             window,
-            move |app, inp, ev: &InputEvent, _, cx| {
-                if matches!(ev, InputEvent::Change)
-                    && let Ok(v) = inp.read(cx).value().trim().parse::<u32>()
-                    && let Some(i) = app.entry_index(&r)
-                    && let Some(ed) = app.projects[i].screens.workflows.editing.as_mut()
-                {
-                    ed.form.settings.max_rework_loops = v;
-                    cx.notify();
+            move |app, inp, ev: &InputEvent, window, cx| {
+                let Some(i) = app.entry_index(&r) else {
+                    return;
+                };
+                let Some(ed) = app.projects[i].screens.workflows.editing.as_mut() else {
+                    return;
+                };
+                match ev {
+                    InputEvent::Change => {
+                        if let Ok(v) = inp.read(cx).value().trim().parse::<u32>() {
+                            ed.form.settings.max_rework_loops = v;
+                            cx.notify();
+                        }
+                    }
+                    InputEvent::Blur => {
+                        let raw = inp.read(cx).value().to_string();
+                        if let Ok(v) = raw.trim().parse::<u32>() {
+                            ed.form.settings.max_rework_loops = v;
+                        } else {
+                            let canonical = ed.form.settings.max_rework_loops.to_string();
+                            inp.update(cx, |s, cx| s.set_value(canonical, window, cx));
+                        }
+                        cx.notify();
+                    }
+                    _ => {}
                 }
             },
         ));
@@ -619,14 +664,35 @@ fn ensure_flow_inputs(
         subs.push(cx.subscribe_in(
             &budget_usd,
             window,
-            move |app, inp, ev: &InputEvent, _, cx| {
-                if matches!(ev, InputEvent::Change)
-                    && let Ok(v) = inp.read(cx).value().trim().parse::<f64>()
-                    && let Some(i) = app.entry_index(&r)
-                    && let Some(ed) = app.projects[i].screens.workflows.editing.as_mut()
-                {
-                    ed.form.settings.budget_usd = v;
-                    cx.notify();
+            move |app, inp, ev: &InputEvent, window, cx| {
+                let Some(i) = app.entry_index(&r) else {
+                    return;
+                };
+                let Some(ed) = app.projects[i].screens.workflows.editing.as_mut() else {
+                    return;
+                };
+                match ev {
+                    InputEvent::Change => {
+                        if let Ok(v) = inp.read(cx).value().trim().parse::<f64>()
+                            && v.is_finite()
+                        {
+                            ed.form.settings.budget_usd = v;
+                            cx.notify();
+                        }
+                    }
+                    InputEvent::Blur => {
+                        let raw = inp.read(cx).value().to_string();
+                        if let Ok(v) = raw.trim().parse::<f64>()
+                            && v.is_finite()
+                        {
+                            ed.form.settings.budget_usd = v;
+                        } else {
+                            let canonical = format!("{:.2}", ed.form.settings.budget_usd);
+                            inp.update(cx, |s, cx| s.set_value(canonical, window, cx));
+                        }
+                        cx.notify();
+                    }
+                    _ => {}
                 }
             },
         ));
@@ -713,7 +779,7 @@ fn ensure_step_inputs(
     let options = cx.new(|cx| TextareaState::new(window, cx).default_value(nf.options.clone()));
 
     let mut subs = Vec::new();
-    // Step ID: validate live on Change, commit rename on Blur / PressEnter.
+    // Step ID: validate live on Change, commit rename on Blur / PressEnter (guarded by entity identity).
     {
         let r = root.to_path_buf();
         subs.push(cx.subscribe_in(
@@ -726,7 +792,12 @@ fn ensure_step_inputs(
                 let Some(ed) = app.projects[i].screens.workflows.editing.as_mut() else {
                     return;
                 };
-                let Some(cur_id) = ed.selected.clone() else {
+                let Some(cur_id) = ed
+                    .step_inputs
+                    .as_ref()
+                    .filter(|si| si.id == *inp)
+                    .map(|si| si.node_id.clone())
+                else {
                     return;
                 };
                 let Some(pos) = ed.form.nodes.iter().position(|n| n.node.id == cur_id) else {
@@ -765,22 +836,50 @@ fn ensure_step_inputs(
     }
 
     macro_rules! bind_node_u32 {
-        ($inp:expr, $step:expr, $range:expr, $get:expr, $set:expr) => {{
+        ($field:ident, $inp:expr, $step:expr, $range:expr, $get:expr, $set:expr) => {{
             let r = root.to_path_buf();
-            subs.push(
-                cx.subscribe_in(&$inp, window, move |app, inp, ev: &InputEvent, _, cx| {
-                    if matches!(ev, InputEvent::Change)
-                        && let Ok(v) = inp.read(cx).value().trim().parse::<u32>()
-                        && let Some(i) = app.entry_index(&r)
-                        && let Some(ed) = app.projects[i].screens.workflows.editing.as_mut()
-                        && let Some(cur) = ed.selected.clone()
-                        && let Some(nf) = ed.form.nodes.iter_mut().find(|n| n.node.id == cur)
-                    {
-                        ($set)(nf, v);
-                        cx.notify();
+            subs.push(cx.subscribe_in(
+                &$inp,
+                window,
+                move |app, inp, ev: &InputEvent, window, cx| {
+                    let Some(i) = app.entry_index(&r) else {
+                        return;
+                    };
+                    let Some(ed) = app.projects[i].screens.workflows.editing.as_mut() else {
+                        return;
+                    };
+                    let Some(cur) = ed
+                        .step_inputs
+                        .as_ref()
+                        .filter(|si| si.$field == *inp)
+                        .map(|si| si.node_id.clone())
+                    else {
+                        return;
+                    };
+                    let Some(nf) = ed.form.nodes.iter_mut().find(|n| n.node.id == cur) else {
+                        return;
+                    };
+                    match ev {
+                        InputEvent::Change => {
+                            if let Ok(v) = inp.read(cx).value().trim().parse::<u32>() {
+                                ($set)(nf, v);
+                                cx.notify();
+                            }
+                        }
+                        InputEvent::Blur => {
+                            let raw = inp.read(cx).value().to_string();
+                            if let Ok(v) = raw.trim().parse::<u32>() {
+                                ($set)(nf, v);
+                            } else {
+                                let canonical = ($get)(nf).to_string();
+                                inp.update(cx, |s, cx| s.set_value(canonical, window, cx));
+                            }
+                            cx.notify();
+                        }
+                        _ => {}
                     }
-                }),
-            );
+                },
+            ));
             let r = root.to_path_buf();
             subs.push(cx.subscribe_in(
                 &$inp,
@@ -789,7 +888,11 @@ fn ensure_step_inputs(
                     let NumberInputEvent::Step(action) = *ev;
                     if let Some(i) = app.entry_index(&r)
                         && let Some(ed) = app.projects[i].screens.workflows.editing.as_mut()
-                        && let Some(cur) = ed.selected.clone()
+                        && let Some(cur) = ed
+                            .step_inputs
+                            .as_ref()
+                            .filter(|si| si.$field == *inp)
+                            .map(|si| si.node_id.clone())
                         && let Some(nf) = ed.form.nodes.iter_mut().find(|n| n.node.id == cur)
                     {
                         let next = widgets::step_u32(($get)(nf), action, $step, $range);
@@ -804,12 +907,14 @@ fn ensure_step_inputs(
 
     bind_node_u32!(
         min_instances,
+        min_instances,
         1,
         1..=32,
         |n: &NodeForm| n.node.spawn.min_instances,
         |n: &mut NodeForm, v| n.node.spawn.min_instances = v
     );
     bind_node_u32!(
+        max_instances,
         max_instances,
         1,
         1..=32,
@@ -818,12 +923,14 @@ fn ensure_step_inputs(
     );
     bind_node_u32!(
         concurrency_cap,
+        concurrency_cap,
         1,
         1..=PROJECT_CONCURRENCY_CAP,
         |n: &NodeForm| n.node.spawn.concurrency_cap,
         |n: &mut NodeForm, v| n.node.spawn.concurrency_cap = v
     );
     bind_node_u32!(
+        timeout,
         timeout,
         30,
         1..=86_400,
@@ -832,12 +939,14 @@ fn ensure_step_inputs(
     );
     bind_node_u32!(
         max_retries,
+        max_retries,
         1,
         0..=10,
         |n: &NodeForm| n.node.on_failure.max_retries,
         |n: &mut NodeForm, v| n.node.on_failure.max_retries = v
     );
     bind_node_u32!(
+        expiry,
         expiry,
         1,
         0..=720,
@@ -854,7 +963,11 @@ fn ensure_step_inputs(
                 if matches!(ev, InputEvent::Change)
                     && let Some(i) = app.entry_index(&r)
                     && let Some(ed) = app.projects[i].screens.workflows.editing.as_mut()
-                    && let Some(cur) = ed.selected.clone()
+                    && let Some(cur) = ed
+                        .step_inputs
+                        .as_ref()
+                        .filter(|si| si.commands == *inp)
+                        .map(|si| si.node_id.clone())
                     && let Some(nf) = ed.form.nodes.iter_mut().find(|n| n.node.id == cur)
                 {
                     nf.commands = inp.read(cx).value().to_string();
@@ -870,7 +983,11 @@ fn ensure_step_inputs(
                 if matches!(ev, InputEvent::Change)
                     && let Some(i) = app.entry_index(&r)
                     && let Some(ed) = app.projects[i].screens.workflows.editing.as_mut()
-                    && let Some(cur) = ed.selected.clone()
+                    && let Some(cur) = ed
+                        .step_inputs
+                        .as_ref()
+                        .filter(|si| si.options == *inp)
+                        .map(|si| si.node_id.clone())
                     && let Some(nf) = ed.form.nodes.iter_mut().find(|n| n.node.id == cur)
                 {
                     nf.options = inp.read(cx).value().to_string();
@@ -1172,7 +1289,7 @@ fn render_editor(
         ensure_step_inputs(app, index, sid, window, cx);
     }
 
-    let (input, dirty, is_new, ids_valid, saved_info, confirm_leave, split_state) = {
+    let (input, dirty, is_new, ids_valid, id_input_invalid, saved_info, confirm_leave, split_state) = {
         let Some(ed) = app.projects[index].screens.workflows.editing.as_mut() else {
             return div().into_any_element();
         };
@@ -1180,11 +1297,17 @@ fn render_editor(
             .split_state
             .get_or_insert_with(|| cx.new(|_| ResizableState::default()))
             .clone();
+        let pending_id_dirty = ed.step_inputs.as_ref().is_some_and(|si| {
+            let typed = si.id.read(cx).value();
+            typed.trim() != si.node_id
+        });
+        let id_invalid = ed.step_inputs.as_ref().is_some_and(|si| si.id_invalid);
         (
             ed.form.to_input(),
-            ed.dirty(),
+            ed.dirty() || pending_id_dirty,
             ed.id.is_none(),
             ed.form.ids_valid(),
+            id_invalid,
             ed.saved.clone(),
             ed.confirm_leave,
             split,
@@ -1193,12 +1316,16 @@ fn render_editor(
 
     let issues = flow::validate(&input, &agents);
     let has_errors = flow::has_errors(&issues);
-    let can_save = !has_errors && ids_valid && !input.name.is_empty() && (dirty || is_new);
+    let can_save = !has_errors
+        && ids_valid
+        && !id_input_invalid
+        && !input.name.is_empty()
+        && (dirty || is_new);
     let reason = if has_errors {
         Some("workflows.blocked")
     } else if input.name.is_empty() {
         Some("workflows.canvas.name_needed")
-    } else if !ids_valid {
+    } else if !ids_valid || id_input_invalid {
         Some("workflows.id_invalid")
     } else {
         None
@@ -1311,6 +1438,13 @@ fn render_editor(
                             let Some(i) = app.entry_index(&r_save) else {
                                 return;
                             };
+                            let pending_rename = app.projects[i]
+                                .screens
+                                .workflows
+                                .editing
+                                .as_ref()
+                                .and_then(|ed| ed.step_inputs.as_ref())
+                                .map(|si| (si.node_id.clone(), si.id.read(cx).value().to_string()));
                             let ProjectEntry {
                                 root: entry_root,
                                 runner,
@@ -1322,6 +1456,29 @@ fn render_editor(
                                 return;
                             };
                             if let Some(ed) = screens.workflows.editing.as_mut() {
+                                // Commit any pending step ID edit before saving; block if invalid.
+                                if let Some((cur_id, typed)) = pending_rename {
+                                    let trimmed = typed.trim();
+                                    if trimmed != cur_id
+                                        && let Some(pos) =
+                                            ed.form.nodes.iter().position(|n| n.node.id == cur_id)
+                                    {
+                                        if ed.form.rename_node(pos, trimmed) {
+                                            let new_id = trimmed.to_owned();
+                                            ed.renamed(&cur_id, &new_id);
+                                            if let Some(si) = ed.step_inputs.as_mut() {
+                                                si.node_id = new_id;
+                                                si.id_invalid = false;
+                                            }
+                                        } else {
+                                            if let Some(si) = ed.step_inputs.as_mut() {
+                                                si.id_invalid = true;
+                                            }
+                                            cx.notify();
+                                            return;
+                                        }
+                                    }
+                                }
                                 let mut ctx = Ctx {
                                     ws,
                                     locale: app.locale,
@@ -2695,5 +2852,17 @@ mod tests {
         assert!(copy.id.is_none());
         assert_eq!(copy.form.name, "Copy of Build");
         assert_eq!(copy.form.layout.get("step"), Some(&[12.0, 34.0]));
+    }
+
+    #[test]
+    fn dismiss_overlay_closes_confirm_leave_modal() {
+        let mut state = State {
+            editing: Some(Editing::blank()),
+        };
+        assert!(!state.dismiss_overlay());
+        state.editing.as_mut().unwrap().confirm_leave = true;
+        assert!(state.dismiss_overlay());
+        assert!(!state.editing.as_ref().unwrap().confirm_leave);
+        assert!(!state.dismiss_overlay());
     }
 }

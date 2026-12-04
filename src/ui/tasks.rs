@@ -817,7 +817,6 @@ fn render_detail_drawer(
 
     let r_close_bg = root.to_path_buf();
     let r_close_btn = root.to_path_buf();
-    let r_esc = root.to_path_buf();
 
     let footer: AnyElement = if confirm_delete {
         let r_del = root.to_path_buf();
@@ -1050,18 +1049,6 @@ fn render_detail_drawer(
                 }
             }),
         )
-        .on_key_down(cx.listener(move |app, ev: &KeyDownEvent, _, cx| {
-            if ev.keystroke.key == "escape"
-                && let Some(i) = app.entry_index(&r_esc)
-            {
-                if app.projects[i].screens.tasks.confirm_delete {
-                    app.projects[i].screens.tasks.confirm_delete = false;
-                } else {
-                    app.projects[i].screens.tasks.selected = None;
-                }
-                cx.notify();
-            }
-        }))
         .child(
             v_flex()
                 .id("task-detail-sheet")
@@ -1245,7 +1232,6 @@ fn render_form_drawer(
 
     let r_cancel_bg = root.to_path_buf();
     let r_cancel_btn = root.to_path_buf();
-    let r_cancel_esc = root.to_path_buf();
     let r_save = root.to_path_buf();
 
     div()
@@ -1265,15 +1251,6 @@ fn render_form_drawer(
                 }
             }),
         )
-        .on_key_down(cx.listener(move |app, ev: &KeyDownEvent, _, cx| {
-            if ev.keystroke.key == "escape"
-                && let Some(i) = app.entry_index(&r_cancel_esc)
-            {
-                app.projects[i].screens.tasks.form = None;
-                app.projects[i].screens.tasks.inputs = None;
-                cx.notify();
-            }
-        }))
         .child(
             v_flex()
                 .id("task-form-sheet")

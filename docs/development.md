@@ -7,8 +7,9 @@ SAIO is a single Rust crate. Cargo is the command interface.
 - [Rust](https://rustup.rs/) stable, at least the version in `rust-version` in
   [`Cargo.toml`](../Cargo.toml).
 - A platform with GPU graphics support for GPUI (DirectX on Windows, Metal on macOS,
-  Vulkan on Linux). On Linux, Vulkan, fontconfig/freetype, Wayland, X11, xkbcommon and
-  OpenSSL development packages are needed to build the window (see `.github/workflows/ci.yml`).
+  Vulkan on Linux). On Linux, Vulkan, fontconfig/freetype, Wayland, X11/XCB, and
+  `libxkbcommon` / `libxkbcommon-x11` development packages are needed to build the window
+  (see `.github/workflows/ci.yml`).
 - No database or other service. SQLite is bundled.
 - The [workflow runner](agents/runner.md) needs `git` on the PATH to run workflows (Git
   2.40 or later, so attributes can be ignored) and `gh` to open pull requests. Its tests

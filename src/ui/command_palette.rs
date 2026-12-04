@@ -101,6 +101,12 @@ impl State {
         self.selected = 0;
     }
 
+    /// Drops the cached `InputState` so the next open picks up an updated locale placeholder.
+    pub fn invalidate_input(&mut self) {
+        self.input = None;
+        self.subscription = None;
+    }
+
     pub fn move_selection(&mut self, delta: isize, count: usize) {
         if count == 0 {
             self.selected = 0;
@@ -538,20 +544,19 @@ pub fn render(
             .on_key_down(cx.listener(|app, event: &KeyDownEvent, window, cx| {
                 let count = filter_items(build_items(app), &app.palette.query).len();
                 match event.keystroke.key.as_str() {
-                    "escape" => {
-                        app.palette.close();
-                        cx.notify();
-                    }
                     "down" => {
                         app.palette.move_selection(1, count);
+                        cx.stop_propagation();
                         cx.notify();
                     }
                     "up" => {
                         app.palette.move_selection(-1, count);
+                        cx.stop_propagation();
                         cx.notify();
                     }
                     "enter" => {
                         app.palette_confirm(window, cx);
+                        cx.stop_propagation();
                     }
                     _ => {}
                 }

@@ -110,8 +110,8 @@ pub struct State {
     extend: HashMap<ExtendKey, u32>,
     /// GPUI entities & view state (lazy, never read by pure domain logic).
     split: Option<Entity<ResizableState>>,
-    answer_inputs: HashMap<AnswerKey, Entity<TextareaState>>,
-    extend_inputs: HashMap<ExtendKey, Entity<InputState>>,
+    answer_inputs: HashMap<AnswerKey, (Entity<TextareaState>, Subscription)>,
+    extend_inputs: HashMap<ExtendKey, (Entity<InputState>, [Subscription; 2])>,
     folds: HashMap<String, bool>,
     test_cache: HashMap<String, Arc<Option<TestReport>>>,
     chat_scroll: ScrollHandle,
@@ -119,7 +119,6 @@ pub struct State {
     last_chat_len: usize,
     last_log_len: usize,
     retry_task: Option<gpui_kit::Task<()>>,
-    subscriptions: Vec<Subscription>,
 }
 
 impl Default for State {
@@ -154,7 +153,6 @@ impl Default for State {
             last_chat_len: 0,
             last_log_len: 0,
             retry_task: None,
-            subscriptions: Vec::new(),
         }
     }
 }
@@ -254,6 +252,14 @@ impl State {
                         self.last_chat_len = 0;
                         self.last_log_len = 0;
                     }
+                    // Prune fold state for runs no longer in the loaded window.
+                    self.folds.retain(|key, _| {
+                        key.strip_prefix("run:")
+                            .and_then(|rest| rest.split_once(':'))
+                            .is_some_and(|(id, _)| {
+                                data.shown_id() == Some(id) || data.runs.iter().any(|r| r.id == id)
+                            })
+                    });
                     self.data = Some(data);
                 }
                 Err(error) => {
@@ -1064,7 +1070,7 @@ fn build_approval_subject(locale: Locale, run: &Run, approval: &Approval) -> App
                 }
                 let mut drawn = false;
                 for src in sources(run, &node.depends_on) {
-                    let base = format!("ap:{}:{}", approval.id, src.node_id);
+                    let base = format!("run:{}:ap:{}:{}", run.id, approval.id, src.node_id);
                     if !src.items.is_empty() {
                         let items: Vec<(&str, &str, &[String])> = src
                             .items
@@ -1418,8 +1424,7 @@ fn sync_entities(app: &mut SaioApp, index: usize, window: &mut Window, cx: &mut 
             }
         });
         let runs = &mut app.projects[index].screens.runs;
-        runs.answer_inputs.insert(key, entity);
-        runs.subscriptions.push(sub);
+        runs.answer_inputs.insert(key, (entity, sub));
     }
 
     // Sync limit-extension NumberInputs for blocked limit_exceeded nodes.
@@ -1454,22 +1459,55 @@ fn sync_entities(app: &mut SaioApp, index: usize, window: &mut Window, cx: &mut 
         let entity = cx.new(|cx| InputState::new(window, cx).default_value(val.to_string()));
         let root_change = root.to_path_buf();
         let key_change = key.clone();
-        let sub_change = cx.subscribe(&entity, move |app, input, event: &InputEvent, cx| {
-            if let InputEvent::Change = event {
-                let raw = input.read(cx).value().to_string();
-                if let Ok(parsed) = raw.trim().parse::<u32>() {
-                    let clamped = parsed.clamp(1, MAX_LIMIT_EXTENSION);
+        let sub_change = cx.subscribe_in(
+            &entity,
+            window,
+            move |app, input, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => {
+                    let raw = input.read(cx).value().to_string();
+                    if let Ok(parsed) = raw.trim().parse::<u32>() {
+                        let clamped = parsed.clamp(1, MAX_LIMIT_EXTENSION);
+                        if let Some(idx) = app.entry_index(&root_change) {
+                            app.projects[idx]
+                                .screens
+                                .runs
+                                .extend
+                                .insert(key_change.clone(), clamped);
+                            cx.notify();
+                        }
+                    }
+                }
+                InputEvent::Blur => {
                     if let Some(idx) = app.entry_index(&root_change) {
+                        let stored = *app.projects[idx]
+                            .screens
+                            .runs
+                            .extend
+                            .entry(key_change.clone())
+                            .or_insert(EXTEND_BY);
+                        let raw = input.read(cx).value().to_string();
+                        let next = raw
+                            .trim()
+                            .parse::<u32>()
+                            .map(|v| v.clamp(1, MAX_LIMIT_EXTENSION))
+                            .unwrap_or(stored);
                         app.projects[idx]
                             .screens
                             .runs
                             .extend
-                            .insert(key_change.clone(), clamped);
+                            .insert(key_change.clone(), next);
+                        let canonical = next.to_string();
+                        if raw != canonical {
+                            input.update(cx, |state, cx| {
+                                state.set_value(canonical, window, cx);
+                            });
+                        }
                         cx.notify();
                     }
                 }
-            }
-        });
+                _ => {}
+            },
+        );
         let root_step = root.to_path_buf();
         let key_step = key.clone();
         let sub_step = cx.subscribe_in(
@@ -1502,9 +1540,8 @@ fn sync_entities(app: &mut SaioApp, index: usize, window: &mut Window, cx: &mut 
             },
         );
         let runs = &mut app.projects[index].screens.runs;
-        runs.extend_inputs.insert(key, entity);
-        runs.subscriptions.push(sub_change);
-        runs.subscriptions.push(sub_step);
+        runs.extend_inputs
+            .insert(key, (entity, [sub_change, sub_step]));
     }
 
     // Auto-scroll live transcript/log to the bottom when new output arrives.
@@ -1651,7 +1688,7 @@ pub fn render(
                             .label(locale.text("runs.start.button").to_owned())
                             .on_click(cx.listener(move |app, _, _, cx| {
                                 if let Some(idx) = app.entry_index(&root_open) {
-                                    app.projects[idx].screens.runs.start_open = true;
+                                    app.projects[idx].screens.runs.open_start_dialog();
                                     cx.notify();
                                 }
                             })),
@@ -1719,7 +1756,7 @@ pub fn render(
                 .label(locale.text("runs.start.button").to_owned())
                 .on_click(cx.listener(move |app, _, _, cx| {
                     if let Some(idx) = app.entry_index(&root_cta) {
-                        app.projects[idx].screens.runs.start_open = true;
+                        app.projects[idx].screens.runs.open_start_dialog();
                         cx.notify();
                     }
                 }))
@@ -2581,7 +2618,7 @@ fn render_questions(
                         .child(q_lines),
                 );
 
-            if let Some(input_entity) = runs.answer_inputs.get(&key) {
+            if let Some((input_entity, _)) = runs.answer_inputs.get(&key) {
                 card = card.child(Textarea::new(input_entity));
             }
 
@@ -2922,20 +2959,20 @@ fn render_overview(
         cx,
     );
 
-    // 2. Steps table.
+    // 2. Steps table (horizontally scrollable on narrow panes so Actions stay reachable).
     let mut table = v_flex()
         .w_full()
+        .min_w(px(760.0))
         .rounded(px(theme::WIDGET_RADIUS))
         .border_1()
-        .border_color(s.border)
-        .overflow_hidden();
+        .border_color(s.border);
 
     table = table.child(
         h_flex()
             .w_full()
-            .px(px(12.0))
+            .px(px(10.0))
             .py(px(8.0))
-            .gap(px(10.0))
+            .gap(px(8.0))
             .bg(s.elevated)
             .border_b_1()
             .border_color(s.border)
@@ -2944,38 +2981,44 @@ fn render_overview(
             .text_color(s.secondary)
             .child(
                 div()
-                    .w(px(120.0))
+                    .w(px(96.0))
+                    .flex_shrink_0()
                     .child(locale.text("runs.nodes.node").to_owned()),
             )
             .child(
                 div()
-                    .w(px(110.0))
+                    .w(px(96.0))
+                    .flex_shrink_0()
                     .child(locale.text("runs.nodes.kind").to_owned()),
             )
             .child(
                 div()
-                    .w(px(130.0))
+                    .w(px(116.0))
+                    .flex_shrink_0()
                     .child(locale.text("runs.nodes.status").to_owned()),
             )
             .child(
                 div()
-                    .w(px(74.0))
+                    .w(px(58.0))
+                    .flex_shrink_0()
                     .child(locale.text("runs.nodes.attempts").to_owned()),
             )
             .child(
                 div()
-                    .w(px(72.0))
+                    .w(px(56.0))
+                    .flex_shrink_0()
                     .child(locale.text("runs.nodes.instances").to_owned()),
             )
             .child(
                 div()
                     .flex_1()
-                    .min_w(px(100.0))
+                    .min_w(px(88.0))
                     .child(locale.text("runs.nodes.failure").to_owned()),
             )
             .child(
                 div()
-                    .w(px(210.0))
+                    .w(px(192.0))
+                    .flex_shrink_0()
                     .child(locale.text("runs.nodes.actions").to_owned()),
             ),
     );
@@ -3016,7 +3059,11 @@ fn render_overview(
         let root_pick = root.to_path_buf();
         let node_id_pick = node.node_id.clone();
 
-        let mut actions_cell = h_flex().w(px(210.0)).items_center().gap(px(6.0));
+        let mut actions_cell = h_flex()
+            .w(px(192.0))
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(6.0));
 
         if can_extend(run, &node.node_id) {
             let ext_key = (run.id.clone(), node.node_id.clone());
@@ -3025,10 +3072,10 @@ fn render_overview(
                 .get(&ext_key)
                 .copied()
                 .unwrap_or(EXTEND_BY);
-            if let Some(input_entity) = runs_state.extend_inputs.get(&ext_key) {
+            if let Some((input_entity, _)) = runs_state.extend_inputs.get(&ext_key) {
                 actions_cell = actions_cell.child(
                     div()
-                        .w(px(74.0))
+                        .w(px(72.0))
                         .child(NumberInput::new(input_entity).xsmall()),
                 );
             }
@@ -3127,16 +3174,16 @@ fn render_overview(
         table = table.child(
             h_flex()
                 .w_full()
-                .px(px(12.0))
+                .px(px(10.0))
                 .py(px(8.0))
-                .gap(px(10.0))
+                .gap(px(8.0))
                 .items_center()
                 .bg(row_bg)
                 .border_b_1()
                 .border_color(s.border)
                 .text_xs()
                 .child(
-                    div().w(px(120.0)).min_w_0().child(
+                    div().w(px(96.0)).flex_shrink_0().min_w_0().child(
                         Button::new(ElementId::Name(
                             format!("pick-node-{}", node.node_id).into(),
                         ))
@@ -3150,22 +3197,35 @@ fn render_overview(
                 )
                 .child(
                     div()
-                        .w(px(110.0))
+                        .w(px(96.0))
+                        .flex_shrink_0()
                         .text_color(s.secondary)
                         .truncate()
                         .child(kind),
                 )
-                .child(div().w(px(130.0)).child(theme::badge(
+                .child(div().w(px(116.0)).flex_shrink_0().child(theme::badge(
                     node_tone(node.status),
                     status_label,
                     cx,
                 )))
-                .child(div().w(px(74.0)).text_color(s.secondary).child(attempts))
-                .child(div().w(px(72.0)).text_color(s.secondary).child(instances))
+                .child(
+                    div()
+                        .w(px(58.0))
+                        .flex_shrink_0()
+                        .text_color(s.secondary)
+                        .child(attempts),
+                )
+                .child(
+                    div()
+                        .w(px(56.0))
+                        .flex_shrink_0()
+                        .text_color(s.secondary)
+                        .child(instances),
+                )
                 .child(
                     div()
                         .flex_1()
-                        .min_w(px(100.0))
+                        .min_w(px(88.0))
                         .text_color(if failure_text.is_some() {
                             theme::tone_colors(Tone::Danger, cx).fg
                         } else {
@@ -3178,7 +3238,13 @@ fn render_overview(
         );
     }
 
-    let steps_section = theme::section(locale.text("runs.nodes.title").to_owned(), None, table, cx);
+    let steps_table = div().w_full().overflow_x_scrollbar().child(table);
+    let steps_section = theme::section(
+        locale.text("runs.nodes.title").to_owned(),
+        None,
+        steps_table,
+        cx,
+    );
 
     // 3. Dynamic steps summary.
     let dyn_steps = build_dynamic_steps(locale, run);
@@ -3356,7 +3422,7 @@ fn render_log_head(
             .nodes
             .iter()
             .any(|n| n.id == node && n.kind == NodeKind::TestPipeline)
-        && let Some(test_el) = render_test_results(app, index, state, root, locale, cx)
+        && let Some(test_el) = render_test_results(app, index, &run.id, state, root, locale, cx)
     {
         head = head.child(test_el);
         explained = true;
@@ -3400,6 +3466,7 @@ fn render_log_head(
 fn render_test_results(
     app: &mut SaioApp,
     index: usize,
+    run_id: &str,
     node: &NodeState,
     root: &Path,
     locale: Locale,
@@ -3454,7 +3521,7 @@ fn render_test_results(
         } else {
             (Tone::Danger, "runs.tests.failed")
         };
-        let fold_key = format!("test:{}:{}:{n}", node.node_id, node.round);
+        let fold_key = format!("run:{run_id}:test:{}:{}:{n}", node.node_id, node.round);
         let default_open = !result.passed;
         let open = app.projects[index]
             .screens
@@ -3589,7 +3656,7 @@ fn render_agent_tab(
 
     let mut feed = v_flex().w_full().gap(px(8.0));
     for (i, entry) in data.log.chat.iter().enumerate() {
-        let key = format!("chat:{}:{node}:{round}:{instance}:{i}", run.id);
+        let key = format!("run:{}:chat:{node}:{round}:{instance}:{i}", run.id);
         let live = running && i == last;
         feed = feed.child(render_chat_entry(runs, entry, &key, live, root, locale, cx));
     }
@@ -3974,10 +4041,10 @@ fn render_events_tab(app: &SaioApp, index: usize, locale: Locale, cx: &App) -> A
     let s = theme::surfaces(cx);
     let mut table = v_flex()
         .w_full()
+        .min_w(px(620.0))
         .rounded(px(theme::CARD_RADIUS))
         .border_1()
-        .border_color(s.border)
-        .overflow_hidden();
+        .border_color(s.border);
 
     table = table.child(
         h_flex()
@@ -4068,7 +4135,7 @@ fn render_events_tab(app: &SaioApp, index: usize, locale: Locale, cx: &App) -> A
 
     div()
         .size_full()
-        .overflow_y_scrollbar()
+        .overflow_scrollbar()
         .pb(px(16.0))
         .child(table)
         .into_any_element()

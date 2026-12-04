@@ -158,7 +158,7 @@ impl WakeSignal {
 
     pub(crate) fn notify(&self) {
         self.notified.store(true, Ordering::SeqCst);
-        if let Some(waker) = self.waker.lock().unwrap().take() {
+        if let Some(waker) = self.waker.lock().unwrap_or_else(|e| e.into_inner()).take() {
             waker.wake();
         }
     }
@@ -184,7 +184,7 @@ impl Future for WaitWake {
         if self.signal.notified.swap(false, Ordering::SeqCst) {
             return Poll::Ready(());
         }
-        *self.signal.waker.lock().unwrap() = Some(cx.waker().clone());
+        *self.signal.waker.lock().unwrap_or_else(|e| e.into_inner()) = Some(cx.waker().clone());
         if self.signal.notified.swap(false, Ordering::SeqCst) {
             Poll::Ready(())
         } else {
@@ -569,6 +569,11 @@ impl SaioApp {
     }
 
     pub(crate) fn retry(&mut self, index: usize) {
+        if index >= self.projects.len()
+            || !matches!(self.projects[index].mode, Mode::Unavailable(_))
+        {
+            return;
+        }
         let old = &self.projects[index].root;
         if let Ok(root) = project::canonical(old)
             && old != &root
@@ -692,6 +697,8 @@ impl SaioApp {
             Quit::Stopping if self.projects.is_empty() => {
                 self.quit = Quit::Leaving;
                 self.pending_window_close = true;
+                #[cfg(not(test))]
+                cx.quit();
                 #[cfg(test)]
                 {
                     self.window_close_issued = true;
@@ -870,6 +877,7 @@ impl SaioApp {
 
     pub(crate) fn set_locale(&mut self, locale: Locale) {
         self.locale = locale;
+        self.palette.invalidate_input();
         self.registry.locale = Some(locale.code().to_owned());
         self.registry.save();
     }
@@ -908,6 +916,9 @@ impl SaioApp {
     }
 
     pub(crate) fn palette_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.palette.open {
+            return;
+        }
         let items =
             command_palette::filter_items(command_palette::build_items(self), &self.palette.query);
         if let Some(item) = items.get(self.palette.selected.min(items.len().saturating_sub(1))) {
@@ -938,11 +949,16 @@ impl SaioApp {
                 }
             }
             PaletteAction::SelectProject(root) => self.select(root),
-            PaletteAction::OpenRecent(root) => {
-                if let Ok(canon) = project::canonical(&root) {
+            PaletteAction::OpenRecent(root) => match project::canonical(&root) {
+                Ok(canon) => {
                     self.add_project(canon);
+                    self.schedule_poll_if_needed(cx);
                 }
-            }
+                Err(error) => {
+                    self.toasts
+                        .push(ui::error_text(self.locale, &error), Tone::Danger);
+                }
+            },
             PaletteAction::AddProject => self.prompt_add_project(window, cx),
             PaletteAction::NewTask => {
                 if let Some(idx) = self.current_index() {
@@ -1075,7 +1091,9 @@ impl SaioApp {
                     .child(
                         h_flex()
                             .id("titlebar-command-trigger")
-                            .w(px(280.0))
+                            .flex_1()
+                            .min_w(px(140.0))
+                            .max_w(px(280.0))
                             .h(px(24.0))
                             .px(px(10.0))
                             .rounded(px(6.0))
@@ -1894,27 +1912,29 @@ impl SaioApp {
                                 h_flex()
                                     .justify_end()
                                     .gap(px(8.0))
-                                    .child(
+                                    .child({
+                                        let root_remove = root.clone();
                                         Button::new("unavailable-remove")
                                             .secondary()
                                             .label(locale.text("nav.remove_project").to_owned())
                                             .on_click(cx.listener(move |app, _, _, cx| {
-                                                app.request_project_close(root.clone(), cx);
-                                            })),
-                                    )
-                                    .child(
+                                                app.request_project_close(root_remove.clone(), cx);
+                                            }))
+                                    })
+                                    .child({
+                                        let root_retry = root.clone();
                                         Button::new("unavailable-retry")
                                             .primary()
                                             .icon(theme::icon::REFRESH)
                                             .label(locale.text("nav.retry_project").to_owned())
                                             .on_click(cx.listener(move |app, _, _, cx| {
-                                                if index < app.projects.len() {
-                                                    app.retry(index);
+                                                if let Some(idx) = app.entry_index(&root_retry) {
+                                                    app.retry(idx);
                                                     app.schedule_poll_if_needed(cx);
                                                     cx.notify();
                                                 }
-                                            })),
-                                    ),
+                                            }))
+                                    }),
                             ),
                     )
                     .into_any_element();
@@ -2185,7 +2205,7 @@ impl Render for SaioApp {
                     let handled = match tab {
                         Tab::Tasks => app.projects[idx].screens.tasks.dismiss_overlay(),
                         Tab::Runs => app.projects[idx].screens.runs.dismiss_overlay(),
-                        Tab::Settings => false,
+                        Tab::Settings => app.projects[idx].screens.workflows.dismiss_overlay(),
                     };
                     if handled {
                         cx.notify();
@@ -2660,7 +2680,42 @@ mod tests {
                 app.execute_palette_action(PaletteAction::StartRun, window, cx);
                 assert_eq!(app.projects[0].tab, Tab::Runs);
                 assert!(app.projects[0].screens.runs.dismiss_overlay());
+
+                // Confirming while palette is already closed is a strict no-op (prevents double Enter).
+                app.projects[0].tab = Tab::Tasks;
+                assert!(!app.palette.open);
+                app.palette_confirm(window, cx);
+                assert_eq!(app.projects[0].tab, Tab::Tasks);
+
+                // Opening a missing recent project surfaces an error toast rather than silently ignoring it.
+                let before_toasts = app.toasts.len();
+                app.execute_palette_action(
+                    PaletteAction::OpenRecent(PathBuf::from("/nonexistent-saio-path-42")),
+                    window,
+                    cx,
+                );
+                assert_eq!(app.toasts.len(), before_toasts + 1);
             });
         });
+    }
+
+    #[gpui_kit::test]
+    fn retry_ignores_already_open_project_and_never_drops_its_lock(cx: &mut TestAppContext) {
+        init_test_app(cx);
+        let fake = Scripted::shared();
+        let (dir, app, _task, _flow) = app_on("retry-guard", &fake, cx);
+
+        app.update(cx, |app, _| {
+            assert!(matches!(app.projects[0].mode, Mode::Project(_)));
+            assert!(app.projects[0].runner.is_some());
+            // A stale retry against an open project (or out-of-bounds index) must be a no-op.
+            app.retry(0);
+            app.retry(99);
+            assert!(matches!(app.projects[0].mode, Mode::Project(_)));
+            assert!(app.projects[0].runner.is_some());
+        });
+
+        // The exclusive lock is still held by the open workspace.
+        assert!(matches!(project::open(&dir.0), Err(Error::Locked)));
     }
 }
