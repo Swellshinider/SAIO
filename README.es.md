@@ -15,7 +15,8 @@ en una rama local.
 
 ### Requisitos
 
-[Rust](https://rustup.rs/) estable y una plataforma con un controlador gráfico compatible con wgpu.
+[Rust](https://rustup.rs/) estable (compatible con `rust-version` en `Cargo.toml`) y una plataforma
+con soporte gráfico de GPU (DirectX en Windows, Metal en macOS, Vulkan en Linux).
 Para ejecutar flujos de trabajo también necesitas `git` en tu PATH, el
 cliente `claude` o `codex` con la sesión iniciada y `gh` para abrir pull requests.
 
@@ -35,24 +36,24 @@ Consulta la [guía de desarrollo local](docs/development.md) para ejecutarlo sin
 
 Ejecuta `cargo uninstall saio`. Los datos de un proyecto están en su carpeta `.saio/`. Elimina
 esa carpeta para borrarlos. SAIO también guarda un pequeño archivo por usuario con tus proyectos
-recientes, la lista de proyectos abiertos y la selección, el idioma y el diseño de la barra lateral.
+recientes, el idioma, el tema y el diseño de la barra lateral, además de la lista de proyectos
+abiertos y la selección.
 
 ## Uso
 
-Ejecuta `saio` para restaurar la última lista de proyectos y la selección. Si la lista está vacía,
-usa **Añadir proyecto**. Ejecuta `saio <path>` para abrir solo la carpeta indicada. Al abrir una
-carpeta nueva, SAIO pregunta si debe crear el proyecto y puede copiar ajustes elegidos de un
-proyecto que abriste antes.
+Ejecuta `saio` para restaurar la última lista de proyectos y la selección, o `saio <path>` para
+abrir solo esa carpeta. Usa **Añadir proyecto** en la barra lateral para elegir carpetas con el
+cuadro de diálogo nativo y abrirlas en la misma ventana, o pulsa `Ctrl+K` (`Cmd+K` en macOS) para
+abrir la Paleta de comandos y acceder rápido a la navegación, al cambio de proyecto y a las
+acciones. Para un proyecto nuevo, la configuración puede copiar ajustes elegidos de un proyecto
+que abriste antes.
 
-Usa la barra lateral para cambiar de proyecto en la misma ventana mientras las ejecuciones
-continúan. Si otra ventana está usando un proyecto, puedes volver a intentar abrirlo o quitarlo de
-la lista. SAIO pide confirmación antes de cerrar un proyecto o una ventana con una ejecución
-activa. Los datos de cada proyecto se guardan en `<project>/.saio/`, que Git ignora.
-
-Puedes gestionar las tareas en un tablero y, en Configuración, los agentes, flujos de trabajo,
-proveedores y límites. La pestaña Ejecuciones inicia un flujo de trabajo sobre una tarea,
-muestra sus pasos, registros, costo y aprobaciones, y te permite aprobar, rechazar, responder a una
-pregunta de un agente o dejar que decida, cancelar, reanudar, reintentar u omitir.
+Cada proyecto tiene su propio tablero de Tareas, Ejecuciones y Configuración. En Ejecuciones puedes
+iniciar un flujo de trabajo, seguir sus pasos, registros, costo y aprobaciones, responder
+preguntas, cancelar, reanudar, reintentar u omitir. Las ejecuciones continúan cuando cambias de
+proyecto. Si otra ventana está usando un proyecto, aparece bloqueado y puedes volver a intentar o
+quitarlo de la lista. Cerrar un proyecto o una ventana con una ejecución activa pide confirmación.
+Los datos del proyecto se guardan en `<project>/.saio/`, que Git ignora.
 
 Una ejecución inicia el cliente que elegiste, con los permisos del perfil del agente, y nada se
 envía con push ni se abre como pull request sin tu aprobación. SAIO en sí no hace llamadas a
@@ -60,7 +61,7 @@ proveedores, y probar un proveedor solo comprueba que su cliente esté instalado
 [ejecutor de workflows](docs/agents/runner.md) y el [modelo de seguridad](docs/security.md) dan los
 detalles, y la [guía de desarrollo](docs/development.md#try-a-run-by-hand) muestra cómo probar una
 ejecución.
-[Decisión de arquitectura](docs/adr/0014-multi-project-harness.md)
+[Decisiones de arquitectura](docs/adr/0014-multi-project-harness.md) · [Interfaz de escritorio en GPUI](docs/adr/0016-gpui-desktop-ui.md)
 
 ## Desarrollo
 

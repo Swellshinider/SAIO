@@ -1,38 +1,71 @@
 //! Settings → Agents: the project's agent profiles. A list, a read-only detail
-//! with the version history, and one form for create, edit and duplicate. The detail
-//! and the form share their sections, so reading a profile looks like editing it.
+//! with the version history, and one form for create, edit and duplicate.
 
-use eframe::egui;
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::input::{
+    Input, InputEvent, InputState, NumberInput, NumberInputEvent, Textarea, TextareaState,
+};
+use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_kit::component::theme::ActiveTheme;
+use gpui_kit::component::{Sizable, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
 
-use super::{Ctx, error_text, widgets};
-use crate::error::Result;
+use super::{error_text, widgets};
+use crate::app::{Mode, ProjectEntry, SaioApp};
+use crate::i18n::Locale;
 use crate::model::{
-    AgentInput, AgentLimits, AgentPermissions, AgentProfile, Instructions, ModelPolicy,
-    NetworkMode, Provider, READ_ONLY_ROLES, STANDARD_ROLES, SecretsMode, Tool,
+    AgentInput, AgentLimits, AgentPermissions, Instructions, ModelPolicy, NetworkMode, Provider,
+    READ_ONLY_ROLES, STANDARD_ROLES, SecretsMode, Tool,
 };
 use crate::providers;
-use crate::theme::{self, Tone, icon};
+use crate::theme::{self, Tone};
+
+const SPLIT_WIDTH: f32 = 980.0;
 
 #[derive(Default)]
 enum View {
     #[default]
     List,
     Detail(String),
-    /// `Some(id)` edits that profile, `None` creates one (also used to duplicate).
     Form(Option<String>),
+}
+
+struct FormInputs {
+    name: Entity<InputState>,
+    custom_role: Entity<InputState>,
+    description: Entity<TextareaState>,
+    model: Entity<InputState>,
+    fallbacks: Entity<TextareaState>,
+    preset: Entity<InputState>,
+    instructions: Entity<TextareaState>,
+    paths: Entity<TextareaState>,
+    max_turns: Entity<InputState>,
+    max_runtime: Entity<InputState>,
+    max_tool_calls: Entity<InputState>,
+    max_instances: Entity<InputState>,
+    schema: Entity<TextareaState>,
+    _subs: Vec<Subscription>,
 }
 
 #[derive(Default)]
 pub struct State {
     view: View,
     form: Form,
+    inputs: Option<FormInputs>,
 }
 
-/// The form's editable text and flags. `to_input` turns it into what the store saves.
+impl State {
+    pub fn open_new(&mut self, providers: &[Provider]) {
+        self.form = Form::from_input(&blank_input(providers));
+        self.view = View::Form(None);
+        self.inputs = None;
+    }
+}
+
 struct Form {
     name: String,
     description: String,
-    /// Index into `STANDARD_ROLES`; `STANDARD_ROLES.len()` means a custom role.
     role: usize,
     custom_role: String,
     provider: String,
@@ -112,7 +145,6 @@ impl Form {
     }
 }
 
-/// A new profile's starting values: the first enabled provider (else the first) and its first model.
 fn blank_input(providers: &[Provider]) -> AgentInput {
     let provider = providers
         .iter()
@@ -141,12 +173,10 @@ fn blank_input(providers: &[Provider]) -> AgentInput {
     }
 }
 
-/// True when a read-only role is given permission to change anything.
 fn read_only_conflict(input: &AgentInput) -> bool {
     READ_ONLY_ROLES.contains(&input.role.as_str()) && input.permissions.can_write()
 }
 
-/// `YYYY-MM-DD HH:MM` from an ISO 8601 timestamp.
 fn short_date(iso: &str) -> String {
     iso.replace('T', " ").chars().take(16).collect()
 }
@@ -158,7 +188,6 @@ fn provider_name(providers: &[Provider], id: &str) -> String {
         .map_or_else(|| id.to_owned(), |p| p.name.clone())
 }
 
-/// Names of the granted permissions, or `none` when there are none.
 fn granted(flags: &[(bool, &str)], none: &str) -> String {
     let names: Vec<&str> = flags
         .iter()
@@ -172,639 +201,27 @@ fn granted(flags: &[(bool, &str)], none: &str) -> String {
     }
 }
 
-fn tr(cx: &Ctx, key: String) -> String {
-    cx.t(&key).to_owned()
-}
-
-/// Catalog name of a standard role; custom roles show as typed.
-fn role_label(cx: &Ctx, role: &str) -> String {
+fn role_label(locale: Locale, role: &str) -> String {
     if STANDARD_ROLES.contains(&role) {
-        tr(cx, format!("agents.role.{role}"))
+        locale.text(&format!("agents.role.{role}")).to_owned()
     } else {
         role.to_owned()
     }
 }
 
-fn copy_name(cx: &Ctx, name: &str) -> String {
-    cx.locale.format("agents.copy_of", &[("name", name)])
+fn copy_name(locale: Locale, name: &str) -> String {
+    locale.format("agents.copy_of", &[("name", name)])
 }
 
-/// Unwraps a load, drawing the error in place instead of toasting on every frame.
-fn load<T>(ui: &mut egui::Ui, cx: &Ctx, result: Result<T>) -> Option<T> {
-    result
-        .map_err(|e| theme::notice(ui, Tone::Danger, &error_text(cx.locale, &e)))
-        .ok()
-}
-
-pub fn show(state: &mut State, ui: &mut egui::Ui, cx: &mut Ctx) {
-    match &state.view {
-        View::List => list(state, ui, cx),
-        View::Detail(id) => {
-            let id = id.clone();
-            detail(state, &id, ui, cx);
-        }
-        View::Form(edit) => {
-            let edit = edit.clone();
-            form(state, edit, ui, cx);
-        }
-    }
-}
-
-/// The text of a catalog key as an owned string, for page titles and buttons built before
-/// the page closures borrow the context.
-fn owned(cx: &Ctx, key: &str) -> String {
-    cx.t(key).to_owned()
-}
-
-// ---- List ------------------------------------------------------------------
-
-fn list(state: &mut State, ui: &mut egui::Ui, cx: &mut Ctx) {
-    let mut open = None;
-    let mut create = false;
-    let title = owned(cx, "settings.agents");
-    let new = theme::labeled(icon::PLUS, cx.t("agents.new"));
-    let cx_ref: &Ctx = cx;
-    let providers = theme::page(
-        ui,
-        theme::PAGE_FORM,
-        &title,
-        None,
-        |ui| {
-            create = ui.add(theme::primary_button(ui, new)).clicked();
-        },
-        |ui| {
-            let agents = load(ui, cx_ref, cx_ref.ws.store.agents())?;
-            let providers = load(ui, cx_ref, cx_ref.ws.store.providers()).unwrap_or_default();
-            if agents.is_empty() {
-                theme::empty_state(
-                    ui,
-                    icon::ROBOT,
-                    cx_ref.t("settings.agents"),
-                    cx_ref.t("agents.empty"),
-                );
-            }
-            theme::card_grid(ui, 320.0, &agents, |ui, agent| {
-                let (_, response) = theme::selectable_card(
-                    ui,
-                    egui::Id::unique(("agent", &agent.id)),
-                    false,
-                    egui::Sense::click(),
-                    |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(theme::semibold(&agent.name, 16.0));
-                            enabled_badge(ui, cx_ref, agent.enabled);
-                        });
-                        ui.label(theme::muted(
-                            ui,
-                            format!(
-                                "{} · {} / {} · v{}",
-                                role_label(cx_ref, &agent.role),
-                                provider_name(&providers, &agent.model_policy.provider),
-                                agent.model_policy.model,
-                                agent.version
-                            ),
-                        ));
-                        if !agent.description.is_empty() {
-                            ui.add(
-                                egui::Label::new(theme::muted(ui, &agent.description)).truncate(),
-                            );
-                        }
-                    },
-                );
-                response.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::Role::Button, true, &agent.name)
-                });
-                if response.clicked() {
-                    open = Some(agent.id.clone());
-                }
-            });
-            Some(providers)
-        },
-    );
-    if create {
-        state.form = Form::from_input(&blank_input(&providers.unwrap_or_default()));
-        state.view = View::Form(None);
-    } else if let Some(id) = open {
-        state.view = View::Detail(id);
-    }
-}
-
-fn enabled_badge(ui: &mut egui::Ui, cx: &Ctx, enabled: bool) {
-    let (tone, key) = if enabled {
-        (Tone::Success, "common.enabled")
-    } else {
-        (Tone::Neutral, "common.disabled")
-    };
-    theme::badge(ui, tone, cx.t(key));
-}
-
-// ---- Detail ----------------------------------------------------------------
-
-enum Action {
-    Back,
-    Edit,
-    Toggle,
-    Duplicate,
-}
-
-/// The ghost "Back" button that leads every detail page.
-fn back_button(ui: &mut egui::Ui, cx: &Ctx) -> bool {
-    ui.add(theme::ghost_button(theme::labeled(
-        icon::ARROW_LEFT,
-        cx.t("common.back"),
-    )))
-    .clicked()
-}
-
-fn detail(state: &mut State, id: &str, ui: &mut egui::Ui, cx: &mut Ctx) {
-    let agent = match cx.ws.store.agent(id) {
-        Ok(agent) => agent,
-        Err(e) => {
-            let (title, text) = (owned(cx, "settings.agents"), error_text(cx.locale, &e));
-            let mut back = false;
-            let cx_ref: &Ctx = cx;
-            theme::page(
-                ui,
-                theme::PAGE_FORM,
-                &title,
-                None,
-                |_| {},
-                |ui| {
-                    back = back_button(ui, cx_ref);
-                    theme::notice(ui, Tone::Danger, &text);
-                },
-            );
-            if back {
-                state.view = View::List;
-            }
-            return;
-        }
-    };
-    let (mut action, mut back) = (None, false);
-    let subtitle = format!(
-        "{} · v{} · {}",
-        role_label(cx, &agent.role),
-        agent.version,
-        cx.locale.format(
-            "agents.updated",
-            &[("date", &short_date(&agent.updated_at))]
-        )
-    );
-    let (edit, duplicate) = (owned(cx, "common.edit"), owned(cx, "agents.duplicate"));
-    let toggle = owned(
-        cx,
-        if agent.enabled {
-            "agents.disable"
-        } else {
-            "agents.enable"
-        },
-    );
-    let cx_ref: &Ctx = cx;
-    theme::page(
-        ui,
-        theme::PAGE_FORM,
-        &agent.name,
-        Some(&subtitle),
-        |ui| {
-            // Laid out right to left: the first button added is the rightmost.
-            if ui.add(theme::secondary_button(edit)).clicked() {
-                action = Some(Action::Edit);
-            }
-            if ui.add(theme::secondary_button(duplicate)).clicked() {
-                action = Some(Action::Duplicate);
-            }
-            if ui.add(theme::secondary_button(toggle)).clicked() {
-                action = Some(Action::Toggle);
-            }
-        },
-        |ui| {
-            ui.horizontal(|ui| {
-                back = back_button(ui, cx_ref);
-                enabled_badge(ui, cx_ref, agent.enabled);
-            });
-            let providers = load(ui, cx_ref, cx_ref.ws.store.providers()).unwrap_or_default();
-            let tools = load(ui, cx_ref, cx_ref.ws.store.tool_policy())
-                .map(|p| p.tools)
-                .unwrap_or_default();
-            detail_sections(ui, cx_ref, &agent, &providers, &tools);
-        },
-    );
-    match if back { Some(Action::Back) } else { action } {
-        Some(Action::Edit) => {
-            state.form = Form::from_input(&AgentInput::from_profile(&agent));
-            state.view = View::Form(Some(agent.id));
-        }
-        Some(Action::Duplicate) => {
-            let mut input = AgentInput::from_profile(&agent);
-            input.name = copy_name(cx, &agent.name);
-            state.form = Form::from_input(&input);
-            state.view = View::Form(None);
-        }
-        Some(Action::Toggle) => {
-            if cx
-                .handle(cx.ws.store.set_agent_enabled(&agent.id, !agent.enabled))
-                .is_some()
-            {
-                cx.ok("common.saved");
-            }
-        }
-        Some(Action::Back) => state.view = View::List,
-        None => {}
-    }
-}
-
-/// The text of an optional value, or `none`.
-fn or_none(cx: &Ctx, text: &str) -> String {
+fn or_none(locale: Locale, text: &str) -> String {
     if text.is_empty() {
-        owned(cx, "common.none")
+        locale.text("common.none").to_owned()
     } else {
         text.to_owned()
     }
 }
 
-/// A muted caption and a block of text under it, for values too long for a grid cell.
-fn text_block(ui: &mut egui::Ui, caption: &str, text: &str, monospace: bool) {
-    ui.add_space(8.0);
-    ui.label(theme::muted(ui, caption));
-    if monospace {
-        ui.label(egui::RichText::new(text).monospace());
-    } else {
-        ui.label(text);
-    }
-}
-
-/// Below this width the two columns of the detail and the form stack.
-const SPLIT_WIDTH: f32 = 1000.0;
-
-/// Draws the profile's sections: the same ones the form edits. Identity and model on the
-/// left, permissions and limits on the right, then the long ones across the width.
-fn detail_sections(
-    ui: &mut egui::Ui,
-    cx: &Ctx,
-    agent: &AgentProfile,
-    providers: &[Provider],
-    tools: &[Tool],
-) {
-    theme::split(ui, SPLIT_WIDTH, |ui, column| {
-        if column == 0 {
-            identity_view(ui, cx, agent);
-            model_view(ui, cx, agent, providers);
-        } else {
-            permissions_view(ui, cx, agent, tools);
-            limits_view(ui, cx, agent);
-        }
-    });
-    instructions_view(ui, cx, agent);
-    theme::split(ui, SPLIT_WIDTH, |ui, column| {
-        if column == 0 {
-            schema_view(ui, cx, agent);
-        } else {
-            versions_view(ui, cx, agent);
-        }
-    });
-}
-
-fn identity_view(ui: &mut egui::Ui, cx: &Ctx, agent: &AgentProfile) {
-    theme::section(ui, cx.t("agents.identity"), None, |ui| {
-        theme::kv_grid(
-            ui,
-            "agents_identity",
-            &[
-                (cx.t("agents.name"), agent.name.clone()),
-                (cx.t("agents.role"), role_label(cx, &agent.role)),
-                (cx.t("agents.description"), or_none(cx, &agent.description)),
-            ],
-        );
-    });
-}
-
-fn model_view(ui: &mut egui::Ui, cx: &Ctx, agent: &AgentProfile, providers: &[Provider]) {
-    let policy = &agent.model_policy;
-    theme::section(ui, cx.t("agents.model_policy"), None, |ui| {
-        theme::kv_grid(
-            ui,
-            "agents_model",
-            &[
-                (
-                    cx.t("agents.provider"),
-                    provider_name(providers, &policy.provider),
-                ),
-                (cx.t("agents.model"), policy.model.clone()),
-                (
-                    cx.t("agents.fallbacks"),
-                    or_none(cx, &policy.fallbacks.join(", ")),
-                ),
-            ],
-        );
-    });
-}
-
-fn instructions_view(ui: &mut egui::Ui, cx: &Ctx, agent: &AgentProfile) {
-    theme::section(ui, cx.t("agents.instructions"), None, |ui| {
-        theme::kv_grid(
-            ui,
-            "agents_instr",
-            &[(cx.t("agents.preset"), agent.instructions.preset.clone())],
-        );
-        let custom = or_none(cx, agent.instructions.custom.as_deref().unwrap_or_default());
-        text_block(ui, cx.t("agents.custom_instructions"), &custom, false);
-    });
-}
-
-fn permissions_view(ui: &mut egui::Ui, cx: &Ctx, agent: &AgentProfile, tools: &[Tool]) {
-    let perms = &agent.permissions;
-    theme::section(ui, cx.t("agents.permissions"), None, |ui| {
-        let none = cx.t("common.none");
-        let fs = &perms.filesystem;
-        let yes_no = if perms.shell_execute {
-            cx.t("agents.allowed")
-        } else {
-            cx.t("agents.denied")
-        };
-        theme::kv_grid(
-            ui,
-            "agents_perms",
-            &[
-                (
-                    cx.t("agents.filesystem"),
-                    granted(
-                        &[
-                            (fs.read, cx.t("agents.read")),
-                            (fs.write, cx.t("agents.write")),
-                            (fs.delete, cx.t("agents.delete")),
-                        ],
-                        none,
-                    ),
-                ),
-                (
-                    cx.t("agents.paths"),
-                    or_none(cx, &fs.allowed_paths.join(", ")),
-                ),
-                (cx.t("agents.shell"), yes_no.to_owned()),
-                (cx.t("agents.tools"), tool_names(cx, perms, tools)),
-                (
-                    cx.t("agents.git"),
-                    granted(
-                        &[
-                            (perms.git.read, cx.t("agents.read")),
-                            (perms.git.commit, cx.t("agents.commit")),
-                            (perms.git.push, cx.t("agents.push")),
-                        ],
-                        none,
-                    ),
-                ),
-                (
-                    cx.t("agents.network"),
-                    tr(cx, format!("network.{}", perms.network.key())),
-                ),
-                (
-                    cx.t("agents.secrets"),
-                    tr(cx, format!("agents.secrets.{}", perms.secrets.key())),
-                ),
-                (
-                    cx.t("agents.can_ask"),
-                    cx.t(if perms.can_ask {
-                        "agents.allowed"
-                    } else {
-                        "agents.denied"
-                    })
-                    .to_owned(),
-                ),
-            ],
-        );
-    });
-}
-
-fn limits_view(ui: &mut egui::Ui, cx: &Ctx, agent: &AgentProfile) {
-    let limits = &agent.limits;
-    theme::section(ui, cx.t("agents.limits"), None, |ui| {
-        let seconds = limits.max_runtime_seconds.to_string();
-        theme::kv_grid(
-            ui,
-            "agents_limits",
-            &[
-                (cx.t("agents.max_turns"), limits.max_turns.to_string()),
-                (
-                    cx.t("agents.max_runtime"),
-                    cx.locale.format("agents.seconds", &[("count", &seconds)]),
-                ),
-                (
-                    cx.t("agents.max_tool_calls"),
-                    limits.max_tool_calls.to_string(),
-                ),
-                (
-                    cx.t("agents.max_instances"),
-                    limits.max_instances.to_string(),
-                ),
-            ],
-        );
-    });
-}
-
-fn schema_view(ui: &mut egui::Ui, cx: &Ctx, agent: &AgentProfile) {
-    theme::section(ui, cx.t("agents.output_schema"), None, |ui| {
-        let schema = or_none(cx, &agent.output_schema);
-        ui.label(egui::RichText::new(schema).monospace());
-    });
-}
-
-fn versions_view(ui: &mut egui::Ui, cx: &Ctx, agent: &AgentProfile) {
-    theme::section(ui, cx.t("agents.versions"), None, |ui| {
-        egui::Grid::new("agents_versions")
-            .num_columns(4)
-            .striped(true)
-            .spacing([24.0, 8.0])
-            .show(ui, |ui| {
-                for v in agent.versions.iter().rev() {
-                    ui.label(format!("v{}", v.version));
-                    ui.label(theme::muted(ui, short_date(&v.created_at)));
-                    ui.label(&v.actor);
-                    ui.label(tr(cx, format!("agents.change.{}", v.change.key())));
-                    ui.end_row();
-                }
-            });
-    });
-}
-
-// ---- Form ------------------------------------------------------------------
-
-fn form(state: &mut State, edit: Option<String>, ui: &mut egui::Ui, cx: &mut Ctx) {
-    let title = owned(
-        cx,
-        if edit.is_some() {
-            "agents.edit_title"
-        } else {
-            "agents.new"
-        },
-    );
-    let subtitle = edit.is_some().then(|| owned(cx, "agents.versions_note"));
-    let (save_label, cancel_label) = (owned(cx, "common.save"), owned(cx, "common.cancel"));
-    let (mut save, mut cancel) = (false, false);
-    let cx_ref: &Ctx = cx;
-    let f = &mut state.form;
-    theme::page(
-        ui,
-        theme::PAGE_FORM,
-        &title,
-        subtitle.as_deref(),
-        |ui| {
-            // Laid out right to left: the primary action first, so it reads Cancel, Save.
-            save = ui.add(theme::primary_button(ui, save_label)).clicked();
-            cancel = ui.add(theme::secondary_button(cancel_label)).clicked();
-        },
-        |ui| {
-            let providers = load(ui, cx_ref, cx_ref.ws.store.providers()).unwrap_or_default();
-            let tools = load(ui, cx_ref, cx_ref.ws.store.tool_policy())
-                .map(|p| p.tools)
-                .unwrap_or_default();
-            form_sections(ui, cx_ref, f, &providers, &tools);
-        },
-    );
-    if save {
-        let input = state.form.to_input();
-        let result = match &edit {
-            Some(id) => cx.ws.store.update_agent(id, input),
-            None => cx.ws.store.create_agent(input),
-        };
-        if let Some(agent) = cx.handle(result) {
-            cx.ok("common.saved");
-            state.view = View::Detail(agent.id);
-        }
-    } else if cancel {
-        state.view = edit.map_or(View::List, View::Detail);
-    }
-}
-
-/// The editable sections, in the arrangement and with the titles of `detail_sections`.
-fn form_sections(
-    ui: &mut egui::Ui,
-    cx: &Ctx,
-    f: &mut Form,
-    providers: &[Provider],
-    tools: &[Tool],
-) {
-    theme::split(ui, SPLIT_WIDTH, |ui, column| {
-        if column == 0 {
-            identity_form(ui, cx, f);
-            model_form(ui, cx, f, providers);
-        } else {
-            permissions_section(ui, cx, f, tools);
-            limits_form(ui, cx, f);
-        }
-    });
-    instructions_form(ui, cx, f);
-    schema_form(ui, cx, f);
-}
-
-fn identity_form(ui: &mut egui::Ui, cx: &Ctx, f: &mut Form) {
-    theme::section(ui, cx.t("agents.identity"), None, |ui| {
-        widgets::text_field(ui, cx.t("agents.name"), &mut f.name);
-        let mut roles: Vec<(usize, String)> = STANDARD_ROLES
-            .iter()
-            .enumerate()
-            .map(|(i, r)| (i, tr(cx, format!("agents.role.{r}"))))
-            .collect();
-        roles.push((STANDARD_ROLES.len(), cx.t("agents.role_custom").to_owned()));
-        let roles: Vec<(usize, &str)> = roles.iter().map(|(i, s)| (*i, s.as_str())).collect();
-        widgets::select(ui, cx.t("agents.role"), "agents_role", &mut f.role, &roles);
-        if f.role == STANDARD_ROLES.len() {
-            widgets::text_field(ui, cx.t("agents.role_custom_name"), &mut f.custom_role);
-        }
-        widgets::text_area(ui, cx.t("agents.description"), &mut f.description, 2);
-    });
-}
-
-fn model_form(ui: &mut egui::Ui, cx: &Ctx, f: &mut Form, providers: &[Provider]) {
-    theme::section(ui, cx.t("agents.model_policy"), None, |ui| {
-        let name = ui.label(cx.t("agents.provider"));
-        let options: Vec<(String, String)> = providers
-            .iter()
-            .map(|p| (p.id.clone(), p.name.clone()))
-            .collect();
-        widgets::pick_id(
-            ui,
-            "agents_provider",
-            &mut f.provider,
-            &options,
-            cx.t("common.none"),
-        )
-        .labelled_by(name.id);
-        widgets::text_field(ui, cx.t("agents.model"), &mut f.model);
-        let suggestions = providers::models_for(&f.provider);
-        if !suggestions.is_empty() {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(theme::muted(ui, cx.t("agents.suggestions")));
-                for m in suggestions {
-                    if ui.small_button(m.name).clicked() {
-                        f.model = m.name.to_owned();
-                    }
-                }
-            });
-        }
-        widgets::lines_field(ui, cx.t("agents.fallbacks"), &mut f.fallbacks);
-    });
-}
-
-fn instructions_form(ui: &mut egui::Ui, cx: &Ctx, f: &mut Form) {
-    theme::section(ui, cx.t("agents.instructions"), None, |ui| {
-        widgets::text_field(ui, cx.t("agents.preset"), &mut f.preset);
-        ui.label(theme::muted(ui, cx.t("agents.preset_hint")).small());
-        widgets::text_area(
-            ui,
-            cx.t("agents.custom_instructions"),
-            &mut f.instructions,
-            14,
-        );
-    });
-}
-
-fn limits_form(ui: &mut egui::Ui, cx: &Ctx, f: &mut Form) {
-    theme::section(ui, cx.t("agents.limits"), None, |ui| {
-        let limits = &mut f.limits;
-        egui::Grid::new("agents_limits_form")
-            .num_columns(2)
-            .spacing([16.0, 8.0])
-            .show(ui, |ui| {
-                widgets::int_field(
-                    ui,
-                    cx.t("agents.max_turns"),
-                    &mut limits.max_turns,
-                    1..=1_000_000,
-                );
-                ui.end_row();
-                widgets::int_field(
-                    ui,
-                    cx.t("agents.max_runtime"),
-                    &mut limits.max_runtime_seconds,
-                    1..=1_000_000,
-                );
-                ui.end_row();
-                widgets::int_field(
-                    ui,
-                    cx.t("agents.max_tool_calls"),
-                    &mut limits.max_tool_calls,
-                    1..=1_000_000,
-                );
-                ui.end_row();
-                widgets::int_field(
-                    ui,
-                    cx.t("agents.max_instances"),
-                    &mut limits.max_instances,
-                    1..=1_000_000,
-                );
-                ui.end_row();
-            });
-    });
-}
-
-fn schema_form(ui: &mut egui::Ui, cx: &Ctx, f: &mut Form) {
-    theme::section(ui, cx.t("agents.output_schema"), None, |ui| {
-        widgets::text_area(ui, cx.t("agents.schema"), &mut f.schema, 8);
-    });
-}
-
-/// The names of the tools the profile lists, a disabled one marked, or "None".
-fn tool_names(cx: &Ctx, perms: &AgentPermissions, tools: &[Tool]) -> String {
+fn tool_names(locale: Locale, perms: &AgentPermissions, tools: &[Tool]) -> String {
     let names: Vec<String> = tools
         .iter()
         .filter(|t| perms.tools.contains(&t.id))
@@ -812,79 +229,1383 @@ fn tool_names(cx: &Ctx, perms: &AgentPermissions, tools: &[Tool]) -> String {
             if t.enabled {
                 t.name.clone()
             } else {
-                format!("{} ({})", t.name, cx.t("agents.tool_disabled"))
+                format!("{} ({})", t.name, locale.text("agents.tool_disabled"))
             }
         })
         .collect();
-    or_none(cx, &names.join(", "))
+    or_none(locale, &names.join(", "))
 }
 
-fn permissions_section(ui: &mut egui::Ui, cx: &Ctx, f: &mut Form, tools: &[Tool]) {
-    theme::section(ui, cx.t("agents.permissions"), None, |ui| {
-        let p = &mut f.permissions;
-        egui::Grid::new("agents_switches")
-            .num_columns(2)
-            .spacing([24.0, 10.0])
-            .show(ui, |ui| {
-                theme::switch(ui, cx.t("agents.fs_read"), &mut p.filesystem.read);
-                theme::switch(ui, cx.t("agents.fs_write"), &mut p.filesystem.write);
-                ui.end_row();
-                theme::switch(ui, cx.t("agents.fs_delete"), &mut p.filesystem.delete);
-                theme::switch(ui, cx.t("agents.shell_run"), &mut p.shell_execute);
-                ui.end_row();
-                theme::switch(ui, cx.t("agents.git_read"), &mut p.git.read);
-                theme::switch(ui, cx.t("agents.git_commit"), &mut p.git.commit);
-                ui.end_row();
-                theme::switch(ui, cx.t("agents.git_push"), &mut p.git.push);
-                theme::switch(ui, cx.t("agents.can_ask"), &mut p.can_ask);
-                ui.end_row();
-            });
-        ui.add_space(4.0);
-        widgets::tool_picker(ui, cx, tools, &mut f.permissions.tools);
-        widgets::lines_field(ui, cx.t("agents.paths_hint"), &mut f.paths);
-        let modes: Vec<(NetworkMode, String)> = NetworkMode::ALL
-            .iter()
-            .map(|m| (*m, tr(cx, format!("network.{}", m.key()))))
-            .collect();
-        let modes: Vec<(NetworkMode, &str)> = modes.iter().map(|(m, s)| (*m, s.as_str())).collect();
-        widgets::select(
-            ui,
-            cx.t("agents.network"),
-            "agents_net",
-            &mut f.permissions.network,
-            &modes,
-        );
-        let secrets: Vec<(SecretsMode, String)> = SecretsMode::ALL
-            .iter()
-            .map(|m| (*m, tr(cx, format!("agents.secrets.{}", m.key()))))
-            .collect();
-        let secrets: Vec<(SecretsMode, &str)> =
-            secrets.iter().map(|(m, s)| (*m, s.as_str())).collect();
-        widgets::select(
-            ui,
-            cx.t("agents.secrets"),
-            "agents_sec",
-            &mut f.permissions.secrets,
-            &secrets,
-        );
-        if read_only_conflict(&f.to_input()) {
-            ui.add_space(4.0);
-            theme::notice(ui, Tone::Warning, cx.t("agents.read_only_warning"));
+fn enabled_badge(locale: Locale, enabled: bool, cx: &App) -> Div {
+    let (tone, key) = if enabled {
+        (Tone::Success, "common.enabled")
+    } else {
+        (Tone::Neutral, "common.disabled")
+    };
+    theme::badge(tone, locale.text(key).to_owned(), cx)
+}
+
+fn two_columns(wide: bool, left: impl IntoElement, right: impl IntoElement) -> Div {
+    if wide {
+        h_flex()
+            .w_full()
+            .items_start()
+            .gap(px(theme::SECTION_GAP))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(theme::SECTION_GAP))
+                    .child(left),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(theme::SECTION_GAP))
+                    .child(right),
+            )
+    } else {
+        v_flex()
+            .w_full()
+            .gap(px(theme::SECTION_GAP))
+            .child(left)
+            .child(right)
+    }
+}
+
+pub fn render(
+    app: &mut SaioApp,
+    index: usize,
+    window: &mut Window,
+    cx: &mut Context<SaioApp>,
+) -> AnyElement {
+    let view = match &app.projects[index].screens.agents.view {
+        View::List => return render_list(app, index, window, cx),
+        View::Detail(id) => Some(id.clone()),
+        View::Form(edit) => return render_form(app, index, edit.clone(), window, cx),
+    };
+    render_detail(app, index, &view.unwrap(), window, cx)
+}
+
+// ---- List ------------------------------------------------------------------
+
+fn render_list(
+    app: &mut SaioApp,
+    index: usize,
+    window: &mut Window,
+    cx: &mut Context<SaioApp>,
+) -> AnyElement {
+    let locale = app.locale;
+    let s = theme::surfaces(cx);
+    let root = app.projects[index].root.clone();
+    let Mode::Project(ws) = &app.projects[index].mode else {
+        return div().into_any_element();
+    };
+    let agents_res = ws.store.agents();
+    let providers_res = ws.store.providers();
+    let providers_for_new = providers_res.as_ref().ok().cloned().unwrap_or_default();
+
+    let r_new = root.clone();
+    let action_btn = Button::new("agents-new")
+        .primary()
+        .small()
+        .icon(theme::icon::PLUS)
+        .label(locale.text("agents.new").to_owned())
+        .on_click(cx.listener(move |app, _, _, cx| {
+            if let Some(i) = app.entry_index(&r_new) {
+                app.projects[i].screens.agents.open_new(&providers_for_new);
+                cx.notify();
+            }
+        }))
+        .into_any_element();
+
+    let body: AnyElement = match agents_res {
+        Err(e) => theme::notice(Tone::Danger, error_text(locale, &e), cx).into_any_element(),
+        Ok(agents) => {
+            let providers = providers_res.unwrap_or_default();
+            if agents.is_empty() {
+                theme::empty_state(
+                    theme::icon::ROBOT,
+                    locale.text("settings.agents").to_owned(),
+                    locale.text("agents.empty").to_owned(),
+                    None,
+                    cx,
+                )
+                .into_any_element()
+            } else {
+                let avail: f32 = window.viewport_size().width.into();
+                let cols = theme::grid_columns((avail - 320.0).max(320.0), 320.0, 14.0);
+                let mut rows = v_flex().w_full().gap(px(14.0));
+                for chunk in agents.chunks(cols) {
+                    let mut row = h_flex().w_full().items_stretch().gap(px(14.0));
+                    for agent in chunk {
+                        let aid = agent.id.clone();
+                        let r_open = root.clone();
+                        let meta = format!(
+                            "{} · {} / {} · v{}",
+                            role_label(locale, &agent.role),
+                            provider_name(&providers, &agent.model_policy.provider),
+                            agent.model_policy.model,
+                            agent.version
+                        );
+                        row = row.child(
+                            v_flex()
+                                .id(SharedString::from(format!("agent-card-{}", agent.id)))
+                                .flex_1()
+                                .min_w_0()
+                                .p(px(16.0))
+                                .rounded(px(theme::CARD_RADIUS))
+                                .bg(s.surface)
+                                .border_1()
+                                .border_color(s.border)
+                                .hover(|st| st.bg(s.elevated).border_color(s.border_strong))
+                                .cursor_pointer()
+                                .gap(px(8.0))
+                                .on_click(cx.listener(move |app, _, _, cx| {
+                                    if let Some(i) = app.entry_index(&r_open) {
+                                        app.projects[i].screens.agents.view =
+                                            View::Detail(aid.clone());
+                                        cx.notify();
+                                    }
+                                }))
+                                .child(
+                                    h_flex()
+                                        .w_full()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap(px(8.0))
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .text_size(px(15.0))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(s.text)
+                                                .truncate()
+                                                .child(agent.name.clone()),
+                                        )
+                                        .child(enabled_badge(locale, agent.enabled, cx)),
+                                )
+                                .child(div().text_xs().text_color(s.muted).truncate().child(meta))
+                                .when(!agent.description.is_empty(), |card| {
+                                    card.child(
+                                        div()
+                                            .text_sm()
+                                            .text_color(s.secondary)
+                                            .truncate()
+                                            .child(agent.description.clone()),
+                                    )
+                                }),
+                        );
+                    }
+                    for _ in chunk.len()..cols {
+                        row = row.child(div().flex_1());
+                    }
+                    rows = rows.child(row);
+                }
+                rows.into_any_element()
+            }
         }
+    };
+
+    theme::page(
+        locale.text("settings.agents").to_owned(),
+        None,
+        Some(action_btn),
+        body,
+        cx,
+    )
+    .into_any_element()
+}
+
+// ---- Detail ----------------------------------------------------------------
+
+fn render_detail(
+    app: &mut SaioApp,
+    index: usize,
+    id: &str,
+    window: &mut Window,
+    cx: &mut Context<SaioApp>,
+) -> AnyElement {
+    let locale = app.locale;
+    let s = theme::surfaces(cx);
+    let root = app.projects[index].root.clone();
+    let Mode::Project(ws) = &app.projects[index].mode else {
+        return div().into_any_element();
+    };
+
+    let agent = match ws.store.agent(id) {
+        Ok(agent) => agent,
+        Err(e) => {
+            let r_back = root.clone();
+            return theme::page(
+                locale.text("settings.agents").to_owned(),
+                None,
+                None,
+                v_flex()
+                    .w_full()
+                    .gap(px(12.0))
+                    .child(
+                        Button::new("agent-missing-back")
+                            .ghost()
+                            .small()
+                            .icon(theme::icon::ARROW_LEFT)
+                            .label(locale.text("common.back").to_owned())
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                if let Some(i) = app.entry_index(&r_back) {
+                                    app.projects[i].screens.agents.view = View::List;
+                                    cx.notify();
+                                }
+                            })),
+                    )
+                    .child(theme::notice(Tone::Danger, error_text(locale, &e), cx)),
+                cx,
+            )
+            .into_any_element();
+        }
+    };
+
+    let providers = ws.store.providers().unwrap_or_default();
+    let tools = ws.store.tool_policy().map(|p| p.tools).unwrap_or_default();
+
+    let subtitle = format!(
+        "{} · v{} · {}",
+        role_label(locale, &agent.role),
+        agent.version,
+        locale.format(
+            "agents.updated",
+            &[("date", &short_date(&agent.updated_at))]
+        )
+    );
+
+    let r_back = root.clone();
+    let r_toggle = root.clone();
+    let r_dup = root.clone();
+    let r_edit = root.clone();
+    let agent_toggle_id = agent.id.clone();
+    let next_enabled = !agent.enabled;
+    let agent_for_dup = agent.clone();
+    let agent_for_edit = agent.clone();
+
+    let actions = h_flex()
+        .items_center()
+        .gap(px(8.0))
+        .child(
+            Button::new("agent-toggle")
+                .secondary()
+                .small()
+                .label(
+                    locale
+                        .text(if agent.enabled {
+                            "agents.disable"
+                        } else {
+                            "agents.enable"
+                        })
+                        .to_owned(),
+                )
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    let Some(i) = app.entry_index(&r_toggle) else {
+                        return;
+                    };
+                    let ProjectEntry {
+                        mode: Mode::Project(ws),
+                        ..
+                    } = &app.projects[i]
+                    else {
+                        return;
+                    };
+                    match ws.store.set_agent_enabled(&agent_toggle_id, next_enabled) {
+                        Ok(_) => app
+                            .toasts
+                            .push(app.locale.text("common.saved"), Tone::Success),
+                        Err(err) => app.toasts.push(error_text(app.locale, &err), Tone::Danger),
+                    }
+                    cx.notify();
+                })),
+        )
+        .child(
+            Button::new("agent-duplicate")
+                .secondary()
+                .small()
+                .icon(theme::icon::COPY)
+                .label(locale.text("agents.duplicate").to_owned())
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    if let Some(i) = app.entry_index(&r_dup) {
+                        let mut input = AgentInput::from_profile(&agent_for_dup);
+                        input.name = copy_name(app.locale, &agent_for_dup.name);
+                        app.projects[i].screens.agents.form = Form::from_input(&input);
+                        app.projects[i].screens.agents.view = View::Form(None);
+                        app.projects[i].screens.agents.inputs = None;
+                        cx.notify();
+                    }
+                })),
+        )
+        .child(
+            Button::new("agent-edit")
+                .primary()
+                .small()
+                .label(locale.text("common.edit").to_owned())
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    if let Some(i) = app.entry_index(&r_edit) {
+                        app.projects[i].screens.agents.form =
+                            Form::from_input(&AgentInput::from_profile(&agent_for_edit));
+                        app.projects[i].screens.agents.view =
+                            View::Form(Some(agent_for_edit.id.clone()));
+                        app.projects[i].screens.agents.inputs = None;
+                        cx.notify();
+                    }
+                })),
+        )
+        .into_any_element();
+
+    let viewport_w: f32 = window.viewport_size().width.into();
+    let wide = viewport_w >= SPLIT_WIDTH;
+    let none = locale.text("common.none");
+    let perms = &agent.permissions;
+    let fs = &perms.filesystem;
+
+    let identity_card = theme::section(
+        locale.text("agents.identity").to_owned(),
+        None,
+        theme::kv_grid(
+            &[
+                (locale.text("agents.name"), agent.name.clone()),
+                (locale.text("agents.role"), role_label(locale, &agent.role)),
+                (
+                    locale.text("agents.description"),
+                    or_none(locale, &agent.description),
+                ),
+            ],
+            cx,
+        ),
+        cx,
+    );
+
+    let model_card = theme::section(
+        locale.text("agents.model_policy").to_owned(),
+        None,
+        theme::kv_grid(
+            &[
+                (
+                    locale.text("agents.provider"),
+                    provider_name(&providers, &agent.model_policy.provider),
+                ),
+                (
+                    locale.text("agents.model"),
+                    agent.model_policy.model.clone(),
+                ),
+                (
+                    locale.text("agents.fallbacks"),
+                    or_none(locale, &agent.model_policy.fallbacks.join(", ")),
+                ),
+            ],
+            cx,
+        ),
+        cx,
+    );
+
+    let perms_card = theme::section(
+        locale.text("agents.permissions").to_owned(),
+        None,
+        theme::kv_grid(
+            &[
+                (
+                    locale.text("agents.filesystem"),
+                    granted(
+                        &[
+                            (fs.read, locale.text("agents.read")),
+                            (fs.write, locale.text("agents.write")),
+                            (fs.delete, locale.text("agents.delete")),
+                        ],
+                        none,
+                    ),
+                ),
+                (
+                    locale.text("agents.paths"),
+                    or_none(locale, &fs.allowed_paths.join(", ")),
+                ),
+                (
+                    locale.text("agents.shell"),
+                    locale
+                        .text(if perms.shell_execute {
+                            "agents.allowed"
+                        } else {
+                            "agents.denied"
+                        })
+                        .to_owned(),
+                ),
+                (
+                    locale.text("agents.tools"),
+                    tool_names(locale, perms, &tools),
+                ),
+                (
+                    locale.text("agents.git"),
+                    granted(
+                        &[
+                            (perms.git.read, locale.text("agents.read")),
+                            (perms.git.commit, locale.text("agents.commit")),
+                            (perms.git.push, locale.text("agents.push")),
+                        ],
+                        none,
+                    ),
+                ),
+                (
+                    locale.text("agents.network"),
+                    locale
+                        .text(&format!("network.{}", perms.network.key()))
+                        .to_owned(),
+                ),
+                (
+                    locale.text("agents.secrets"),
+                    locale
+                        .text(&format!("agents.secrets.{}", perms.secrets.key()))
+                        .to_owned(),
+                ),
+                (
+                    locale.text("agents.can_ask"),
+                    locale
+                        .text(if perms.can_ask {
+                            "agents.allowed"
+                        } else {
+                            "agents.denied"
+                        })
+                        .to_owned(),
+                ),
+            ],
+            cx,
+        ),
+        cx,
+    );
+
+    let seconds = agent.limits.max_runtime_seconds.to_string();
+    let limits_card = theme::section(
+        locale.text("agents.limits").to_owned(),
+        None,
+        theme::kv_grid(
+            &[
+                (
+                    locale.text("agents.max_turns"),
+                    agent.limits.max_turns.to_string(),
+                ),
+                (
+                    locale.text("agents.max_runtime"),
+                    locale.format("agents.seconds", &[("count", &seconds)]),
+                ),
+                (
+                    locale.text("agents.max_tool_calls"),
+                    agent.limits.max_tool_calls.to_string(),
+                ),
+                (
+                    locale.text("agents.max_instances"),
+                    agent.limits.max_instances.to_string(),
+                ),
+            ],
+            cx,
+        ),
+        cx,
+    );
+
+    let instructions_card = theme::section(
+        locale.text("agents.instructions").to_owned(),
+        None,
+        v_flex()
+            .w_full()
+            .gap(px(10.0))
+            .child(theme::kv_grid(
+                &[(
+                    locale.text("agents.preset"),
+                    agent.instructions.preset.clone(),
+                )],
+                cx,
+            ))
+            .child(
+                v_flex()
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(s.muted)
+                            .child(locale.text("agents.custom_instructions").to_owned()),
+                    )
+                    .child(
+                        div()
+                            .p(px(10.0))
+                            .rounded(px(6.0))
+                            .bg(s.elevated)
+                            .text_sm()
+                            .text_color(s.text)
+                            .child(or_none(
+                                locale,
+                                agent.instructions.custom.as_deref().unwrap_or_default(),
+                            )),
+                    ),
+            ),
+        cx,
+    );
+
+    let schema_card = theme::section(
+        locale.text("agents.output_schema").to_owned(),
+        None,
+        div()
+            .p(px(10.0))
+            .rounded(px(6.0))
+            .bg(s.elevated)
+            .font_family(cx.theme().mono_font_family.clone())
+            .text_xs()
+            .text_color(s.secondary)
+            .child(or_none(locale, &agent.output_schema)),
+        cx,
+    );
+
+    let versions_card = theme::section(
+        locale.text("agents.versions").to_owned(),
+        None,
+        v_flex()
+            .w_full()
+            .gap(px(4.0))
+            .children(agent.versions.iter().rev().enumerate().map(|(i, v)| {
+                h_flex()
+                    .w_full()
+                    .px(px(8.0))
+                    .py(px(6.0))
+                    .rounded(px(5.0))
+                    .bg(if i % 2 == 0 {
+                        s.elevated
+                    } else {
+                        hsla(0.0, 0.0, 0.0, 0.0)
+                    })
+                    .items_center()
+                    .gap(px(14.0))
+                    .child(theme::mono_chip(format!("v{}", v.version), cx))
+                    .child(
+                        div()
+                            .w(px(120.0))
+                            .text_xs()
+                            .text_color(s.muted)
+                            .child(short_date(&v.created_at)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_xs()
+                            .text_color(s.secondary)
+                            .truncate()
+                            .child(v.actor.clone()),
+                    )
+                    .child(
+                        div().text_xs().text_color(s.text).child(
+                            locale
+                                .text(&format!("agents.change.{}", v.change.key()))
+                                .to_owned(),
+                        ),
+                    )
+            })),
+        cx,
+    );
+
+    let body = v_flex()
+        .w_full()
+        .gap(px(theme::SECTION_GAP))
+        .child(
+            h_flex()
+                .items_center()
+                .gap(px(10.0))
+                .child(
+                    Button::new("agent-detail-back")
+                        .ghost()
+                        .small()
+                        .icon(theme::icon::ARROW_LEFT)
+                        .label(locale.text("common.back").to_owned())
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            if let Some(i) = app.entry_index(&r_back) {
+                                app.projects[i].screens.agents.view = View::List;
+                                cx.notify();
+                            }
+                        })),
+                )
+                .child(enabled_badge(locale, agent.enabled, cx)),
+        )
+        .child(two_columns(
+            wide,
+            v_flex()
+                .w_full()
+                .gap(px(theme::SECTION_GAP))
+                .child(identity_card)
+                .child(model_card),
+            v_flex()
+                .w_full()
+                .gap(px(theme::SECTION_GAP))
+                .child(perms_card)
+                .child(limits_card),
+        ))
+        .child(instructions_card)
+        .child(two_columns(wide, schema_card, versions_card));
+
+    theme::page(
+        agent.name.clone(),
+        Some(subtitle.into()),
+        Some(actions),
+        body,
+        cx,
+    )
+    .into_any_element()
+}
+
+// ---- Form ------------------------------------------------------------------
+
+fn ensure_form_inputs(
+    app: &mut SaioApp,
+    index: usize,
+    window: &mut Window,
+    cx: &mut Context<SaioApp>,
+) {
+    if app.projects[index].screens.agents.inputs.is_some() {
+        return;
+    }
+    let root = app.projects[index].root.clone();
+    let f = &app.projects[index].screens.agents.form;
+
+    let name = cx.new(|cx| InputState::new(window, cx).default_value(f.name.clone()));
+    let custom_role = cx.new(|cx| InputState::new(window, cx).default_value(f.custom_role.clone()));
+    let description =
+        cx.new(|cx| TextareaState::new(window, cx).default_value(f.description.clone()));
+    let model = cx.new(|cx| InputState::new(window, cx).default_value(f.model.clone()));
+    let fallbacks = cx.new(|cx| TextareaState::new(window, cx).default_value(f.fallbacks.clone()));
+    let preset = cx.new(|cx| InputState::new(window, cx).default_value(f.preset.clone()));
+    let instructions =
+        cx.new(|cx| TextareaState::new(window, cx).default_value(f.instructions.clone()));
+    let paths = cx.new(|cx| TextareaState::new(window, cx).default_value(f.paths.clone()));
+    let max_turns =
+        cx.new(|cx| InputState::new(window, cx).default_value(f.limits.max_turns.to_string()));
+    let max_runtime = cx.new(|cx| {
+        InputState::new(window, cx).default_value(f.limits.max_runtime_seconds.to_string())
     });
+    let max_tool_calls =
+        cx.new(|cx| InputState::new(window, cx).default_value(f.limits.max_tool_calls.to_string()));
+    let max_instances =
+        cx.new(|cx| InputState::new(window, cx).default_value(f.limits.max_instances.to_string()));
+    let schema = cx.new(|cx| TextareaState::new(window, cx).default_value(f.schema.clone()));
+
+    let mut subs = Vec::new();
+    macro_rules! bind_str {
+        ($inp:expr, $field:ident) => {{
+            let r = root.clone();
+            subs.push(
+                cx.subscribe_in(&$inp, window, move |app, inp, ev: &InputEvent, _, cx| {
+                    if matches!(ev, InputEvent::Change)
+                        && let Some(i) = app.entry_index(&r)
+                    {
+                        app.projects[i].screens.agents.form.$field =
+                            inp.read(cx).value().to_string();
+                        cx.notify();
+                    }
+                }),
+            );
+        }};
+    }
+    bind_str!(name, name);
+    bind_str!(custom_role, custom_role);
+    bind_str!(description, description);
+    bind_str!(model, model);
+    bind_str!(fallbacks, fallbacks);
+    bind_str!(preset, preset);
+    bind_str!(instructions, instructions);
+    bind_str!(paths, paths);
+    bind_str!(schema, schema);
+
+    macro_rules! bind_lim {
+        ($inp:expr, $field:ident, $step:expr) => {{
+            let r = root.clone();
+            subs.push(cx.subscribe_in(
+                &$inp,
+                window,
+                move |app, inp, ev: &InputEvent, window, cx| {
+                    let Some(i) = app.entry_index(&r) else {
+                        return;
+                    };
+                    match ev {
+                        InputEvent::Change => {
+                            if let Ok(v) = inp.read(cx).value().trim().parse::<u32>() {
+                                app.projects[i].screens.agents.form.limits.$field = v;
+                                cx.notify();
+                            }
+                        }
+                        InputEvent::Blur => {
+                            let raw = inp.read(cx).value().to_string();
+                            if let Ok(v) = raw.trim().parse::<u32>() {
+                                app.projects[i].screens.agents.form.limits.$field = v;
+                            } else {
+                                let canonical = app.projects[i]
+                                    .screens
+                                    .agents
+                                    .form
+                                    .limits
+                                    .$field
+                                    .to_string();
+                                inp.update(cx, |s, cx| s.set_value(canonical, window, cx));
+                            }
+                            cx.notify();
+                        }
+                        _ => {}
+                    }
+                },
+            ));
+            let r = root.clone();
+            subs.push(cx.subscribe_in(
+                &$inp,
+                window,
+                move |app, inp, ev: &NumberInputEvent, window, cx| {
+                    let NumberInputEvent::Step(action) = *ev;
+                    if let Some(i) = app.entry_index(&r) {
+                        let cur = app.projects[i].screens.agents.form.limits.$field;
+                        let next = widgets::step_u32(cur, action, $step, 1..=1_000_000);
+                        app.projects[i].screens.agents.form.limits.$field = next;
+                        inp.update(cx, |s, cx| s.set_value(next.to_string(), window, cx));
+                        cx.notify();
+                    }
+                },
+            ));
+        }};
+    }
+    bind_lim!(max_turns, max_turns, 5);
+    bind_lim!(max_runtime, max_runtime_seconds, 60);
+    bind_lim!(max_tool_calls, max_tool_calls, 10);
+    bind_lim!(max_instances, max_instances, 1);
+
+    app.projects[index].screens.agents.inputs = Some(FormInputs {
+        name,
+        custom_role,
+        description,
+        model,
+        fallbacks,
+        preset,
+        instructions,
+        paths,
+        max_turns,
+        max_runtime,
+        max_tool_calls,
+        max_instances,
+        schema,
+        _subs: subs,
+    });
+}
+
+fn render_form(
+    app: &mut SaioApp,
+    index: usize,
+    edit: Option<String>,
+    window: &mut Window,
+    cx: &mut Context<SaioApp>,
+) -> AnyElement {
+    let locale = app.locale;
+    let s = theme::surfaces(cx);
+    let root = app.projects[index].root.clone();
+
+    let (providers, tools) = {
+        let Mode::Project(ws) = &app.projects[index].mode else {
+            return div().into_any_element();
+        };
+        (
+            ws.store.providers().unwrap_or_default(),
+            ws.store.tool_policy().map(|p| p.tools).unwrap_or_default(),
+        )
+    };
+    widgets::prune_missing_tools(
+        &tools,
+        &mut app.projects[index].screens.agents.form.permissions.tools,
+    );
+    ensure_form_inputs(app, index, window, cx);
+
+    let Some(inputs) = &app.projects[index].screens.agents.inputs else {
+        return div().into_any_element();
+    };
+    let f = &app.projects[index].screens.agents.form;
+    let role_idx = f.role;
+    let current_provider = f.provider.clone();
+    let perms = f.permissions.clone();
+    let conflict = read_only_conflict(&f.to_input());
+
+    let title = locale
+        .text(if edit.is_some() {
+            "agents.edit_title"
+        } else {
+            "agents.new"
+        })
+        .to_owned();
+    let subtitle = edit
+        .is_some()
+        .then(|| locale.text("agents.versions_note").to_owned().into());
+
+    let r_cancel = root.clone();
+    let edit_cancel = edit.clone();
+    let r_save = root.clone();
+    let edit_save = edit;
+
+    let actions = h_flex()
+        .items_center()
+        .gap(px(8.0))
+        .child(
+            Button::new("agent-form-cancel")
+                .secondary()
+                .small()
+                .label(locale.text("common.cancel").to_owned())
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    if let Some(i) = app.entry_index(&r_cancel) {
+                        app.projects[i].screens.agents.view =
+                            edit_cancel.clone().map_or(View::List, View::Detail);
+                        app.projects[i].screens.agents.inputs = None;
+                        cx.notify();
+                    }
+                })),
+        )
+        .child(
+            Button::new("agent-form-save")
+                .primary()
+                .small()
+                .label(locale.text("common.save").to_owned())
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    let Some(i) = app.entry_index(&r_save) else {
+                        return;
+                    };
+                    let input = app.projects[i].screens.agents.form.to_input();
+                    let result = {
+                        let Mode::Project(ws) = &app.projects[i].mode else {
+                            return;
+                        };
+                        match &edit_save {
+                            Some(id) => ws.store.update_agent(id, input),
+                            None => ws.store.create_agent(input),
+                        }
+                    };
+                    match result {
+                        Ok(agent) => {
+                            app.toasts
+                                .push(app.locale.text("common.saved"), Tone::Success);
+                            app.projects[i].screens.agents.view = View::Detail(agent.id);
+                            app.projects[i].screens.agents.inputs = None;
+                        }
+                        Err(err) => app.toasts.push(error_text(app.locale, &err), Tone::Danger),
+                    }
+                    cx.notify();
+                })),
+        )
+        .into_any_element();
+
+    // Role dropdown.
+    let role_text = STANDARD_ROLES.get(role_idx).map_or_else(
+        || locale.text("agents.role_custom").to_owned(),
+        |r| locale.text(&format!("agents.role.{r}")).to_owned(),
+    );
+    let app_h1 = cx.entity().clone();
+    let r_role = root.clone();
+    let role_select = Button::new("agent-role-select")
+        .secondary()
+        .small()
+        .label(role_text)
+        .dropdown_caret(true)
+        .dropdown_menu(move |mut menu, _, _| {
+            for (idx, r_name) in STANDARD_ROLES.iter().enumerate() {
+                let h = app_h1.clone();
+                let r = r_role.clone();
+                let label = locale.text(&format!("agents.role.{r_name}")).to_owned();
+                menu = menu.item(PopupMenuItem::new(label).checked(role_idx == idx).on_click(
+                    move |_, _, cx| {
+                        h.update(cx, |app, cx| {
+                            if let Some(i) = app.entry_index(&r) {
+                                app.projects[i].screens.agents.form.role = idx;
+                                cx.notify();
+                            }
+                        });
+                    },
+                ));
+            }
+            let custom_idx = STANDARD_ROLES.len();
+            let h = app_h1.clone();
+            let r = r_role.clone();
+            menu = menu.item(
+                PopupMenuItem::new(locale.text("agents.role_custom").to_owned())
+                    .checked(role_idx == custom_idx)
+                    .on_click(move |_, _, cx| {
+                        h.update(cx, |app, cx| {
+                            if let Some(i) = app.entry_index(&r) {
+                                app.projects[i].screens.agents.form.role = custom_idx;
+                                cx.notify();
+                            }
+                        });
+                    }),
+            );
+            menu
+        });
+
+    let identity_section = theme::section(
+        locale.text("agents.identity").to_owned(),
+        None,
+        v_flex()
+            .w_full()
+            .gap(px(12.0))
+            .child(widgets::field(
+                locale.text("agents.name").to_owned(),
+                None,
+                Input::new(&inputs.name).small(),
+                cx,
+            ))
+            .child(widgets::field(
+                locale.text("agents.role").to_owned(),
+                None,
+                role_select,
+                cx,
+            ))
+            .when(role_idx == STANDARD_ROLES.len(), |col| {
+                col.child(widgets::field(
+                    locale.text("agents.role_custom_name").to_owned(),
+                    None,
+                    Input::new(&inputs.custom_role).small(),
+                    cx,
+                ))
+            })
+            .child(widgets::field(
+                locale.text("agents.description").to_owned(),
+                None,
+                Textarea::new(&inputs.description).h(px(64.0)),
+                cx,
+            )),
+        cx,
+    );
+
+    // Provider dropdown + suggestions.
+    let prov_label = if current_provider.is_empty() {
+        locale.text("common.none").to_owned()
+    } else {
+        provider_name(&providers, &current_provider)
+    };
+    let app_h2 = cx.entity().clone();
+    let r_prov = root.clone();
+    let prov_list = providers.clone();
+    let cur_prov = current_provider.clone();
+    let prov_select = Button::new("agent-provider-select")
+        .secondary()
+        .small()
+        .label(prov_label)
+        .dropdown_caret(true)
+        .dropdown_menu(move |mut menu, _, _| {
+            for p in &prov_list {
+                let h = app_h2.clone();
+                let r = r_prov.clone();
+                let pid = p.id.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(p.name.clone())
+                        .checked(cur_prov == p.id)
+                        .on_click(move |_, _, cx| {
+                            h.update(cx, |app, cx| {
+                                if let Some(i) = app.entry_index(&r) {
+                                    app.projects[i].screens.agents.form.provider = pid.clone();
+                                    cx.notify();
+                                }
+                            });
+                        }),
+                );
+            }
+            menu
+        });
+
+    let suggestions = providers::models_for(&current_provider);
+    let model_input_entity = inputs.model.clone();
+    let model_section = theme::section(
+        locale.text("agents.model_policy").to_owned(),
+        None,
+        v_flex()
+            .w_full()
+            .gap(px(12.0))
+            .child(widgets::field(
+                locale.text("agents.provider").to_owned(),
+                None,
+                prov_select,
+                cx,
+            ))
+            .child(widgets::field(
+                locale.text("agents.model").to_owned(),
+                None,
+                Input::new(&inputs.model).small(),
+                cx,
+            ))
+            .when(!suggestions.is_empty(), |col| {
+                let mut chips = h_flex()
+                    .w_full()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(s.muted)
+                            .child(locale.text("agents.suggestions").to_owned()),
+                    );
+                for (si, m) in suggestions.iter().enumerate() {
+                    let r_sug = root.clone();
+                    let name = m.name.to_owned();
+                    let mi = model_input_entity.clone();
+                    chips = chips.child(
+                        Button::new(("agent-model-sug", si))
+                            .secondary()
+                            .xsmall()
+                            .label(name.clone())
+                            .on_click(cx.listener(move |app, _, window, cx| {
+                                if let Some(i) = app.entry_index(&r_sug) {
+                                    app.projects[i].screens.agents.form.model = name.clone();
+                                    mi.update(cx, |st, cx| st.set_value(name.clone(), window, cx));
+                                    cx.notify();
+                                }
+                            })),
+                    );
+                }
+                col.child(chips)
+            })
+            .child(widgets::field(
+                locale.text("agents.fallbacks").to_owned(),
+                None,
+                Textarea::new(&inputs.fallbacks).h(px(74.0)),
+                cx,
+            )),
+        cx,
+    );
+
+    // Permissions section.
+    macro_rules! perm_switch {
+        ($id:expr, $key:expr, $val:expr, $set:expr) => {{
+            let r = root.clone();
+            widgets::toggle_switch(
+                $id,
+                locale.text($key).to_owned(),
+                $val,
+                false,
+                cx.listener(move |app, next: &bool, _, cx| {
+                    if let Some(i) = app.entry_index(&r) {
+                        ($set)(&mut app.projects[i].screens.agents.form.permissions, *next);
+                        cx.notify();
+                    }
+                }),
+            )
+        }};
+    }
+
+    let switches = v_flex()
+        .w_full()
+        .gap(px(8.0))
+        .child(
+            h_flex()
+                .w_full()
+                .gap(px(16.0))
+                .child(div().flex_1().child(perm_switch!(
+                    "perm-fs-read",
+                    "agents.fs_read",
+                    perms.filesystem.read,
+                    |p: &mut AgentPermissions, v| p.filesystem.read = v
+                )))
+                .child(div().flex_1().child(perm_switch!(
+                    "perm-fs-write",
+                    "agents.fs_write",
+                    perms.filesystem.write,
+                    |p: &mut AgentPermissions, v| p.filesystem.write = v
+                ))),
+        )
+        .child(
+            h_flex()
+                .w_full()
+                .gap(px(16.0))
+                .child(div().flex_1().child(perm_switch!(
+                    "perm-fs-del",
+                    "agents.fs_delete",
+                    perms.filesystem.delete,
+                    |p: &mut AgentPermissions, v| p.filesystem.delete = v
+                )))
+                .child(div().flex_1().child(perm_switch!(
+                    "perm-shell",
+                    "agents.shell_run",
+                    perms.shell_execute,
+                    |p: &mut AgentPermissions, v| p.shell_execute = v
+                ))),
+        )
+        .child(
+            h_flex()
+                .w_full()
+                .gap(px(16.0))
+                .child(div().flex_1().child(perm_switch!(
+                    "perm-git-read",
+                    "agents.git_read",
+                    perms.git.read,
+                    |p: &mut AgentPermissions, v| p.git.read = v
+                )))
+                .child(div().flex_1().child(perm_switch!(
+                    "perm-git-commit",
+                    "agents.git_commit",
+                    perms.git.commit,
+                    |p: &mut AgentPermissions, v| p.git.commit = v
+                ))),
+        )
+        .child(
+            h_flex()
+                .w_full()
+                .gap(px(16.0))
+                .child(div().flex_1().child(perm_switch!(
+                    "perm-git-push",
+                    "agents.git_push",
+                    perms.git.push,
+                    |p: &mut AgentPermissions, v| p.git.push = v
+                )))
+                .child(div().flex_1().child(perm_switch!(
+                    "perm-can-ask",
+                    "agents.can_ask",
+                    perms.can_ask,
+                    |p: &mut AgentPermissions, v| p.can_ask = v
+                ))),
+        );
+
+    let app_h3 = cx.entity().clone();
+    let r_tools = root.clone();
+    let tools_picker = widgets::tool_picker(
+        "agent-tool",
+        locale,
+        &tools,
+        &perms.tools,
+        move |tool_id, on, _, cx| {
+            app_h3.update(cx, |app, cx| {
+                if let Some(i) = app.entry_index(&r_tools) {
+                    let list = &mut app.projects[i].screens.agents.form.permissions.tools;
+                    if on {
+                        if !list.contains(&tool_id) {
+                            list.push(tool_id);
+                        }
+                    } else {
+                        list.retain(|id| id != &tool_id);
+                    }
+                    cx.notify();
+                }
+            });
+        },
+        cx,
+    );
+
+    let app_h4 = cx.entity().clone();
+    let r_net = root.clone();
+    let cur_net = perms.network;
+    let net_select = Button::new("agent-net-select")
+        .secondary()
+        .small()
+        .label(
+            locale
+                .text(&format!("network.{}", cur_net.key()))
+                .to_owned(),
+        )
+        .dropdown_caret(true)
+        .dropdown_menu(move |mut menu, _, _| {
+            for mode in NetworkMode::ALL {
+                let h = app_h4.clone();
+                let r = r_net.clone();
+                let label = locale.text(&format!("network.{}", mode.key())).to_owned();
+                menu = menu.item(PopupMenuItem::new(label).checked(cur_net == mode).on_click(
+                    move |_, _, cx| {
+                        h.update(cx, |app, cx| {
+                            if let Some(i) = app.entry_index(&r) {
+                                app.projects[i].screens.agents.form.permissions.network = mode;
+                                cx.notify();
+                            }
+                        });
+                    },
+                ));
+            }
+            menu
+        });
+
+    let app_h5 = cx.entity().clone();
+    let r_sec = root.clone();
+    let cur_sec = perms.secrets;
+    let sec_select = Button::new("agent-sec-select")
+        .secondary()
+        .small()
+        .label(
+            locale
+                .text(&format!("agents.secrets.{}", cur_sec.key()))
+                .to_owned(),
+        )
+        .dropdown_caret(true)
+        .dropdown_menu(move |mut menu, _, _| {
+            for mode in SecretsMode::ALL {
+                let h = app_h5.clone();
+                let r = r_sec.clone();
+                let label = locale
+                    .text(&format!("agents.secrets.{}", mode.key()))
+                    .to_owned();
+                menu = menu.item(PopupMenuItem::new(label).checked(cur_sec == mode).on_click(
+                    move |_, _, cx| {
+                        h.update(cx, |app, cx| {
+                            if let Some(i) = app.entry_index(&r) {
+                                app.projects[i].screens.agents.form.permissions.secrets = mode;
+                                cx.notify();
+                            }
+                        });
+                    },
+                ));
+            }
+            menu
+        });
+
+    let perms_section = theme::section(
+        locale.text("agents.permissions").to_owned(),
+        None,
+        v_flex()
+            .w_full()
+            .gap(px(12.0))
+            .child(switches)
+            .child(tools_picker)
+            .child(widgets::field(
+                locale.text("agents.paths_hint").to_owned(),
+                None,
+                Textarea::new(&inputs.paths).h(px(72.0)),
+                cx,
+            ))
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap(px(12.0))
+                    .child(widgets::field(
+                        locale.text("agents.network").to_owned(),
+                        None,
+                        net_select,
+                        cx,
+                    ))
+                    .child(widgets::field(
+                        locale.text("agents.secrets").to_owned(),
+                        None,
+                        sec_select,
+                        cx,
+                    )),
+            )
+            .when(conflict, |col| {
+                col.child(theme::notice(
+                    Tone::Warning,
+                    locale.text("agents.read_only_warning").to_owned(),
+                    cx,
+                ))
+            }),
+        cx,
+    );
+
+    let limits_section = theme::section(
+        locale.text("agents.limits").to_owned(),
+        None,
+        v_flex()
+            .w_full()
+            .gap(px(12.0))
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap(px(12.0))
+                    .child(widgets::field(
+                        locale.text("agents.max_turns").to_owned(),
+                        None,
+                        NumberInput::new(&inputs.max_turns).small(),
+                        cx,
+                    ))
+                    .child(widgets::field(
+                        locale.text("agents.max_runtime").to_owned(),
+                        None,
+                        NumberInput::new(&inputs.max_runtime).small(),
+                        cx,
+                    )),
+            )
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap(px(12.0))
+                    .child(widgets::field(
+                        locale.text("agents.max_tool_calls").to_owned(),
+                        None,
+                        NumberInput::new(&inputs.max_tool_calls).small(),
+                        cx,
+                    ))
+                    .child(widgets::field(
+                        locale.text("agents.max_instances").to_owned(),
+                        None,
+                        NumberInput::new(&inputs.max_instances).small(),
+                        cx,
+                    )),
+            ),
+        cx,
+    );
+
+    let instructions_section = theme::section(
+        locale.text("agents.instructions").to_owned(),
+        None,
+        v_flex()
+            .w_full()
+            .gap(px(12.0))
+            .child(widgets::field(
+                locale.text("agents.preset").to_owned(),
+                Some(locale.text("agents.preset_hint").to_owned().into()),
+                Input::new(&inputs.preset).small(),
+                cx,
+            ))
+            .child(widgets::field(
+                locale.text("agents.custom_instructions").to_owned(),
+                None,
+                Textarea::new(&inputs.instructions).h(px(220.0)),
+                cx,
+            )),
+        cx,
+    );
+
+    let schema_section = theme::section(
+        locale.text("agents.output_schema").to_owned(),
+        None,
+        widgets::field(
+            locale.text("agents.schema").to_owned(),
+            None,
+            div()
+                .w_full()
+                .font_family(cx.theme().mono_font_family.clone())
+                .child(Textarea::new(&inputs.schema).h(px(150.0))),
+            cx,
+        ),
+        cx,
+    );
+
+    let viewport_w: f32 = window.viewport_size().width.into();
+    let wide = viewport_w >= SPLIT_WIDTH;
+
+    let body = v_flex()
+        .w_full()
+        .gap(px(theme::SECTION_GAP))
+        .child(two_columns(
+            wide,
+            v_flex()
+                .w_full()
+                .gap(px(theme::SECTION_GAP))
+                .child(identity_section)
+                .child(model_section),
+            v_flex()
+                .w_full()
+                .gap(px(theme::SECTION_GAP))
+                .child(perms_section)
+                .child(limits_section),
+        ))
+        .child(instructions_section)
+        .child(schema_section);
+
+    theme::page(title, subtitle, Some(actions), body, cx).into_any_element()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::i18n::Locale;
     use crate::model::AgentChange;
     use crate::project::{
         self,
         tests::{Scratch, plain},
     };
     use crate::store::tests::agent_input;
-    use crate::ui::Toasts;
+    use core::prelude::v1::test;
 
     fn sample() -> AgentInput {
         let mut input = agent_input("Reviewer", "reviewer");
@@ -904,16 +1625,6 @@ mod tests {
 
     #[test]
     fn tool_names_mark_a_disabled_tool_and_say_none_for_no_tool() {
-        let ws_dir = Scratch::new("agents-tool-names");
-        let ws = project::create(&ws_dir.0, plain("Demo")).unwrap();
-        let mut toasts = Toasts::default();
-        let cx = Ctx {
-            ws: &ws,
-            locale: Locale::English,
-            toasts: &mut toasts,
-            root: std::path::Path::new(""),
-            runner: None,
-        };
         let tool = |id: &str, enabled| Tool {
             id: id.into(),
             name: id.to_uppercase(),
@@ -923,9 +1634,12 @@ mod tests {
         };
         let tools = [tool("a", true), tool("b", false), tool("c", true)];
         let mut permissions = AgentPermissions::read_only();
-        assert_eq!(tool_names(&cx, &permissions, &tools), "None");
+        assert_eq!(tool_names(Locale::English, &permissions, &tools), "None");
         permissions.tools = vec!["a".into(), "b".into(), "zz".into()];
-        assert_eq!(tool_names(&cx, &permissions, &tools), "A, B (disabled)");
+        assert_eq!(
+            tool_names(Locale::English, &permissions, &tools),
+            "A, B (disabled)"
+        );
     }
 
     #[test]
@@ -1018,16 +1732,8 @@ mod tests {
         let dir = Scratch::new("agents-dup");
         let ws = project::create(&dir.0, plain("Demo")).unwrap();
         let original = ws.store.create_agent(sample()).unwrap();
-        let mut toasts = Toasts::default();
-        let cx = Ctx {
-            ws: &ws,
-            locale: Locale::English,
-            toasts: &mut toasts,
-            root: std::path::Path::new(""),
-            runner: None,
-        };
         let mut input = AgentInput::from_profile(&original);
-        input.name = copy_name(&cx, &original.name);
+        input.name = copy_name(Locale::English, &original.name);
         assert_eq!(input.name, "Copy of Reviewer");
         let copy = ws
             .store
@@ -1036,148 +1742,5 @@ mod tests {
         assert_ne!(copy.id, original.id);
         assert_eq!(copy.version, 1);
         assert_eq!(ws.store.agents().unwrap().len(), 2);
-    }
-
-    #[test]
-    fn screen_renders_every_view_in_every_language() {
-        let dir = Scratch::new("agents-render");
-        let ws = project::create(&dir.0, plain("Demo")).unwrap();
-        let mut policy = ws.store.tool_policy().unwrap();
-        policy.tools = ["Tests", "Lint"]
-            .map(|name| Tool {
-                id: String::new(),
-                name: name.into(),
-                description: String::new(),
-                command: format!("cargo {}", name.to_lowercase()),
-                enabled: name == "Tests",
-            })
-            .to_vec();
-        let policy = ws.store.save_tool_policy(&policy).unwrap();
-        let mut input = sample();
-        input.permissions.tools = policy.tools.iter().map(|t| t.id.clone()).collect();
-        let agent = ws.store.create_agent(input).unwrap();
-        ws.store.set_agent_enabled(&agent.id, false).unwrap();
-        let ctx = egui::Context::default();
-        theme::install(&ctx);
-        let mut toasts = Toasts::default();
-        let mut state = State::default();
-        for locale in Locale::ALL {
-            let views = [
-                View::List,
-                View::Detail(agent.id.clone()),
-                View::Detail("missing".into()),
-                View::Form(None),
-                View::Form(Some(agent.id.clone())),
-            ];
-            for view in views {
-                state.view = view;
-                state.form = Form::from_input(&AgentInput::from_profile(&agent));
-                state.form.permissions.filesystem.write = true;
-                let mut cx = Ctx {
-                    ws: &ws,
-                    locale,
-                    toasts: &mut toasts,
-                    root: std::path::Path::new(""),
-                    runner: None,
-                };
-                // Wide enough for two columns, and narrow enough that they stack.
-                for width in [1200.0, 600.0] {
-                    for _ in 0..2 {
-                        let input = egui::RawInput {
-                            screen_rect: Some(egui::Rect::from_min_size(
-                                egui::Pos2::ZERO,
-                                egui::vec2(width, 800.0),
-                            )),
-                            ..Default::default()
-                        };
-                        let mut output = ctx.run_ui(input, |ui| show(&mut state, ui, &mut cx));
-                        output.textures_delta.clear();
-                    }
-                }
-            }
-        }
-        assert!(toasts.is_empty());
-    }
-
-    /// Every section card drawn into `shape`, at its final place.
-    fn cards(shape: &egui::epaint::Shape, out: &mut Vec<egui::Rect>) {
-        match shape {
-            egui::epaint::Shape::Rect(r)
-                if r.corner_radius == egui::CornerRadius::same(theme::CARD_RADIUS) =>
-            {
-                out.push(r.rect)
-            }
-            egui::epaint::Shape::Vec(shapes) => shapes.iter().for_each(|s| cards(s, out)),
-            _ => {}
-        }
-    }
-
-    #[test]
-    fn sections_stay_on_screen_and_apart_at_every_width() {
-        let dir = Scratch::new("agents-widths");
-        let ws = project::create(&dir.0, plain("Demo")).unwrap();
-        let mut policy = ws.store.tool_policy().unwrap();
-        policy.tools = ["Tests", "Lint"]
-            .map(|name| Tool {
-                id: String::new(),
-                name: name.into(),
-                description: String::new(),
-                command: format!("cargo {}", name.to_lowercase()),
-                enabled: true,
-            })
-            .to_vec();
-        let policy = ws.store.save_tool_policy(&policy).unwrap();
-        let mut input = sample();
-        input.permissions.tools = policy.tools.iter().map(|t| t.id.clone()).collect();
-        let agent = ws.store.create_agent(input).unwrap();
-        let ctx = egui::Context::default();
-        theme::install(&ctx);
-        let mut toasts = Toasts::default();
-        let mut state = State::default();
-        for locale in Locale::ALL {
-            for width in [500.0, 760.0, 900.0, 1000.0, 1100.0, 1400.0, 1800.0] {
-                for view in [
-                    View::Detail(agent.id.clone()),
-                    View::Form(Some(agent.id.clone())),
-                ] {
-                    state.view = view;
-                    state.form = Form::from_input(&AgentInput::from_profile(&agent));
-                    let mut cx = Ctx {
-                        ws: &ws,
-                        locale,
-                        toasts: &mut toasts,
-                        root: std::path::Path::new(""),
-                        runner: None,
-                    };
-                    let mut found = Vec::new();
-                    for _ in 0..2 {
-                        let input = egui::RawInput {
-                            screen_rect: Some(egui::Rect::from_min_size(
-                                egui::Pos2::ZERO,
-                                egui::vec2(width, 800.0),
-                            )),
-                            ..Default::default()
-                        };
-                        let mut output = ctx.run_ui(input, |ui| show(&mut state, ui, &mut cx));
-                        output.textures_delta.clear();
-                        found.clear();
-                        for clipped in &output.shapes {
-                            cards(&clipped.shape, &mut found);
-                        }
-                    }
-                    assert!(!found.is_empty(), "no sections at {width}");
-                    for (i, a) in found.iter().enumerate() {
-                        assert!(
-                            a.left() >= 0.0 && a.right() <= width,
-                            "{a:?} at {width} form={}",
-                            matches!(state.view, View::Form(_))
-                        );
-                        for b in &found[i + 1..] {
-                            assert!(!a.intersects(*b), "{a:?} overlaps {b:?} at {width}");
-                        }
-                    }
-                }
-            }
-        }
     }
 }

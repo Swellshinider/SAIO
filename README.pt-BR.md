@@ -15,7 +15,8 @@ em uma branch local.
 
 ### Requisitos
 
-[Rust](https://rustup.rs/) estável e uma plataforma com driver gráfico compatível com o wgpu.
+[Rust](https://rustup.rs/) estável (compatível com `rust-version` em `Cargo.toml`) e uma plataforma
+com suporte gráfico de GPU (DirectX no Windows, Metal no macOS, Vulkan no Linux).
 Para executar fluxos de trabalho, você também precisa do `git` no seu PATH, do
 cliente `claude` ou `codex` autenticado e do `gh` para abrir pull requests.
 
@@ -35,24 +36,23 @@ Consulte o [guia de desenvolvimento local](docs/development.md) para executá-lo
 
 Execute `cargo uninstall saio`. Os dados de um projeto ficam na pasta `.saio/` dele. Exclua essa
 pasta para removê-los. O SAIO também mantém um pequeno arquivo por usuário com seus projetos
-recentes, a lista de projetos abertos e a seleção, o idioma e o layout da barra lateral.
+recentes, o idioma, o tema e o layout da barra lateral, além da lista de projetos abertos e da
+seleção.
 
 ## Uso
 
-Execute `saio` para restaurar a última lista de projetos e a seleção. Se a lista estiver vazia,
-use **Adicionar projeto**. Execute `saio <path>` para abrir apenas a pasta indicada. Ao abrir uma
-pasta nova, o SAIO pergunta se deve criar o projeto e pode copiar configurações escolhidas de
-um projeto que você abriu antes.
+Execute `saio` para restaurar a última lista de projetos e a seleção, ou `saio <path>` para abrir
+apenas a pasta indicada. Use **Adicionar projeto** na barra lateral para escolher pastas pelo
+seletor nativo e abri-las na mesma janela, ou pressione `Ctrl+K` (`Cmd+K` no macOS) para abrir a
+Paleta de Comandos para navegação rápida, troca de projetos e ações. Para um projeto novo, a
+configuração inicial pode copiar opções selecionadas de um projeto que você abriu antes.
 
-Use a barra lateral para alternar entre os projetos da janela enquanto as execuções continuam.
-Se outra janela estiver usando um projeto, você pode tentar abri-lo novamente ou removê-lo da
-lista. O SAIO pede confirmação antes de fechar um projeto ou uma janela com execução ativa.
-Os dados de cada projeto ficam em `<project>/.saio/`, que o Git ignora.
-
-Você gerencia as tarefas em um quadro e, em Configurações, os agentes, fluxos de trabalho,
-provedores e limites. A aba Execuções inicia um fluxo de trabalho em uma tarefa,
-mostra suas etapas, logs, custo e aprovações, e permite aprovar, rejeitar, responder a uma pergunta
-de um agente ou deixar que ele decida, cancelar, retomar, tentar de novo ou ignorar.
+Cada projeto tem seu próprio quadro de Tarefas, Execuções e Configurações. Em Execuções, você pode
+iniciar um fluxo de trabalho, acompanhar etapas, logs, custo e aprovações, responder a perguntas,
+cancelar, retomar, tentar de novo ou ignorar. As execuções continuam quando você troca de projeto.
+Se outra janela estiver usando um projeto, ele aparece bloqueado e você pode tentar novamente ou
+removê-lo da lista. Fechar um projeto ou uma janela com execução ativa pede confirmação. Os dados
+de cada projeto ficam em `<project>/.saio/`, que o Git ignora.
 
 Uma execução inicia o cliente que você escolheu, com as permissões do perfil do agente, e nada é
 enviado por push nem aberto como pull request sem a sua aprovação. O próprio SAIO não faz chamadas
@@ -60,7 +60,7 @@ a provedores, e testar um provedor apenas verifica se o cliente dele está insta
 [executor de workflows](docs/agents/runner.md) e o [modelo de segurança](docs/security.md) trazem
 os detalhes, e o [guia de desenvolvimento](docs/development.md#try-a-run-by-hand) mostra como
 experimentar uma execução.
-[Decisão de arquitetura](docs/adr/0014-multi-project-harness.md)
+[Decisões de arquitetura](docs/adr/0014-multi-project-harness.md) · [Interface desktop em GPUI](docs/adr/0016-gpui-desktop-ui.md)
 
 ## Desenvolvimento
 

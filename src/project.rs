@@ -302,11 +302,36 @@ pub struct Recent {
     pub last_opened: String,
 }
 
-/// Per-user state kept outside any project: recent projects, the language and the sidebar
+/// Visual theme choice kept per user in `Registry`.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemePreference {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl ThemePreference {
+    #[cfg(test)]
+    pub const ALL: [Self; 3] = [Self::System, Self::Light, Self::Dark];
+
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Light => "light",
+            Self::Dark => "dark",
+        }
+    }
+}
+
+/// Per-user state kept outside any project: recent projects, the language, theme and sidebar
 /// layout.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct Registry {
     pub locale: Option<String>,
+    #[serde(default)]
+    pub theme: ThemePreference,
     pub projects: Vec<Recent>,
     #[serde(default)]
     pub open_projects: Vec<PathBuf>,
@@ -950,5 +975,23 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(seen, (0, 0));
         assert_eq!(reader.agents().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn registry_defaults_theme_to_system_and_round_trips_preferences() {
+        let dir = Scratch::new("registry-theme");
+        let file = dir.0.join("recent.json");
+        fs::write(&file, r#"{"projects":[],"locale":"en"}"#).unwrap();
+        let loaded = Registry::load_from(&file);
+        assert_eq!(loaded.theme, ThemePreference::System);
+
+        for pref in ThemePreference::ALL {
+            let reg = Registry {
+                theme: pref,
+                ..Default::default()
+            };
+            reg.save_to(&file).unwrap();
+            assert_eq!(Registry::load_from(&file).theme, pref);
+        }
     }
 }

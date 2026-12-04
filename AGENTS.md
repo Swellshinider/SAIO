@@ -24,7 +24,7 @@ before changing files.
 ## Project context
 
 SAIO is a local workflow tool for a solo developer. One process can open several
-projects, each with an exclusive lock. The current deliverable is a native Rust desktop app drawn with egui, with
+projects, each with an exclusive lock. The current deliverable is a native Rust desktop app drawn with GPUI and GPUI Component (`gpui-kit`, zero WebView), with
 real local storage in `<project>/.saio/`. Workflows run on the native Claude Code and Codex
 clients through `src/run/` and the Runs screen. Keep provider calls and network listeners out
 of the app itself, start agent processes only through the runner's `Backend`, and never call

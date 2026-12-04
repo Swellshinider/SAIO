@@ -13,7 +13,8 @@ its own Git worktree, and a run ends on a local branch.
 
 ### Requirements
 
-[Rust](https://rustup.rs/) stable and a platform with a graphics driver that wgpu supports. To run
+[Rust](https://rustup.rs/) stable (matching `rust-version` in `Cargo.toml`) and a platform with GPU
+graphics support (DirectX on Windows, Metal on macOS, Vulkan on Linux). To run
 workflows you also need `git` on your PATH, the `claude` or `codex` client signed in, and `gh` to
 open pull requests.
 
@@ -32,14 +33,15 @@ See the [local development guide](docs/development.md) to run it without install
 ### Uninstallation
 
 Run `cargo uninstall saio`. A project's data lives in its `.saio/` folder. Delete that folder to
-remove it. SAIO also keeps a small per-user file with your recent projects, language and
+remove it. SAIO also keeps a small per-user file with your recent projects, language, theme and
 sidebar layout, plus the open project list and selection.
 
 ## Usage
 
 Run `saio` to restore the last project list and selection, or `saio <path>` to open just
-that folder. Use **Add project** in the sidebar to open more folders in the same window
-or get started from an empty list.
+that folder. Use **Add project** in the sidebar to choose folders with the native folder dialog
+and open them in the same window, or press `Ctrl+K` (`Cmd+K` on macOS) to open the Command Palette
+for quick navigation, project switching and actions.
 For a new project, the setup can copy selected settings from a project you opened before.
 
 Each project has its own Tasks board, Runs and Settings. In Runs you can start a workflow,
@@ -53,7 +55,7 @@ pushed or opened as a pull request without your approval. SAIO itself makes no p
 testing a provider only checks that its client is installed. The [workflow runner](docs/agents/runner.md)
 and the [security model](docs/security.md) have the details, and the
 [development guide](docs/development.md#try-a-run-by-hand) shows how to try a run.
-[Architecture decision](docs/adr/0014-multi-project-harness.md)
+[Architecture decisions](docs/adr/0014-multi-project-harness.md) · [GPUI desktop UI](docs/adr/0016-gpui-desktop-ui.md)
 
 ## Development
 

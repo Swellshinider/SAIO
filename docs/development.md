@@ -6,8 +6,10 @@ SAIO is a single Rust crate. Cargo is the command interface.
 
 - [Rust](https://rustup.rs/) stable, at least the version in `rust-version` in
   [`Cargo.toml`](../Cargo.toml).
-- A platform with a graphics driver that wgpu supports. On Linux the Wayland and X11
-  development packages are needed to build the window.
+- A platform with GPU graphics support for GPUI (DirectX on Windows, Metal on macOS,
+  Vulkan on Linux). On Linux, Vulkan, fontconfig/freetype, Wayland, X11/XCB, and
+  `libxkbcommon` / `libxkbcommon-x11` development packages are needed to build the window
+  (see `.github/workflows/ci.yml`).
 - No database or other service. SQLite is bundled.
 - The [workflow runner](agents/runner.md) needs `git` on the PATH to run workflows (Git
   2.40 or later, so attributes can be ignored) and `gh` to open pull requests. Its tests
@@ -36,9 +38,9 @@ just that folder. Open more folders with **Add project** in the sidebar. A folde
 `.saio/` starts at setup. To install the binary, run `cargo install --path .`.
 
 Set `SAIO_LOCALE` (`en`, `pt-BR` or `es`) to choose the starting language. The language
-menu in the window overrides it. `SAIO_CONFIG_DIR` moves the per-user state, which is the
-recent projects, the open project list and selection, the language and the sidebar layout,
-away from the platform config
+menu in the title bar overrides it. `SAIO_CONFIG_DIR` moves the per-user state, which is the
+recent projects, the open project list and selection, the language, the theme preference and
+the sidebar layout, away from the platform config
 directory. Use it to try SAIO without touching your own list.
 
 ## Try a run by hand
@@ -123,7 +125,7 @@ CI runs the same three checks on Linux and Windows.
 ## Code
 
 [`docs/architecture.md`](architecture.md#code-layout) maps the modules. A new screen is a
-module under `src/ui/` with a `State` and a `show` function, called from `src/app.rs`.
+module under `src/ui/` with a `State` and a `render` function taking `(&mut SaioApp, usize, &mut Window, &mut Context<SaioApp>)`, called from `src/app.rs`.
 Screens use `Store` for data and never open the database themselves. The one worker that
 does is `Runner::start`, which prepares a run off the UI thread with its own connection.
 A screen that needs the runner takes it from `Ctx`, and tests build the app on a fake

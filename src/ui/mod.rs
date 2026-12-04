@@ -1,7 +1,8 @@
-//! Screens. Each module owns one area, its catalog files (`i18n/<locale>/<area>.json`)
-//! and its state, and exposes `State` and `show`. The shell in `app.rs` calls them.
+//! Screens and shared UI context. Each module owns one area, its catalog files
+//! (`i18n/<locale>/<area>.json`) and its state. The shell in `app.rs` hosts them.
 
 pub mod agents;
+pub mod command_palette;
 pub mod policies;
 pub mod providers;
 pub mod runs;
@@ -11,59 +12,60 @@ pub mod widgets;
 pub mod workflows;
 
 use std::path::Path;
-use std::time::{Duration, Instant};
 
-use eframe::egui;
+use gpui_kit::component::WindowExt;
+use gpui_kit::component::notification::{Notification, NotificationType};
+use gpui_kit::*;
 
 use crate::error::{Error, Result};
 use crate::i18n::Locale;
 use crate::project::Workspace;
 use crate::run::Runner;
-use crate::theme::{self, Tone};
+use crate::theme::Tone;
 
-const TOAST_LIFETIME: Duration = Duration::from_secs(4);
-const TOAST_WIDTH: f32 = 360.0;
-const MAX_TOASTS: usize = 4;
+const MAX_PENDING_TOASTS: usize = 8;
 
-/// Short messages shown over the corner of the window.
+/// Queued toast messages flushed into `gpui-component`'s native `Root` notification host.
+/// Also records a bounded history for headless tests.
 #[derive(Default)]
-pub struct Toasts(Vec<(String, Tone, Instant)>);
+pub struct Toasts {
+    pending: Vec<(String, Tone)>,
+    #[cfg(test)]
+    seen: Vec<(String, Tone)>,
+}
 
 impl Toasts {
     pub fn push(&mut self, text: impl Into<String>, tone: Tone) {
-        self.0
-            .push((text.into(), tone, Instant::now() + TOAST_LIFETIME));
+        let text = text.into();
+        #[cfg(test)]
+        self.seen.push((text.clone(), tone));
+        if self.pending.len() >= MAX_PENDING_TOASTS {
+            self.pending.remove(0);
+        }
+        self.pending.push((text, tone));
+    }
+
+    /// Pushes queued messages into the active GPUI window's notification stack.
+    pub fn flush(&mut self, window: &mut Window, cx: &mut App) {
+        for (text, tone) in self.pending.drain(..) {
+            let kind = match tone {
+                Tone::Success => NotificationType::Success,
+                Tone::Warning => NotificationType::Warning,
+                Tone::Danger => NotificationType::Error,
+                Tone::Info | Tone::Neutral => NotificationType::Info,
+            };
+            window.push_notification(Notification::new().with_type(kind).message(text), cx);
+        }
     }
 
     #[cfg(test)]
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.seen.is_empty()
     }
 
     #[cfg(test)]
     pub fn len(&self) -> usize {
-        self.0.len()
-    }
-
-    pub fn show(&mut self, ctx: &egui::Context) {
-        let now = Instant::now();
-        self.0.retain(|(_, _, until)| *until > now);
-        if self.0.is_empty() {
-            return;
-        }
-        ctx.request_repaint_after(Duration::from_millis(250));
-        egui::Area::new(egui::Id::unique("toasts"))
-            .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-20.0, -20.0))
-            .order(egui::Order::Foreground)
-            .show(ctx, |ui| {
-                ui.set_width(TOAST_WIDTH);
-                ui.spacing_mut().item_spacing.y = 8.0;
-                // The newest are the ones that matter when many pile up.
-                let shown = self.0.len().saturating_sub(MAX_TOASTS);
-                for (text, tone, _) in &self.0[shown..] {
-                    theme::notice(ui, *tone, text);
-                }
-            });
+        self.seen.len()
     }
 }
 
@@ -78,10 +80,6 @@ pub struct Ctx<'a> {
 }
 
 impl Ctx<'_> {
-    pub fn t<'k>(&self, key: &'k str) -> &'k str {
-        self.locale.text(key)
-    }
-
     /// A success toast with the translation of `key`.
     pub fn ok(&mut self, key: &str) {
         self.toasts.push(self.locale.text(key), Tone::Success);

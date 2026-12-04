@@ -14,21 +14,26 @@ real and local.
   database, a lock file and a `.gitignore` containing `*`.
 - Each project open in another process appears locked. Its entry offers retry and can be
   removed from the sidebar. The lock stays held until the project's workers finish.
-- The window title follows the selected open project. Use **Add project** to browse subfolders
-  or enter a path and open it with **[...]**. Select `../` to move up one folder.
-  Expand its sidebar entry to show Tasks, Runs and Settings (Agents, Workflows, Providers,
-  Limits and tools). Selecting a different project leaves its run and screen state in place.
-  Closing a project removes it from the saved list and keeps it in the recent list for setup.
-- The sidebar folds to a narrow icon rail with the toggle at its top (the labels become
-  tooltips, the language menu a globe), or drag its edge to resize it between 200 and 420
-  points. Dragging it narrower than the rail folds it. Whether it is folded and how wide it
-  is are kept per user, with the recent projects and the language. The rail has a project selector.
-- The language menu switches between English, Brazilian Portuguese and Spanish and the
-  choice is remembered.
-- Screens share one visual language (`src/theme.rs`): a warm neutral palette in light and
-  dark, one cobalt accent, titled cards, pages that fill the window (running text stays at
-  most 720 points wide), and the same button order everywhere (secondary, then primary;
-  destructive actions apart).
+- The custom integrated title bar shows the sidebar toggle, context breadcrumb, global Command
+  Palette trigger (`Ctrl+K` / `Cmd+K`), live Fleet Status badge when runs are active or waiting
+  for attention, theme switcher (`System` / `Light` / `Dark`, persisted per user), and language
+  menu (`English`, `Português (Brasil)`, `Español`). The window title follows the selected open
+  project.
+- Use **Add project** (in the sidebar, welcome screen, or Command Palette) to open a folder
+  through the native OS folder dialog.
+  Expand a project's sidebar entry to show Workspace (Tasks, Runs) and Settings (Agents,
+  Workflows, Providers, Limits and tools). Selecting a different project leaves its run and
+  screen state in place. Closing a project removes it from the saved list and keeps it in the
+  recent list for setup.
+- The sidebar folds to a narrow icon rail (`56` points) with the toggle in the title bar or
+  `Ctrl+B` / `Cmd+B` (labels become tooltips), or drag its handle to resize it between 200 and
+  420 points. Whether it is folded and how wide it is are kept per user, with the recent
+  projects, theme and language. The rail has a project switcher.
+- Screens share one visual language (`src/theme.rs`, built on GPUI + `gpui-component` and Lucide
+  SVG icons): layered neutral surfaces in custom SAIO Dark and SAIO Light themes, one
+  indigo-cobalt accent, hairline borders, titled cards, pages that fill the window (running text
+  stays at most 720 points wide), and consistent button ordering everywhere (secondary, then
+  primary; destructive actions apart).
 
 ## Setup
 
@@ -48,10 +53,10 @@ copied. The copy has its own ID and folder and changes independently of its sour
 
 ## Workspace
 
-- **Tasks.** A board with Open, In progress, Blocked and Done. Create and edit tasks with
-  a title, description, acceptance criteria, priority and labels. Drag a card to another
-  column, or select it and change its status, which is the keyboard path. Delete asks for
-  confirmation.
+- **Tasks.** A board with Open, In progress, Blocked and Done. Create and edit tasks in a
+  slide-in detail/edit drawer with a title, description, acceptance criteria, priority and
+  labels. Drag a card to another column with native GPUI drag-and-drop, or open the drawer and
+  change its status, which is the keyboard path. Delete asks for confirmation.
 - **Runs.** Start a workflow on a task, follow the run (steps, approvals, totals against the
   budget, the end of each step's log and the event trail), and approve, reject, cancel,
   resume, retry, extend a limit or skip. A workflow with dynamic steps (a fan-out, a decision, per-item or
