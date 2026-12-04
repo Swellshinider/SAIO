@@ -2,11 +2,14 @@
 name = "saio"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.95"
+rust-version = "1.100"
 publish = false
 
 [dependencies]
-eframe = { version = "0.37", default-features = false, features = ["wgpu", "default_fonts", "accesskit", "clipboard", "x11", "wayland"] }
+gpui-kit = "0.12"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+
+[dev-dependencies]
+gpui-kit = { version = "0.12", features = ["test-support"] }

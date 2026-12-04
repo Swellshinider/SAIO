@@ -14,6 +14,9 @@ mod ui;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use gpui_kit::component::{Root, TitleBar};
+use gpui_kit::*;
+
 use i18n::Locale;
 use project::Registry;
 
@@ -67,33 +70,60 @@ fn main() {
     // The real backend runs Git and the native clients of the project at `root`.
     let backend: app::BackendFactory =
         Box::new(|root| Arc::new(run::backend::RealBackend::new(root)));
-    let app = app::App::launch(requested, locale, registry, backend);
-    let options = eframe::NativeOptions {
-        renderer: eframe::Renderer::Wgpu,
-        viewport: eframe::egui::ViewportBuilder::default()
-            .with_title(app.window_title())
-            .with_inner_size([1200.0, 800.0])
-            .with_min_inner_size([800.0, 520.0]),
-        ..Default::default()
-    };
-    if eframe::run_native(
-        "SAIO",
-        options,
-        Box::new(move |cc| {
-            theme::install(&cc.egui_ctx);
-            Ok(Box::new(app))
-        }),
-    )
-    .is_err()
-    {
-        eprintln!("{}", locale.text("cli.startup"));
-        std::process::exit(1);
-    }
+
+    let initial_theme = registry.theme;
+
+    gpui_kit::application()
+        .with_assets(gpui_kit::assets::Assets)
+        .run(move |cx: &mut App| {
+            gpui_kit::init(cx);
+            theme::install(initial_theme, cx);
+            app::bind_keys(cx);
+
+            let mut options = TitleBar::window_options();
+            options.window_bounds = Some(WindowBounds::Windowed(Bounds::centered(
+                None,
+                size(px(1280.0), px(820.0)),
+                cx,
+            )));
+            options.window_min_size = Some(size(px(800.0), px(520.0)));
+
+            let opened = cx.open_window(options, move |window, cx| {
+                let app_view =
+                    cx.new(|cx| app::SaioApp::launch(requested, locale, registry, backend, cx));
+                let title = app_view.read(cx).window_title();
+                window.set_window_title(&title);
+
+                let close_view = app_view.clone();
+                window.on_window_should_close(cx, move |window, cx| {
+                    close_view.update(cx, |app, cx| app.handle_window_close_request(window, cx))
+                });
+
+                let appear_view = app_view.clone();
+                let appearance_sub = window.observe_window_appearance(move |window, cx| {
+                    appear_view.update(cx, |app, cx| {
+                        app.on_system_appearance_changed(window, cx);
+                    });
+                });
+                app_view.update(cx, |app, _| {
+                    app.hold_subscription(appearance_sub);
+                });
+
+                cx.new(|cx| Root::new(app_view, window, cx))
+            });
+
+            if opened.is_err() {
+                eprintln!("{}", locale.text("cli.startup"));
+                std::process::exit(1);
+            }
+            cx.activate(true);
+        });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use core::prelude::v1::test;
 
     fn args(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| s.to_string()).collect()

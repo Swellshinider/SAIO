@@ -7,15 +7,30 @@
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Align, Layout, RichText, Sense, Stroke, StrokeKind};
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::input::{
+    InputEvent, InputState, NumberInput, NumberInputEvent, StepAction, Textarea, TextareaState,
+};
+use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_kit::component::progress::Progress;
+use gpui_kit::component::resizable::{h_resizable, resizable_panel};
+use gpui_kit::component::scroll::ScrollableElement;
+use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::tab::{Tab as UiTab, TabBar};
+use gpui_kit::component::theme::ActiveTheme;
+use gpui_kit::component::{Disableable, Icon, ResizableState, Sizable, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
 
 use super::{Ctx, widgets};
+use crate::app::{Mode, ProjectEntry, SaioApp};
 use crate::error::{Error, Result};
 use crate::flow;
 use crate::i18n::Locale;
-use crate::model::*;
+use crate::model::{Task, *};
 use crate::run::dynamic;
 use crate::run::logs::{self, LogFile, Tail};
 use crate::run::report::{self, Report, TestReport};
@@ -25,14 +40,40 @@ use crate::store::Store;
 use crate::theme::{self, Tone};
 
 const LIST_WIDTH: f32 = 320.0;
+const LIST_MIN: f32 = 260.0;
+const LIST_MAX: f32 = 480.0;
+/// Fixed outer height of each row in the virtualized run history list.
+const ROW_HEIGHT: f32 = 104.0;
 /// The most workflows that cannot start whose reason is spelled out on the start form.
 const MAX_HIDDEN_SHOWN: usize = 5;
 /// How often a live run is read again.
 const REFRESH: Duration = Duration::from_secs(1);
-/// The most events and log lines drawn.
+/// The most events drawn.
 const MAX_EVENTS: usize = 500;
 /// How long a read that failed waits before it is tried again.
 const RETRY: Duration = Duration::from_secs(5);
+/// How many of the newest runs the history reads, and how many more "show older" adds.
+const HISTORY: usize = 50;
+/// The most failing steps the header names. The steps table lists every one.
+const FAILURE_NOTICES: usize = 3;
+/// The tallest the text under an approval or question grows before it scrolls, so buttons stay in view.
+const APPROVAL_HEIGHT: f32 = 320.0;
+/// The most characters of a plan item's description drawn.
+const SHOWN_DESCRIPTION: usize = 2000;
+/// The most lines of a report that is not a plan drawn.
+const SHOWN_RAW_LINES: usize = 120;
+/// The most reports of one step drawn (a step with several instances has one each).
+const SHOWN_REPORTS: usize = 8;
+/// How much a limit is extended by, unless the operator types another number.
+const EXTEND_BY: u32 = 50;
+/// The most plan items listed for a fan-out, and the most characters of a title.
+const SHOWN_ITEMS: usize = 8;
+const SHOWN_TITLE: usize = 120;
+/// Maximum number of parsed test reports kept in memory.
+const MAX_TEST_CACHE: usize = 64;
+
+type AnswerKey = (String, String, QuestionTarget);
+type ExtendKey = (String, String);
 
 pub struct State {
     data: Option<Data>,
@@ -63,10 +104,22 @@ pub struct State {
     tab: Tab,
     /// The start dialog is open.
     start_open: bool,
-    /// What the operator is typing as the answer to a question, by `<run>/<node>`.
-    answers: HashMap<(String, String, QuestionTarget), String>,
+    /// What the operator is typing as the answer to a question, by `<run>/<node>/<target>`.
+    answers: HashMap<AnswerKey, String>,
     /// How much the operator is about to add to a stopped step's limit, by run and step.
-    extend: HashMap<(String, String), u32>,
+    extend: HashMap<ExtendKey, u32>,
+    /// GPUI entities & view state (lazy, never read by pure domain logic).
+    split: Option<Entity<ResizableState>>,
+    answer_inputs: HashMap<AnswerKey, Entity<TextareaState>>,
+    extend_inputs: HashMap<ExtendKey, Entity<InputState>>,
+    folds: HashMap<String, bool>,
+    test_cache: HashMap<String, Arc<Option<TestReport>>>,
+    chat_scroll: ScrollHandle,
+    log_scroll: ScrollHandle,
+    last_chat_len: usize,
+    last_log_len: usize,
+    retry_task: Option<gpui_kit::Task<()>>,
+    subscriptions: Vec<Subscription>,
 }
 
 impl Default for State {
@@ -91,6 +144,17 @@ impl Default for State {
             start_open: false,
             answers: HashMap::new(),
             extend: HashMap::new(),
+            split: None,
+            answer_inputs: HashMap::new(),
+            extend_inputs: HashMap::new(),
+            folds: HashMap::new(),
+            test_cache: HashMap::new(),
+            chat_scroll: ScrollHandle::new(),
+            log_scroll: ScrollHandle::new(),
+            last_chat_len: 0,
+            last_log_len: 0,
+            retry_task: None,
+            subscriptions: Vec::new(),
         }
     }
 }
@@ -121,6 +185,25 @@ impl State {
         self.stale = true;
     }
 
+    /// Opens the Start Run dialog (also invoked from the global Command Palette).
+    pub fn open_start_dialog(&mut self) {
+        self.start_open = true;
+        self.stale = true;
+    }
+
+    /// Closes the Start Run dialog or cancels pending cancel confirmation on Escape.
+    pub fn dismiss_overlay(&mut self) -> bool {
+        if self.start_open {
+            self.start_open = false;
+            true
+        } else if self.confirm_cancel {
+            self.confirm_cancel = false;
+            true
+        } else {
+            false
+        }
+    }
+
     /// The next run to appear is the one the operator asked for, so it opens.
     pub fn follow_next(&mut self) {
         self.follow = true;
@@ -139,25 +222,95 @@ impl State {
         self.stale = true;
     }
 
-    /// How many tasks and workflows the start form offers, for tests.
-    #[cfg(test)]
-    pub fn offered(&self) -> (usize, usize) {
-        self.data.as_ref().map_or((0, 0), |d| {
-            (
-                d.tasks.iter().filter(|t| startable(t)).count(),
-                d.flows.len(),
-            )
-        })
+    /// Reads the store when something changed, and about once a second while a run is live.
+    /// A read that fails is said once and tried again every few seconds, not every frame.
+    /// Returns the delay until the next scheduled refresh, if any.
+    pub(crate) fn refresh(&mut self, cx: &mut Ctx) -> Option<Duration> {
+        let live = self.data.as_ref().is_some_and(Data::live);
+        let wait = match (&self.data, live) {
+            (None, _) => Some(RETRY),
+            (_, true) => Some(REFRESH),
+            _ => None,
+        };
+        let due = match (self.read_at, wait) {
+            (None, _) => true,
+            (Some(at), Some(wait)) => at.elapsed() >= wait,
+            (Some(_), None) => false,
+        };
+        if self.stale || due {
+            self.stale = false;
+            self.read_at = Some(Instant::now());
+            match load(&cx.ws.store, cx.root, self) {
+                Ok(data) => {
+                    self.failed = false;
+                    let shown = data.shown_id().map(str::to_owned);
+                    if shown != self.last_shown {
+                        // Another run is on screen: what was pending for the last one is not
+                        // for this one.
+                        self.confirm_cancel = false;
+                        self.log_file = None;
+                        self.node = None;
+                        self.last_shown = shown;
+                        self.last_chat_len = 0;
+                        self.last_log_len = 0;
+                    }
+                    self.data = Some(data);
+                }
+                Err(error) => {
+                    if !self.failed {
+                        cx.fail(&error);
+                        self.problem(error.code());
+                    }
+                    self.failed = true;
+                }
+            }
+        }
+        let now_live = self.data.as_ref().is_some_and(Data::live);
+        if now_live {
+            Some(REFRESH)
+        } else if self.data.is_none() {
+            Some(RETRY)
+        } else {
+            None
+        }
+    }
+
+    fn fold_open(&self, key: &str, default_open: bool) -> bool {
+        self.folds.get(key).copied().unwrap_or(default_open)
+    }
+
+    fn toggle_fold(&mut self, key: String, default_open: bool) {
+        let current = self.fold_open(&key, default_open);
+        self.folds.insert(key, !current);
+    }
+
+    fn parsed_test_report(&mut self, raw: &str) -> Arc<Option<TestReport>> {
+        if let Some(cached) = self.test_cache.get(raw) {
+            return cached.clone();
+        }
+        if self.test_cache.len() >= MAX_TEST_CACHE {
+            self.test_cache.clear();
+        }
+        let parsed = Arc::new(
+            serde_json::from_str::<TestReport>(raw)
+                .ok()
+                .filter(|r| r.version == report::TEST),
+        );
+        self.test_cache.insert(raw.to_owned(), parsed.clone());
+        parsed
     }
 
     #[cfg(test)]
     pub fn has_problem(&self, code: &str) -> bool {
         self.problem.as_deref() == Some(format!("error.{code}").as_str())
     }
-}
 
-/// How many of the newest runs the history reads, and how many more "show older" adds.
-const HISTORY: usize = 50;
+    #[cfg(test)]
+    pub fn set_start_choice(&mut self, task: String, flow: String) {
+        self.task = Some(task);
+        self.flow = Some(flow);
+    }
+}
 
 /// Everything one read of the store gives.
 struct Data {
@@ -611,58 +764,9 @@ fn read_log(root: &Path, run_id: &str, node: &str, wanted: Option<&LogFile>) -> 
     }
 }
 
-impl State {
-    /// Reads the store when something changed, and about once a second while a run is live.
-    /// A read that fails is said once and tried again every few seconds, not every frame.
-    fn refresh(&mut self, ctx: &egui::Context, cx: &mut Ctx) {
-        let live = self.data.as_ref().is_some_and(Data::live);
-        let wait = match (&self.data, live) {
-            (None, _) => Some(RETRY),
-            (_, true) => Some(REFRESH),
-            _ => None,
-        };
-        let due = match (self.read_at, wait) {
-            (None, _) => true,
-            (Some(at), Some(wait)) => at.elapsed() >= wait,
-            (Some(_), None) => false,
-        };
-        if self.stale || due {
-            self.stale = false;
-            self.read_at = Some(Instant::now());
-            match load(&cx.ws.store, cx.root, self) {
-                Ok(data) => {
-                    self.failed = false;
-                    let shown = data.shown_id().map(str::to_owned);
-                    if shown != self.last_shown {
-                        // Another run is on screen: what was pending for the last one is not
-                        // for this one.
-                        self.confirm_cancel = false;
-                        self.log_file = None;
-                        self.node = None;
-                        self.last_shown = shown;
-                    }
-                    self.data = Some(data);
-                }
-                Err(error) => {
-                    if !self.failed {
-                        cx.fail(&error);
-                        self.problem(error.code());
-                    }
-                    self.failed = true;
-                }
-            }
-        }
-        if live {
-            ctx.request_repaint_after(REFRESH);
-        } else if self.data.is_none() {
-            ctx.request_repaint_after(RETRY);
-        }
-    }
-}
+// ---- Actions & tabs --------------------------------------------------------
 
-// ---- Screen ----------------------------------------------------------------
-
-/// What a frame asked for; applied once everything is drawn.
+/// What an interaction asked for; applied to state and dispatched to the runner.
 #[derive(Debug, PartialEq)]
 pub enum Act {
     Select(String),
@@ -698,101 +802,23 @@ impl Tab {
             Tab::Events => "runs.tab.events",
         }
     }
+
+    fn index(self) -> usize {
+        match self {
+            Tab::Overview => 0,
+            Tab::Agent => 1,
+            Tab::Log => 2,
+            Tab::Events => 3,
+        }
+    }
+
+    fn from_index(idx: usize) -> Self {
+        Self::ALL.get(idx).copied().unwrap_or(Tab::Overview)
+    }
 }
 
 /// The tasks and workflows the start form offers, as (id, name).
 type Options = Vec<(String, String)>;
-
-pub fn show(state: &mut State, ui: &mut egui::Ui, cx: &mut Ctx) {
-    state.refresh(ui.ctx(), cx);
-    let data = state.data.take();
-    let mut act = None;
-    let starting = cx.runner.is_some_and(Runner::starting);
-    ui.horizontal(|ui| {
-        theme::heading(ui, cx.t("runs.title"));
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if data.is_some()
-                && ui
-                    .add(theme::primary_button(ui, cx.t("runs.start.button")))
-                    .clicked()
-            {
-                state.start_open = true;
-            }
-            if starting {
-                ui.add(egui::Label::new(cx.t("runs.starting")).truncate());
-                ui.spinner();
-            }
-        });
-    });
-    ui.add_space(theme::SECTION_GAP - ui.spacing().item_spacing.y);
-    if let Some(key) = state.problem.clone() {
-        ui.horizontal(|ui| {
-            let why = cx.locale.format(&key, &[("node", &state.problem_node)]);
-            let text = cx.locale.format("runs.problem", &[("error", &why)]);
-            theme::notice(ui, Tone::Danger, &text);
-            if ui.add(theme::ghost_button(cx.t("runs.dismiss"))).clicked() {
-                act = Some(Act::Dismiss);
-            }
-        });
-        ui.add_space(8.0);
-    }
-    // Nothing could be read yet: the problem above says why, and the read is tried again.
-    let Some(data) = data else {
-        if let Some(act) = act {
-            apply(state, cx, act);
-        }
-        return;
-    };
-    if data.skipped > 0 {
-        let count = data.skipped.to_string();
-        let text = cx.locale.format("runs.skipped", &[("count", &count)]);
-        theme::notice(ui, Tone::Warning, &text);
-        ui.add_space(8.0);
-    }
-    let (tasks, flows) = start_options(state, &data);
-    if data.runs.is_empty() {
-        theme::empty_state(
-            ui,
-            theme::icon::PLAY,
-            cx.t("runs.empty.title"),
-            cx.t("runs.empty.body"),
-        );
-    } else {
-        egui::Panel::left("runs-list")
-            .resizable(true)
-            .default_size(LIST_WIDTH)
-            .size_range(260.0..=480.0)
-            .frame(egui::Frame::new().inner_margin(egui::Margin {
-                right: 16,
-                ..Default::default()
-            }))
-            .show(ui, |ui| {
-                if let Some(next) = list(&data, ui, cx) {
-                    act = Some(next);
-                }
-            });
-        egui::CentralPanel::default()
-            .frame(egui::Frame::new().inner_margin(egui::Margin {
-                left: 16,
-                ..Default::default()
-            }))
-            .show(ui, |ui| {
-                if let Some(next) = detail(state, &data, ui, cx) {
-                    act = Some(next);
-                }
-            });
-    }
-    if state.start_open
-        && let Some(next) = start_dialog(state, &data, (&tasks, &flows), ui, cx)
-    {
-        act = Some(next);
-    }
-    state.data = Some(data);
-    if let Some(act) = act {
-        apply(state, cx, act);
-        ui.ctx().request_repaint();
-    }
-}
 
 /// Makes a pick valid: the stored id if it is still in `options`, else the first.
 pub(super) fn pick(current: &Option<String>, options: &[(String, String)]) -> usize {
@@ -802,7 +828,7 @@ pub(super) fn pick(current: &Option<String>, options: &[(String, String)]) -> us
         .unwrap_or(0)
 }
 
-/// What the start form offers. The picks are made valid every frame, so a start that comes
+/// What the start form offers. The picks are kept valid on every render, so a start that comes
 /// from the form always has a task and a workflow that still exist.
 fn start_options(state: &mut State, data: &Data) -> (Options, Options) {
     let tasks: Options = data
@@ -824,655 +850,7 @@ fn start_options(state: &mut State, data: &Data) -> (Options, Options) {
     (tasks, flows)
 }
 
-/// The start form, in a dialog the header's button opens. When a start cannot happen the
-/// dialog says why and its button stays disabled.
-fn start_dialog(
-    state: &mut State,
-    data: &Data,
-    (tasks, flows): (&Options, &Options),
-    ui: &egui::Ui,
-    cx: &Ctx,
-) -> Option<Act> {
-    let modal_id = ui.make_persistent_id("runs-start");
-    let starting = cx.runner.is_some_and(Runner::starting);
-    let reason = if cx.runner.is_none() {
-        Some("runs.start.unavailable")
-    } else if starting || data.live() {
-        Some("runs.start.busy")
-    } else if tasks.is_empty() {
-        Some("runs.start.no_tasks")
-    } else if flows.is_empty() {
-        Some("runs.start.no_flows")
-    } else {
-        None
-    };
-    let mut act = None;
-    let mut close = false;
-    let modal = egui::Modal::new(modal_id).show(ui.ctx(), |ui| {
-        ui.set_width(460.0);
-        ui.label(theme::semibold(cx.t("runs.start.title"), 20.0));
-        ui.add_space(4.0);
-        for (label, id, options, current) in [
-            ("runs.start.task", "run-task", tasks, &mut state.task),
-            ("runs.start.workflow", "run-flow", flows, &mut state.flow),
-        ] {
-            if options.is_empty() {
-                continue;
-            }
-            let mut index = pick(current, options);
-            let shown: Vec<(usize, &str)> = options
-                .iter()
-                .enumerate()
-                .map(|(i, (_, name))| (i, name.as_str()))
-                .collect();
-            widgets::select(ui, cx.t(label), id, &mut index, &shown);
-            *current = Some(options[index].0.clone());
-        }
-        if starting {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(cx.t("runs.starting"));
-            });
-        } else if let Some(reason) = reason {
-            theme::notice(ui, Tone::Warning, cx.t(reason));
-        }
-        if data.hidden_flows > 0 {
-            let count = data.hidden_flows.to_string();
-            let text = cx.locale.format("runs.start.hidden", &[("count", &count)]);
-            ui.label(theme::muted(ui, text));
-            for (name, refusal) in &data.hidden_reasons {
-                let why = refusal.text(cx.locale);
-                let text = cx
-                    .locale
-                    .format("runs.start.hidden_why", &[("flow", name), ("why", &why)]);
-                ui.label(theme::muted(ui, text));
-            }
-        }
-        theme::dialog_actions(ui, |ui| {
-            let start = ui.add_enabled(
-                reason.is_none(),
-                theme::primary_button(ui, cx.t("runs.start.button")),
-            );
-            if start.clicked() {
-                act = Some(Act::Start);
-            }
-            if ui
-                .add(theme::secondary_button(cx.t("common.cancel")))
-                .clicked()
-            {
-                close = true;
-            }
-        });
-    });
-    if act.is_some() || close || modal.should_close() {
-        state.start_open = false;
-    }
-    act
-}
-
-/// The height of a history row, so the list draws only the rows in view.
-const ROW_HEIGHT: f32 = 108.0;
-/// What a card adds around its content: two margins of 18 and two strokes of 1.
-const CARD_CHROME: f32 = 38.0;
-
-fn list(data: &Data, ui: &mut egui::Ui, cx: &Ctx) -> Option<Act> {
-    let mut act = None;
-    ui.label(theme::semibold(cx.t("runs.list.title"), 17.0));
-    if data.total > data.runs.len() + data.skipped_runs {
-        let text = cx.locale.format(
-            "runs.list.count",
-            &[
-                ("shown", &data.runs.len().to_string()),
-                ("total", &data.total.to_string()),
-            ],
-        );
-        ui.label(theme::muted(ui, text));
-        if ui
-            .add(theme::secondary_button(cx.t("runs.list.older")))
-            .clicked()
-        {
-            act = Some(Act::Older);
-        }
-    }
-    ui.add_space(4.0);
-    let shown = data.shown_id();
-    egui::ScrollArea::vertical()
-        .id_salt("run-list")
-        .auto_shrink([false, false])
-        .show_rows(ui, ROW_HEIGHT, data.runs.len(), |ui, range| {
-            for run in &data.runs[range] {
-                let selected = shown == Some(run.id.as_str());
-                if let Some(next) = row(ui, cx, run, selected) {
-                    act = Some(next);
-                }
-            }
-        });
-    act
-}
-
-/// A clickable, focusable card of `ROW_HEIGHT`. Click or Enter opens the run.
-fn row(ui: &mut egui::Ui, cx: &Ctx, run: &Run, selected: bool) -> Option<Act> {
-    let id = ui.make_persistent_id(("run-row", &run.id));
-    let status = lookup(cx.locale, "runs.status", status_key(run.status));
-    let ((), response) = theme::selectable_card(ui, id, selected, Sense::click(), |ui| {
-        ui.spacing_mut().item_spacing.y = 4.0;
-        ui.spacing_mut().interact_size.y = 20.0;
-        // The card's margin and stroke take the rest of the row.
-        ui.set_height(ROW_HEIGHT - CARD_CHROME);
-        let title = theme::semibold(run.task.title.clone(), 15.0);
-        ui.add(egui::Label::new(title).truncate().selectable(false));
-        theme::badge(ui, run_tone(run.status), &status);
-        let meta = cx.locale.format(
-            "runs.list.meta",
-            &[
-                ("workflow", &run.flow.name),
-                ("cost", &money(run.totals.cost_usd)),
-                ("started", &minute(&run.created_at)),
-            ],
-        );
-        let meta = theme::muted(ui, meta);
-        ui.add(egui::Label::new(meta).truncate().selectable(false));
-    });
-    let label = format!("{}, {status}", run.task.title);
-    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, &label));
-    if response.has_focus() {
-        let stroke = Stroke::new(2.0, theme::palette(ui).primary);
-        let radius = egui::CornerRadius::same(theme::CARD_RADIUS);
-        ui.painter()
-            .rect_stroke(response.rect, radius, stroke, StrokeKind::Inside);
-    }
-    response.clicked().then(|| Act::Select(run.id.clone()))
-}
-
-fn detail(state: &mut State, data: &Data, ui: &mut egui::Ui, cx: &Ctx) -> Option<Act> {
-    let Some(run) = data.run() else {
-        theme::empty_state(
-            ui,
-            theme::icon::INFO,
-            cx.t("runs.select.title"),
-            cx.t("runs.select"),
-        );
-        return None;
-    };
-    let mut act = None;
-    let starting = cx.runner.is_some_and(Runner::starting);
-    let others = other_active(data.active.as_deref(), run, starting);
-    header(state, ui, cx, run, others, &mut act);
-    approvals(data, run, ui, cx, &mut act);
-    questions(state, run, ui, cx, &mut act);
-    interrupted_agents(run, ui, cx, &mut act);
-    gap(ui);
-    ui.horizontal(|ui| {
-        for tab in Tab::ALL {
-            ui.selectable_value(&mut state.tab, tab, cx.t(tab.key()));
-        }
-    });
-    ui.add_space(4.0);
-    match state.tab {
-        Tab::Overview => overview(&mut state.extend, data, run, ui, cx, &mut act),
-        Tab::Agent => agent(data, run, ui, cx, &mut act),
-        Tab::Log => log(data, run, ui, cx, &mut act),
-        Tab::Events => trail(data, ui, cx),
-    }
-    act
-}
-
-/// Starts a block of the detail with the page's gap above it.
-fn gap(ui: &mut egui::Ui) {
-    ui.add_space(theme::SECTION_GAP - ui.spacing().item_spacing.y);
-}
-
-fn header(
-    state: &State,
-    ui: &mut egui::Ui,
-    cx: &Ctx,
-    run: &Run,
-    other_active: bool,
-    act: &mut Option<Act>,
-) {
-    theme::card(ui).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        let asking = state.confirm_cancel && can_cancel(run);
-        // A label that is cut short shows its full text on hover by itself.
-        let identity = |ui: &mut egui::Ui| {
-            let status = lookup(cx.locale, "runs.status", status_key(run.status));
-            theme::badge(ui, run_tone(run.status), &status);
-            let title = theme::semibold(run.task.title.clone(), 15.0);
-            ui.add(egui::Label::new(title).truncate());
-            ui.add(egui::Label::new(theme::muted(ui, &run.flow.name)).truncate());
-        };
-        if ui.available_width() < NARROW_HEADER {
-            // No room for the buttons beside the title: they go on a row of their own.
-            ui.horizontal(identity);
-            if can_cancel(run) {
-                ui.horizontal(|ui| {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        header_buttons(ui, cx, run, other_active, asking, act);
-                    })
-                });
-            }
-        } else {
-            // The buttons are laid out first, from the right, so a long title cannot push them
-            // away.
-            ui.horizontal(|ui| {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    header_buttons(ui, cx, run, other_active, asking, act);
-                    ui.with_layout(Layout::left_to_right(Align::Center), identity);
-                })
-            });
-        }
-        if let Some(cause) = &run.cause {
-            let text = cx.locale.format(
-                "runs.meta.cause",
-                &[("cause", &lookup(cx.locale, "runs.code", cause))],
-            );
-            theme::notice(ui, Tone::Danger, &text);
-        }
-        step_failures(ui, cx, run);
-        let mut meta = vec![format!(
-            "{}: {}",
-            cx.t("runs.meta.started"),
-            minute(&run.created_at)
-        )];
-        if let Some(at) = &run.finished_at {
-            meta.push(format!("{}: {}", cx.t("runs.meta.finished"), minute(at)));
-        }
-        if !run.branch.is_empty() {
-            meta.push(format!("{}: {}", cx.t("runs.meta.branch"), run.branch));
-        }
-        if !run.base_commit.is_empty() {
-            let base: String = run.base_commit.chars().take(10).collect();
-            meta.push(format!("{}: {base}", cx.t("runs.meta.base")));
-        }
-        // It wraps, so the branch and the base commit are always there to read.
-        ui.add(egui::Label::new(theme::muted(ui, meta.join(" · "))).wrap());
-        if asking {
-            theme::notice(ui, Tone::Danger, cx.t("runs.cancel.confirm"));
-        }
-    });
-}
-
-/// The most failing steps the header names. The steps table lists every one.
-const FAILURE_NOTICES: usize = 3;
-
-/// One notice for each step that is blocked or failed, with its cause. A run that waits on a
-/// blocked step has no cause of its own, so this is what names the step to look at.
-fn step_failures(ui: &mut egui::Ui, cx: &Ctx, run: &Run) {
-    let failing: Vec<(&NodeState, &String)> = run
-        .nodes
-        .iter()
-        .filter(|n| matches!(n.status, NodeStatus::Blocked | NodeStatus::Failed))
-        .filter_map(|n| n.failure.as_ref().map(|code| (n, code)))
-        .collect();
-    for (node, code) in failing.iter().take(FAILURE_NOTICES) {
-        let text = cx.locale.format(
-            "runs.failure.node",
-            &[
-                ("node", &logs::plain(&node.node_id)),
-                ("cause", &lookup(cx.locale, "runs.code", code)),
-            ],
-        );
-        theme::notice(ui, Tone::Danger, &text);
-    }
-    if failing.len() > FAILURE_NOTICES {
-        let more = (failing.len() - FAILURE_NOTICES).to_string();
-        let text = cx.locale.format("runs.failure.more", &[("count", &more)]);
-        ui.label(theme::muted(ui, text));
-    }
-}
-
-/// Under this width the header's buttons do not fit beside the title and go below it.
-const NARROW_HEADER: f32 = 520.0;
-
-/// The header's buttons, added from the right: Cancel and Resume, or the two that confirm.
-fn header_buttons(
-    ui: &mut egui::Ui,
-    cx: &Ctx,
-    run: &Run,
-    other_active: bool,
-    asking: bool,
-    act: &mut Option<Act>,
-) {
-    if asking {
-        if ui
-            .add(theme::secondary_button(cx.t("runs.action.keep")))
-            .clicked()
-        {
-            *act = Some(Act::KeepRun);
-        }
-        let confirm = theme::danger_button(ui, cx.t("runs.action.cancel_confirm"));
-        if ui.add(confirm).clicked() {
-            *act = Some(Act::Send(Command::Cancel(run.id.clone())));
-        }
-    } else if can_cancel(run) {
-        if ui
-            .add(theme::danger_button(ui, cx.t("runs.action.cancel")))
-            .clicked()
-        {
-            *act = Some(Act::AskCancel);
-        }
-        if run.status == RunStatus::Interrupted {
-            let resume = ui.add_enabled(
-                can_resume(run, other_active),
-                theme::primary_button(ui, cx.t("runs.action.resume")),
-            );
-            if resume.clicked() {
-                *act = Some(Act::Send(Command::Resume(run.id.clone())));
-            }
-            if other_active {
-                resume.on_disabled_hover_text(cx.t("runs.start.busy"));
-            }
-        }
-    }
-}
-
-/// What waits for the operator, in the warning tone so it is not missed.
-fn approvals(data: &Data, run: &Run, ui: &mut egui::Ui, cx: &Ctx, act: &mut Option<Act>) {
-    let pending: Vec<&Approval> = data
-        .approvals
-        .iter()
-        .filter(|a| a.status == ApprovalStatus::Pending)
-        .collect();
-    let p = theme::palette(ui);
-    for approval in pending {
-        gap(ui);
-        egui::Frame::new()
-            .fill(p.warning_bg)
-            .stroke(Stroke::new(1.0, p.warning.gamma_multiply(0.5)))
-            .corner_radius(egui::CornerRadius::same(theme::CARD_RADIUS))
-            .inner_margin(egui::Margin::same(18))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                let title = theme::labeled(theme::icon::WARNING, cx.t("runs.approvals.title"));
-                ui.label(theme::semibold(title, 15.0).color(p.warning));
-                let action = lookup(cx.locale, "runs.approval", approval.action.key());
-                let text = match &approval.node_id {
-                    Some(node) => cx.locale.format(
-                        "runs.approvals.for_node",
-                        &[("action", &action), ("node", node)],
-                    ),
-                    None => action,
-                };
-                ui.label(theme::semibold(text, 17.0));
-                // The muted color is too faint on the warning fill.
-                if let Some(branch) = &approval.branch {
-                    let text = cx
-                        .locale
-                        .format("runs.approvals.branch", &[("branch", branch)]);
-                    ui.label(RichText::new(text).color(p.secondary));
-                }
-                if let Some(at) = &approval.expires_at {
-                    let text = cx
-                        .locale
-                        .format("runs.approvals.expires", &[("at", &minute(at))]);
-                    ui.label(RichText::new(text).color(p.secondary));
-                }
-                approval_subject(ui, cx, run, approval);
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    let allowed = can_decide(run, approval);
-                    let approve = ui.add_enabled(
-                        allowed,
-                        theme::primary_button(ui, cx.t("runs.action.approve")),
-                    );
-                    if approve.clicked() {
-                        *act = Some(Act::Send(Command::Approve(approval.id.clone())));
-                    }
-                    let reject = ui.add_enabled(
-                        allowed,
-                        theme::danger_button(ui, cx.t("runs.action.reject")),
-                    );
-                    if reject.clicked() {
-                        *act = Some(Act::Send(Command::Reject(approval.id.clone())));
-                    }
-                });
-            });
-    }
-}
-
-/// What an agent asked, in the warning tone like an approval, with a box for the answer. The
-/// question is the agent's text: drawn as a plain label, cleaned and bounded, never as Markdown.
-fn interrupted_agents(run: &Run, ui: &mut egui::Ui, cx: &Ctx, act: &mut Option<Act>) {
-    let live = is_live(run);
-    if !live && run.status != RunStatus::Interrupted {
-        return;
-    }
-    for node in &run.nodes {
-        let mut paused = node
-            .agent_instances
-            .iter()
-            .enumerate()
-            .filter(|(_, agent)| agent.status == InstanceStatus::AwaitingResume)
-            .peekable();
-        if paused.peek().is_none() {
-            continue;
-        }
-        gap(ui);
-        theme::subheading(ui, cx.t("runs.resume.title"));
-        ui.label(&node.node_id);
-        for (index, agent) in paused {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(cx.locale.format(
-                    "runs.resume.agent",
-                    &[("instance", &(index + 1).to_string())],
-                ));
-                if agent.session.is_some() {
-                    if ui
-                        .add_enabled(
-                            live,
-                            theme::primary_button(ui, cx.t("runs.action.resume_agent")),
-                        )
-                        .clicked()
-                    {
-                        *act = Some(Act::Send(Command::ResumeAgent {
-                            run: run.id.clone(),
-                            node: node.node_id.clone(),
-                            instance: index as u32,
-                            dispatch: agent.dispatch,
-                        }));
-                    }
-                } else if let Some(code) = &agent.resume_failure {
-                    ui.label(lookup(cx.locale, "runs.code", code));
-                } else {
-                    ui.label(cx.t("runs.resume.unavailable"));
-                }
-            });
-        }
-        if live
-            && node.can_restart_interrupted()
-            && ui
-                .add(theme::secondary_button(cx.t("runs.action.restart_step")))
-                .clicked()
-        {
-            *act = Some(Act::Send(Command::Retry {
-                run: run.id.clone(),
-                node: node.node_id.clone(),
-            }));
-        }
-    }
-}
-
-fn questions(state: &mut State, run: &Run, ui: &mut egui::Ui, cx: &Ctx, act: &mut Option<Act>) {
-    let p = theme::palette(ui);
-    let asking = run
-        .nodes
-        .iter()
-        .filter(|node| node.status == NodeStatus::AwaitingAnswer)
-        .flat_map(|node| {
-            node.agent_instances
-                .iter()
-                .enumerate()
-                .filter_map(move |(index, instance)| {
-                    let target = QuestionTarget {
-                        instance: index as u32,
-                        round: node.round,
-                        question: instance.question_id,
-                    };
-                    instance
-                        .question
-                        .as_deref()
-                        .map(|question| (node, target, question))
-                })
-        });
-    state.answers.retain(|(run_id, node, target), _| {
-        run_id != &run.id
-            || asking
-                .clone()
-                .any(|(pending, current, _)| &pending.node_id == node && current == *target)
-    });
-    for (node, target, question) in asking {
-        gap(ui);
-        egui::Frame::new()
-            .fill(p.warning_bg)
-            .stroke(Stroke::new(1.0, p.warning.gamma_multiply(0.5)))
-            .corner_radius(egui::CornerRadius::same(theme::CARD_RADIUS))
-            .inner_margin(egui::Margin::same(18))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                let title = theme::labeled(theme::icon::WARNING, cx.t("runs.questions.title"));
-                ui.label(theme::semibold(title, 15.0).color(p.warning));
-                let instance = (target.instance + 1).to_string();
-                let text = cx.locale.format(
-                    "runs.questions.for_instance",
-                    &[("node", &node.node_id), ("instance", &instance)],
-                );
-                ui.label(RichText::new(text).color(p.secondary));
-                egui::ScrollArea::vertical()
-                    .id_salt(("question", &node.node_id, target))
-                    .max_height(APPROVAL_HEIGHT)
-                    .show(ui, |ui| {
-                        // A line at a time: `plain` turns a line break into a space.
-                        for line in question.lines() {
-                            let text = RichText::new(logs::plain(line)).size(15.0);
-                            ui.add(egui::Label::new(text).wrap());
-                        }
-                    });
-                ui.add_space(4.0);
-                let draft = state
-                    .answers
-                    .entry((run.id.clone(), node.node_id.clone(), target))
-                    .or_default();
-                widgets::text_area(ui, cx.t("runs.questions.answer"), draft, 3);
-                let too_long = draft.trim().chars().count() > report::MAX_ANSWER;
-                if too_long {
-                    let max = report::MAX_ANSWER.to_string();
-                    let text = cx
-                        .locale
-                        .format("runs.questions.too_long", &[("max", &max)]);
-                    ui.label(RichText::new(text).color(p.danger));
-                }
-                let ready = is_live(run) && !draft.trim().is_empty() && !too_long;
-                ui.horizontal_wrapped(|ui| {
-                    if ui
-                        .add_enabled(ready, theme::primary_button(ui, cx.t("runs.action.answer")))
-                        .clicked()
-                    {
-                        *act = Some(Act::Send(Command::Answer {
-                            run: run.id.clone(),
-                            node: node.node_id.clone(),
-                            target,
-                            text: draft.trim().to_owned(),
-                        }));
-                    }
-                    if ui
-                        .add_enabled(is_live(run), egui::Button::new(cx.t("runs.action.decline")))
-                        .clicked()
-                    {
-                        *act = Some(Act::Send(Command::Decline {
-                            run: run.id.clone(),
-                            node: node.node_id.clone(),
-                            target,
-                        }));
-                    }
-                });
-            });
-    }
-}
-
-/// The tallest the text under an approval grows before it scrolls, so the buttons stay in view.
-const APPROVAL_HEIGHT: f32 = 320.0;
-/// The most characters of a plan item's description drawn.
-const SHOWN_DESCRIPTION: usize = 2000;
-/// The most lines of a report that is not a plan drawn.
-const SHOWN_RAW_LINES: usize = 120;
-/// The most reports of one step drawn (a step with several instances has one each).
-const SHOWN_REPORTS: usize = 8;
-
-/// What is being approved, so Approve and Reject are not asked blind. A gate or a node that
-/// waits shows what the steps before it produced, a pull request its title, and the budget what
-/// was spent. Plans and reports are an agent's text: they are drawn as plain labels, cleaned and
-/// bounded, and never read as Markdown, a link or a command.
-fn approval_subject(ui: &mut egui::Ui, cx: &Ctx, run: &Run, approval: &Approval) {
-    let p = theme::palette(ui);
-    let line = |ui: &mut egui::Ui, text: String| {
-        ui.add(egui::Label::new(RichText::new(text).color(p.secondary)).wrap());
-    };
-    match approval.action {
-        ApprovalAction::OpenPullRequest => {
-            let title = logs::plain(&run.task.title);
-            line(
-                ui,
-                cx.locale
-                    .format("runs.approvals.pr_title", &[("title", &title)]),
-            );
-        }
-        ApprovalAction::Budget => {}
-        ApprovalAction::Gate | ApprovalAction::StartNode => {
-            let Some(node) = approval
-                .node_id
-                .as_ref()
-                .and_then(|id| run.flow.nodes.iter().find(|n| n.id == *id))
-            else {
-                return;
-            };
-            if approval.action == ApprovalAction::StartNode {
-                let kind = lookup(cx.locale, "workflows.kind", node.kind.key());
-                let agent = node
-                    .profile_id
-                    .as_ref()
-                    .and_then(|id| run.profiles.iter().find(|p| p.id == *id))
-                    .map_or(String::new(), |p| format!(" ({})", logs::plain(&p.name)));
-                line(
-                    ui,
-                    cx.locale.format(
-                        "runs.approvals.step",
-                        &[("kind", &format!("{kind}{agent}"))],
-                    ),
-                );
-            }
-            let id = egui::Id::unique(("approval-subject", &approval.id));
-            egui::ScrollArea::vertical()
-                .id_salt(id)
-                .max_height(APPROVAL_HEIGHT)
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    let mut drawn = false;
-                    for state in sources(run, &node.depends_on) {
-                        drawn |= produced(ui, cx, state, id);
-                    }
-                    // A step with nothing before it has nothing to show, which is not a fault.
-                    if !drawn && !node.depends_on.is_empty() {
-                        ui.label(theme::muted(ui, cx.t("runs.approvals.no_output")));
-                    }
-                });
-        }
-        ApprovalAction::Push => {}
-    }
-    if matches!(
-        approval.action,
-        ApprovalAction::Budget | ApprovalAction::OpenPullRequest | ApprovalAction::Push
-    ) {
-        let text = cx.locale.format(
-            "runs.approvals.budget_used",
-            &[
-                ("used", &money(run.totals.cost_usd)),
-                ("limit", &money(cost_limit(run))),
-            ],
-        );
-        line(ui, text);
-    }
-}
+// ---- Pure presentation helpers (single source of truth for UI & tests) -----
 
 /// Whether a step left anything to read: plan items, or a report that is not blank.
 fn has_output(state: &NodeState) -> bool {
@@ -1508,65 +886,6 @@ fn sources<'a>(run: &'a Run, deps: &[String]) -> Vec<&'a NodeState> {
     out
 }
 
-/// What one step produced, for the operator to read: its plan items, or its reports. `false`
-/// when it produced nothing to show.
-fn produced(ui: &mut egui::Ui, cx: &Ctx, state: &NodeState, id: egui::Id) -> bool {
-    let id = id.with(&state.node_id);
-    if !state.items.is_empty() {
-        let items: Vec<(&str, &str, &[String])> = state
-            .items
-            .iter()
-            .map(|i| (i.title.as_str(), i.description.as_str(), i.paths.as_slice()))
-            .collect();
-        plan_items(ui, cx, state, None, &items, id);
-        return true;
-    }
-    let reports: Vec<&String> = state
-        .reports
-        .iter()
-        .filter(|r| !r.trim().is_empty())
-        .collect();
-    for (n, text) in reports.iter().take(SHOWN_REPORTS).enumerate() {
-        let id = id.with(("report", n));
-        if let Ok(Report::Plan(plan)) = report::validate(report::PLAN, text) {
-            let items: Vec<(&str, &str, &[String])> = plan
-                .items
-                .iter()
-                .map(|i| (i.title.as_str(), i.description.as_str(), i.paths.as_slice()))
-                .collect();
-            plan_items(ui, cx, state, Some(&plan.summary), &items, id);
-            continue;
-        }
-        ui.label(theme::semibold(logs::plain(&state.node_id), 14.0));
-        egui::CollapsingHeader::new(cx.t("runs.approvals.raw"))
-            .id_salt(id)
-            .default_open(false)
-            .show(ui, |ui| {
-                // Built only while the fold is open.
-                let pretty = serde_json::from_str::<serde_json::Value>(text)
-                    .and_then(|v| serde_json::to_string_pretty(&v))
-                    .unwrap_or_else(|_| text.to_string());
-                for line in pretty.lines().take(SHOWN_RAW_LINES) {
-                    ui.add(
-                        egui::Label::new(RichText::new(logs::plain(line)).monospace().small())
-                            .wrap(),
-                    );
-                }
-                if pretty.lines().count() > SHOWN_RAW_LINES {
-                    ui.label(theme::muted(ui, cx.t("runs.approvals.report_cut")));
-                }
-            });
-    }
-    if reports.len() > SHOWN_REPORTS {
-        let count = (reports.len() - SHOWN_REPORTS).to_string();
-        let text = cx
-            .locale
-            .format("runs.approvals.more_reports", &[("count", &count)]);
-        ui.label(theme::muted(ui, text));
-    }
-    !reports.is_empty()
-}
-
 /// A plan item's description as plain text, cut at `SHOWN_DESCRIPTION` characters, and whether
 /// it was cut.
 fn bounded_description(text: &str) -> (String, bool) {
@@ -1575,672 +894,341 @@ fn bounded_description(text: &str) -> (String, bool) {
     (lines.join("\n"), text.chars().count() > SHOWN_DESCRIPTION)
 }
 
-/// A plan: its summary and one fold for each item, with its title, description and paths.
-fn plan_items(
-    ui: &mut egui::Ui,
-    cx: &Ctx,
-    state: &NodeState,
-    summary: Option<&str>,
-    items: &[(&str, &str, &[String])],
-    id: egui::Id,
-) {
-    let node = logs::plain(&state.node_id);
-    ui.label(theme::semibold(
-        cx.locale.format("runs.approvals.plan", &[("node", &node)]),
-        14.0,
-    ));
-    if let Some(summary) = summary {
-        ui.add(egui::Label::new(logs::plain(summary)).wrap());
-    }
-    for (n, (title, description, paths)) in items.iter().take(MAX_PLAN_ITEMS).enumerate() {
-        // A fold's title does not wrap, so a long one is cut.
-        let title: String = format!("{}. {}", n + 1, logs::plain(title))
-            .chars()
-            .take(SHOWN_TITLE)
-            .collect();
-        egui::CollapsingHeader::new(title)
-            .id_salt(id.with(n))
-            .default_open(true)
-            .show(ui, |ui| {
-                let (text, cut) = bounded_description(description);
-                ui.add(egui::Label::new(text).wrap());
-                if cut {
-                    let max = SHOWN_DESCRIPTION.to_string();
-                    let note = cx.locale.format("runs.text.cut", &[("count", &max)]);
-                    ui.label(theme::muted(ui, note));
-                }
-                if !paths.is_empty() {
-                    let list: Vec<String> = paths.iter().map(|p| logs::plain(p)).collect();
-                    let text = cx
-                        .locale
-                        .format("runs.approvals.item_paths", &[("paths", &list.join(", "))]);
-                    ui.add(egui::Label::new(RichText::new(text).monospace().small()).wrap());
-                }
-            });
-    }
-    if items.len() > MAX_PLAN_ITEMS {
-        let count = (items.len() - MAX_PLAN_ITEMS).to_string();
-        let text = cx
-            .locale
-            .format("runs.approvals.more_items", &[("count", &count)]);
-        ui.label(theme::muted(ui, text));
-    }
-}
-
-fn overview(
-    extend: &mut HashMap<(String, String), u32>,
-    data: &Data,
-    run: &Run,
-    ui: &mut egui::Ui,
-    cx: &Ctx,
-    act: &mut Option<Act>,
-) {
-    egui::ScrollArea::vertical()
-        .id_salt("run-overview")
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            totals(ui, cx, run);
-            nodes(extend, data, run, ui, cx, act);
-            dynamic_steps(run, ui, cx);
-        });
-}
-
-fn totals(ui: &mut egui::Ui, cx: &Ctx, run: &Run) {
-    let (totals, budget) = (&run.totals, &run.budget);
-    let of = |used: String, limit: String| {
-        cx.locale
-            .format("runs.totals.of", &[("used", &used), ("limit", &limit)])
-    };
-    let rows = [
-        (
-            cx.t("runs.totals.cost"),
-            of(money(totals.cost_usd), money(cost_limit(run))),
-        ),
-        (
-            cx.t("runs.totals.tokens"),
-            of(
-                totals.tokens.to_string(),
-                budget.max_total_tokens.to_string(),
-            ),
-        ),
-        (
-            cx.t("runs.totals.agent_runs"),
-            of(
-                totals.agent_runs.to_string(),
-                budget.max_agent_runs.to_string(),
-            ),
-        ),
-        (
-            cx.t("runs.totals.runtime"),
-            of(
-                duration(totals.runtime_seconds),
-                duration(u64::from(budget.max_runtime_minutes) * 60),
-            ),
-        ),
-    ];
-    theme::section(ui, cx.t("runs.totals.title"), None, |ui| {
-        theme::kv_grid(ui, "run-totals", &rows);
-        if cost_unreported(run) {
-            ui.label(theme::muted(ui, cx.t("runs.totals.unreported")));
-        }
-    });
-}
-
-/// How much a limit is extended by, unless the operator types another number.
-const EXTEND_BY: u32 = 50;
-
-fn nodes(
-    extend: &mut HashMap<(String, String), u32>,
-    data: &Data,
-    run: &Run,
-    ui: &mut egui::Ui,
-    cx: &Ctx,
-    act: &mut Option<Act>,
-) {
-    theme::section(ui, cx.t("runs.nodes.title"), None, |ui| {
-        egui::Grid::new("run-nodes")
-            .num_columns(7)
-            .striped(true)
-            .spacing([20.0, 10.0])
-            .show(ui, |ui| {
-                for key in [
-                    "runs.nodes.node",
-                    "runs.nodes.kind",
-                    "runs.nodes.status",
-                    "runs.nodes.attempts",
-                    "runs.nodes.instances",
-                    "runs.nodes.failure",
-                    "runs.nodes.actions",
-                ] {
-                    ui.label(theme::semibold(cx.t(key), 14.0));
-                }
-                ui.end_row();
-                for node in &run.nodes {
-                    let flow_node = run.flow_node(&node.node_id);
-                    let picked = data.node.as_deref() == Some(node.node_id.as_str());
-                    if ui.selectable_label(picked, &node.node_id).clicked() {
-                        *act = Some(Act::Node(node.node_id.clone()));
-                    }
-                    let kind = flow_node.map_or("", |n| n.kind.key());
-                    ui.label(lookup(cx.locale, "workflows.kind", kind));
-                    theme::badge(
-                        ui,
-                        node_tone(node.status),
-                        &lookup(cx.locale, "runs.node_status", node_status_key(node.status)),
-                    );
-                    let retries = flow_node
-                        .filter(|n| n.on_failure.action == FailureAction::Retry)
-                        .map(|n| n.on_failure.max_retries);
-                    ui.label(match retries {
-                        Some(max) => cx.locale.format(
-                            "runs.nodes.attempts_of",
-                            &[
-                                ("used", &node.attempts.to_string()),
-                                ("max", &max.to_string()),
-                            ],
-                        ),
-                        None => node.attempts.to_string(),
-                    });
-                    ui.label(if node.instances > 0 {
-                        format!("{}/{}", node.finished, node.instances)
-                    } else {
-                        "-".to_owned()
-                    });
-                    match &node.failure {
-                        Some(code) => {
-                            let text = lookup(cx.locale, "runs.code", code);
-                            ui.add(egui::Label::new(&text).truncate())
-                                .on_hover_text(text);
-                        }
-                        None => {
-                            ui.label("-");
-                        }
-                    }
-                    ui.horizontal(|ui| {
-                        if can_extend(run, &node.node_id) {
-                            let key = (run.id.clone(), node.node_id.clone());
-                            let by = extend.entry(key).or_insert(EXTEND_BY);
-                            ui.add(egui::DragValue::new(by).range(1..=MAX_LIMIT_EXTENSION));
-                            let hint = cx
-                                .locale
-                                .format("runs.action.extend_hint", &[("n", &by.to_string())]);
-                            if ui
-                                .add(theme::ghost_button(cx.t("runs.action.extend")))
-                                .on_hover_text(hint)
-                                .clicked()
-                            {
-                                *act = Some(Act::Send(Command::ExtendLimit {
-                                    run: run.id.clone(),
-                                    node: node.node_id.clone(),
-                                    by: *by,
-                                }));
-                            }
-                        }
-                        if can_retry(run, &node.node_id)
-                            && theme::icon_button(
-                                ui,
-                                theme::icon::ARROW_CLOCKWISE,
-                                cx.t("runs.action.retry"),
-                                true,
-                            )
-                            .clicked()
-                        {
-                            *act = Some(Act::Send(Command::Retry {
-                                run: run.id.clone(),
-                                node: node.node_id.clone(),
-                            }));
-                        }
-                        if can_skip(run, &node.node_id)
-                            && ui
-                                .add(theme::ghost_button(cx.t("runs.action.skip")))
-                                .clicked()
-                        {
-                            *act = Some(Act::Send(Command::Skip {
-                                run: run.id.clone(),
-                                node: node.node_id.clone(),
-                            }));
-                        }
-                    });
-                    ui.end_row();
-                }
-            });
-    });
-}
-
-/// The most plan items listed for a fan-out, and the most characters of a title.
-const SHOWN_ITEMS: usize = 8;
-const SHOWN_TITLE: usize = 120;
-
-/// What the dynamic steps decided: a fan-out's plan items, a decision's choice and count, and
-/// a step left out because it was not chosen. The text is what an agent wrote, so it is shown
-/// as plain text, cut short.
-fn dynamic_steps(run: &Run, ui: &mut egui::Ui, cx: &Ctx) {
-    let shown =
-        |text: &str, max: usize| -> String { logs::plain(text).chars().take(max).collect() };
-    let steps: Vec<&NodeState> = run
+/// Clean plain-text header notices for up to `FAILURE_NOTICES` failing/blocked steps, plus an
+/// optional overflow note.
+fn header_failure_notices(locale: Locale, run: &Run) -> (Vec<String>, Option<String>) {
+    let failing: Vec<(&NodeState, &String)> = run
         .nodes
         .iter()
-        .filter(|n| n.decision.is_some() || !n.items.is_empty() || n.skip_reason.is_some())
+        .filter(|n| matches!(n.status, NodeStatus::Blocked | NodeStatus::Failed))
+        .filter_map(|n| n.failure.as_ref().map(|code| (n, code)))
         .collect();
-    if steps.is_empty() {
-        return;
+    let notices = failing
+        .iter()
+        .take(FAILURE_NOTICES)
+        .map(|(node, code)| {
+            locale.format(
+                "runs.failure.node",
+                &[
+                    ("node", &logs::plain(&node.node_id)),
+                    ("cause", &lookup(locale, "runs.code", code)),
+                ],
+            )
+        })
+        .collect();
+    let more = (failing.len() > FAILURE_NOTICES).then(|| {
+        let count = (failing.len() - FAILURE_NOTICES).to_string();
+        locale.format("runs.failure.more", &[("count", &count)])
+    });
+    (notices, more)
+}
+
+fn header_meta_text(locale: Locale, run: &Run) -> String {
+    let mut meta = vec![format!(
+        "{}: {}",
+        locale.text("runs.meta.started"),
+        minute(&run.created_at)
+    )];
+    if let Some(at) = &run.finished_at {
+        meta.push(format!(
+            "{}: {}",
+            locale.text("runs.meta.finished"),
+            minute(at)
+        ));
     }
-    theme::section(ui, cx.t("runs.dynamic.title"), None, |ui| {
-        for node in steps {
-            ui.label(theme::semibold(node.node_id.clone(), 15.0));
-            if let Some(decision) = &node.decision {
-                let choice = shown(&decision.choice, SHOWN_TITLE);
-                ui.label(match decision.count {
-                    Some(count) => cx.locale.format(
+    if !run.branch.is_empty() {
+        meta.push(format!(
+            "{}: {}",
+            locale.text("runs.meta.branch"),
+            run.branch
+        ));
+    }
+    if !run.base_commit.is_empty() {
+        let base: String = run.base_commit.chars().take(10).collect();
+        meta.push(format!("{}: {base}", locale.text("runs.meta.base")));
+    }
+    meta.join(" · ")
+}
+
+struct PlanItemView {
+    fold_key: String,
+    title: String,
+    description: String,
+    cut_note: Option<String>,
+    paths_line: Option<String>,
+}
+
+enum ApprovalBlock {
+    Plan {
+        heading: String,
+        summary: Option<String>,
+        items: Vec<PlanItemView>,
+        more_items: Option<String>,
+    },
+    RawReport {
+        node_heading: String,
+        fold_key: String,
+        raw_label: String,
+        raw_text: String,
+    },
+    MoreReports(String),
+}
+
+struct ApprovalSubjectView {
+    pr_title: Option<String>,
+    step_line: Option<String>,
+    blocks: Vec<ApprovalBlock>,
+    no_output: Option<String>,
+    budget_used: Option<String>,
+}
+
+fn build_plan_block(
+    locale: Locale,
+    node_id: &str,
+    summary: Option<&str>,
+    items: &[(&str, &str, &[String])],
+    key_prefix: &str,
+) -> ApprovalBlock {
+    let clean_node = logs::plain(node_id);
+    let heading = locale.format("runs.approvals.plan", &[("node", &clean_node)]);
+    let summary = summary.map(logs::plain);
+    let max_desc = SHOWN_DESCRIPTION.to_string();
+    let built_items = items
+        .iter()
+        .take(MAX_PLAN_ITEMS)
+        .enumerate()
+        .map(|(n, (title, description, paths))| {
+            let clean_title: String = format!("{}. {}", n + 1, logs::plain(title))
+                .chars()
+                .take(SHOWN_TITLE)
+                .collect();
+            let (desc, cut) = bounded_description(description);
+            let cut_note = cut.then(|| locale.format("runs.text.cut", &[("count", &max_desc)]));
+            let paths_line = (!paths.is_empty()).then(|| {
+                let list: Vec<String> = paths.iter().map(|p| logs::plain(p)).collect();
+                locale.format("runs.approvals.item_paths", &[("paths", &list.join(", "))])
+            });
+            PlanItemView {
+                fold_key: format!("{key_prefix}:item:{n}"),
+                title: clean_title,
+                description: desc,
+                cut_note,
+                paths_line,
+            }
+        })
+        .collect();
+    let more_items = (items.len() > MAX_PLAN_ITEMS).then(|| {
+        let count = (items.len() - MAX_PLAN_ITEMS).to_string();
+        locale.format("runs.approvals.more_items", &[("count", &count)])
+    });
+    ApprovalBlock::Plan {
+        heading,
+        summary,
+        items: built_items,
+        more_items,
+    }
+}
+
+fn build_approval_subject(locale: Locale, run: &Run, approval: &Approval) -> ApprovalSubjectView {
+    let mut view = ApprovalSubjectView {
+        pr_title: None,
+        step_line: None,
+        blocks: Vec::new(),
+        no_output: None,
+        budget_used: None,
+    };
+
+    match approval.action {
+        ApprovalAction::OpenPullRequest => {
+            let title = logs::plain(&run.task.title);
+            view.pr_title = Some(locale.format("runs.approvals.pr_title", &[("title", &title)]));
+        }
+        ApprovalAction::Budget | ApprovalAction::Push => {}
+        ApprovalAction::Gate | ApprovalAction::StartNode => {
+            if let Some(node) = approval
+                .node_id
+                .as_ref()
+                .and_then(|id| run.flow.nodes.iter().find(|n| n.id == *id))
+            {
+                if approval.action == ApprovalAction::StartNode {
+                    let kind = lookup(locale, "workflows.kind", node.kind.key());
+                    let agent = node
+                        .profile_id
+                        .as_ref()
+                        .and_then(|id| run.profiles.iter().find(|p| p.id == *id))
+                        .map_or(String::new(), |p| format!(" ({})", logs::plain(&p.name)));
+                    view.step_line = Some(locale.format(
+                        "runs.approvals.step",
+                        &[("kind", &format!("{kind}{agent}"))],
+                    ));
+                }
+                let mut drawn = false;
+                for src in sources(run, &node.depends_on) {
+                    let base = format!("ap:{}:{}", approval.id, src.node_id);
+                    if !src.items.is_empty() {
+                        let items: Vec<(&str, &str, &[String])> = src
+                            .items
+                            .iter()
+                            .map(|i| (i.title.as_str(), i.description.as_str(), i.paths.as_slice()))
+                            .collect();
+                        view.blocks.push(build_plan_block(
+                            locale,
+                            &src.node_id,
+                            None,
+                            &items,
+                            &base,
+                        ));
+                        drawn = true;
+                        continue;
+                    }
+                    let reports: Vec<&String> = src
+                        .reports
+                        .iter()
+                        .filter(|r| !r.trim().is_empty())
+                        .collect();
+                    for (n, text) in reports.iter().take(SHOWN_REPORTS).enumerate() {
+                        let rep_key = format!("{base}:rep:{n}");
+                        if let Ok(Report::Plan(plan)) = report::validate(report::PLAN, text) {
+                            let items: Vec<(&str, &str, &[String])> = plan
+                                .items
+                                .iter()
+                                .map(|i| {
+                                    (i.title.as_str(), i.description.as_str(), i.paths.as_slice())
+                                })
+                                .collect();
+                            view.blocks.push(build_plan_block(
+                                locale,
+                                &src.node_id,
+                                Some(&plan.summary),
+                                &items,
+                                &rep_key,
+                            ));
+                        } else {
+                            view.blocks.push(ApprovalBlock::RawReport {
+                                node_heading: logs::plain(&src.node_id),
+                                fold_key: rep_key,
+                                raw_label: locale.text("runs.approvals.raw").to_owned(),
+                                raw_text: (*text).clone(),
+                            });
+                        }
+                    }
+                    if reports.len() > SHOWN_REPORTS {
+                        let count = (reports.len() - SHOWN_REPORTS).to_string();
+                        view.blocks.push(ApprovalBlock::MoreReports(
+                            locale.format("runs.approvals.more_reports", &[("count", &count)]),
+                        ));
+                    }
+                    if !reports.is_empty() {
+                        drawn = true;
+                    }
+                }
+                if !drawn && !node.depends_on.is_empty() {
+                    view.no_output = Some(locale.text("runs.approvals.no_output").to_owned());
+                }
+            }
+        }
+    }
+
+    if matches!(
+        approval.action,
+        ApprovalAction::Budget | ApprovalAction::OpenPullRequest | ApprovalAction::Push
+    ) {
+        view.budget_used = Some(locale.format(
+            "runs.approvals.budget_used",
+            &[
+                ("used", &money(run.totals.cost_usd)),
+                ("limit", &money(cost_limit(run))),
+            ],
+        ));
+    }
+
+    view
+}
+
+struct DynamicStepView {
+    node_id: String,
+    decision: Option<String>,
+    items_header: Option<String>,
+    items: Vec<String>,
+    more_items: Option<String>,
+    skipped: Option<String>,
+}
+
+fn build_dynamic_steps(locale: Locale, run: &Run) -> Vec<DynamicStepView> {
+    let shown =
+        |text: &str, max: usize| -> String { logs::plain(text).chars().take(max).collect() };
+    run.nodes
+        .iter()
+        .filter(|n| n.decision.is_some() || !n.items.is_empty() || n.skip_reason.is_some())
+        .map(|node| {
+            let decision = node.decision.as_ref().map(|d| {
+                let choice = shown(&d.choice, SHOWN_TITLE);
+                match d.count {
+                    Some(count) => locale.format(
                         "runs.dynamic.decision_count",
                         &[("choice", &choice), ("count", &count.to_string())],
                     ),
-                    None => cx
-                        .locale
-                        .format("runs.dynamic.decision", &[("choice", &choice)]),
-                });
-            }
-            if !node.items.is_empty() {
+                    None => locale.format("runs.dynamic.decision", &[("choice", &choice)]),
+                }
+            });
+            let (items_header, items, more_items) = if node.items.is_empty() {
+                (None, Vec::new(), None)
+            } else {
                 let count = node.items.len().to_string();
-                ui.label(cx.locale.format("runs.dynamic.items", &[("count", &count)]));
-                for (n, item) in node.items.iter().take(SHOWN_ITEMS).enumerate() {
-                    ui.label(format!("{}. {}", n + 1, shown(&item.title, SHOWN_TITLE)));
-                }
+                let header = locale.format("runs.dynamic.items", &[("count", &count)]);
+                let listed = node
+                    .items
+                    .iter()
+                    .take(SHOWN_ITEMS)
+                    .enumerate()
+                    .map(|(n, item)| format!("{}. {}", n + 1, shown(&item.title, SHOWN_TITLE)))
+                    .collect();
                 let more = node.items.len().saturating_sub(SHOWN_ITEMS);
-                if more > 0 {
-                    let more = more.to_string();
-                    let text = cx.locale.format("runs.dynamic.more", &[("count", &more)]);
-                    ui.label(theme::muted(ui, &text));
-                }
+                let more_line = (more > 0).then(|| {
+                    let count = more.to_string();
+                    locale.format("runs.dynamic.more", &[("count", &count)])
+                });
+                (Some(header), listed, more_line)
+            };
+            let skipped = node.skip_reason.as_ref().map(|reason| {
+                let reason = lookup(locale, "runs.code", reason);
+                locale.format("runs.dynamic.skipped", &[("reason", &reason)])
+            });
+            DynamicStepView {
+                node_id: node.node_id.clone(),
+                decision,
+                items_header,
+                items,
+                more_items,
+                skipped,
             }
-            if let Some(reason) = &node.skip_reason {
-                let reason = lookup(cx.locale, "runs.code", reason);
-                let text = cx
-                    .locale
-                    .format("runs.dynamic.skipped", &[("reason", &reason)]);
-                ui.label(text);
-            }
-            ui.add_space(6.0);
-        }
-    });
-}
-
-/// The step's name, the chooser of its logs and the notices that come before any line. `None`
-/// when one of them said there is nothing to show.
-fn log_head<'a>(
-    data: &'a Data,
-    run: &Run,
-    ui: &mut egui::Ui,
-    cx: &Ctx,
-    act: &mut Option<Act>,
-) -> Option<&'a Tail> {
-    let Some(node) = &data.node else {
-        theme::empty_state(
-            ui,
-            theme::icon::INFO,
-            cx.t("runs.log.title"),
-            cx.t("runs.log.choose"),
-        );
-        return None;
-    };
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(node).monospace());
-        if data.log.files.len() > 1 {
-            let key = |file: &LogFile| format!("{}-{}", file.round, file.instance);
-            let options: Vec<(String, String)> = data
-                .log
-                .files
-                .iter()
-                .map(|file| {
-                    let name = cx.locale.format(
-                        "runs.log.file",
-                        &[
-                            ("instance", &file.instance.to_string()),
-                            ("round", &file.round.to_string()),
-                        ],
-                    );
-                    (key(file), name)
-                })
-                .collect();
-            let shown = data.log.shown.as_ref().map(key).unwrap_or_default();
-            let mut picked = shown.clone();
-            widgets::pick_id(ui, "run-log-file", &mut picked, &options, "");
-            if picked != shown
-                && let Some(file) = data.log.files.iter().find(|f| key(f) == picked)
-            {
-                *act = Some(Act::Log(file.clone()));
-            }
-        }
-    });
-    // The cause comes before any line, and a step that left no log still says why it stopped.
-    let state = run.node(node);
-    let mut explained = false;
-    if let Some(code) = state.and_then(|n| n.failure.as_ref()) {
-        theme::notice(ui, Tone::Danger, &lookup(cx.locale, "runs.code", code));
-        explained = true;
-    }
-    if let Some(state) = state
-        && run
-            .flow
-            .nodes
-            .iter()
-            .any(|n| n.id == *node && n.kind == NodeKind::TestPipeline)
-    {
-        explained |= test_results(ui, cx, state);
-    }
-    let Some(tail) = &data.log.tail else {
-        if data.log.files.is_empty() && explained {
-            return None;
-        }
-        let key = if data.log.files.is_empty() {
-            "runs.log.empty"
-        } else {
-            "runs.log.unreadable"
-        };
-        ui.label(theme::muted(ui, cx.t(key)));
-        return None;
-    };
-    if tail.cut {
-        ui.label(theme::muted(ui, cx.t("runs.log.cut")));
-    }
-    Some(tail)
-}
-
-/// What a test step ran: each command with its exit code and the end of its output. SAIO runs
-/// the commands itself and keeps no log of them, so this is where a failure can be read. The
-/// output is a program's, so it is plain text. The failed command is open. `false` when nothing
-/// was drawn: the step has not finished, so there is nothing to say yet.
-fn test_results(ui: &mut egui::Ui, cx: &Ctx, node: &NodeState) -> bool {
-    let Some(text) = node.reports.first() else {
-        return none_recorded(ui, cx, node);
-    };
-    // Parsed once for as long as the text is the same, not on every frame.
-    let key = egui::Id::unique(("run-test-report", text));
-    let cached = ui
-        .ctx()
-        .data(|d| d.get_temp::<std::sync::Arc<Option<TestReport>>>(key));
-    let report = cached.unwrap_or_else(|| {
-        let parsed = serde_json::from_str::<TestReport>(text)
-            .ok()
-            .filter(|r| r.version == report::TEST);
-        let parsed = std::sync::Arc::new(parsed);
-        ui.ctx().data_mut(|d| d.insert_temp(key, parsed.clone()));
-        parsed
-    });
-    let Some(report) = report.as_ref() else {
-        return none_recorded(ui, cx, node);
-    };
-    ui.label(theme::semibold(cx.t("runs.tests.title"), 15.0));
-    for (n, result) in report.results.iter().enumerate() {
-        let code = result
-            .exit_code
-            .map_or("-".to_owned(), |code| code.to_string());
-        let head = cx.locale.format(
-            "runs.tests.command",
-            &[("command", &logs::plain(&result.command)), ("code", &code)],
-        );
-        let (tone, key) = if result.passed {
-            (Tone::Success, "runs.tests.passed")
-        } else {
-            (Tone::Danger, "runs.tests.failed")
-        };
-        let id = egui::Id::unique(("run-test", &node.node_id, node.round, n));
-        egui::collapsing_header::CollapsingState::load_with_default_open(
-            ui.ctx(),
-            id,
-            !result.passed,
-        )
-        .show_header(ui, |ui| {
-            theme::badge(ui, tone, cx.t(key));
-            ui.add(egui::Label::new(RichText::new(head).monospace().small()).truncate());
         })
-        .body(|ui| {
-            for line in result.output.lines() {
-                ui.add(
-                    egui::Label::new(RichText::new(logs::plain(line)).monospace().small()).wrap(),
-                );
-            }
-        });
-    }
-    if report.not_run > 0 {
-        let count = report.not_run.to_string();
-        let text = cx.locale.format("runs.tests.not_run", &[("count", &count)]);
-        ui.label(theme::muted(ui, text));
-    }
-    true
+        .collect()
 }
 
-/// A finished test step with no readable report says so. One that has not finished says nothing.
-fn none_recorded(ui: &mut egui::Ui, cx: &Ctx, node: &NodeState) -> bool {
-    let finished = matches!(
+fn test_step_finished(node: &NodeState) -> bool {
+    matches!(
         node.status,
         NodeStatus::Succeeded | NodeStatus::Failed | NodeStatus::Blocked
-    );
-    if finished {
-        ui.label(theme::muted(ui, cx.t("runs.tests.none")));
-    }
-    finished
+    )
 }
 
-fn log(data: &Data, run: &Run, ui: &mut egui::Ui, cx: &Ctx, act: &mut Option<Act>) {
-    let Some(tail) = log_head(data, run, ui, cx, act) else {
-        return;
-    };
-    if tail.lines.is_empty() {
-        ui.label(theme::muted(ui, cx.t("runs.log.empty")));
-        return;
-    }
-    egui::Frame::new()
-        .fill(theme::palette(ui).raised)
-        .corner_radius(egui::CornerRadius::same(theme::WIDGET_RADIUS))
-        .inner_margin(egui::Margin::same(12))
-        .show(ui, |ui| {
-            egui::ScrollArea::vertical()
-                .id_salt("run-log")
-                .stick_to_bottom(true)
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    for line in &tail.lines {
-                        ui.add(egui::Label::new(RichText::new(line).monospace().small()).wrap());
-                    }
-                });
-        });
+fn format_raw_report_lines(raw: &str) -> (Vec<String>, bool) {
+    let pretty = serde_json::from_str::<serde_json::Value>(raw)
+        .and_then(|v| serde_json::to_string_pretty(&v))
+        .unwrap_or_else(|_| raw.to_owned());
+    let total = pretty.lines().count();
+    let lines = pretty
+        .lines()
+        .take(SHOWN_RAW_LINES)
+        .map(logs::plain)
+        .collect();
+    (lines, total > SHOWN_RAW_LINES)
 }
 
-/// The conversation of the step: what the agent said and thought, and one row for each tool
-/// call. Thinking and tool calls are folded, and the view follows the end while the step runs.
-fn agent(data: &Data, run: &Run, ui: &mut egui::Ui, cx: &Ctx, act: &mut Option<Act>) {
-    let Some(tail) = log_head(data, run, ui, cx, act) else {
-        return;
-    };
-    if data.log.chat.is_empty() {
-        let key = if tail.lines.is_empty() {
-            "runs.log.empty"
-        } else {
-            "runs.chat.empty"
-        };
-        ui.label(theme::muted(ui, cx.t(key)));
-        return;
-    }
-    let node = data.node.as_deref().unwrap_or_default();
-    let running = run
-        .node(node)
-        .is_some_and(|n| n.status == NodeStatus::Running);
-    let (round, instance) = data
-        .log
-        .shown
-        .as_ref()
-        .map_or((0, 0), |f| (f.round, f.instance));
-    let base = egui::Id::unique(("run-chat", &run.id, node, round, instance));
-    let last = data.log.chat.len() - 1;
-    egui::Frame::new()
-        .fill(theme::palette(ui).raised)
-        .corner_radius(egui::CornerRadius::same(theme::WIDGET_RADIUS))
-        .inner_margin(egui::Margin::same(12))
-        .show(ui, |ui| {
-            egui::ScrollArea::vertical()
-                .id_salt("run-chat")
-                .stick_to_bottom(true)
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    for (i, entry) in data.log.chat.iter().enumerate() {
-                        chat_entry(ui, cx, entry, base.with(i), running && i == last);
-                        ui.add_space(6.0);
-                    }
-                    if running {
-                        ui.add(egui::Spinner::new().size(14.0));
-                    }
-                });
-        });
-}
+// ---- Actions application ---------------------------------------------------
 
-fn chat_entry(ui: &mut egui::Ui, cx: &Ctx, entry: &Entry, id: egui::Id, live: bool) {
-    match entry {
-        Entry::Text(text) => {
-            ui.add(egui::Label::new(text).wrap());
-        }
-        Entry::Thinking(text) => {
-            let key = if live {
-                "runs.chat.thinking_live"
-            } else {
-                "runs.chat.thinking"
-            };
-            egui::CollapsingHeader::new(theme::muted(ui, cx.t(key)))
-                .id_salt(id)
-                .default_open(false)
-                .show(ui, |ui| {
-                    ui.add(egui::Label::new(theme::muted(ui, text)).wrap());
-                });
-        }
-        Entry::Tool(tool) => tool_row(ui, cx, tool, id),
-        Entry::Started { model } => {
-            let mut text = cx.t("runs.chat.started").to_owned();
-            if !model.is_empty() {
-                text = format!("{text} · {model}");
-            }
-            ui.label(theme::muted(ui, text));
-        }
-        Entry::Finished {
-            failed,
-            turns,
-            cost,
-            message,
-        } => {
-            let key = if *failed {
-                "runs.chat.failed"
-            } else {
-                "runs.chat.finished"
-            };
-            let mut text = cx.t(key).to_owned();
-            if let Some(turns) = turns {
-                let turns = cx
-                    .locale
-                    .format("runs.chat.turns", &[("n", &turns.to_string())]);
-                text = format!("{text} · {turns}");
-            }
-            if let Some(cost) = cost {
-                text = format!("{text} · ${cost:.2}");
-            }
-            ui.label(theme::muted(ui, text));
-            if let Some(message) = message {
-                theme::notice(ui, Tone::Danger, message);
-            }
-        }
-        Entry::Raw(text) => {
-            ui.add(egui::Label::new(RichText::new(text).monospace().small()).wrap());
-        }
-        Entry::Full => {
-            ui.label(theme::muted(ui, cx.t("runs.chat.full")));
-        }
-        Entry::Cut => {
-            ui.label(theme::muted(ui, cx.t("runs.chat.cut")));
-        }
-    }
-}
-
-/// One tool call: its state as a word and a color, its name and what it works on, and the
-/// input and output behind a fold.
-fn tool_row(ui: &mut egui::Ui, cx: &Ctx, tool: &Tool, id: egui::Id) {
-    let (tone, key) = match tool.state {
-        ToolState::Running => (Tone::Info, "runs.chat.running"),
-        ToolState::Done => (Tone::Success, "runs.chat.done"),
-        ToolState::Failed => (Tone::Danger, "runs.chat.tool_failed"),
-    };
-    egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false)
-        .show_header(ui, |ui| {
-            theme::badge(ui, tone, cx.t(key));
-            ui.label(theme::semibold(&tool.name, 13.0));
-            if !tool.summary.is_empty() {
-                ui.add(
-                    egui::Label::new(RichText::new(&tool.summary).monospace().small()).truncate(),
-                );
-            }
-        })
-        .body(|ui| {
-            chat_block(ui, cx.t("runs.chat.input"), &tool.input);
-            if let Some(output) = &tool.output {
-                chat_block(ui, cx.t("runs.chat.output"), output);
-            }
-        });
-}
-
-fn chat_block(ui: &mut egui::Ui, title: &str, text: &str) {
-    ui.label(theme::muted(ui, title));
-    theme::card(ui).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.add(egui::Label::new(RichText::new(text).monospace().small()).wrap());
-    });
-}
-
-fn trail(data: &Data, ui: &mut egui::Ui, cx: &Ctx) {
-    if data.events.is_empty() {
-        theme::empty_state(
-            ui,
-            theme::icon::INFO,
-            cx.t("runs.events.title"),
-            cx.t("runs.events.none"),
-        );
-        return;
-    }
-    egui::ScrollArea::vertical()
-        .id_salt("run-events-scroll")
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            theme::section(ui, "", None, |ui| {
-                egui::Grid::new("run-events")
-                    .num_columns(5)
-                    .striped(true)
-                    .spacing([20.0, 8.0])
-                    .show(ui, |ui| {
-                        for key in [
-                            "runs.events.time",
-                            "runs.events.actor",
-                            "runs.events.event",
-                            "runs.events.node",
-                            "runs.events.detail",
-                        ] {
-                            ui.label(theme::semibold(cx.t(key), 14.0));
-                        }
-                        ui.end_row();
-                        for event in data.events.iter().rev().take(MAX_EVENTS) {
-                            ui.label(RichText::new(clock(&event.at)).monospace());
-                            ui.label(lookup(cx.locale, "runs.actor", actor_key(event.actor)));
-                            ui.label(lookup(cx.locale, "runs.event", event_key(event.kind)));
-                            ui.label(event.node_id.as_deref().unwrap_or("-"));
-                            ui.label(match &event.detail {
-                                Some(detail) => event_detail(cx.locale, event.kind, detail),
-                                None => "-".to_owned(),
-                            });
-                            ui.end_row();
-                        }
-                    });
-            });
-        });
-}
-
-/// Applies what a frame asked for. Commands go to the runner, which answers with notices.
+/// Applies what an interaction asked for. Commands go to the runner, which answers with notices.
 pub fn apply(state: &mut State, cx: &mut Ctx, act: Act) {
     match act {
         Act::Select(id) => {
@@ -2303,6 +1291,3008 @@ pub fn apply(state: &mut State, cx: &mut Ctx, act: Act) {
             }
         }
     }
+}
+
+fn dispatch_act(app: &mut SaioApp, root: &Path, act: Act, cx: &mut Context<SaioApp>) {
+    let Some(idx) = app.entry_index(root) else {
+        return;
+    };
+    let locale = app.locale;
+    let toasts = &mut app.toasts;
+    let entry = &mut app.projects[idx];
+    let ProjectEntry {
+        root: project_root,
+        runner,
+        mode,
+        screens,
+        ..
+    } = entry;
+    let Mode::Project(ws) = mode else {
+        return;
+    };
+    let mut ctx = Ctx {
+        ws,
+        locale,
+        toasts,
+        root: project_root,
+        runner: runner.as_ref(),
+    };
+    apply(&mut screens.runs, &mut ctx, act);
+    cx.notify();
+}
+
+// ---- GPUI Screen -----------------------------------------------------------
+
+/// Ensures GPUI inputs (question textareas, limit extend steppers, resizable split) stay in
+/// sync with the current run snapshot without recreating them on every render.
+fn sync_entities(app: &mut SaioApp, index: usize, window: &mut Window, cx: &mut Context<SaioApp>) {
+    let root = app.projects[index].root.clone();
+
+    if app.projects[index].screens.runs.split.is_none() {
+        app.projects[index].screens.runs.split = Some(cx.new(|_| ResizableState::default()));
+    }
+
+    let Some(run) = app.projects[index]
+        .screens
+        .runs
+        .data
+        .as_ref()
+        .and_then(Data::run)
+        .cloned()
+    else {
+        return;
+    };
+
+    // Prune drafts & textarea entities for answered or gone questions on this run.
+    let run_id_for_q = run.id.clone();
+    let active_questions: Vec<AnswerKey> = run
+        .nodes
+        .iter()
+        .filter(|node| node.status == NodeStatus::AwaitingAnswer)
+        .flat_map(|node| {
+            let run_id = run_id_for_q.clone();
+            let node_id = node.node_id.clone();
+            let round = node.round;
+            node.agent_instances
+                .iter()
+                .enumerate()
+                .filter_map(move |(i, inst)| {
+                    inst.question.as_ref()?;
+                    Some((
+                        run_id.clone(),
+                        node_id.clone(),
+                        QuestionTarget {
+                            instance: i as u32,
+                            round,
+                            question: inst.question_id,
+                        },
+                    ))
+                })
+        })
+        .collect();
+
+    {
+        let runs = &mut app.projects[index].screens.runs;
+        runs.answers
+            .retain(|k, _| k.0 != run.id || active_questions.contains(k));
+        runs.answer_inputs
+            .retain(|k, _| k.0 == run.id && active_questions.contains(k));
+    }
+
+    for key in active_questions {
+        let exists = app.projects[index]
+            .screens
+            .runs
+            .answer_inputs
+            .contains_key(&key);
+        if exists {
+            continue;
+        }
+        let initial = app.projects[index]
+            .screens
+            .runs
+            .answers
+            .entry(key.clone())
+            .or_default()
+            .clone();
+        let placeholder = app.locale.text("runs.questions.answer").to_owned();
+        let entity = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .rows(3)
+                .placeholder(placeholder)
+                .default_value(initial)
+        });
+        let root_sub = root.to_path_buf();
+        let key_sub = key.clone();
+        let sub = cx.subscribe(&entity, move |app, input, event: &InputEvent, cx| {
+            if let InputEvent::Change = event {
+                let text = input.read(cx).value().to_string();
+                if let Some(idx) = app.entry_index(&root_sub) {
+                    app.projects[idx]
+                        .screens
+                        .runs
+                        .answers
+                        .insert(key_sub.clone(), text);
+                    cx.notify();
+                }
+            }
+        });
+        let runs = &mut app.projects[index].screens.runs;
+        runs.answer_inputs.insert(key, entity);
+        runs.subscriptions.push(sub);
+    }
+
+    // Sync limit-extension NumberInputs for blocked limit_exceeded nodes.
+    let active_extends: Vec<ExtendKey> = run
+        .nodes
+        .iter()
+        .filter(|node| can_extend(&run, &node.node_id))
+        .map(|node| (run.id.clone(), node.node_id.clone()))
+        .collect();
+
+    app.projects[index]
+        .screens
+        .runs
+        .extend_inputs
+        .retain(|k, _| active_extends.contains(k));
+
+    for key in active_extends {
+        let exists = app.projects[index]
+            .screens
+            .runs
+            .extend_inputs
+            .contains_key(&key);
+        if exists {
+            continue;
+        }
+        let val = *app.projects[index]
+            .screens
+            .runs
+            .extend
+            .entry(key.clone())
+            .or_insert(EXTEND_BY);
+        let entity = cx.new(|cx| InputState::new(window, cx).default_value(val.to_string()));
+        let root_change = root.to_path_buf();
+        let key_change = key.clone();
+        let sub_change = cx.subscribe(&entity, move |app, input, event: &InputEvent, cx| {
+            if let InputEvent::Change = event {
+                let raw = input.read(cx).value().to_string();
+                if let Ok(parsed) = raw.trim().parse::<u32>() {
+                    let clamped = parsed.clamp(1, MAX_LIMIT_EXTENSION);
+                    if let Some(idx) = app.entry_index(&root_change) {
+                        app.projects[idx]
+                            .screens
+                            .runs
+                            .extend
+                            .insert(key_change.clone(), clamped);
+                        cx.notify();
+                    }
+                }
+            }
+        });
+        let root_step = root.to_path_buf();
+        let key_step = key.clone();
+        let sub_step = cx.subscribe_in(
+            &entity,
+            window,
+            move |app, input, event: &NumberInputEvent, window, cx| {
+                let NumberInputEvent::Step(action) = event;
+                let Some(idx) = app.entry_index(&root_step) else {
+                    return;
+                };
+                let current = *app.projects[idx]
+                    .screens
+                    .runs
+                    .extend
+                    .entry(key_step.clone())
+                    .or_insert(EXTEND_BY);
+                let next = match action {
+                    StepAction::Increment => current.saturating_add(10).min(MAX_LIMIT_EXTENSION),
+                    StepAction::Decrement => current.saturating_sub(10).max(1),
+                };
+                app.projects[idx]
+                    .screens
+                    .runs
+                    .extend
+                    .insert(key_step.clone(), next);
+                input.update(cx, |state, cx| {
+                    state.set_value(next.to_string(), window, cx);
+                });
+                cx.notify();
+            },
+        );
+        let runs = &mut app.projects[index].screens.runs;
+        runs.extend_inputs.insert(key, entity);
+        runs.subscriptions.push(sub_change);
+        runs.subscriptions.push(sub_step);
+    }
+
+    // Auto-scroll live transcript/log to the bottom when new output arrives.
+    let runs = &mut app.projects[index].screens.runs;
+    if let Some(data) = &runs.data {
+        let running = data
+            .node
+            .as_deref()
+            .and_then(|n| run.node(n))
+            .is_some_and(|n| n.status == NodeStatus::Running);
+        let chat_len = data.log.chat.len();
+        if running && chat_len > runs.last_chat_len {
+            runs.chat_scroll.scroll_to_bottom();
+        }
+        runs.last_chat_len = chat_len;
+
+        let log_len = data.log.tail.as_ref().map_or(0, |t| t.lines.len());
+        if running && log_len > runs.last_log_len {
+            runs.log_scroll.scroll_to_bottom();
+        }
+        runs.last_log_len = log_len;
+    }
+}
+
+pub fn render(
+    app: &mut SaioApp,
+    index: usize,
+    window: &mut Window,
+    cx: &mut Context<SaioApp>,
+) -> AnyElement {
+    let locale = app.locale;
+    let root = app.projects[index].root.clone();
+
+    // Refresh store snapshot if stale or due.
+    let next_wait = {
+        let toasts = &mut app.toasts;
+        let entry = &mut app.projects[index];
+        let ProjectEntry {
+            root: project_root,
+            runner,
+            mode,
+            screens,
+            ..
+        } = entry;
+        match mode {
+            Mode::Project(ws) => {
+                let mut ctx = Ctx {
+                    ws,
+                    locale,
+                    toasts,
+                    root: project_root,
+                    runner: runner.as_ref(),
+                };
+                screens.runs.refresh(&mut ctx)
+            }
+            _ => None,
+        }
+    };
+
+    // If initial load failed (`data.is_none()`), schedule a one-shot retry timer.
+    let needs_retry_timer = app.projects[index].screens.runs.data.is_none();
+    if needs_retry_timer && app.projects[index].screens.runs.retry_task.is_none() {
+        let wait = next_wait.unwrap_or(RETRY);
+        let root_retry = root.to_path_buf();
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            let _ = this.update(cx, |app, cx| {
+                if let Some(idx) = app.entry_index(&root_retry) {
+                    app.projects[idx].screens.runs.retry_task = None;
+                    cx.notify();
+                }
+            });
+        });
+        app.projects[index].screens.runs.retry_task = Some(task);
+    } else if !needs_retry_timer {
+        app.projects[index].screens.runs.retry_task = None;
+    }
+
+    // Keep start-form task/workflow picks valid on every render.
+    let start_opts = {
+        let runs = &mut app.projects[index].screens.runs;
+        let data = runs.data.take();
+        let opts = data.as_ref().map(|d| start_options(runs, d));
+        runs.data = data;
+        opts
+    };
+
+    sync_entities(app, index, window, cx);
+
+    let starting = app.projects[index]
+        .runner
+        .as_ref()
+        .is_some_and(Runner::starting);
+    let has_runner = app.projects[index].runner.is_some();
+    let has_data = app.projects[index].screens.runs.data.is_some();
+    let start_open = app.projects[index].screens.runs.start_open;
+    let problem = app.projects[index].screens.runs.problem.clone();
+    let problem_node = app.projects[index].screens.runs.problem_node.clone();
+    let s = theme::surfaces(cx);
+
+    // Top bar: page title + starting indicator + Start Run CTA.
+    let root_open = root.to_path_buf();
+    let header_bar = h_flex()
+        .w_full()
+        .items_center()
+        .justify_between()
+        .gap(px(12.0))
+        .pb(px(12.0))
+        .child(
+            div()
+                .text_size(px(22.0))
+                .font_weight(FontWeight::BOLD)
+                .text_color(s.text)
+                .child(locale.text("runs.title").to_owned()),
+        )
+        .child(
+            h_flex()
+                .items_center()
+                .gap(px(10.0))
+                .when(starting, |this| {
+                    this.child(
+                        h_flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .px(px(10.0))
+                            .py(px(4.0))
+                            .rounded(px(999.0))
+                            .bg(s.accent_soft)
+                            .child(Spinner::new().xsmall())
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(s.accent)
+                                    .child(locale.text("runs.starting").to_owned()),
+                            ),
+                    )
+                })
+                .when(has_data, |this| {
+                    this.child(
+                        Button::new("runs-start-btn")
+                            .primary()
+                            .small()
+                            .icon(theme::icon::PLAY)
+                            .label(locale.text("runs.start.button").to_owned())
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                if let Some(idx) = app.entry_index(&root_open) {
+                                    app.projects[idx].screens.runs.start_open = true;
+                                    cx.notify();
+                                }
+                            })),
+                    )
+                }),
+        );
+
+    let mut page = v_flex()
+        .relative()
+        .size_full()
+        .p(px(20.0))
+        .gap(px(10.0))
+        .child(header_bar);
+
+    // Persistent problem notice.
+    if let Some(key) = problem {
+        let why = locale.format(&key, &[("node", &problem_node)]);
+        let text = locale.format("runs.problem", &[("error", &why)]);
+        let root_dismiss = root.to_path_buf();
+        page = page.child(
+            h_flex()
+                .w_full()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(theme::notice(Tone::Danger, text, cx)),
+                )
+                .child(
+                    Button::new("runs-dismiss-problem")
+                        .ghost()
+                        .small()
+                        .label(locale.text("runs.dismiss").to_owned())
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            dispatch_act(app, &root_dismiss, Act::Dismiss, cx);
+                        })),
+                ),
+        );
+    }
+
+    if !has_data {
+        return page.into_any_element();
+    }
+
+    let (skipped, runs_empty) = {
+        let data = app.projects[index].screens.runs.data.as_ref().unwrap();
+        (data.skipped, data.runs.is_empty())
+    };
+
+    if skipped > 0 {
+        let count = skipped.to_string();
+        let text = locale.format("runs.skipped", &[("count", &count)]);
+        page = page.child(theme::notice(Tone::Warning, text, cx));
+    }
+
+    if runs_empty {
+        let root_cta = root.to_path_buf();
+        let cta = has_runner.then(|| {
+            Button::new("runs-empty-start")
+                .primary()
+                .small()
+                .icon(theme::icon::PLAY)
+                .label(locale.text("runs.start.button").to_owned())
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    if let Some(idx) = app.entry_index(&root_cta) {
+                        app.projects[idx].screens.runs.start_open = true;
+                        cx.notify();
+                    }
+                }))
+                .into_any_element()
+        });
+        page = page.child(v_flex().flex_1().items_center().justify_center().child(
+            theme::empty_state(
+                theme::icon::PLAY,
+                locale.text("runs.empty.title").to_owned(),
+                locale.text("runs.empty.body").to_owned(),
+                cta,
+                cx,
+            ),
+        ));
+    } else {
+        let split_state = app.projects[index]
+            .screens
+            .runs
+            .split
+            .clone()
+            .expect("split initialized in sync_entities");
+        let left_pane = render_list(app, index, &root, locale, cx);
+        let right_pane = render_detail(app, index, &root, locale, starting, cx);
+        page = page.child(
+            div().flex_1().min_h_0().w_full().child(
+                h_resizable("runs-split")
+                    .with_state(&split_state)
+                    .child(
+                        resizable_panel()
+                            .size(px(LIST_WIDTH))
+                            .size_range(px(LIST_MIN)..px(LIST_MAX))
+                            .child(div().size_full().pr(px(12.0)).child(left_pane)),
+                    )
+                    .child(
+                        resizable_panel().child(div().size_full().pl(px(12.0)).child(right_pane)),
+                    ),
+            ),
+        );
+    }
+
+    if start_open && let Some((tasks, flows)) = start_opts {
+        let modal = render_start_dialog(
+            app, index, &root, locale, starting, has_runner, &tasks, &flows, cx,
+        );
+        page = page.child(modal);
+    }
+
+    page.into_any_element()
+}
+
+fn render_list(
+    app: &SaioApp,
+    index: usize,
+    root: &Path,
+    locale: Locale,
+    cx: &mut Context<SaioApp>,
+) -> AnyElement {
+    let data = app.projects[index].screens.runs.data.as_ref().unwrap();
+    let s = theme::surfaces(cx);
+    let run_count = data.runs.len();
+    let has_older = data.total > data.runs.len() + data.skipped_runs;
+    let count_text = has_older.then(|| {
+        locale.format(
+            "runs.list.count",
+            &[
+                ("shown", &data.runs.len().to_string()),
+                ("total", &data.total.to_string()),
+            ],
+        )
+    });
+
+    let root_older = root.to_path_buf();
+    let header = v_flex()
+        .w_full()
+        .gap(px(6.0))
+        .pb(px(8.0))
+        .child(
+            h_flex()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(s.text)
+                        .child(locale.text("runs.list.title").to_owned()),
+                )
+                .when_some(count_text, |this, text| {
+                    this.child(div().text_xs().text_color(s.muted).child(text))
+                }),
+        )
+        .when(has_older, |this| {
+            this.child(
+                Button::new("runs-load-older")
+                    .outline()
+                    .xsmall()
+                    .w_full()
+                    .label(locale.text("runs.list.older").to_owned())
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        dispatch_act(app, &root_older, Act::Older, cx);
+                    })),
+            )
+        });
+
+    let root_list = root.to_path_buf();
+    let list_el = uniform_list(
+        "runs-history-list",
+        run_count,
+        cx.processor(move |app, range: std::ops::Range<usize>, _window, cx| {
+            let Some(idx) = app.entry_index(&root_list) else {
+                return Vec::new();
+            };
+            let Some(data) = app.projects[idx].screens.runs.data.as_ref() else {
+                return Vec::new();
+            };
+            let shown_id = data.shown_id().map(str::to_owned);
+            let s = theme::surfaces(cx);
+            let mut items = Vec::with_capacity(range.len());
+            for i in range {
+                let Some(run) = data.runs.get(i) else {
+                    continue;
+                };
+                let selected = shown_id.as_deref() == Some(run.id.as_str());
+                let status = lookup(locale, "runs.status", status_key(run.status));
+                let tone = run_tone(run.status);
+                let meta = locale.format(
+                    "runs.list.meta",
+                    &[
+                        ("workflow", &run.flow.name),
+                        ("cost", &money(run.totals.cost_usd)),
+                        ("started", &minute(&run.created_at)),
+                    ],
+                );
+                let run_id = run.id.clone();
+                let root_click = root_list.clone();
+
+                let card = v_flex()
+                    .id(ElementId::Name(format!("run-row-{}", run.id).into()))
+                    .w_full()
+                    .h(px(ROW_HEIGHT - 8.0))
+                    .p(px(12.0))
+                    .gap(px(6.0))
+                    .justify_center()
+                    .rounded(px(theme::CARD_RADIUS))
+                    .border_1()
+                    .border_color(if selected { s.accent } else { s.border })
+                    .bg(if selected { s.elevated } else { s.surface })
+                    .cursor_pointer()
+                    .hover(|st| st.bg(s.hover))
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        dispatch_act(app, &root_click, Act::Select(run_id.clone()), cx);
+                    }))
+                    .child(
+                        div()
+                            .w_full()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(s.text)
+                            .truncate()
+                            .child(run.task.title.clone()),
+                    )
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(theme::badge(tone, status, cx)),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .text_xs()
+                            .text_color(s.muted)
+                            .truncate()
+                            .child(meta),
+                    );
+
+                items.push(
+                    div()
+                        .w_full()
+                        .h(px(ROW_HEIGHT))
+                        .pb(px(8.0))
+                        .child(card)
+                        .into_any_element(),
+                );
+            }
+            items
+        }),
+    )
+    .size_full();
+
+    v_flex()
+        .size_full()
+        .child(header)
+        .child(div().flex_1().min_h_0().w_full().child(list_el))
+        .into_any_element()
+}
+
+fn render_detail(
+    app: &mut SaioApp,
+    index: usize,
+    root: &Path,
+    locale: Locale,
+    starting: bool,
+    cx: &mut Context<SaioApp>,
+) -> AnyElement {
+    let run_opt = app.projects[index]
+        .screens
+        .runs
+        .data
+        .as_ref()
+        .and_then(Data::run)
+        .cloned();
+
+    let Some(run) = run_opt else {
+        return div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(theme::empty_state(
+                theme::icon::INFO,
+                locale.text("runs.select.title").to_owned(),
+                locale.text("runs.select").to_owned(),
+                None,
+                cx,
+            ))
+            .into_any_element();
+    };
+
+    let (active_id, confirm_cancel, tab) = {
+        let runs = &app.projects[index].screens.runs;
+        (
+            runs.data.as_ref().and_then(|d| d.active.clone()),
+            runs.confirm_cancel,
+            runs.tab,
+        )
+    };
+    let others = other_active(active_id.as_deref(), &run, starting);
+
+    let header_card = render_run_header(&run, confirm_cancel, others, root, locale, cx);
+    let approval_cards = render_approvals(app, index, &run, root, locale, cx);
+    let question_cards = render_questions(app, index, &run, root, locale, cx);
+    let resume_cards = render_interrupted_agents(&run, root, locale, cx);
+
+    let root_tab = root.to_path_buf();
+    let tab_bar = TabBar::new("runs-detail-tabs")
+        .underline()
+        .selected_index(tab.index())
+        .on_click(cx.listener(move |app, selected: &usize, _, cx| {
+            if let Some(idx) = app.entry_index(&root_tab) {
+                app.projects[idx].screens.runs.tab = Tab::from_index(*selected);
+                cx.notify();
+            }
+        }))
+        .children(
+            Tab::ALL
+                .iter()
+                .map(|t| UiTab::new().label(locale.text(t.key()).to_owned())),
+        );
+
+    let tab_body = match tab {
+        Tab::Overview => render_overview(app, index, &run, root, locale, cx),
+        Tab::Agent => render_agent_tab(app, index, &run, root, locale, cx),
+        Tab::Log => render_log_tab(app, index, &run, root, locale, cx),
+        Tab::Events => render_events_tab(app, index, locale, cx),
+    };
+
+    let mut top_stack = v_flex().w_full().gap(px(12.0)).child(header_card);
+    for card in approval_cards {
+        top_stack = top_stack.child(card);
+    }
+    for card in question_cards {
+        top_stack = top_stack.child(card);
+    }
+    for card in resume_cards {
+        top_stack = top_stack.child(card);
+    }
+
+    v_flex()
+        .size_full()
+        .gap(px(12.0))
+        .child(
+            div()
+                .w_full()
+                .max_h(px(480.0))
+                .overflow_y_scrollbar()
+                .child(top_stack),
+        )
+        .child(tab_bar)
+        .child(div().flex_1().min_h_0().w_full().child(tab_body))
+        .into_any_element()
+}
+
+fn render_run_header(
+    run: &Run,
+    confirm_cancel: bool,
+    other_active: bool,
+    root: &Path,
+    locale: Locale,
+    cx: &mut Context<SaioApp>,
+) -> AnyElement {
+    let s = theme::surfaces(cx);
+    let asking = confirm_cancel && can_cancel(run);
+    let status = lookup(locale, "runs.status", status_key(run.status));
+    let tone = run_tone(run.status);
+
+    let identity = h_flex()
+        .flex_1()
+        .min_w_0()
+        .items_center()
+        .gap(px(8.0))
+        .child(theme::badge(tone, status, cx))
+        .child(
+            div()
+                .min_w_0()
+                .text_size(px(15.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(s.text)
+                .truncate()
+                .child(run.task.title.clone()),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(s.muted)
+                .truncate()
+                .child(run.flow.name.clone()),
+        );
+
+    let actions = {
+        let mut row = h_flex().flex_shrink_0().items_center().gap(px(8.0));
+        if asking {
+            let root_keep = root.to_path_buf();
+            let root_confirm = root.to_path_buf();
+            let run_id = run.id.clone();
+            row = row
+                .child(
+                    Button::new("runs-keep")
+                        .outline()
+                        .small()
+                        .label(locale.text("runs.action.keep").to_owned())
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            dispatch_act(app, &root_keep, Act::KeepRun, cx);
+                        })),
+                )
+                .child(
+                    Button::new("runs-cancel-confirm")
+                        .danger()
+                        .small()
+                        .label(locale.text("runs.action.cancel_confirm").to_owned())
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            dispatch_act(
+                                app,
+                                &root_confirm,
+                                Act::Send(Command::Cancel(run_id.clone())),
+                                cx,
+                            );
+                        })),
+                );
+        } else if can_cancel(run) {
+            if run.status == RunStatus::Interrupted {
+                let root_resume = root.to_path_buf();
+                let run_id = run.id.clone();
+                let allowed = can_resume(run, other_active);
+                let mut resume_btn = Button::new("runs-resume")
+                    .primary()
+                    .small()
+                    .disabled(!allowed)
+                    .label(locale.text("runs.action.resume").to_owned())
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        dispatch_act(
+                            app,
+                            &root_resume,
+                            Act::Send(Command::Resume(run_id.clone())),
+                            cx,
+                        );
+                    }));
+                if other_active {
+                    resume_btn = resume_btn.tooltip(locale.text("runs.start.busy").to_owned());
+                }
+                row = row.child(resume_btn);
+            }
+            let root_ask = root.to_path_buf();
+            row = row.child(
+                Button::new("runs-cancel")
+                    .danger()
+                    .small()
+                    .label(locale.text("runs.action.cancel").to_owned())
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        dispatch_act(app, &root_ask, Act::AskCancel, cx);
+                    })),
+            );
+        }
+        row
+    };
+
+    let mut card = theme::card(cx).w_full().gap(px(8.0)).child(
+        h_flex()
+            .w_full()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap(px(10.0))
+            .child(identity)
+            .child(actions),
+    );
+
+    if let Some(cause) = &run.cause {
+        let text = locale.format(
+            "runs.meta.cause",
+            &[("cause", &lookup(locale, "runs.code", cause))],
+        );
+        card = card.child(theme::notice(Tone::Danger, text, cx));
+    }
+
+    let (failures, more_failures) = header_failure_notices(locale, run);
+    for notice in failures {
+        card = card.child(theme::notice(Tone::Danger, notice, cx));
+    }
+    if let Some(more) = more_failures {
+        card = card.child(div().text_xs().text_color(s.muted).child(more));
+    }
+
+    card = card.child(
+        div()
+            .w_full()
+            .text_xs()
+            .text_color(s.muted)
+            .child(header_meta_text(locale, run)),
+    );
+
+    if asking {
+        card = card.child(theme::notice(
+            Tone::Danger,
+            locale.text("runs.cancel.confirm").to_owned(),
+            cx,
+        ));
+    }
+
+    card.into_any_element()
+}
+
+fn render_approvals(
+    app: &SaioApp,
+    index: usize,
+    run: &Run,
+    root: &Path,
+    locale: Locale,
+    cx: &mut Context<SaioApp>,
+) -> Vec<AnyElement> {
+    let data = app.projects[index].screens.runs.data.as_ref().unwrap();
+    let pending: Vec<Approval> = data
+        .approvals
+        .iter()
+        .filter(|a| a.status == ApprovalStatus::Pending)
+        .cloned()
+        .collect();
+    if pending.is_empty() {
+        return Vec::new();
+    }
+
+    let s = theme::surfaces(cx);
+    let warn = theme::tone_colors(Tone::Warning, cx);
+    let mut cards = Vec::with_capacity(pending.len());
+
+    for approval in pending {
+        let action = lookup(locale, "runs.approval", approval.action.key());
+        let heading = match &approval.node_id {
+            Some(node) => locale.format(
+                "runs.approvals.for_node",
+                &[("action", &action), ("node", node)],
+            ),
+            None => action,
+        };
+        let subject = build_approval_subject(locale, run, &approval);
+
+        let mut card = v_flex()
+            .w_full()
+            .p(px(16.0))
+            .gap(px(8.0))
+            .rounded(px(theme::CARD_RADIUS))
+            .bg(warn.bg)
+            .border_1()
+            .border_color(warn.border)
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(Icon::new(theme::icon::WARNING).small().text_color(warn.fg))
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(warn.fg)
+                            .child(locale.text("runs.approvals.title").to_owned()),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(16.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(s.text)
+                    .child(heading),
+            );
+
+        if let Some(branch) = &approval.branch {
+            let text = locale.format("runs.approvals.branch", &[("branch", branch)]);
+            card = card.child(div().text_xs().text_color(s.secondary).child(text));
+        }
+        if let Some(at) = &approval.expires_at {
+            let text = locale.format("runs.approvals.expires", &[("at", &minute(at))]);
+            card = card.child(div().text_xs().text_color(s.secondary).child(text));
+        }
+        if let Some(pr_title) = subject.pr_title {
+            card = card.child(div().text_sm().text_color(s.secondary).child(pr_title));
+        }
+        if let Some(step_line) = subject.step_line {
+            card = card.child(div().text_sm().text_color(s.secondary).child(step_line));
+        }
+
+        if !subject.blocks.is_empty() || subject.no_output.is_some() {
+            let mut scroll_body = v_flex().w_full().gap(px(8.0)).p(px(10.0));
+            for block in subject.blocks {
+                match block {
+                    ApprovalBlock::Plan {
+                        heading,
+                        summary,
+                        items,
+                        more_items,
+                    } => {
+                        scroll_body = scroll_body.child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(s.text)
+                                .child(heading),
+                        );
+                        if let Some(summary) = summary {
+                            scroll_body = scroll_body
+                                .child(div().text_sm().text_color(s.secondary).child(summary));
+                        }
+                        for item in items {
+                            let open = app.projects[index]
+                                .screens
+                                .runs
+                                .fold_open(&item.fold_key, true);
+                            let root_fold = root.to_path_buf();
+                            let key_fold = item.fold_key.clone();
+                            let mut fold = v_flex()
+                                .w_full()
+                                .rounded(px(theme::WIDGET_RADIUS))
+                                .bg(s.surface)
+                                .border_1()
+                                .border_color(s.border)
+                                .p(px(8.0))
+                                .gap(px(6.0))
+                                .child(
+                                    h_flex()
+                                        .id(ElementId::Name(
+                                            format!("fold-{}", item.fold_key).into(),
+                                        ))
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(move |app, _, _, cx| {
+                                            if let Some(idx) = app.entry_index(&root_fold) {
+                                                app.projects[idx]
+                                                    .screens
+                                                    .runs
+                                                    .toggle_fold(key_fold.clone(), true);
+                                                cx.notify();
+                                            }
+                                        }))
+                                        .child(
+                                            Icon::new(if open {
+                                                theme::icon::CHEVRON_DOWN
+                                            } else {
+                                                theme::icon::CHEVRON_RIGHT
+                                            })
+                                            .xsmall()
+                                            .text_color(s.muted),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .text_sm()
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(s.text)
+                                                .truncate()
+                                                .child(item.title),
+                                        ),
+                                );
+                            if open {
+                                fold = fold.child(
+                                    div()
+                                        .pl(px(18.0))
+                                        .text_xs()
+                                        .text_color(s.secondary)
+                                        .child(item.description),
+                                );
+                                if let Some(note) = item.cut_note {
+                                    fold = fold.child(
+                                        div()
+                                            .pl(px(18.0))
+                                            .text_xs()
+                                            .text_color(s.muted)
+                                            .child(note),
+                                    );
+                                }
+                                if let Some(paths_line) = item.paths_line {
+                                    fold = fold.child(
+                                        div()
+                                            .pl(px(18.0))
+                                            .font_family(cx.theme().mono_font_family.clone())
+                                            .text_xs()
+                                            .text_color(s.muted)
+                                            .child(paths_line),
+                                    );
+                                }
+                            }
+                            scroll_body = scroll_body.child(fold);
+                        }
+                        if let Some(more) = more_items {
+                            scroll_body =
+                                scroll_body.child(div().text_xs().text_color(s.muted).child(more));
+                        }
+                    }
+                    ApprovalBlock::RawReport {
+                        node_heading,
+                        fold_key,
+                        raw_label,
+                        raw_text,
+                    } => {
+                        // Folded by default: raw JSON is neither parsed nor drawn until opened.
+                        let open = app.projects[index].screens.runs.fold_open(&fold_key, false);
+                        let root_fold = root.to_path_buf();
+                        let key_fold = fold_key.clone();
+                        let mut fold = v_flex()
+                            .w_full()
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(s.text)
+                                    .child(node_heading),
+                            )
+                            .child(
+                                h_flex()
+                                    .id(ElementId::Name(format!("raw-{fold_key}").into()))
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |app, _, _, cx| {
+                                        if let Some(idx) = app.entry_index(&root_fold) {
+                                            app.projects[idx]
+                                                .screens
+                                                .runs
+                                                .toggle_fold(key_fold.clone(), false);
+                                            cx.notify();
+                                        }
+                                    }))
+                                    .child(
+                                        Icon::new(if open {
+                                            theme::icon::CHEVRON_DOWN
+                                        } else {
+                                            theme::icon::CHEVRON_RIGHT
+                                        })
+                                        .xsmall()
+                                        .text_color(s.muted),
+                                    )
+                                    .child(
+                                        div().text_xs().text_color(s.secondary).child(raw_label),
+                                    ),
+                            );
+                        if open {
+                            let (lines, cut) = format_raw_report_lines(&raw_text);
+                            let mut box_el = v_flex()
+                                .w_full()
+                                .p(px(8.0))
+                                .rounded(px(theme::WIDGET_RADIUS))
+                                .bg(s.surface)
+                                .border_1()
+                                .border_color(s.border)
+                                .font_family(cx.theme().mono_font_family.clone())
+                                .text_xs()
+                                .text_color(s.secondary)
+                                .gap(px(2.0));
+                            for line in lines {
+                                box_el = box_el.child(div().child(line));
+                            }
+                            if cut {
+                                box_el =
+                                    box_el.child(div().text_color(s.muted).child(
+                                        locale.text("runs.approvals.report_cut").to_owned(),
+                                    ));
+                            }
+                            fold = fold.child(box_el);
+                        }
+                        scroll_body = scroll_body.child(fold);
+                    }
+                    ApprovalBlock::MoreReports(text) => {
+                        scroll_body =
+                            scroll_body.child(div().text_xs().text_color(s.muted).child(text));
+                    }
+                }
+            }
+            if let Some(no_output) = subject.no_output {
+                scroll_body =
+                    scroll_body.child(div().text_xs().text_color(s.muted).child(no_output));
+            }
+            card = card.child(
+                div()
+                    .w_full()
+                    .max_h(px(APPROVAL_HEIGHT))
+                    .rounded(px(theme::WIDGET_RADIUS))
+                    .bg(s.elevated)
+                    .border_1()
+                    .border_color(s.border)
+                    .overflow_y_scrollbar()
+                    .child(scroll_body),
+            );
+        }
+
+        if let Some(budget_used) = subject.budget_used {
+            card = card.child(div().text_xs().text_color(s.secondary).child(budget_used));
+        }
+
+        // Approve & Reject buttons always come AFTER the subject preview.
+        let allowed = can_decide(run, &approval);
+        let root_ok = root.to_path_buf();
+        let root_no = root.to_path_buf();
+        let ap_ok = approval.id.clone();
+        let ap_no = approval.id.clone();
+
+        card = card.child(
+            h_flex()
+                .pt(px(4.0))
+                .gap(px(8.0))
+                .child(
+                    Button::new(ElementId::Name(format!("approve-{}", approval.id).into()))
+                        .primary()
+                        .small()
+                        .disabled(!allowed)
+                        .label(locale.text("runs.action.approve").to_owned())
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            dispatch_act(
+                                app,
+                                &root_ok,
+                                Act::Send(Command::Approve(ap_ok.clone())),
+                                cx,
+                            );
+                        })),
+                )
+                .child(
+                    Button::new(ElementId::Name(format!("reject-{}", approval.id).into()))
+                        .danger()
+                        .small()
+                        .disabled(!allowed)
+                        .label(locale.text("runs.action.reject").to_owned())
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            dispatch_act(
+                                app,
+                                &root_no,
+                                Act::Send(Command::Reject(ap_no.clone())),
+                                cx,
+                            );
+                        })),
+                ),
+        );
+
+        cards.push(card.into_any_element());
+    }
+
+    cards
+}
+
+/// What an agent asked, in the warning tone like an approval, with a box for the answer. The
+/// question is the agent's text: drawn as plain labels, cleaned and bounded, never as Markdown.
+fn render_questions(
+    app: &SaioApp,
+    index: usize,
+    run: &Run,
+    root: &Path,
+    locale: Locale,
+    cx: &mut Context<SaioApp>,
+) -> Vec<AnyElement> {
+    let runs = &app.projects[index].screens.runs;
+    let s = theme::surfaces(cx);
+    let warn = theme::tone_colors(Tone::Warning, cx);
+    let danger = theme::tone_colors(Tone::Danger, cx);
+    let mut cards = Vec::new();
+
+    for node in run
+        .nodes
+        .iter()
+        .filter(|node| node.status == NodeStatus::AwaitingAnswer)
+    {
+        for (i, instance) in node.agent_instances.iter().enumerate() {
+            let Some(question) = instance.question.as_deref() else {
+                continue;
+            };
+            let target = QuestionTarget {
+                instance: i as u32,
+                round: node.round,
+                question: instance.question_id,
+            };
+            let key = (run.id.clone(), node.node_id.clone(), target);
+            let draft = runs.answers.get(&key).cloned().unwrap_or_default();
+            let too_long = draft.trim().chars().count() > report::MAX_ANSWER;
+            let ready = is_live(run) && !draft.trim().is_empty() && !too_long;
+
+            let inst_num = (target.instance + 1).to_string();
+            let for_instance = locale.format(
+                "runs.questions.for_instance",
+                &[("node", &node.node_id), ("instance", &inst_num)],
+            );
+
+            // A line at a time: `plain` turns a line break into a space.
+            let mut q_lines = v_flex().w_full().gap(px(4.0)).p(px(10.0));
+            for line in question.lines() {
+                q_lines =
+                    q_lines.child(div().text_sm().text_color(s.text).child(logs::plain(line)));
+            }
+
+            let mut card = v_flex()
+                .w_full()
+                .p(px(16.0))
+                .gap(px(8.0))
+                .rounded(px(theme::CARD_RADIUS))
+                .bg(warn.bg)
+                .border_1()
+                .border_color(warn.border)
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(Icon::new(theme::icon::WARNING).small().text_color(warn.fg))
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(warn.fg)
+                                .child(locale.text("runs.questions.title").to_owned()),
+                        ),
+                )
+                .child(div().text_xs().text_color(s.secondary).child(for_instance))
+                .child(
+                    div()
+                        .w_full()
+                        .max_h(px(APPROVAL_HEIGHT))
+                        .rounded(px(theme::WIDGET_RADIUS))
+                        .bg(s.surface)
+                        .border_1()
+                        .border_color(s.border)
+                        .overflow_y_scrollbar()
+                        .child(q_lines),
+                );
+
+            if let Some(input_entity) = runs.answer_inputs.get(&key) {
+                card = card.child(Textarea::new(input_entity));
+            }
+
+            if too_long {
+                let max = report::MAX_ANSWER.to_string();
+                let text = locale.format("runs.questions.too_long", &[("max", &max)]);
+                card = card.child(div().text_xs().text_color(danger.fg).child(text));
+            }
+
+            let root_ans = root.to_path_buf();
+            let root_dec = root.to_path_buf();
+            let run_id_ans = run.id.clone();
+            let run_id_dec = run.id.clone();
+            let node_id_ans = node.node_id.clone();
+            let node_id_dec = node.node_id.clone();
+            let key_ans = key.clone();
+
+            card = card.child(
+                h_flex()
+                    .gap(px(8.0))
+                    .child(
+                        Button::new(ElementId::Name(
+                            format!(
+                                "answer-{}-{}-{}",
+                                node.node_id, target.instance, target.question
+                            )
+                            .into(),
+                        ))
+                        .primary()
+                        .small()
+                        .disabled(!ready)
+                        .label(locale.text("runs.action.answer").to_owned())
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            let text = app
+                                .entry_index(&root_ans)
+                                .and_then(|idx| {
+                                    app.projects[idx].screens.runs.answers.get(&key_ans)
+                                })
+                                .map(|s| s.trim().to_owned())
+                                .unwrap_or_default();
+                            if text.is_empty() || text.chars().count() > report::MAX_ANSWER {
+                                return;
+                            }
+                            dispatch_act(
+                                app,
+                                &root_ans,
+                                Act::Send(Command::Answer {
+                                    run: run_id_ans.clone(),
+                                    node: node_id_ans.clone(),
+                                    target,
+                                    text,
+                                }),
+                                cx,
+                            );
+                        })),
+                    )
+                    .child(
+                        Button::new(ElementId::Name(
+                            format!(
+                                "decline-{}-{}-{}",
+                                node.node_id, target.instance, target.question
+                            )
+                            .into(),
+                        ))
+                        .outline()
+                        .small()
+                        .disabled(!is_live(run))
+                        .label(locale.text("runs.action.decline").to_owned())
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            dispatch_act(
+                                app,
+                                &root_dec,
+                                Act::Send(Command::Decline {
+                                    run: run_id_dec.clone(),
+                                    node: node_id_dec.clone(),
+                                    target,
+                                }),
+                                cx,
+                            );
+                        })),
+                    ),
+            );
+
+            cards.push(card.into_any_element());
+        }
+    }
+
+    cards
+}
+
+fn render_interrupted_agents(
+    run: &Run,
+    root: &Path,
+    locale: Locale,
+    cx: &mut Context<SaioApp>,
+) -> Vec<AnyElement> {
+    let live = is_live(run);
+    if !live && run.status != RunStatus::Interrupted {
+        return Vec::new();
+    }
+    let s = theme::surfaces(cx);
+    let warn = theme::tone_colors(Tone::Warning, cx);
+    let mut cards = Vec::new();
+
+    for node in &run.nodes {
+        let paused: Vec<(usize, &AgentInstance)> = node
+            .agent_instances
+            .iter()
+            .enumerate()
+            .filter(|(_, agent)| agent.status == InstanceStatus::AwaitingResume)
+            .collect();
+        if paused.is_empty() {
+            continue;
+        }
+        let mut card = v_flex()
+            .w_full()
+            .p(px(16.0))
+            .gap(px(8.0))
+            .rounded(px(theme::CARD_RADIUS))
+            .bg(warn.bg)
+            .border_1()
+            .border_color(warn.border)
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(Icon::new(theme::icon::WARNING).small().text_color(warn.fg))
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(warn.fg)
+                            .child(locale.text("runs.resume.title").to_owned()),
+                    )
+                    .child(theme::mono_chip(node.node_id.clone(), cx)),
+            );
+
+        for (index, agent) in paused {
+            let label = locale.format(
+                "runs.resume.agent",
+                &[("instance", &(index + 1).to_string())],
+            );
+            let mut row = h_flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(8.0))
+                .child(div().text_sm().text_color(s.text).child(label));
+            if agent.session.is_some() {
+                let root_res = root.to_path_buf();
+                let run_id = run.id.clone();
+                let node_id = node.node_id.clone();
+                let dispatch = agent.dispatch;
+                row = row.child(
+                    Button::new(ElementId::Name(
+                        format!("resume-agent-{}-{index}", node.node_id).into(),
+                    ))
+                    .primary()
+                    .xsmall()
+                    .disabled(!live)
+                    .label(locale.text("runs.action.resume_agent").to_owned())
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        dispatch_act(
+                            app,
+                            &root_res,
+                            Act::Send(Command::ResumeAgent {
+                                run: run_id.clone(),
+                                node: node_id.clone(),
+                                instance: index as u32,
+                                dispatch,
+                            }),
+                            cx,
+                        );
+                    })),
+                );
+            } else if let Some(code) = &agent.resume_failure {
+                row = row.child(div().text_xs().text_color(s.secondary).child(lookup(
+                    locale,
+                    "runs.code",
+                    code,
+                )));
+            } else {
+                row = row.child(
+                    div()
+                        .text_xs()
+                        .text_color(s.secondary)
+                        .child(locale.text("runs.resume.unavailable").to_owned()),
+                );
+            }
+            card = card.child(row);
+        }
+
+        if live && node.can_restart_interrupted() {
+            let root_rst = root.to_path_buf();
+            let run_id = run.id.clone();
+            let node_id = node.node_id.clone();
+            card = card.child(
+                h_flex().child(
+                    Button::new(ElementId::Name(
+                        format!("restart-step-{}", node.node_id).into(),
+                    ))
+                    .outline()
+                    .small()
+                    .label(locale.text("runs.action.restart_step").to_owned())
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        dispatch_act(
+                            app,
+                            &root_rst,
+                            Act::Send(Command::Retry {
+                                run: run_id.clone(),
+                                node: node_id.clone(),
+                            }),
+                            cx,
+                        );
+                    })),
+                ),
+            );
+        }
+
+        cards.push(card.into_any_element());
+    }
+
+    cards
+}
+
+// ---- Tab 1: Overview -------------------------------------------------------
+
+fn pct(used: f64, limit: f64) -> f32 {
+    if limit <= 0.0 {
+        return 0.0;
+    }
+    ((used / limit) * 100.0).clamp(0.0, 100.0) as f32
+}
+
+fn bar_color(percent: f32, cx: &App) -> Hsla {
+    if percent >= 100.0 {
+        theme::tone_colors(Tone::Danger, cx).fg
+    } else if percent >= 80.0 {
+        theme::tone_colors(Tone::Warning, cx).fg
+    } else {
+        theme::surfaces(cx).accent
+    }
+}
+
+fn render_overview(
+    app: &SaioApp,
+    index: usize,
+    run: &Run,
+    root: &Path,
+    locale: Locale,
+    cx: &mut Context<SaioApp>,
+) -> AnyElement {
+    let data = app.projects[index].screens.runs.data.as_ref().unwrap();
+    let s = theme::surfaces(cx);
+
+    // 1. Totals & budget progress bars.
+    let (totals, budget) = (&run.totals, &run.budget);
+    let of = |used: String, limit: String| {
+        locale.format("runs.totals.of", &[("used", &used), ("limit", &limit)])
+    };
+    let limit_usd = cost_limit(run);
+    let runtime_limit = u64::from(budget.max_runtime_minutes) * 60;
+    let metrics = [
+        (
+            "cost",
+            locale.text("runs.totals.cost"),
+            of(money(totals.cost_usd), money(limit_usd)),
+            pct(totals.cost_usd, limit_usd),
+        ),
+        (
+            "tokens",
+            locale.text("runs.totals.tokens"),
+            of(
+                totals.tokens.to_string(),
+                budget.max_total_tokens.to_string(),
+            ),
+            pct(totals.tokens as f64, budget.max_total_tokens as f64),
+        ),
+        (
+            "agent-runs",
+            locale.text("runs.totals.agent_runs"),
+            of(
+                totals.agent_runs.to_string(),
+                budget.max_agent_runs.to_string(),
+            ),
+            pct(totals.agent_runs as f64, budget.max_agent_runs as f64),
+        ),
+        (
+            "runtime",
+            locale.text("runs.totals.runtime"),
+            of(duration(totals.runtime_seconds), duration(runtime_limit)),
+            pct(totals.runtime_seconds as f64, runtime_limit as f64),
+        ),
+    ];
+
+    let mut metric_row = h_flex().w_full().flex_wrap().gap(px(10.0));
+    for (id, label, value, percent) in metrics {
+        metric_row = metric_row.child(
+            v_flex()
+                .flex_1()
+                .min_w(px(170.0))
+                .p(px(12.0))
+                .gap(px(6.0))
+                .rounded(px(theme::WIDGET_RADIUS))
+                .bg(s.elevated)
+                .border_1()
+                .border_color(s.border)
+                .child(div().text_xs().text_color(s.muted).child(label.to_owned()))
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(s.text)
+                        .child(value),
+                )
+                .child(
+                    Progress::new(ElementId::Name(format!("metric-{id}").into()))
+                        .value(percent)
+                        .color(bar_color(percent, cx)),
+                ),
+        );
+    }
+
+    let totals_section = theme::section(
+        locale.text("runs.totals.title").to_owned(),
+        None,
+        v_flex()
+            .w_full()
+            .gap(px(8.0))
+            .child(metric_row)
+            .when(cost_unreported(run), |this| {
+                this.child(
+                    div()
+                        .text_xs()
+                        .text_color(s.muted)
+                        .child(locale.text("runs.totals.unreported").to_owned()),
+                )
+            }),
+        cx,
+    );
+
+    // 2. Steps table.
+    let mut table = v_flex()
+        .w_full()
+        .rounded(px(theme::WIDGET_RADIUS))
+        .border_1()
+        .border_color(s.border)
+        .overflow_hidden();
+
+    table = table.child(
+        h_flex()
+            .w_full()
+            .px(px(12.0))
+            .py(px(8.0))
+            .gap(px(10.0))
+            .bg(s.elevated)
+            .border_b_1()
+            .border_color(s.border)
+            .text_xs()
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(s.secondary)
+            .child(
+                div()
+                    .w(px(120.0))
+                    .child(locale.text("runs.nodes.node").to_owned()),
+            )
+            .child(
+                div()
+                    .w(px(110.0))
+                    .child(locale.text("runs.nodes.kind").to_owned()),
+            )
+            .child(
+                div()
+                    .w(px(130.0))
+                    .child(locale.text("runs.nodes.status").to_owned()),
+            )
+            .child(
+                div()
+                    .w(px(74.0))
+                    .child(locale.text("runs.nodes.attempts").to_owned()),
+            )
+            .child(
+                div()
+                    .w(px(72.0))
+                    .child(locale.text("runs.nodes.instances").to_owned()),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(100.0))
+                    .child(locale.text("runs.nodes.failure").to_owned()),
+            )
+            .child(
+                div()
+                    .w(px(210.0))
+                    .child(locale.text("runs.nodes.actions").to_owned()),
+            ),
+    );
+
+    let runs_state = &app.projects[index].screens.runs;
+    for (row_idx, node) in run.nodes.iter().enumerate() {
+        let flow_node = run.flow_node(&node.node_id);
+        let picked = data.node.as_deref() == Some(node.node_id.as_str());
+        let kind = lookup(
+            locale,
+            "workflows.kind",
+            flow_node.map_or("", |n| n.kind.key()),
+        );
+        let status_label = lookup(locale, "runs.node_status", node_status_key(node.status));
+        let retries = flow_node
+            .filter(|n| n.on_failure.action == FailureAction::Retry)
+            .map(|n| n.on_failure.max_retries);
+        let attempts = match retries {
+            Some(max) => locale.format(
+                "runs.nodes.attempts_of",
+                &[
+                    ("used", &node.attempts.to_string()),
+                    ("max", &max.to_string()),
+                ],
+            ),
+            None => node.attempts.to_string(),
+        };
+        let instances = if node.instances > 0 {
+            format!("{}/{}", node.finished, node.instances)
+        } else {
+            "-".to_owned()
+        };
+        let failure_text = node
+            .failure
+            .as_deref()
+            .map(|code| lookup(locale, "runs.code", code));
+
+        let root_pick = root.to_path_buf();
+        let node_id_pick = node.node_id.clone();
+
+        let mut actions_cell = h_flex().w(px(210.0)).items_center().gap(px(6.0));
+
+        if can_extend(run, &node.node_id) {
+            let ext_key = (run.id.clone(), node.node_id.clone());
+            let by = runs_state
+                .extend
+                .get(&ext_key)
+                .copied()
+                .unwrap_or(EXTEND_BY);
+            if let Some(input_entity) = runs_state.extend_inputs.get(&ext_key) {
+                actions_cell = actions_cell.child(
+                    div()
+                        .w(px(74.0))
+                        .child(NumberInput::new(input_entity).xsmall()),
+                );
+            }
+            let hint = locale.format("runs.action.extend_hint", &[("n", &by.to_string())]);
+            let root_ext = root.to_path_buf();
+            let run_id_ext = run.id.clone();
+            let node_id_ext = node.node_id.clone();
+            actions_cell = actions_cell.child(
+                Button::new(ElementId::Name(format!("extend-{}", node.node_id).into()))
+                    .ghost()
+                    .xsmall()
+                    .tooltip(hint)
+                    .label(locale.text("runs.action.extend").to_owned())
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        let amount = app
+                            .entry_index(&root_ext)
+                            .and_then(|idx| {
+                                app.projects[idx]
+                                    .screens
+                                    .runs
+                                    .extend
+                                    .get(&(run_id_ext.clone(), node_id_ext.clone()))
+                                    .copied()
+                            })
+                            .unwrap_or(EXTEND_BY)
+                            .clamp(1, MAX_LIMIT_EXTENSION);
+                        dispatch_act(
+                            app,
+                            &root_ext,
+                            Act::Send(Command::ExtendLimit {
+                                run: run_id_ext.clone(),
+                                node: node_id_ext.clone(),
+                                by: amount,
+                            }),
+                            cx,
+                        );
+                    })),
+            );
+        }
+
+        if can_retry(run, &node.node_id) {
+            let root_retry = root.to_path_buf();
+            let run_id_retry = run.id.clone();
+            let node_id_retry = node.node_id.clone();
+            actions_cell = actions_cell.child(
+                Button::new(ElementId::Name(format!("retry-{}", node.node_id).into()))
+                    .ghost()
+                    .xsmall()
+                    .icon(theme::icon::REFRESH)
+                    .tooltip(locale.text("runs.action.retry").to_owned())
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        dispatch_act(
+                            app,
+                            &root_retry,
+                            Act::Send(Command::Retry {
+                                run: run_id_retry.clone(),
+                                node: node_id_retry.clone(),
+                            }),
+                            cx,
+                        );
+                    })),
+            );
+        }
+
+        if can_skip(run, &node.node_id) {
+            let root_skip = root.to_path_buf();
+            let run_id_skip = run.id.clone();
+            let node_id_skip = node.node_id.clone();
+            actions_cell = actions_cell.child(
+                Button::new(ElementId::Name(format!("skip-{}", node.node_id).into()))
+                    .ghost()
+                    .xsmall()
+                    .label(locale.text("runs.action.skip").to_owned())
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        dispatch_act(
+                            app,
+                            &root_skip,
+                            Act::Send(Command::Skip {
+                                run: run_id_skip.clone(),
+                                node: node_id_skip.clone(),
+                            }),
+                            cx,
+                        );
+                    })),
+            );
+        }
+
+        let row_bg = if picked {
+            s.accent_soft
+        } else if row_idx % 2 == 1 {
+            s.elevated
+        } else {
+            s.surface
+        };
+
+        table = table.child(
+            h_flex()
+                .w_full()
+                .px(px(12.0))
+                .py(px(8.0))
+                .gap(px(10.0))
+                .items_center()
+                .bg(row_bg)
+                .border_b_1()
+                .border_color(s.border)
+                .text_xs()
+                .child(
+                    div().w(px(120.0)).min_w_0().child(
+                        Button::new(ElementId::Name(
+                            format!("pick-node-{}", node.node_id).into(),
+                        ))
+                        .ghost()
+                        .xsmall()
+                        .label(node.node_id.clone())
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            dispatch_act(app, &root_pick, Act::Node(node_id_pick.clone()), cx);
+                        })),
+                    ),
+                )
+                .child(
+                    div()
+                        .w(px(110.0))
+                        .text_color(s.secondary)
+                        .truncate()
+                        .child(kind),
+                )
+                .child(div().w(px(130.0)).child(theme::badge(
+                    node_tone(node.status),
+                    status_label,
+                    cx,
+                )))
+                .child(div().w(px(74.0)).text_color(s.secondary).child(attempts))
+                .child(div().w(px(72.0)).text_color(s.secondary).child(instances))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(100.0))
+                        .text_color(if failure_text.is_some() {
+                            theme::tone_colors(Tone::Danger, cx).fg
+                        } else {
+                            s.muted
+                        })
+                        .truncate()
+                        .child(failure_text.unwrap_or_else(|| "-".to_owned())),
+                )
+                .child(actions_cell),
+        );
+    }
+
+    let steps_section = theme::section(locale.text("runs.nodes.title").to_owned(), None, table, cx);
+
+    // 3. Dynamic steps summary.
+    let dyn_steps = build_dynamic_steps(locale, run);
+    let dyn_section = (!dyn_steps.is_empty()).then(|| {
+        let mut body = v_flex().w_full().gap(px(12.0));
+        for step in dyn_steps {
+            let mut block = v_flex()
+                .w_full()
+                .p(px(12.0))
+                .gap(px(4.0))
+                .rounded(px(theme::WIDGET_RADIUS))
+                .bg(s.elevated)
+                .border_1()
+                .border_color(s.border)
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(s.text)
+                        .child(step.node_id),
+                );
+            if let Some(dec) = step.decision {
+                block = block.child(div().text_xs().text_color(s.secondary).child(dec));
+            }
+            if let Some(header) = step.items_header {
+                block = block.child(div().text_xs().text_color(s.secondary).child(header));
+                for item in step.items {
+                    block =
+                        block.child(div().pl(px(10.0)).text_xs().text_color(s.text).child(item));
+                }
+                if let Some(more) = step.more_items {
+                    block =
+                        block.child(div().pl(px(10.0)).text_xs().text_color(s.muted).child(more));
+                }
+            }
+            if let Some(skipped) = step.skipped {
+                block = block.child(div().text_xs().text_color(s.muted).child(skipped));
+            }
+            body = body.child(block);
+        }
+        theme::section(locale.text("runs.dynamic.title").to_owned(), None, body, cx)
+    });
+
+    v_flex()
+        .size_full()
+        .overflow_y_scrollbar()
+        .gap(px(14.0))
+        .pb(px(16.0))
+        .child(totals_section)
+        .child(steps_section)
+        .when_some(dyn_section, |this, sec| this.child(sec))
+        .into_any_element()
+}
+
+// ---- Shared log/transcript header & test results ---------------------------
+
+struct LogHeadResult {
+    header: AnyElement,
+    has_tail: bool,
+}
+
+fn render_log_head(
+    app: &mut SaioApp,
+    index: usize,
+    run: &Run,
+    root: &Path,
+    locale: Locale,
+    cx: &mut Context<SaioApp>,
+) -> LogHeadResult {
+    let s = theme::surfaces(cx);
+    let (node_opt, files, shown_file, has_tail, tail_cut) = {
+        let data = app.projects[index].screens.runs.data.as_ref().unwrap();
+        (
+            data.node.clone(),
+            data.log.files.clone(),
+            data.log.shown.clone(),
+            data.log.tail.is_some(),
+            data.log.tail.as_ref().is_some_and(|t| t.cut),
+        )
+    };
+
+    let Some(node) = node_opt else {
+        return LogHeadResult {
+            header: div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(theme::empty_state(
+                    theme::icon::INFO,
+                    locale.text("runs.log.title").to_owned(),
+                    locale.text("runs.log.choose").to_owned(),
+                    None,
+                    cx,
+                ))
+                .into_any_element(),
+            has_tail: false,
+        };
+    };
+
+    let mut head = v_flex().w_full().gap(px(8.0));
+
+    let mut top_row = h_flex()
+        .w_full()
+        .items_center()
+        .gap(px(10.0))
+        .child(theme::mono_chip(node.clone(), cx));
+
+    if files.len() > 1 {
+        let current_label = shown_file
+            .as_ref()
+            .map(|f| {
+                locale.format(
+                    "runs.log.file",
+                    &[
+                        ("instance", &f.instance.to_string()),
+                        ("round", &f.round.to_string()),
+                    ],
+                )
+            })
+            .unwrap_or_default();
+        let files_menu = files.clone();
+        let shown_menu = shown_file.clone();
+        let root_menu = root.to_path_buf();
+        let view = cx.entity().clone();
+        top_row = top_row.child(
+            Button::new("runs-log-file-picker")
+                .outline()
+                .xsmall()
+                .dropdown_caret(true)
+                .label(current_label)
+                .dropdown_menu(move |mut menu, _win, _cx| {
+                    for file in &files_menu {
+                        let name = locale.format(
+                            "runs.log.file",
+                            &[
+                                ("instance", &file.instance.to_string()),
+                                ("round", &file.round.to_string()),
+                            ],
+                        );
+                        let checked = shown_menu.as_ref() == Some(file);
+                        let picked = file.clone();
+                        let root_item = root_menu.clone();
+                        let view_item = view.clone();
+                        menu = menu.item(PopupMenuItem::new(name).checked(checked).on_click(
+                            move |_, _, cx| {
+                                view_item.update(cx, |app, cx| {
+                                    dispatch_act(app, &root_item, Act::Log(picked.clone()), cx);
+                                });
+                            },
+                        ));
+                    }
+                    menu
+                }),
+        );
+    }
+
+    head = head.child(top_row);
+
+    // Failure cause comes before any line, so a step with no log still says why it stopped.
+    let node_state = run.node(&node);
+    let mut explained = false;
+    if let Some(code) = node_state.and_then(|n| n.failure.as_ref()) {
+        head = head.child(theme::notice(
+            Tone::Danger,
+            lookup(locale, "runs.code", code),
+            cx,
+        ));
+        explained = true;
+    }
+
+    if let Some(state) = node_state
+        && run
+            .flow
+            .nodes
+            .iter()
+            .any(|n| n.id == node && n.kind == NodeKind::TestPipeline)
+        && let Some(test_el) = render_test_results(app, index, state, root, locale, cx)
+    {
+        head = head.child(test_el);
+        explained = true;
+    }
+
+    if !has_tail {
+        if !(files.is_empty() && explained) {
+            let key = if files.is_empty() {
+                "runs.log.empty"
+            } else {
+                "runs.log.unreadable"
+            };
+            head = head.child(
+                div()
+                    .text_xs()
+                    .text_color(s.muted)
+                    .child(locale.text(key).to_owned()),
+            );
+        }
+        return LogHeadResult {
+            header: head.into_any_element(),
+            has_tail: false,
+        };
+    }
+
+    if tail_cut {
+        head = head.child(
+            div()
+                .text_xs()
+                .text_color(s.muted)
+                .child(locale.text("runs.log.cut").to_owned()),
+        );
+    }
+
+    LogHeadResult {
+        header: head.into_any_element(),
+        has_tail: true,
+    }
+}
+
+fn render_test_results(
+    app: &mut SaioApp,
+    index: usize,
+    node: &NodeState,
+    root: &Path,
+    locale: Locale,
+    cx: &mut Context<SaioApp>,
+) -> Option<AnyElement> {
+    let s = theme::surfaces(cx);
+    let Some(raw) = node.reports.first() else {
+        return test_step_finished(node).then(|| {
+            div()
+                .text_xs()
+                .text_color(s.muted)
+                .child(locale.text("runs.tests.none").to_owned())
+                .into_any_element()
+        });
+    };
+
+    let parsed = app.projects[index].screens.runs.parsed_test_report(raw);
+    let Some(report) = parsed.as_ref() else {
+        return test_step_finished(node).then(|| {
+            div()
+                .text_xs()
+                .text_color(s.muted)
+                .child(locale.text("runs.tests.none").to_owned())
+                .into_any_element()
+        });
+    };
+
+    let mut box_el = v_flex()
+        .w_full()
+        .p(px(12.0))
+        .gap(px(8.0))
+        .rounded(px(theme::WIDGET_RADIUS))
+        .bg(s.elevated)
+        .border_1()
+        .border_color(s.border)
+        .child(
+            div()
+                .text_sm()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(s.text)
+                .child(locale.text("runs.tests.title").to_owned()),
+        );
+
+    for (n, result) in report.results.iter().enumerate() {
+        let code = result.exit_code.map_or("-".to_owned(), |c| c.to_string());
+        let head_text = locale.format(
+            "runs.tests.command",
+            &[("command", &logs::plain(&result.command)), ("code", &code)],
+        );
+        let (tone, key) = if result.passed {
+            (Tone::Success, "runs.tests.passed")
+        } else {
+            (Tone::Danger, "runs.tests.failed")
+        };
+        let fold_key = format!("test:{}:{}:{n}", node.node_id, node.round);
+        let default_open = !result.passed;
+        let open = app.projects[index]
+            .screens
+            .runs
+            .fold_open(&fold_key, default_open);
+        let root_fold = root.to_path_buf();
+        let key_fold = fold_key.clone();
+
+        let mut cmd_card = v_flex()
+            .w_full()
+            .rounded(px(theme::WIDGET_RADIUS))
+            .bg(s.surface)
+            .border_1()
+            .border_color(s.border)
+            .p(px(8.0))
+            .gap(px(6.0))
+            .child(
+                h_flex()
+                    .id(ElementId::Name(format!("cmd-{fold_key}").into()))
+                    .items_center()
+                    .gap(px(8.0))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        if let Some(idx) = app.entry_index(&root_fold) {
+                            app.projects[idx]
+                                .screens
+                                .runs
+                                .toggle_fold(key_fold.clone(), default_open);
+                            cx.notify();
+                        }
+                    }))
+                    .child(
+                        Icon::new(if open {
+                            theme::icon::CHEVRON_DOWN
+                        } else {
+                            theme::icon::CHEVRON_RIGHT
+                        })
+                        .xsmall()
+                        .text_color(s.muted),
+                    )
+                    .child(theme::badge(tone, locale.text(key).to_owned(), cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .font_family(cx.theme().mono_font_family.clone())
+                            .text_xs()
+                            .text_color(s.text)
+                            .truncate()
+                            .child(head_text),
+                    ),
+            );
+
+        if open {
+            let mut out = v_flex()
+                .w_full()
+                .pl(px(18.0))
+                .font_family(cx.theme().mono_font_family.clone())
+                .text_xs()
+                .text_color(s.secondary)
+                .gap(px(2.0));
+            for line in result.output.lines() {
+                out = out.child(div().child(logs::plain(line)));
+            }
+            cmd_card = cmd_card.child(out);
+        }
+        box_el = box_el.child(cmd_card);
+    }
+
+    if report.not_run > 0 {
+        let count = report.not_run.to_string();
+        let text = locale.format("runs.tests.not_run", &[("count", &count)]);
+        box_el = box_el.child(div().text_xs().text_color(s.muted).child(text));
+    }
+
+    Some(box_el.into_any_element())
+}
+
+// ---- Tab 2: Agent transcript -----------------------------------------------
+
+fn render_agent_tab(
+    app: &mut SaioApp,
+    index: usize,
+    run: &Run,
+    root: &Path,
+    locale: Locale,
+    cx: &mut Context<SaioApp>,
+) -> AnyElement {
+    let head = render_log_head(app, index, run, root, locale, cx);
+    if !head.has_tail {
+        return v_flex()
+            .size_full()
+            .overflow_y_scrollbar()
+            .child(head.header)
+            .into_any_element();
+    }
+
+    let s = theme::surfaces(cx);
+    let runs = &app.projects[index].screens.runs;
+    let data = runs.data.as_ref().unwrap();
+
+    if data.log.chat.is_empty() {
+        let tail_empty = data.log.tail.as_ref().is_none_or(|t| t.lines.is_empty());
+        let key = if tail_empty {
+            "runs.log.empty"
+        } else {
+            "runs.chat.empty"
+        };
+        return v_flex()
+            .size_full()
+            .gap(px(8.0))
+            .child(head.header)
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(s.muted)
+                    .child(locale.text(key).to_owned()),
+            )
+            .into_any_element();
+    }
+
+    let node = data.node.as_deref().unwrap_or_default().to_owned();
+    let running = run
+        .node(&node)
+        .is_some_and(|n| n.status == NodeStatus::Running);
+    let (round, instance) = data
+        .log
+        .shown
+        .as_ref()
+        .map_or((0, 0), |f| (f.round, f.instance));
+    let last = data.log.chat.len().saturating_sub(1);
+
+    let mut feed = v_flex().w_full().gap(px(8.0));
+    for (i, entry) in data.log.chat.iter().enumerate() {
+        let key = format!("chat:{}:{node}:{round}:{instance}:{i}", run.id);
+        let live = running && i == last;
+        feed = feed.child(render_chat_entry(runs, entry, &key, live, root, locale, cx));
+    }
+    if running {
+        feed = feed.child(
+            h_flex()
+                .items_center()
+                .gap(px(6.0))
+                .pt(px(4.0))
+                .child(Spinner::new().xsmall()),
+        );
+    }
+
+    let scroll = runs.chat_scroll.clone();
+    v_flex()
+        .size_full()
+        .gap(px(10.0))
+        .child(head.header)
+        .child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .p(px(14.0))
+                .rounded(px(theme::CARD_RADIUS))
+                .bg(s.surface)
+                .border_1()
+                .border_color(s.border)
+                .child(
+                    div()
+                        .id("runs-chat-scroll")
+                        .size_full()
+                        .track_scroll(&scroll)
+                        .overflow_y_scrollbar()
+                        .child(feed),
+                ),
+        )
+        .into_any_element()
+}
+
+fn render_chat_entry(
+    runs: &State,
+    entry: &Entry,
+    fold_key: &str,
+    live: bool,
+    root: &Path,
+    locale: Locale,
+    cx: &mut Context<SaioApp>,
+) -> AnyElement {
+    let s = theme::surfaces(cx);
+    match entry {
+        Entry::Text(text) => div()
+            .w_full()
+            .text_sm()
+            .text_color(s.text)
+            .child(text.clone())
+            .into_any_element(),
+        Entry::Thinking(text) => {
+            let key = if live {
+                "runs.chat.thinking_live"
+            } else {
+                "runs.chat.thinking"
+            };
+            let open = runs.fold_open(fold_key, false);
+            let root_fold = root.to_path_buf();
+            let key_fold = fold_key.to_owned();
+            v_flex()
+                .w_full()
+                .gap(px(4.0))
+                .child(
+                    h_flex()
+                        .id(ElementId::Name(format!("think-{fold_key}").into()))
+                        .items_center()
+                        .gap(px(6.0))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            if let Some(idx) = app.entry_index(&root_fold) {
+                                app.projects[idx]
+                                    .screens
+                                    .runs
+                                    .toggle_fold(key_fold.clone(), false);
+                                cx.notify();
+                            }
+                        }))
+                        .child(
+                            Icon::new(if open {
+                                theme::icon::CHEVRON_DOWN
+                            } else {
+                                theme::icon::CHEVRON_RIGHT
+                            })
+                            .xsmall()
+                            .text_color(s.muted),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(s.muted)
+                                .child(locale.text(key).to_owned()),
+                        ),
+                )
+                .when(open, |this| {
+                    this.child(
+                        div()
+                            .pl(px(18.0))
+                            .text_xs()
+                            .text_color(s.muted)
+                            .child(text.clone()),
+                    )
+                })
+                .into_any_element()
+        }
+        Entry::Tool(tool) => render_tool_row(runs, tool, fold_key, root, locale, cx),
+        Entry::Started { model } => {
+            let mut text = locale.text("runs.chat.started").to_owned();
+            if !model.is_empty() {
+                text = format!("{text} · {model}");
+            }
+            div()
+                .text_xs()
+                .text_color(s.muted)
+                .child(text)
+                .into_any_element()
+        }
+        Entry::Finished {
+            failed,
+            turns,
+            cost,
+            message,
+        } => {
+            let key = if *failed {
+                "runs.chat.failed"
+            } else {
+                "runs.chat.finished"
+            };
+            let mut text = locale.text(key).to_owned();
+            if let Some(turns) = turns {
+                let t = locale.format("runs.chat.turns", &[("n", &turns.to_string())]);
+                text = format!("{text} · {t}");
+            }
+            if let Some(cost) = cost {
+                text = format!("{text} · ${cost:.2}");
+            }
+            v_flex()
+                .w_full()
+                .gap(px(6.0))
+                .child(div().text_xs().text_color(s.muted).child(text))
+                .when_some(message.as_ref(), |this, msg| {
+                    this.child(theme::notice(Tone::Danger, msg.clone(), cx))
+                })
+                .into_any_element()
+        }
+        Entry::Raw(text) => div()
+            .w_full()
+            .font_family(cx.theme().mono_font_family.clone())
+            .text_xs()
+            .text_color(s.secondary)
+            .child(text.clone())
+            .into_any_element(),
+        Entry::Full => div()
+            .text_xs()
+            .text_color(s.muted)
+            .child(locale.text("runs.chat.full").to_owned())
+            .into_any_element(),
+        Entry::Cut => div()
+            .text_xs()
+            .text_color(s.muted)
+            .child(locale.text("runs.chat.cut").to_owned())
+            .into_any_element(),
+    }
+}
+
+fn render_tool_row(
+    runs: &State,
+    tool: &Tool,
+    fold_key: &str,
+    root: &Path,
+    locale: Locale,
+    cx: &mut Context<SaioApp>,
+) -> AnyElement {
+    let s = theme::surfaces(cx);
+    let (tone, key) = match tool.state {
+        ToolState::Running => (Tone::Info, "runs.chat.running"),
+        ToolState::Done => (Tone::Success, "runs.chat.done"),
+        ToolState::Failed => (Tone::Danger, "runs.chat.tool_failed"),
+    };
+    let open = runs.fold_open(fold_key, false);
+    let root_fold = root.to_path_buf();
+    let key_fold = fold_key.to_owned();
+
+    v_flex()
+        .w_full()
+        .rounded(px(theme::WIDGET_RADIUS))
+        .bg(s.elevated)
+        .border_1()
+        .border_color(s.border)
+        .p(px(8.0))
+        .gap(px(6.0))
+        .child(
+            h_flex()
+                .id(ElementId::Name(format!("tool-{fold_key}").into()))
+                .w_full()
+                .items_center()
+                .gap(px(8.0))
+                .cursor_pointer()
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    if let Some(idx) = app.entry_index(&root_fold) {
+                        app.projects[idx]
+                            .screens
+                            .runs
+                            .toggle_fold(key_fold.clone(), false);
+                        cx.notify();
+                    }
+                }))
+                .child(
+                    Icon::new(if open {
+                        theme::icon::CHEVRON_DOWN
+                    } else {
+                        theme::icon::CHEVRON_RIGHT
+                    })
+                    .xsmall()
+                    .text_color(s.muted),
+                )
+                .child(theme::badge(tone, locale.text(key).to_owned(), cx))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(s.text)
+                        .child(tool.name.clone()),
+                )
+                .when(!tool.summary.is_empty(), |this| {
+                    this.child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .font_family(cx.theme().mono_font_family.clone())
+                            .text_xs()
+                            .text_color(s.muted)
+                            .truncate()
+                            .child(tool.summary.clone()),
+                    )
+                }),
+        )
+        .when(open, |this| {
+            this.child(render_chat_block(
+                locale.text("runs.chat.input"),
+                &tool.input,
+                cx,
+            ))
+            .when_some(tool.output.as_ref(), |this, output| {
+                this.child(render_chat_block(
+                    locale.text("runs.chat.output"),
+                    output,
+                    cx,
+                ))
+            })
+        })
+        .into_any_element()
+}
+
+fn render_chat_block(title: &str, text: &str, cx: &App) -> AnyElement {
+    let s = theme::surfaces(cx);
+    v_flex()
+        .w_full()
+        .gap(px(4.0))
+        .child(div().text_xs().text_color(s.muted).child(title.to_owned()))
+        .child(
+            div()
+                .w_full()
+                .p(px(10.0))
+                .rounded(px(theme::WIDGET_RADIUS))
+                .bg(s.surface)
+                .border_1()
+                .border_color(s.border)
+                .font_family(cx.theme().mono_font_family.clone())
+                .text_xs()
+                .text_color(s.secondary)
+                .child(text.to_owned()),
+        )
+        .into_any_element()
+}
+
+// ---- Tab 3: Raw log --------------------------------------------------------
+
+fn render_log_tab(
+    app: &mut SaioApp,
+    index: usize,
+    run: &Run,
+    root: &Path,
+    locale: Locale,
+    cx: &mut Context<SaioApp>,
+) -> AnyElement {
+    let head = render_log_head(app, index, run, root, locale, cx);
+    if !head.has_tail {
+        return v_flex()
+            .size_full()
+            .overflow_y_scrollbar()
+            .child(head.header)
+            .into_any_element();
+    }
+
+    let s = theme::surfaces(cx);
+    let runs = &app.projects[index].screens.runs;
+    let lines = runs
+        .data
+        .as_ref()
+        .and_then(|d| d.log.tail.as_ref())
+        .map(|t| t.lines.as_slice())
+        .unwrap_or(&[]);
+
+    if lines.is_empty() {
+        return v_flex()
+            .size_full()
+            .gap(px(8.0))
+            .child(head.header)
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(s.muted)
+                    .child(locale.text("runs.log.empty").to_owned()),
+            )
+            .into_any_element();
+    }
+
+    let mut content = v_flex()
+        .w_full()
+        .gap(px(2.0))
+        .font_family(cx.theme().mono_font_family.clone())
+        .text_xs()
+        .text_color(s.secondary);
+    for line in lines {
+        content = content.child(div().w_full().child(line.clone()));
+    }
+
+    let scroll = runs.log_scroll.clone();
+    v_flex()
+        .size_full()
+        .gap(px(10.0))
+        .child(head.header)
+        .child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .p(px(14.0))
+                .rounded(px(theme::CARD_RADIUS))
+                .bg(s.surface)
+                .border_1()
+                .border_color(s.border)
+                .child(
+                    div()
+                        .id("runs-log-scroll")
+                        .size_full()
+                        .track_scroll(&scroll)
+                        .overflow_y_scrollbar()
+                        .child(content),
+                ),
+        )
+        .into_any_element()
+}
+
+// ---- Tab 4: Events trail ---------------------------------------------------
+
+fn render_events_tab(app: &SaioApp, index: usize, locale: Locale, cx: &App) -> AnyElement {
+    let data = app.projects[index].screens.runs.data.as_ref().unwrap();
+    if data.events.is_empty() {
+        return div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(theme::empty_state(
+                theme::icon::INFO,
+                locale.text("runs.events.title").to_owned(),
+                locale.text("runs.events.none").to_owned(),
+                None,
+                cx,
+            ))
+            .into_any_element();
+    }
+
+    let s = theme::surfaces(cx);
+    let mut table = v_flex()
+        .w_full()
+        .rounded(px(theme::CARD_RADIUS))
+        .border_1()
+        .border_color(s.border)
+        .overflow_hidden();
+
+    table = table.child(
+        h_flex()
+            .w_full()
+            .px(px(12.0))
+            .py(px(8.0))
+            .gap(px(12.0))
+            .bg(s.elevated)
+            .border_b_1()
+            .border_color(s.border)
+            .text_xs()
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(s.secondary)
+            .child(
+                div()
+                    .w(px(76.0))
+                    .child(locale.text("runs.events.time").to_owned()),
+            )
+            .child(
+                div()
+                    .w(px(90.0))
+                    .child(locale.text("runs.events.actor").to_owned()),
+            )
+            .child(
+                div()
+                    .w(px(180.0))
+                    .child(locale.text("runs.events.event").to_owned()),
+            )
+            .child(
+                div()
+                    .w(px(110.0))
+                    .child(locale.text("runs.events.node").to_owned()),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .child(locale.text("runs.events.detail").to_owned()),
+            ),
+    );
+
+    for (row_idx, event) in data.events.iter().rev().take(MAX_EVENTS).enumerate() {
+        let detail = match &event.detail {
+            Some(d) => event_detail(locale, event.kind, d),
+            None => "-".to_owned(),
+        };
+        table = table.child(
+            h_flex()
+                .w_full()
+                .px(px(12.0))
+                .py(px(7.0))
+                .gap(px(12.0))
+                .bg(if row_idx % 2 == 1 {
+                    s.elevated
+                } else {
+                    s.surface
+                })
+                .border_b_1()
+                .border_color(s.border)
+                .text_xs()
+                .child(
+                    div()
+                        .w(px(76.0))
+                        .font_family(cx.theme().mono_font_family.clone())
+                        .text_color(s.muted)
+                        .child(clock(&event.at)),
+                )
+                .child(div().w(px(90.0)).text_color(s.secondary).child(lookup(
+                    locale,
+                    "runs.actor",
+                    actor_key(event.actor),
+                )))
+                .child(div().w(px(180.0)).text_color(s.text).child(lookup(
+                    locale,
+                    "runs.event",
+                    event_key(event.kind),
+                )))
+                .child(
+                    div()
+                        .w(px(110.0))
+                        .font_family(cx.theme().mono_font_family.clone())
+                        .text_color(s.secondary)
+                        .truncate()
+                        .child(event.node_id.as_deref().unwrap_or("-").to_owned()),
+                )
+                .child(div().flex_1().text_color(s.secondary).child(detail)),
+        );
+    }
+
+    div()
+        .size_full()
+        .overflow_y_scrollbar()
+        .pb(px(16.0))
+        .child(table)
+        .into_any_element()
+}
+
+// ---- Start Run modal -------------------------------------------------------
+
+#[allow(clippy::too_many_arguments)]
+fn render_start_dialog(
+    app: &SaioApp,
+    index: usize,
+    root: &Path,
+    locale: Locale,
+    starting: bool,
+    has_runner: bool,
+    tasks: &Options,
+    flows: &Options,
+    cx: &mut Context<SaioApp>,
+) -> AnyElement {
+    let runs = &app.projects[index].screens.runs;
+    let data = runs.data.as_ref().unwrap();
+    let s = theme::surfaces(cx);
+
+    let reason = if !has_runner {
+        Some("runs.start.unavailable")
+    } else if starting || data.live() {
+        Some("runs.start.busy")
+    } else if tasks.is_empty() {
+        Some("runs.start.no_tasks")
+    } else if flows.is_empty() {
+        Some("runs.start.no_flows")
+    } else {
+        None
+    };
+
+    let mut card = theme::card(cx)
+        .id("runs-start-modal-card")
+        .w(px(480.0))
+        .max_w(px(520.0))
+        .gap(px(14.0))
+        .shadow_xl()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(
+            div()
+                .text_size(px(18.0))
+                .font_weight(FontWeight::BOLD)
+                .text_color(s.text)
+                .child(locale.text("runs.start.title").to_owned()),
+        );
+
+    if !tasks.is_empty() {
+        let idx = pick(&runs.task, tasks);
+        let current_name = tasks[idx].1.clone();
+        let current_id = tasks[idx].0.clone();
+        let opts = tasks.clone();
+        let root_menu = root.to_path_buf();
+        let view = cx.entity().clone();
+        card = card.child(widgets::field(
+            locale.text("runs.start.task").to_owned(),
+            None,
+            Button::new("runs-start-task-select")
+                .outline()
+                .small()
+                .w_full()
+                .dropdown_caret(true)
+                .label(current_name)
+                .dropdown_menu(move |mut menu, _win, _cx| {
+                    for (id, name) in &opts {
+                        let checked = *id == current_id;
+                        let picked = id.clone();
+                        let root_item = root_menu.clone();
+                        let view_item = view.clone();
+                        menu =
+                            menu.item(PopupMenuItem::new(name.clone()).checked(checked).on_click(
+                                move |_, _, cx| {
+                                    view_item.update(cx, |app, cx| {
+                                        if let Some(i) = app.entry_index(&root_item) {
+                                            app.projects[i].screens.runs.task =
+                                                Some(picked.clone());
+                                            cx.notify();
+                                        }
+                                    });
+                                },
+                            ));
+                    }
+                    menu
+                }),
+            cx,
+        ));
+    }
+
+    if !flows.is_empty() {
+        let idx = pick(&runs.flow, flows);
+        let current_name = flows[idx].1.clone();
+        let current_id = flows[idx].0.clone();
+        let opts = flows.clone();
+        let root_menu = root.to_path_buf();
+        let view = cx.entity().clone();
+        card = card.child(widgets::field(
+            locale.text("runs.start.workflow").to_owned(),
+            None,
+            Button::new("runs-start-flow-select")
+                .outline()
+                .small()
+                .w_full()
+                .dropdown_caret(true)
+                .label(current_name)
+                .dropdown_menu(move |mut menu, _win, _cx| {
+                    for (id, name) in &opts {
+                        let checked = *id == current_id;
+                        let picked = id.clone();
+                        let root_item = root_menu.clone();
+                        let view_item = view.clone();
+                        menu =
+                            menu.item(PopupMenuItem::new(name.clone()).checked(checked).on_click(
+                                move |_, _, cx| {
+                                    view_item.update(cx, |app, cx| {
+                                        if let Some(i) = app.entry_index(&root_item) {
+                                            app.projects[i].screens.runs.flow =
+                                                Some(picked.clone());
+                                            cx.notify();
+                                        }
+                                    });
+                                },
+                            ));
+                    }
+                    menu
+                }),
+            cx,
+        ));
+    }
+
+    if starting {
+        card = card.child(
+            h_flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(Spinner::new().xsmall())
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(s.secondary)
+                        .child(locale.text("runs.starting").to_owned()),
+                ),
+        );
+    } else if let Some(reason_key) = reason {
+        card = card.child(theme::notice(
+            Tone::Warning,
+            locale.text(reason_key).to_owned(),
+            cx,
+        ));
+    }
+
+    if data.hidden_flows > 0 {
+        let count = data.hidden_flows.to_string();
+        let mut hidden_box = v_flex().w_full().gap(px(4.0)).child(
+            div()
+                .text_xs()
+                .text_color(s.muted)
+                .child(locale.format("runs.start.hidden", &[("count", &count)])),
+        );
+        for (name, refusal) in &data.hidden_reasons {
+            let why = refusal.text(locale);
+            let text = locale.format("runs.start.hidden_why", &[("flow", name), ("why", &why)]);
+            hidden_box = hidden_box.child(div().text_xs().text_color(s.muted).child(text));
+        }
+        card = card.child(hidden_box);
+    }
+
+    let root_cancel = root.to_path_buf();
+    let root_bg = root.to_path_buf();
+    let root_go = root.to_path_buf();
+    card = card.child(
+        h_flex()
+            .w_full()
+            .justify_end()
+            .gap(px(8.0))
+            .pt(px(4.0))
+            .child(
+                Button::new("runs-start-cancel")
+                    .outline()
+                    .small()
+                    .label(locale.text("common.cancel").to_owned())
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        if let Some(idx) = app.entry_index(&root_cancel) {
+                            app.projects[idx].screens.runs.start_open = false;
+                            cx.notify();
+                        }
+                    })),
+            )
+            .child(
+                Button::new("runs-start-submit")
+                    .primary()
+                    .small()
+                    .disabled(reason.is_some())
+                    .label(locale.text("runs.start.button").to_owned())
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        if let Some(idx) = app.entry_index(&root_go) {
+                            app.projects[idx].screens.runs.start_open = false;
+                        }
+                        dispatch_act(app, &root_go, Act::Start, cx);
+                    })),
+            ),
+    );
+
+    div()
+        .id("runs-start-backdrop")
+        .absolute()
+        .inset_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(cx.theme().overlay)
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |app, _, _, cx| {
+                if let Some(idx) = app.entry_index(&root_bg) {
+                    app.projects[idx].screens.runs.start_open = false;
+                    cx.notify();
+                }
+            }),
+        )
+        .child(card)
+        .into_any_element()
 }
 
 #[cfg(test)]

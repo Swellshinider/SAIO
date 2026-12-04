@@ -1,26 +1,39 @@
 //! First run in a folder: name the project and optionally copy settings from another one.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-use eframe::egui;
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_kit::component::scroll::ScrollableElement;
+use gpui_kit::component::{Disableable, Sizable, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
 
-use super::{Toasts, error_text, widgets};
-use crate::i18n::Locale;
+use super::{error_text, widgets};
+use crate::app::SaioApp;
 use crate::model::Section;
-use crate::project::{self, CopyRequest, CreateRequest, Registry, Workspace};
+use crate::project::{self, CopyRequest, CreateRequest};
 use crate::theme::{self, Tone};
 
-/// Width of the welcome column.
-const COLUMN: f32 = 560.0;
+/// Width of the centered setup card column.
+const COLUMN: f32 = 580.0;
+
+struct SetupInputs {
+    name: Entity<InputState>,
+    description: Entity<TextareaState>,
+    _subs: Vec<Subscription>,
+}
 
 pub struct State {
-    /// The name is filled from the folder on the first frame.
+    /// The name is filled from the folder on the first render.
     started: bool,
     name: String,
     description: String,
     source: Option<PathBuf>,
     /// Checked sections, in `Section::ALL` order.
     sections: [bool; Section::ALL.len()],
+    inputs: Option<SetupInputs>,
 }
 
 impl Default for State {
@@ -31,6 +44,7 @@ impl Default for State {
             description: String::new(),
             source: None,
             sections: [true; Section::ALL.len()],
+            inputs: None,
         }
     }
 }
@@ -73,130 +87,322 @@ impl State {
     }
 }
 
-/// Shown when the folder has no `.saio/` yet. Returns the project once it is created.
-pub fn show(
-    state: &mut State,
-    ui: &mut egui::Ui,
-    locale: Locale,
-    root: &Path,
-    registry: &Registry,
-    toasts: &mut Toasts,
-) -> Option<Workspace> {
-    if !state.started {
-        state.started = true;
-        state.name = root
+fn ensure_inputs(
+    app: &mut SaioApp,
+    index: usize,
+    window: &mut Window,
+    cx: &mut Context<SaioApp>,
+) -> (Entity<InputState>, Entity<TextareaState>) {
+    let root = app.projects[index].root.clone();
+    if !app.projects[index].setup.started {
+        app.projects[index].setup.started = true;
+        app.projects[index].setup.name = root
             .file_name()
             .map_or_else(|| "project".into(), |n| n.to_string_lossy().into_owned());
     }
-    let others = registry.others(root);
-    let mut source_index = state.source.as_deref().and_then(|source| {
-        others
-            .iter()
-            .position(|recent| Path::new(&recent.path) == source)
-    });
-    if source_index.is_none() {
-        state.source = None;
+    if let Some(inputs) = &app.projects[index].setup.inputs {
+        return (inputs.name.clone(), inputs.description.clone());
     }
-    let mut created = None;
-    ui.add_space((ui.available_height() * 0.06).min(56.0));
-    theme::page(
-        ui,
-        COLUMN,
-        locale.text("setup.title"),
-        Some(locale.text("setup.explain")),
-        |_| {},
-        |ui| {
-            let p = theme::palette(ui);
-            ui.horizontal(|ui| {
-                ui.label(theme::muted(ui, locale.text("setup.folder")));
-                egui::Frame::new()
-                    .fill(p.raised)
-                    .corner_radius(egui::CornerRadius::same(255))
-                    .inner_margin(egui::Margin::symmetric(10, 3))
-                    .show(ui, |ui| {
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(root.display().to_string())
-                                    .monospace()
-                                    .color(p.secondary),
-                            )
-                            .truncate(),
-                        );
-                    });
-            });
-            ui.add_space(theme::SECTION_GAP - ui.spacing().item_spacing.y);
+    let init_name = app.projects[index].setup.name.clone();
+    let init_desc = app.projects[index].setup.description.clone();
 
-            theme::section(ui, locale.text("setup.project"), None, |ui| {
-                widgets::text_field(ui, locale.text("setup.name"), &mut state.name);
-                widgets::text_area(
-                    ui,
-                    locale.text("setup.description"),
-                    &mut state.description,
-                    3,
-                );
-            });
+    let name_input = cx.new(|cx| InputState::new(window, cx).default_value(init_name));
+    let desc_input = cx.new(|cx| TextareaState::new(window, cx).default_value(init_desc));
 
-            let hint = state
-                .source
-                .is_some()
-                .then(|| locale.text("setup.excluded"));
-            theme::section(ui, locale.text("setup.copy_title"), hint, |ui| {
-                if others.is_empty() {
-                    ui.label(theme::muted(ui, locale.text("setup.no_others")));
-                } else {
-                    let mut options = vec![(None, locale.text("common.none").to_owned())];
-                    options.extend(
-                        others
-                            .iter()
-                            .enumerate()
-                            .map(|(i, p)| (Some(i), format!("{} - {}", p.name, p.path))),
-                    );
-                    let options: Vec<_> = options.iter().map(|(i, t)| (*i, t.as_str())).collect();
-                    widgets::select(
-                        ui,
-                        locale.text("setup.copy_from"),
-                        "setup-copy-from",
-                        &mut source_index,
-                        &options,
-                    );
-                }
-                state.source = source_index
-                    .and_then(|i| others.get(i))
-                    .map(|p| PathBuf::from(&p.path));
-                if state.source.is_some() {
-                    theme::subheading(ui, locale.text("setup.copy_sections"));
-                    ui.columns(2, |columns| {
-                        let sections = Section::ALL.into_iter().zip(&mut state.sections);
-                        for (i, (section, on)) in sections.enumerate() {
-                            let key = format!("setup.section.{}", section.key());
-                            widgets::check(&mut columns[i % 2], locale.text(&key), on);
-                        }
-                    });
-                }
-            });
-
-            let issue = state.issue();
-            if let Some(code) = issue {
-                theme::notice(ui, Tone::Danger, locale.text(&format!("error.{code}")));
+    let r1 = root.clone();
+    let sub1 = cx.subscribe_in(
+        &name_input,
+        window,
+        move |app, input, ev: &InputEvent, _, cx| {
+            if matches!(ev, InputEvent::Change)
+                && let Some(i) = app.entry_index(&r1)
+            {
+                app.projects[i].setup.name = input.read(cx).value().to_string();
+                cx.notify();
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let button = theme::primary_button(ui, locale.text("common.create"));
-                if ui.add_enabled(issue.is_none(), button).clicked() {
-                    match project::create(root, state.request()) {
-                        Ok(workspace) => created = Some(workspace),
-                        Err(error) => toasts.push(error_text(locale, &error), Tone::Danger),
-                    }
-                }
-            });
         },
     );
-    created
+    let r2 = root;
+    let sub2 = cx.subscribe_in(
+        &desc_input,
+        window,
+        move |app, input, ev: &InputEvent, _, cx| {
+            if matches!(ev, InputEvent::Change)
+                && let Some(i) = app.entry_index(&r2)
+            {
+                app.projects[i].setup.description = input.read(cx).value().to_string();
+                cx.notify();
+            }
+        },
+    );
+
+    app.projects[index].setup.inputs = Some(SetupInputs {
+        name: name_input.clone(),
+        description: desc_input.clone(),
+        _subs: vec![sub1, sub2],
+    });
+    (name_input, desc_input)
+}
+
+/// Shown when the folder has no `.saio/` yet.
+pub fn render(
+    app: &mut SaioApp,
+    index: usize,
+    window: &mut Window,
+    cx: &mut Context<SaioApp>,
+) -> AnyElement {
+    let (name_input, desc_input) = ensure_inputs(app, index, window, cx);
+    let root = app.projects[index].root.clone();
+    let locale = app.locale;
+    let others: Vec<(PathBuf, String)> = app
+        .registry
+        .others(&root)
+        .into_iter()
+        .map(|r| (PathBuf::from(&r.path), format!("{} - {}", r.name, r.path)))
+        .collect();
+
+    if app.projects[index]
+        .setup
+        .source
+        .as_ref()
+        .is_some_and(|src| !others.iter().any(|(p, _)| p == src))
+    {
+        app.projects[index].setup.source = None;
+    }
+
+    let source = app.projects[index].setup.source.clone();
+    let sections = app.projects[index].setup.sections;
+    let issue = app.projects[index].setup.issue();
+    let s = theme::surfaces(cx);
+
+    let copy_label = source
+        .as_ref()
+        .and_then(|src| {
+            others
+                .iter()
+                .find(|(p, _)| p == src)
+                .map(|(_, l)| l.clone())
+        })
+        .unwrap_or_else(|| locale.text("common.none").to_owned());
+
+    let app_handle = cx.entity().clone();
+    let root_for_menu = root.clone();
+    let none_label = locale.text("common.none").to_owned();
+    let current_source = source.clone();
+    let others_for_menu = others.clone();
+
+    let copy_control: AnyElement = if others.is_empty() {
+        div()
+            .text_sm()
+            .text_color(s.muted)
+            .child(locale.text("setup.no_others").to_owned())
+            .into_any_element()
+    } else {
+        widgets::field(
+            locale.text("setup.copy_from").to_owned(),
+            None,
+            Button::new("setup-copy-from")
+                .secondary()
+                .small()
+                .label(copy_label)
+                .dropdown_caret(true)
+                .dropdown_menu(move |mut menu, _, _| {
+                    let h = app_handle.clone();
+                    let r = root_for_menu.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(none_label.clone())
+                            .checked(current_source.is_none())
+                            .on_click(move |_, _, cx| {
+                                h.update(cx, |app, cx| {
+                                    if let Some(i) = app.entry_index(&r) {
+                                        app.projects[i].setup.source = None;
+                                        cx.notify();
+                                    }
+                                });
+                            }),
+                    );
+                    for (path, label) in &others_for_menu {
+                        let h = app_handle.clone();
+                        let r = root_for_menu.clone();
+                        let p = path.clone();
+                        let checked = current_source.as_ref() == Some(path);
+                        menu =
+                            menu.item(PopupMenuItem::new(label.clone()).checked(checked).on_click(
+                                move |_, _, cx| {
+                                    h.update(cx, |app, cx| {
+                                        if let Some(i) = app.entry_index(&r) {
+                                            app.projects[i].setup.source = Some(p.clone());
+                                            cx.notify();
+                                        }
+                                    });
+                                },
+                            ));
+                    }
+                    menu
+                }),
+            cx,
+        )
+        .into_any_element()
+    };
+
+    let sections_grid = source.as_ref().map(|_| {
+        let mut left = v_flex().flex_1().gap(px(8.0));
+        let mut right = v_flex().flex_1().gap(px(8.0));
+        for (i, (section, checked)) in Section::ALL.into_iter().zip(sections).enumerate() {
+            let key = format!("setup.section.{}", section.key());
+            let r = root.clone();
+            let cb = widgets::checkbox(
+                ("setup-section", i),
+                locale.text(&key).to_owned(),
+                checked,
+                cx.listener(move |app, next: &bool, _, cx| {
+                    if let Some(idx) = app.entry_index(&r) {
+                        app.projects[idx].setup.sections[i] = *next;
+                        cx.notify();
+                    }
+                }),
+            );
+            if i % 2 == 0 {
+                left = left.child(cb);
+            } else {
+                right = right.child(cb);
+            }
+        }
+        v_flex()
+            .w_full()
+            .pt(px(6.0))
+            .gap(px(8.0))
+            .child(theme::subheading(
+                locale.text("setup.copy_sections").to_owned(),
+                cx,
+            ))
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_start()
+                    .gap(px(16.0))
+                    .child(left)
+                    .child(right),
+            )
+    });
+
+    let root_create = root.clone();
+
+    v_flex()
+        .size_full()
+        .overflow_y_scrollbar()
+        .items_center()
+        .px(px(28.0))
+        .py(px(36.0))
+        .child(
+            v_flex()
+                .w(px(COLUMN))
+                .max_w(px(COLUMN))
+                .gap(px(theme::SECTION_GAP))
+                .child(
+                    v_flex()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .text_size(px(22.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(s.text)
+                                .child(locale.text("setup.title").to_owned()),
+                        )
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(s.muted)
+                                .child(locale.text("setup.explain").to_owned()),
+                        )
+                        .child(
+                            h_flex()
+                                .pt(px(6.0))
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(s.muted)
+                                        .child(locale.text("setup.folder").to_owned()),
+                                )
+                                .child(theme::mono_chip(root.display().to_string(), cx)),
+                        ),
+                )
+                .child(theme::section(
+                    locale.text("setup.project").to_owned(),
+                    None,
+                    v_flex()
+                        .w_full()
+                        .gap(px(12.0))
+                        .child(widgets::field(
+                            locale.text("setup.name").to_owned(),
+                            None,
+                            Input::new(&name_input).small(),
+                            cx,
+                        ))
+                        .child(widgets::field(
+                            locale.text("setup.description").to_owned(),
+                            None,
+                            Textarea::new(&desc_input).h(px(84.0)),
+                            cx,
+                        )),
+                    cx,
+                ))
+                .child(theme::section(
+                    locale.text("setup.copy_title").to_owned(),
+                    source
+                        .is_some()
+                        .then(|| locale.text("setup.excluded").to_owned().into()),
+                    v_flex()
+                        .w_full()
+                        .gap(px(10.0))
+                        .child(copy_control)
+                        .when_some(sections_grid, |col, grid| col.child(grid)),
+                    cx,
+                ))
+                .when_some(issue, |col, code| {
+                    col.child(theme::notice(
+                        Tone::Danger,
+                        locale.text(&format!("error.{code}")).to_owned(),
+                        cx,
+                    ))
+                })
+                .child(
+                    h_flex().w_full().justify_end().child(
+                        Button::new("setup-create")
+                            .primary()
+                            .label(locale.text("common.create").to_owned())
+                            .disabled(issue.is_some())
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                let Some(i) = app.entry_index(&root_create) else {
+                                    return;
+                                };
+                                let req = app.projects[i].setup.request();
+                                match project::create(&root_create, req) {
+                                    Ok(workspace) => {
+                                        app.complete_setup(&root_create, workspace, cx)
+                                    }
+                                    Err(error) => {
+                                        app.toasts
+                                            .push(error_text(app.locale, &error), Tone::Danger);
+                                        cx.notify();
+                                    }
+                                }
+                            })),
+                    ),
+                ),
+        )
+        .into_any_element()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::project::tests::Scratch;
+    use crate::i18n::Locale;
+    use crate::project::{Registry, tests::Scratch};
+    use core::prelude::v1::test;
+    use std::path::Path;
 
     fn named(name: &str) -> State {
         State {
@@ -252,55 +458,62 @@ mod tests {
         }
     }
 
-    fn render(state: &mut State, root: &Path, registry: &Registry) {
-        for locale in Locale::ALL {
-            let ctx = egui::Context::default();
-            theme::install(&ctx);
-            let mut toasts = Toasts::default();
-            for _ in 0..2 {
-                let input = egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(900.0, 700.0),
-                    )),
-                    ..Default::default()
-                };
-                let mut output = ctx.run_ui(input, |ui| {
-                    assert!(show(state, ui, locale, root, registry, &mut toasts).is_none());
-                });
-                output.textures_delta.clear();
-            }
-        }
-    }
-
-    #[test]
-    fn renders_without_and_with_another_project() {
+    #[gpui_kit::test]
+    fn renders_without_and_with_another_project(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(crate::project::ThemePreference::Dark, cx);
+        });
         let source = Scratch::new("setup-source");
-        let ws = project::create(&source.0, state_request("Source")).unwrap();
+        let ws = project::create(&source.0, named("Source").request()).unwrap();
         let mut registry = Registry::default();
         let now = ws.store.now().unwrap();
         registry.touch(&ws.info, &now);
 
         let target = Scratch::new("setup-target");
-        let mut state = State::default();
-        render(&mut state, &target.0, &Registry::default());
-        render(&mut state, &target.0, &registry);
-        state.source = Some(PathBuf::from(&ws.info.path));
-        let other = Scratch::new("setup-more-recent");
-        let other_ws = project::create(&other.0, state_request("More recent")).unwrap();
-        registry.touch(&other_ws.info, &now);
-        render(&mut state, &target.0, &registry);
-        assert_eq!(
-            state.request().copy.unwrap().source,
-            Path::new(&ws.info.path)
-        );
-        assert_eq!(
-            state.name,
-            target.0.file_name().unwrap().to_string_lossy().as_ref()
-        );
-    }
+        let target_root = target.0.clone();
+        let fake = crate::run::fake::Scripted::shared();
+        let factory: crate::app::BackendFactory = {
+            let fake = fake.clone();
+            Box::new(move |_| fake.clone())
+        };
 
-    fn state_request(name: &str) -> CreateRequest {
-        named(name).request()
+        let (window, visual_cx) = cx.add_window_view(|window, cx| {
+            let app = cx.new(|cx| {
+                SaioApp::new_for_test(
+                    target_root.clone(),
+                    None,
+                    Locale::English,
+                    registry.clone(),
+                    factory,
+                    cx,
+                )
+            });
+            gpui_kit::component::Root::new(app, window, cx)
+        });
+        let app = window.read_with(visual_cx, |r, _| {
+            r.view().clone().downcast::<SaioApp>().unwrap()
+        });
+
+        for locale in Locale::ALL {
+            visual_cx.update(|_, cx| {
+                app.update(cx, |app, cx| {
+                    app.locale = locale;
+                    app.projects[0].setup.source = Some(PathBuf::from(&ws.info.path));
+                    cx.notify();
+                });
+            });
+            visual_cx.run_until_parked();
+        }
+        app.read_with(visual_cx, |app, _| {
+            assert_eq!(
+                app.projects[0].setup.request().copy.unwrap().source,
+                Path::new(&ws.info.path)
+            );
+            assert_eq!(
+                app.projects[0].setup.name,
+                target.0.file_name().unwrap().to_string_lossy().as_ref()
+            );
+        });
     }
 }

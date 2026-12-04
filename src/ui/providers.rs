@@ -2,11 +2,16 @@
 //! SAIO makes no provider calls. Test runs `<client> --version` and nothing else.
 
 use std::sync::mpsc::{Receiver, TryRecvError};
-use std::time::Duration;
 
-use eframe::egui::{self, RichText};
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::theme::ActiveTheme;
+use gpui_kit::component::{Sizable, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
 
-use super::{Ctx, error_text};
+use super::{Ctx, error_text, widgets};
+use crate::app::{Mode, ProjectEntry, SaioApp};
 use crate::error::Result;
 use crate::model::{Provider, ProviderKind, ProviderStatus};
 use crate::providers::{self, CheckResult};
@@ -43,6 +48,10 @@ impl State {
     fn is_checking(&self, id: &str) -> bool {
         self.pending.iter().any(|(pending, _)| pending == id)
     }
+
+    pub(crate) fn has_pending(&self) -> bool {
+        !self.pending.is_empty()
+    }
 }
 
 fn status_tone(status: ProviderStatus) -> Tone {
@@ -65,169 +74,404 @@ fn minute(iso: &str) -> String {
     iso.get(..16).unwrap_or(iso).replace('T', " ")
 }
 
-/// Stores finished checks. The shell calls it every frame, so a result is kept even when
-/// the operator has left this screen.
-pub fn tick(state: &mut State, ctx: &egui::Context, cx: &mut Ctx) {
+/// Stores finished checks. The shell calls it on every tick, so a result is kept even when
+/// the operator has left this screen. Returns `true` while any check is still pending.
+pub fn tick(state: &mut State, cx: &mut Ctx) -> bool {
     for result in state.poll(&cx.ws.store) {
         cx.handle(result);
     }
-    if !state.pending.is_empty() {
-        ctx.request_repaint_after(Duration::from_millis(100));
-    }
+    state.has_pending()
 }
 
-pub fn show(state: &mut State, ui: &mut egui::Ui, cx: &mut Ctx) {
-    let (title, intro) = (
-        cx.t("settings.providers").to_owned(),
-        cx.t("providers.intro").to_owned(),
-    );
-    theme::page(
-        ui,
-        theme::PAGE_FORM,
-        &title,
-        Some(&intro),
-        |_| {},
-        |ui| {
-            // Drawn in place: a toast here would repeat on every frame.
-            match cx.ws.store.providers() {
-                Ok(providers) => {
-                    for provider in &providers {
-                        row(state, ui, cx, provider);
-                    }
-                }
-                Err(e) => theme::notice(ui, Tone::Danger, &error_text(cx.locale, &e)),
+pub fn render(
+    app: &mut SaioApp,
+    index: usize,
+    _window: &mut Window,
+    cx: &mut Context<SaioApp>,
+) -> AnyElement {
+    let locale = app.locale;
+    let root = app.projects[index].root.clone();
+    let Mode::Project(ws) = &app.projects[index].mode else {
+        return div().into_any_element();
+    };
+    let providers_res = ws.store.providers();
+
+    let body: AnyElement = match providers_res {
+        Ok(list) => {
+            let mut stack = v_flex().w_full().gap(px(theme::SECTION_GAP));
+            for (idx, provider) in list.iter().enumerate() {
+                let checking = app.projects[index]
+                    .screens
+                    .providers
+                    .is_checking(&provider.id);
+                stack = stack.child(render_card(idx, provider, checking, &root, locale, cx));
             }
-        },
-    );
+            stack.into_any_element()
+        }
+        Err(e) => theme::notice(Tone::Danger, error_text(locale, &e), cx).into_any_element(),
+    };
+
+    theme::page(
+        locale.text("settings.providers").to_owned(),
+        Some(locale.text("providers.intro").to_owned().into()),
+        None,
+        body,
+        cx,
+    )
+    .into_any_element()
 }
 
-fn row(state: &mut State, ui: &mut egui::Ui, cx: &mut Ctx, provider: &Provider) {
-    let ws = cx.ws;
-    theme::section(ui, "", None, |ui| {
-        ui.horizontal(|ui| {
-            ui.label(theme::semibold(&provider.name, 17.0));
-            ui.label(theme::muted(ui, cx.t(kind_key(provider.kind))));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let mut enabled = provider.enabled;
-                let label = cx.t(if enabled {
+fn render_card(
+    idx: usize,
+    provider: &Provider,
+    checking: bool,
+    root: &std::path::Path,
+    locale: crate::i18n::Locale,
+    cx: &mut Context<SaioApp>,
+) -> Div {
+    let s = theme::surfaces(cx);
+    let id = provider.id.clone();
+    let kind = provider.kind;
+    let enabled = provider.enabled;
+    let status = provider.status;
+    let root_toggle = root.to_path_buf();
+    let id_toggle = id.clone();
+
+    let header = h_flex()
+        .w_full()
+        .items_center()
+        .justify_between()
+        .gap(px(12.0))
+        .child(
+            h_flex()
+                .items_center()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .text_size(px(16.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(s.text)
+                        .child(provider.name.clone()),
+                )
+                .child(theme::chip(locale.text(kind_key(kind)).to_owned(), cx)),
+        )
+        .child(widgets::toggle_switch(
+            ("provider-enable", idx),
+            locale
+                .text(if enabled {
                     "common.enabled"
                 } else {
                     "common.disabled"
-                });
-                if theme::switch(ui, label, &mut enabled).changed() {
-                    let saved = ws.store.set_provider_enabled(&provider.id, enabled);
-                    // A client that is switched on is tested at once: a run needs it checked.
-                    if saved.is_ok()
-                        && enabled
-                        && provider.kind == ProviderKind::NativeClient
-                        && !state.is_checking(&provider.id)
-                    {
-                        state
-                            .pending
-                            .push((provider.id.clone(), providers::spawn_check(&provider.id)));
-                        ui.ctx().request_repaint_after(Duration::from_millis(100));
-                    }
-                    cx.handle(saved);
+                })
+                .to_owned(),
+            enabled,
+            false,
+            cx.listener(move |app, next: &bool, _, cx| {
+                let Some(i) = app.entry_index(&root_toggle) else {
+                    return;
+                };
+                let ProjectEntry {
+                    mode: Mode::Project(ws),
+                    screens,
+                    ..
+                } = &mut app.projects[i]
+                else {
+                    return;
+                };
+                let saved = ws.store.set_provider_enabled(&id_toggle, *next);
+                if saved.is_ok()
+                    && *next
+                    && kind == ProviderKind::NativeClient
+                    && !screens.providers.is_checking(&id_toggle)
+                {
+                    screens
+                        .providers
+                        .pending
+                        .push((id_toggle.clone(), providers::spawn_check(&id_toggle)));
                 }
-            });
-        });
-        ui.add_space(4.0);
+                if let Err(err) = saved {
+                    app.toasts.push(error_text(app.locale, &err), Tone::Danger);
+                }
+                app.notify_wake();
+                cx.notify();
+            }),
+        ));
 
-        let muted = theme::palette(ui).muted;
-        egui::Grid::new(("provider_facts", &provider.id))
-            .num_columns(2)
-            .spacing([24.0, 8.0])
-            .show(ui, |ui| {
-                ui.label(RichText::new(cx.t("providers.status_label")).color(muted));
-                let status = provider.status;
-                theme::badge(
-                    ui,
-                    status_tone(status),
-                    cx.t(&format!("providers.status.{}", status.key())),
-                );
-                ui.end_row();
-                if let Some(version) = &provider.version {
-                    ui.label(RichText::new(cx.t("providers.version")).color(muted));
-                    ui.label(RichText::new(version).monospace());
-                    ui.end_row();
-                }
-                ui.label(RichText::new(cx.t("providers.checked_label")).color(muted));
-                ui.label(match &provider.last_checked_at {
+    // Facts grid.
+    let mut facts = v_flex().w_full().gap(px(8.0)).child(
+        h_flex()
+            .items_center()
+            .gap(px(16.0))
+            .child(
+                div()
+                    .w(px(140.0))
+                    .text_sm()
+                    .text_color(s.muted)
+                    .child(locale.text("providers.status_label").to_owned()),
+            )
+            .child(theme::badge(
+                status_tone(status),
+                locale
+                    .text(&format!("providers.status.{}", status.key()))
+                    .to_owned(),
+                cx,
+            )),
+    );
+    if let Some(version) = &provider.version {
+        facts = facts.child(
+            h_flex()
+                .items_center()
+                .gap(px(16.0))
+                .child(
+                    div()
+                        .w(px(140.0))
+                        .text_sm()
+                        .text_color(s.muted)
+                        .child(locale.text("providers.version").to_owned()),
+                )
+                .child(theme::mono_chip(version.clone(), cx)),
+        );
+    }
+    facts = facts.child(
+        h_flex()
+            .items_center()
+            .gap(px(16.0))
+            .child(
+                div()
+                    .w(px(140.0))
+                    .text_sm()
+                    .text_color(s.muted)
+                    .child(locale.text("providers.checked_label").to_owned()),
+            )
+            .child(div().text_sm().text_color(s.secondary).child(
+                match &provider.last_checked_at {
                     Some(at) => minute(at),
-                    None => cx.t("providers.never_checked").to_owned(),
-                });
-                ui.end_row();
-            });
+                    None => locale.text("providers.never_checked").to_owned(),
+                },
+            )),
+    );
 
-        ui.add_space(8.0);
-        if provider.kind == ProviderKind::NativeClient {
-            if state.is_checking(&provider.id) {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label(cx.t("providers.checking"));
-                });
-            } else if ui
-                .add(theme::secondary_button(cx.t("providers.test")))
-                .clicked()
-            {
-                state
-                    .pending
-                    .push((provider.id.clone(), providers::spawn_check(&provider.id)));
-                ui.ctx().request_repaint_after(Duration::from_millis(100));
-            }
-            recovery(ui, cx, provider);
-        } else {
-            ui.label(theme::muted(ui, cx.t("providers.api_note")));
-        }
+    let root_test = root.to_path_buf();
+    let id_test = id.clone();
 
-        theme::subheading(ui, cx.t("providers.models"));
-        let models = providers::models_for(&provider.id);
-        if models.is_empty() {
-            ui.label(theme::muted(ui, cx.t("providers.models_none")));
+    let controls: Div = if kind == ProviderKind::NativeClient {
+        let test_row: AnyElement = if checking {
+            h_flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(Spinner::new().small())
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(s.secondary)
+                        .child(locale.text("providers.checking").to_owned()),
+                )
+                .into_any_element()
         } else {
-            ui.horizontal_wrapped(|ui| {
-                for m in models {
-                    theme::chip(ui, m.name);
-                }
-            });
-        }
-    });
+            Button::new(("provider-test", idx))
+                .secondary()
+                .small()
+                .icon(theme::icon::REFRESH)
+                .label(locale.text("providers.test").to_owned())
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    if let Some(i) = app.entry_index(&root_test)
+                        && !app.projects[i].screens.providers.is_checking(&id_test)
+                    {
+                        app.projects[i]
+                            .screens
+                            .providers
+                            .pending
+                            .push((id_test.clone(), providers::spawn_check(&id_test)));
+                        app.notify_wake();
+                        cx.notify();
+                    }
+                }))
+                .into_any_element()
+        };
+
+        let recovery_block = render_recovery(idx, provider, root, locale, cx);
+        v_flex()
+            .w_full()
+            .gap(px(10.0))
+            .child(test_row)
+            .child(recovery_block)
+    } else {
+        v_flex().child(
+            div()
+                .text_sm()
+                .text_color(s.muted)
+                .child(locale.text("providers.api_note").to_owned()),
+        )
+    };
+
+    let models = providers::models_for(&provider.id);
+    let models_block = v_flex()
+        .w_full()
+        .pt(px(4.0))
+        .gap(px(8.0))
+        .child(theme::subheading(
+            locale.text("providers.models").to_owned(),
+            cx,
+        ))
+        .child(if models.is_empty() {
+            div()
+                .text_sm()
+                .text_color(s.muted)
+                .child(locale.text("providers.models_none").to_owned())
+                .into_any_element()
+        } else {
+            h_flex()
+                .w_full()
+                .flex_wrap()
+                .gap(px(6.0))
+                .children(models.iter().map(|m| theme::mono_chip(m.name, cx)))
+                .into_any_element()
+        });
+
+    theme::card(cx)
+        .w_full()
+        .gap(px(14.0))
+        .child(header)
+        .child(facts)
+        .child(controls)
+        .child(models_block)
 }
 
-fn recovery(ui: &mut egui::Ui, cx: &mut Ctx, provider: &Provider) {
-    let id = &provider.id;
-    let version = provider.version.as_deref().unwrap_or_default();
-    let supported = recovery_profile::supported(id, version);
-    if let Some(home) = recovery_profile::owned(id, cx.root) {
-        ui.label(cx.t("providers.recovery.instructions"));
-        if let Some(command) = recovery_profile::login_command(id, &home) {
-            ui.add(egui::Label::new(RichText::new(command).monospace()).selectable(true));
-            let mut enabled = recovery_profile::enabled(id, cx.root);
-            ui.add_enabled_ui(supported || enabled, |ui| {
-                if theme::switch(ui, cx.t("providers.recovery.enable"), &mut enabled).changed()
-                    && !recovery_profile::set_enabled(id, cx.root, version, enabled)
-                {
-                    cx.toasts
-                        .push(cx.t("providers.recovery.failed"), Tone::Danger);
-                }
-            });
-            if recovery_profile::active(id, cx.root, version).is_some() {
-                theme::badge(ui, Tone::Success, cx.t("providers.recovery.ready"));
-            }
+fn render_recovery(
+    idx: usize,
+    provider: &Provider,
+    root: &std::path::Path,
+    locale: crate::i18n::Locale,
+    cx: &mut Context<SaioApp>,
+) -> Div {
+    let s = theme::surfaces(cx);
+    let id = provider.id.clone();
+    let version = provider.version.clone().unwrap_or_default();
+    let supported = recovery_profile::supported(&id, &version);
+
+    let mut box_col = v_flex()
+        .w_full()
+        .p(px(12.0))
+        .rounded(px(8.0))
+        .bg(s.elevated)
+        .border_1()
+        .border_color(s.border)
+        .gap(px(8.0));
+
+    if let Some(home) = recovery_profile::owned(&id, root) {
+        box_col = box_col.child(
+            div()
+                .text_xs()
+                .text_color(s.secondary)
+                .child(locale.text("providers.recovery.instructions").to_owned()),
+        );
+        if let Some(command) = recovery_profile::login_command(&id, &home) {
+            let cmd_copy = command.clone();
+            let enabled = recovery_profile::enabled(&id, root);
+            let root_sw = root.to_path_buf();
+            let id_sw = id.clone();
+            let ver_sw = version.clone();
+
+            box_col = box_col
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .px(px(10.0))
+                        .py(px(6.0))
+                        .rounded(px(6.0))
+                        .bg(s.surface)
+                        .border_1()
+                        .border_color(s.border)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .font_family(cx.theme().mono_font_family.clone())
+                                .text_xs()
+                                .text_color(s.text)
+                                .truncate()
+                                .child(command),
+                        )
+                        .child(
+                            Button::new(("provider-copy-login", idx))
+                                .ghost()
+                                .xsmall()
+                                .icon(theme::icon::COPY)
+                                .on_click(move |_, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        cmd_copy.clone(),
+                                    ));
+                                }),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap(px(12.0))
+                        .child(widgets::toggle_switch(
+                            ("provider-recovery-enable", idx),
+                            locale.text("providers.recovery.enable").to_owned(),
+                            enabled,
+                            !(supported || enabled),
+                            cx.listener(move |app, next: &bool, _, cx| {
+                                if !recovery_profile::set_enabled(&id_sw, &root_sw, &ver_sw, *next)
+                                {
+                                    app.toasts.push(
+                                        app.locale.text("providers.recovery.failed"),
+                                        Tone::Danger,
+                                    );
+                                }
+                                cx.notify();
+                            }),
+                        ))
+                        .when(
+                            recovery_profile::active(&id, root, &version).is_some(),
+                            |row| {
+                                row.child(theme::badge(
+                                    Tone::Success,
+                                    locale.text("providers.recovery.ready").to_owned(),
+                                    cx,
+                                ))
+                            },
+                        ),
+                );
         } else {
-            theme::notice(ui, Tone::Danger, cx.t("providers.recovery.failed"));
+            box_col = box_col.child(theme::notice(
+                Tone::Danger,
+                locale.text("providers.recovery.failed").to_owned(),
+                cx,
+            ));
         }
-    } else if ui
-        .add(theme::secondary_button(cx.t("providers.recovery.prepare")))
-        .clicked()
-        && !recovery_profile::prepare(id, cx.root)
-    {
-        cx.toasts
-            .push(cx.t("providers.recovery.failed"), Tone::Danger);
+    } else {
+        let root_prep = root.to_path_buf();
+        let id_prep = id.clone();
+        box_col = box_col.child(
+            Button::new(("provider-recovery-prepare", idx))
+                .secondary()
+                .small()
+                .label(locale.text("providers.recovery.prepare").to_owned())
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    if !recovery_profile::prepare(&id_prep, &root_prep) {
+                        app.toasts
+                            .push(app.locale.text("providers.recovery.failed"), Tone::Danger);
+                    }
+                    cx.notify();
+                })),
+        );
     }
+
     if !supported {
-        ui.label(theme::muted(ui, cx.t("providers.recovery.unverified")));
+        box_col = box_col.child(
+            div()
+                .text_xs()
+                .text_color(s.muted)
+                .child(locale.text("providers.recovery.unverified").to_owned()),
+        );
     }
+    box_col
 }
 
 #[cfg(test)]
@@ -235,7 +479,7 @@ mod tests {
     use super::*;
     use crate::i18n::Locale;
     use crate::project::{self, CreateRequest, tests::Scratch};
-    use crate::ui::Toasts;
+    use core::prelude::v1::test;
     use std::sync::mpsc;
 
     #[test]
@@ -313,41 +557,5 @@ mod tests {
             ws.store.provider("claude-code").unwrap().status,
             ProviderStatus::Configured
         );
-    }
-
-    #[test]
-    fn renders_in_every_language() {
-        let (_dir, ws) = workspace("providers-render");
-        ws.store.set_provider_enabled("codex", true).unwrap();
-        ws.store
-            .record_check("codex", ProviderStatus::Available, Some("codex 1.0".into()))
-            .unwrap();
-        let mut state = State::default();
-        let mut toasts = Toasts::default();
-        for locale in Locale::ALL {
-            let ctx = egui::Context::default();
-            theme::install(&ctx);
-            for _ in 0..2 {
-                let input = egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(900.0, 700.0),
-                    )),
-                    ..Default::default()
-                };
-                let mut output = ctx.run_ui(input, |ui| {
-                    let mut cx = Ctx {
-                        ws: &ws,
-                        locale,
-                        toasts: &mut toasts,
-                        root: std::path::Path::new(""),
-                        runner: None,
-                    };
-                    show(&mut state, ui, &mut cx);
-                });
-                output.textures_delta.clear();
-            }
-        }
-        assert!(toasts.is_empty());
     }
 }

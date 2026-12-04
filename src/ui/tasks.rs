@@ -1,29 +1,87 @@
-//! Tasks: a status board. Drag a card to another column, or open it and pick a
-//! status, to move it. The same detail dialog edits and deletes.
+//! Tasks: a 4-column Kanban board with GPUI native drag-and-drop and a slide-in detail/edit
+//! drawer. Drag a card to another column, or open it and pick a status, to move it.
 
-use eframe::egui::{
-    self, Align, Color32, CornerRadius, FontId, Id, Layout, Margin, Sense, Stroke, StrokeKind, vec2,
-};
+use std::path::Path;
 
-use super::{Ctx, runs, widgets};
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_kit::component::scroll::ScrollableElement;
+use gpui_kit::component::theme::ActiveTheme;
+use gpui_kit::component::{Disableable, Sizable, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
+
+use super::{Ctx, error_text, runs, widgets};
+use crate::app::{Mode, ProjectEntry, SaioApp};
 use crate::error::Error;
 use crate::i18n::Locale;
 use crate::model::{Priority, Task, TaskInput, TaskStatus};
-use crate::theme::{self, Tone, icon};
+use crate::theme::{self, Tone};
 
-/// The least width of a status column; the board scrolls sideways below it.
-const COLUMN_MIN: f32 = 232.0;
+const COLUMN_MIN: f32 = 248.0;
 const COLUMN_GAP: f32 = 12.0;
+
+#[derive(Clone, Debug)]
+struct DraggedTask {
+    id: String,
+    title: String,
+    priority: Priority,
+}
+
+struct DragPreview {
+    title: String,
+    priority: Priority,
+    priority_label: String,
+}
+
+impl Render for DragPreview {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let s = theme::surfaces(cx);
+        v_flex()
+            .w(px(240.0))
+            .p(px(12.0))
+            .rounded(px(theme::CARD_RADIUS))
+            .bg(s.elevated)
+            .border_2()
+            .border_color(s.accent)
+            .shadow_xl()
+            .opacity(0.92)
+            .gap(px(6.0))
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(s.text)
+                    .truncate()
+                    .child(self.title.clone()),
+            )
+            .child(theme::badge(
+                priority_tone(self.priority),
+                self.priority_label.clone(),
+                cx,
+            ))
+    }
+}
+
+struct FormInputs {
+    title: Entity<InputState>,
+    description: Entity<TextareaState>,
+    criteria: Entity<TextareaState>,
+    labels: Entity<InputState>,
+    _subs: Vec<Subscription>,
+}
 
 #[derive(Default)]
 pub struct State {
     /// Cached list; `None` after a write so it is read again.
     tasks: Option<Vec<Task>>,
-    /// The task whose detail dialog is open.
+    /// The task whose detail drawer is open.
     selected: Option<String>,
-    /// The delete confirmation is showing in the detail dialog.
+    /// The delete confirmation is showing in the detail drawer.
     confirm_delete: bool,
     form: Option<Form>,
+    inputs: Option<FormInputs>,
     /// What the Run button offers. Read when a task opens and again after a run changes.
     run: Option<RunInfo>,
     /// The workflow picked for the Run button.
@@ -38,24 +96,41 @@ impl State {
         self.tasks = None;
         self.run = None;
     }
+
+    pub fn open_new(&mut self) {
+        self.form = Some(Form::new());
+        self.inputs = None;
+    }
+
+    /// Closes one layer of overlay on Escape: form -> delete confirmation -> detail drawer.
+    pub fn dismiss_overlay(&mut self) -> bool {
+        if self.form.is_some() {
+            self.form = None;
+            self.inputs = None;
+            true
+        } else if self.confirm_delete {
+            self.confirm_delete = false;
+            true
+        } else if self.selected.is_some() {
+            self.selected = None;
+            true
+        } else {
+            false
+        }
+    }
 }
 
-/// The workflows a run can start with, as (id, name), and whether a run is active.
 struct RunInfo {
     flows: Vec<(String, String)>,
     active: bool,
 }
 
-/// Unsaved edits of the task form.
 struct Form {
-    /// `None` while creating.
     id: Option<String>,
     title: String,
     description: String,
-    /// One criterion per line.
     criteria: String,
     priority: Priority,
-    /// Comma separated.
     labels: String,
 }
 
@@ -93,23 +168,8 @@ impl Form {
     }
 }
 
-/// What a frame asked for; applied once the dialogs are drawn.
-enum Act {
-    New,
-    Select(String),
-    Close,
-    Move(String, TaskStatus),
-    Edit(String),
-    Delete(String),
-    Save,
-    Cancel,
-    /// Start a run of this workflow on this task.
-    Run(String, String),
-}
-
 // ---- Pure logic ------------------------------------------------------------
 
-/// Tasks per status, in `TaskStatus::ALL` order, keeping the given order inside a column.
 fn group(tasks: &[Task]) -> Vec<Vec<&Task>> {
     TaskStatus::ALL
         .iter()
@@ -117,7 +177,6 @@ fn group(tasks: &[Task]) -> Vec<Vec<&Task>> {
         .collect()
 }
 
-/// The status to write, or `None` when the task is already there.
 fn move_to(current: TaskStatus, target: TaskStatus) -> Option<TaskStatus> {
     (current != target).then_some(target)
 }
@@ -130,7 +189,6 @@ fn split_labels(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// `2026-05-01T10:30:00Z` as `2026-05-01 10:30`.
 fn date(iso: &str) -> String {
     iso.get(..16).unwrap_or(iso).replace('T', " ")
 }
@@ -139,7 +197,7 @@ fn label(locale: Locale, prefix: &str, key: &str) -> String {
     locale.text(&format!("{prefix}.{key}")).to_owned()
 }
 
-fn tone(priority: Priority) -> Tone {
+fn priority_tone(priority: Priority) -> Tone {
     match priority {
         Priority::Low | Priority::Medium => Tone::Neutral,
         Priority::High => Tone::Warning,
@@ -147,341 +205,21 @@ fn tone(priority: Priority) -> Tone {
     }
 }
 
-fn card_id(task_id: &str) -> Id {
-    Id::unique(("task-card", task_id))
-}
-
-fn column_id(status: TaskStatus) -> Id {
-    Id::unique(("task-column", status))
-}
-
-// ---- Screen ----------------------------------------------------------------
-
-pub fn show(state: &mut State, ui: &mut egui::Ui, cx: &mut Ctx) {
-    let tasks = match state.tasks.take() {
-        Some(tasks) => tasks,
-        None => cx.handle(cx.ws.store.tasks()).unwrap_or_default(),
-    };
-    let mut act = None;
-
-    // The board needs the full width, so the title row is drawn here instead of by `theme::page`.
-    ui.horizontal(|ui| {
-        ui.vertical(|ui| {
-            theme::heading(ui, cx.t("nav.tasks"));
-            ui.label(theme::muted(ui, cx.t("tasks.subtitle")));
-        });
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui
-                .add(theme::primary_button(ui, cx.t("tasks.new")))
-                .clicked()
-            {
-                act = Some(Act::New);
-            }
-        });
-    });
-    ui.add_space(theme::SECTION_GAP);
-    if tasks.is_empty() {
-        empty(ui, cx);
-    } else if let Some(next) = board(ui, cx, &tasks) {
-        act = Some(next);
-    }
-
-    let ctx = ui.ctx().clone();
-    if let Some(form) = &mut state.form {
-        if let Some(next) = form_dialog(&ctx, cx, form) {
-            act = Some(next);
-        }
-    } else if let Some(task) = state
-        .selected
-        .as_ref()
-        .and_then(|id| tasks.iter().find(|t| t.id == *id))
-    {
-        let run = state.run.get_or_insert_with(|| run_info(cx));
-        let dialog = detail_dialog(
-            &ctx,
-            cx,
-            task,
-            &mut state.confirm_delete,
-            run,
-            &mut state.flow,
-        );
-        if let Some(next) = dialog {
-            act = Some(next);
-        }
-    } else {
-        state.selected = None;
-    }
-
-    let mut dirty = false;
-    match act {
-        None => {}
-        Some(Act::New) => state.form = Some(Form::new()),
-        Some(Act::Select(id)) => open_task(state, id),
-        Some(Act::Close) => state.selected = None,
-        Some(Act::Move(id, target)) => {
-            let current = tasks.iter().find(|t| t.id == id).map(|t| t.status);
-            if let Some(status) = current.and_then(|current| move_to(current, target)) {
-                dirty = cx
-                    .handle(cx.ws.store.set_task_status(&id, status))
-                    .is_some();
-            }
-        }
-        Some(Act::Edit(id)) => {
-            state.form = tasks.iter().find(|t| t.id == id).map(Form::from_task);
-        }
-        Some(Act::Delete(id)) => {
-            if cx.handle(cx.ws.store.delete_task(&id)).is_some() {
-                cx.ok("common.deleted");
-                state.selected = None;
-                dirty = true;
-            }
-        }
-        Some(Act::Save) => {
-            if let Some(form) = &state.form {
-                let store = &cx.ws.store;
-                let saved = match &form.id {
-                    Some(id) => store.update_task(id, form.to_input()),
-                    None => store.create_task(form.to_input()),
-                };
-                if cx.handle(saved).is_some() {
-                    cx.ok("common.saved");
-                    state.form = None;
-                    dirty = true;
-                }
-            }
-        }
-        Some(Act::Cancel) => state.form = None,
-        Some(Act::Run(task_id, flow_id)) => dirty = start_run(state, cx, &task_id, &flow_id),
-    }
-    if !dirty {
-        state.tasks = Some(tasks);
-    }
-}
-
-fn empty(ui: &mut egui::Ui, cx: &Ctx) {
-    theme::empty_state(
-        ui,
-        icon::CHECK_CIRCLE,
-        cx.t("tasks.empty.title"),
-        cx.t("tasks.empty.body"),
-    );
-}
-
-/// The dot in front of a column name.
-fn status_color(p: &theme::Palette, status: TaskStatus) -> Color32 {
+fn status_tone(status: TaskStatus) -> Tone {
     match status {
-        TaskStatus::Open => p.muted,
-        TaskStatus::InProgress => p.info,
-        TaskStatus::Blocked => p.danger,
-        TaskStatus::Done => p.success,
+        TaskStatus::Open => Tone::Neutral,
+        TaskStatus::InProgress => Tone::Info,
+        TaskStatus::Blocked => Tone::Danger,
+        TaskStatus::Done => Tone::Success,
     }
 }
 
-/// Something small in a card or dialog: the priority or one label.
-enum Pill<'a> {
-    Priority(Tone, &'a str),
-    Label(&'a str),
-}
-
-impl Pill<'_> {
-    fn width(&self, ui: &egui::Ui) -> f32 {
-        let (text, size, extra) = match self {
-            Self::Priority(_, text) => (text, 15.0, 14.0),
-            Self::Label(text) => (text, 13.0, 20.0),
-        };
-        let galley = ui.painter().layout_no_wrap(
-            (*text).to_owned(),
-            FontId::proportional(size),
-            Color32::PLACEHOLDER,
-        );
-        galley.size().x + extra
-    }
-
-    fn show(&self, ui: &mut egui::Ui) {
-        match self {
-            Self::Priority(tone, text) => theme::badge(ui, *tone, text),
-            Self::Label(text) => theme::chip(ui, text),
-        }
-    }
-}
-
-/// Pills in rows that fit the width. A chip is a frame and does not wrap on its own, so the
-/// rows are worked out from the measured widths.
-fn pill_rows(ui: &mut egui::Ui, pills: &[Pill]) {
-    let gap = ui.spacing().item_spacing.x;
-    let room = ui.available_width();
-    let mut rows: Vec<Vec<&Pill>> = vec![vec![]];
-    let mut used = 0.0;
-    for pill in pills {
-        let width = pill.width(ui);
-        if used > 0.0 && used + gap + width > room {
-            rows.push(vec![]);
-            used = 0.0;
-        }
-        used += width + gap;
-        rows.last_mut().expect("one row").push(pill);
-    }
-    for row in rows {
-        ui.horizontal(|ui| {
-            for pill in row {
-                pill.show(ui);
-            }
-        });
-    }
-}
-
-/// The columns, side by side. They share the width down to a minimum each, and the board
-/// scrolls sideways below that.
-fn board(ui: &mut egui::Ui, cx: &Ctx, tasks: &[Task]) -> Option<Act> {
-    let groups = group(tasks);
-    let count = TaskStatus::ALL.len() as f32;
-    let width = ((ui.available_width() - COLUMN_GAP * (count - 1.0)) / count).max(COLUMN_MIN);
-    // Room for the scroll bar under the columns.
-    let height = (ui.available_height() - 16.0).max(240.0);
-    let mut act = None;
-    egui::ScrollArea::horizontal()
-        .id_salt("task-board")
-        .auto_shrink(false)
-        .show(ui, |ui| {
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = 0.0;
-                for (i, (status, cards)) in TaskStatus::ALL.into_iter().zip(&groups).enumerate() {
-                    if i > 0 {
-                        ui.add_space(COLUMN_GAP);
-                    }
-                    if let Some(next) = column(ui, cx, status, cards, vec2(width, height)) {
-                        act = Some(next);
-                    }
-                }
-            });
-        });
-    act
-}
-
-/// One status column: a drop target with its own scroll area.
-fn column(
-    ui: &mut egui::Ui,
-    cx: &Ctx,
-    status: TaskStatus,
-    cards: &[&Task],
-    size: egui::Vec2,
-) -> Option<Act> {
-    let p = theme::palette(ui);
-    let (_, rect) = ui.allocate_space(size);
-    // Registered first so the cards inside sit above it.
-    let zone = ui.interact(rect, column_id(status), Sense::hover());
-    let hot = zone.dnd_hover_payload::<String>().is_some();
-    ui.painter().rect(
-        rect,
-        CornerRadius::same(theme::CARD_RADIUS),
-        if hot { p.primary_soft } else { p.raised },
-        Stroke::new(
-            if hot { 2.0 } else { 1.0 },
-            if hot { p.primary } else { p.border },
-        ),
-        StrokeKind::Inside,
-    );
-    let mut act = zone
-        .dnd_release_payload::<String>()
-        .map(|id| Act::Move((*id).clone(), status));
-
-    let inside = egui::UiBuilder::new()
-        .max_rect(rect.shrink(12.0))
-        .layout(Layout::top_down(Align::Min));
-    ui.scope_builder(inside, |ui| {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            let (dot, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
-            ui.painter()
-                .circle_filled(dot.center(), 4.0, status_color(&p, status));
-            ui.label(theme::semibold(
-                label(cx.locale, "tasks.status", status.key()),
-                15.0,
-            ));
-            theme::chip(ui, &cards.len().to_string());
-        });
-        ui.add_space(4.0);
-        egui::ScrollArea::vertical()
-            .id_salt(("task-scroll", status))
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                if cards.is_empty() {
-                    egui::Frame::new()
-                        .stroke(Stroke::new(1.0, p.border_strong))
-                        .corner_radius(CornerRadius::same(theme::CARD_RADIUS))
-                        .inner_margin(Margin::same(16))
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.vertical_centered(|ui| {
-                                ui.label(theme::muted(ui, cx.t("tasks.column_empty")));
-                            });
-                        });
-                }
-                for task in cards {
-                    if let Some(next) = card(ui, cx, task) {
-                        act = Some(next);
-                    }
-                }
-            });
-    });
-    act
-}
-
-/// A draggable, clickable card. Click or Enter opens the detail dialog.
-fn card(ui: &mut egui::Ui, cx: &Ctx, task: &Task) -> Option<Act> {
-    let p = theme::palette(ui);
-    let (_, response) = theme::selectable_card(
-        ui,
-        card_id(&task.id),
-        false,
-        Sense::click_and_drag(),
-        |ui| {
-            // The card claims the clicks and drags, not the text in it.
-            ui.style_mut().interaction.selectable_labels = false;
-            ui.add(egui::Label::new(theme::semibold(&task.title, 15.0)).selectable(false));
-            if !task.description.trim().is_empty() {
-                let mut job = egui::text::LayoutJob::simple(
-                    task.description.trim().to_owned(),
-                    FontId::proportional(13.0),
-                    p.muted,
-                    ui.available_width(),
-                );
-                job.wrap.max_rows = 2;
-                job.wrap.overflow_character = Some('\u{2026}');
-                ui.add(egui::Label::new(job).selectable(false));
-            }
-            let priority = label(cx.locale, "tasks.priority", task.priority.key());
-            let mut pills = vec![Pill::Priority(tone(task.priority), &priority)];
-            pills.extend(task.labels.iter().map(|l| Pill::Label(l)));
-            pill_rows(ui, &pills);
-        },
-    );
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &task.title));
-    response.dnd_set_drag_payload(task.id.clone());
-    if response.dragged()
-        && let Some(pos) = ui.ctx().pointer_interact_pos()
-    {
-        egui::Area::new(Id::unique(("task-ghost", &task.id)))
-            .order(egui::Order::Tooltip)
-            .fixed_pos(pos + vec2(12.0, 12.0))
-            .interactable(false)
-            .show(ui.ctx(), |ui| {
-                theme::card(ui).show(ui, |ui| ui.label(&task.title));
-            });
-    }
-    response.clicked().then(|| Act::Select(task.id.clone()))
-}
-
-/// Opens the detail dialog of a task. What the Run button offers is read again each time,
-/// because workflows and agents change on other screens.
 fn open_task(state: &mut State, id: String) {
     state.selected = Some(id);
     state.confirm_delete = false;
     state.run = None;
 }
 
-/// The Run button. The choice may be older than the project, so it is checked again at the
-/// click, and a refusal says why. Returns whether the cached tasks must be read again.
 fn start_run(state: &mut State, cx: &mut Ctx, task_id: &str, flow_id: &str) -> bool {
     if let Some(reason) = runs::check_start(&cx.ws.store, task_id, flow_id) {
         cx.toasts.push(reason.text(cx.locale), Tone::Danger);
@@ -514,7 +252,6 @@ fn run_info(cx: &mut Ctx) -> RunInfo {
     RunInfo { flows, active }
 }
 
-/// Why the Run button is off, as a catalog key.
 fn run_blocked(cx: &Ctx, task: &Task, run: &RunInfo) -> Option<&'static str> {
     if cx.runner.is_none() {
         Some("runs.start.unavailable")
@@ -529,235 +266,1131 @@ fn run_blocked(cx: &Ctx, task: &Task, run: &RunInfo) -> Option<&'static str> {
     }
 }
 
-/// The footer of the detail dialog: Delete on the left, then Edit, the workflow chooser (when
-/// there are several) and Run on the right. Returns nothing; it sets `act` and `confirm_delete`.
-fn detail_footer(
-    ui: &mut egui::Ui,
-    cx: &Ctx,
-    task: &Task,
-    run: &RunInfo,
-    choice: &mut Option<String>,
-    confirm_delete: &mut bool,
-    act: &mut Option<Act>,
+fn save_form_action(app: &mut SaioApp, root: &Path, cx: &mut Context<SaioApp>) {
+    let Some(i) = app.entry_index(root) else {
+        return;
+    };
+    let ProjectEntry {
+        mode: Mode::Project(ws),
+        screens,
+        ..
+    } = &mut app.projects[i]
+    else {
+        return;
+    };
+    let Some(form) = &screens.tasks.form else {
+        return;
+    };
+    let saved = match &form.id {
+        Some(id) => ws.store.update_task(id, form.to_input()),
+        None => ws.store.create_task(form.to_input()),
+    };
+    match saved {
+        Ok(_) => {
+            app.toasts
+                .push(app.locale.text("common.saved"), Tone::Success);
+            screens.tasks.form = None;
+            screens.tasks.inputs = None;
+            screens.tasks.tasks = None;
+        }
+        Err(err) => app.toasts.push(error_text(app.locale, &err), Tone::Danger),
+    }
+    cx.notify();
+}
+
+fn move_task_action(
+    app: &mut SaioApp,
+    root: &Path,
+    task_id: &str,
+    target: TaskStatus,
+    cx: &mut Context<SaioApp>,
 ) {
-    let blocked = run_blocked(cx, task, run);
-    let index = runs::pick(choice, &run.flows);
-    theme::dialog_actions(ui, |ui| {
-        let button = ui.add_enabled(
-            blocked.is_none(),
-            theme::primary_button(ui, cx.t("runs.task.run")),
-        );
-        if button.clicked()
-            && let Some((flow_id, _)) = run.flows.get(index)
-        {
-            *act = Some(Act::Run(task.id.clone(), flow_id.clone()));
-        }
-        if let Some(reason) = blocked {
-            button.on_disabled_hover_text(cx.t(reason));
-        }
-        if let Some((current, _)) = run.flows.get(index).filter(|_| run.flows.len() > 1) {
-            let mut picked = current.clone();
-            let name = cx.t("runs.start.workflow");
-            let chooser = widgets::pick_id(ui, "task-run-flow", &mut picked, &run.flows, "");
-            chooser.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, name));
-            chooser.on_hover_text(name);
-            *choice = Some(picked);
-        }
-        if ui
-            .add(theme::secondary_button(cx.t("common.edit")))
-            .clicked()
-        {
-            *act = Some(Act::Edit(task.id.clone()));
-        }
-        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-            if ui
-                .add(theme::danger_button(ui, cx.t("common.delete")))
-                .clicked()
-            {
-                *confirm_delete = true;
-            }
+    let Some(i) = app.entry_index(root) else {
+        return;
+    };
+    let ProjectEntry {
+        mode: Mode::Project(ws),
+        screens,
+        ..
+    } = &mut app.projects[i]
+    else {
+        return;
+    };
+    let current = screens
+        .tasks
+        .tasks
+        .as_ref()
+        .and_then(|list| list.iter().find(|t| t.id == task_id))
+        .map(|t| t.status)
+        .or_else(|| {
+            ws.store
+                .tasks()
+                .ok()?
+                .into_iter()
+                .find(|t| t.id == task_id)
+                .map(|t| t.status)
         });
-    });
-}
-
-fn detail_dialog(
-    ctx: &egui::Context,
-    cx: &Ctx,
-    task: &Task,
-    confirm_delete: &mut bool,
-    run: &RunInfo,
-    choice: &mut Option<String>,
-) -> Option<Act> {
-    let mut act = None;
-    let modal = egui::Modal::new(Id::unique("task-detail")).show(ctx, |ui| {
-        ui.set_width(560.0);
-        ui.with_layout(Layout::right_to_left(Align::TOP), |ui| {
-            if theme::icon_button(ui, icon::X, cx.t("tasks.close"), true).clicked() {
-                act = Some(Act::Close);
+    if let Some(status) = current.and_then(|c| move_to(c, target)) {
+        match ws.store.set_task_status(task_id, status) {
+            Ok(_) => {
+                screens.tasks.tasks = None;
             }
-            ui.with_layout(Layout::left_to_right(Align::TOP), |ui| {
-                ui.add(egui::Label::new(theme::semibold(&task.title, 20.0)).wrap());
-            });
-        });
-        ui.add_space(8.0);
-
-        let mut status = task.status;
-        let names: Vec<String> = TaskStatus::ALL
-            .iter()
-            .map(|s| label(cx.locale, "tasks.status", s.key()))
-            .collect();
-        let options: Vec<(TaskStatus, &str)> = TaskStatus::ALL
-            .into_iter()
-            .zip(names.iter().map(String::as_str))
-            .collect();
-        widgets::select(
-            ui,
-            cx.t("tasks.detail.status"),
-            "task-status",
-            &mut status,
-            &options,
-        );
-        if status != task.status {
-            act = Some(Act::Move(task.id.clone(), status));
+            Err(err) => app.toasts.push(error_text(app.locale, &err), Tone::Danger),
         }
-        ui.add_space(4.0);
-        theme::kv_grid(
-            ui,
-            "task-meta",
-            &[
-                (
-                    cx.t("tasks.form.priority"),
-                    label(cx.locale, "tasks.priority", task.priority.key()),
-                ),
-                (cx.t("tasks.detail.created"), date(&task.created_at)),
-                (cx.t("tasks.detail.updated"), date(&task.updated_at)),
-            ],
-        );
-
-        theme::subheading(ui, cx.t("tasks.form.description"));
-        if task.description.is_empty() {
-            ui.label(theme::muted(ui, cx.t("tasks.detail.no_description")));
-        } else {
-            ui.label(&task.description);
-        }
-        if !task.acceptance_criteria.is_empty() {
-            theme::subheading(ui, cx.t("tasks.form.criteria"));
-            for criterion in &task.acceptance_criteria {
-                ui.label(format!("\u{2022} {criterion}"));
-            }
-        }
-        if !task.labels.is_empty() {
-            theme::subheading(ui, cx.t("tasks.form.labels"));
-            let pills: Vec<Pill> = task.labels.iter().map(|l| Pill::Label(l)).collect();
-            pill_rows(ui, &pills);
-        }
-        ui.add_space(8.0);
-
-        if *confirm_delete {
-            let message = cx
-                .locale
-                .format("tasks.delete_confirm", &[("title", &task.title)]);
-            theme::notice(ui, Tone::Danger, &message);
-            theme::dialog_actions(ui, |ui| {
-                if ui
-                    .add(theme::danger_button(ui, cx.t("common.delete")))
-                    .clicked()
-                {
-                    act = Some(Act::Delete(task.id.clone()));
-                }
-                if ui
-                    .add(theme::secondary_button(cx.t("common.cancel")))
-                    .clicked()
-                {
-                    *confirm_delete = false;
-                }
-            });
-        } else {
-            if let Some(reason) = run_blocked(cx, task, run) {
-                ui.label(theme::muted(ui, cx.t(reason)).small());
-            }
-            detail_footer(ui, cx, task, run, choice, confirm_delete, &mut act);
-        }
-    });
-    if modal.should_close() {
-        // Escape first backs out of the confirmation, then closes the dialog.
-        if *confirm_delete {
-            *confirm_delete = false;
-        } else {
-            act = Some(Act::Close);
-        }
+        cx.notify();
     }
-    act
 }
 
-fn form_dialog(ctx: &egui::Context, cx: &Ctx, form: &mut Form) -> Option<Act> {
-    let mut act = None;
-    let modal = egui::Modal::new(Id::unique("task-form")).show(ctx, |ui| {
-        ui.set_width(520.0);
-        ui.label(theme::semibold(
-            cx.t(if form.id.is_some() {
-                "tasks.form.edit_title"
-            } else {
-                "tasks.form.new_title"
-            }),
-            20.0,
+fn ensure_form_inputs(
+    app: &mut SaioApp,
+    index: usize,
+    window: &mut Window,
+    cx: &mut Context<SaioApp>,
+) {
+    if app.projects[index].screens.tasks.inputs.is_some() {
+        return;
+    }
+    let Some(form) = &app.projects[index].screens.tasks.form else {
+        return;
+    };
+    let root = app.projects[index].root.clone();
+    let title = cx.new(|cx| InputState::new(window, cx).default_value(form.title.clone()));
+    let description =
+        cx.new(|cx| TextareaState::new(window, cx).default_value(form.description.clone()));
+    let criteria = cx.new(|cx| TextareaState::new(window, cx).default_value(form.criteria.clone()));
+    let labels = cx.new(|cx| InputState::new(window, cx).default_value(form.labels.clone()));
+
+    let mut subs = Vec::new();
+    {
+        let r = root.to_path_buf();
+        subs.push(cx.subscribe_in(
+            &title,
+            window,
+            move |app, inp, ev: &InputEvent, _, cx| match ev {
+                InputEvent::Change => {
+                    if let Some(i) = app.entry_index(&r)
+                        && let Some(form) = &mut app.projects[i].screens.tasks.form
+                    {
+                        form.title = inp.read(cx).value().to_string();
+                        cx.notify();
+                    }
+                }
+                InputEvent::PressEnter { .. } => {
+                    save_form_action(app, &r, cx);
+                }
+                _ => {}
+            },
         ));
-        ui.add_space(8.0);
-        let title = widgets::text_field(ui, cx.t("tasks.form.title"), &mut form.title);
-        if title.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-            act = Some(Act::Save);
-        }
-        widgets::text_area(ui, cx.t("tasks.form.description"), &mut form.description, 4);
-        widgets::lines_field(ui, cx.t("tasks.form.criteria"), &mut form.criteria);
-        ui.label(theme::muted(ui, cx.t("tasks.form.criteria_hint")).small());
-
-        let names: Vec<String> = Priority::ALL
-            .iter()
-            .map(|p| label(cx.locale, "tasks.priority", p.key()))
-            .collect();
-        let options: Vec<(Priority, &str)> = Priority::ALL
-            .into_iter()
-            .zip(names.iter().map(String::as_str))
-            .collect();
-        ui.columns(2, |columns| {
-            widgets::select(
-                &mut columns[0],
-                cx.t("tasks.form.priority"),
-                "task-priority",
-                &mut form.priority,
-                &options,
-            );
-            widgets::text_field(&mut columns[1], cx.t("tasks.form.labels"), &mut form.labels);
-        });
-        ui.label(theme::muted(ui, cx.t("tasks.form.labels_hint")).small());
-
-        theme::dialog_actions(ui, |ui| {
-            if ui
-                .add(theme::primary_button(ui, cx.t("common.save")))
-                .clicked()
-            {
-                act = Some(Act::Save);
-            }
-            if ui
-                .add(theme::secondary_button(cx.t("common.cancel")))
-                .clicked()
-            {
-                act = Some(Act::Cancel);
-            }
-        });
-    });
-    if modal.should_close() {
-        act = Some(Act::Cancel);
     }
-    act
+    {
+        let r = root.to_path_buf();
+        subs.push(cx.subscribe_in(
+            &description,
+            window,
+            move |app, inp, ev: &InputEvent, _, cx| {
+                if matches!(ev, InputEvent::Change)
+                    && let Some(i) = app.entry_index(&r)
+                    && let Some(form) = &mut app.projects[i].screens.tasks.form
+                {
+                    form.description = inp.read(cx).value().to_string();
+                    cx.notify();
+                }
+            },
+        ));
+    }
+    {
+        let r = root.to_path_buf();
+        subs.push(cx.subscribe_in(
+            &criteria,
+            window,
+            move |app, inp, ev: &InputEvent, _, cx| {
+                if matches!(ev, InputEvent::Change)
+                    && let Some(i) = app.entry_index(&r)
+                    && let Some(form) = &mut app.projects[i].screens.tasks.form
+                {
+                    form.criteria = inp.read(cx).value().to_string();
+                    cx.notify();
+                }
+            },
+        ));
+    }
+    {
+        let r = root;
+        subs.push(
+            cx.subscribe_in(&labels, window, move |app, inp, ev: &InputEvent, _, cx| {
+                if matches!(ev, InputEvent::Change)
+                    && let Some(i) = app.entry_index(&r)
+                    && let Some(form) = &mut app.projects[i].screens.tasks.form
+                {
+                    form.labels = inp.read(cx).value().to_string();
+                    cx.notify();
+                }
+            }),
+        );
+    }
+
+    title.update(cx, |s, cx| s.focus(window, cx));
+    app.projects[index].screens.tasks.inputs = Some(FormInputs {
+        title,
+        description,
+        criteria,
+        labels,
+        _subs: subs,
+    });
+}
+
+// ---- Render ----------------------------------------------------------------
+
+pub fn render(
+    app: &mut SaioApp,
+    index: usize,
+    window: &mut Window,
+    cx: &mut Context<SaioApp>,
+) -> AnyElement {
+    let locale = app.locale;
+    let s = theme::surfaces(cx);
+    let root = app.projects[index].root.clone();
+
+    // Ensure cached tasks loaded.
+    if app.projects[index].screens.tasks.tasks.is_none() {
+        let loaded = {
+            let Mode::Project(ws) = &app.projects[index].mode else {
+                return div().into_any_element();
+            };
+            ws.store.tasks()
+        };
+        let list = match loaded {
+            Ok(list) => list,
+            Err(err) => {
+                app.toasts.push(error_text(locale, &err), Tone::Danger);
+                Vec::new()
+            }
+        };
+        app.projects[index].screens.tasks.tasks = Some(list);
+    }
+
+    let tasks: Vec<Task> = app.projects[index]
+        .screens
+        .tasks
+        .tasks
+        .clone()
+        .unwrap_or_default();
+
+    // Validate selected task still exists and populate RunInfo if detail open.
+    let selected_task: Option<Task> = app.projects[index]
+        .screens
+        .tasks
+        .selected
+        .as_ref()
+        .and_then(|id| tasks.iter().find(|t| &t.id == id).cloned());
+    if selected_task.is_none() {
+        app.projects[index].screens.tasks.selected = None;
+    } else if app.projects[index].screens.tasks.run.is_none() {
+        let ProjectEntry {
+            root: entry_root,
+            runner,
+            mode: Mode::Project(ws),
+            screens,
+            ..
+        } = &mut app.projects[index]
+        else {
+            return div().into_any_element();
+        };
+        let mut ctx = Ctx {
+            ws,
+            locale: app.locale,
+            toasts: &mut app.toasts,
+            root: entry_root,
+            runner: runner.as_ref(),
+        };
+        screens.tasks.run = Some(run_info(&mut ctx));
+    }
+
+    if app.projects[index].screens.tasks.form.is_some() {
+        ensure_form_inputs(app, index, window, cx);
+    }
+
+    let r_new = root.to_path_buf();
+    let header = h_flex()
+        .w_full()
+        .items_start()
+        .justify_between()
+        .gap(px(16.0))
+        .child(
+            v_flex()
+                .gap(px(4.0))
+                .child(
+                    div()
+                        .text_size(px(21.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(s.text)
+                        .child(locale.text("nav.tasks").to_owned()),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(s.muted)
+                        .child(locale.text("tasks.subtitle").to_owned()),
+                ),
+        )
+        .child(
+            Button::new("tasks-new")
+                .primary()
+                .small()
+                .icon(theme::icon::PLUS)
+                .label(locale.text("tasks.new").to_owned())
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    if let Some(i) = app.entry_index(&r_new) {
+                        app.projects[i].screens.tasks.open_new();
+                        cx.notify();
+                    }
+                })),
+        );
+
+    let board_area: AnyElement = if tasks.is_empty() {
+        theme::empty_state(
+            theme::icon::CHECK_CIRCLE,
+            locale.text("tasks.empty.title").to_owned(),
+            locale.text("tasks.empty.body").to_owned(),
+            None,
+            cx,
+        )
+        .into_any_element()
+    } else {
+        render_board(&tasks, &root, locale, cx).into_any_element()
+    };
+
+    let drawer: Option<AnyElement> = if app.projects[index].screens.tasks.form.is_some() {
+        Some(render_form_drawer(app, index, &root, cx))
+    } else {
+        selected_task
+            .as_ref()
+            .map(|task| render_detail_drawer(app, index, &root, task, cx))
+    };
+
+    div()
+        .relative()
+        .size_full()
+        .child(
+            v_flex()
+                .size_full()
+                .px(px(28.0))
+                .py(px(22.0))
+                .gap(px(theme::SECTION_GAP))
+                .child(header)
+                .child(div().flex_1().min_h_0().w_full().child(board_area)),
+        )
+        .when_some(drawer, |wrap, sheet| wrap.child(sheet))
+        .into_any_element()
+}
+
+fn render_board(
+    tasks: &[Task],
+    root: &Path,
+    locale: Locale,
+    cx: &mut Context<SaioApp>,
+) -> impl IntoElement {
+    let groups = group(tasks);
+    let s = theme::surfaces(cx);
+
+    h_flex()
+        .id("tasks-kanban-board")
+        .size_full()
+        .overflow_x_scrollbar()
+        .items_stretch()
+        .gap(px(COLUMN_GAP))
+        .children(TaskStatus::ALL.into_iter().zip(groups).enumerate().map(
+            |(col_idx, (status, cards))| {
+                let r_drop = root.to_path_buf();
+                let accent = s.accent;
+                let accent_soft = s.accent_soft;
+
+                v_flex()
+                    .id(("task-col", col_idx))
+                    .flex_1()
+                    .min_w(px(COLUMN_MIN))
+                    .h_full()
+                    .p(px(12.0))
+                    .rounded(px(theme::CARD_RADIUS))
+                    .bg(s.elevated)
+                    .border_1()
+                    .border_color(s.border)
+                    .gap(px(10.0))
+                    .drag_over::<DraggedTask>(move |style, _, _, _| {
+                        style.bg(accent_soft).border_2().border_color(accent)
+                    })
+                    .on_drop::<DraggedTask>(cx.listener(
+                        move |app, dragged: &DraggedTask, _, cx| {
+                            move_task_action(app, &r_drop, &dragged.id, status, cx);
+                        },
+                    ))
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .justify_between()
+                            .px(px(2.0))
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(theme::status_dot(status_tone(status), cx))
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(s.text)
+                                            .child(label(locale, "tasks.status", status.key())),
+                                    ),
+                            )
+                            .child(theme::chip(cards.len().to_string(), cx)),
+                    )
+                    .child(
+                        v_flex()
+                            .id(("task-col-scroll", col_idx))
+                            .flex_1()
+                            .min_h_0()
+                            .w_full()
+                            .overflow_y_scrollbar()
+                            .gap(px(8.0))
+                            .when(cards.is_empty(), |col| {
+                                col.child(
+                                    div()
+                                        .w_full()
+                                        .py(px(20.0))
+                                        .px(px(12.0))
+                                        .rounded(px(8.0))
+                                        .border_1()
+                                        .border_dashed()
+                                        .border_color(s.border_strong)
+                                        .text_center()
+                                        .text_xs()
+                                        .text_color(s.muted)
+                                        .child(locale.text("tasks.column_empty").to_owned()),
+                                )
+                            })
+                            .children(
+                                cards
+                                    .into_iter()
+                                    .map(|task| render_card(task, root, locale, cx)),
+                            ),
+                    )
+            },
+        ))
+}
+
+fn render_card(
+    task: &Task,
+    root: &Path,
+    locale: Locale,
+    cx: &mut Context<SaioApp>,
+) -> Stateful<Div> {
+    let s = theme::surfaces(cx);
+    let task_id = task.id.clone();
+    let r_open = root.to_path_buf();
+    let drag_payload = DraggedTask {
+        id: task.id.clone(),
+        title: task.title.clone(),
+        priority: task.priority,
+    };
+    let priority_text = label(locale, "tasks.priority", task.priority.key());
+    let desc = task.description.trim();
+    let desc_preview = if desc.chars().count() > 110 {
+        let cut: String = desc.chars().take(110).collect();
+        format!("{cut}…")
+    } else {
+        desc.to_owned()
+    };
+
+    v_flex()
+        .id(SharedString::from(format!("task-card-{}", task.id)))
+        .w_full()
+        .p(px(12.0))
+        .rounded(px(8.0))
+        .bg(s.surface)
+        .border_1()
+        .border_color(s.border)
+        .hover(|st| st.border_color(s.border_strong).bg(s.hover))
+        .cursor_pointer()
+        .gap(px(8.0))
+        .on_drag(drag_payload, move |drag, _, _, cx| {
+            let p_label = label(locale, "tasks.priority", drag.priority.key());
+            cx.new(|_| DragPreview {
+                title: drag.title.clone(),
+                priority: drag.priority,
+                priority_label: p_label,
+            })
+        })
+        .on_click(cx.listener(move |app, _, _, cx| {
+            if let Some(i) = app.entry_index(&r_open) {
+                open_task(&mut app.projects[i].screens.tasks, task_id.clone());
+                cx.notify();
+            }
+        }))
+        .child(
+            div()
+                .text_sm()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(s.text)
+                .child(task.title.clone()),
+        )
+        .when(!desc_preview.is_empty(), |card| {
+            card.child(div().text_xs().text_color(s.muted).child(desc_preview))
+        })
+        .child(
+            h_flex()
+                .w_full()
+                .flex_wrap()
+                .gap(px(5.0))
+                .child(theme::badge(
+                    priority_tone(task.priority),
+                    priority_text,
+                    cx,
+                ))
+                .children(task.labels.iter().map(|lbl| theme::chip(lbl.clone(), cx))),
+        )
+}
+
+fn render_detail_drawer(
+    app: &mut SaioApp,
+    index: usize,
+    root: &Path,
+    task: &Task,
+    cx: &mut Context<SaioApp>,
+) -> AnyElement {
+    let locale = app.locale;
+    let s = theme::surfaces(cx);
+    let overlay_bg = cx.theme().overlay;
+
+    let confirm_delete = app.projects[index].screens.tasks.confirm_delete;
+    let (blocked_reason, flows, picked_index) = {
+        let ProjectEntry {
+            root: entry_root,
+            runner,
+            mode: Mode::Project(ws),
+            screens,
+            ..
+        } = &mut app.projects[index]
+        else {
+            return div().into_any_element();
+        };
+        let run = screens.tasks.run.as_ref().expect("run info initialized");
+        let ctx = Ctx {
+            ws,
+            locale: app.locale,
+            toasts: &mut app.toasts,
+            root: entry_root,
+            runner: runner.as_ref(),
+        };
+        let blocked = run_blocked(&ctx, task, run);
+        let idx = runs::pick(&screens.tasks.flow, &run.flows);
+        (blocked, run.flows.clone(), idx)
+    };
+
+    // Status dropdown.
+    let app_h1 = cx.entity().clone();
+    let r_status = root.to_path_buf();
+    let tid_status = task.id.clone();
+    let current_status = task.status;
+    let status_select = Button::new("task-detail-status")
+        .secondary()
+        .small()
+        .label(label(locale, "tasks.status", current_status.key()))
+        .dropdown_caret(true)
+        .dropdown_menu(move |mut menu, _, _| {
+            for st in TaskStatus::ALL {
+                let h = app_h1.clone();
+                let r = r_status.clone();
+                let tid = tid_status.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(label(locale, "tasks.status", st.key()))
+                        .checked(current_status == st)
+                        .on_click(move |_, _, cx| {
+                            h.update(cx, |app, cx| {
+                                move_task_action(app, &r, &tid, st, cx);
+                            });
+                        }),
+                );
+            }
+            menu
+        });
+
+    let r_close_bg = root.to_path_buf();
+    let r_close_btn = root.to_path_buf();
+    let r_esc = root.to_path_buf();
+
+    let footer: AnyElement = if confirm_delete {
+        let r_del = root.to_path_buf();
+        let r_cancel_del = root.to_path_buf();
+        let tid_del = task.id.clone();
+        let message = locale.format("tasks.delete_confirm", &[("title", &task.title)]);
+        v_flex()
+            .w_full()
+            .gap(px(10.0))
+            .child(theme::notice(Tone::Danger, message, cx))
+            .child(
+                h_flex()
+                    .w_full()
+                    .justify_end()
+                    .gap(px(8.0))
+                    .child(
+                        Button::new("task-delete-cancel")
+                            .secondary()
+                            .small()
+                            .label(locale.text("common.cancel").to_owned())
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                if let Some(i) = app.entry_index(&r_cancel_del) {
+                                    app.projects[i].screens.tasks.confirm_delete = false;
+                                    cx.notify();
+                                }
+                            })),
+                    )
+                    .child(
+                        Button::new("task-delete-confirm")
+                            .danger()
+                            .small()
+                            .label(locale.text("common.delete").to_owned())
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                let Some(i) = app.entry_index(&r_del) else {
+                                    return;
+                                };
+                                let ProjectEntry {
+                                    mode: Mode::Project(ws),
+                                    screens,
+                                    ..
+                                } = &mut app.projects[i]
+                                else {
+                                    return;
+                                };
+                                match ws.store.delete_task(&tid_del) {
+                                    Ok(()) => {
+                                        app.toasts
+                                            .push(app.locale.text("common.deleted"), Tone::Success);
+                                        screens.tasks.selected = None;
+                                        screens.tasks.confirm_delete = false;
+                                        screens.tasks.tasks = None;
+                                    }
+                                    Err(err) => {
+                                        app.toasts.push(error_text(app.locale, &err), Tone::Danger)
+                                    }
+                                }
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .into_any_element()
+    } else {
+        let r_ask_del = root.to_path_buf();
+        let r_edit = root.to_path_buf();
+        let task_for_edit = task.clone();
+        let r_run = root.to_path_buf();
+        let tid_run = task.id.clone();
+        let picked_flow = flows.get(picked_index).cloned();
+
+        let flow_chooser = (flows.len() > 1).then(|| {
+            let app_h2 = cx.entity().clone();
+            let r_flow = root.to_path_buf();
+            let current_id = picked_flow
+                .as_ref()
+                .map(|(id, _)| id.clone())
+                .unwrap_or_default();
+            let current_name = picked_flow
+                .as_ref()
+                .map(|(_, name)| name.clone())
+                .unwrap_or_default();
+            let flows_menu = flows.clone();
+            Button::new("task-run-flow")
+                .secondary()
+                .small()
+                .label(current_name)
+                .tooltip(locale.text("runs.start.workflow").to_owned())
+                .dropdown_caret(true)
+                .dropdown_menu(move |mut menu, _, _| {
+                    for (fid, fname) in &flows_menu {
+                        let h = app_h2.clone();
+                        let r = r_flow.clone();
+                        let id = fid.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new(fname.clone())
+                                .checked(*fid == current_id)
+                                .on_click(move |_, _, cx| {
+                                    h.update(cx, |app, cx| {
+                                        if let Some(i) = app.entry_index(&r) {
+                                            app.projects[i].screens.tasks.flow = Some(id.clone());
+                                            cx.notify();
+                                        }
+                                    });
+                                }),
+                        );
+                    }
+                    menu
+                })
+        });
+
+        let run_btn = {
+            let mut b = Button::new("task-run-start")
+                .primary()
+                .small()
+                .icon(theme::icon::PLAY)
+                .label(locale.text("runs.task.run").to_owned())
+                .disabled(blocked_reason.is_some());
+            if let Some(reason) = blocked_reason {
+                b = b.tooltip(locale.text(reason).to_owned());
+            }
+            b.on_click(cx.listener(move |app, _, _, cx| {
+                let Some((flow_id, _)) = picked_flow.as_ref() else {
+                    return;
+                };
+                let Some(i) = app.entry_index(&r_run) else {
+                    return;
+                };
+                let go_to_runs = {
+                    let ProjectEntry {
+                        root: entry_root,
+                        runner,
+                        mode: Mode::Project(ws),
+                        screens,
+                        ..
+                    } = &mut app.projects[i]
+                    else {
+                        return;
+                    };
+                    let mut ctx = Ctx {
+                        ws,
+                        locale: app.locale,
+                        toasts: &mut app.toasts,
+                        root: entry_root,
+                        runner: runner.as_ref(),
+                    };
+                    let dirty = start_run(&mut screens.tasks, &mut ctx, &tid_run, flow_id);
+                    if dirty {
+                        screens.tasks.tasks = None;
+                    }
+                    std::mem::take(&mut screens.tasks.go_to_runs)
+                };
+                if go_to_runs {
+                    app.open_runs_following(&r_run);
+                }
+                cx.notify();
+            }))
+        };
+
+        v_flex()
+            .w_full()
+            .gap(px(8.0))
+            .when_some(blocked_reason, |col, reason| {
+                col.child(
+                    div()
+                        .text_xs()
+                        .text_color(s.muted)
+                        .child(locale.text(reason).to_owned()),
+                )
+            })
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(
+                        Button::new("task-delete-ask")
+                            .danger()
+                            .small()
+                            .icon(theme::icon::TRASH)
+                            .label(locale.text("common.delete").to_owned())
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                if let Some(i) = app.entry_index(&r_ask_del) {
+                                    app.projects[i].screens.tasks.confirm_delete = true;
+                                    cx.notify();
+                                }
+                            })),
+                    )
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(
+                                Button::new("task-edit-open")
+                                    .secondary()
+                                    .small()
+                                    .label(locale.text("common.edit").to_owned())
+                                    .on_click(cx.listener(move |app, _, _, cx| {
+                                        if let Some(i) = app.entry_index(&r_edit) {
+                                            app.projects[i].screens.tasks.form =
+                                                Some(Form::from_task(&task_for_edit));
+                                            app.projects[i].screens.tasks.inputs = None;
+                                            cx.notify();
+                                        }
+                                    })),
+                            )
+                            .when_some(flow_chooser, |row, chooser| row.child(chooser))
+                            .child(run_btn),
+                    ),
+            )
+            .into_any_element()
+    };
+
+    div()
+        .id("task-detail-backdrop")
+        .absolute()
+        .inset_0()
+        .bg(overlay_bg)
+        .flex()
+        .justify_end()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |app, _, _, cx| {
+                if let Some(i) = app.entry_index(&r_close_bg) {
+                    if app.projects[i].screens.tasks.confirm_delete {
+                        app.projects[i].screens.tasks.confirm_delete = false;
+                    } else {
+                        app.projects[i].screens.tasks.selected = None;
+                    }
+                    cx.notify();
+                }
+            }),
+        )
+        .on_key_down(cx.listener(move |app, ev: &KeyDownEvent, _, cx| {
+            if ev.keystroke.key == "escape"
+                && let Some(i) = app.entry_index(&r_esc)
+            {
+                if app.projects[i].screens.tasks.confirm_delete {
+                    app.projects[i].screens.tasks.confirm_delete = false;
+                } else {
+                    app.projects[i].screens.tasks.selected = None;
+                }
+                cx.notify();
+            }
+        }))
+        .child(
+            v_flex()
+                .id("task-detail-sheet")
+                .w(px(540.0))
+                .h_full()
+                .bg(s.surface)
+                .border_l_1()
+                .border_color(s.border_strong)
+                .shadow_xl()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    h_flex()
+                        .w_full()
+                        .px(px(20.0))
+                        .py(px(16.0))
+                        .border_b_1()
+                        .border_color(s.border)
+                        .items_start()
+                        .justify_between()
+                        .gap(px(12.0))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(px(18.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(s.text)
+                                .child(task.title.clone()),
+                        )
+                        .child(
+                            Button::new("task-detail-close")
+                                .ghost()
+                                .small()
+                                .icon(theme::icon::CLOSE)
+                                .tooltip(locale.text("tasks.close").to_owned())
+                                .on_click(cx.listener(move |app, _, _, cx| {
+                                    if let Some(i) = app.entry_index(&r_close_btn) {
+                                        app.projects[i].screens.tasks.selected = None;
+                                        app.projects[i].screens.tasks.confirm_delete = false;
+                                        cx.notify();
+                                    }
+                                })),
+                        ),
+                )
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scrollbar()
+                        .p(px(20.0))
+                        .gap(px(16.0))
+                        .child(widgets::field(
+                            locale.text("tasks.detail.status").to_owned(),
+                            None,
+                            status_select,
+                            cx,
+                        ))
+                        .child(theme::kv_grid(
+                            &[
+                                (
+                                    locale.text("tasks.form.priority"),
+                                    label(locale, "tasks.priority", task.priority.key()),
+                                ),
+                                (locale.text("tasks.detail.created"), date(&task.created_at)),
+                                (locale.text("tasks.detail.updated"), date(&task.updated_at)),
+                            ],
+                            cx,
+                        ))
+                        .child(
+                            v_flex()
+                                .gap(px(6.0))
+                                .child(theme::subheading(
+                                    locale.text("tasks.form.description").to_owned(),
+                                    cx,
+                                ))
+                                .child(if task.description.is_empty() {
+                                    div().text_sm().text_color(s.muted).child(
+                                        locale.text("tasks.detail.no_description").to_owned(),
+                                    )
+                                } else {
+                                    div()
+                                        .text_sm()
+                                        .text_color(s.text)
+                                        .child(task.description.clone())
+                                }),
+                        )
+                        .when(!task.acceptance_criteria.is_empty(), |col| {
+                            col.child(
+                                v_flex()
+                                    .gap(px(6.0))
+                                    .child(theme::subheading(
+                                        locale.text("tasks.form.criteria").to_owned(),
+                                        cx,
+                                    ))
+                                    .children(task.acceptance_criteria.iter().map(|c| {
+                                        div()
+                                            .text_sm()
+                                            .text_color(s.secondary)
+                                            .child(format!("• {c}"))
+                                    })),
+                            )
+                        })
+                        .when(!task.labels.is_empty(), |col| {
+                            col.child(
+                                v_flex()
+                                    .gap(px(6.0))
+                                    .child(theme::subheading(
+                                        locale.text("tasks.form.labels").to_owned(),
+                                        cx,
+                                    ))
+                                    .child(h_flex().flex_wrap().gap(px(6.0)).children(
+                                        task.labels.iter().map(|l| theme::chip(l.clone(), cx)),
+                                    )),
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .px(px(20.0))
+                        .py(px(14.0))
+                        .border_t_1()
+                        .border_color(s.border)
+                        .child(footer),
+                ),
+        )
+        .into_any_element()
+}
+
+fn render_form_drawer(
+    app: &SaioApp,
+    index: usize,
+    root: &Path,
+    cx: &mut Context<SaioApp>,
+) -> AnyElement {
+    let locale = app.locale;
+    let s = theme::surfaces(cx);
+    let overlay_bg = cx.theme().overlay;
+    let state = &app.projects[index].screens.tasks;
+    let (Some(form), Some(inputs)) = (&state.form, &state.inputs) else {
+        return div().into_any_element();
+    };
+
+    let heading = locale
+        .text(if form.id.is_some() {
+            "tasks.form.edit_title"
+        } else {
+            "tasks.form.new_title"
+        })
+        .to_owned();
+    let priority = form.priority;
+
+    let app_h = cx.entity().clone();
+    let r_prio = root.to_path_buf();
+    let prio_select = Button::new("task-form-priority")
+        .secondary()
+        .small()
+        .label(label(locale, "tasks.priority", priority.key()))
+        .dropdown_caret(true)
+        .dropdown_menu(move |mut menu, _, _| {
+            for p in Priority::ALL {
+                let h = app_h.clone();
+                let r = r_prio.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(label(locale, "tasks.priority", p.key()))
+                        .checked(priority == p)
+                        .on_click(move |_, _, cx| {
+                            h.update(cx, |app, cx| {
+                                if let Some(i) = app.entry_index(&r)
+                                    && let Some(form) = &mut app.projects[i].screens.tasks.form
+                                {
+                                    form.priority = p;
+                                    cx.notify();
+                                }
+                            });
+                        }),
+                );
+            }
+            menu
+        });
+
+    let r_cancel_bg = root.to_path_buf();
+    let r_cancel_btn = root.to_path_buf();
+    let r_cancel_esc = root.to_path_buf();
+    let r_save = root.to_path_buf();
+
+    div()
+        .id("task-form-backdrop")
+        .absolute()
+        .inset_0()
+        .bg(overlay_bg)
+        .flex()
+        .justify_end()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |app, _, _, cx| {
+                if let Some(i) = app.entry_index(&r_cancel_bg) {
+                    app.projects[i].screens.tasks.form = None;
+                    app.projects[i].screens.tasks.inputs = None;
+                    cx.notify();
+                }
+            }),
+        )
+        .on_key_down(cx.listener(move |app, ev: &KeyDownEvent, _, cx| {
+            if ev.keystroke.key == "escape"
+                && let Some(i) = app.entry_index(&r_cancel_esc)
+            {
+                app.projects[i].screens.tasks.form = None;
+                app.projects[i].screens.tasks.inputs = None;
+                cx.notify();
+            }
+        }))
+        .child(
+            v_flex()
+                .id("task-form-sheet")
+                .w(px(520.0))
+                .h_full()
+                .bg(s.surface)
+                .border_l_1()
+                .border_color(s.border_strong)
+                .shadow_xl()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    h_flex()
+                        .w_full()
+                        .px(px(20.0))
+                        .py(px(16.0))
+                        .border_b_1()
+                        .border_color(s.border)
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(px(18.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(s.text)
+                                .child(heading),
+                        ),
+                )
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scrollbar()
+                        .p(px(20.0))
+                        .gap(px(14.0))
+                        .child(widgets::field(
+                            locale.text("tasks.form.title").to_owned(),
+                            None,
+                            Input::new(&inputs.title).small(),
+                            cx,
+                        ))
+                        .child(widgets::field(
+                            locale.text("tasks.form.description").to_owned(),
+                            None,
+                            Textarea::new(&inputs.description).h(px(108.0)),
+                            cx,
+                        ))
+                        .child(widgets::field(
+                            locale.text("tasks.form.criteria").to_owned(),
+                            Some(locale.text("tasks.form.criteria_hint").to_owned().into()),
+                            Textarea::new(&inputs.criteria).h(px(88.0)),
+                            cx,
+                        ))
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .items_start()
+                                .gap(px(12.0))
+                                .child(widgets::field(
+                                    locale.text("tasks.form.priority").to_owned(),
+                                    None,
+                                    prio_select,
+                                    cx,
+                                ))
+                                .child(widgets::field(
+                                    locale.text("tasks.form.labels").to_owned(),
+                                    Some(locale.text("tasks.form.labels_hint").to_owned().into()),
+                                    Input::new(&inputs.labels).small(),
+                                    cx,
+                                )),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .w_full()
+                        .px(px(20.0))
+                        .py(px(14.0))
+                        .border_t_1()
+                        .border_color(s.border)
+                        .justify_end()
+                        .gap(px(8.0))
+                        .child(
+                            Button::new("task-form-cancel")
+                                .secondary()
+                                .small()
+                                .label(locale.text("common.cancel").to_owned())
+                                .on_click(cx.listener(move |app, _, _, cx| {
+                                    if let Some(i) = app.entry_index(&r_cancel_btn) {
+                                        app.projects[i].screens.tasks.form = None;
+                                        app.projects[i].screens.tasks.inputs = None;
+                                        cx.notify();
+                                    }
+                                })),
+                        )
+                        .child(
+                            Button::new("task-form-save")
+                                .primary()
+                                .small()
+                                .label(locale.text("common.save").to_owned())
+                                .on_click(cx.listener(move |app, _, _, cx| {
+                                    save_form_action(app, &r_save, cx);
+                                })),
+                        ),
+                ),
+        )
+        .into_any_element()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::project::{self, tests::Scratch};
-    use crate::store::tests::task_input;
+    use crate::model::RunStatus;
+    use crate::project;
+    use crate::run::Runner;
+    use crate::run::fake::{Scripted, one_agent, seeded, wait};
     use crate::ui::Toasts;
+    use core::prelude::v1::test;
+    use std::sync::atomic::Ordering;
 
     fn task(id: &str, status: TaskStatus) -> Task {
         Task {
@@ -765,29 +1398,28 @@ mod tests {
             title: id.into(),
             description: String::new(),
             acceptance_criteria: vec![],
-            priority: Priority::Medium,
             status,
+            priority: Priority::Medium,
             labels: vec![],
-            created_at: "2026-05-01T10:30:00Z".into(),
-            updated_at: "2026-05-01T10:30:00Z".into(),
+            created_at: String::new(),
+            updated_at: String::new(),
         }
     }
 
     #[test]
     fn grouping_is_by_status_in_board_order_and_stable() {
-        let tasks = [
-            task("a", TaskStatus::Done),
-            task("b", TaskStatus::Open),
-            task("c", TaskStatus::Done),
-            task("d", TaskStatus::Blocked),
+        let tasks = vec![
+            task("d1", TaskStatus::Done),
+            task("o1", TaskStatus::Open),
+            task("o2", TaskStatus::Open),
+            task("b1", TaskStatus::Blocked),
         ];
-        let groups = group(&tasks);
-        let ids: Vec<Vec<&str>> = groups
+        let grouped = group(&tasks);
+        let ids: Vec<Vec<&str>> = grouped
             .iter()
-            .map(|g| g.iter().map(|t| t.id.as_str()).collect())
+            .map(|col| col.iter().map(|t| t.id.as_str()).collect())
             .collect();
-        assert_eq!(ids, [vec!["b"], vec![], vec!["d"], vec!["a", "c"]]);
-        assert!(group(&[]).iter().all(Vec::is_empty));
+        assert_eq!(ids, vec![vec!["o1", "o2"], vec![], vec!["b1"], vec!["d1"]]);
     }
 
     #[test]
@@ -829,166 +1461,17 @@ mod tests {
 
     #[test]
     fn every_status_and_priority_label_exists() {
-        for status in TaskStatus::ALL {
-            let key = format!("tasks.status.{}", status.key());
-            assert_ne!(Locale::English.text(&key), key);
-        }
-        for priority in Priority::ALL {
-            let key = format!("tasks.priority.{}", priority.key());
-            assert_ne!(Locale::English.text(&key), key);
-        }
-    }
-
-    /// One frame of the screen in a central panel, with `events` as input.
-    fn draw(
-        ctx: &egui::Context,
-        state: &mut State,
-        ws: &project::Workspace,
-        locale: Locale,
-        toasts: &mut Toasts,
-        events: Vec<egui::Event>,
-    ) {
-        let mut output = ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    vec2(1200.0, 800.0),
-                )),
-                events,
-                ..Default::default()
-            },
-            |ui| {
-                let mut cx = Ctx {
-                    ws,
-                    locale,
-                    toasts,
-                    root: std::path::Path::new(""),
-                    runner: None,
-                };
-                egui::CentralPanel::default().show(ui, |ui| show(state, ui, &mut cx));
-            },
-        );
-        output.textures_delta.clear();
-    }
-
-    fn workspace(label: &str) -> (Scratch, project::Workspace) {
-        let dir = Scratch::new(label);
-        let ws = project::create(&dir.0, project::tests::plain("Demo")).unwrap();
-        (dir, ws)
-    }
-
-    #[test]
-    fn renders_empty_board_cards_and_dialogs_in_every_language() {
-        let (_dir, ws) = workspace("tasks-render");
-        let mut state = State::default();
-        let mut toasts = Toasts::default();
-        let ctx = egui::Context::default();
-        theme::install(&ctx);
         for locale in Locale::ALL {
-            draw(&ctx, &mut state, &ws, locale, &mut toasts, vec![]);
-        }
-        let mut input = task_input("Write docs");
-        input.labels = vec!["docs".into()];
-        input.acceptance_criteria = vec!["reviewed".into()];
-        let first = ws.store.create_task(input).unwrap();
-        ws.store.create_task(task_input("Ship")).unwrap();
-        state.tasks = None;
-        for locale in Locale::ALL {
-            state.form = None;
-            state.selected = Some(first.id.clone());
-            state.confirm_delete = true;
-            for _ in 0..2 {
-                draw(&ctx, &mut state, &ws, locale, &mut toasts, vec![]);
+            for status in TaskStatus::ALL {
+                let key = format!("tasks.status.{}", status.key());
+                assert_ne!(locale.text(&key), key);
             }
-            state.selected = None;
-            state.form = Some(Form::from_task(&first));
-            for _ in 0..2 {
-                draw(&ctx, &mut state, &ws, locale, &mut toasts, vec![]);
+            for priority in Priority::ALL {
+                let key = format!("tasks.priority.{}", priority.key());
+                assert_ne!(locale.text(&key), key);
             }
         }
     }
-
-    fn pointer(pos: egui::Pos2, pressed: bool) -> egui::Event {
-        egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: egui::Modifiers::NONE,
-        }
-    }
-
-    #[test]
-    fn dragging_a_card_onto_a_column_moves_it_and_escape_or_outside_cancels() {
-        let (_dir, ws) = workspace("tasks-dnd");
-        let task = ws.store.create_task(task_input("Move me")).unwrap();
-        let mut state = State::default();
-        let mut toasts = Toasts::default();
-        let ctx = egui::Context::default();
-        theme::install(&ctx);
-        let mut frame = |events: Vec<egui::Event>, state: &mut State| {
-            draw(&ctx, state, &ws, Locale::English, &mut toasts, events)
-        };
-        frame(vec![], &mut state);
-        frame(vec![], &mut state);
-        let rect_of = |id| ctx.read_response(id).unwrap().rect;
-        let source = rect_of(card_id(&task.id)).center();
-        let done = rect_of(column_id(TaskStatus::Done)).center();
-        let status = || ws.store.tasks().unwrap()[0].status;
-        let start_drag = |frame: &mut dyn FnMut(Vec<egui::Event>, &mut State),
-                          state: &mut State| {
-            frame(
-                vec![egui::Event::PointerMoved(source), pointer(source, true)],
-                state,
-            );
-            frame(
-                vec![egui::Event::PointerMoved(source + vec2(0.0, 20.0))],
-                state,
-            );
-            assert!(egui::DragAndDrop::has_payload_of_type::<String>(&ctx));
-        };
-
-        // Escape cancels, so releasing over the column afterwards moves nothing.
-        start_drag(&mut frame, &mut state);
-        frame(vec![egui::Event::PointerMoved(done)], &mut state);
-        frame(
-            vec![egui::Event::Key {
-                key: egui::Key::Escape,
-                physical_key: None,
-                pressed: true,
-                repeat: false,
-                modifiers: egui::Modifiers::NONE,
-            }],
-            &mut state,
-        );
-        frame(vec![pointer(done, false)], &mut state);
-        frame(vec![], &mut state);
-        assert_eq!(status(), TaskStatus::Open);
-
-        // Dropping outside every column cancels.
-        start_drag(&mut frame, &mut state);
-        let outside = egui::pos2(1199.0, 799.0);
-        frame(
-            vec![egui::Event::PointerMoved(outside), pointer(outside, false)],
-            &mut state,
-        );
-        frame(vec![], &mut state);
-        assert_eq!(status(), TaskStatus::Open);
-        assert!(!egui::DragAndDrop::has_any_payload(&ctx));
-
-        // Dropping on the Done column moves it.
-        start_drag(&mut frame, &mut state);
-        frame(vec![egui::Event::PointerMoved(done)], &mut state);
-        frame(vec![pointer(done, false)], &mut state);
-        frame(vec![], &mut state);
-        assert_eq!(status(), TaskStatus::Done);
-    }
-
-    // ---- The Run button ------------------------------------------------------------
-
-    use crate::model::RunStatus;
-    use crate::run::Runner;
-    use crate::run::fake::{Scripted, one_agent, seeded, wait};
-    use std::sync::atomic::Ordering;
 
     fn run_cx<'a>(
         seed: &'a crate::run::fake::Seed,
@@ -1002,23 +1485,6 @@ mod tests {
             root: &seed.dir.0,
             runner,
         }
-    }
-
-    /// One frame of the screen in a central panel.
-    fn draw_run(ctx: &egui::Context, state: &mut State, cx: &mut Ctx) {
-        let mut output = ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    vec2(1200.0, 800.0),
-                )),
-                ..Default::default()
-            },
-            |ui| {
-                egui::CentralPanel::default().show(ui, |ui| show(state, ui, cx));
-            },
-        );
-        output.textures_delta.clear();
     }
 
     #[test]
@@ -1056,7 +1522,6 @@ mod tests {
             run_blocked(&cx, &task, &info(1, false)),
             Some("runs.task.done")
         );
-        // A start that is preparing blocks it too.
         task.status = TaskStatus::Open;
         fake.git.hold.store(true, Ordering::SeqCst);
         runner.start(&seed.task, &seed.flow).unwrap();
@@ -1080,72 +1545,6 @@ mod tests {
     }
 
     #[test]
-    fn the_task_dialog_with_a_run_button_and_its_chooser_renders_in_every_language() {
-        let seed = seeded("tasks-chooser", one_agent);
-        let store = &seed.ws.store;
-        // A second workflow makes the chooser appear.
-        let mut input = crate::model::FlowInput::from_definition(&store.flow(&seed.flow).unwrap());
-        input.name = "Second flow".into();
-        store.create_flow(input).unwrap();
-        let fake = Scripted::shared();
-        let runner = Runner::spawn(&project::db_path(&seed.dir.0), fake).unwrap();
-        let mut state = State::default();
-        let mut toasts = Toasts::default();
-        let ctx = egui::Context::default();
-        theme::install(&ctx);
-        for locale in Locale::ALL {
-            state.selected = Some(seed.task.clone());
-            let mut cx = run_cx(&seed, &mut toasts, Some(&runner));
-            cx.locale = locale;
-            draw_run(&ctx, &mut state, &mut cx);
-            draw_run(&ctx, &mut state, &mut cx);
-        }
-        let info = state.run.as_ref().expect("read when the dialog opened");
-        assert_eq!(info.flows.len(), 2);
-        assert!(!info.active);
-        assert!(toasts.is_empty());
-    }
-
-    #[test]
-    fn a_workflow_fixed_after_the_dialog_first_opened_is_offered_when_it_opens_again() {
-        let seed = seeded("tasks-reopen", one_agent);
-        let store = &seed.ws.store;
-        let fake = Scripted::shared();
-        let runner = Runner::spawn(&project::db_path(&seed.dir.0), fake).unwrap();
-        let mut state = State::default();
-        let mut toasts = Toasts::default();
-        let ctx = egui::Context::default();
-        theme::install(&ctx);
-
-        // The workflow cannot start when the dialog opens first...
-        let flow = store.flow(&seed.flow).unwrap();
-        let mut broken = crate::model::FlowInput::from_definition(&flow);
-        let mut fan = crate::model::FlowNode::new("fan", crate::model::NodeKind::DynamicFanout);
-        fan.depends_on = vec!["a".into()];
-        broken.nodes.push(fan);
-        store.save_flow(&seed.flow, broken).unwrap();
-        open_task(&mut state, seed.task.clone());
-        let mut cx = run_cx(&seed, &mut toasts, Some(&runner));
-        draw_run(&ctx, &mut state, &mut cx);
-        assert!(state.run.as_ref().unwrap().flows.is_empty());
-
-        // ...it is fixed under Settings, and opening the task again reads it again.
-        store
-            .save_flow(&seed.flow, crate::model::FlowInput::from_definition(&flow))
-            .unwrap();
-        draw_run(&ctx, &mut state, &mut cx);
-        assert!(
-            state.run.as_ref().unwrap().flows.is_empty(),
-            "same dialog, same read"
-        );
-        state.selected = None;
-        open_task(&mut state, seed.task.clone());
-        assert!(state.run.is_none());
-        draw_run(&ctx, &mut state, &mut cx);
-        assert_eq!(state.run.as_ref().unwrap().flows.len(), 1);
-    }
-
-    #[test]
     fn starting_from_the_task_opens_the_runs_screen_and_a_stale_choice_is_refused() {
         let seed = seeded("tasks-start", one_agent);
         let store = &seed.ws.store;
@@ -1155,7 +1554,6 @@ mod tests {
         let mut toasts = Toasts::default();
         state.selected = Some(seed.task.clone());
 
-        // A workflow that is gone: a clear refusal, nothing started, the choice is read again.
         let flow = store.flow(&seed.flow).unwrap();
         store.remove(crate::store::FLOW, &seed.flow).unwrap();
         {
@@ -1166,16 +1564,12 @@ mod tests {
         assert!(!state.go_to_runs && state.run.is_none());
         assert!(!runner.starting());
 
-        // A workflow that can start: the runner starts it and the shell opens the Runs screen.
         store.put(crate::store::FLOW, &seed.flow, &flow).unwrap();
         {
             let mut cx = run_cx(&seed, &mut toasts, Some(&runner));
             assert!(!start_run(&mut state, &mut cx, &seed.task, &seed.flow));
         }
-        assert!(
-            state.go_to_runs,
-            "the shell is told to show the Runs screen"
-        );
+        assert!(state.go_to_runs);
         assert!(state.selected.is_none());
         wait("the run to finish", || {
             store
@@ -1186,7 +1580,6 @@ mod tests {
         });
         assert_eq!(fake.launched.lock().unwrap().as_slice(), ["a"]);
 
-        // Without a runner it says so instead of doing nothing.
         let before = toasts.len();
         let mut state = State::default();
         let mut cx = run_cx(&seed, &mut toasts, None);
@@ -1194,5 +1587,22 @@ mod tests {
         assert!(!start_run(&mut state, &mut cx, &seed.task, &seed.flow));
         assert_eq!(cx.toasts.len(), before + 1);
         assert!(!state.go_to_runs);
+    }
+
+    #[test]
+    fn dismiss_overlay_closes_form_then_delete_confirm_then_drawer() {
+        let mut state = State {
+            selected: Some("t-1".into()),
+            confirm_delete: true,
+            form: Some(Form::new()),
+            ..State::default()
+        };
+        assert!(state.dismiss_overlay());
+        assert!(state.form.is_none() && state.confirm_delete && state.selected.is_some());
+        assert!(state.dismiss_overlay());
+        assert!(!state.confirm_delete && state.selected.is_some());
+        assert!(state.dismiss_overlay());
+        assert!(state.selected.is_none());
+        assert!(!state.dismiss_overlay());
     }
 }

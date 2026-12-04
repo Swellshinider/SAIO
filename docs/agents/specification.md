@@ -21,8 +21,9 @@ orchestrated and conditional agents). The
 
 - One local operator and exclusive ownership of each open project's data directory.
   A window may own several projects under [ADR-0014](../adr/0014-multi-project-harness.md).
-- The UI is native egui. There is no browser, WebView or local server
-  ([ADR-0008](../adr/0008-native-rust-desktop-app.md)).
+- The UI is native GPUI + GPUI Component (`gpui-kit`). There is no browser, WebView or
+  local server ([ADR-0008](../adr/0008-native-rust-desktop-app.md),
+  [ADR-0016](../adr/0016-gpui-desktop-ui.md)).
 - Project configuration starts from defaults or from settings copied from another
   project. Each copy changes independently.
 - Agents run in the app process, each in its own Git worktree under the client's own

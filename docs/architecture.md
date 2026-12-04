@@ -1,8 +1,10 @@
 # Architecture
 
 SAIO helps one developer coordinate AI workflows on local software projects. It is a
-native desktop app written in Rust. [ADR-0008](adr/0008-native-rust-desktop-app.md)
-records the choice, [ADR-0007](adr/0007-local-solo-projects.md) the local direction and
+native desktop app written in Rust using GPUI and `gpui-component` (`gpui-kit`).
+[ADR-0008](adr/0008-native-rust-desktop-app.md) records the native desktop direction,
+[ADR-0016](adr/0016-gpui-desktop-ui.md) the GPUI UI toolkit,
+[ADR-0007](adr/0007-local-solo-projects.md) the local direction and
 [ADR-0014](adr/0014-multi-project-harness.md) the multi-project shell. The workflow runner
 is wired into the Runs screen and runs on the native clients.
 
@@ -19,9 +21,9 @@ validation run in one process.
 ## Code layout
 
 ```text
-src/main.rs       arguments, startup errors, window
-src/app.rs        shell: project sidebar, project-owned screens and runners, close guards
-src/ui/           one module per screen, plus shared widgets (runs.rs is the Runs screen)
+src/main.rs       arguments, startup errors, GPUI application and window setup
+src/app.rs        shell: title bar, project sidebar, command palette, project-owned screens/runners, close guards
+src/ui/           one module per screen, command palette, plus shared widgets (runs.rs is the Runs screen)
 src/model.rs      domain types, serialized as the stored JSON
 src/store.rs      SQLite access, validation and version history
 src/flow.rs       workflow definition validation
@@ -71,9 +73,9 @@ repository. A link where SAIO keeps its files (`.saio/`, the database, the lock)
 refused, because a cloned repository is untrusted and could use it to redirect writes.
 
 Per-user state lives outside any project, in the platform config directory (or
-`SAIO_CONFIG_DIR`): the recent projects, which feed copy-from, the chosen language and the
-sidebar layout (folded or open, and its width), plus the window's open projects and
-selection. Losing it never blocks the app.
+`SAIO_CONFIG_DIR`): the recent projects, which feed copy-from, the chosen language, theme
+preference (`system`, `light` or `dark`) and the sidebar layout (folded or open, and its width),
+plus the window's open projects and selection. Losing it never blocks the app.
 
 ## Workflow definitions and the engine
 
@@ -113,9 +115,10 @@ worker thread with its own `Store` connection, and a refusal comes back as a not
 refuses a workflow whose permissions the agent's client cannot enforce.
 
 The shell (`src/app.rs`) builds one `Runner` per open project from a backend factory
-(`RealBackend::new(root)` in `main`, a fake in the tests), takes its notices in eframe's `logic`
-hook (which also runs while the window is hidden) and shuts it down when it drops it, which
-interrupts an active run. The runner repaints the window through a wake-up the shell installs.
+(`RealBackend::new(root)` in `main`, a fake in the tests), wakes GPUI's foreground loop
+through a thread-safe `WakeSignal` whenever a runner emits a notice or a background shutdown
+finishes (including while the window is hidden or minimized), and shuts each runner down when
+it drops it, which interrupts an active run.
 Closing a project or window with a run active or preparing asks first. Runners shut down
 on background threads and finish reconciliation before releasing each project's lock.
 The engine sweeps abandoned worktrees and owned transcripts when a project opens.

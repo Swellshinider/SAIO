@@ -1,262 +1,67 @@
-//! Visual style: a warm neutral ramp in light and dark (following the system), one cobalt
-//! accent for the primary action, selection and focus, generous spacing and rounded
-//! surfaces. Color elsewhere means status, shown as a dot followed by text.
-//!
-//! The layout helpers every screen shares live here too: `page`, `section`, `kv_grid`,
-//! `empty_state`, `selectable_card`, `card_grid`, `split`, `chip`, `switch`, and the button
-//! styles.
+//! Visual design system: refined Zed/Linear-inspired layered surfaces in Dark and Light
+//! (following the OS or an explicit choice), crisp indigo-cobalt accent, hairline borders,
+//! semantic status tokens and shared layout helpers built on GPUI + `gpui-component`.
 
-use std::sync::Arc;
+use std::rc::Rc;
 
-use eframe::egui::{
-    self, Color32, CornerRadius, FontFamily, FontId, Margin, RichText, Shadow, Stroke, TextStyle,
-    Theme, Visuals, vec2,
-};
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::scroll::ScrollableElement;
+use gpui_kit::component::theme::{ActiveTheme, Theme, ThemeConfig, ThemeConfigColors, ThemeMode};
+use gpui_kit::component::{Disableable, Icon, IconName, Sizable, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
 
-/// Phosphor Regular codepoints (see `assets/fonts/Phosphor-LICENSE.txt`). Each one was
-/// checked by drawing its glyph from the bundled font.
+use crate::project::ThemePreference;
+
+/// Lucide SVG icons mapped to SAIO's concepts (supplied by `gpui-kit-assets`).
 pub mod icon {
-    pub const ARROW_UP: &str = "\u{E08E}";
-    pub const ARROW_DOWN: &str = "\u{E03E}";
-    pub const PLUS: &str = "\u{E3D4}";
-    pub const TRASH: &str = "\u{E4A6}";
-    pub const X: &str = "\u{E4F6}";
-    pub const ARROW_LEFT: &str = "\u{E058}";
-    pub const ARROW_CLOCKWISE: &str = "\u{E036}";
-    pub const CHECK_CIRCLE: &str = "\u{E184}";
-    pub const WARNING: &str = "\u{E4E0}";
-    pub const INFO: &str = "\u{E2CE}";
-    pub const GLOBE: &str = "\u{E288}";
-    pub const PLAY: &str = "\u{E3D0}";
-    pub const ROBOT: &str = "\u{E762}";
-    pub const PLUG: &str = "\u{E946}";
-    pub const SHIELD_CHECK: &str = "\u{E40C}";
-    pub const CARET_DOUBLE_LEFT: &str = "\u{E128}";
-    pub const CARET_DOUBLE_RIGHT: &str = "\u{E12A}";
+    use gpui_kit::component::IconName;
+
+    pub const ARROW_UP: IconName = IconName::ArrowUp;
+    pub const ARROW_DOWN: IconName = IconName::ArrowDown;
+    pub const ARROW_LEFT: IconName = IconName::ArrowLeft;
+    pub const PLUS: IconName = IconName::Plus;
+    pub const MINUS: IconName = IconName::Minus;
+    pub const TRASH: IconName = IconName::Delete;
+    pub const CLOSE: IconName = IconName::Close;
+    pub const COPY: IconName = IconName::Copy;
+    pub const CHECK: IconName = IconName::Check;
+    pub const CHECK_CIRCLE: IconName = IconName::CircleCheck;
+    pub const WARNING: IconName = IconName::TriangleAlert;
+    pub const ERROR: IconName = IconName::CircleX;
+    pub const INFO: IconName = IconName::Info;
+    pub const GLOBE: IconName = IconName::Globe;
+    pub const PLAY: IconName = IconName::Play;
+    pub const ROBOT: IconName = IconName::Bot;
+    pub const WORKFLOW: IconName = IconName::Network;
+    pub const PROVIDER: IconName = IconName::Cpu;
+    pub const POLICY: IconName = IconName::Settings2;
+    pub const FOLDER: IconName = IconName::Folder;
+    pub const FOLDER_OPEN: IconName = IconName::FolderOpen;
+    pub const SIDEBAR_CLOSE: IconName = IconName::PanelLeftClose;
+    pub const SIDEBAR_OPEN: IconName = IconName::PanelLeftOpen;
+    pub const SEARCH: IconName = IconName::Search;
+    pub const SUN: IconName = IconName::Sun;
+    pub const MOON: IconName = IconName::Moon;
+    pub const PALETTE: IconName = IconName::Palette;
+    pub const CHEVRON_DOWN: IconName = IconName::ChevronDown;
+    pub const CHEVRON_RIGHT: IconName = IconName::ChevronRight;
+    pub const REFRESH: IconName = IconName::RefreshCw;
+    pub const FIT: IconName = IconName::Maximize;
+    pub const BELL: IconName = IconName::Bell;
 }
 
-/// Corner radii, in points: controls, cards and dialogs.
-pub const WIDGET_RADIUS: u8 = 8;
-pub const CARD_RADIUS: u8 = 12;
-pub const MODAL_RADIUS: u8 = 16;
+/// Corner radii and layout constants, in logical pixels.
+pub const WIDGET_RADIUS: f32 = 6.0;
+pub const CARD_RADIUS: f32 = 10.0;
+pub const MODAL_RADIUS: f32 = 12.0;
 
-/// The `width` a page gives `page`: the most its column may take, centered when the window is
-/// wider. Both are unbounded, so a page fills the window; the names stay so a screen still
-/// says whether it is a form or a table.
-pub const PAGE_FORM: f32 = f32::INFINITY;
-pub const PAGE_WIDE: f32 = f32::INFINITY;
-/// Longest line of running text (a page subtitle, a section hint), so prose stays readable
-/// on a wide page.
+/// Longest line of running prose so subtitles and hints stay readable on wide monitors.
 pub const TEXT_WIDTH: f32 = 720.0;
-/// Space between sections of a page.
+/// Space between page sections.
 pub const SECTION_GAP: f32 = 16.0;
 
-#[derive(Clone, Copy)]
-pub struct Palette {
-    pub bg: Color32,
-    pub surface: Color32,
-    pub raised: Color32,
-    pub hover: Color32,
-    pub border: Color32,
-    pub border_strong: Color32,
-    pub text: Color32,
-    pub secondary: Color32,
-    pub muted: Color32,
-    pub sidebar: Color32,
-    pub primary: Color32,
-    pub primary_soft: Color32,
-    pub primary_text: Color32,
-    pub success: Color32,
-    pub success_bg: Color32,
-    pub warning: Color32,
-    pub warning_bg: Color32,
-    pub danger: Color32,
-    pub danger_bg: Color32,
-    pub info: Color32,
-    pub info_bg: Color32,
-}
-
-const fn rgb(value: u32) -> Color32 {
-    Color32::from_rgb((value >> 16) as u8, (value >> 8) as u8, value as u8)
-}
-
-const fn blend(foreground: u32, background: u32, percent: u32, shift: u32) -> u8 {
-    let f = (foreground >> shift) & 0xFF;
-    let b = (background >> shift) & 0xFF;
-    ((f * percent + b * (100 - percent)) / 100) as u8
-}
-
-/// `foreground` over `background` at `percent` opacity.
-const fn mix(foreground: u32, background: u32, percent: u32) -> Color32 {
-    Color32::from_rgb(
-        blend(foreground, background, percent, 16),
-        blend(foreground, background, percent, 8),
-        blend(foreground, background, percent, 0),
-    )
-}
-
-const LIGHT: Palette = Palette {
-    bg: rgb(0xF7F7F5),
-    surface: rgb(0xFFFFFF),
-    raised: rgb(0xF1F0ED),
-    hover: rgb(0xE8E7E3),
-    border: mix(0x1A1A19, 0xFFFFFF, 10),
-    border_strong: mix(0x1A1A19, 0xFFFFFF, 50),
-    text: rgb(0x1A1A19),
-    secondary: rgb(0x52514E),
-    muted: rgb(0x6A6964),
-    sidebar: rgb(0xEFEEEA),
-    primary: rgb(0x3355D6),
-    primary_soft: mix(0x3355D6, 0xEFEEEA, 12),
-    primary_text: rgb(0xFFFFFF),
-    success: rgb(0x17663A),
-    success_bg: rgb(0xE8F4ED),
-    warning: rgb(0x8A5300),
-    warning_bg: rgb(0xFBF1DC),
-    danger: rgb(0xB3261E),
-    danger_bg: rgb(0xFBECEB),
-    info: rgb(0x1E5A99),
-    info_bg: rgb(0xEAF2FA),
-};
-
-const DARK: Palette = Palette {
-    bg: rgb(0x151517),
-    surface: rgb(0x1D1D20),
-    raised: rgb(0x262629),
-    hover: rgb(0x303034),
-    border: mix(0xEDEDED, 0x1D1D20, 11),
-    border_strong: mix(0xEDEDED, 0x1D1D20, 50),
-    text: rgb(0xEDEDED),
-    secondary: rgb(0xA1A1A6),
-    muted: rgb(0x8C8C92),
-    sidebar: rgb(0x101012),
-    primary: rgb(0x8AA4FF),
-    primary_soft: mix(0x8AA4FF, 0x101012, 16),
-    primary_text: rgb(0x0C1020),
-    success: rgb(0x6FD09A),
-    success_bg: rgb(0x14281D),
-    warning: rgb(0xF0B95A),
-    warning_bg: rgb(0x2E2410),
-    danger: rgb(0xFF8D85),
-    danger_bg: rgb(0x331816),
-    info: rgb(0x8FC2F5),
-    info_bg: rgb(0x13243A),
-};
-
-pub fn palette(ui: &egui::Ui) -> Palette {
-    if ui.visuals().dark_mode { DARK } else { LIGHT }
-}
-
-pub fn install(ctx: &egui::Context) {
-    ctx.set_fonts(font_definitions());
-    ctx.set_style_of(Theme::Dark, style(Visuals::dark(), &DARK));
-    ctx.set_style_of(Theme::Light, style(Visuals::light(), &LIGHT));
-    ctx.set_theme(egui::ThemePreference::System);
-}
-
-fn font_definitions() -> egui::FontDefinitions {
-    let mut fonts = egui::FontDefinitions::default();
-    fonts.font_data.insert(
-        "phosphor".into(),
-        Arc::new(egui::FontData::from_static(include_bytes!(
-            "../assets/fonts/Phosphor.ttf"
-        ))),
-    );
-    if let Some(keys) = fonts.families.get_mut(&FontFamily::Proportional) {
-        // Second, so the text font keeps priority for ordinary characters.
-        keys.insert(keys.len().min(1), "phosphor".into());
-    }
-    // Headings, section titles and navigation use this family. It is the text font until a
-    // heavier face is bundled, and then only this list changes.
-    let semibold = fonts.families[&FontFamily::Proportional].clone();
-    fonts.families.insert(semibold_family(), semibold);
-    fonts
-}
-
-pub fn semibold_family() -> FontFamily {
-    FontFamily::Name("semibold".into())
-}
-
-/// Text for titles: the semibold family at the body size, or at `size`.
-pub fn semibold(text: impl Into<String>, size: f32) -> RichText {
-    RichText::new(text).font(FontId::new(size, semibold_family()))
-}
-
-fn style(mut visuals: Visuals, p: &Palette) -> egui::Style {
-    let radius = CornerRadius::same(WIDGET_RADIUS);
-    let shadow_alpha = if visuals.dark_mode { 115 } else { 20 };
-    visuals.panel_fill = p.bg;
-    visuals.window_fill = p.surface;
-    visuals.window_stroke = Stroke::new(1.0, p.border);
-    visuals.window_corner_radius = CornerRadius::same(MODAL_RADIUS);
-    visuals.menu_corner_radius = CornerRadius::same(10);
-    visuals.window_shadow = Shadow {
-        offset: [0, 12],
-        blur: 32,
-        spread: 0,
-        color: Color32::from_black_alpha(shadow_alpha),
-    };
-    visuals.popup_shadow = Shadow {
-        offset: [0, 4],
-        blur: 12,
-        spread: 0,
-        color: Color32::from_black_alpha(shadow_alpha),
-    };
-    // Fields sit sunken into the cards that hold them.
-    visuals.extreme_bg_color = p.bg;
-    visuals.faint_bg_color = p.raised;
-    visuals.hyperlink_color = p.primary;
-    visuals.error_fg_color = p.danger;
-    visuals.warn_fg_color = p.warning;
-    visuals.selection.bg_fill = p.primary.gamma_multiply(0.3);
-    visuals.selection.stroke = Stroke::new(1.5, p.primary);
-    let widgets = &mut visuals.widgets;
-    for (state, fill, stroke) in [
-        (&mut widgets.noninteractive, p.surface, p.border),
-        (&mut widgets.inactive, p.raised, p.border_strong),
-        (&mut widgets.hovered, p.hover, p.secondary),
-        (&mut widgets.active, p.hover, p.primary),
-        (&mut widgets.open, p.hover, p.border_strong),
-    ] {
-        state.bg_fill = fill;
-        state.weak_bg_fill = fill;
-        state.bg_stroke = Stroke::new(1.0, stroke);
-        state.fg_stroke.color = p.text;
-        state.corner_radius = radius;
-        state.expansion = 0.0;
-    }
-    widgets.noninteractive.bg_stroke = Stroke::new(1.0, p.border);
-
-    let mut style = egui::Style {
-        visuals,
-        ..Default::default()
-    };
-    style.spacing.item_spacing = vec2(10.0, 8.0);
-    style.spacing.button_padding = vec2(14.0, 7.0);
-    style.spacing.interact_size.y = 34.0;
-    style.spacing.window_margin = Margin::same(24);
-    style.spacing.menu_margin = Margin::same(8);
-    style.spacing.combo_width = 160.0;
-    for (text_style, size) in [
-        (TextStyle::Small, 13.0),
-        (TextStyle::Body, 15.0),
-        (TextStyle::Button, 15.0),
-    ] {
-        style
-            .text_styles
-            .insert(text_style, FontId::proportional(size));
-    }
-    style
-        .text_styles
-        .insert(TextStyle::Heading, FontId::new(24.0, semibold_family()));
-    style
-        .text_styles
-        .insert(TextStyle::Monospace, FontId::monospace(13.5));
-    style
-}
-
-// ---- Widgets ---------------------------------------------------------------
-
+/// Semantic status tone used across badges, banners, dots and tags.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tone {
     Success,
@@ -266,148 +71,758 @@ pub enum Tone {
     Neutral,
 }
 
-impl Tone {
-    fn colors(self, p: &Palette) -> (Color32, Color32) {
-        match self {
-            Self::Success => (p.success, p.success_bg),
-            Self::Warning => (p.warning, p.warning_bg),
-            Self::Danger => (p.danger, p.danger_bg),
-            Self::Info => (p.info, p.info_bg),
-            Self::Neutral => (p.muted, p.raised),
+/// Resolved foreground, soft background and border color for a [`Tone`].
+#[derive(Clone, Copy, Debug)]
+pub struct ToneColors {
+    pub fg: Hsla,
+    pub bg: Hsla,
+    pub border: Hsla,
+}
+
+/// Elevated surfaces and borders tuned for crisp Dark & Light contrast.
+#[derive(Clone, Copy, Debug)]
+pub struct SurfacePalette {
+    pub canvas: Hsla,
+    pub surface: Hsla,
+    pub elevated: Hsla,
+    pub hover: Hsla,
+    pub border: Hsla,
+    pub border_strong: Hsla,
+    pub text: Hsla,
+    pub secondary: Hsla,
+    pub muted: Hsla,
+    pub accent: Hsla,
+    pub accent_soft: Hsla,
+    pub accent_text: Hsla,
+    pub sidebar: Hsla,
+    pub running: Hsla,
+}
+
+fn hex_color(hex: u32) -> Hsla {
+    rgb(hex).into()
+}
+
+fn hex_alpha(hex: u32, alpha: f32) -> Hsla {
+    let mut color: Hsla = rgb(hex).into();
+    color.a = alpha;
+    color
+}
+
+pub fn surfaces(cx: &App) -> SurfacePalette {
+    if cx.theme().is_dark() {
+        SurfacePalette {
+            canvas: hex_color(0x0D0E11),
+            surface: hex_color(0x14161B),
+            elevated: hex_color(0x1B1E25),
+            hover: hex_color(0x232732),
+            border: hex_alpha(0xFFFFFF, 0.08),
+            border_strong: hex_alpha(0xFFFFFF, 0.15),
+            text: hex_color(0xEDEDEF),
+            secondary: hex_color(0xA1A4AE),
+            muted: hex_color(0x707482),
+            accent: hex_color(0x6E8BFF),
+            accent_soft: hex_alpha(0x6E8BFF, 0.14),
+            accent_text: hex_color(0x0A0E1B),
+            sidebar: hex_color(0x101216),
+            running: hex_color(0x818CF8),
+        }
+    } else {
+        SurfacePalette {
+            canvas: hex_color(0xF6F7F9),
+            surface: hex_color(0xFFFFFF),
+            elevated: hex_color(0xF1F2F6),
+            hover: hex_color(0xE8EAF0),
+            border: hex_alpha(0x14151A, 0.09),
+            border_strong: hex_alpha(0x14151A, 0.18),
+            text: hex_color(0x14151A),
+            secondary: hex_color(0x4E5260),
+            muted: hex_color(0x737887),
+            accent: hex_color(0x3B5CE5),
+            accent_soft: hex_alpha(0x3B5CE5, 0.10),
+            accent_text: hex_color(0xFFFFFF),
+            sidebar: hex_color(0xEFEFF3),
+            running: hex_color(0x4F46E5),
         }
     }
 }
 
-/// A status: an 8px dot in the tone's color, then the label in the secondary color.
-pub fn badge(ui: &mut egui::Ui, tone: Tone, text: &str) {
-    let p = palette(ui);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        let (rect, _) = ui.allocate_exact_size(vec2(8.0, 8.0), egui::Sense::hover());
-        ui.painter()
-            .circle_filled(rect.center(), 4.0, tone.colors(&p).0);
-        ui.label(RichText::new(text).color(p.secondary));
+pub fn tone_colors(tone: Tone, cx: &App) -> ToneColors {
+    if cx.theme().is_dark() {
+        match tone {
+            Tone::Success => ToneColors {
+                fg: hex_color(0x34D399),
+                bg: hex_alpha(0x10B981, 0.14),
+                border: hex_alpha(0x34D399, 0.30),
+            },
+            Tone::Warning => ToneColors {
+                fg: hex_color(0xF5B041),
+                bg: hex_alpha(0xF59E0B, 0.14),
+                border: hex_alpha(0xF5B041, 0.32),
+            },
+            Tone::Danger => ToneColors {
+                fg: hex_color(0xF87171),
+                bg: hex_alpha(0xEF4444, 0.14),
+                border: hex_alpha(0xF87171, 0.32),
+            },
+            Tone::Info => ToneColors {
+                fg: hex_color(0x60A5FA),
+                bg: hex_alpha(0x3B82F6, 0.15),
+                border: hex_alpha(0x60A5FA, 0.32),
+            },
+            Tone::Neutral => ToneColors {
+                fg: hex_color(0xA1A4AE),
+                bg: hex_alpha(0xFFFFFF, 0.06),
+                border: hex_alpha(0xFFFFFF, 0.10),
+            },
+        }
+    } else {
+        match tone {
+            Tone::Success => ToneColors {
+                fg: hex_color(0x157347),
+                bg: hex_color(0xE8F7EF),
+                border: hex_alpha(0x157347, 0.25),
+            },
+            Tone::Warning => ToneColors {
+                fg: hex_color(0x9A5B00),
+                bg: hex_color(0xFEF4E0),
+                border: hex_alpha(0x9A5B00, 0.28),
+            },
+            Tone::Danger => ToneColors {
+                fg: hex_color(0xC02A24),
+                bg: hex_color(0xFCECEC),
+                border: hex_alpha(0xC02A24, 0.28),
+            },
+            Tone::Info => ToneColors {
+                fg: hex_color(0x1D5FB8),
+                bg: hex_color(0xEAF2FD),
+                border: hex_alpha(0x1D5FB8, 0.26),
+            },
+            Tone::Neutral => ToneColors {
+                fg: hex_color(0x525663),
+                bg: hex_color(0xECEEF3),
+                border: hex_alpha(0x14151A, 0.10),
+            },
+        }
+    }
+}
+
+fn c(value: &'static str) -> Option<SharedString> {
+    Some(SharedString::from(value))
+}
+
+fn dark_theme_config() -> ThemeConfig {
+    let mut colors = ThemeConfigColors::default();
+    colors.background = c("#0D0E11");
+    colors.foreground = c("#EDEDEF");
+    colors.border = c("#252831");
+    colors.input = c("#181B22");
+    colors.ring = c("#6E8BFF");
+    colors.caret = c("#6E8BFF");
+    colors.selection = c("#6E8BFF3D");
+    colors.primary = c("#6E8BFF");
+    colors.primary_hover = c("#829CFF");
+    colors.primary_active = c("#5B78F0");
+    colors.primary_foreground = c("#0A0E1B");
+    colors.secondary = c("#1B1E25");
+    colors.secondary_hover = c("#232732");
+    colors.secondary_active = c("#2A2F3D");
+    colors.secondary_foreground = c("#EDEDEF");
+    colors.accent = c("#232732");
+    colors.accent_foreground = c("#EDEDEF");
+    colors.muted = c("#181B22");
+    colors.muted_foreground = c("#8C909E");
+    colors.popover = c("#16181F");
+    colors.popover_foreground = c("#EDEDEF");
+    colors.group_box = c("#14161B");
+    colors.group_box_foreground = c("#EDEDEF");
+    colors.group_box_title_foreground = c("#EDEDEF");
+    colors.sidebar = c("#101216");
+    colors.sidebar_foreground = c("#D8DAE2");
+    colors.sidebar_border = c("#22252E");
+    colors.sidebar_accent = c("#1D202A");
+    colors.sidebar_accent_foreground = c("#EDEDEF");
+    colors.sidebar_primary = c("#6E8BFF");
+    colors.sidebar_primary_foreground = c("#0A0E1B");
+    colors.title_bar = c("#101216");
+    colors.title_bar_border = c("#22252E");
+    colors.status_bar = c("#101216");
+    colors.status_bar_border = c("#22252E");
+    colors.list = c("#14161B");
+    colors.list_even = c("#171A21");
+    colors.list_head = c("#181B22");
+    colors.list_hover = c("#1E222B");
+    colors.list_active = c("#6E8BFF24");
+    colors.list_active_border = c("#6E8BFF");
+    colors.list_highlight_foreground = c("#8FA8FF");
+    colors.table = c("#14161B");
+    colors.table_even = c("#171A21");
+    colors.table_head = c("#181B22");
+    colors.table_head_foreground = c("#9A9CA5");
+    colors.table_hover = c("#1E222B");
+    colors.table_active = c("#6E8BFF22");
+    colors.table_active_border = c("#6E8BFF");
+    colors.table_row_border = c("#22252E");
+    colors.tab_bar = c("#14161B");
+    colors.tab_bar_segmented = c("#181B22");
+    colors.tab = c("#14161B");
+    colors.tab_foreground = c("#9A9CA5");
+    colors.tab_active = c("#232732");
+    colors.tab_active_foreground = c("#EDEDEF");
+    colors.button = c("#1B1E25");
+    colors.button_hover = c("#242834");
+    colors.button_active = c("#2B3040");
+    colors.button_foreground = c("#EDEDEF");
+    colors.button_primary = c("#6E8BFF");
+    colors.button_primary_hover = c("#829CFF");
+    colors.button_primary_active = c("#5B78F0");
+    colors.button_primary_foreground = c("#0A0E1B");
+    colors.button_secondary = c("#1B1E25");
+    colors.button_secondary_hover = c("#242834");
+    colors.button_secondary_active = c("#2B3040");
+    colors.button_secondary_foreground = c("#EDEDEF");
+    colors.button_danger = c("#E5484D");
+    colors.button_danger_hover = c("#F15C61");
+    colors.button_danger_active = c("#CE383D");
+    colors.button_danger_foreground = c("#FFFFFF");
+    colors.danger = c("#F87171");
+    colors.danger_hover = c("#FCA5A5");
+    colors.danger_active = c("#EF4444");
+    colors.danger_foreground = c("#FFFFFF");
+    colors.success = c("#34D399");
+    colors.success_hover = c("#6EE7B7");
+    colors.success_active = c("#10B981");
+    colors.success_foreground = c("#062016");
+    colors.warning = c("#F5B041");
+    colors.warning_hover = c("#F8C46B");
+    colors.warning_active = c("#D99426");
+    colors.warning_foreground = c("#1F1404");
+    colors.info = c("#60A5FA");
+    colors.info_hover = c("#93C5FD");
+    colors.info_active = c("#3B82F6");
+    colors.info_foreground = c("#071529");
+    colors.switch = c("#2B303D");
+    colors.switch_thumb = c("#EDEDEF");
+    colors.progress_bar = c("#6E8BFF");
+    colors.drag_border = c("#6E8BFF");
+    colors.drop_target = c("#6E8BFF22");
+    colors.link = c("#8AA4FF");
+    colors.link_hover = c("#A5B9FF");
+    colors.link_active = c("#6E8BFF");
+    colors.scrollbar = c("#0D0E1100");
+    colors.scrollbar_thumb = c("#FFFFFF22");
+    colors.scrollbar_thumb_hover = c("#FFFFFF3D");
+    colors.overlay = c("#0000008A");
+    colors.window_border = c("#252831");
+
+    let mut cfg = ThemeConfig::default();
+    cfg.name = SharedString::from("SAIO Dark");
+    cfg.mode = ThemeMode::Dark;
+    cfg.font_size = Some(14.0);
+    cfg.mono_font_size = Some(12.5);
+    cfg.radius = Some(WIDGET_RADIUS as usize);
+    cfg.radius_lg = Some(CARD_RADIUS as usize);
+    cfg.shadow = Some(true);
+    cfg.colors = colors;
+    cfg
+}
+
+fn light_theme_config() -> ThemeConfig {
+    let mut colors = ThemeConfigColors::default();
+    colors.background = c("#F6F7F9");
+    colors.foreground = c("#14151A");
+    colors.border = c("#E2E4EB");
+    colors.input = c("#FFFFFF");
+    colors.ring = c("#3B5CE5");
+    colors.caret = c("#3B5CE5");
+    colors.selection = c("#3B5CE52B");
+    colors.primary = c("#3B5CE5");
+    colors.primary_hover = c("#2E4ED4");
+    colors.primary_active = c("#2542BE");
+    colors.primary_foreground = c("#FFFFFF");
+    colors.secondary = c("#EFF1F5");
+    colors.secondary_hover = c("#E5E8F0");
+    colors.secondary_active = c("#DCDFE9");
+    colors.secondary_foreground = c("#14151A");
+    colors.accent = c("#E8ECF8");
+    colors.accent_foreground = c("#14151A");
+    colors.muted = c("#EFEFF4");
+    colors.muted_foreground = c("#666B7A");
+    colors.popover = c("#FFFFFF");
+    colors.popover_foreground = c("#14151A");
+    colors.group_box = c("#FFFFFF");
+    colors.group_box_foreground = c("#14151A");
+    colors.group_box_title_foreground = c("#14151A");
+    colors.sidebar = c("#EFEFF3");
+    colors.sidebar_foreground = c("#262933");
+    colors.sidebar_border = c("#E1E3EA");
+    colors.sidebar_accent = c("#E4E6EE");
+    colors.sidebar_accent_foreground = c("#14151A");
+    colors.sidebar_primary = c("#3B5CE5");
+    colors.sidebar_primary_foreground = c("#FFFFFF");
+    colors.title_bar = c("#EFEFF3");
+    colors.title_bar_border = c("#E1E3EA");
+    colors.status_bar = c("#EFEFF3");
+    colors.status_bar_border = c("#E1E3EA");
+    colors.list = c("#FFFFFF");
+    colors.list_even = c("#F9FAFC");
+    colors.list_head = c("#F2F3F7");
+    colors.list_hover = c("#F0F2F7");
+    colors.list_active = c("#3B5CE51A");
+    colors.list_active_border = c("#3B5CE5");
+    colors.list_highlight_foreground = c("#2E4ED4");
+    colors.table = c("#FFFFFF");
+    colors.table_even = c("#F9FAFC");
+    colors.table_head = c("#F2F3F7");
+    colors.table_head_foreground = c("#565B69");
+    colors.table_hover = c("#F0F2F7");
+    colors.table_active = c("#3B5CE51A");
+    colors.table_active_border = c("#3B5CE5");
+    colors.table_row_border = c("#E8EAF0");
+    colors.tab_bar = c("#F2F3F7");
+    colors.tab_bar_segmented = c("#EAEBF0");
+    colors.tab = c("#F2F3F7");
+    colors.tab_foreground = c("#565B69");
+    colors.tab_active = c("#FFFFFF");
+    colors.tab_active_foreground = c("#14151A");
+    colors.button = c("#FFFFFF");
+    colors.button_hover = c("#F1F2F6");
+    colors.button_active = c("#E6E8EF");
+    colors.button_foreground = c("#14151A");
+    colors.button_primary = c("#3B5CE5");
+    colors.button_primary_hover = c("#2E4ED4");
+    colors.button_primary_active = c("#2542BE");
+    colors.button_primary_foreground = c("#FFFFFF");
+    colors.button_secondary = c("#F1F2F6");
+    colors.button_secondary_hover = c("#E6E8EF");
+    colors.button_secondary_active = c("#DCDEE8");
+    colors.button_secondary_foreground = c("#14151A");
+    colors.button_danger = c("#C92A2A");
+    colors.button_danger_hover = c("#B02121");
+    colors.button_danger_active = c("#981B1B");
+    colors.button_danger_foreground = c("#FFFFFF");
+    colors.danger = c("#C02A24");
+    colors.danger_hover = c("#A5221D");
+    colors.danger_active = c("#8B1C18");
+    colors.danger_foreground = c("#FFFFFF");
+    colors.success = c("#157347");
+    colors.success_hover = c("#115E3A");
+    colors.success_active = c("#0D4A2E");
+    colors.success_foreground = c("#FFFFFF");
+    colors.warning = c("#9A5B00");
+    colors.warning_hover = c("#804B00");
+    colors.warning_active = c("#663C00");
+    colors.warning_foreground = c("#FFFFFF");
+    colors.info = c("#1D5FB8");
+    colors.info_hover = c("#174D96");
+    colors.info_active = c("#123D78");
+    colors.info_foreground = c("#FFFFFF");
+    colors.switch = c("#C9CDD8");
+    colors.switch_thumb = c("#FFFFFF");
+    colors.progress_bar = c("#3B5CE5");
+    colors.drag_border = c("#3B5CE5");
+    colors.drop_target = c("#3B5CE51A");
+    colors.link = c("#3B5CE5");
+    colors.link_hover = c("#2E4ED4");
+    colors.link_active = c("#2542BE");
+    colors.scrollbar = c("#F6F7F900");
+    colors.scrollbar_thumb = c("#14151A22");
+    colors.scrollbar_thumb_hover = c("#14151A3E");
+    colors.overlay = c("#0B0D1454");
+    colors.window_border = c("#D8DBE4");
+
+    let mut cfg = ThemeConfig::default();
+    cfg.name = SharedString::from("SAIO Light");
+    cfg.mode = ThemeMode::Light;
+    cfg.font_size = Some(14.0);
+    cfg.mono_font_size = Some(12.5);
+    cfg.radius = Some(WIDGET_RADIUS as usize);
+    cfg.radius_lg = Some(CARD_RADIUS as usize);
+    cfg.shadow = Some(true);
+    cfg.colors = colors;
+    cfg
+}
+
+/// Installs SAIO's custom light and dark theme configs and applies `preference`.
+pub fn install(preference: ThemePreference, cx: &mut App) {
+    let dark = Rc::new(dark_theme_config());
+    let light = Rc::new(light_theme_config());
+    Theme::update(cx, |theme| {
+        theme.dark_theme = dark;
+        theme.light_theme = light;
     });
+    apply(preference, None, cx);
 }
 
-/// An inline message: validation errors, empty-state hints and results.
-pub fn notice(ui: &mut egui::Ui, tone: Tone, text: &str) {
-    let (color, fill) = tone.colors(&palette(ui));
-    egui::Frame::new()
-        .fill(fill)
-        .stroke(Stroke::new(1.0, color.gamma_multiply(0.4)))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::symmetric(14, 10))
-        .show(ui, |ui| {
-            ui.label(RichText::new(text).color(color));
-        });
+/// Switches the active GPUI Component theme to match `preference`.
+pub fn apply(preference: ThemePreference, window: Option<&mut Window>, cx: &mut App) {
+    match preference {
+        ThemePreference::System => Theme::sync_system_appearance(window, cx),
+        ThemePreference::Light => Theme::change(ThemeMode::Light, window, cx),
+        ThemePreference::Dark => Theme::change(ThemeMode::Dark, window, cx),
+    }
+    Theme::update(cx, |theme| {
+        theme.font_size = px(14.0);
+        theme.mono_font_size = px(12.5);
+        theme.radius = px(WIDGET_RADIUS);
+        theme.radius_lg = px(CARD_RADIUS);
+    });
+    Theme::sync_base(cx);
 }
 
-pub fn card(ui: &egui::Ui) -> egui::Frame {
-    let p = palette(ui);
-    egui::Frame::new()
-        .fill(p.surface)
-        .stroke(Stroke::new(1.0, p.border))
-        .corner_radius(CornerRadius::same(CARD_RADIUS))
-        .inner_margin(Margin::same(18))
+// ---- Shared Building Blocks ------------------------------------------------
+
+/// An 8px semantic status dot.
+pub fn status_dot(tone: Tone, cx: &App) -> Div {
+    let fg = tone_colors(tone, cx).fg;
+    div().size(px(8.0)).rounded_full().bg(fg).flex_shrink_0()
 }
 
-/// A page title.
-pub fn heading(ui: &mut egui::Ui, text: &str) {
-    ui.label(RichText::new(text).heading());
+/// A compact status pill: semantic dot + crisp label.
+pub fn badge(tone: Tone, text: impl Into<SharedString>, cx: &App) -> Div {
+    let colors = tone_colors(tone, cx);
+    h_flex()
+        .items_center()
+        .gap(px(6.0))
+        .px(px(8.0))
+        .py(px(3.0))
+        .rounded_full()
+        .bg(colors.bg)
+        .border_1()
+        .border_color(colors.border)
+        .child(
+            div()
+                .size(px(6.0))
+                .rounded_full()
+                .bg(colors.fg)
+                .flex_shrink_0(),
+        )
+        .child(
+            div()
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(colors.fg)
+                .child(text.into()),
+        )
 }
 
-/// Secondary text for hints, paths and metadata.
-pub fn muted(ui: &egui::Ui, text: impl Into<String>) -> RichText {
-    RichText::new(text).color(palette(ui).muted)
+/// An inline tonal callout for validation issues, warnings and status hints.
+pub fn notice(tone: Tone, text: impl Into<SharedString>, cx: &App) -> Div {
+    let colors = tone_colors(tone, cx);
+    let icon = match tone {
+        Tone::Success => icon::CHECK_CIRCLE,
+        Tone::Warning => icon::WARNING,
+        Tone::Danger => icon::ERROR,
+        Tone::Info | Tone::Neutral => icon::INFO,
+    };
+    h_flex()
+        .w_full()
+        .items_start()
+        .gap(px(10.0))
+        .px(px(12.0))
+        .py(px(10.0))
+        .rounded(px(8.0))
+        .bg(colors.bg)
+        .border_1()
+        .border_color(colors.border)
+        .child(
+            Icon::new(icon)
+                .small()
+                .text_color(colors.fg)
+                .mt(px(2.0))
+                .flex_shrink_0(),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_sm()
+                .text_color(colors.fg)
+                .child(text.into()),
+        )
 }
 
-pub fn labeled(icon: &str, text: &str) -> String {
-    format!("{icon}  {text}")
+/// Base elevated card surface with hairline border.
+pub fn card(cx: &App) -> Div {
+    let s = surfaces(cx);
+    v_flex()
+        .rounded(px(CARD_RADIUS))
+        .bg(s.surface)
+        .border_1()
+        .border_color(s.border)
+        .p(px(18.0))
 }
 
-pub fn primary_button(ui: &egui::Ui, text: impl Into<String>) -> egui::Button<'static> {
-    let p = palette(ui);
-    egui::Button::new(RichText::new(text).color(p.primary_text))
-        .fill(p.primary)
-        .stroke(Stroke::NONE)
-}
-
-pub fn danger_button(ui: &egui::Ui, text: impl Into<String>) -> egui::Button<'static> {
-    let p = palette(ui);
-    egui::Button::new(RichText::new(text).color(p.danger))
-        .fill(p.danger_bg)
-        .stroke(Stroke::new(1.0, p.danger.gamma_multiply(0.4)))
-}
-
-/// The default button: a quiet fill and a border, for the action next to a primary one.
-pub fn secondary_button(text: impl Into<String>) -> egui::Button<'static> {
-    egui::Button::new(text.into())
-}
-
-/// A button with no frame until it is hovered: Back, Dismiss and the like.
-pub fn ghost_button(text: impl Into<String>) -> egui::Button<'static> {
-    egui::Button::new(text.into()).frame_when_inactive(false)
-}
-
-/// A square, frameless icon button whose tooltip doubles as its accessible name.
-pub fn icon_button(ui: &mut egui::Ui, icon: &str, label: &str, enabled: bool) -> egui::Response {
-    let response = ui.add_enabled(
-        enabled,
-        egui::Button::new(RichText::new(icon).size(17.0))
-            .frame_when_inactive(false)
-            .min_size(vec2(32.0, 32.0)),
-    );
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
-    response.on_hover_text(label).on_disabled_hover_text(label)
-}
-
-// ---- Layout ----------------------------------------------------------------
-
-/// A page: a title (with an optional subtitle) and `actions` on its right, then `body`,
-/// in a scrolling column, centered in the window and at most `width` wide (a `width` of
-/// infinity fills it).
-pub fn page<R>(
-    ui: &mut egui::Ui,
-    width: f32,
-    title: &str,
-    subtitle: Option<&str>,
-    actions: impl FnOnce(&mut egui::Ui),
-    body: impl FnOnce(&mut egui::Ui) -> R,
-) -> R {
-    egui::ScrollArea::vertical()
-        .auto_shrink(false)
-        .show(ui, |ui| {
-            let column = ui.available_width().min(width);
-            let side = (ui.available_width() - column) / 2.0;
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = 0.0;
-                ui.add_space(side);
-                ui.vertical(|ui| {
-                    ui.set_width(column);
-                    ui.spacing_mut().item_spacing.x = 10.0;
-                    ui.horizontal(|ui| {
-                        ui.vertical(|ui| {
-                            heading(ui, title);
-                            if let Some(subtitle) = subtitle {
-                                ui.scope(|ui| {
-                                    ui.set_max_width(TEXT_WIDTH);
-                                    ui.label(muted(ui, subtitle));
-                                });
-                            }
-                        });
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), actions);
-                    });
-                    ui.add_space(SECTION_GAP);
-                    let shown = body(ui);
-                    ui.add_space(SECTION_GAP);
-                    shown
-                })
-                .inner
-            })
-            .inner
+/// A titled section card across the width of its parent with an optional muted hint.
+pub fn section(
+    title: impl Into<SharedString>,
+    hint: Option<SharedString>,
+    body: impl IntoElement,
+    cx: &App,
+) -> Div {
+    let s = surfaces(cx);
+    let title: SharedString = title.into();
+    let has_header = !title.is_empty() || hint.is_some();
+    card(cx)
+        .w_full()
+        .gap(px(12.0))
+        .when(has_header, |this| {
+            this.child(
+                v_flex()
+                    .gap(px(4.0))
+                    .when(!title.is_empty(), |col| {
+                        col.child(
+                            div()
+                                .text_size(px(15.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(s.text)
+                                .child(title),
+                        )
+                    })
+                    .when_some(hint, |col, hint| {
+                        col.child(
+                            div()
+                                .max_w(px(TEXT_WIDTH))
+                                .text_xs()
+                                .text_color(s.muted)
+                                .child(hint),
+                        )
+                    }),
+            )
         })
-        .inner
+        .child(body)
+}
+
+/// A standard scrolling page with a crisp title/subtitle/actions header and vertical spacing.
+pub fn page(
+    title: impl Into<SharedString>,
+    subtitle: Option<SharedString>,
+    actions: Option<AnyElement>,
+    body: impl IntoElement,
+    cx: &App,
+) -> AnyElement {
+    let s = surfaces(cx);
+    v_flex()
+        .size_full()
+        .overflow_y_scrollbar()
+        .px(px(28.0))
+        .py(px(22.0))
+        .gap(px(SECTION_GAP))
+        .child(
+            h_flex()
+                .w_full()
+                .items_start()
+                .justify_between()
+                .gap(px(16.0))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(4.0))
+                        .child(
+                            div()
+                                .text_size(px(21.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(s.text)
+                                .child(title.into()),
+                        )
+                        .when_some(subtitle, |col, sub| {
+                            col.child(
+                                div()
+                                    .max_w(px(TEXT_WIDTH))
+                                    .text_sm()
+                                    .text_color(s.muted)
+                                    .child(sub),
+                            )
+                        }),
+                )
+                .when_some(actions, |row, actions| {
+                    row.child(
+                        h_flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .flex_shrink_0()
+                            .child(actions),
+                    )
+                }),
+        )
+        .child(body)
+        .child(div().h(px(8.0)))
+        .into_any_element()
+}
+
+/// A small semibold subheading inside a card or drawer.
+pub fn subheading(text: impl Into<SharedString>, cx: &App) -> Div {
+    let s = surfaces(cx);
+    div()
+        .text_size(px(13.5))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(s.text)
+        .child(text.into())
+}
+
+/// Centered empty-state block with icon well, title, description and optional CTA.
+pub fn empty_state(
+    icon: IconName,
+    title: impl Into<SharedString>,
+    body: impl Into<SharedString>,
+    cta: Option<AnyElement>,
+    cx: &App,
+) -> Div {
+    let s = surfaces(cx);
+    v_flex()
+        .w_full()
+        .items_center()
+        .justify_center()
+        .py(px(48.0))
+        .px(px(24.0))
+        .child(
+            v_flex()
+                .max_w(px(420.0))
+                .items_center()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .size(px(44.0))
+                        .rounded(px(12.0))
+                        .bg(s.elevated)
+                        .border_1()
+                        .border_color(s.border)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(Icon::new(icon).size(px(22.0)).text_color(s.muted)),
+                )
+                .child(
+                    div()
+                        .text_size(px(16.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(s.text)
+                        .text_center()
+                        .child(title.into()),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(s.muted)
+                        .text_center()
+                        .child(body.into()),
+                )
+                .when_some(cta, |col, button| {
+                    col.child(div().pt(px(6.0)).child(button))
+                }),
+        )
+}
+
+/// Label and value pairs in an aligned two-column layout.
+pub fn kv_grid(rows: &[(&str, String)], cx: &App) -> Div {
+    let s = surfaces(cx);
+    v_flex()
+        .w_full()
+        .gap(px(8.0))
+        .children(rows.iter().map(|(key, value)| {
+            h_flex()
+                .w_full()
+                .items_start()
+                .gap(px(16.0))
+                .child(
+                    div()
+                        .w(px(150.0))
+                        .flex_shrink_0()
+                        .text_sm()
+                        .text_color(s.muted)
+                        .child((*key).to_owned()),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_sm()
+                        .text_color(s.text)
+                        .child(value.clone()),
+                )
+        }))
+}
+
+/// A compact neutral tag pill.
+pub fn chip(text: impl Into<SharedString>, cx: &App) -> Div {
+    let s = surfaces(cx);
+    div()
+        .px(px(8.0))
+        .py(px(2.0))
+        .rounded_full()
+        .bg(s.elevated)
+        .border_1()
+        .border_color(s.border)
+        .text_xs()
+        .text_color(s.secondary)
+        .child(text.into())
+}
+
+/// A monospace pill for branch names, paths, SHAs, step IDs and versions.
+pub fn mono_chip(text: impl Into<SharedString>, cx: &App) -> Div {
+    let s = surfaces(cx);
+    div()
+        .px(px(8.0))
+        .py(px(2.0))
+        .rounded(px(6.0))
+        .bg(s.elevated)
+        .border_1()
+        .border_color(s.border)
+        .font_family(cx.theme().mono_font_family.clone())
+        .text_size(px(12.0))
+        .text_color(s.secondary)
+        .child(text.into())
+}
+
+/// A compact semantic tag pill without a dot.
+pub fn tone_chip(tone: Tone, text: impl Into<SharedString>, cx: &App) -> Div {
+    let colors = tone_colors(tone, cx);
+    div()
+        .px(px(8.0))
+        .py(px(2.0))
+        .rounded_full()
+        .bg(colors.bg)
+        .border_1()
+        .border_color(colors.border)
+        .text_xs()
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(colors.fg)
+        .child(text.into())
+}
+
+/// Save and Revert buttons with an unsaved warning pill.
+pub fn save_bar(
+    id_prefix: &'static str,
+    dirty: bool,
+    can_save: bool,
+    labels: (&str, &str, &str),
+    on_save: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_revert: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> Div {
+    let (save, revert, unsaved) = labels;
+    h_flex()
+        .items_center()
+        .gap(px(8.0))
+        .child(
+            Button::new((id_prefix, 1usize))
+                .secondary()
+                .small()
+                .label(revert.to_owned())
+                .disabled(!dirty)
+                .on_click(on_revert),
+        )
+        .child(
+            Button::new((id_prefix, 0usize))
+                .primary()
+                .small()
+                .label(save.to_owned())
+                .disabled(!can_save)
+                .on_click(on_save),
+        )
+        .when(dirty, |row| {
+            row.child(badge(Tone::Warning, unsaved.to_owned(), cx))
+        })
 }
 
 /// How many cards of at least `min_card` width, `gap` apart, fit in `width`. Never below one.
@@ -415,321 +830,10 @@ pub fn grid_columns(width: f32, min_card: f32, gap: f32) -> usize {
     (((width + gap) / (min_card + gap)).floor() as usize).max(1)
 }
 
-/// `items` as rows of equal-width cards, as many per row as fit at `min_card` wide.
-pub fn card_grid<'a, T>(
-    ui: &mut egui::Ui,
-    min_card: f32,
-    items: &'a [T],
-    mut add: impl FnMut(&mut egui::Ui, &'a T),
-) {
-    let n = grid_columns(ui.available_width(), min_card, ui.spacing().item_spacing.x);
-    for row in items.chunks(n) {
-        ui.columns(n, |columns| {
-            for (column, item) in columns.iter_mut().zip(row) {
-                add(column, item);
-            }
-        });
-    }
-}
-
-/// Calls `body` with column 0 then column 1 side by side when the parent is at least
-/// `min_width` wide, else with the same `ui` twice so the two stack.
-pub fn split(ui: &mut egui::Ui, min_width: f32, mut body: impl FnMut(&mut egui::Ui, usize)) {
-    if ui.available_width() >= min_width {
-        ui.columns(2, |columns| {
-            for (i, column) in columns.iter_mut().enumerate() {
-                body(column, i);
-            }
-        });
-    } else {
-        body(ui, 0);
-        body(ui, 1);
-    }
-}
-
-/// A titled card across the width of its parent, with an optional hint under the title.
-pub fn section<R>(
-    ui: &mut egui::Ui,
-    title: &str,
-    hint: Option<&str>,
-    body: impl FnOnce(&mut egui::Ui) -> R,
-) -> R {
-    let shown = card(ui)
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            if !title.is_empty() {
-                ui.label(semibold(title, 17.0));
-            }
-            if let Some(hint) = hint {
-                ui.scope(|ui| {
-                    ui.set_max_width(TEXT_WIDTH);
-                    ui.label(muted(ui, hint).small());
-                });
-            }
-            if !title.is_empty() || hint.is_some() {
-                ui.add_space(4.0);
-            }
-            body(ui)
-        })
-        .inner;
-    ui.add_space(SECTION_GAP - ui.spacing().item_spacing.y);
-    shown
-}
-
-/// The footer of a dialog: a rule, then the actions on the right. They are laid out right to
-/// left, so add the primary action first and the cancel last, and they read Cancel, Primary.
-pub fn dialog_actions<R>(ui: &mut egui::Ui, actions: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    ui.add_space(8.0);
-    ui.separator();
-    ui.add_space(4.0);
-    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), actions)
-        .inner
-}
-
-/// A small heading inside a card or dialog, for a group of fields.
-pub fn subheading(ui: &mut egui::Ui, text: &str) {
-    ui.add_space(4.0);
-    ui.label(semibold(text, 15.0));
-}
-
-/// Nothing to show yet: an icon, a title and a line saying what to do, centered.
-pub fn empty_state(ui: &mut egui::Ui, icon: &str, title: &str, body: &str) {
-    let p = palette(ui);
-    ui.vertical_centered(|ui| {
-        ui.set_max_width(420.0);
-        ui.add_space(24.0);
-        ui.label(RichText::new(icon).size(32.0).color(p.muted));
-        ui.add_space(4.0);
-        ui.label(semibold(title, 17.0));
-        ui.label(muted(ui, body));
-        ui.add_space(24.0);
-    });
-}
-
-/// A card that can be clicked. `add` draws what it holds, which must not be interactive
-/// itself, because the card claims the clicks. The card fills when hovered and gets the
-/// primary stroke when `selected`.
-pub fn selectable_card<R>(
-    ui: &mut egui::Ui,
-    id: egui::Id,
-    selected: bool,
-    sense: egui::Sense,
-    add: impl FnOnce(&mut egui::Ui) -> R,
-) -> (R, egui::Response) {
-    let p = palette(ui);
-    let mut prepared = card(ui).begin(ui);
-    prepared
-        .content_ui
-        .set_width(prepared.content_ui.available_width());
-    let shown = add(&mut prepared.content_ui);
-    let rect = prepared.allocate_space(ui).rect;
-    let response = ui
-        .interact(rect, id, sense)
-        .on_hover_cursor(egui::CursorIcon::PointingHand);
-    if response.hovered() {
-        prepared.frame = prepared.frame.fill(p.raised);
-    }
-    if selected {
-        prepared.frame = prepared.frame.stroke(Stroke::new(1.5, p.primary));
-    }
-    prepared.paint(ui);
-    (shown, response)
-}
-
-/// Label and value pairs in two aligned columns.
-pub fn kv_grid(ui: &mut egui::Ui, id: &str, rows: &[(&str, String)]) {
-    let color = palette(ui).muted;
-    egui::Grid::new(id)
-        .num_columns(2)
-        .spacing([24.0, 8.0])
-        .show(ui, |ui| {
-            for (key, value) in rows {
-                ui.label(RichText::new(*key).color(color));
-                ui.label(value);
-                ui.end_row();
-            }
-        });
-}
-
-/// A small pill for a label or a tag.
-pub fn chip(ui: &mut egui::Ui, text: &str) {
-    let p = palette(ui);
-    egui::Frame::new()
-        .fill(p.raised)
-        .corner_radius(CornerRadius::same(255))
-        .inner_margin(Margin::symmetric(10, 3))
-        .show(ui, |ui| {
-            ui.label(RichText::new(text).small().color(p.secondary));
-        });
-}
-
-/// A pill toggle with its label after it. The label is its accessible name.
-pub fn switch(ui: &mut egui::Ui, label: &str, on: &mut bool) -> egui::Response {
-    let p = palette(ui);
-    let size = vec2(38.0, 22.0);
-    let mut response = ui
-        .horizontal(|ui| {
-            let (rect, mut response) = ui.allocate_exact_size(size, egui::Sense::click());
-            if response.clicked() {
-                *on = !*on;
-                response.mark_changed();
-            }
-            let t = ui.ctx().animate_bool_responsive(response.id, *on);
-            let radius = rect.height() / 2.0;
-            let track = if *on { p.primary } else { p.border_strong };
-            ui.painter()
-                .rect_filled(rect, CornerRadius::same(radius as u8), track);
-            let x = egui::lerp((rect.left() + radius)..=(rect.right() - radius), t);
-            ui.painter()
-                .circle_filled(egui::pos2(x, rect.center().y), radius - 3.0, p.surface);
-            if response.has_focus() {
-                ui.painter().rect_stroke(
-                    rect.expand(2.0),
-                    CornerRadius::same(radius as u8 + 2),
-                    Stroke::new(1.5, p.primary),
-                    egui::StrokeKind::Outside,
-                );
-            }
-            ui.label(label);
-            response
-        })
-        .inner;
-    response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-    let on = *on;
-    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Switch, true, on, label));
-    response
-}
-
-/// One item of the sidebar: an icon and a label across the width, filled when selected.
-/// `live` adds a dot after the label, for something running. `compact` is the icon rail: only
-/// the icon, centered, with the label as its tooltip and the dot at the icon's corner.
-pub fn nav_item(
-    ui: &mut egui::Ui,
-    icon: &str,
-    label: &str,
-    selected: bool,
-    live: bool,
-    compact: bool,
-) -> egui::Response {
-    let p = palette(ui);
-    let (rect, response) =
-        ui.allocate_exact_size(vec2(ui.available_width(), 38.0), egui::Sense::click());
-    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, selected, label));
-    let (fill, ink) = if selected {
-        (p.primary_soft, p.primary)
-    } else if response.hovered() {
-        (p.hover, p.text)
-    } else {
-        (Color32::TRANSPARENT, p.secondary)
-    };
-    ui.painter()
-        .rect_filled(rect, CornerRadius::same(WIDGET_RADIUS), fill);
-    let painter = ui.painter();
-    if compact {
-        let icon_at = painter.text(
-            rect.center(),
-            egui::Align2::CENTER_CENTER,
-            icon,
-            FontId::proportional(18.0),
-            ink,
-        );
-        if live {
-            painter.circle_filled(icon_at.right_top(), 4.0, p.success);
-        }
-        return response.on_hover_text(label);
-    }
-    painter.text(
-        rect.left_center() + vec2(12.0, 0.0),
-        egui::Align2::LEFT_CENTER,
-        icon,
-        FontId::proportional(18.0),
-        ink,
-    );
-    let font = if selected {
-        FontId::new(15.0, semibold_family())
-    } else {
-        FontId::proportional(15.0)
-    };
-    let text = painter.text(
-        rect.left_center() + vec2(40.0, 0.0),
-        egui::Align2::LEFT_CENTER,
-        label,
-        font,
-        ink,
-    );
-    if live {
-        painter.circle_filled(
-            egui::pos2(text.right() + 10.0, rect.center().y),
-            4.0,
-            p.success,
-        );
-    }
-    response
-}
-
-/// Save and Revert with the unsaved marker, in one row. Returns (saved, reverted).
-pub fn save_bar(
-    ui: &mut egui::Ui,
-    dirty: bool,
-    can_save: bool,
-    labels: (&str, &str, &str),
-) -> (bool, bool) {
-    let (save, revert, unsaved) = labels;
-    let (mut saved, mut reverted) = (false, false);
-    ui.horizontal(|ui| {
-        saved = ui.add_enabled(can_save, primary_button(ui, save)).clicked();
-        reverted = ui.add_enabled(dirty, secondary_button(revert)).clicked();
-        if dirty {
-            badge(ui, Tone::Warning, unsaved);
-        }
-    });
-    (saved, reverted)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_page_uses_the_whole_width() {
-        let ctx = egui::Context::default();
-        install(&ctx);
-        let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                vec2(1800.0, 900.0),
-            )),
-            ..Default::default()
-        };
-        let mut body = 0.0;
-        let long = "word ".repeat(200);
-        let mut output = ctx.run_ui(input, |ui| {
-            page(
-                ui,
-                PAGE_FORM,
-                "Title",
-                Some(&long),
-                |_| {},
-                |ui| {
-                    body = ui.available_width();
-                    section(ui, "Section", Some(&long), |_| {});
-                },
-            );
-        });
-        output.textures_delta.clear();
-        assert!(body > 1100.0, "the body is {body} wide");
-
-        // The subtitle and the section hint wrap at `TEXT_WIDTH`, whatever the window.
-        let mut widest = 0.0f32;
-        for clipped in &output.shapes {
-            if let egui::epaint::Shape::Text(text) = &clipped.shape {
-                widest = widest.max(text.galley.rect.width());
-            }
-        }
-        assert!(widest > TEXT_WIDTH - 120.0, "the prose is {widest} wide");
-        assert!(widest <= TEXT_WIDTH, "the prose is {widest} wide");
-    }
+    use core::prelude::v1::test;
 
     #[test]
     fn grid_columns_fit_whole_cards_and_never_drop_below_one() {
@@ -741,43 +845,19 @@ mod tests {
         assert_eq!(grid_columns(940.0, 300.0, 10.0), 3);
     }
 
-    #[test]
-    fn split_makes_two_columns_when_wide_and_stacks_when_narrow() {
-        let ctx = egui::Context::default();
-        install(&ctx);
-        let widths = |screen: f32| {
-            let input = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    vec2(screen, 600.0),
-                )),
-                ..Default::default()
-            };
-            let mut seen = Vec::new();
-            let mut output = ctx.run_ui(input, |ui| {
-                let whole = ui.available_width();
-                split(ui, 800.0, |ui, column| {
-                    seen.push((column, ui.available_width(), whole));
-                });
-            });
-            output.textures_delta.clear();
-            seen
-        };
-        let wide = widths(1000.0);
-        assert_eq!(wide.iter().map(|s| s.0).collect::<Vec<_>>(), [0, 1]);
-        assert!(wide.iter().all(|(_, w, whole)| *w < whole * 0.6));
-        let narrow = widths(600.0);
-        assert_eq!(narrow.iter().map(|s| s.0).collect::<Vec<_>>(), [0, 1]);
-        assert!(narrow.iter().all(|(_, w, whole)| w == whole));
-    }
+    #[gpui_kit::test]
+    fn theme_install_and_switch_updates_dark_and_light_modes(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            install(ThemePreference::Dark, cx);
+            assert!(cx.theme().is_dark());
+            assert_eq!(cx.theme().theme_name().as_ref(), "SAIO Dark");
 
-    #[test]
-    fn mix_blends_towards_the_background() {
-        assert_eq!(
-            mix(0x000000, 0xFFFFFF, 50),
-            Color32::from_rgb(127, 127, 127)
-        );
-        assert_eq!(mix(0x123456, 0xFFFFFF, 100), rgb(0x123456));
-        assert_eq!(mix(0x123456, 0xFFFFFF, 0), rgb(0xFFFFFF));
+            apply(ThemePreference::Light, None, cx);
+            assert!(!cx.theme().is_dark());
+            assert_eq!(cx.theme().theme_name().as_ref(), "SAIO Light");
+
+            apply(ThemePreference::System, None, cx);
+        });
     }
 }
