@@ -116,10 +116,12 @@ worker thread with its own `Store` connection, and a refusal comes back as a not
 refuses a workflow whose permissions the agent's client cannot enforce.
 
 The shell (`src/app.rs`) builds one `Runner` per open project from a backend factory
-(`RealBackend::new(root)` in `main`, a fake in the tests), wakes GPUI's foreground loop
-through a thread-safe `WakeSignal` whenever a runner emits a notice or a background shutdown
-finishes (including while the window is hidden or minimized), and shuts each runner down when
-it drops it, which interrupts an active run.
+(`RealBackend::new(root)` in `main`, a fake in the tests), opens/creates projects and probes
+recent project folders off the UI thread (with a dedicated Windows STA `IFileOpenDialog`
+worker that delivers the chosen folder before COM/Shell teardown), wakes GPUI's foreground
+loop through a thread-safe `WakeSignal` whenever a runner emits a notice or background
+project work finishes (including while the window is hidden or minimized), and shuts each
+runner down when it drops it, which interrupts an active run.
 Closing a project or window with a run active or preparing asks first. Runners shut down
 on background threads and finish reconciliation before releasing each project's lock.
 The engine sweeps abandoned worktrees and owned transcripts when a project opens.

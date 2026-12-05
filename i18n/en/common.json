@@ -65,6 +65,8 @@
   "nav.palette.toggle_inspector": "Toggle run inspector",
   "nav.project_locked": "Open in another window",
   "nav.project_loading": "Project setup",
+  "nav.project_opening": "Opening project…",
+  "nav.project_creating": "Creating project…",
   "nav.project_closing": "Closing project…",
   "nav.project_unavailable": "Project unavailable",
   "nav.retry_project": "Try again",

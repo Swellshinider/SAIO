@@ -429,6 +429,7 @@ impl Registry {
     }
 
     /// Projects other than `current` that still exist, most recent first.
+    #[cfg(test)]
     pub fn others(&self, current: &Path) -> Vec<&Recent> {
         self.projects
             .iter()

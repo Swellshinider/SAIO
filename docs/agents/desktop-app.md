@@ -20,7 +20,9 @@ real and local.
   menu (`English`, `Português (Brasil)`, `Español`). The window title follows the selected open
   project.
 - Use **Add project** (in the sidebar footer, welcome screen, or Command Palette) to open a folder
-  through the native OS folder dialog.
+  through the native OS folder dialog without blocking the UI thread; opening, retrying, and
+  creating projects run in the background with a non-blocking progress indicator, and recent
+  project existence checks are cached off the UI thread.
   The sidebar opens with global **New run** and **Inbox** navigation at the top, followed by
   expandable **Workspaces** where each project lists **Tasks** (with open count) and its recent
   **Runs** with live status indicators (expanding via **See all** / **Show older runs**), plus a

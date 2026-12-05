@@ -69,6 +69,8 @@
   "nav.palette.toggle_inspector": "Alternar inspetor de execução",
   "nav.project_locked": "Aberto em outra janela",
   "nav.project_loading": "Configuração do projeto",
+  "nav.project_opening": "Abrindo projeto…",
+  "nav.project_creating": "Criando projeto…",
   "nav.project_closing": "Fechando projeto…",
   "nav.project_unavailable": "Projeto indisponível",
   "nav.retry_project": "Tentar novamente",

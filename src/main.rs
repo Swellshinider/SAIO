@@ -69,7 +69,7 @@ fn main() {
 
     // The real backend runs Git and the native clients of the project at `root`.
     let backend: app::BackendFactory =
-        Box::new(|root| Arc::new(run::backend::RealBackend::new(root)));
+        Arc::new(|root| Arc::new(run::backend::RealBackend::new(root)));
 
     let initial_theme = registry.theme;
 

@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 #[cfg(not(test))]
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::task::Waker;
 #[cfg(not(test))]
@@ -67,7 +68,7 @@ pub fn bind_keys(cx: &mut App) {
 
 /// How the app makes the backend of a project from its folder. The real one runs Git and the
 /// native clients, and tests hand in a fake, so no test starts a client.
-pub type BackendFactory = Box<dyn Fn(&Path) -> Arc<dyn Backend>>;
+pub type BackendFactory = Arc<dyn Fn(&Path) -> Arc<dyn Backend> + Send + Sync>;
 
 /// Periodic poll intervals while work is active or shutting down. Zero polling when idle.
 const LIVE_POLL: Duration = Duration::from_millis(500);
@@ -166,7 +167,38 @@ pub(crate) enum Quit {
     Leaving,
 }
 
+pub(crate) enum OpenOutcome {
+    /// Resolved to a canonical path that already belongs to another open entry.
+    Duplicate(PathBuf),
+    /// The chosen path does not exist or is not a directory.
+    InvalidPath(Error),
+    /// Folder is initialized, locked, and its runner is spawned off the UI thread.
+    Opened {
+        root: PathBuf,
+        workspace: Box<Workspace>,
+        runner: crate::error::Result<Runner>,
+    },
+    /// Folder has no `.saio/` yet.
+    Setup { root: PathBuf },
+    /// Folder could not be opened (locked, damaged, unsafe link, etc.).
+    Unavailable { root: PathBuf, error: Error },
+    /// `project::create` failed from Setup; return to Setup with form state intact.
+    CreateFailed { error: Error },
+}
+
+pub(crate) struct OpeningWorker {
+    rx: mpsc::Receiver<OpenOutcome>,
+    /// True when creating a new project from Setup (failure returns to `Mode::Setup`).
+    creating: bool,
+    /// True when retrying an existing `Mode::Unavailable` entry.
+    retrying: bool,
+    /// Signalled if the entry is closed or the app quits before the worker completes.
+    cancelled: Arc<AtomicBool>,
+}
+
 pub(crate) enum Mode {
+    /// The folder is being opened or initialized on a background thread.
+    Opening(OpeningWorker),
     /// The folder has no project yet.
     Setup,
     Project(Box<Workspace>),
@@ -291,6 +323,13 @@ pub struct SaioApp {
     _wake_task: Task<()>,
     poll_task: Option<Task<()>>,
     subscriptions: Vec<Subscription>,
+    /// Validated recent projects (probed off the UI thread so slow/unreachable paths never block render).
+    cached_recents: Option<Vec<project::Recent>>,
+    recents_probe: Option<mpsc::Receiver<Vec<project::Recent>>>,
+    /// Native folder picker state (guards duplicate dialogs; Windows delivers paths before COM teardown).
+    picking_folder: bool,
+    folder_pick: Option<mpsc::Receiver<Option<PathBuf>>>,
+    pending_activate: bool,
     /// Set by `Stopping -> Leaving` so the next `render` closes the active GPUI window.
     pending_window_close: bool,
     /// Recorded in tests to assert whether a window close was permitted or requested.
@@ -334,7 +373,9 @@ impl ProjectEntry {
     }
 
     pub(crate) fn status(&self, locale: Locale) -> Option<&str> {
-        match self.mode {
+        match &self.mode {
+            Mode::Opening(worker) if worker.creating => Some(locale.text("nav.project_creating")),
+            Mode::Opening(_) => Some(locale.text("nav.project_opening")),
             Mode::Setup => Some(locale.text("nav.project_loading")),
             Mode::Unavailable(Error::Locked) => Some(locale.text("nav.project_locked")),
             Mode::Unavailable(_) => Some(locale.text("nav.project_unavailable")),
@@ -358,6 +399,7 @@ impl ProjectEntry {
 
     pub(crate) fn refresh_summary(&mut self) {
         let Mode::Project(ws) = &self.mode else {
+            self.live = false;
             self.attention_count = 0;
             self.sidebar_runs.clear();
             self.sidebar_total_runs = 0;
@@ -380,7 +422,9 @@ impl ProjectEntry {
                         .count()
                 })
                 .unwrap_or(0);
-            let active = store.active_run().ok().flatten();
+            let active_res = store.active_run();
+            let active_live = active_res.as_ref().map_or(true, Option::is_some);
+            let active = active_res.ok().flatten();
             let active_approvals = match &active {
                 Some(run) => store
                     .approvals_lenient(&run.id)
@@ -392,13 +436,15 @@ impl ProjectEntry {
                     .unwrap_or_default(),
                 None => Vec::new(),
             };
-            Ok((recent, open_tasks, active, active_approvals))
+            Ok((recent, open_tasks, active_live, active, active_approvals))
         });
 
-        let Ok((recent, open_tasks, active, active_approvals)) = snapshot else {
+        let Ok((recent, open_tasks, active_live, active, active_approvals)) = snapshot else {
+            self.live = self.run_in_progress();
             return;
         };
 
+        self.live = self.runner.as_ref().is_some_and(Runner::admitting) || active_live;
         self.sidebar_open_tasks = open_tasks;
         self.sidebar_total_runs = recent.total;
 
@@ -563,7 +609,6 @@ impl ProjectEntry {
             }
         }
         if self.admitting != admitting || changed {
-            self.live = self.run_in_progress();
             self.refresh_summary();
         }
         self.admitting = admitting;
@@ -577,24 +622,50 @@ impl ProjectEntry {
     }
 
     fn stop(&mut self, wake: &Arc<WakeSignal>) {
-        let Mode::Project(_) = self.mode else { return };
-        let Mode::Project(workspace) = std::mem::replace(&mut self.mode, Mode::Setup) else {
-            unreachable!()
-        };
-        let runner = self.runner.take();
-        if let Some(runner) = &runner {
-            runner.request_shutdown();
+        match &self.mode {
+            Mode::Project(_) => {
+                let Mode::Project(workspace) = std::mem::replace(&mut self.mode, Mode::Setup)
+                else {
+                    unreachable!()
+                };
+                let runner = self.runner.take();
+                if let Some(runner) = &runner {
+                    runner.request_shutdown();
+                }
+                self.live = false;
+                self.attention_count = 0;
+                self.sidebar_runs.clear();
+                self.attention_items.clear();
+                let wake = wake.clone();
+                self.mode = Mode::Closing(thread::spawn(move || {
+                    drop(runner);
+                    drop(workspace);
+                    wake.notify();
+                }));
+            }
+            Mode::Opening(_) => {
+                let Mode::Opening(worker) = std::mem::replace(&mut self.mode, Mode::Setup) else {
+                    unreachable!()
+                };
+                worker.cancelled.store(true, Ordering::SeqCst);
+                self.live = false;
+                self.attention_count = 0;
+                self.sidebar_runs.clear();
+                self.attention_items.clear();
+                let wake = wake.clone();
+                self.mode = Mode::Closing(thread::spawn(move || {
+                    if let Ok(OpenOutcome::Opened {
+                        runner, workspace, ..
+                    }) = worker.rx.recv()
+                    {
+                        drop(runner);
+                        drop(workspace);
+                    }
+                    wake.notify();
+                }));
+            }
+            _ => {}
         }
-        self.live = false;
-        self.attention_count = 0;
-        self.sidebar_runs.clear();
-        self.attention_items.clear();
-        let wake = wake.clone();
-        self.mode = Mode::Closing(thread::spawn(move || {
-            drop(runner);
-            drop(workspace);
-            wake.notify();
-        }));
     }
 }
 
@@ -624,6 +695,7 @@ impl SaioApp {
         if let Some(root) = selected {
             app.select(root);
         }
+        app.ensure_recents_probe();
         app.schedule_poll_if_needed(cx);
         app
     }
@@ -690,6 +762,11 @@ impl SaioApp {
             _wake_task: wake_task,
             poll_task: None,
             subscriptions: Vec::new(),
+            cached_recents: None,
+            recents_probe: None,
+            picking_folder: false,
+            folder_pick: None,
+            pending_activate: false,
             pending_window_close: false,
             #[cfg(test)]
             window_close_issued: false,
@@ -711,6 +788,7 @@ impl SaioApp {
             app.open(0, workspace);
         }
         app.select(root);
+        app.ensure_recents_probe();
         app
     }
 
@@ -730,6 +808,8 @@ impl SaioApp {
         if self.close_guard_active() {
             return;
         }
+        self.ensure_recents_probe();
+        self.schedule_poll_if_needed(cx);
         self.palette.open(self.locale, window, cx);
     }
 
@@ -791,10 +871,17 @@ impl SaioApp {
         self.registry.open_projects = self
             .projects
             .iter()
-            .filter(|entry| !matches!(entry.mode, Mode::Closing(_)))
+            .filter(|entry| {
+                !matches!(entry.mode, Mode::Closing(_))
+                    && !matches!(&entry.mode, Mode::Opening(w) if !w.creating && !w.retrying)
+            })
             .map(|entry| entry.root.clone())
             .collect();
-        self.registry.selected_project.clone_from(&self.selected);
+        self.registry.selected_project = self
+            .selected
+            .as_ref()
+            .filter(|root| self.registry.open_projects.contains(root))
+            .cloned();
         self.registry.save();
     }
 
@@ -803,6 +890,7 @@ impl SaioApp {
         self.load_entry(self.projects.len() - 1);
     }
 
+    #[cfg(test)]
     pub(crate) fn add_project(&mut self, root: PathBuf) {
         if self.entry(&root).is_none() {
             self.add_entry(root.clone());
@@ -810,6 +898,7 @@ impl SaioApp {
         self.select(root);
     }
 
+    #[cfg(test)]
     pub(crate) fn retry(&mut self, index: usize) {
         if index >= self.projects.len()
             || !matches!(self.projects[index].mode, Mode::Unavailable(_))
@@ -843,21 +932,432 @@ impl SaioApp {
     }
 
     pub(crate) fn open(&mut self, index: usize, workspace: Workspace) {
+        let runner = Runner::spawn(
+            &project::db_path(&self.projects[index].root),
+            (self.backend)(&self.projects[index].root),
+        );
+        self.attach_opened(index, workspace, runner);
+    }
+
+    fn attach_opened(
+        &mut self,
+        index: usize,
+        workspace: Workspace,
+        runner: crate::error::Result<Runner>,
+    ) {
         let entry = &mut self.projects[index];
         if let Ok(now) = workspace.store.now() {
             self.registry.touch(&workspace.info, &now);
+            self.cached_recents = None;
+            self.recents_probe = None;
         }
-        match Runner::spawn(&project::db_path(&entry.root), (self.backend)(&entry.root)) {
+        match runner {
             Ok(runner) => entry.runner = Some(runner),
             Err(error) => self
                 .toasts
                 .push(ui::error_text(self.locale, &error), Tone::Danger),
         }
         entry.mode = Mode::Project(Box::new(workspace));
-        entry.live = entry.run_in_progress();
         entry.wired = false;
         entry.wire(&self.wake);
         entry.refresh_summary();
+    }
+
+    /// Opens a folder on a background thread so canonicalization, lock acquisition,
+    /// SQLite WAL open, and `Runner::spawn` never block the GPUI UI thread.
+    pub(crate) fn start_open_project(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.global_view = GlobalView::Project;
+        if let Some(existing) = self
+            .projects
+            .iter()
+            .find(|entry| entry.root == path && !matches!(entry.mode, Mode::Closing(_)))
+            .map(|entry| entry.root.clone())
+        {
+            self.select(existing);
+            cx.notify();
+            return;
+        }
+
+        let existing_roots: Vec<PathBuf> = self
+            .projects
+            .iter()
+            .filter(|entry| !matches!(entry.mode, Mode::Closing(_)))
+            .map(|entry| entry.root.clone())
+            .collect();
+        let worker = self.spawn_open_worker(path.clone(), existing_roots, false);
+        let mut entry = ProjectEntry::new(path.clone());
+        entry.mode = Mode::Opening(worker);
+        entry.expanded = true;
+        self.projects.push(entry);
+        self.selected = Some(path);
+        self.schedule_poll_if_needed(cx);
+        cx.notify();
+    }
+
+    /// Retries an unavailable project on a background thread without touching already-open entries.
+    pub(crate) fn start_retry_project(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index >= self.projects.len()
+            || !matches!(self.projects[index].mode, Mode::Unavailable(_))
+        {
+            return;
+        }
+        let path = self.projects[index].root.clone();
+        let existing_roots: Vec<PathBuf> = self
+            .projects
+            .iter()
+            .enumerate()
+            .filter(|(i, entry)| *i != index && !matches!(entry.mode, Mode::Closing(_)))
+            .map(|(_, entry)| entry.root.clone())
+            .collect();
+        let worker = self.spawn_open_worker(path, existing_roots, true);
+        self.projects[index].mode = Mode::Opening(worker);
+        self.schedule_poll_if_needed(cx);
+        cx.notify();
+    }
+
+    /// Initializes a new project from Setup on a background thread (including optional copy-from,
+    /// default seeding, and `Runner::spawn`) so clicking Create never freezes the UI.
+    pub(crate) fn start_create_project(
+        &mut self,
+        root: PathBuf,
+        request: project::CreateRequest,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(index) = self.entry_index(&root) else {
+            return;
+        };
+        if !matches!(self.projects[index].mode, Mode::Setup) {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let stop = cancelled.clone();
+        let backend = self.backend.clone();
+        let wake = self.wake.clone();
+        let create_root = root.clone();
+        let _ = thread::Builder::new()
+            .name("saio-project-create".into())
+            .spawn(move || {
+                let outcome = match project::create(&create_root, request) {
+                    Ok(workspace) => {
+                        if stop.load(Ordering::SeqCst) {
+                            drop(workspace);
+                            return;
+                        }
+                        let runner =
+                            Runner::spawn(&project::db_path(&create_root), (backend)(&create_root));
+                        OpenOutcome::Opened {
+                            root: create_root,
+                            workspace: Box::new(workspace),
+                            runner,
+                        }
+                    }
+                    Err(error) => OpenOutcome::CreateFailed { error },
+                };
+                let _ = tx.send(outcome);
+                wake.notify();
+            });
+        self.projects[index].mode = Mode::Opening(OpeningWorker {
+            rx,
+            creating: true,
+            retrying: false,
+            cancelled,
+        });
+        self.schedule_poll_if_needed(cx);
+        cx.notify();
+    }
+
+    fn spawn_open_worker(
+        &self,
+        path: PathBuf,
+        existing_roots: Vec<PathBuf>,
+        retrying: bool,
+    ) -> OpeningWorker {
+        let (tx, rx) = mpsc::channel();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let stop = cancelled.clone();
+        let backend = self.backend.clone();
+        let wake = self.wake.clone();
+        let _ = thread::Builder::new()
+            .name("saio-project-open".into())
+            .spawn(move || {
+                let outcome = match project::canonical(&path) {
+                    Err(error) => OpenOutcome::InvalidPath(error),
+                    Ok(canon) => {
+                        if stop.load(Ordering::SeqCst) {
+                            return;
+                        }
+                        if existing_roots.iter().any(|existing| existing == &canon) {
+                            OpenOutcome::Duplicate(canon)
+                        } else {
+                            match project::open(&canon) {
+                                Ok(workspace) => {
+                                    if stop.load(Ordering::SeqCst) {
+                                        drop(workspace);
+                                        return;
+                                    }
+                                    let runner =
+                                        Runner::spawn(&project::db_path(&canon), (backend)(&canon));
+                                    OpenOutcome::Opened {
+                                        root: canon,
+                                        workspace: Box::new(workspace),
+                                        runner,
+                                    }
+                                }
+                                Err(Error::NotInitialized) => OpenOutcome::Setup { root: canon },
+                                Err(error) => OpenOutcome::Unavailable { root: canon, error },
+                            }
+                        }
+                    }
+                };
+                let _ = tx.send(outcome);
+                wake.notify();
+            });
+        OpeningWorker {
+            rx,
+            creating: false,
+            retrying,
+            cancelled,
+        }
+    }
+
+    pub(crate) fn ensure_recents_probe(&mut self) {
+        if self.cached_recents.is_some() || self.recents_probe.is_some() {
+            return;
+        }
+        if self.registry.projects.is_empty() {
+            self.cached_recents = Some(Vec::new());
+            return;
+        }
+        #[cfg(test)]
+        {
+            let valid = self
+                .registry
+                .projects
+                .iter()
+                .filter(|r| project::is_initialized(Path::new(&r.path)))
+                .cloned()
+                .collect();
+            self.cached_recents = Some(valid);
+        }
+        #[cfg(not(test))]
+        {
+            let projects = self.registry.projects.clone();
+            let wake = self.wake.clone();
+            let (tx, rx) = mpsc::channel();
+            let _ = thread::Builder::new()
+                .name("saio-recents-probe".into())
+                .spawn(move || {
+                    let valid: Vec<project::Recent> = projects
+                        .into_iter()
+                        .filter(|r| project::is_initialized(Path::new(&r.path)))
+                        .collect();
+                    let _ = tx.send(valid);
+                    wake.notify();
+                });
+            self.recents_probe = Some(rx);
+        }
+    }
+
+    pub(crate) fn recents_loaded(&self) -> bool {
+        self.cached_recents.is_some()
+    }
+
+    pub(crate) fn valid_recents(&self) -> &[project::Recent] {
+        self.cached_recents.as_deref().unwrap_or(&[])
+    }
+
+    fn poll_recents_probe(&mut self) {
+        let Some(rx) = &self.recents_probe else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(valid) => {
+                self.cached_recents = Some(valid);
+                self.recents_probe = None;
+            }
+            Err(TryRecvError::Empty) => {}
+            Err(TryRecvError::Disconnected) => {
+                self.cached_recents = Some(Vec::new());
+                self.recents_probe = None;
+            }
+        }
+    }
+
+    fn poll_folder_pick(&mut self, cx: &mut Context<Self>) {
+        let Some(rx) = &self.folder_pick else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(picked) => {
+                self.folder_pick = None;
+                self.picking_folder = false;
+                self.pending_activate = true;
+                if let Some(path) = picked {
+                    self.start_open_project(path, cx);
+                }
+            }
+            Err(TryRecvError::Empty) => {}
+            Err(TryRecvError::Disconnected) => {
+                self.folder_pick = None;
+                self.picking_folder = false;
+            }
+        }
+    }
+
+    fn restore_selection_after_remove(&mut self) {
+        self.selected = None;
+        if let Some(root) = self
+            .projects
+            .iter()
+            .find(|entry| !matches!(entry.mode, Mode::Closing(_)))
+            .map(|entry| entry.root.clone())
+        {
+            self.select(root);
+        }
+    }
+
+    fn poll_opening_projects(&mut self) {
+        let mut i = 0;
+        while i < self.projects.len() {
+            let received = match &self.projects[i].mode {
+                Mode::Opening(worker) => match worker.rx.try_recv() {
+                    Ok(outcome) => Some((Ok(outcome), worker.creating, worker.retrying)),
+                    Err(TryRecvError::Empty) => None,
+                    Err(TryRecvError::Disconnected) => {
+                        Some((Err(()), worker.creating, worker.retrying))
+                    }
+                },
+                _ => None,
+            };
+            let Some((result, creating, retrying)) = received else {
+                i += 1;
+                continue;
+            };
+
+            let old_root = self.projects[i].root.clone();
+            let was_selected = self.selected.as_ref() == Some(&old_root);
+
+            match result {
+                Ok(OpenOutcome::Opened {
+                    root,
+                    workspace,
+                    runner,
+                }) => {
+                    let duplicate_elsewhere = self.projects.iter().enumerate().any(|(j, entry)| {
+                        j != i && entry.root == root && !matches!(entry.mode, Mode::Closing(_))
+                    });
+                    if duplicate_elsewhere {
+                        let wake = self.wake.clone();
+                        thread::spawn(move || {
+                            drop(runner);
+                            drop(workspace);
+                            wake.notify();
+                        });
+                        self.projects.remove(i);
+                        if was_selected {
+                            self.selected = None;
+                            self.select(root);
+                        }
+                        continue;
+                    }
+                    self.projects[i].root = root.clone();
+                    self.projects[i].expanded = true;
+                    if was_selected {
+                        self.selected = Some(root);
+                    }
+                    self.attach_opened(i, *workspace, runner);
+                    self.save_session();
+                    i += 1;
+                }
+                Ok(OpenOutcome::Setup { root }) => {
+                    let duplicate_elsewhere = self.projects.iter().enumerate().any(|(j, entry)| {
+                        j != i && entry.root == root && !matches!(entry.mode, Mode::Closing(_))
+                    });
+                    if duplicate_elsewhere {
+                        self.projects.remove(i);
+                        if was_selected {
+                            self.selected = None;
+                            self.select(root);
+                        }
+                        continue;
+                    }
+                    self.projects[i].root = root.clone();
+                    self.projects[i].mode = Mode::Setup;
+                    if was_selected {
+                        self.selected = Some(root);
+                    }
+                    self.ensure_recents_probe();
+                    self.save_session();
+                    i += 1;
+                }
+                Ok(OpenOutcome::Unavailable { root, error }) => {
+                    let duplicate_elsewhere = self.projects.iter().enumerate().any(|(j, entry)| {
+                        j != i && entry.root == root && !matches!(entry.mode, Mode::Closing(_))
+                    });
+                    if duplicate_elsewhere {
+                        self.projects.remove(i);
+                        if was_selected {
+                            self.selected = None;
+                            self.select(root);
+                        }
+                        continue;
+                    }
+                    self.projects[i].root = root.clone();
+                    self.projects[i].mode = Mode::Unavailable(error);
+                    if was_selected {
+                        self.selected = Some(root);
+                    }
+                    self.save_session();
+                    i += 1;
+                }
+                Ok(OpenOutcome::CreateFailed { error }) => {
+                    self.projects[i].mode = Mode::Setup;
+                    self.toasts
+                        .push(ui::error_text(self.locale, &error), Tone::Danger);
+                    i += 1;
+                }
+                Ok(OpenOutcome::Duplicate(canon)) => {
+                    self.projects.remove(i);
+                    if was_selected {
+                        self.selected = None;
+                        self.select(canon);
+                    }
+                }
+                Ok(OpenOutcome::InvalidPath(error)) => {
+                    if retrying {
+                        self.projects[i].mode = Mode::Unavailable(error);
+                        i += 1;
+                    } else {
+                        self.projects.remove(i);
+                        if was_selected {
+                            self.restore_selection_after_remove();
+                        }
+                        self.toasts
+                            .push(ui::error_text(self.locale, &error), Tone::Danger);
+                    }
+                }
+                Err(()) => {
+                    let error = Error::Validation("invalid_state");
+                    if creating {
+                        self.projects[i].mode = Mode::Setup;
+                        self.toasts
+                            .push(ui::error_text(self.locale, &error), Tone::Danger);
+                        i += 1;
+                    } else if retrying {
+                        self.projects[i].mode = Mode::Unavailable(error);
+                        i += 1;
+                    } else {
+                        self.projects.remove(i);
+                        if was_selected {
+                            self.restore_selection_after_remove();
+                        }
+                        self.toasts
+                            .push(ui::error_text(self.locale, &error), Tone::Danger);
+                    }
+                }
+            }
+        }
     }
 
     pub(crate) fn refresh_project_summary(&mut self, root: &Path) {
@@ -891,6 +1391,7 @@ impl SaioApp {
         cx.notify();
     }
 
+    #[cfg(test)]
     pub(crate) fn complete_setup(
         &mut self,
         root: &Path,
@@ -942,9 +1443,13 @@ impl SaioApp {
         (running, attention)
     }
 
-    /// Processes runner notices, provider checks, closing workers, and close-guard transitions.
+    /// Processes runner notices, provider checks, background project opens/closes,
+    /// folder picker results, recent probes, and close-guard transitions.
     /// Runs even when the window is minimized or hidden.
     pub fn tick(&mut self, cx: &mut Context<Self>) {
+        self.poll_folder_pick(cx);
+        self.poll_recents_probe();
+        self.poll_opening_projects();
         self.projects
             .retain(|entry| !matches!(&entry.mode, Mode::Closing(worker) if worker.is_finished()));
 
@@ -954,10 +1459,11 @@ impl SaioApp {
                 soonest = Some(soonest.map_or(cadence, |cur| cur.min(cadence)));
             }
         }
-        if self
-            .projects
-            .iter()
-            .any(|entry| matches!(entry.mode, Mode::Closing(_)))
+        if self.recents_probe.is_some()
+            || self
+                .projects
+                .iter()
+                .any(|entry| matches!(entry.mode, Mode::Opening(_) | Mode::Closing(_)))
         {
             soonest = Some(soonest.map_or(FAST_POLL, |cur| cur.min(FAST_POLL)));
         }
@@ -995,9 +1501,12 @@ impl SaioApp {
     }
 
     fn schedule_poll_if_needed(&mut self, cx: &mut Context<Self>) {
-        let cadence = if self.projects.iter().any(|e| {
-            e.admitting || matches!(e.mode, Mode::Closing(_)) || e.screens.providers.has_pending()
-        }) {
+        let cadence = if self.recents_probe.is_some()
+            || self.projects.iter().any(|e| {
+                e.admitting
+                    || matches!(e.mode, Mode::Opening(_) | Mode::Closing(_))
+                    || e.screens.providers.has_pending()
+            }) {
             Some(FAST_POLL)
         } else if self.projects.iter().any(|e| e.live) {
             Some(LIVE_POLL)
@@ -1099,7 +1608,7 @@ impl SaioApp {
         self.project_close = None;
         if let Some(index) = self.projects.iter().position(|entry| entry.root == root) {
             match self.projects[index].mode {
-                Mode::Project(_) => self.projects[index].stop(&self.wake),
+                Mode::Project(_) | Mode::Opening(_) => self.projects[index].stop(&self.wake),
                 Mode::Closing(_) => return,
                 _ => {
                     self.projects.remove(index);
@@ -1120,34 +1629,51 @@ impl SaioApp {
         self.save_session();
     }
 
-    /// Triggers the OS native directory picker (`cx.prompt_for_paths`) without blocking the UI.
+    /// Triggers the OS native directory picker without blocking the UI.
+    ///
+    /// On Windows, runs `IFileOpenDialog` on a dedicated STA thread without cross-thread
+    /// owner attachment and delivers the selected path before releasing COM objects and
+    /// calling `CoUninitialize()`, avoiding multi-second Windows Shell teardown stalls.
     pub(crate) fn prompt_add_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.picking_folder {
+            return;
+        }
         let prompt = self.locale.text("nav.choose_folder").to_owned();
-        let receiver = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some(prompt.into()),
-        });
-        cx.spawn_in(window, async move |weak, cx| {
-            if let Ok(Ok(Some(paths))) = receiver.await
-                && let Some(path) = paths.into_iter().next()
-            {
-                let _ = weak.update(cx, |app, cx| match project::canonical(&path) {
-                    Ok(root) => {
-                        app.add_project(root);
-                        app.schedule_poll_if_needed(cx);
-                        cx.notify();
-                    }
-                    Err(error) => {
-                        app.toasts
-                            .push(ui::error_text(app.locale, &error), Tone::Danger);
+        self.picking_folder = true;
+
+        #[cfg(all(target_os = "windows", not(test)))]
+        {
+            let _ = window;
+            self.folder_pick = Some(pick_folder_windows(prompt, self.wake.clone()));
+            cx.notify();
+        }
+
+        #[cfg(any(not(target_os = "windows"), test))]
+        {
+            let receiver = cx.prompt_for_paths(PathPromptOptions {
+                files: false,
+                directories: true,
+                multiple: false,
+                prompt: Some(prompt.into()),
+            });
+            cx.spawn_in(window, async move |weak, cx| {
+                let picked = receiver
+                    .await
+                    .ok()
+                    .and_then(|res| res.ok())
+                    .flatten()
+                    .and_then(|paths| paths.into_iter().next());
+                let _ = weak.update(cx, |app, cx| {
+                    app.picking_folder = false;
+                    if let Some(path) = picked {
+                        app.start_open_project(path, cx);
+                    } else {
                         cx.notify();
                     }
                 });
-            }
-        })
-        .detach();
+            })
+            .detach();
+        }
     }
 
     pub(crate) fn set_locale(&mut self, locale: Locale) {
@@ -1255,17 +1781,10 @@ impl SaioApp {
                 self.global_view = GlobalView::Project;
                 self.select(root);
             }
-            PaletteAction::OpenRecent(root) => match project::canonical(&root) {
-                Ok(canon) => {
-                    self.global_view = GlobalView::Project;
-                    self.add_project(canon);
-                    self.schedule_poll_if_needed(cx);
-                }
-                Err(error) => {
-                    self.toasts
-                        .push(ui::error_text(self.locale, &error), Tone::Danger);
-                }
-            },
+            PaletteAction::OpenRecent(root) => {
+                self.start_open_project(root, cx);
+                return;
+            }
             PaletteAction::AddProject => self.prompt_add_project(window, cx),
             PaletteAction::NewTask => {
                 self.global_view = GlobalView::Project;
@@ -1729,6 +2248,7 @@ impl SaioApp {
             let root = entry.root.clone();
             let is_selected = !in_inbox && selected_root.as_ref() == Some(&root);
             let is_project = matches!(entry.mode, Mode::Project(_));
+            let is_opening = matches!(entry.mode, Mode::Opening(_));
             let is_closing = matches!(entry.mode, Mode::Closing(_));
             let name = entry.name();
             let status = entry.status(locale).map(str::to_owned);
@@ -1816,15 +2336,18 @@ impl SaioApp {
                                             cx.notify();
                                         }
                                     }))
-                                    .child(
+                                    .child(if is_opening {
+                                        Spinner::new().xsmall().into_any_element()
+                                    } else {
                                         Icon::new(if expanded && is_project {
                                             theme::icon::FOLDER_OPEN
                                         } else {
                                             theme::icon::FOLDER
                                         })
                                         .xsmall()
-                                        .text_color(if is_selected { s.text } else { s.muted }),
-                                    )
+                                        .text_color(if is_selected { s.text } else { s.muted })
+                                        .into_any_element()
+                                    })
                                     .child(
                                         div()
                                             .flex_1()
@@ -2479,16 +3002,13 @@ impl SaioApp {
     }
 
     fn render_welcome(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        self.ensure_recents_probe();
         let s = theme::surfaces(cx);
         let locale = self.locale;
         let recents: Vec<(PathBuf, String)> = self
-            .registry
-            .projects
+            .valid_recents()
             .iter()
-            .filter_map(|r| {
-                let path = PathBuf::from(&r.path);
-                project::is_initialized(&path).then(|| (path, r.name.clone()))
-            })
+            .map(|r| (PathBuf::from(&r.path), r.name.clone()))
             .take(5)
             .collect();
 
@@ -2541,12 +3061,7 @@ impl SaioApp {
                                     .justify_between()
                                     .gap(px(10.0))
                                     .on_click(cx.listener(move |app, _, _, cx| {
-                                        if let Ok(canon) = project::canonical(&path) {
-                                            app.global_view = GlobalView::Project;
-                                            app.add_project(canon);
-                                            app.schedule_poll_if_needed(cx);
-                                            cx.notify();
-                                        }
+                                        app.start_open_project(path.clone(), cx);
                                     }))
                                     .child(
                                         h_flex()
@@ -2616,6 +3131,30 @@ impl SaioApp {
         let locale = self.locale;
 
         match &self.projects[index].mode {
+            Mode::Opening(worker) => {
+                let label = locale.text(if worker.creating {
+                    "nav.project_creating"
+                } else {
+                    "nav.project_opening"
+                });
+                return v_flex()
+                    .size_full()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap(px(10.0))
+                            .child(Spinner::new().small())
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(s.secondary)
+                                    .child(label.to_owned()),
+                            ),
+                    )
+                    .into_any_element();
+            }
             Mode::Setup => return ui::setup::render(self, index, window, cx),
             Mode::Unavailable(error) => {
                 let name = self.projects[index].name();
@@ -2666,9 +3205,7 @@ impl SaioApp {
                                             .label(locale.text("nav.retry_project").to_owned())
                                             .on_click(cx.listener(move |app, _, _, cx| {
                                                 if let Some(idx) = app.entry_index(&root_retry) {
-                                                    app.retry(idx);
-                                                    app.schedule_poll_if_needed(cx);
-                                                    cx.notify();
+                                                    app.start_retry_project(idx, cx);
                                                 }
                                             }))
                                     }),
@@ -2835,6 +3372,10 @@ impl Render for SaioApp {
             window.remove_window();
             cx.quit();
         }
+        if std::mem::take(&mut self.pending_activate) {
+            window.activate_window();
+            window.focus(&self.focus_handle, cx);
+        }
 
         let title = self.window_title();
         if title != self.title {
@@ -2967,6 +3508,84 @@ impl Render for SaioApp {
     }
 }
 
+/// Shows Windows' native folder picker (`IFileOpenDialog`) on a dedicated STA thread without
+/// cross-thread owner attachment, and sends the picked path before releasing COM objects or
+/// calling `CoUninitialize()` so Shell namespace teardown never stalls project import.
+#[cfg(all(target_os = "windows", not(test)))]
+fn pick_folder_windows(prompt: String, wake: Arc<WakeSignal>) -> mpsc::Receiver<Option<PathBuf>> {
+    use windows::Win32::Foundation::ERROR_CANCELLED;
+    use windows::Win32::System::Com::{
+        CLSCTX_ALL, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoCreateInstance,
+        CoInitializeEx, CoTaskMemFree, CoUninitialize,
+    };
+    use windows::Win32::UI::Shell::{
+        FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, FileOpenDialog,
+        IFileOpenDialog, SIGDN_FILESYSPATH,
+    };
+    use windows::core::{HRESULT, HSTRING};
+
+    let (tx, rx) = mpsc::channel();
+    let _ = thread::Builder::new()
+        .name("saio-folder-dialog".into())
+        .spawn(move || {
+            let com_ok = unsafe {
+                CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE).is_ok()
+            };
+            if !com_ok {
+                let _ = tx.send(None);
+                wake.notify();
+                return;
+            }
+
+            let dialog: Option<IFileOpenDialog> =
+                unsafe { CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL).ok() };
+            let Some(dialog) = dialog else {
+                let _ = tx.send(None);
+                wake.notify();
+                unsafe { CoUninitialize() };
+                return;
+            };
+
+            let (picked, item_guard) = unsafe {
+                let options =
+                    FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR;
+                if dialog.SetOptions(options).is_ok() {
+                    let _ = dialog.SetOkButtonLabel(&HSTRING::from(prompt.as_str()));
+                    match dialog.Show(None) {
+                        Ok(()) => match dialog.GetResult() {
+                            Ok(item) => {
+                                let path =
+                                    item.GetDisplayName(SIGDN_FILESYSPATH)
+                                        .ok()
+                                        .and_then(|pwstr| {
+                                            let text = pwstr.to_string().ok();
+                                            CoTaskMemFree(Some(pwstr.0 as _));
+                                            text.map(PathBuf::from)
+                                        });
+                                (path, Some(item))
+                            }
+                            Err(_) => (None, None),
+                        },
+                        Err(err) if err.code() == HRESULT::from_win32(ERROR_CANCELLED.0) => {
+                            (None, None)
+                        }
+                        Err(_) => (None, None),
+                    }
+                } else {
+                    (None, None)
+                }
+            };
+
+            let _ = tx.send(picked);
+            wake.notify();
+
+            drop(item_guard);
+            drop(dialog);
+            unsafe { CoUninitialize() };
+        });
+    rx
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2981,7 +3600,7 @@ mod tests {
 
     fn factory(fake: &Arc<Scripted>) -> BackendFactory {
         let fake = fake.clone();
-        Box::new(move |_| fake.clone())
+        Arc::new(move |_| fake.clone())
     }
 
     fn init_test_app(cx: &mut TestAppContext) {
@@ -3763,15 +4382,25 @@ mod tests {
                 app.palette_confirm(window, cx);
                 assert_eq!(app.projects[0].tab, Tab::Tasks);
 
-                // Opening a missing recent project surfaces an error toast rather than silently ignoring it.
+                // Opening a missing recent project runs asynchronously and surfaces an error toast.
                 let before_toasts = app.toasts.len();
                 app.execute_palette_action(
                     PaletteAction::OpenRecent(PathBuf::from("/nonexistent-saio-path-42")),
                     window,
                     cx,
                 );
-                assert_eq!(app.toasts.len(), before_toasts + 1);
+                assert_eq!(app.projects.len(), 2);
+                assert!(matches!(app.projects[1].mode, Mode::Opening(_)));
+                let _ = before_toasts;
             });
+        });
+        wait("missing recent project async open to settle", || {
+            visual_cx.update(|_, cx| {
+                app.update(cx, |app, cx| {
+                    app.tick(cx);
+                    app.projects.len() == 1 && !app.toasts.is_empty()
+                })
+            })
         });
     }
 
@@ -3916,5 +4545,127 @@ mod tests {
             };
             assert_eq!(before, after);
         });
+    }
+
+    #[gpui_kit::test]
+    fn async_open_create_duplicate_folder_pick_and_close_while_opening(cx: &mut TestAppContext) {
+        init_test_app(cx);
+        let fake = Scripted::shared();
+        let seed = seeded("async-existing", flow_nodes);
+        let existing_root = project::canonical(&seed.dir.0).unwrap();
+        drop(seed.ws);
+
+        let fresh = Scratch::new("async-fresh");
+        let fresh_root = project::canonical(&fresh.0).unwrap();
+
+        let app =
+            cx.new(|cx| SaioApp::empty(Locale::English, Registry::default(), factory(&fake), cx));
+
+        // 1. Folder picker delivery from Inbox switches to Project and opens a new folder into Setup.
+        app.update(cx, |app, cx| {
+            app.open_inbox(cx);
+            assert_eq!(app.global_view, GlobalView::Inbox);
+            let (tx, rx) = mpsc::channel();
+            app.picking_folder = true;
+            app.folder_pick = Some(rx);
+            tx.send(Some(fresh.0.clone())).unwrap();
+            app.tick(cx);
+            assert!(!app.picking_folder);
+            assert!(app.pending_activate);
+            assert_eq!(app.global_view, GlobalView::Project);
+            assert_eq!(app.projects.len(), 1);
+            assert!(matches!(app.projects[0].mode, Mode::Opening(_)));
+        });
+        pump_until(&app, cx, "fresh folder to settle into Setup", |app| {
+            app.projects.len() == 1 && matches!(app.projects[0].mode, Mode::Setup)
+        });
+
+        // 2. Creating from Setup runs asynchronously and opens the project with a Runner.
+        app.update(cx, |app, cx| {
+            app.start_create_project(
+                fresh_root.clone(),
+                CreateRequest {
+                    name: "LealFinance".into(),
+                    description: String::new(),
+                    copy: None,
+                    defaults: true,
+                },
+                cx,
+            );
+            assert!(matches!(
+                app.projects[0].mode,
+                Mode::Opening(ref w) if w.creating
+            ));
+        });
+        pump_until(&app, cx, "async project creation to open", |app| {
+            matches!(app.projects[0].mode, Mode::Project(_)) && app.projects[0].runner.is_some()
+        });
+        assert!(matches!(project::open(&fresh_root), Err(Error::Locked)));
+
+        // 3. Opening an already-initialized project via uncanonicalized path resolves cleanly,
+        //    and opening a duplicate keeps the single open entry and its lock intact.
+        let uncanon = existing_root.join(".");
+        app.update(cx, |app, cx| {
+            app.start_open_project(uncanon.clone(), cx);
+            assert_eq!(app.projects.len(), 2);
+            assert!(matches!(app.projects[1].mode, Mode::Opening(_)));
+        });
+        pump_until(&app, cx, "existing project to open asynchronously", |app| {
+            app.projects.len() == 2 && matches!(app.projects[1].mode, Mode::Project(_))
+        });
+        app.update(cx, |app, cx| {
+            app.start_open_project(uncanon, cx);
+        });
+        pump_until(&app, cx, "duplicate async open to collapse", |app| {
+            app.projects.len() == 2
+                && app.selected.as_ref() == Some(&existing_root)
+                && matches!(app.projects[1].mode, Mode::Project(_))
+        });
+        assert!(matches!(project::open(&existing_root), Err(Error::Locked)));
+
+        // 4. Closing an entry while it is still Mode::Opening waits for cleanup and releases lock.
+        let closing_dir = seeded("async-close-mid-open", flow_nodes);
+        let closing_root = project::canonical(&closing_dir.dir.0).unwrap();
+        drop(closing_dir.ws);
+
+        app.update(cx, |app, cx| {
+            let (tx, rx) = mpsc::channel();
+            let cancelled = Arc::new(AtomicBool::new(false));
+            let mut entry = ProjectEntry::new(closing_root.clone());
+            entry.mode = Mode::Opening(OpeningWorker {
+                rx,
+                creating: false,
+                retrying: false,
+                cancelled: cancelled.clone(),
+            });
+            app.projects.push(entry);
+            app.close_project(closing_root.clone());
+            assert!(cancelled.load(Ordering::SeqCst));
+            assert!(matches!(
+                app.projects.last().unwrap().mode,
+                Mode::Closing(_)
+            ));
+            // Deliver an already-opened workspace after close was requested; Closing must drop it.
+            let ws = project::open(&closing_root).unwrap();
+            let runner = Runner::spawn(
+                &project::db_path(&closing_root),
+                (app.backend)(&closing_root),
+            );
+            tx.send(OpenOutcome::Opened {
+                root: closing_root.clone(),
+                workspace: Box::new(ws),
+                runner,
+            })
+            .unwrap();
+            app.schedule_poll_if_needed(cx);
+        });
+        pump_until(
+            &app,
+            cx,
+            "closing-while-opening worker to release lock",
+            |app| app.entry(&closing_root).is_none(),
+        );
+        // Lock was cleanly released by the background closer, so reopening succeeds.
+        assert!(project::open(&closing_root).is_ok());
     }
 }

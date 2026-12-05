@@ -341,9 +341,9 @@ pub fn build_items(app: &SaioApp) -> Vec<PaletteItem> {
             action: PaletteAction::SelectProject(entry.root.clone()),
         });
     }
-    for recent in &app.registry.projects {
+    for recent in app.valid_recents() {
         let path = PathBuf::from(&recent.path);
-        if app.entry(&path).is_some() || !crate::project::is_initialized(&path) {
+        if app.entry(&path).is_some() {
             continue;
         }
         items.push(PaletteItem {

@@ -1,6 +1,6 @@
 //! First run in a folder: name the project and optionally copy settings from another one.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
@@ -10,10 +10,10 @@ use gpui_kit::component::{Disableable, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use super::{error_text, widgets};
+use super::widgets;
 use crate::app::SaioApp;
 use crate::model::Section;
-use crate::project::{self, CopyRequest, CreateRequest};
+use crate::project::{CopyRequest, CreateRequest};
 use crate::theme::{self, Tone};
 
 /// Width of the centered setup card column.
@@ -154,18 +154,21 @@ pub fn render(
     let (name_input, desc_input) = ensure_inputs(app, index, window, cx);
     let root = app.projects[index].root.clone();
     let locale = app.locale;
+    app.ensure_recents_probe();
+    let recents_loaded = app.recents_loaded();
     let others: Vec<(PathBuf, String)> = app
-        .registry
-        .others(&root)
-        .into_iter()
+        .valid_recents()
+        .iter()
+        .filter(|r| Path::new(&r.path) != root.as_path())
         .map(|r| (PathBuf::from(&r.path), format!("{} - {}", r.name, r.path)))
         .collect();
 
-    if app.projects[index]
-        .setup
-        .source
-        .as_ref()
-        .is_some_and(|src| !others.iter().any(|(p, _)| p == src))
+    if recents_loaded
+        && app.projects[index]
+            .setup
+            .source
+            .as_ref()
+            .is_some_and(|src| !others.iter().any(|(p, _)| p == src))
     {
         app.projects[index].setup.source = None;
     }
@@ -379,16 +382,7 @@ pub fn render(
                                     return;
                                 };
                                 let req = app.projects[i].setup.request();
-                                match project::create(&root_create, req) {
-                                    Ok(workspace) => {
-                                        app.complete_setup(&root_create, workspace, cx)
-                                    }
-                                    Err(error) => {
-                                        app.toasts
-                                            .push(error_text(app.locale, &error), Tone::Danger);
-                                        cx.notify();
-                                    }
-                                }
+                                app.start_create_project(root_create.clone(), req, cx);
                             })),
                     ),
                 ),
@@ -400,9 +394,9 @@ pub fn render(
 mod tests {
     use super::*;
     use crate::i18n::Locale;
-    use crate::project::{Registry, tests::Scratch};
+    use crate::project::{self, Registry, tests::Scratch};
     use core::prelude::v1::test;
-    use std::path::Path;
+    use std::sync::Arc;
 
     fn named(name: &str) -> State {
         State {
@@ -475,7 +469,7 @@ mod tests {
         let fake = crate::run::fake::Scripted::shared();
         let factory: crate::app::BackendFactory = {
             let fake = fake.clone();
-            Box::new(move |_| fake.clone())
+            Arc::new(move |_| fake.clone())
         };
 
         let (window, visual_cx) = cx.add_window_view(|window, cx| {
