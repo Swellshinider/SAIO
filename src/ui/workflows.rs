@@ -376,6 +376,10 @@ impl State {
         self.editing = Some(Editing::blank());
     }
 
+    pub fn is_editing(&self) -> bool {
+        self.editing.is_some()
+    }
+
     /// Dismisses the unsaved-changes confirmation modal on Escape.
     pub fn dismiss_overlay(&mut self) -> bool {
         if let Some(ed) = self.editing.as_mut()

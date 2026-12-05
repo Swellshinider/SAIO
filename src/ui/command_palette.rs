@@ -11,7 +11,7 @@ use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use crate::app::{Mode, SaioApp, SettingsTab, Tab};
+use crate::app::{GlobalView, Mode, SaioApp, SettingsTab, Tab};
 use crate::i18n::Locale;
 use crate::project::ThemePreference;
 use crate::theme::{self, Tone};
@@ -19,6 +19,7 @@ use crate::theme::{self, Tone};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PaletteAction {
     JumpAttention(PathBuf),
+    OpenInbox,
     GoTab(Tab, SettingsTab),
     SelectProject(PathBuf),
     OpenRecent(PathBuf),
@@ -28,6 +29,7 @@ pub enum PaletteAction {
     NewAgent,
     NewWorkflow,
     ToggleSidebar,
+    ToggleInspector,
     SetTheme(ThemePreference),
     SetLocale(Locale),
 }
@@ -146,12 +148,32 @@ pub fn build_items(app: &SaioApp) -> Vec<PaletteItem> {
         }
     }
 
-    // 2. Navigation (when an initialized project is selected).
+    // 2. Navigation (global Inbox + active project views).
+    let (_, total_attention) = app.fleet_summary();
+    items.push(PaletteItem {
+        group: "nav.palette.group.navigation",
+        label: t("nav.palette.open_inbox"),
+        detail: None,
+        keywords: format!("{} inbox notifications approvals activity", t("nav.inbox")),
+        icon: theme::icon::INBOX,
+        shortcut: None,
+        active: app.global_view == GlobalView::Inbox,
+        attention: total_attention > 0,
+        action: PaletteAction::OpenInbox,
+    });
+
     let current_project = app
         .current()
         .filter(|entry| matches!(entry.mode, Mode::Project(_)));
     if let Some(entry) = current_project {
         for (tab, stab, key, icon, kw) in [
+            (
+                Tab::Home,
+                SettingsTab::Agents,
+                "nav.palette.open_home",
+                theme::icon::PLUS,
+                "home start composer new run",
+            ),
             (
                 Tab::Tasks,
                 SettingsTab::Agents,
@@ -164,7 +186,7 @@ pub fn build_items(app: &SaioApp) -> Vec<PaletteItem> {
                 SettingsTab::Agents,
                 "runs.title",
                 theme::icon::PLAY,
-                "execution logs",
+                "execution logs stream",
             ),
             (
                 Tab::Settings,
@@ -195,7 +217,9 @@ pub fn build_items(app: &SaioApp) -> Vec<PaletteItem> {
                 "budget tools limits",
             ),
         ] {
-            let active = entry.tab == tab && (tab != Tab::Settings || entry.settings_tab == stab);
+            let active = app.global_view == GlobalView::Project
+                && entry.tab == tab
+                && (tab != Tab::Settings || entry.settings_tab == stab);
             items.push(PaletteItem {
                 group: "nav.palette.group.navigation",
                 label: t(key),
@@ -282,6 +306,21 @@ pub fn build_items(app: &SaioApp) -> Vec<PaletteItem> {
         active: false,
         attention: false,
         action: PaletteAction::ToggleSidebar,
+    });
+    items.push(PaletteItem {
+        group: "nav.palette.group.actions",
+        label: t("nav.palette.toggle_inspector"),
+        detail: None,
+        keywords: "inspector right panel steps log events".into(),
+        icon: theme::icon::INSPECTOR_CLOSE,
+        shortcut: Some(if cfg!(target_os = "macos") {
+            "⌘\\"
+        } else {
+            "Ctrl+\\"
+        }),
+        active: app.inspector_open,
+        attention: false,
+        action: PaletteAction::ToggleInspector,
     });
 
     // 4. Open projects & recent closed projects.
@@ -436,16 +475,16 @@ pub fn render(
             let is_selected = idx == selected;
             let action = item.action.clone();
             let row_bg = if is_selected {
-                s.accent_soft
+                s.active_row
             } else {
                 hsla(0.0, 0.0, 0.0, 0.0)
             };
             let icon_color = if item.attention {
                 theme::tone_colors(Tone::Warning, cx).fg
             } else if is_selected {
-                s.accent
+                s.text
             } else {
-                s.secondary
+                s.muted
             };
 
             list = list.child(

@@ -44,8 +44,11 @@ and open them in the same window, or press `Ctrl+K` (`Cmd+K` on macOS) to open t
 for quick navigation, project switching and actions.
 For a new project, the setup can copy selected settings from a project you opened before.
 
-Each project has its own Tasks board, Runs and Settings. In Runs you can start a workflow,
-follow its steps, logs, cost and approvals, answer questions, cancel, resume, retry or skip.
+Each project has its own Home launcher (to start a run from a prompt or existing task), Tasks
+board, Runs stream with a collapsible right-hand Inspector, and unified Settings, while **Inbox**
+in the sidebar gathers pending approvals, agent questions and recent runs across all open
+workspaces. In Runs you can follow the agent stream, steps, logs, cost and approvals, answer
+questions, cancel, resume, retry or skip.
 Runs continue when you switch projects. If another window holds a project, it appears locked
 and you can retry or remove it from the list. Closing a project or window with an active run
 asks for confirmation. Project data stays in `<project>/.saio/`, which is ignored by Git.

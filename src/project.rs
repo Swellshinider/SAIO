@@ -343,6 +343,12 @@ pub struct Registry {
     /// Width of the open sidebar, in points. `None` until the operator drags it.
     #[serde(default)]
     pub sidebar_width: Option<f32>,
+    /// The Runs right-hand inspector pane is collapsed.
+    #[serde(default)]
+    pub inspector_collapsed: bool,
+    /// Width of the open Runs inspector pane, in points.
+    #[serde(default)]
+    pub inspector_width: Option<f32>,
     /// Where `save` writes. Only `load` sets it, so a default registry never touches the disk.
     #[serde(skip)]
     file: Option<PathBuf>,
@@ -820,17 +826,21 @@ pub(crate) mod tests {
         registry.locale = Some("pt-BR".into());
         registry.sidebar_collapsed = true;
         registry.sidebar_width = Some(312.5);
+        registry.inspector_collapsed = true;
+        registry.inspector_width = Some(360.0);
         let file = config.0.join("nested").join("recent.json");
         registry.save_to(&file).unwrap();
         assert_eq!(Registry::load_from(&file), registry);
 
-        // A file from before the sidebar layout was kept still loads, with the defaults.
+        // A file from before the sidebar/inspector layout was kept still loads, with the defaults.
         let old = config.0.join("old.json");
         fs::write(&old, r#"{"locale":"es","projects":[]}"#).unwrap();
         let old = Registry::load_from(&old);
         assert_eq!(old.locale.as_deref(), Some("es"));
         assert!(!old.sidebar_collapsed);
         assert_eq!(old.sidebar_width, None);
+        assert!(!old.inspector_collapsed);
+        assert_eq!(old.inspector_width, None);
 
         let others = registry.others(&a.0);
         assert_eq!(others.len(), 1);

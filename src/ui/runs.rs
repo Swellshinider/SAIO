@@ -21,12 +21,12 @@ use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tab::{Tab as UiTab, TabBar};
 use gpui_kit::component::theme::ActiveTheme;
-use gpui_kit::component::{Disableable, Icon, ResizableState, Sizable, h_flex, v_flex};
+use gpui_kit::component::{Disableable, Icon, ResizableState, Selectable, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use super::{Ctx, widgets};
-use crate::app::{Mode, ProjectEntry, SaioApp};
+use crate::app::{INSPECTOR_RANGE, Mode, ProjectEntry, SaioApp};
 use crate::error::{Error, Result};
 use crate::flow;
 use crate::i18n::Locale;
@@ -39,11 +39,6 @@ use crate::run::{Command, MAX_LIMIT_EXTENSION, QuestionTarget, Runner};
 use crate::store::Store;
 use crate::theme::{self, Tone};
 
-const LIST_WIDTH: f32 = 320.0;
-const LIST_MIN: f32 = 260.0;
-const LIST_MAX: f32 = 480.0;
-/// Fixed outer height of each row in the virtualized run history list.
-const ROW_HEIGHT: f32 = 104.0;
 /// The most workflows that cannot start whose reason is spelled out on the start form.
 const MAX_HIDDEN_SHOWN: usize = 5;
 /// How often a live run is read again.
@@ -100,8 +95,10 @@ pub struct State {
     failed: bool,
     /// The run shown by the last read, to tell when the screen moves to another.
     last_shown: Option<String>,
-    /// The part of the run's detail on screen.
+    /// The part of the run's detail on screen (also synced with the right-hand inspector).
     tab: Tab,
+    /// Active tab inside the right-hand collapsible inspector.
+    inspector_tab: InspectorTab,
     /// The start dialog is open.
     start_open: bool,
     /// What the operator is typing as the answer to a question, by `<run>/<node>/<target>`.
@@ -139,7 +136,8 @@ impl Default for State {
             limit: HISTORY,
             failed: false,
             last_shown: None,
-            tab: Tab::default(),
+            tab: Tab::Agent,
+            inspector_tab: InspectorTab::Overview,
             start_open: false,
             answers: HashMap::new(),
             extend: HashMap::new(),
@@ -175,6 +173,24 @@ impl State {
     /// A command or a start failed, so no run is coming for the start that was waiting.
     pub fn refused(&mut self) {
         self.follow = false;
+    }
+
+    /// Opens a specific run selected from the sidebar or Inbox.
+    pub fn select_run(&mut self, run_id: String) {
+        self.selected = Some(run_id);
+        self.node = None;
+        self.log_file = None;
+        self.confirm_cancel = false;
+        self.start_open = false;
+        self.stale = true;
+    }
+
+    /// The run ID currently highlighted in the sidebar.
+    pub fn shown_run_id(&self) -> Option<&str> {
+        self.data
+            .as_ref()
+            .and_then(Data::shown_id)
+            .or(self.selected.as_deref())
     }
 
     /// The screen is shown again. What it lists (tasks, workflows and what they need) may
@@ -324,10 +340,9 @@ struct Data {
     runs: Vec<Run>,
     /// Every run document, and how many of all could not be read (damaged, or written by a
     /// newer SAIO). Those are left out and said so once.
+    #[cfg(test)]
     total: usize,
     skipped: usize,
-    /// How many of `skipped` are among the runs read (the rest are events and approvals).
-    skipped_runs: usize,
     tasks: Vec<Task>,
     /// Workflows that can start, and how many cannot.
     flows: Vec<WorkflowDefinition>,
@@ -606,7 +621,7 @@ fn event_detail(locale: Locale, kind: EventKind, detail: &str) -> String {
     }
 }
 
-fn run_tone(status: RunStatus) -> Tone {
+pub(crate) fn run_tone(status: RunStatus) -> Tone {
     match status {
         RunStatus::Queued | RunStatus::Cancelled => Tone::Neutral,
         RunStatus::Running => Tone::Info,
@@ -614,6 +629,18 @@ fn run_tone(status: RunStatus) -> Tone {
         RunStatus::Succeeded => Tone::Success,
         RunStatus::Failed => Tone::Danger,
     }
+}
+
+pub(crate) fn status_label(locale: Locale, status: RunStatus) -> String {
+    lookup(locale, "runs.status", status_key(status))
+}
+
+pub(crate) fn format_money(usd: f64) -> String {
+    money(usd)
+}
+
+pub(crate) fn format_minute(iso: &str) -> String {
+    minute(iso)
 }
 
 fn node_tone(status: NodeStatus) -> Tone {
@@ -715,9 +742,9 @@ fn load(store: &Store, root: &Path, state: &State) -> Result<Data> {
         let (flows, hidden) = startable_flows(store)?;
         let data = Data {
             runs: recent.runs,
+            #[cfg(test)]
             total: recent.total,
             skipped,
-            skipped_runs: recent.skipped,
             tasks: store.tasks()?,
             flows,
             hidden_flows: 0,
@@ -775,16 +802,58 @@ fn read_log(root: &Path, run_id: &str, node: &str, wanted: Option<&LogFile>) -> 
 /// What an interaction asked for; applied to state and dispatched to the runner.
 #[derive(Debug, PartialEq)]
 pub enum Act {
+    #[cfg(test)]
     Select(String),
     Node(String),
     Log(LogFile),
     Start,
     /// Read more of the older runs.
+    #[cfg(test)]
     Older,
     Send(Command),
     AskCancel,
     KeepRun,
     Dismiss,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum InspectorTab {
+    #[default]
+    Overview,
+    Log,
+    Events,
+}
+
+impl InspectorTab {
+    const ALL: [Self; 3] = [Self::Overview, Self::Log, Self::Events];
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::Overview => "runs.tab.overview",
+            Self::Log => "runs.tab.log",
+            Self::Events => "runs.tab.events",
+        }
+    }
+
+    fn index(self) -> usize {
+        match self {
+            Self::Overview => 0,
+            Self::Log => 1,
+            Self::Events => 2,
+        }
+    }
+
+    fn from_index(idx: usize) -> Self {
+        Self::ALL.get(idx).copied().unwrap_or(Self::Overview)
+    }
+
+    fn to_tab(self) -> Tab {
+        match self {
+            Self::Overview => Tab::Overview,
+            Self::Log => Tab::Log,
+            Self::Events => Tab::Events,
+        }
+    }
 }
 
 /// The part of a run's detail that is shown under its header.
@@ -1237,6 +1306,7 @@ fn format_raw_report_lines(raw: &str) -> (Vec<String>, bool) {
 /// Applies what an interaction asked for. Commands go to the runner, which answers with notices.
 pub fn apply(state: &mut State, cx: &mut Ctx, act: Act) {
     match act {
+        #[cfg(test)]
         Act::Select(id) => {
             state.selected = Some(id);
             state.node = None;
@@ -1256,6 +1326,7 @@ pub fn apply(state: &mut State, cx: &mut Ctx, act: Act) {
             state.stale = true;
         }
         Act::Dismiss => state.problem = None,
+        #[cfg(test)]
         Act::Older => {
             state.limit += HISTORY;
             state.stale = true;
@@ -1642,112 +1713,113 @@ pub fn render(
     let problem_node = app.projects[index].screens.runs.problem_node.clone();
     let s = theme::surfaces(cx);
 
-    // Top bar: page title + starting indicator + Start Run CTA.
-    let root_open = root.to_path_buf();
-    let header_bar = h_flex()
-        .w_full()
-        .items_center()
-        .justify_between()
-        .gap(px(12.0))
-        .pb(px(12.0))
-        .child(
-            div()
-                .text_size(px(22.0))
-                .font_weight(FontWeight::BOLD)
-                .text_color(s.text)
-                .child(locale.text("runs.title").to_owned()),
-        )
-        .child(
-            h_flex()
-                .items_center()
-                .gap(px(10.0))
-                .when(starting, |this| {
-                    this.child(
-                        h_flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .px(px(10.0))
-                            .py(px(4.0))
-                            .rounded(px(999.0))
-                            .bg(s.accent_soft)
-                            .child(Spinner::new().xsmall())
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(s.accent)
-                                    .child(locale.text("runs.starting").to_owned()),
-                            ),
-                    )
-                })
-                .when(has_data, |this| {
-                    this.child(
-                        Button::new("runs-start-btn")
-                            .primary()
-                            .small()
-                            .icon(theme::icon::PLAY)
-                            .label(locale.text("runs.start.button").to_owned())
-                            .on_click(cx.listener(move |app, _, _, cx| {
-                                if let Some(idx) = app.entry_index(&root_open) {
-                                    app.projects[idx].screens.runs.open_start_dialog();
-                                    cx.notify();
-                                }
-                            })),
-                    )
-                }),
-        );
-
-    let mut page = v_flex()
-        .relative()
-        .size_full()
-        .p(px(20.0))
-        .gap(px(10.0))
-        .child(header_bar);
-
-    // Persistent problem notice.
-    if let Some(key) = problem {
-        let why = locale.format(&key, &[("node", &problem_node)]);
-        let text = locale.format("runs.problem", &[("error", &why)]);
-        let root_dismiss = root.to_path_buf();
-        page = page.child(
-            h_flex()
-                .w_full()
-                .items_center()
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(theme::notice(Tone::Danger, text, cx)),
-                )
-                .child(
-                    Button::new("runs-dismiss-problem")
-                        .ghost()
-                        .small()
-                        .label(locale.text("runs.dismiss").to_owned())
-                        .on_click(cx.listener(move |app, _, _, cx| {
-                            dispatch_act(app, &root_dismiss, Act::Dismiss, cx);
-                        })),
-                ),
-        );
-    }
+    let mut page = v_flex().relative().size_full().bg(s.canvas);
 
     if !has_data {
+        if let Some(key) = problem {
+            page = page.child(render_problem_banner(
+                &key,
+                &problem_node,
+                &root,
+                locale,
+                cx,
+            ));
+        }
         return page.into_any_element();
     }
 
-    let (skipped, runs_empty) = {
+    let (skipped, runs_empty, run_opt) = {
         let data = app.projects[index].screens.runs.data.as_ref().unwrap();
-        (data.skipped, data.runs.is_empty())
+        (data.skipped, data.runs.is_empty(), data.run().cloned())
     };
 
-    if skipped > 0 {
-        let count = skipped.to_string();
-        let text = locale.format("runs.skipped", &[("count", &count)]);
-        page = page.child(theme::notice(Tone::Warning, text, cx));
-    }
+    if let Some(run) = run_opt.filter(|_| !runs_empty) {
+        let (active_id, confirm_cancel, tab, inspector_tab) = {
+            let runs = &app.projects[index].screens.runs;
+            (
+                runs.data.as_ref().and_then(|d| d.active.clone()),
+                runs.confirm_cancel,
+                runs.tab,
+                runs.inspector_tab,
+            )
+        };
+        let others = other_active(active_id.as_deref(), &run, starting);
+        let inspector_open = app.inspector_open;
 
-    if runs_empty {
-        let root_cta = root.to_path_buf();
+        let top_bar = render_run_top_bar(
+            &run,
+            confirm_cancel,
+            others,
+            starting,
+            inspector_open,
+            &root,
+            locale,
+            cx,
+        );
+
+        let stream_pane = render_stream_column(
+            app,
+            index,
+            &run,
+            &root,
+            locale,
+            problem.as_deref(),
+            &problem_node,
+            skipped,
+            confirm_cancel,
+            inspector_open,
+            tab,
+            cx,
+        );
+
+        let workspace: AnyElement = if inspector_open {
+            let split_state = app.projects[index]
+                .screens
+                .runs
+                .split
+                .clone()
+                .expect("split initialized in sync_entities");
+            let effective_inspector_tab = match tab {
+                Tab::Overview => InspectorTab::Overview,
+                Tab::Log => InspectorTab::Log,
+                Tab::Events => InspectorTab::Events,
+                Tab::Agent => inspector_tab,
+            };
+            let inspector_pane =
+                render_inspector_pane(app, index, &run, &root, locale, effective_inspector_tab, cx);
+            let initial_inspector_width = app.inspector_width;
+            let app_handle = cx.entity().clone();
+            h_resizable("runs-inspector-split")
+                .with_state(&split_state)
+                .on_resize(move |state, _window, cx| {
+                    let st = state.read(cx);
+                    if !st.is_resizing()
+                        && let Some(right) = st.sizes().get(1)
+                    {
+                        let width: f32 = (*right).into();
+                        app_handle.update(cx, |app, cx| {
+                            app.remember_inspector_width(width);
+                            cx.notify();
+                        });
+                    }
+                })
+                .child(resizable_panel().child(stream_pane))
+                .child(
+                    resizable_panel()
+                        .size(px(initial_inspector_width))
+                        .size_range(px(*INSPECTOR_RANGE.start())..px(*INSPECTOR_RANGE.end()))
+                        .child(inspector_pane),
+                )
+                .into_any_element()
+        } else {
+            stream_pane
+        };
+
+        page = page
+            .child(top_bar)
+            .child(div().flex_1().min_h_0().w_full().child(workspace));
+    } else {
+        let root_home = root.to_path_buf();
         let cta = has_runner.then(|| {
             Button::new("runs-empty-start")
                 .primary()
@@ -1755,13 +1827,28 @@ pub fn render(
                 .icon(theme::icon::PLAY)
                 .label(locale.text("runs.start.button").to_owned())
                 .on_click(cx.listener(move |app, _, _, cx| {
-                    if let Some(idx) = app.entry_index(&root_cta) {
-                        app.projects[idx].screens.runs.open_start_dialog();
-                        cx.notify();
-                    }
+                    app.open_home(root_home.clone(), cx);
                 }))
                 .into_any_element()
         });
+        if let Some(key) = problem {
+            page = page.child(render_problem_banner(
+                &key,
+                &problem_node,
+                &root,
+                locale,
+                cx,
+            ));
+        }
+        if skipped > 0 {
+            let count = skipped.to_string();
+            let text = locale.format("runs.skipped", &[("count", &count)]);
+            page = page.child(div().px(px(28.0)).pt(px(12.0)).child(theme::notice(
+                Tone::Warning,
+                text,
+                cx,
+            )));
+        }
         page = page.child(v_flex().flex_1().items_center().justify_center().child(
             theme::empty_state(
                 theme::icon::PLAY,
@@ -1771,30 +1858,6 @@ pub fn render(
                 cx,
             ),
         ));
-    } else {
-        let split_state = app.projects[index]
-            .screens
-            .runs
-            .split
-            .clone()
-            .expect("split initialized in sync_entities");
-        let left_pane = render_list(app, index, &root, locale, cx);
-        let right_pane = render_detail(app, index, &root, locale, starting, cx);
-        page = page.child(
-            div().flex_1().min_h_0().w_full().child(
-                h_resizable("runs-split")
-                    .with_state(&split_state)
-                    .child(
-                        resizable_panel()
-                            .size(px(LIST_WIDTH))
-                            .size_range(px(LIST_MIN)..px(LIST_MAX))
-                            .child(div().size_full().pr(px(12.0)).child(left_pane)),
-                    )
-                    .child(
-                        resizable_panel().child(div().size_full().pl(px(12.0)).child(right_pane)),
-                    ),
-            ),
-        );
     }
 
     if start_open && let Some((tasks, flows)) = start_opts {
@@ -1807,254 +1870,45 @@ pub fn render(
     page.into_any_element()
 }
 
-fn render_list(
-    app: &SaioApp,
-    index: usize,
+fn render_problem_banner(
+    key: &str,
+    problem_node: &str,
     root: &Path,
     locale: Locale,
     cx: &mut Context<SaioApp>,
 ) -> AnyElement {
-    let data = app.projects[index].screens.runs.data.as_ref().unwrap();
-    let s = theme::surfaces(cx);
-    let run_count = data.runs.len();
-    let has_older = data.total > data.runs.len() + data.skipped_runs;
-    let count_text = has_older.then(|| {
-        locale.format(
-            "runs.list.count",
-            &[
-                ("shown", &data.runs.len().to_string()),
-                ("total", &data.total.to_string()),
-            ],
-        )
-    });
-
-    let root_older = root.to_path_buf();
-    let header = v_flex()
+    let why = locale.format(key, &[("node", problem_node)]);
+    let text = locale.format("runs.problem", &[("error", &why)]);
+    let root_dismiss = root.to_path_buf();
+    h_flex()
         .w_full()
-        .gap(px(6.0))
-        .pb(px(8.0))
-        .child(
-            h_flex()
-                .w_full()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(s.text)
-                        .child(locale.text("runs.list.title").to_owned()),
-                )
-                .when_some(count_text, |this, text| {
-                    this.child(div().text_xs().text_color(s.muted).child(text))
-                }),
-        )
-        .when(has_older, |this| {
-            this.child(
-                Button::new("runs-load-older")
-                    .outline()
-                    .xsmall()
-                    .w_full()
-                    .label(locale.text("runs.list.older").to_owned())
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        dispatch_act(app, &root_older, Act::Older, cx);
-                    })),
-            )
-        });
-
-    let root_list = root.to_path_buf();
-    let list_el = uniform_list(
-        "runs-history-list",
-        run_count,
-        cx.processor(move |app, range: std::ops::Range<usize>, _window, cx| {
-            let Some(idx) = app.entry_index(&root_list) else {
-                return Vec::new();
-            };
-            let Some(data) = app.projects[idx].screens.runs.data.as_ref() else {
-                return Vec::new();
-            };
-            let shown_id = data.shown_id().map(str::to_owned);
-            let s = theme::surfaces(cx);
-            let mut items = Vec::with_capacity(range.len());
-            for i in range {
-                let Some(run) = data.runs.get(i) else {
-                    continue;
-                };
-                let selected = shown_id.as_deref() == Some(run.id.as_str());
-                let status = lookup(locale, "runs.status", status_key(run.status));
-                let tone = run_tone(run.status);
-                let meta = locale.format(
-                    "runs.list.meta",
-                    &[
-                        ("workflow", &run.flow.name),
-                        ("cost", &money(run.totals.cost_usd)),
-                        ("started", &minute(&run.created_at)),
-                    ],
-                );
-                let run_id = run.id.clone();
-                let root_click = root_list.clone();
-
-                let card = v_flex()
-                    .id(ElementId::Name(format!("run-row-{}", run.id).into()))
-                    .w_full()
-                    .h(px(ROW_HEIGHT - 8.0))
-                    .p(px(12.0))
-                    .gap(px(6.0))
-                    .justify_center()
-                    .rounded(px(theme::CARD_RADIUS))
-                    .border_1()
-                    .border_color(if selected { s.accent } else { s.border })
-                    .bg(if selected { s.elevated } else { s.surface })
-                    .cursor_pointer()
-                    .hover(|st| st.bg(s.hover))
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        dispatch_act(app, &root_click, Act::Select(run_id.clone()), cx);
-                    }))
-                    .child(
-                        div()
-                            .w_full()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(s.text)
-                            .truncate()
-                            .child(run.task.title.clone()),
-                    )
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .child(theme::badge(tone, status, cx)),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .text_xs()
-                            .text_color(s.muted)
-                            .truncate()
-                            .child(meta),
-                    );
-
-                items.push(
-                    div()
-                        .w_full()
-                        .h(px(ROW_HEIGHT))
-                        .pb(px(8.0))
-                        .child(card)
-                        .into_any_element(),
-                );
-            }
-            items
-        }),
-    )
-    .size_full();
-
-    v_flex()
-        .size_full()
-        .child(header)
-        .child(div().flex_1().min_h_0().w_full().child(list_el))
-        .into_any_element()
-}
-
-fn render_detail(
-    app: &mut SaioApp,
-    index: usize,
-    root: &Path,
-    locale: Locale,
-    starting: bool,
-    cx: &mut Context<SaioApp>,
-) -> AnyElement {
-    let run_opt = app.projects[index]
-        .screens
-        .runs
-        .data
-        .as_ref()
-        .and_then(Data::run)
-        .cloned();
-
-    let Some(run) = run_opt else {
-        return div()
-            .size_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(theme::empty_state(
-                theme::icon::INFO,
-                locale.text("runs.select.title").to_owned(),
-                locale.text("runs.select").to_owned(),
-                None,
-                cx,
-            ))
-            .into_any_element();
-    };
-
-    let (active_id, confirm_cancel, tab) = {
-        let runs = &app.projects[index].screens.runs;
-        (
-            runs.data.as_ref().and_then(|d| d.active.clone()),
-            runs.confirm_cancel,
-            runs.tab,
-        )
-    };
-    let others = other_active(active_id.as_deref(), &run, starting);
-
-    let header_card = render_run_header(&run, confirm_cancel, others, root, locale, cx);
-    let approval_cards = render_approvals(app, index, &run, root, locale, cx);
-    let question_cards = render_questions(app, index, &run, root, locale, cx);
-    let resume_cards = render_interrupted_agents(&run, root, locale, cx);
-
-    let root_tab = root.to_path_buf();
-    let tab_bar = TabBar::new("runs-detail-tabs")
-        .underline()
-        .selected_index(tab.index())
-        .on_click(cx.listener(move |app, selected: &usize, _, cx| {
-            if let Some(idx) = app.entry_index(&root_tab) {
-                app.projects[idx].screens.runs.tab = Tab::from_index(*selected);
-                cx.notify();
-            }
-        }))
-        .children(
-            Tab::ALL
-                .iter()
-                .map(|t| UiTab::new().label(locale.text(t.key()).to_owned())),
-        );
-
-    let tab_body = match tab {
-        Tab::Overview => render_overview(app, index, &run, root, locale, cx),
-        Tab::Agent => render_agent_tab(app, index, &run, root, locale, cx),
-        Tab::Log => render_log_tab(app, index, &run, root, locale, cx),
-        Tab::Events => render_events_tab(app, index, locale, cx),
-    };
-
-    let mut top_stack = v_flex().w_full().gap(px(12.0)).child(header_card);
-    for card in approval_cards {
-        top_stack = top_stack.child(card);
-    }
-    for card in question_cards {
-        top_stack = top_stack.child(card);
-    }
-    for card in resume_cards {
-        top_stack = top_stack.child(card);
-    }
-
-    v_flex()
-        .size_full()
-        .gap(px(12.0))
+        .items_center()
+        .gap(px(8.0))
         .child(
             div()
-                .w_full()
-                .max_h(px(480.0))
-                .overflow_y_scrollbar()
-                .child(top_stack),
+                .flex_1()
+                .min_w_0()
+                .child(theme::notice(Tone::Danger, text, cx)),
         )
-        .child(tab_bar)
-        .child(div().flex_1().min_h_0().w_full().child(tab_body))
+        .child(
+            Button::new("runs-dismiss-problem")
+                .ghost()
+                .small()
+                .label(locale.text("runs.dismiss").to_owned())
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    dispatch_act(app, &root_dismiss, Act::Dismiss, cx);
+                })),
+        )
         .into_any_element()
 }
 
-fn render_run_header(
+#[allow(clippy::too_many_arguments)]
+fn render_run_top_bar(
     run: &Run,
     confirm_cancel: bool,
     other_active: bool,
+    starting: bool,
+    inspector_open: bool,
     root: &Path,
     locale: Locale,
     cx: &mut Context<SaioApp>,
@@ -2063,17 +1917,27 @@ fn render_run_header(
     let asking = confirm_cancel && can_cancel(run);
     let status = lookup(locale, "runs.status", status_key(run.status));
     let tone = run_tone(run.status);
+    let finished_steps = run
+        .nodes
+        .iter()
+        .filter(|n| matches!(n.status, NodeStatus::Succeeded | NodeStatus::Skipped))
+        .count();
+    let total_steps = run.nodes.len();
+    let compact_stats = format!(
+        "{} · {finished_steps}/{total_steps}",
+        money(run.totals.cost_usd)
+    );
 
     let identity = h_flex()
         .flex_1()
         .min_w_0()
         .items_center()
-        .gap(px(8.0))
+        .gap(px(10.0))
         .child(theme::badge(tone, status, cx))
         .child(
             div()
                 .min_w_0()
-                .text_size(px(15.0))
+                .text_sm()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(s.text)
                 .truncate()
@@ -2085,119 +1949,524 @@ fn render_run_header(
                 .text_color(s.muted)
                 .truncate()
                 .child(run.flow.name.clone()),
-        );
+        )
+        .when(!run.branch.is_empty(), |row| {
+            row.child(theme::mono_chip(run.branch.clone(), cx))
+        });
 
-    let actions = {
-        let mut row = h_flex().flex_shrink_0().items_center().gap(px(8.0));
-        if asking {
-            let root_keep = root.to_path_buf();
-            let root_confirm = root.to_path_buf();
-            let run_id = run.id.clone();
-            row = row
+    let mut actions = h_flex().flex_shrink_0().items_center().gap(px(6.0)).child(
+        div()
+            .font_family(cx.theme().mono_font_family.clone())
+            .text_xs()
+            .text_color(s.muted)
+            .pr(px(4.0))
+            .child(compact_stats),
+    );
+
+    if starting {
+        actions = actions.child(
+            h_flex()
+                .items_center()
+                .gap(px(6.0))
+                .px(px(8.0))
+                .py(px(3.0))
+                .rounded_full()
+                .bg(s.accent_soft)
+                .child(Spinner::new().xsmall())
                 .child(
-                    Button::new("runs-keep")
-                        .outline()
-                        .small()
-                        .label(locale.text("runs.action.keep").to_owned())
-                        .on_click(cx.listener(move |app, _, _, cx| {
-                            dispatch_act(app, &root_keep, Act::KeepRun, cx);
-                        })),
-                )
-                .child(
-                    Button::new("runs-cancel-confirm")
-                        .danger()
-                        .small()
-                        .label(locale.text("runs.action.cancel_confirm").to_owned())
-                        .on_click(cx.listener(move |app, _, _, cx| {
-                            dispatch_act(
-                                app,
-                                &root_confirm,
-                                Act::Send(Command::Cancel(run_id.clone())),
-                                cx,
-                            );
-                        })),
-                );
-        } else if can_cancel(run) {
-            if run.status == RunStatus::Interrupted {
-                let root_resume = root.to_path_buf();
-                let run_id = run.id.clone();
-                let allowed = can_resume(run, other_active);
-                let mut resume_btn = Button::new("runs-resume")
-                    .primary()
-                    .small()
-                    .disabled(!allowed)
-                    .label(locale.text("runs.action.resume").to_owned())
+                    div()
+                        .text_xs()
+                        .text_color(s.accent)
+                        .child(locale.text("runs.starting").to_owned()),
+                ),
+        );
+    }
+
+    if asking {
+        let root_keep = root.to_path_buf();
+        let root_confirm = root.to_path_buf();
+        let run_id = run.id.clone();
+        actions = actions
+            .child(
+                Button::new("runs-keep")
+                    .outline()
+                    .xsmall()
+                    .label(locale.text("runs.action.keep").to_owned())
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        dispatch_act(app, &root_keep, Act::KeepRun, cx);
+                    })),
+            )
+            .child(
+                Button::new("runs-cancel-confirm")
+                    .danger()
+                    .xsmall()
+                    .label(locale.text("runs.action.cancel_confirm").to_owned())
                     .on_click(cx.listener(move |app, _, _, cx| {
                         dispatch_act(
                             app,
-                            &root_resume,
-                            Act::Send(Command::Resume(run_id.clone())),
+                            &root_confirm,
+                            Act::Send(Command::Cancel(run_id.clone())),
                             cx,
                         );
-                    }));
-                if other_active {
-                    resume_btn = resume_btn.tooltip(locale.text("runs.start.busy").to_owned());
-                }
-                row = row.child(resume_btn);
-            }
-            let root_ask = root.to_path_buf();
-            row = row.child(
-                Button::new("runs-cancel")
-                    .danger()
-                    .small()
-                    .label(locale.text("runs.action.cancel").to_owned())
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        dispatch_act(app, &root_ask, Act::AskCancel, cx);
                     })),
             );
+    } else if can_cancel(run) {
+        if run.status == RunStatus::Interrupted {
+            let root_resume = root.to_path_buf();
+            let run_id = run.id.clone();
+            let allowed = can_resume(run, other_active);
+            let mut resume_btn = Button::new("runs-resume")
+                .primary()
+                .xsmall()
+                .disabled(!allowed)
+                .label(locale.text("runs.action.resume").to_owned())
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    dispatch_act(
+                        app,
+                        &root_resume,
+                        Act::Send(Command::Resume(run_id.clone())),
+                        cx,
+                    );
+                }));
+            if other_active {
+                resume_btn = resume_btn.tooltip(locale.text("runs.start.busy").to_owned());
+            }
+            actions = actions.child(resume_btn);
         }
-        row
+        let root_ask = root.to_path_buf();
+        actions = actions.child(
+            Button::new("runs-cancel")
+                .ghost()
+                .xsmall()
+                .label(locale.text("runs.action.cancel").to_owned())
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    dispatch_act(app, &root_ask, Act::AskCancel, cx);
+                })),
+        );
+    }
+
+    let root_new = root.to_path_buf();
+    let inspector_icon = if inspector_open {
+        theme::icon::INSPECTOR_CLOSE
+    } else {
+        theme::icon::INSPECTOR_OPEN
+    };
+    let inspector_tip = locale.text(if inspector_open {
+        "runs.inspector.hide"
+    } else {
+        "runs.inspector.show"
+    });
+
+    actions = actions
+        .child(
+            Button::new("runs-new-btn")
+                .ghost()
+                .xsmall()
+                .icon(theme::icon::PLUS)
+                .tooltip(locale.text("nav.new_run").to_owned())
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    app.open_home(root_new.clone(), cx);
+                })),
+        )
+        .child(
+            Button::new("runs-inspector-toggle")
+                .ghost()
+                .xsmall()
+                .icon(inspector_icon)
+                .tooltip(inspector_tip.to_owned())
+                .selected(inspector_open)
+                .when(inspector_open, |b| b.bg(s.active_row).text_color(s.text))
+                .on_click(cx.listener(|app, _, _, cx| {
+                    app.set_inspector_open(!app.inspector_open);
+                    cx.notify();
+                })),
+        );
+
+    h_flex()
+        .w_full()
+        .h(px(48.0))
+        .flex_shrink_0()
+        .px(px(20.0))
+        .border_b_1()
+        .border_color(s.border)
+        .items_center()
+        .justify_between()
+        .gap(px(12.0))
+        .child(identity)
+        .child(actions)
+        .into_any_element()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_stream_column(
+    app: &mut SaioApp,
+    index: usize,
+    run: &Run,
+    root: &Path,
+    locale: Locale,
+    problem: Option<&str>,
+    problem_node: &str,
+    skipped: usize,
+    confirm_cancel: bool,
+    inspector_open: bool,
+    tab: Tab,
+    cx: &mut Context<SaioApp>,
+) -> AnyElement {
+    let s = theme::surfaces(cx);
+    let asking = confirm_cancel && can_cancel(run);
+
+    let (active_node, files, shown_file) = {
+        let data = app.projects[index].screens.runs.data.as_ref().unwrap();
+        (
+            data.node.clone(),
+            data.log.files.clone(),
+            data.log.shown.clone(),
+        )
     };
 
-    let mut card = theme::card(cx).w_full().gap(px(8.0)).child(
-        h_flex()
-            .w_full()
-            .flex_wrap()
-            .items_center()
-            .justify_between()
-            .gap(px(10.0))
-            .child(identity)
-            .child(actions),
-    );
+    let mut step_pills = h_flex()
+        .flex_1()
+        .min_w_0()
+        .items_center()
+        .gap(px(4.0))
+        .overflow_x_scrollbar();
 
-    if let Some(cause) = &run.cause {
-        let text = locale.format(
-            "runs.meta.cause",
-            &[("cause", &lookup(locale, "runs.code", cause))],
+    for node in &run.nodes {
+        let selected = active_node.as_deref() == Some(node.node_id.as_str());
+        let tone = node_tone(node.status);
+        let r_pick = root.to_path_buf();
+        let nid = node.node_id.clone();
+        let indicator: AnyElement = if node.status == NodeStatus::Running {
+            Spinner::new().xsmall().into_any_element()
+        } else {
+            theme::status_dot(tone, cx).into_any_element()
+        };
+        step_pills = step_pills.child(
+            h_flex()
+                .id(SharedString::from(format!("stream-step-{}", node.node_id)))
+                .px(px(10.0))
+                .py(px(4.0))
+                .rounded(px(6.0))
+                .items_center()
+                .gap(px(6.0))
+                .cursor_pointer()
+                .flex_shrink_0()
+                .bg(if selected {
+                    s.active_row
+                } else {
+                    hsla(0.0, 0.0, 0.0, 0.0)
+                })
+                .hover(|st| st.bg(if selected { s.active_row } else { s.hover }))
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    dispatch_act(app, &r_pick, Act::Node(nid.clone()), cx);
+                }))
+                .child(indicator)
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(if selected {
+                            FontWeight::MEDIUM
+                        } else {
+                            FontWeight::NORMAL
+                        })
+                        .text_color(if selected { s.text } else { s.secondary })
+                        .child(node.node_id.clone()),
+                ),
         );
-        card = card.child(theme::notice(Tone::Danger, text, cx));
     }
 
-    let (failures, more_failures) = header_failure_notices(locale, run);
-    for notice in failures {
-        card = card.child(theme::notice(Tone::Danger, notice, cx));
-    }
-    if let Some(more) = more_failures {
-        card = card.child(div().text_xs().text_color(s.muted).child(more));
+    let mut sub_controls = h_flex().flex_shrink_0().items_center().gap(px(6.0));
+    if files.len() > 1 {
+        let current_label = shown_file
+            .as_ref()
+            .map(|f| {
+                locale.format(
+                    "runs.log.file",
+                    &[
+                        ("instance", &f.instance.to_string()),
+                        ("round", &f.round.to_string()),
+                    ],
+                )
+            })
+            .unwrap_or_default();
+        let files_menu = files.clone();
+        let shown_menu = shown_file.clone();
+        let root_menu = root.to_path_buf();
+        let view = cx.entity().clone();
+        sub_controls = sub_controls.child(
+            Button::new("runs-stream-file-picker")
+                .ghost()
+                .xsmall()
+                .dropdown_caret(true)
+                .label(current_label)
+                .dropdown_menu(move |mut menu, _win, _cx| {
+                    for file in &files_menu {
+                        let name = locale.format(
+                            "runs.log.file",
+                            &[
+                                ("instance", &file.instance.to_string()),
+                                ("round", &file.round.to_string()),
+                            ],
+                        );
+                        let checked = shown_menu.as_ref() == Some(file);
+                        let picked = file.clone();
+                        let root_item = root_menu.clone();
+                        let view_item = view.clone();
+                        menu = menu.item(PopupMenuItem::new(name).checked(checked).on_click(
+                            move |_, _, cx| {
+                                view_item.update(cx, |app, cx| {
+                                    dispatch_act(app, &root_item, Act::Log(picked.clone()), cx);
+                                });
+                            },
+                        ));
+                    }
+                    menu
+                }),
+        );
     }
 
-    card = card.child(
-        div()
-            .w_full()
-            .text_xs()
-            .text_color(s.muted)
-            .child(header_meta_text(locale, run)),
-    );
+    if !inspector_open {
+        let root_tab = root.to_path_buf();
+        sub_controls = sub_controls.child(
+            TabBar::new("runs-center-tabs")
+                .segmented()
+                .xsmall()
+                .selected_index(tab.index())
+                .on_click(cx.listener(move |app, selected: &usize, _, cx| {
+                    if let Some(idx) = app.entry_index(&root_tab) {
+                        app.projects[idx].screens.runs.tab = Tab::from_index(*selected);
+                        cx.notify();
+                    }
+                }))
+                .children(
+                    Tab::ALL
+                        .iter()
+                        .map(|t| UiTab::new().label(locale.text(t.key()).to_owned())),
+                ),
+        );
+    }
 
+    let step_bar = h_flex()
+        .w_full()
+        .px(px(20.0))
+        .py(px(8.0))
+        .border_b_1()
+        .border_color(s.border)
+        .items_center()
+        .justify_between()
+        .gap(px(12.0))
+        .child(step_pills)
+        .child(sub_controls);
+
+    let center_mode = if inspector_open { Tab::Agent } else { tab };
+
+    let approval_cards = render_approvals(app, index, run, root, locale, cx);
+    let resume_cards = render_interrupted_agents(run, root, locale, cx);
+    let question_dock = render_questions(app, index, run, root, locale, cx);
+
+    let mut column = v_flex()
+        .w_full()
+        .max_w(px(theme::STREAM_MAX_WIDTH))
+        .gap(px(16.0));
+
+    if let Some(key) = problem {
+        column = column.child(render_problem_banner(key, problem_node, root, locale, cx));
+    }
+    if skipped > 0 {
+        let count = skipped.to_string();
+        let text = locale.format("runs.skipped", &[("count", &count)]);
+        column = column.child(theme::notice(Tone::Warning, text, cx));
+    }
     if asking {
-        card = card.child(theme::notice(
+        column = column.child(theme::notice(
             Tone::Danger,
             locale.text("runs.cancel.confirm").to_owned(),
             cx,
         ));
     }
+    if let Some(cause) = &run.cause {
+        let text = locale.format(
+            "runs.meta.cause",
+            &[("cause", &lookup(locale, "runs.code", cause))],
+        );
+        column = column.child(theme::notice(Tone::Danger, text, cx));
+    }
+    let (failures, more_failures) = header_failure_notices(locale, run);
+    for notice in failures {
+        column = column.child(theme::notice(Tone::Danger, notice, cx));
+    }
+    if let Some(more) = more_failures {
+        column = column.child(div().text_xs().text_color(s.muted).child(more));
+    }
 
-    card.into_any_element()
+    for card in approval_cards {
+        column = column.child(card);
+    }
+    for card in resume_cards {
+        column = column.child(card);
+    }
+
+    let primary_body = match center_mode {
+        Tab::Agent => render_agent_stream(app, index, run, root, locale, cx),
+        Tab::Overview => render_overview(app, index, run, root, locale, cx),
+        Tab::Log => render_log_tab(app, index, run, root, locale, cx),
+        Tab::Events => render_events_tab(app, index, locale, cx),
+    };
+    column = column.child(primary_body);
+
+    let scroll = app.projects[index].screens.runs.chat_scroll.clone();
+    let stream_scroll = div()
+        .id("runs-chat-scroll")
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .track_scroll(&scroll)
+        .overflow_y_scrollbar()
+        .child(
+            v_flex()
+                .w_full()
+                .items_center()
+                .px(px(28.0))
+                .py(px(20.0))
+                .child(column)
+                .child(div().h(px(16.0))),
+        );
+
+    let bottom_dock: Option<AnyElement> = if !question_dock.is_empty() {
+        let mut dock_col = v_flex()
+            .w_full()
+            .max_w(px(theme::STREAM_MAX_WIDTH))
+            .gap(px(10.0));
+        for card in question_dock {
+            dock_col = dock_col.child(card);
+        }
+        Some(
+            v_flex()
+                .w_full()
+                .flex_shrink_0()
+                .items_center()
+                .border_t_1()
+                .border_color(s.border)
+                .bg(s.canvas)
+                .px(px(28.0))
+                .py(px(12.0))
+                .child(dock_col)
+                .into_any_element(),
+        )
+    } else if matches!(
+        run.status,
+        RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled
+    ) {
+        let r_another = root.to_path_buf();
+        Some(
+            h_flex()
+                .w_full()
+                .flex_shrink_0()
+                .px(px(24.0))
+                .py(px(10.0))
+                .border_t_1()
+                .border_color(s.border)
+                .items_center()
+                .justify_between()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_xs()
+                        .text_color(s.muted)
+                        .truncate()
+                        .child(header_meta_text(locale, run)),
+                )
+                .child(
+                    Button::new("runs-start-another")
+                        .ghost()
+                        .xsmall()
+                        .icon(theme::icon::PLUS)
+                        .label(locale.text("runs.stream.start_another").to_owned())
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            app.open_home(r_another.clone(), cx);
+                        })),
+                )
+                .into_any_element(),
+        )
+    } else {
+        None
+    };
+
+    v_flex()
+        .size_full()
+        .min_w_0()
+        .bg(s.canvas)
+        .child(step_bar)
+        .child(stream_scroll)
+        .when_some(bottom_dock, |col, dock| col.child(dock))
+        .into_any_element()
+}
+
+fn render_inspector_pane(
+    app: &mut SaioApp,
+    index: usize,
+    run: &Run,
+    root: &Path,
+    locale: Locale,
+    active_tab: InspectorTab,
+    cx: &mut Context<SaioApp>,
+) -> AnyElement {
+    let s = theme::surfaces(cx);
+    let root_tab = root.to_path_buf();
+
+    let tab_bar = TabBar::new("runs-inspector-tabs")
+        .underline()
+        .xsmall()
+        .selected_index(active_tab.index())
+        .on_click(cx.listener(move |app, selected: &usize, _, cx| {
+            if let Some(idx) = app.entry_index(&root_tab) {
+                let picked = InspectorTab::from_index(*selected);
+                app.projects[idx].screens.runs.inspector_tab = picked;
+                app.projects[idx].screens.runs.tab = picked.to_tab();
+                cx.notify();
+            }
+        }))
+        .children(
+            InspectorTab::ALL
+                .iter()
+                .map(|t| UiTab::new().label(locale.text(t.key()).to_owned())),
+        );
+
+    let body = match active_tab {
+        InspectorTab::Overview => render_overview(app, index, run, root, locale, cx),
+        InspectorTab::Log => render_log_tab(app, index, run, root, locale, cx),
+        InspectorTab::Events => render_events_tab(app, index, locale, cx),
+    };
+
+    v_flex()
+        .size_full()
+        .min_w_0()
+        .bg(s.sidebar)
+        .border_l_1()
+        .border_color(s.border)
+        .child(
+            h_flex()
+                .w_full()
+                .h(px(40.0))
+                .flex_shrink_0()
+                .px(px(12.0))
+                .border_b_1()
+                .border_color(s.border)
+                .items_center()
+                .child(tab_bar),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .overflow_y_scrollbar()
+                .p(px(14.0))
+                .child(body),
+        )
+        .into_any_element()
 }
 
 fn render_approvals(
@@ -2237,9 +2506,9 @@ fn render_approvals(
         let mut card = v_flex()
             .w_full()
             .p(px(16.0))
-            .gap(px(8.0))
+            .gap(px(10.0))
             .rounded(px(theme::CARD_RADIUS))
-            .bg(warn.bg)
+            .bg(s.surface)
             .border_1()
             .border_color(warn.border)
             .child(
@@ -2584,34 +2853,37 @@ fn render_questions(
                     q_lines.child(div().text_sm().text_color(s.text).child(logs::plain(line)));
             }
 
-            let mut card = v_flex()
-                .w_full()
-                .p(px(16.0))
-                .gap(px(8.0))
-                .rounded(px(theme::CARD_RADIUS))
-                .bg(warn.bg)
-                .border_1()
+            let mut card = theme::composer_card(cx)
                 .border_color(warn.border)
+                .p(px(14.0))
+                .gap(px(10.0))
                 .child(
                     h_flex()
+                        .w_full()
                         .items_center()
-                        .gap(px(6.0))
-                        .child(Icon::new(theme::icon::WARNING).small().text_color(warn.fg))
+                        .justify_between()
+                        .gap(px(8.0))
                         .child(
-                            div()
-                                .text_sm()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(warn.fg)
-                                .child(locale.text("runs.questions.title").to_owned()),
-                        ),
+                            h_flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(theme::status_dot(Tone::Warning, cx))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(warn.fg)
+                                        .child(locale.text("runs.questions.title").to_owned()),
+                                ),
+                        )
+                        .child(div().text_xs().text_color(s.muted).child(for_instance)),
                 )
-                .child(div().text_xs().text_color(s.secondary).child(for_instance))
                 .child(
                     div()
                         .w_full()
-                        .max_h(px(APPROVAL_HEIGHT))
+                        .max_h(px(200.0))
                         .rounded(px(theme::WIDGET_RADIUS))
-                        .bg(s.surface)
+                        .bg(s.elevated)
                         .border_1()
                         .border_color(s.border)
                         .overflow_y_scrollbar()
@@ -2738,7 +3010,7 @@ fn render_interrupted_agents(
             .p(px(16.0))
             .gap(px(8.0))
             .rounded(px(theme::CARD_RADIUS))
-            .bg(warn.bg)
+            .bg(s.surface)
             .border_1()
             .border_color(warn.border)
             .child(
@@ -2872,8 +3144,302 @@ fn render_overview(
 ) -> AnyElement {
     let data = app.projects[index].screens.runs.data.as_ref().unwrap();
     let s = theme::surfaces(cx);
+    let runs_state = &app.projects[index].screens.runs;
 
-    // 1. Totals & budget progress bars.
+    // 1. Steps list (compact vertical rows built to fit both the right inspector and full center).
+    let mut steps_list = v_flex()
+        .w_full()
+        .rounded(px(theme::CARD_RADIUS))
+        .bg(s.surface)
+        .border_1()
+        .border_color(s.border)
+        .overflow_hidden();
+
+    for (row_idx, node) in run.nodes.iter().enumerate() {
+        let flow_node = run.flow_node(&node.node_id);
+        let picked = data.node.as_deref() == Some(node.node_id.as_str());
+        let kind = lookup(
+            locale,
+            "workflows.kind",
+            flow_node.map_or("", |n| n.kind.key()),
+        );
+        let status_label = lookup(locale, "runs.node_status", node_status_key(node.status));
+        let retries = flow_node
+            .filter(|n| n.on_failure.action == FailureAction::Retry)
+            .map(|n| n.on_failure.max_retries);
+        let attempts = match retries {
+            Some(max) => locale.format(
+                "runs.nodes.attempts_of",
+                &[
+                    ("used", &node.attempts.to_string()),
+                    ("max", &max.to_string()),
+                ],
+            ),
+            None => node.attempts.to_string(),
+        };
+        let mut meta_parts = vec![kind];
+        if node.attempts > 0 || retries.is_some() {
+            meta_parts.push(format!(
+                "{}: {attempts}",
+                locale.text("runs.nodes.attempts")
+            ));
+        }
+        if node.instances > 0 {
+            meta_parts.push(format!(
+                "{}: {}/{}",
+                locale.text("runs.nodes.instances"),
+                node.finished,
+                node.instances
+            ));
+        }
+        let failure_text = node
+            .failure
+            .as_deref()
+            .map(|code| lookup(locale, "runs.code", code));
+
+        let root_pick = root.to_path_buf();
+        let node_id_pick = node.node_id.clone();
+
+        let has_actions = can_extend(run, &node.node_id)
+            || can_retry(run, &node.node_id)
+            || can_skip(run, &node.node_id);
+        let mut actions_row = h_flex().w_full().flex_wrap().items_center().gap(px(6.0));
+
+        if can_extend(run, &node.node_id) {
+            let ext_key = (run.id.clone(), node.node_id.clone());
+            let by = runs_state
+                .extend
+                .get(&ext_key)
+                .copied()
+                .unwrap_or(EXTEND_BY);
+            if let Some((input_entity, _)) = runs_state.extend_inputs.get(&ext_key) {
+                actions_row = actions_row.child(
+                    div()
+                        .w(px(72.0))
+                        .child(NumberInput::new(input_entity).xsmall()),
+                );
+            }
+            let hint = locale.format("runs.action.extend_hint", &[("n", &by.to_string())]);
+            let root_ext = root.to_path_buf();
+            let run_id_ext = run.id.clone();
+            let node_id_ext = node.node_id.clone();
+            actions_row = actions_row.child(
+                Button::new(ElementId::Name(format!("extend-{}", node.node_id).into()))
+                    .secondary()
+                    .xsmall()
+                    .tooltip(hint)
+                    .label(locale.text("runs.action.extend").to_owned())
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        let amount = app
+                            .entry_index(&root_ext)
+                            .and_then(|idx| {
+                                app.projects[idx]
+                                    .screens
+                                    .runs
+                                    .extend
+                                    .get(&(run_id_ext.clone(), node_id_ext.clone()))
+                                    .copied()
+                            })
+                            .unwrap_or(EXTEND_BY)
+                            .clamp(1, MAX_LIMIT_EXTENSION);
+                        dispatch_act(
+                            app,
+                            &root_ext,
+                            Act::Send(Command::ExtendLimit {
+                                run: run_id_ext.clone(),
+                                node: node_id_ext.clone(),
+                                by: amount,
+                            }),
+                            cx,
+                        );
+                    })),
+            );
+        }
+
+        if can_retry(run, &node.node_id) {
+            let root_retry = root.to_path_buf();
+            let run_id_retry = run.id.clone();
+            let node_id_retry = node.node_id.clone();
+            actions_row = actions_row.child(
+                Button::new(ElementId::Name(format!("retry-{}", node.node_id).into()))
+                    .secondary()
+                    .xsmall()
+                    .icon(theme::icon::REFRESH)
+                    .label(locale.text("runs.action.retry").to_owned())
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        dispatch_act(
+                            app,
+                            &root_retry,
+                            Act::Send(Command::Retry {
+                                run: run_id_retry.clone(),
+                                node: node_id_retry.clone(),
+                            }),
+                            cx,
+                        );
+                    })),
+            );
+        }
+
+        if can_skip(run, &node.node_id) {
+            let root_skip = root.to_path_buf();
+            let run_id_skip = run.id.clone();
+            let node_id_skip = node.node_id.clone();
+            actions_row = actions_row.child(
+                Button::new(ElementId::Name(format!("skip-{}", node.node_id).into()))
+                    .ghost()
+                    .xsmall()
+                    .label(locale.text("runs.action.skip").to_owned())
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        dispatch_act(
+                            app,
+                            &root_skip,
+                            Act::Send(Command::Skip {
+                                run: run_id_skip.clone(),
+                                node: node_id_skip.clone(),
+                            }),
+                            cx,
+                        );
+                    })),
+            );
+        }
+
+        let indicator: AnyElement = if node.status == NodeStatus::Running {
+            Spinner::new().xsmall().into_any_element()
+        } else {
+            theme::status_dot(node_tone(node.status), cx).into_any_element()
+        };
+
+        steps_list = steps_list.child(
+            v_flex()
+                .id(ElementId::Name(
+                    format!("pick-node-{}", node.node_id).into(),
+                ))
+                .w_full()
+                .px(px(12.0))
+                .py(px(10.0))
+                .gap(px(4.0))
+                .when(row_idx > 0, |el| el.border_t_1().border_color(s.border))
+                .bg(if picked { s.active_row } else { s.surface })
+                .hover(|st| st.bg(if picked { s.active_row } else { s.hover }))
+                .cursor_pointer()
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    dispatch_act(app, &root_pick, Act::Node(node_id_pick.clone()), cx);
+                }))
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .child(
+                            h_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(indicator)
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .font_family(cx.theme().mono_font_family.clone())
+                                        .text_xs()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(s.text)
+                                        .truncate()
+                                        .child(node.node_id.clone()),
+                                ),
+                        )
+                        .child(theme::tone_chip(node_tone(node.status), status_label, cx)),
+                )
+                .child(
+                    div()
+                        .pl(px(16.0))
+                        .text_xs()
+                        .text_color(s.muted)
+                        .truncate()
+                        .child(meta_parts.join(" · ")),
+                )
+                .when_some(failure_text, |col, fail| {
+                    col.child(
+                        div()
+                            .pl(px(16.0))
+                            .text_xs()
+                            .text_color(theme::tone_colors(Tone::Danger, cx).fg)
+                            .child(fail),
+                    )
+                })
+                .when(has_actions, |col| {
+                    col.child(div().pl(px(16.0)).pt(px(4.0)).child(actions_row))
+                }),
+        );
+    }
+
+    let steps_section = v_flex()
+        .w_full()
+        .gap(px(8.0))
+        .child(
+            div()
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(s.muted)
+                .child(locale.text("runs.nodes.title").to_owned()),
+        )
+        .child(steps_list);
+
+    // 2. Dynamic steps summary.
+    let dyn_steps = build_dynamic_steps(locale, run);
+    let dyn_section = (!dyn_steps.is_empty()).then(|| {
+        let mut body = v_flex().w_full().gap(px(8.0));
+        for step in dyn_steps {
+            let mut block = v_flex()
+                .w_full()
+                .p(px(12.0))
+                .gap(px(4.0))
+                .rounded(px(theme::WIDGET_RADIUS))
+                .bg(s.surface)
+                .border_1()
+                .border_color(s.border)
+                .child(
+                    div()
+                        .font_family(cx.theme().mono_font_family.clone())
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(s.text)
+                        .child(step.node_id),
+                );
+            if let Some(dec) = step.decision {
+                block = block.child(div().text_xs().text_color(s.secondary).child(dec));
+            }
+            if let Some(header) = step.items_header {
+                block = block.child(div().text_xs().text_color(s.secondary).child(header));
+                for item in step.items {
+                    block =
+                        block.child(div().pl(px(10.0)).text_xs().text_color(s.text).child(item));
+                }
+                if let Some(more) = step.more_items {
+                    block =
+                        block.child(div().pl(px(10.0)).text_xs().text_color(s.muted).child(more));
+                }
+            }
+            if let Some(skipped) = step.skipped {
+                block = block.child(div().text_xs().text_color(s.muted).child(skipped));
+            }
+            body = body.child(block);
+        }
+        v_flex()
+            .w_full()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(s.muted)
+                    .child(locale.text("runs.dynamic.title").to_owned()),
+            )
+            .child(body)
+    });
+
+    // 3. Totals & budget progress bars (compact 2-column grid for the inspector).
     let (totals, budget) = (&run.totals, &run.budget);
     let of = |used: String, limit: String| {
         locale.format("runs.totals.of", &[("used", &used), ("limit", &limit)])
@@ -2913,389 +3479,97 @@ fn render_overview(
         ),
     ];
 
-    let mut metric_row = h_flex().w_full().flex_wrap().gap(px(10.0));
-    for (id, label, value, percent) in metrics {
-        metric_row = metric_row.child(
-            v_flex()
-                .flex_1()
-                .min_w(px(170.0))
-                .p(px(12.0))
-                .gap(px(6.0))
-                .rounded(px(theme::WIDGET_RADIUS))
-                .bg(s.elevated)
-                .border_1()
-                .border_color(s.border)
-                .child(div().text_xs().text_color(s.muted).child(label.to_owned()))
-                .child(
-                    div()
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(s.text)
-                        .child(value),
-                )
-                .child(
-                    Progress::new(ElementId::Name(format!("metric-{id}").into()))
-                        .value(percent)
-                        .color(bar_color(percent, cx)),
-                ),
-        );
-    }
-
-    let totals_section = theme::section(
-        locale.text("runs.totals.title").to_owned(),
-        None,
+    let metric_card = |id: &str, label: &str, value: String, percent: f32| {
         v_flex()
-            .w_full()
-            .gap(px(8.0))
-            .child(metric_row)
-            .when(cost_unreported(run), |this| {
-                this.child(
-                    div()
-                        .text_xs()
-                        .text_color(s.muted)
-                        .child(locale.text("runs.totals.unreported").to_owned()),
-                )
-            }),
-        cx,
-    );
-
-    // 2. Steps table (horizontally scrollable on narrow panes so Actions stay reachable).
-    let mut table = v_flex()
-        .w_full()
-        .min_w(px(760.0))
-        .rounded(px(theme::WIDGET_RADIUS))
-        .border_1()
-        .border_color(s.border);
-
-    table = table.child(
-        h_flex()
-            .w_full()
-            .px(px(10.0))
-            .py(px(8.0))
-            .gap(px(8.0))
-            .bg(s.elevated)
-            .border_b_1()
+            .flex_1()
+            .min_w(px(120.0))
+            .p(px(10.0))
+            .gap(px(6.0))
+            .rounded(px(theme::WIDGET_RADIUS))
+            .bg(s.surface)
+            .border_1()
             .border_color(s.border)
-            .text_xs()
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(s.secondary)
+            .child(div().text_xs().text_color(s.muted).child(label.to_owned()))
             .child(
                 div()
-                    .w(px(96.0))
-                    .flex_shrink_0()
-                    .child(locale.text("runs.nodes.node").to_owned()),
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(s.text)
+                    .truncate()
+                    .child(value),
             )
             .child(
-                div()
-                    .w(px(96.0))
-                    .flex_shrink_0()
-                    .child(locale.text("runs.nodes.kind").to_owned()),
+                Progress::new(ElementId::Name(format!("metric-{id}").into()))
+                    .value(percent)
+                    .color(bar_color(percent, cx)),
             )
-            .child(
-                div()
-                    .w(px(116.0))
-                    .flex_shrink_0()
-                    .child(locale.text("runs.nodes.status").to_owned()),
-            )
-            .child(
-                div()
-                    .w(px(58.0))
-                    .flex_shrink_0()
-                    .child(locale.text("runs.nodes.attempts").to_owned()),
-            )
-            .child(
-                div()
-                    .w(px(56.0))
-                    .flex_shrink_0()
-                    .child(locale.text("runs.nodes.instances").to_owned()),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(88.0))
-                    .child(locale.text("runs.nodes.failure").to_owned()),
-            )
-            .child(
-                div()
-                    .w(px(192.0))
-                    .flex_shrink_0()
-                    .child(locale.text("runs.nodes.actions").to_owned()),
-            ),
-    );
+    };
 
-    let runs_state = &app.projects[index].screens.runs;
-    for (row_idx, node) in run.nodes.iter().enumerate() {
-        let flow_node = run.flow_node(&node.node_id);
-        let picked = data.node.as_deref() == Some(node.node_id.as_str());
-        let kind = lookup(
-            locale,
-            "workflows.kind",
-            flow_node.map_or("", |n| n.kind.key()),
-        );
-        let status_label = lookup(locale, "runs.node_status", node_status_key(node.status));
-        let retries = flow_node
-            .filter(|n| n.on_failure.action == FailureAction::Retry)
-            .map(|n| n.on_failure.max_retries);
-        let attempts = match retries {
-            Some(max) => locale.format(
-                "runs.nodes.attempts_of",
-                &[
-                    ("used", &node.attempts.to_string()),
-                    ("max", &max.to_string()),
-                ],
-            ),
-            None => node.attempts.to_string(),
-        };
-        let instances = if node.instances > 0 {
-            format!("{}/{}", node.finished, node.instances)
-        } else {
-            "-".to_owned()
-        };
-        let failure_text = node
-            .failure
-            .as_deref()
-            .map(|code| lookup(locale, "runs.code", code));
-
-        let root_pick = root.to_path_buf();
-        let node_id_pick = node.node_id.clone();
-
-        let mut actions_cell = h_flex()
-            .w(px(192.0))
-            .flex_shrink_0()
-            .items_center()
-            .gap(px(6.0));
-
-        if can_extend(run, &node.node_id) {
-            let ext_key = (run.id.clone(), node.node_id.clone());
-            let by = runs_state
-                .extend
-                .get(&ext_key)
-                .copied()
-                .unwrap_or(EXTEND_BY);
-            if let Some((input_entity, _)) = runs_state.extend_inputs.get(&ext_key) {
-                actions_cell = actions_cell.child(
-                    div()
-                        .w(px(72.0))
-                        .child(NumberInput::new(input_entity).xsmall()),
-                );
-            }
-            let hint = locale.format("runs.action.extend_hint", &[("n", &by.to_string())]);
-            let root_ext = root.to_path_buf();
-            let run_id_ext = run.id.clone();
-            let node_id_ext = node.node_id.clone();
-            actions_cell = actions_cell.child(
-                Button::new(ElementId::Name(format!("extend-{}", node.node_id).into()))
-                    .ghost()
-                    .xsmall()
-                    .tooltip(hint)
-                    .label(locale.text("runs.action.extend").to_owned())
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        let amount = app
-                            .entry_index(&root_ext)
-                            .and_then(|idx| {
-                                app.projects[idx]
-                                    .screens
-                                    .runs
-                                    .extend
-                                    .get(&(run_id_ext.clone(), node_id_ext.clone()))
-                                    .copied()
-                            })
-                            .unwrap_or(EXTEND_BY)
-                            .clamp(1, MAX_LIMIT_EXTENSION);
-                        dispatch_act(
-                            app,
-                            &root_ext,
-                            Act::Send(Command::ExtendLimit {
-                                run: run_id_ext.clone(),
-                                node: node_id_ext.clone(),
-                                by: amount,
-                            }),
-                            cx,
-                        );
-                    })),
-            );
-        }
-
-        if can_retry(run, &node.node_id) {
-            let root_retry = root.to_path_buf();
-            let run_id_retry = run.id.clone();
-            let node_id_retry = node.node_id.clone();
-            actions_cell = actions_cell.child(
-                Button::new(ElementId::Name(format!("retry-{}", node.node_id).into()))
-                    .ghost()
-                    .xsmall()
-                    .icon(theme::icon::REFRESH)
-                    .tooltip(locale.text("runs.action.retry").to_owned())
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        dispatch_act(
-                            app,
-                            &root_retry,
-                            Act::Send(Command::Retry {
-                                run: run_id_retry.clone(),
-                                node: node_id_retry.clone(),
-                            }),
-                            cx,
-                        );
-                    })),
-            );
-        }
-
-        if can_skip(run, &node.node_id) {
-            let root_skip = root.to_path_buf();
-            let run_id_skip = run.id.clone();
-            let node_id_skip = node.node_id.clone();
-            actions_cell = actions_cell.child(
-                Button::new(ElementId::Name(format!("skip-{}", node.node_id).into()))
-                    .ghost()
-                    .xsmall()
-                    .label(locale.text("runs.action.skip").to_owned())
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        dispatch_act(
-                            app,
-                            &root_skip,
-                            Act::Send(Command::Skip {
-                                run: run_id_skip.clone(),
-                                node: node_id_skip.clone(),
-                            }),
-                            cx,
-                        );
-                    })),
-            );
-        }
-
-        let row_bg = if picked {
-            s.accent_soft
-        } else if row_idx % 2 == 1 {
-            s.elevated
-        } else {
-            s.surface
-        };
-
-        table = table.child(
-            h_flex()
-                .w_full()
-                .px(px(10.0))
-                .py(px(8.0))
-                .gap(px(8.0))
-                .items_center()
-                .bg(row_bg)
-                .border_b_1()
-                .border_color(s.border)
+    let totals_section = v_flex()
+        .w_full()
+        .gap(px(8.0))
+        .child(
+            div()
                 .text_xs()
-                .child(
-                    div().w(px(96.0)).flex_shrink_0().min_w_0().child(
-                        Button::new(ElementId::Name(
-                            format!("pick-node-{}", node.node_id).into(),
-                        ))
-                        .ghost()
-                        .xsmall()
-                        .label(node.node_id.clone())
-                        .on_click(cx.listener(move |app, _, _, cx| {
-                            dispatch_act(app, &root_pick, Act::Node(node_id_pick.clone()), cx);
-                        })),
-                    ),
-                )
-                .child(
-                    div()
-                        .w(px(96.0))
-                        .flex_shrink_0()
-                        .text_color(s.secondary)
-                        .truncate()
-                        .child(kind),
-                )
-                .child(div().w(px(116.0)).flex_shrink_0().child(theme::badge(
-                    node_tone(node.status),
-                    status_label,
-                    cx,
-                )))
-                .child(
-                    div()
-                        .w(px(58.0))
-                        .flex_shrink_0()
-                        .text_color(s.secondary)
-                        .child(attempts),
-                )
-                .child(
-                    div()
-                        .w(px(56.0))
-                        .flex_shrink_0()
-                        .text_color(s.secondary)
-                        .child(instances),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(88.0))
-                        .text_color(if failure_text.is_some() {
-                            theme::tone_colors(Tone::Danger, cx).fg
-                        } else {
-                            s.muted
-                        })
-                        .truncate()
-                        .child(failure_text.unwrap_or_else(|| "-".to_owned())),
-                )
-                .child(actions_cell),
-        );
-    }
-
-    let steps_table = div().w_full().overflow_x_scrollbar().child(table);
-    let steps_section = theme::section(
-        locale.text("runs.nodes.title").to_owned(),
-        None,
-        steps_table,
-        cx,
-    );
-
-    // 3. Dynamic steps summary.
-    let dyn_steps = build_dynamic_steps(locale, run);
-    let dyn_section = (!dyn_steps.is_empty()).then(|| {
-        let mut body = v_flex().w_full().gap(px(12.0));
-        for step in dyn_steps {
-            let mut block = v_flex()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(s.muted)
+                .child(locale.text("runs.totals.title").to_owned()),
+        )
+        .child(
+            v_flex()
                 .w_full()
-                .p(px(12.0))
-                .gap(px(4.0))
-                .rounded(px(theme::WIDGET_RADIUS))
-                .bg(s.elevated)
-                .border_1()
-                .border_color(s.border)
+                .gap(px(8.0))
                 .child(
-                    div()
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(s.text)
-                        .child(step.node_id),
-                );
-            if let Some(dec) = step.decision {
-                block = block.child(div().text_xs().text_color(s.secondary).child(dec));
-            }
-            if let Some(header) = step.items_header {
-                block = block.child(div().text_xs().text_color(s.secondary).child(header));
-                for item in step.items {
-                    block =
-                        block.child(div().pl(px(10.0)).text_xs().text_color(s.text).child(item));
-                }
-                if let Some(more) = step.more_items {
-                    block =
-                        block.child(div().pl(px(10.0)).text_xs().text_color(s.muted).child(more));
-                }
-            }
-            if let Some(skipped) = step.skipped {
-                block = block.child(div().text_xs().text_color(s.muted).child(skipped));
-            }
-            body = body.child(block);
-        }
-        theme::section(locale.text("runs.dynamic.title").to_owned(), None, body, cx)
-    });
+                    h_flex()
+                        .w_full()
+                        .gap(px(8.0))
+                        .child(metric_card(
+                            metrics[0].0,
+                            metrics[0].1,
+                            metrics[0].2.clone(),
+                            metrics[0].3,
+                        ))
+                        .child(metric_card(
+                            metrics[1].0,
+                            metrics[1].1,
+                            metrics[1].2.clone(),
+                            metrics[1].3,
+                        )),
+                )
+                .child(
+                    h_flex()
+                        .w_full()
+                        .gap(px(8.0))
+                        .child(metric_card(
+                            metrics[2].0,
+                            metrics[2].1,
+                            metrics[2].2.clone(),
+                            metrics[2].3,
+                        ))
+                        .child(metric_card(
+                            metrics[3].0,
+                            metrics[3].1,
+                            metrics[3].2.clone(),
+                            metrics[3].3,
+                        )),
+                ),
+        )
+        .when(cost_unreported(run), |this| {
+            this.child(
+                div()
+                    .text_xs()
+                    .text_color(s.muted)
+                    .child(locale.text("runs.totals.unreported").to_owned()),
+            )
+        });
 
     v_flex()
-        .size_full()
-        .overflow_y_scrollbar()
-        .gap(px(14.0))
+        .w_full()
+        .gap(px(18.0))
         .pb(px(16.0))
-        .child(totals_section)
         .child(steps_section)
         .when_some(dyn_section, |this, sec| this.child(sec))
+        .child(totals_section)
         .into_any_element()
 }
 
@@ -3600,9 +3874,9 @@ fn render_test_results(
     Some(box_el.into_any_element())
 }
 
-// ---- Tab 2: Agent transcript -----------------------------------------------
+// ---- Center Stream: Agent transcript (Antigravity editorial layout) --------
 
-fn render_agent_tab(
+fn render_agent_stream(
     app: &mut SaioApp,
     index: usize,
     run: &Run,
@@ -3610,43 +3884,118 @@ fn render_agent_tab(
     locale: Locale,
     cx: &mut Context<SaioApp>,
 ) -> AnyElement {
-    let head = render_log_head(app, index, run, root, locale, cx);
-    if !head.has_tail {
-        return v_flex()
-            .size_full()
-            .overflow_y_scrollbar()
-            .child(head.header)
-            .into_any_element();
+    let s = theme::surfaces(cx);
+    let (node_opt, has_tail, tail_cut, files_empty) = {
+        let data = app.projects[index].screens.runs.data.as_ref().unwrap();
+        (
+            data.node.clone(),
+            data.log.tail.is_some(),
+            data.log.tail.as_ref().is_some_and(|t| t.cut),
+            data.log.files.is_empty(),
+        )
+    };
+
+    let Some(node) = node_opt else {
+        return theme::empty_state(
+            theme::icon::INFO,
+            locale.text("runs.log.title").to_owned(),
+            locale.text("runs.log.choose").to_owned(),
+            None,
+            cx,
+        )
+        .into_any_element();
+    };
+
+    let mut feed = v_flex().w_full().gap(px(12.0));
+    let node_state = run.node(&node);
+    let running = node_state.is_some_and(|n| n.status == NodeStatus::Running);
+
+    let mut explained = false;
+    if let Some(code) = node_state.and_then(|n| n.failure.as_ref()) {
+        feed = feed.child(theme::notice(
+            Tone::Danger,
+            lookup(locale, "runs.code", code),
+            cx,
+        ));
+        explained = true;
     }
 
-    let s = theme::surfaces(cx);
+    if let Some(state) = node_state
+        && run
+            .flow
+            .nodes
+            .iter()
+            .any(|n| n.id == node && n.kind == NodeKind::TestPipeline)
+        && let Some(test_el) = render_test_results(app, index, &run.id, state, root, locale, cx)
+    {
+        feed = feed.child(test_el);
+        explained = true;
+    }
+
+    if !has_tail {
+        if !(files_empty && explained) {
+            let key = if running {
+                "runs.stream.no_activity"
+            } else if files_empty {
+                "runs.log.empty"
+            } else {
+                "runs.log.unreadable"
+            };
+            feed = feed.child(
+                h_flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .py(px(12.0))
+                    .when(running, |row| row.child(Spinner::new().xsmall()))
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(s.muted)
+                            .child(locale.text(key).to_owned()),
+                    ),
+            );
+        }
+        return feed.into_any_element();
+    }
+
+    if tail_cut {
+        feed = feed.child(
+            div()
+                .text_xs()
+                .text_color(s.muted)
+                .child(locale.text("runs.log.cut").to_owned()),
+        );
+    }
+
     let runs = &app.projects[index].screens.runs;
     let data = runs.data.as_ref().unwrap();
 
     if data.log.chat.is_empty() {
         let tail_empty = data.log.tail.as_ref().is_none_or(|t| t.lines.is_empty());
-        let key = if tail_empty {
+        let key = if running {
+            "runs.stream.no_activity"
+        } else if tail_empty {
             "runs.log.empty"
         } else {
             "runs.chat.empty"
         };
-        return v_flex()
-            .size_full()
-            .gap(px(8.0))
-            .child(head.header)
+        return feed
             .child(
-                div()
-                    .text_xs()
-                    .text_color(s.muted)
-                    .child(locale.text(key).to_owned()),
+                h_flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .py(px(12.0))
+                    .when(running, |row| row.child(Spinner::new().xsmall()))
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(s.muted)
+                            .child(locale.text(key).to_owned()),
+                    ),
             )
             .into_any_element();
     }
 
-    let node = data.node.as_deref().unwrap_or_default().to_owned();
-    let running = run
-        .node(&node)
-        .is_some_and(|n| n.status == NodeStatus::Running);
     let (round, instance) = data
         .log
         .shown
@@ -3654,7 +4003,6 @@ fn render_agent_tab(
         .map_or((0, 0), |f| (f.round, f.instance));
     let last = data.log.chat.len().saturating_sub(1);
 
-    let mut feed = v_flex().w_full().gap(px(8.0));
     for (i, entry) in data.log.chat.iter().enumerate() {
         let key = format!("run:{}:chat:{node}:{round}:{instance}:{i}", run.id);
         let live = running && i == last;
@@ -3664,37 +4012,13 @@ fn render_agent_tab(
         feed = feed.child(
             h_flex()
                 .items_center()
-                .gap(px(6.0))
+                .gap(px(8.0))
                 .pt(px(4.0))
                 .child(Spinner::new().xsmall()),
         );
     }
 
-    let scroll = runs.chat_scroll.clone();
-    v_flex()
-        .size_full()
-        .gap(px(10.0))
-        .child(head.header)
-        .child(
-            div()
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .p(px(14.0))
-                .rounded(px(theme::CARD_RADIUS))
-                .bg(s.surface)
-                .border_1()
-                .border_color(s.border)
-                .child(
-                    div()
-                        .id("runs-chat-scroll")
-                        .size_full()
-                        .track_scroll(&scroll)
-                        .overflow_y_scrollbar()
-                        .child(feed),
-                ),
-        )
-        .into_any_element()
+    feed.into_any_element()
 }
 
 fn render_chat_entry(
@@ -3725,12 +4049,13 @@ fn render_chat_entry(
             let key_fold = fold_key.to_owned();
             v_flex()
                 .w_full()
-                .gap(px(4.0))
+                .gap(px(6.0))
                 .child(
                     h_flex()
                         .id(ElementId::Name(format!("think-{fold_key}").into()))
                         .items_center()
                         .gap(px(6.0))
+                        .py(px(2.0))
                         .cursor_pointer()
                         .on_click(cx.listener(move |app, _, _, cx| {
                             if let Some(idx) = app.entry_index(&root_fold) {
@@ -3753,6 +4078,7 @@ fn render_chat_entry(
                         .child(
                             div()
                                 .text_xs()
+                                .font_weight(FontWeight::MEDIUM)
                                 .text_color(s.muted)
                                 .child(locale.text(key).to_owned()),
                         ),
@@ -3760,7 +4086,10 @@ fn render_chat_entry(
                 .when(open, |this| {
                     this.child(
                         div()
-                            .pl(px(18.0))
+                            .ml(px(6.0))
+                            .pl(px(14.0))
+                            .border_l_2()
+                            .border_color(s.border)
                             .text_xs()
                             .text_color(s.muted)
                             .child(text.clone()),
@@ -3774,10 +4103,20 @@ fn render_chat_entry(
             if !model.is_empty() {
                 text = format!("{text} · {model}");
             }
-            div()
-                .text_xs()
-                .text_color(s.muted)
-                .child(text)
+            h_flex()
+                .w_full()
+                .items_center()
+                .gap(px(10.0))
+                .py(px(4.0))
+                .child(div().flex_1().h(px(1.0)).bg(s.border))
+                .child(
+                    div()
+                        .font_family(cx.theme().mono_font_family.clone())
+                        .text_xs()
+                        .text_color(s.muted)
+                        .child(text),
+                )
+                .child(div().flex_1().h(px(1.0)).bg(s.border))
                 .into_any_element()
         }
         Entry::Finished {
@@ -3801,8 +4140,19 @@ fn render_chat_entry(
             }
             v_flex()
                 .w_full()
-                .gap(px(6.0))
-                .child(div().text_xs().text_color(s.muted).child(text))
+                .gap(px(8.0))
+                .pt(px(4.0))
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(theme::status_dot(
+                            if *failed { Tone::Danger } else { Tone::Success },
+                            cx,
+                        ))
+                        .child(div().text_xs().text_color(s.muted).child(text)),
+                )
                 .when_some(message.as_ref(), |this, msg| {
                     this.child(theme::notice(Tone::Danger, msg.clone(), cx))
                 })
@@ -3837,10 +4187,15 @@ fn render_tool_row(
     cx: &mut Context<SaioApp>,
 ) -> AnyElement {
     let s = theme::surfaces(cx);
-    let (tone, key) = match tool.state {
-        ToolState::Running => (Tone::Info, "runs.chat.running"),
-        ToolState::Done => (Tone::Success, "runs.chat.done"),
-        ToolState::Failed => (Tone::Danger, "runs.chat.tool_failed"),
+    let tone = match tool.state {
+        ToolState::Running => Tone::Info,
+        ToolState::Done => Tone::Success,
+        ToolState::Failed => Tone::Danger,
+    };
+    let indicator: AnyElement = if tool.state == ToolState::Running {
+        Spinner::new().xsmall().into_any_element()
+    } else {
+        theme::status_dot(tone, cx).into_any_element()
     };
     let open = runs.fold_open(fold_key, false);
     let root_fold = root.to_path_buf();
@@ -3849,11 +4204,12 @@ fn render_tool_row(
     v_flex()
         .w_full()
         .rounded(px(theme::WIDGET_RADIUS))
-        .bg(s.elevated)
+        .bg(s.surface)
         .border_1()
         .border_color(s.border)
-        .p(px(8.0))
-        .gap(px(6.0))
+        .px(px(10.0))
+        .py(px(8.0))
+        .gap(px(8.0))
         .child(
             h_flex()
                 .id(ElementId::Name(format!("tool-{fold_key}").into()))
@@ -3879,11 +4235,11 @@ fn render_tool_row(
                     .xsmall()
                     .text_color(s.muted),
                 )
-                .child(theme::badge(tone, locale.text(key).to_owned(), cx))
+                .child(indicator)
                 .child(
                     div()
                         .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(FontWeight::MEDIUM)
                         .text_color(s.text)
                         .child(tool.name.clone()),
                 )
@@ -3928,7 +4284,7 @@ fn render_chat_block(title: &str, text: &str, cx: &App) -> AnyElement {
                 .w_full()
                 .p(px(10.0))
                 .rounded(px(theme::WIDGET_RADIUS))
-                .bg(s.surface)
+                .bg(s.elevated)
                 .border_1()
                 .border_color(s.border)
                 .font_family(cx.theme().mono_font_family.clone())
@@ -3939,7 +4295,7 @@ fn render_chat_block(title: &str, text: &str, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-// ---- Tab 3: Raw log --------------------------------------------------------
+// ---- Inspector / Focus Tab: Raw log ----------------------------------------
 
 fn render_log_tab(
     app: &mut SaioApp,
@@ -3951,11 +4307,7 @@ fn render_log_tab(
 ) -> AnyElement {
     let head = render_log_head(app, index, run, root, locale, cx);
     if !head.has_tail {
-        return v_flex()
-            .size_full()
-            .overflow_y_scrollbar()
-            .child(head.header)
-            .into_any_element();
+        return v_flex().w_full().child(head.header).into_any_element();
     }
 
     let s = theme::surfaces(cx);
@@ -3969,7 +4321,7 @@ fn render_log_tab(
 
     if lines.is_empty() {
         return v_flex()
-            .size_full()
+            .w_full()
             .gap(px(8.0))
             .child(head.header)
             .child(
@@ -3993,23 +4345,23 @@ fn render_log_tab(
 
     let scroll = runs.log_scroll.clone();
     v_flex()
-        .size_full()
+        .w_full()
         .gap(px(10.0))
         .child(head.header)
         .child(
             div()
-                .flex_1()
-                .min_h_0()
                 .w_full()
-                .p(px(14.0))
-                .rounded(px(theme::CARD_RADIUS))
-                .bg(s.surface)
+                .max_h(px(640.0))
+                .p(px(12.0))
+                .rounded(px(theme::WIDGET_RADIUS))
+                .bg(s.canvas)
                 .border_1()
                 .border_color(s.border)
                 .child(
                     div()
                         .id("runs-log-scroll")
-                        .size_full()
+                        .w_full()
+                        .max_h(px(600.0))
                         .track_scroll(&scroll)
                         .overflow_y_scrollbar()
                         .child(content),
@@ -4018,126 +4370,85 @@ fn render_log_tab(
         .into_any_element()
 }
 
-// ---- Tab 4: Events trail ---------------------------------------------------
+// ---- Inspector / Focus Tab: Events timeline --------------------------------
 
 fn render_events_tab(app: &SaioApp, index: usize, locale: Locale, cx: &App) -> AnyElement {
     let data = app.projects[index].screens.runs.data.as_ref().unwrap();
     if data.events.is_empty() {
-        return div()
-            .size_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(theme::empty_state(
-                theme::icon::INFO,
-                locale.text("runs.events.title").to_owned(),
-                locale.text("runs.events.none").to_owned(),
-                None,
-                cx,
-            ))
-            .into_any_element();
+        return theme::empty_state(
+            theme::icon::INFO,
+            locale.text("runs.events.title").to_owned(),
+            locale.text("runs.events.none").to_owned(),
+            None,
+            cx,
+        )
+        .into_any_element();
     }
 
     let s = theme::surfaces(cx);
-    let mut table = v_flex()
+    let mut timeline = v_flex()
         .w_full()
-        .min_w(px(620.0))
         .rounded(px(theme::CARD_RADIUS))
+        .bg(s.surface)
         .border_1()
-        .border_color(s.border);
-
-    table = table.child(
-        h_flex()
-            .w_full()
-            .px(px(12.0))
-            .py(px(8.0))
-            .gap(px(12.0))
-            .bg(s.elevated)
-            .border_b_1()
-            .border_color(s.border)
-            .text_xs()
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(s.secondary)
-            .child(
-                div()
-                    .w(px(76.0))
-                    .child(locale.text("runs.events.time").to_owned()),
-            )
-            .child(
-                div()
-                    .w(px(90.0))
-                    .child(locale.text("runs.events.actor").to_owned()),
-            )
-            .child(
-                div()
-                    .w(px(180.0))
-                    .child(locale.text("runs.events.event").to_owned()),
-            )
-            .child(
-                div()
-                    .w(px(110.0))
-                    .child(locale.text("runs.events.node").to_owned()),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .child(locale.text("runs.events.detail").to_owned()),
-            ),
-    );
+        .border_color(s.border)
+        .overflow_hidden();
 
     for (row_idx, event) in data.events.iter().rev().take(MAX_EVENTS).enumerate() {
-        let detail = match &event.detail {
-            Some(d) => event_detail(locale, event.kind, d),
-            None => "-".to_owned(),
-        };
-        table = table.child(
-            h_flex()
+        let detail = event
+            .detail
+            .as_deref()
+            .map(|d| event_detail(locale, event.kind, d));
+        let actor_label = lookup(locale, "runs.actor", actor_key(event.actor));
+        let event_label = lookup(locale, "runs.event", event_key(event.kind));
+        let mut meta = vec![actor_label];
+        if let Some(node) = event.node_id.as_deref() {
+            meta.push(node.to_owned());
+        }
+        if let Some(d) = detail {
+            meta.push(d);
+        }
+
+        timeline = timeline.child(
+            v_flex()
                 .w_full()
                 .px(px(12.0))
-                .py(px(7.0))
-                .gap(px(12.0))
-                .bg(if row_idx % 2 == 1 {
-                    s.elevated
-                } else {
-                    s.surface
-                })
-                .border_b_1()
-                .border_color(s.border)
-                .text_xs()
+                .py(px(8.0))
+                .gap(px(2.0))
+                .when(row_idx > 0, |el| el.border_t_1().border_color(s.border))
                 .child(
-                    div()
-                        .w(px(76.0))
-                        .font_family(cx.theme().mono_font_family.clone())
-                        .text_color(s.muted)
-                        .child(clock(&event.at)),
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_xs()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(s.text)
+                                .truncate()
+                                .child(event_label),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .font_family(cx.theme().mono_font_family.clone())
+                                .text_xs()
+                                .text_color(s.muted)
+                                .child(clock(&event.at)),
+                        ),
                 )
-                .child(div().w(px(90.0)).text_color(s.secondary).child(lookup(
-                    locale,
-                    "runs.actor",
-                    actor_key(event.actor),
-                )))
-                .child(div().w(px(180.0)).text_color(s.text).child(lookup(
-                    locale,
-                    "runs.event",
-                    event_key(event.kind),
-                )))
-                .child(
-                    div()
-                        .w(px(110.0))
-                        .font_family(cx.theme().mono_font_family.clone())
-                        .text_color(s.secondary)
-                        .truncate()
-                        .child(event.node_id.as_deref().unwrap_or("-").to_owned()),
-                )
-                .child(div().flex_1().text_color(s.secondary).child(detail)),
+                .child(div().text_xs().text_color(s.muted).child(meta.join(" · "))),
         );
     }
 
-    div()
-        .size_full()
-        .overflow_scrollbar()
+    v_flex()
+        .w_full()
         .pb(px(16.0))
-        .child(table)
+        .child(timeline)
         .into_any_element()
 }
 

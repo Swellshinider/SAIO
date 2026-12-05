@@ -22,8 +22,8 @@ validation run in one process.
 
 ```text
 src/main.rs       arguments, startup errors, GPUI application and window setup
-src/app.rs        shell: title bar, project sidebar, command palette, project-owned screens/runners, close guards
-src/ui/           one module per screen, command palette, plus shared widgets (runs.rs is the Runs screen)
+src/app.rs        shell: title bar, Antigravity-style workspace sidebar, command palette, project-owned screens/runners, close guards
+src/ui/           one module per screen (home.rs, inbox.rs, runs.rs, tasks.rs, settings.rs, ...), command palette, plus shared widgets
 src/model.rs      domain types, serialized as the stored JSON
 src/store.rs      SQLite access, validation and version history
 src/flow.rs       workflow definition validation
@@ -74,8 +74,9 @@ refused, because a cloned repository is untrusted and could use it to redirect w
 
 Per-user state lives outside any project, in the platform config directory (or
 `SAIO_CONFIG_DIR`): the recent projects, which feed copy-from, the chosen language, theme
-preference (`system`, `light` or `dark`) and the sidebar layout (folded or open, and its width),
-plus the window's open projects and selection. Losing it never blocks the app.
+preference (`system`, `light` or `dark`), the sidebar layout (folded or open, and its width) and
+the Runs inspector layout (collapsed or open, and its width), plus the window's open projects and
+selection. Losing it never blocks the app.
 
 ## Workflow definitions and the engine
 

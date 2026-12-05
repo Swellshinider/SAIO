@@ -3,9 +3,12 @@
 
 pub mod agents;
 pub mod command_palette;
+pub mod home;
+pub mod inbox;
 pub mod policies;
 pub mod providers;
 pub mod runs;
+pub mod settings;
 pub mod setup;
 pub mod tasks;
 pub mod widgets;
