@@ -19,21 +19,26 @@ real and local.
   for attention, theme switcher (`System` / `Light` / `Dark`, persisted per user), and language
   menu (`English`, `Português (Brasil)`, `Español`). The window title follows the selected open
   project.
-- Use **Add project** (in the sidebar, welcome screen, or Command Palette) to open a folder
-  through the native OS folder dialog.
-  Expand a project's sidebar entry to show Workspace (Tasks, Runs) and Settings (Agents,
-  Workflows, Providers, Limits and tools). Selecting a different project leaves its run and
-  screen state in place. Closing a project removes it from the saved list and keeps it in the
-  recent list for setup.
+- Use **Add project** (in the sidebar footer, welcome screen, or Command Palette) to open a folder
+  through the native OS folder dialog without blocking the UI thread; opening, retrying, and
+  creating projects run in the background with a non-blocking progress indicator, and recent
+  project existence checks are cached off the UI thread.
+  The sidebar opens with global **New run** and **Inbox** navigation at the top, followed by
+  expandable **Workspaces** where each project lists **Tasks** (with open count) and its recent
+  **Runs** with live status indicators (expanding via **See all** / **Show older runs**), plus a
+  pinned footer with unified **Project settings** (Agents, Workflows, Providers, Limits and tools)
+  and **Add project**. Selecting a different project leaves its run and screen state in place.
+  Closing a project removes it from the saved list and keeps it in the recent list for setup.
 - The sidebar folds to a narrow icon rail (`56` points) with the toggle in the title bar or
   `Ctrl+B` / `Cmd+B` (labels become tooltips), or drag its handle to resize it between 200 and
-  420 points. Whether it is folded and how wide it is are kept per user, with the recent
-  projects, theme and language. The rail has a project switcher.
+  420 points. Whether it is folded and how wide it is — along with the Runs right-hand inspector
+  panel state (`Ctrl+\` / `Cmd+\`) — are kept per user, with the recent projects, theme and
+  language. The rail has Inbox, a project switcher, project views and pinned Settings.
 - Screens share one visual language (`src/theme.rs`, built on GPUI + `gpui-component` and Lucide
-  SVG icons): layered neutral surfaces in custom SAIO Dark and SAIO Light themes, one
-  indigo-cobalt accent, hairline borders, titled cards, pages that fill the window (running text
-  stays at most 720 points wide), and consistent button ordering everywhere (secondary, then
-  primary; destructive actions apart).
+  SVG icons): calm charcoal/alabaster neutral surfaces in custom SAIO Dark and SAIO Light themes,
+  neutral pill selections, quiet hairline borders, one soft cobalt accent, centered reading
+  columns (780 points for the agent stream; running prose stays at most 720 points wide), and
+  consistent button ordering everywhere (secondary, then primary; destructive actions apart).
 
 ## Setup
 
@@ -53,17 +58,27 @@ copied. The copy has its own ID and folder and changes independently of its sour
 
 ## Workspace
 
+- **Inbox.** A cross-project feed aggregating pending approvals, unanswered agent questions,
+  recoverable interrupted sessions, and recent runs across all open workspaces, with category
+  filters (`All`, `Needs attention`, `Active`, `Recent`) and direct jump to each run.
+- **New run (Home).** A centered composer for the active project: type a prompt to create a new
+  task and start a workflow in one step, or pick an existing task and workflow from the inline
+  toolbar, alongside shortcuts to recent runs and open tasks.
 - **Tasks.** A board with Open, In progress, Blocked and Done. Create and edit tasks in a
   slide-in detail/edit drawer with a title, description, acceptance criteria, priority and
   labels. Drag a card to another column with native GPUI drag-and-drop, or open the drawer and
   change its status, which is the keyboard path. Delete asks for confirmation.
-- **Runs.** Start a workflow on a task, follow the run (steps, approvals, totals against the
-  budget, the end of each step's log and the event trail), and approve, reject, cancel,
-  resume, retry, extend a limit or skip. A workflow with dynamic steps (a fan-out, a decision, per-item or
-  conditional agents) runs too, and the screen shows the plan items, the decision and the
-  steps left out. The task editor has a Run button too. Closing a project or the window
-  asks first if an affected run is active or preparing. A run needs `git` on the PATH and the `claude` or `codex` client the
-  workflow's agents use. The [workflow runner](runner.md#screens) specifies the screen.
+- **Runs.** Start a workflow on a task and follow it in a centered editorial agent stream
+  (step selector strip, inline approvals with plan/report previews before Approve and Reject,
+  collapsible thinking and tool-call rows, and an anchored bottom reply dock for agent questions),
+  paired with a collapsible, resizable right-hand **Inspector** (`Overview` with steps, dynamic
+  outcomes and budget progress bars; `Log` raw tail; and `Events` timeline). Recent runs are
+  chosen directly from each workspace in the main sidebar. A workflow with dynamic steps (a
+  fan-out, a decision, per-item or conditional agents) runs too, and the inspector shows the plan
+  items, the decision and the steps left out. The task editor has a Run button too. Closing a
+  project or the window asks first if an affected run is active or preparing. A run needs `git`
+  on the PATH and the `claude` or `codex` client the workflow's agents use. The
+  [workflow runner](runner.md#screens) specifies the screen.
 - **Agents.** Profiles with role, provider and model, instructions, permissions and limits,
   listed as cards. The detail and the form lay the sections out in two columns (identity
   and model, permissions and limits) with instructions below, and stack them in a narrow

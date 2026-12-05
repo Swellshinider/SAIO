@@ -256,5 +256,9 @@
   "runs.refusal.unreadable": "The task or the workflow could not be read.",
   "runs.list.count": "Showing the newest {shown} of {total} runs.",
   "runs.list.older": "Show older runs",
-  "runs.close.stopping": "Stopping the run. This can take a few seconds while the agents end and Git finishes."
+  "runs.close.stopping": "Stopping the run. This can take a few seconds while the agents end and Git finishes.",
+  "runs.inspector.show": "Show inspector",
+  "runs.inspector.hide": "Hide inspector",
+  "runs.stream.start_another": "Start another run",
+  "runs.stream.no_activity": "Waiting for the agent to start writing…"
 }

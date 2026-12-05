@@ -41,7 +41,7 @@ fn init_gpui(cx: &mut TestAppContext) {
 
 fn fake_factory(fake: &Arc<Scripted>) -> crate::app::BackendFactory {
     let fake = fake.clone();
-    Box::new(move |_| fake.clone())
+    Arc::new(move |_| fake.clone())
 }
 
 #[test]

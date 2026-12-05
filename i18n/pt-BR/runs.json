@@ -256,5 +256,9 @@
   "runs.refusal.unreadable": "Não foi possível ler a tarefa ou o fluxo.",
   "runs.list.count": "Mostrando as {shown} execuções mais recentes de {total}.",
   "runs.list.older": "Mostrar execuções mais antigas",
-  "runs.close.stopping": "Parando a execução. Isso pode levar alguns segundos enquanto os agentes terminam e o Git conclui."
+  "runs.close.stopping": "Parando a execução. Isso pode levar alguns segundos enquanto os agentes terminam e o Git conclui.",
+  "runs.inspector.show": "Mostrar inspetor",
+  "runs.inspector.hide": "Ocultar inspetor",
+  "runs.stream.start_another": "Iniciar outra execução",
+  "runs.stream.no_activity": "Aguardando o agente começar a escrever…"
 }

@@ -292,6 +292,8 @@ fn save_form_action(app: &mut SaioApp, root: &Path, cx: &mut Context<SaioApp>) {
             screens.tasks.form = None;
             screens.tasks.inputs = None;
             screens.tasks.tasks = None;
+            screens.home.refresh();
+            app.refresh_project_summary(root);
         }
         Err(err) => app.toasts.push(error_text(app.locale, &err), Tone::Danger),
     }
@@ -334,6 +336,8 @@ fn move_task_action(
         match ws.store.set_task_status(task_id, status) {
             Ok(_) => {
                 screens.tasks.tasks = None;
+                screens.home.refresh();
+                app.refresh_project_summary(root);
             }
             Err(err) => app.toasts.push(error_text(app.locale, &err), Tone::Danger),
         }
@@ -574,8 +578,8 @@ pub fn render(
         .child(
             v_flex()
                 .size_full()
-                .px(px(28.0))
-                .py(px(22.0))
+                .px(px(32.0))
+                .py(px(24.0))
                 .gap(px(theme::SECTION_GAP))
                 .child(header)
                 .child(div().flex_1().min_h_0().w_full().child(board_area)),
@@ -612,7 +616,7 @@ fn render_board(
                     .h_full()
                     .p(px(12.0))
                     .rounded(px(theme::CARD_RADIUS))
-                    .bg(s.elevated)
+                    .bg(s.sidebar)
                     .border_1()
                     .border_color(s.border)
                     .gap(px(10.0))
@@ -706,7 +710,7 @@ fn render_card(
         .id(SharedString::from(format!("task-card-{}", task.id)))
         .w_full()
         .p(px(12.0))
-        .rounded(px(8.0))
+        .rounded(px(10.0))
         .bg(s.surface)
         .border_1()
         .border_color(s.border)
@@ -868,6 +872,8 @@ fn render_detail_drawer(
                                         screens.tasks.selected = None;
                                         screens.tasks.confirm_delete = false;
                                         screens.tasks.tasks = None;
+                                        screens.home.refresh();
+                                        app.refresh_project_summary(&r_del);
                                     }
                                     Err(err) => {
                                         app.toasts.push(error_text(app.locale, &err), Tone::Danger)

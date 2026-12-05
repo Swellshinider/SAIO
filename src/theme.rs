@@ -1,6 +1,7 @@
-//! Visual design system: refined Zed/Linear-inspired layered surfaces in Dark and Light
-//! (following the OS or an explicit choice), crisp indigo-cobalt accent, hairline borders,
-//! semantic status tokens and shared layout helpers built on GPUI + `gpui-component`.
+//! Visual design system: calm Antigravity-inspired charcoal & alabaster layered surfaces in Dark
+//! and Light (following the OS or an explicit choice), quiet hairline borders, neutral pill
+//! selections, soft cobalt accent, semantic status tokens and shared layout helpers built on
+//! GPUI + `gpui-component`.
 
 use std::rc::Rc;
 
@@ -40,6 +41,10 @@ pub mod icon {
     pub const FOLDER_OPEN: IconName = IconName::FolderOpen;
     pub const SIDEBAR_CLOSE: IconName = IconName::PanelLeftClose;
     pub const SIDEBAR_OPEN: IconName = IconName::PanelLeftOpen;
+    pub const INSPECTOR_CLOSE: IconName = IconName::PanelRightClose;
+    pub const INSPECTOR_OPEN: IconName = IconName::PanelRightOpen;
+    pub const INBOX: IconName = IconName::Inbox;
+    pub const SETTINGS: IconName = IconName::Settings;
     pub const SEARCH: IconName = IconName::Search;
     pub const SUN: IconName = IconName::Sun;
     pub const MOON: IconName = IconName::Moon;
@@ -51,13 +56,16 @@ pub mod icon {
     pub const BELL: IconName = IconName::Bell;
 }
 
-/// Corner radii and layout constants, in logical pixels.
-pub const WIDGET_RADIUS: f32 = 6.0;
-pub const CARD_RADIUS: f32 = 10.0;
-pub const MODAL_RADIUS: f32 = 12.0;
+/// Corner radii and layout constants, in logical pixels (4px rhythm).
+pub const WIDGET_RADIUS: f32 = 8.0;
+pub const CARD_RADIUS: f32 = 12.0;
+pub const MODAL_RADIUS: f32 = 14.0;
+pub const COMPOSER_RADIUS: f32 = 16.0;
 
 /// Longest line of running prose so subtitles and hints stay readable on wide monitors.
 pub const TEXT_WIDTH: f32 = 720.0;
+/// Centered reading width for the Antigravity-style agent conversation stream and composer.
+pub const STREAM_MAX_WIDTH: f32 = 780.0;
 /// Space between page sections.
 pub const SECTION_GAP: f32 = 16.0;
 
@@ -86,6 +94,7 @@ pub struct SurfacePalette {
     pub surface: Hsla,
     pub elevated: Hsla,
     pub hover: Hsla,
+    pub active_row: Hsla,
     pub border: Hsla,
     pub border_strong: Hsla,
     pub text: Hsla,
@@ -111,37 +120,39 @@ fn hex_alpha(hex: u32, alpha: f32) -> Hsla {
 pub fn surfaces(cx: &App) -> SurfacePalette {
     if cx.theme().is_dark() {
         SurfacePalette {
-            canvas: hex_color(0x0D0E11),
-            surface: hex_color(0x14161B),
-            elevated: hex_color(0x1B1E25),
-            hover: hex_color(0x232732),
-            border: hex_alpha(0xFFFFFF, 0.08),
-            border_strong: hex_alpha(0xFFFFFF, 0.15),
-            text: hex_color(0xEDEDEF),
-            secondary: hex_color(0xA1A4AE),
-            muted: hex_color(0x707482),
-            accent: hex_color(0x6E8BFF),
-            accent_soft: hex_alpha(0x6E8BFF, 0.14),
-            accent_text: hex_color(0x0A0E1B),
-            sidebar: hex_color(0x101216),
-            running: hex_color(0x818CF8),
+            canvas: hex_color(0x121315),
+            surface: hex_color(0x1B1C20),
+            elevated: hex_color(0x22242A),
+            hover: hex_color(0x26282F),
+            active_row: hex_alpha(0xFFFFFF, 0.075),
+            border: hex_alpha(0xFFFFFF, 0.065),
+            border_strong: hex_alpha(0xFFFFFF, 0.13),
+            text: hex_color(0xECEEEF),
+            secondary: hex_color(0xA6AAB4),
+            muted: hex_color(0x747985),
+            accent: hex_color(0x6D9BFF),
+            accent_soft: hex_alpha(0x6D9BFF, 0.12),
+            accent_text: hex_color(0x0B1120),
+            sidebar: hex_color(0x17181B),
+            running: hex_color(0x6D9BFF),
         }
     } else {
         SurfacePalette {
-            canvas: hex_color(0xF6F7F9),
+            canvas: hex_color(0xFFFFFF),
             surface: hex_color(0xFFFFFF),
-            elevated: hex_color(0xF1F2F6),
-            hover: hex_color(0xE8EAF0),
-            border: hex_alpha(0x14151A, 0.09),
-            border_strong: hex_alpha(0x14151A, 0.18),
-            text: hex_color(0x14151A),
-            secondary: hex_color(0x4E5260),
-            muted: hex_color(0x737887),
-            accent: hex_color(0x3B5CE5),
-            accent_soft: hex_alpha(0x3B5CE5, 0.10),
+            elevated: hex_color(0xF2F3F6),
+            hover: hex_color(0xEBECEF),
+            active_row: hex_alpha(0x14151A, 0.065),
+            border: hex_alpha(0x14151A, 0.08),
+            border_strong: hex_alpha(0x14151A, 0.16),
+            text: hex_color(0x16181D),
+            secondary: hex_color(0x4E5360),
+            muted: hex_color(0x777D8C),
+            accent: hex_color(0x2E5BE5),
+            accent_soft: hex_alpha(0x2E5BE5, 0.09),
             accent_text: hex_color(0xFFFFFF),
-            sidebar: hex_color(0xEFEFF3),
-            running: hex_color(0x4F46E5),
+            sidebar: hex_color(0xF5F6F8),
+            running: hex_color(0x2E5BE5),
         }
     }
 }
@@ -212,74 +223,74 @@ fn c(value: &'static str) -> Option<SharedString> {
 
 fn dark_theme_config() -> ThemeConfig {
     let mut colors = ThemeConfigColors::default();
-    colors.background = c("#0D0E11");
-    colors.foreground = c("#EDEDEF");
-    colors.border = c("#252831");
-    colors.input = c("#181B22");
-    colors.ring = c("#6E8BFF");
-    colors.caret = c("#6E8BFF");
-    colors.selection = c("#6E8BFF3D");
-    colors.primary = c("#6E8BFF");
-    colors.primary_hover = c("#829CFF");
-    colors.primary_active = c("#5B78F0");
-    colors.primary_foreground = c("#0A0E1B");
-    colors.secondary = c("#1B1E25");
-    colors.secondary_hover = c("#232732");
-    colors.secondary_active = c("#2A2F3D");
-    colors.secondary_foreground = c("#EDEDEF");
-    colors.accent = c("#232732");
-    colors.accent_foreground = c("#EDEDEF");
-    colors.muted = c("#181B22");
-    colors.muted_foreground = c("#8C909E");
-    colors.popover = c("#16181F");
-    colors.popover_foreground = c("#EDEDEF");
-    colors.group_box = c("#14161B");
-    colors.group_box_foreground = c("#EDEDEF");
-    colors.group_box_title_foreground = c("#EDEDEF");
-    colors.sidebar = c("#101216");
-    colors.sidebar_foreground = c("#D8DAE2");
-    colors.sidebar_border = c("#22252E");
-    colors.sidebar_accent = c("#1D202A");
-    colors.sidebar_accent_foreground = c("#EDEDEF");
-    colors.sidebar_primary = c("#6E8BFF");
-    colors.sidebar_primary_foreground = c("#0A0E1B");
-    colors.title_bar = c("#101216");
-    colors.title_bar_border = c("#22252E");
-    colors.status_bar = c("#101216");
-    colors.status_bar_border = c("#22252E");
-    colors.list = c("#14161B");
-    colors.list_even = c("#171A21");
-    colors.list_head = c("#181B22");
-    colors.list_hover = c("#1E222B");
-    colors.list_active = c("#6E8BFF24");
-    colors.list_active_border = c("#6E8BFF");
-    colors.list_highlight_foreground = c("#8FA8FF");
-    colors.table = c("#14161B");
-    colors.table_even = c("#171A21");
-    colors.table_head = c("#181B22");
-    colors.table_head_foreground = c("#9A9CA5");
-    colors.table_hover = c("#1E222B");
-    colors.table_active = c("#6E8BFF22");
-    colors.table_active_border = c("#6E8BFF");
-    colors.table_row_border = c("#22252E");
-    colors.tab_bar = c("#14161B");
-    colors.tab_bar_segmented = c("#181B22");
-    colors.tab = c("#14161B");
-    colors.tab_foreground = c("#9A9CA5");
-    colors.tab_active = c("#232732");
-    colors.tab_active_foreground = c("#EDEDEF");
-    colors.button = c("#1B1E25");
-    colors.button_hover = c("#242834");
-    colors.button_active = c("#2B3040");
-    colors.button_foreground = c("#EDEDEF");
-    colors.button_primary = c("#6E8BFF");
-    colors.button_primary_hover = c("#829CFF");
-    colors.button_primary_active = c("#5B78F0");
-    colors.button_primary_foreground = c("#0A0E1B");
-    colors.button_secondary = c("#1B1E25");
-    colors.button_secondary_hover = c("#242834");
-    colors.button_secondary_active = c("#2B3040");
-    colors.button_secondary_foreground = c("#EDEDEF");
+    colors.background = c("#121315");
+    colors.foreground = c("#ECEEEF");
+    colors.border = c("#25272E");
+    colors.input = c("#1B1C20");
+    colors.ring = c("#6D9BFF");
+    colors.caret = c("#6D9BFF");
+    colors.selection = c("#6D9BFF38");
+    colors.primary = c("#6D9BFF");
+    colors.primary_hover = c("#82AAFF");
+    colors.primary_active = c("#5786EC");
+    colors.primary_foreground = c("#0B1120");
+    colors.secondary = c("#22242A");
+    colors.secondary_hover = c("#2A2C34");
+    colors.secondary_active = c("#323540");
+    colors.secondary_foreground = c("#ECEEEF");
+    colors.accent = c("#26282F");
+    colors.accent_foreground = c("#ECEEEF");
+    colors.muted = c("#1B1C20");
+    colors.muted_foreground = c("#8B909C");
+    colors.popover = c("#1C1D22");
+    colors.popover_foreground = c("#ECEEEF");
+    colors.group_box = c("#1B1C20");
+    colors.group_box_foreground = c("#ECEEEF");
+    colors.group_box_title_foreground = c("#ECEEEF");
+    colors.sidebar = c("#17181B");
+    colors.sidebar_foreground = c("#D5D8E0");
+    colors.sidebar_border = c("#23252C");
+    colors.sidebar_accent = c("#24262D");
+    colors.sidebar_accent_foreground = c("#ECEEEF");
+    colors.sidebar_primary = c("#6D9BFF");
+    colors.sidebar_primary_foreground = c("#0B1120");
+    colors.title_bar = c("#17181B");
+    colors.title_bar_border = c("#23252C");
+    colors.status_bar = c("#17181B");
+    colors.status_bar_border = c("#23252C");
+    colors.list = c("#1B1C20");
+    colors.list_even = c("#1E2025");
+    colors.list_head = c("#1E2025");
+    colors.list_hover = c("#26282F");
+    colors.list_active = c("#FFFFFF13");
+    colors.list_active_border = c("#6D9BFF");
+    colors.list_highlight_foreground = c("#8BB0FF");
+    colors.table = c("#1B1C20");
+    colors.table_even = c("#1E2025");
+    colors.table_head = c("#1E2025");
+    colors.table_head_foreground = c("#989CA8");
+    colors.table_hover = c("#26282F");
+    colors.table_active = c("#6D9BFF20");
+    colors.table_active_border = c("#6D9BFF");
+    colors.table_row_border = c("#24262D");
+    colors.tab_bar = c("#17181B");
+    colors.tab_bar_segmented = c("#1E2025");
+    colors.tab = c("#17181B");
+    colors.tab_foreground = c("#989CA8");
+    colors.tab_active = c("#26282F");
+    colors.tab_active_foreground = c("#ECEEEF");
+    colors.button = c("#22242A");
+    colors.button_hover = c("#2B2D35");
+    colors.button_active = c("#323540");
+    colors.button_foreground = c("#ECEEEF");
+    colors.button_primary = c("#6D9BFF");
+    colors.button_primary_hover = c("#82AAFF");
+    colors.button_primary_active = c("#5786EC");
+    colors.button_primary_foreground = c("#0B1120");
+    colors.button_secondary = c("#22242A");
+    colors.button_secondary_hover = c("#2B2D35");
+    colors.button_secondary_active = c("#323540");
+    colors.button_secondary_foreground = c("#ECEEEF");
     colors.button_danger = c("#E5484D");
     colors.button_danger_hover = c("#F15C61");
     colors.button_danger_active = c("#CE383D");
@@ -300,19 +311,19 @@ fn dark_theme_config() -> ThemeConfig {
     colors.info_hover = c("#93C5FD");
     colors.info_active = c("#3B82F6");
     colors.info_foreground = c("#071529");
-    colors.switch = c("#2B303D");
-    colors.switch_thumb = c("#EDEDEF");
-    colors.progress_bar = c("#6E8BFF");
-    colors.drag_border = c("#6E8BFF");
-    colors.drop_target = c("#6E8BFF22");
-    colors.link = c("#8AA4FF");
-    colors.link_hover = c("#A5B9FF");
-    colors.link_active = c("#6E8BFF");
-    colors.scrollbar = c("#0D0E1100");
-    colors.scrollbar_thumb = c("#FFFFFF22");
-    colors.scrollbar_thumb_hover = c("#FFFFFF3D");
-    colors.overlay = c("#0000008A");
-    colors.window_border = c("#252831");
+    colors.switch = c("#30333D");
+    colors.switch_thumb = c("#ECEEEF");
+    colors.progress_bar = c("#6D9BFF");
+    colors.drag_border = c("#6D9BFF");
+    colors.drop_target = c("#6D9BFF20");
+    colors.link = c("#8BB0FF");
+    colors.link_hover = c("#A8C4FF");
+    colors.link_active = c("#6D9BFF");
+    colors.scrollbar = c("#12131500");
+    colors.scrollbar_thumb = c("#FFFFFF1F");
+    colors.scrollbar_thumb_hover = c("#FFFFFF38");
+    colors.overlay = c("#00000080");
+    colors.window_border = c("#25272E");
 
     let mut cfg = ThemeConfig::default();
     cfg.name = SharedString::from("SAIO Dark");
@@ -328,74 +339,74 @@ fn dark_theme_config() -> ThemeConfig {
 
 fn light_theme_config() -> ThemeConfig {
     let mut colors = ThemeConfigColors::default();
-    colors.background = c("#F6F7F9");
-    colors.foreground = c("#14151A");
-    colors.border = c("#E2E4EB");
+    colors.background = c("#FFFFFF");
+    colors.foreground = c("#16181D");
+    colors.border = c("#E6E8EE");
     colors.input = c("#FFFFFF");
-    colors.ring = c("#3B5CE5");
-    colors.caret = c("#3B5CE5");
-    colors.selection = c("#3B5CE52B");
-    colors.primary = c("#3B5CE5");
-    colors.primary_hover = c("#2E4ED4");
-    colors.primary_active = c("#2542BE");
+    colors.ring = c("#2E5BE5");
+    colors.caret = c("#2E5BE5");
+    colors.selection = c("#2E5BE526");
+    colors.primary = c("#2E5BE5");
+    colors.primary_hover = c("#234DD0");
+    colors.primary_active = c("#1B41B8");
     colors.primary_foreground = c("#FFFFFF");
-    colors.secondary = c("#EFF1F5");
-    colors.secondary_hover = c("#E5E8F0");
-    colors.secondary_active = c("#DCDFE9");
-    colors.secondary_foreground = c("#14151A");
-    colors.accent = c("#E8ECF8");
-    colors.accent_foreground = c("#14151A");
-    colors.muted = c("#EFEFF4");
-    colors.muted_foreground = c("#666B7A");
+    colors.secondary = c("#F2F3F6");
+    colors.secondary_hover = c("#E8EAEF");
+    colors.secondary_active = c("#DFE2E9");
+    colors.secondary_foreground = c("#16181D");
+    colors.accent = c("#ECEEF4");
+    colors.accent_foreground = c("#16181D");
+    colors.muted = c("#F3F4F7");
+    colors.muted_foreground = c("#696F7E");
     colors.popover = c("#FFFFFF");
-    colors.popover_foreground = c("#14151A");
+    colors.popover_foreground = c("#16181D");
     colors.group_box = c("#FFFFFF");
-    colors.group_box_foreground = c("#14151A");
-    colors.group_box_title_foreground = c("#14151A");
-    colors.sidebar = c("#EFEFF3");
+    colors.group_box_foreground = c("#16181D");
+    colors.group_box_title_foreground = c("#16181D");
+    colors.sidebar = c("#F5F6F8");
     colors.sidebar_foreground = c("#262933");
-    colors.sidebar_border = c("#E1E3EA");
-    colors.sidebar_accent = c("#E4E6EE");
-    colors.sidebar_accent_foreground = c("#14151A");
-    colors.sidebar_primary = c("#3B5CE5");
+    colors.sidebar_border = c("#E6E8EE");
+    colors.sidebar_accent = c("#EAECEF");
+    colors.sidebar_accent_foreground = c("#16181D");
+    colors.sidebar_primary = c("#2E5BE5");
     colors.sidebar_primary_foreground = c("#FFFFFF");
-    colors.title_bar = c("#EFEFF3");
-    colors.title_bar_border = c("#E1E3EA");
-    colors.status_bar = c("#EFEFF3");
-    colors.status_bar_border = c("#E1E3EA");
+    colors.title_bar = c("#F5F6F8");
+    colors.title_bar_border = c("#E6E8EE");
+    colors.status_bar = c("#F5F6F8");
+    colors.status_bar_border = c("#E6E8EE");
     colors.list = c("#FFFFFF");
-    colors.list_even = c("#F9FAFC");
-    colors.list_head = c("#F2F3F7");
-    colors.list_hover = c("#F0F2F7");
-    colors.list_active = c("#3B5CE51A");
-    colors.list_active_border = c("#3B5CE5");
-    colors.list_highlight_foreground = c("#2E4ED4");
+    colors.list_even = c("#FAFBFD");
+    colors.list_head = c("#F5F6F8");
+    colors.list_hover = c("#F1F3F6");
+    colors.list_active = c("#14151A10");
+    colors.list_active_border = c("#2E5BE5");
+    colors.list_highlight_foreground = c("#234DD0");
     colors.table = c("#FFFFFF");
-    colors.table_even = c("#F9FAFC");
-    colors.table_head = c("#F2F3F7");
+    colors.table_even = c("#FAFBFD");
+    colors.table_head = c("#F5F6F8");
     colors.table_head_foreground = c("#565B69");
-    colors.table_hover = c("#F0F2F7");
-    colors.table_active = c("#3B5CE51A");
-    colors.table_active_border = c("#3B5CE5");
-    colors.table_row_border = c("#E8EAF0");
-    colors.tab_bar = c("#F2F3F7");
-    colors.tab_bar_segmented = c("#EAEBF0");
-    colors.tab = c("#F2F3F7");
+    colors.table_hover = c("#F1F3F6");
+    colors.table_active = c("#2E5BE516");
+    colors.table_active_border = c("#2E5BE5");
+    colors.table_row_border = c("#ECEEF3");
+    colors.tab_bar = c("#F5F6F8");
+    colors.tab_bar_segmented = c("#ECEEF2");
+    colors.tab = c("#F5F6F8");
     colors.tab_foreground = c("#565B69");
     colors.tab_active = c("#FFFFFF");
-    colors.tab_active_foreground = c("#14151A");
+    colors.tab_active_foreground = c("#16181D");
     colors.button = c("#FFFFFF");
-    colors.button_hover = c("#F1F2F6");
-    colors.button_active = c("#E6E8EF");
-    colors.button_foreground = c("#14151A");
-    colors.button_primary = c("#3B5CE5");
-    colors.button_primary_hover = c("#2E4ED4");
-    colors.button_primary_active = c("#2542BE");
+    colors.button_hover = c("#F2F3F6");
+    colors.button_active = c("#E7E9EF");
+    colors.button_foreground = c("#16181D");
+    colors.button_primary = c("#2E5BE5");
+    colors.button_primary_hover = c("#234DD0");
+    colors.button_primary_active = c("#1B41B8");
     colors.button_primary_foreground = c("#FFFFFF");
-    colors.button_secondary = c("#F1F2F6");
-    colors.button_secondary_hover = c("#E6E8EF");
-    colors.button_secondary_active = c("#DCDEE8");
-    colors.button_secondary_foreground = c("#14151A");
+    colors.button_secondary = c("#F2F3F6");
+    colors.button_secondary_hover = c("#E7E9EF");
+    colors.button_secondary_active = c("#DCE0E9");
+    colors.button_secondary_foreground = c("#16181D");
     colors.button_danger = c("#C92A2A");
     colors.button_danger_hover = c("#B02121");
     colors.button_danger_active = c("#981B1B");
@@ -416,19 +427,19 @@ fn light_theme_config() -> ThemeConfig {
     colors.info_hover = c("#174D96");
     colors.info_active = c("#123D78");
     colors.info_foreground = c("#FFFFFF");
-    colors.switch = c("#C9CDD8");
+    colors.switch = c("#CBCFD9");
     colors.switch_thumb = c("#FFFFFF");
-    colors.progress_bar = c("#3B5CE5");
-    colors.drag_border = c("#3B5CE5");
-    colors.drop_target = c("#3B5CE51A");
-    colors.link = c("#3B5CE5");
-    colors.link_hover = c("#2E4ED4");
-    colors.link_active = c("#2542BE");
-    colors.scrollbar = c("#F6F7F900");
-    colors.scrollbar_thumb = c("#14151A22");
-    colors.scrollbar_thumb_hover = c("#14151A3E");
-    colors.overlay = c("#0B0D1454");
-    colors.window_border = c("#D8DBE4");
+    colors.progress_bar = c("#2E5BE5");
+    colors.drag_border = c("#2E5BE5");
+    colors.drop_target = c("#2E5BE516");
+    colors.link = c("#2E5BE5");
+    colors.link_hover = c("#234DD0");
+    colors.link_active = c("#1B41B8");
+    colors.scrollbar = c("#FFFFFF00");
+    colors.scrollbar_thumb = c("#14151A1F");
+    colors.scrollbar_thumb_hover = c("#14151A38");
+    colors.overlay = c("#0B0D144A");
+    colors.window_border = c("#DFE2EA");
 
     let mut cfg = ThemeConfig::default();
     cfg.name = SharedString::from("SAIO Light");
@@ -541,7 +552,7 @@ pub fn notice(tone: Tone, text: impl Into<SharedString>, cx: &App) -> Div {
         )
 }
 
-/// Base elevated card surface with hairline border.
+/// Base elevated card surface with quiet hairline border.
 pub fn card(cx: &App) -> Div {
     let s = surfaces(cx);
     v_flex()
@@ -549,7 +560,25 @@ pub fn card(cx: &App) -> Div {
         .bg(s.surface)
         .border_1()
         .border_color(s.border)
-        .p(px(18.0))
+        .p(px(20.0))
+}
+
+/// A whisper-quiet horizontal hairline divider.
+pub fn divider(cx: &App) -> Div {
+    let s = surfaces(cx);
+    div().w_full().h(px(1.0)).bg(s.border)
+}
+
+/// Antigravity-style elevated composer shell (used in Home launcher and Runs reply dock).
+pub fn composer_card(cx: &App) -> Div {
+    let s = surfaces(cx);
+    v_flex()
+        .w_full()
+        .rounded(px(COMPOSER_RADIUS))
+        .bg(s.surface)
+        .border_1()
+        .border_color(s.border_strong)
+        .shadow_sm()
 }
 
 /// A titled section card across the width of its parent with an optional muted hint.
@@ -601,52 +630,58 @@ pub fn page(
     cx: &App,
 ) -> AnyElement {
     let s = surfaces(cx);
+    let title: SharedString = title.into();
+    let has_header = !title.is_empty() || subtitle.is_some() || actions.is_some();
     v_flex()
         .size_full()
         .overflow_y_scrollbar()
-        .px(px(28.0))
-        .py(px(22.0))
+        .px(px(32.0))
+        .py(px(24.0))
         .gap(px(SECTION_GAP))
-        .child(
-            h_flex()
-                .w_full()
-                .items_start()
-                .justify_between()
-                .gap(px(16.0))
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap(px(4.0))
-                        .child(
-                            div()
-                                .text_size(px(21.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(s.text)
-                                .child(title.into()),
-                        )
-                        .when_some(subtitle, |col, sub| {
-                            col.child(
-                                div()
-                                    .max_w(px(TEXT_WIDTH))
-                                    .text_sm()
-                                    .text_color(s.muted)
-                                    .child(sub),
-                            )
-                        }),
-                )
-                .when_some(actions, |row, actions| {
-                    row.child(
-                        h_flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .flex_shrink_0()
-                            .child(actions),
+        .when(has_header, |page| {
+            page.child(
+                h_flex()
+                    .w_full()
+                    .items_start()
+                    .justify_between()
+                    .gap(px(16.0))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(4.0))
+                            .when(!title.is_empty(), |col| {
+                                col.child(
+                                    div()
+                                        .text_size(px(20.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(s.text)
+                                        .child(title),
+                                )
+                            })
+                            .when_some(subtitle, |col, sub| {
+                                col.child(
+                                    div()
+                                        .max_w(px(TEXT_WIDTH))
+                                        .text_sm()
+                                        .text_color(s.muted)
+                                        .child(sub),
+                                )
+                            }),
                     )
-                }),
-        )
+                    .when_some(actions, |row, actions| {
+                        row.child(
+                            h_flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .flex_shrink_0()
+                                .child(actions),
+                        )
+                    }),
+            )
+        })
         .child(body)
-        .child(div().h(px(8.0)))
+        .child(div().h(px(12.0)))
         .into_any_element()
 }
 
