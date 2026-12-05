@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState, MoveDown, MoveUp};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::theme::ActiveTheme;
@@ -55,16 +55,11 @@ pub struct State {
 }
 
 impl State {
-    pub fn open(&mut self, window: &mut Window, cx: &mut Context<SaioApp>) {
+    pub fn open(&mut self, locale: Locale, window: &mut Window, cx: &mut Context<SaioApp>) {
         self.open = true;
         self.query.clear();
         self.selected = 0;
-        let placeholder = cx
-            .entity()
-            .read(cx)
-            .locale()
-            .text("nav.palette.placeholder")
-            .to_owned();
+        let placeholder = locale.text("nav.palette.placeholder").to_owned();
         if let Some(input) = &self.input {
             input.update(cx, |state, cx| {
                 state.set_value("", window, cx);
@@ -103,8 +98,19 @@ impl State {
 
     /// Drops the cached `InputState` so the next open picks up an updated locale placeholder.
     pub fn invalidate_input(&mut self) {
+        self.close();
         self.input = None;
         self.subscription = None;
+    }
+
+    pub fn focus_input(&self, window: &mut Window, cx: &mut Context<SaioApp>) {
+        if let Some(input) = &self.input {
+            input.update(cx, |state, cx| {
+                if !state.focus_handle(cx).is_focused(window) {
+                    state.focus(window, cx);
+                }
+            });
+        }
     }
 
     pub fn move_selection(&mut self, delta: isize, count: usize) {
@@ -527,6 +533,8 @@ pub fn render(
     Some(
         div()
             .id("command-palette-backdrop")
+            .debug_selector(|| "command-palette-backdrop".into())
+            .occlude()
             .absolute()
             .inset_0()
             .bg(overlay_bg)
@@ -536,11 +544,22 @@ pub fn render(
             .pt(px(88.0))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|app, _, _, cx| {
-                    app.palette.close();
-                    cx.notify();
+                cx.listener(|app, _, window, cx| {
+                    app.close_palette(window, cx);
                 }),
             )
+            .capture_action(cx.listener(|app, _: &MoveDown, _, cx| {
+                let count = filter_items(build_items(app), &app.palette.query).len();
+                app.palette.move_selection(1, count);
+                cx.stop_propagation();
+                cx.notify();
+            }))
+            .capture_action(cx.listener(|app, _: &MoveUp, _, cx| {
+                let count = filter_items(build_items(app), &app.palette.query).len();
+                app.palette.move_selection(-1, count);
+                cx.stop_propagation();
+                cx.notify();
+            }))
             .on_key_down(cx.listener(|app, event: &KeyDownEvent, window, cx| {
                 let count = filter_items(build_items(app), &app.palette.query).len();
                 match event.keystroke.key.as_str() {
@@ -564,6 +583,7 @@ pub fn render(
             .child(
                 v_flex()
                     .id("command-palette-card")
+                    .debug_selector(|| "command-palette-card".into())
                     .w(px(560.0))
                     .max_w(px(620.0))
                     .rounded(px(theme::MODAL_RADIUS))
@@ -572,9 +592,13 @@ pub fn render(
                     .border_color(s.border_strong)
                     .shadow_xl()
                     .overflow_hidden()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                        cx.stop_propagation();
-                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|app, _, window, cx| {
+                            app.palette.focus_input(window, cx);
+                            cx.stop_propagation();
+                        }),
+                    )
                     .child(
                         h_flex()
                             .w_full()

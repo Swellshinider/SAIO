@@ -93,6 +93,8 @@ fn main() {
                     cx.new(|cx| app::SaioApp::launch(requested, locale, registry, backend, cx));
                 let title = app_view.read(cx).window_title();
                 window.set_window_title(&title);
+                let focus = app_view.read(cx).focus_handle();
+                window.focus(&focus, cx);
 
                 let close_view = app_view.clone();
                 window.on_window_should_close(cx, move |window, cx| {

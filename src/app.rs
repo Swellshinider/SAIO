@@ -23,7 +23,9 @@ use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::theme::ActiveTheme;
-use gpui_kit::component::{Disableable, Icon, ResizableState, Sizable, TitleBar, h_flex, v_flex};
+use gpui_kit::component::{
+    Disableable, Icon, ResizableState, Selectable, Sizable, TitleBar, h_flex, v_flex,
+};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
@@ -497,6 +499,27 @@ impl SaioApp {
         self.subscriptions.push(sub);
     }
 
+    pub fn focus_handle(&self) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+
+    fn close_guard_active(&self) -> bool {
+        self.quit != Quit::Idle || self.project_close.is_some()
+    }
+
+    pub(crate) fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.close_guard_active() {
+            return;
+        }
+        self.palette.open(self.locale, window, cx);
+    }
+
+    pub(crate) fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.palette.close();
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
     pub fn on_system_appearance_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.registry.theme == ThemePreference::System {
             theme::apply(ThemePreference::System, Some(window), cx);
@@ -757,6 +780,7 @@ impl SaioApp {
             cx.quit();
             return true;
         }
+        window.focus(&self.focus_handle, cx);
         false
     }
 
@@ -934,6 +958,7 @@ impl SaioApp {
         cx: &mut Context<Self>,
     ) {
         self.palette.close();
+        window.focus(&self.focus_handle, cx);
         match action {
             PaletteAction::JumpAttention(root) => {
                 self.select(root.clone());
@@ -1077,10 +1102,16 @@ impl SaioApp {
                             .min_w_0()
                             .child(
                                 Button::new("titlebar-sidebar-toggle")
+                                    .debug_selector(|| "titlebar-sidebar-toggle".into())
                                     .ghost()
                                     .xsmall()
                                     .icon(toggle_icon)
                                     .tooltip(toggle_tip.to_owned())
+                                    .occlude()
+                                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                                        window.prevent_default();
+                                        cx.stop_propagation();
+                                    })
                                     .on_click(cx.listener(|app, _, _, cx| {
                                         app.set_sidebar_open(!app.sidebar_open);
                                         cx.notify();
@@ -1091,6 +1122,8 @@ impl SaioApp {
                     .child(
                         h_flex()
                             .id("titlebar-command-trigger")
+                            .debug_selector(|| "titlebar-command-trigger".into())
+                            .occlude()
                             .flex_1()
                             .min_w(px(140.0))
                             .max_w(px(280.0))
@@ -1105,8 +1138,12 @@ impl SaioApp {
                             .items_center()
                             .justify_between()
                             .gap(px(8.0))
+                            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                                window.prevent_default();
+                                cx.stop_propagation();
+                            })
                             .on_click(cx.listener(|app, _, window, cx| {
-                                app.palette.open(window, cx);
+                                app.open_palette(window, cx);
                             }))
                             .child(
                                 h_flex()
@@ -1151,7 +1188,13 @@ impl SaioApp {
                                 row.child(
                                     div()
                                         .id("titlebar-fleet-pill")
+                                        .debug_selector(|| "titlebar-fleet-pill".into())
+                                        .occlude()
                                         .cursor_pointer()
+                                        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                                            window.prevent_default();
+                                            cx.stop_propagation();
+                                        })
                                         .on_click(cx.listener(move |app, _, _, cx| {
                                             if let Some(root) = attention_root.clone() {
                                                 app.select(root.clone());
@@ -1166,57 +1209,71 @@ impl SaioApp {
                                 )
                             })
                             .child(
-                                Button::new("titlebar-theme")
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(theme_icon)
-                                    .tooltip(theme_tip)
-                                    .dropdown_menu(move |mut menu, _window, _cx| {
-                                        for (pref, icon) in [
-                                            (ThemePreference::System, theme::icon::PALETTE),
-                                            (ThemePreference::Dark, theme::icon::MOON),
-                                            (ThemePreference::Light, theme::icon::SUN),
-                                        ] {
-                                            let label = current_locale
-                                                .text(&format!("header.theme.{}", pref.key()))
-                                                .to_owned();
-                                            let handle = app_for_theme.clone();
-                                            menu = menu.item(
-                                                PopupMenuItem::new(label)
-                                                    .icon(icon)
-                                                    .checked(current_theme == pref)
-                                                    .on_click(move |_, window, cx| {
-                                                        handle.update(cx, |app, cx| {
-                                                            app.set_theme(pref, Some(window), cx);
-                                                        });
-                                                    }),
-                                            );
-                                        }
-                                        menu
-                                    }),
+                                div().occlude().child(
+                                    Button::new("titlebar-theme")
+                                        .debug_selector(|| "titlebar-theme".into())
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(theme_icon)
+                                        .tooltip(theme_tip)
+                                        .dropdown_menu(move |mut menu, _window, _cx| {
+                                            for (pref, icon) in [
+                                                (ThemePreference::System, theme::icon::PALETTE),
+                                                (ThemePreference::Dark, theme::icon::MOON),
+                                                (ThemePreference::Light, theme::icon::SUN),
+                                            ] {
+                                                let label = current_locale
+                                                    .text(&format!("header.theme.{}", pref.key()))
+                                                    .to_owned();
+                                                let handle = app_for_theme.clone();
+                                                menu = menu.item(
+                                                    PopupMenuItem::new(label)
+                                                        .icon(icon)
+                                                        .checked(current_theme == pref)
+                                                        .on_click(move |_, window, cx| {
+                                                            handle.update(cx, |app, cx| {
+                                                                app.set_theme(
+                                                                    pref,
+                                                                    Some(window),
+                                                                    cx,
+                                                                );
+                                                                let focus = app.focus_handle();
+                                                                window.focus(&focus, cx);
+                                                            });
+                                                        }),
+                                                );
+                                            }
+                                            menu
+                                        }),
+                                ),
                             )
                             .child(
-                                Button::new("titlebar-locale")
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(theme::icon::GLOBE)
-                                    .tooltip(locale.text("header.language").to_owned())
-                                    .dropdown_menu(move |mut menu, _window, _cx| {
-                                        for loc in Locale::ALL {
-                                            let handle = app_for_locale.clone();
-                                            menu = menu.item(
-                                                PopupMenuItem::new(loc.label())
-                                                    .checked(current_locale == loc)
-                                                    .on_click(move |_, _, cx| {
-                                                        handle.update(cx, |app, cx| {
-                                                            app.set_locale(loc);
-                                                            cx.notify();
-                                                        });
-                                                    }),
-                                            );
-                                        }
-                                        menu
-                                    }),
+                                div().occlude().child(
+                                    Button::new("titlebar-locale")
+                                        .debug_selector(|| "titlebar-locale".into())
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(theme::icon::GLOBE)
+                                        .tooltip(locale.text("header.language").to_owned())
+                                        .dropdown_menu(move |mut menu, _window, _cx| {
+                                            for loc in Locale::ALL {
+                                                let handle = app_for_locale.clone();
+                                                menu = menu.item(
+                                                    PopupMenuItem::new(loc.label())
+                                                        .checked(current_locale == loc)
+                                                        .on_click(move |_, window, cx| {
+                                                            handle.update(cx, |app, cx| {
+                                                                app.set_locale(loc);
+                                                                let focus = app.focus_handle();
+                                                                window.focus(&focus, cx);
+                                                                cx.notify();
+                                                            });
+                                                        }),
+                                                );
+                                            }
+                                            menu
+                                        }),
+                                ),
                             ),
                     ),
             )
@@ -1573,11 +1630,19 @@ impl SaioApp {
     fn render_sidebar_rail(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let s = theme::surfaces(cx);
         let locale = self.locale;
-        let current_name = self.current().map(ProjectEntry::name).unwrap_or_default();
+        let current = self.current();
+        let current_name = current.map(ProjectEntry::name);
+        let current_status = current.and_then(|e| e.status(locale)).map(str::to_owned);
+        let current_open = current.is_some_and(|e| matches!(e.mode, Mode::Project(_)));
         let initial = current_name
-            .chars()
-            .next()
-            .map_or_else(|| "·".to_owned(), |c| c.to_uppercase().to_string());
+            .as_deref()
+            .and_then(|name| name.trim().chars().next())
+            .map(|c| c.to_uppercase().next().unwrap_or(c).to_string());
+        let project_tip = match (&current_name, &current_status) {
+            (Some(name), Some(status)) => format!("{name} · {status}"),
+            (Some(name), None) => format!("{name} · {}", locale.text("nav.projects")),
+            (None, _) => locale.text("nav.projects").to_owned(),
+        };
 
         let projects_snapshot: Vec<(PathBuf, String, Option<String>, bool, bool)> = self
             .projects
@@ -1595,6 +1660,33 @@ impl SaioApp {
         let app_handle = cx.entity().clone();
         let empty_label = locale.text("nav.empty_projects").to_owned();
 
+        let project_trigger = match initial {
+            Some(letter) => Button::new("rail-project-menu")
+                .ghost()
+                .w(px(32.0))
+                .h(px(32.0))
+                .px_0()
+                .overflow_hidden()
+                .rounded(px(8.0))
+                .bg(if current_open {
+                    s.accent_soft
+                } else {
+                    s.elevated
+                })
+                .border_1()
+                .border_color(s.border_strong)
+                .text_color(if current_open { s.text } else { s.secondary })
+                .font_weight(FontWeight::SEMIBOLD)
+                .label(letter)
+                .tooltip(project_tip),
+            None => Button::new("rail-project-menu")
+                .ghost()
+                .icon(theme::icon::FOLDER)
+                .tooltip(project_tip),
+        };
+
+        let divider = || div().my(px(4.0)).w(px(24.0)).h(px(1.0)).bg(s.border);
+
         let mut rail = v_flex()
             .w(px(RAIL_WIDTH))
             .h_full()
@@ -1602,45 +1694,39 @@ impl SaioApp {
             .bg(s.sidebar)
             .border_r_1()
             .border_color(s.border)
-            .py(px(10.0))
+            .py(px(12.0))
             .items_center()
-            .gap(px(8.0))
-            .child(
-                Button::new("rail-project-menu")
-                    .secondary()
-                    .small()
-                    .label(initial)
-                    .tooltip(locale.text("nav.projects").to_owned())
-                    .dropdown_menu(move |mut menu, _, _| {
-                        if projects_snapshot.is_empty() {
-                            return menu.label(empty_label.clone());
-                        }
-                        for (root, name, status, selected, enabled) in &projects_snapshot {
-                            let label = match status {
-                                Some(st) => format!("{name} · {st}"),
-                                None => name.clone(),
-                            };
-                            let handle = app_handle.clone();
-                            let root = root.clone();
-                            menu = menu.item(
-                                PopupMenuItem::new(label)
-                                    .checked(*selected)
-                                    .disabled(!enabled)
-                                    .on_click(move |_, _, cx| {
-                                        handle.update(cx, |app, cx| {
-                                            app.select(root.clone());
-                                            cx.notify();
-                                        });
-                                    }),
-                            );
-                        }
-                        menu
-                    }),
-            )
+            .gap(px(4.0))
+            .child(project_trigger.dropdown_menu(move |mut menu, _, _| {
+                if projects_snapshot.is_empty() {
+                    return menu.label(empty_label.clone());
+                }
+                for (root, name, status, selected, enabled) in &projects_snapshot {
+                    let label = match status {
+                        Some(st) => format!("{name} · {st}"),
+                        None => name.clone(),
+                    };
+                    let handle = app_handle.clone();
+                    let root = root.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(label)
+                            .checked(*selected)
+                            .disabled(!enabled)
+                            .on_click(move |_, window, cx| {
+                                handle.update(cx, |app, cx| {
+                                    app.select(root.clone());
+                                    let focus = app.focus_handle();
+                                    window.focus(&focus, cx);
+                                    cx.notify();
+                                });
+                            }),
+                    );
+                }
+                menu
+            }))
             .child(
                 Button::new("rail-add-project")
                     .ghost()
-                    .small()
                     .icon(theme::icon::PLUS)
                     .tooltip(locale.text("nav.add_project").to_owned())
                     .on_click(cx.listener(|app, _, window, cx| {
@@ -1658,9 +1744,7 @@ impl SaioApp {
             let live = entry.live;
             let attention = entry.attention_count;
 
-            rail = rail.child(div().w(px(28.0)).h(px(1.0)).bg(s.border));
-
-            for (item_tab, item_stab, icon, key, show_live) in [
+            let workspace_items = [
                 (
                     Tab::Tasks,
                     SettingsTab::Agents,
@@ -1675,6 +1759,8 @@ impl SaioApp {
                     "runs.title",
                     true,
                 ),
+            ];
+            let settings_items = [
                 (
                     Tab::Settings,
                     SettingsTab::Agents,
@@ -1703,45 +1789,60 @@ impl SaioApp {
                     "settings.policies",
                     false,
                 ),
-            ] {
-                let selected = tab == item_tab && (item_tab != Tab::Settings || stab == item_stab);
-                let mut tip = locale.text(key).to_owned();
-                if show_live && live {
-                    tip = format!("{tip}: {}", locale.text("runs.status.running"));
-                }
-                let root = root.clone();
-                let id = SharedString::from(format!("rail-{item_tab:?}-{item_stab:?}"));
-                let btn = Button::new(id)
-                    .small()
-                    .ghost()
-                    .icon(icon)
-                    .tooltip(tip)
-                    .when(selected, |b| b.toggled(true))
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        if let Some(i) = app.entry_index(&root) {
-                            app.projects[i].tab = item_tab;
-                            app.projects[i].settings_tab = item_stab;
-                            cx.notify();
-                        }
-                    }));
+            ];
 
-                rail = rail.child(div().relative().child(btn).when(
-                    show_live && (attention > 0 || live),
-                    |wrap| {
-                        let tone = if attention > 0 {
-                            Tone::Warning
-                        } else {
-                            Tone::Success
-                        };
-                        wrap.child(
-                            div()
-                                .absolute()
-                                .top(px(2.0))
-                                .right(px(2.0))
-                                .child(theme::status_dot(tone, cx)),
-                        )
-                    },
-                ));
+            for group in [workspace_items.as_slice(), settings_items.as_slice()] {
+                rail = rail.child(divider());
+                for (item_tab, item_stab, icon, key, show_live) in group {
+                    let item_tab = *item_tab;
+                    let item_stab = *item_stab;
+                    let show_live = *show_live;
+                    let selected =
+                        tab == item_tab && (item_tab != Tab::Settings || stab == item_stab);
+                    let mut tip = locale.text(key).to_owned();
+                    if show_live {
+                        if attention > 0 {
+                            tip =
+                                format!("{tip}: {}", locale.text("runs.status.awaiting_approval"));
+                        } else if live {
+                            tip = format!("{tip}: {}", locale.text("runs.status.running"));
+                        }
+                    }
+                    let root = root.clone();
+                    let id = SharedString::from(format!("rail-{item_tab:?}-{item_stab:?}"));
+                    let btn = Button::new(id)
+                        .ghost()
+                        .icon(icon.clone())
+                        .tooltip(tip)
+                        .selected(selected)
+                        .toggled(selected)
+                        .when(selected, |b| b.bg(s.accent_soft).text_color(s.accent))
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            if let Some(i) = app.entry_index(&root) {
+                                app.projects[i].tab = item_tab;
+                                app.projects[i].settings_tab = item_stab;
+                                cx.notify();
+                            }
+                        }));
+
+                    rail = rail.child(div().relative().child(btn).when(
+                        show_live && (attention > 0 || live),
+                        |wrap| {
+                            let tone = if attention > 0 {
+                                Tone::Warning
+                            } else {
+                                Tone::Success
+                            };
+                            wrap.child(
+                                div()
+                                    .absolute()
+                                    .top(px(4.0))
+                                    .right(px(4.0))
+                                    .child(theme::status_dot(tone, cx)),
+                            )
+                        },
+                    ));
+                }
             }
         }
 
@@ -2073,6 +2174,7 @@ impl SaioApp {
         Some(
             div()
                 .id("close-guard-backdrop")
+                .occlude()
                 .absolute()
                 .inset_0()
                 .bg(overlay_bg)
@@ -2181,23 +2283,28 @@ impl Render for SaioApp {
             .bg(s.canvas)
             .text_color(s.text)
             .on_action(cx.listener(|app, _: &OpenCommandPalette, window, cx| {
+                if app.close_guard_active() {
+                    return;
+                }
                 if app.palette.open {
-                    app.palette.close();
-                    cx.notify();
+                    app.close_palette(window, cx);
                 } else {
-                    app.palette.open(window, cx);
+                    app.open_palette(window, cx);
                 }
             }))
             .on_action(cx.listener(|app, _: &ToggleSidebar, _, cx| {
+                if app.quit != Quit::Idle {
+                    return;
+                }
                 app.set_sidebar_open(!app.sidebar_open);
                 cx.notify();
             }))
-            .on_action(cx.listener(|app, _: &DismissOverlay, _, cx| {
+            .on_action(cx.listener(|app, _: &DismissOverlay, window, cx| {
                 if app.palette.open {
-                    app.palette.close();
-                    cx.notify();
+                    app.close_palette(window, cx);
                 } else if app.quit == Quit::Asking || app.project_close.is_some() {
                     app.answer(Answer::Stay, cx);
+                    window.focus(&app.focus_handle, cx);
                 } else if let Some(root) = app.selected.clone()
                     && let Some(idx) = app.entry_index(&root)
                 {
@@ -2208,6 +2315,7 @@ impl Render for SaioApp {
                         Tab::Settings => app.projects[idx].screens.workflows.dismiss_overlay(),
                     };
                     if handled {
+                        window.focus(&app.focus_handle, cx);
                         cx.notify();
                     }
                 }
@@ -2491,6 +2599,7 @@ mod tests {
         act(&app, ui::runs::Act::Start, cx);
         pump_until(&app, cx, "the run to wait at its gate", |app| {
             first_run(app).is_some_and(|r| r.status == RunStatus::AwaitingApproval)
+                && app.projects[0].attention_count == 1
         });
         assert_eq!(fake.launched.lock().unwrap().as_slice(), ["a"]);
 
@@ -2620,6 +2729,317 @@ mod tests {
         app.read_with(visual_cx, |app, _| {
             assert!(app.toasts.is_empty());
         });
+
+        // Also render the welcome state (zero open projects) with sidebar open and collapsed.
+        let (_empty_window, empty_visual_cx) = cx.add_window_view(|window, cx| {
+            let app = cx.new(|cx| {
+                SaioApp::launch(
+                    None,
+                    Locale::English,
+                    Registry::default(),
+                    factory(&fake),
+                    cx,
+                )
+            });
+            gpui_kit::component::Root::new(app, window, cx)
+        });
+        let empty_app = _empty_window.read_with(empty_visual_cx, |root, _| {
+            root.view().clone().downcast::<SaioApp>().unwrap()
+        });
+        for pref in [ThemePreference::Light, ThemePreference::Dark] {
+            for open in [true, false] {
+                empty_visual_cx.update(|window, cx| {
+                    empty_app.update(cx, |app, cx| {
+                        app.set_theme(pref, Some(window), cx);
+                        app.sidebar_open = open;
+                        cx.notify();
+                    });
+                });
+                empty_visual_cx.run_until_parked();
+            }
+        }
+    }
+
+    #[gpui_kit::test]
+    fn command_palette_opens_with_shortcut_navigates_and_reopens_cleanly(cx: &mut TestAppContext) {
+        init_test_app(cx);
+        let fake = Scripted::shared();
+        let seed = seeded("palette-shortcut", flow_nodes);
+        let root = seed.dir.0.clone();
+        let f = factory(&fake);
+        let (window, visual_cx) = cx.add_window_view(|window, cx| {
+            let app = cx.new(|cx| {
+                SaioApp::new_for_test(
+                    root,
+                    Some(seed.ws),
+                    Locale::English,
+                    Registry::default(),
+                    f,
+                    cx,
+                )
+            });
+            let focus = app.read(cx).focus_handle();
+            window.focus(&focus, cx);
+            gpui_kit::component::Root::new(app, window, cx)
+        });
+        let app = window.read_with(visual_cx, |root, _| {
+            root.view().clone().downcast::<SaioApp>().unwrap()
+        });
+        visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        #[cfg(target_os = "macos")]
+        let palette_shortcut = "cmd-k";
+        #[cfg(not(target_os = "macos"))]
+        let palette_shortcut = "ctrl-k";
+
+        // Opening via Ctrl+K / Cmd+K must not re-entrantly borrow `SaioApp`.
+        visual_cx.simulate_keystrokes(palette_shortcut);
+        visual_cx.run_until_parked();
+        visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+        app.read_with(visual_cx, |app, _| {
+            assert!(app.palette.open);
+            assert_eq!(app.palette.selected, 0);
+        });
+
+        // Arrow keys must navigate results even while the palette Input holds focus.
+        visual_cx.simulate_keystrokes("down");
+        visual_cx.run_until_parked();
+        app.read_with(visual_cx, |app, _| {
+            assert_eq!(app.palette.selected, 1);
+        });
+        visual_cx.simulate_keystrokes("up");
+        visual_cx.run_until_parked();
+        app.read_with(visual_cx, |app, _| {
+            assert_eq!(app.palette.selected, 0);
+        });
+
+        // Type a non-empty query, then click a non-interactive spot on the card: focus must stay
+        // usable for Escape and not become orphaned.
+        visual_cx.simulate_keystrokes("t o g g l e");
+        visual_cx.run_until_parked();
+        visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+        app.read_with(visual_cx, |app, _| {
+            assert_eq!(app.palette.query, "toggle");
+        });
+        let card = visual_cx
+            .debug_bounds("command-palette-card")
+            .expect("palette card is rendered");
+        let card_header_edge = point(card.right() - px(12.0), card.top() + px(12.0));
+        visual_cx.simulate_mouse_down(card_header_edge, MouseButton::Left, Modifiers::default());
+        visual_cx.simulate_mouse_up(card_header_edge, MouseButton::Left, Modifiers::default());
+        visual_cx.run_until_parked();
+        assert!(app.read_with(visual_cx, |app, _| app.palette.open));
+
+        // Escape dismisses the palette and restores root focus so shortcuts keep working.
+        visual_cx.simulate_keystrokes("escape");
+        visual_cx.run_until_parked();
+        visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+        app.read_with(visual_cx, |app, _| {
+            assert!(!app.palette.open);
+        });
+
+        // Reopening clears the cached `InputState` query (`set_value` + `focus`), and pressing
+        // Enter runs the matching action exactly once (no double-Enter).
+        visual_cx.simulate_keystrokes(palette_shortcut);
+        visual_cx.run_until_parked();
+        visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+        app.read_with(visual_cx, |app, _| {
+            assert!(app.palette.open);
+            assert!(app.palette.query.is_empty());
+        });
+        let before_sidebar = app.read_with(visual_cx, |app, _| app.sidebar_open);
+        visual_cx.simulate_keystrokes("t o g g l e");
+        visual_cx.run_until_parked();
+        visual_cx.simulate_keystrokes("enter");
+        visual_cx.run_until_parked();
+        visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+        app.read_with(visual_cx, |app, _| {
+            assert!(!app.palette.open);
+            assert_eq!(app.sidebar_open, !before_sidebar);
+        });
+
+        // Clicking the backdrop closes the palette and restores root focus so Ctrl+K reopens.
+        visual_cx.simulate_keystrokes(palette_shortcut);
+        visual_cx.run_until_parked();
+        visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(app.read_with(visual_cx, |app, _| app.palette.open));
+        let backdrop = visual_cx
+            .debug_bounds("command-palette-backdrop")
+            .expect("palette backdrop is rendered");
+        let outside = point(backdrop.left() + px(8.0), backdrop.top() + px(8.0));
+        visual_cx.simulate_mouse_down(outside, MouseButton::Left, Modifiers::default());
+        visual_cx.simulate_mouse_up(outside, MouseButton::Left, Modifiers::default());
+        visual_cx.run_until_parked();
+        visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(!app.read_with(visual_cx, |app, _| app.palette.open));
+
+        // Ctrl+K toggles open and closed again.
+        visual_cx.simulate_keystrokes(palette_shortcut);
+        visual_cx.run_until_parked();
+        visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(app.read_with(visual_cx, |app, _| app.palette.open));
+        visual_cx.simulate_keystrokes(palette_shortcut);
+        visual_cx.run_until_parked();
+        assert!(!app.read_with(visual_cx, |app, _| app.palette.open));
+
+        // While the close guard is active, Ctrl+K must never open the palette behind it, and
+        // Escape must dismiss the close guard.
+        visual_cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                app.quit = Quit::Asking;
+                app.open_palette(window, cx);
+                cx.notify();
+            });
+        });
+        visual_cx.run_until_parked();
+        visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(!app.read_with(visual_cx, |app, _| app.palette.open));
+        visual_cx.simulate_keystrokes(palette_shortcut);
+        visual_cx.run_until_parked();
+        assert!(!app.read_with(visual_cx, |app, _| app.palette.open));
+        visual_cx.simulate_keystrokes("escape");
+        visual_cx.run_until_parked();
+        assert_eq!(app.read_with(visual_cx, |app, _| app.quit), Quit::Idle);
+    }
+
+    #[gpui_kit::test]
+    fn titlebar_controls_handle_clicks_and_restore_shortcut_focus(cx: &mut TestAppContext) {
+        init_test_app(cx);
+        let fake = Scripted::shared();
+        let seed = seeded("titlebar-clicks", flow_nodes);
+        let root = seed.dir.0.clone();
+        let f = factory(&fake);
+        let (window, visual_cx) = cx.add_window_view(|window, cx| {
+            let app = cx.new(|cx| {
+                SaioApp::new_for_test(
+                    root,
+                    Some(seed.ws),
+                    Locale::English,
+                    Registry::default(),
+                    f,
+                    cx,
+                )
+            });
+            let focus = app.read(cx).focus_handle();
+            window.focus(&focus, cx);
+            gpui_kit::component::Root::new(app, window, cx)
+        });
+        let app = window.read_with(visual_cx, |root, _| {
+            root.view().clone().downcast::<SaioApp>().unwrap()
+        });
+        visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let click_with_drift = |vcx: &mut VisualTestContext, at: Point<Pixels>| {
+            let drift = point(at.x + px(1.0), at.y);
+            vcx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+            vcx.simulate_mouse_move(drift, Some(MouseButton::Left), Modifiers::default());
+            vcx.simulate_mouse_up(drift, MouseButton::Left, Modifiers::default());
+            vcx.run_until_parked();
+            vcx.update(|window, cx| window.draw(cx).clear(cx));
+        };
+
+        // Sidebar collapse/expand button in TitleBar must toggle sidebar_open both ways.
+        let toggle_at = visual_cx
+            .debug_bounds("titlebar-sidebar-toggle")
+            .expect("sidebar toggle is rendered")
+            .center();
+        assert!(app.read_with(visual_cx, |app, _| app.sidebar_open));
+        click_with_drift(visual_cx, toggle_at);
+        assert!(!app.read_with(visual_cx, |app, _| app.sidebar_open));
+
+        let toggle_at = visual_cx
+            .debug_bounds("titlebar-sidebar-toggle")
+            .expect("sidebar toggle stays rendered when folded")
+            .center();
+        click_with_drift(visual_cx, toggle_at);
+        assert!(app.read_with(visual_cx, |app, _| app.sidebar_open));
+
+        // TitleBar Command Palette search trigger must open the palette cleanly.
+        let search_at = visual_cx
+            .debug_bounds("titlebar-command-trigger")
+            .expect("command trigger is rendered")
+            .center();
+        click_with_drift(visual_cx, search_at);
+        assert!(app.read_with(visual_cx, |app, _| app.palette.open));
+
+        // Dismiss the palette and verify occluded theme/locale dropdowns open and restore root focus.
+        visual_cx.simulate_keystrokes("escape");
+        visual_cx.run_until_parked();
+        visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(!app.read_with(visual_cx, |app, _| app.palette.open));
+
+        let theme_at = visual_cx
+            .debug_bounds("titlebar-theme")
+            .expect("theme button is rendered")
+            .center();
+        assert_eq!(
+            app.read_with(visual_cx, |app, _| app.registry.theme),
+            ThemePreference::System
+        );
+        click_with_drift(visual_cx, theme_at);
+        visual_cx.simulate_keystrokes("down");
+        visual_cx.simulate_keystrokes("down");
+        visual_cx.simulate_keystrokes("enter");
+        visual_cx.run_until_parked();
+        visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(
+            app.read_with(visual_cx, |app, _| app.registry.theme),
+            ThemePreference::Dark
+        );
+
+        // No manual refocus: Ctrl+B / Cmd+B must work immediately after closing the theme menu.
+        #[cfg(target_os = "macos")]
+        let (palette_shortcut, sidebar_shortcut) = ("cmd-k", "cmd-b");
+        #[cfg(not(target_os = "macos"))]
+        let (palette_shortcut, sidebar_shortcut) = ("ctrl-k", "ctrl-b");
+        let before = app.read_with(visual_cx, |app, _| app.sidebar_open);
+        visual_cx.simulate_keystrokes(sidebar_shortcut);
+        visual_cx.run_until_parked();
+        assert_eq!(app.read_with(visual_cx, |app, _| app.sidebar_open), !before);
+
+        // TitleBar locale dropdown must switch locale, invalidate palette input, and restore focus.
+        let locale_at = visual_cx
+            .debug_bounds("titlebar-locale")
+            .expect("locale button is rendered")
+            .center();
+        click_with_drift(visual_cx, locale_at);
+        visual_cx.simulate_keystrokes("down");
+        visual_cx.simulate_keystrokes("down");
+        visual_cx.simulate_keystrokes("enter");
+        visual_cx.run_until_parked();
+        visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(
+            app.read_with(visual_cx, |app, _| app.locale),
+            Locale::PortugueseBrazil
+        );
+        visual_cx.simulate_keystrokes(palette_shortcut);
+        visual_cx.run_until_parked();
+        visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(app.read_with(visual_cx, |app, _| app.palette.open));
+        visual_cx.simulate_keystrokes("escape");
+        visual_cx.run_until_parked();
+        assert!(!app.read_with(visual_cx, |app, _| app.palette.open));
+
+        // TitleBar fleet status pill must jump directly to Runs when attention is pending.
+        visual_cx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                app.projects[0].tab = Tab::Tasks;
+                app.projects[0].live = true;
+                app.projects[0].attention_count = 1;
+                cx.notify();
+            });
+        });
+        visual_cx.run_until_parked();
+        visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+        let fleet_at = visual_cx
+            .debug_bounds("titlebar-fleet-pill")
+            .expect("fleet pill is rendered when attention > 0")
+            .center();
+        click_with_drift(visual_cx, fleet_at);
+        assert_eq!(
+            app.read_with(visual_cx, |app, _| app.projects[0].tab),
+            Tab::Runs
+        );
     }
 
     #[gpui_kit::test]
