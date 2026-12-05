@@ -503,7 +503,14 @@ impl SaioApp {
         self.focus_handle.clone()
     }
 
+    fn close_guard_active(&self) -> bool {
+        self.quit != Quit::Idle || self.project_close.is_some()
+    }
+
     pub(crate) fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.close_guard_active() {
+            return;
+        }
         self.palette.open(self.locale, window, cx);
     }
 
@@ -773,6 +780,7 @@ impl SaioApp {
             cx.quit();
             return true;
         }
+        window.focus(&self.focus_handle, cx);
         false
     }
 
@@ -1180,6 +1188,7 @@ impl SaioApp {
                                 row.child(
                                     div()
                                         .id("titlebar-fleet-pill")
+                                        .debug_selector(|| "titlebar-fleet-pill".into())
                                         .occlude()
                                         .cursor_pointer()
                                         .on_mouse_down(MouseButton::Left, |_, window, cx| {
@@ -1228,6 +1237,8 @@ impl SaioApp {
                                                                     Some(window),
                                                                     cx,
                                                                 );
+                                                                let focus = app.focus_handle();
+                                                                window.focus(&focus, cx);
                                                             });
                                                         }),
                                                 );
@@ -1250,9 +1261,11 @@ impl SaioApp {
                                                 menu = menu.item(
                                                     PopupMenuItem::new(loc.label())
                                                         .checked(current_locale == loc)
-                                                        .on_click(move |_, _, cx| {
+                                                        .on_click(move |_, window, cx| {
                                                             handle.update(cx, |app, cx| {
                                                                 app.set_locale(loc);
+                                                                let focus = app.focus_handle();
+                                                                window.focus(&focus, cx);
                                                                 cx.notify();
                                                             });
                                                         }),
@@ -1617,14 +1630,18 @@ impl SaioApp {
     fn render_sidebar_rail(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let s = theme::surfaces(cx);
         let locale = self.locale;
-        let current_name = self.current().map(ProjectEntry::name);
+        let current = self.current();
+        let current_name = current.map(ProjectEntry::name);
+        let current_status = current.and_then(|e| e.status(locale)).map(str::to_owned);
+        let current_open = current.is_some_and(|e| matches!(e.mode, Mode::Project(_)));
         let initial = current_name
             .as_deref()
-            .and_then(|name| name.chars().next())
-            .map(|c| c.to_uppercase().to_string());
-        let project_tip = match &current_name {
-            Some(name) => format!("{name} · {}", locale.text("nav.projects")),
-            None => locale.text("nav.projects").to_owned(),
+            .and_then(|name| name.trim().chars().next())
+            .map(|c| c.to_uppercase().next().unwrap_or(c).to_string());
+        let project_tip = match (&current_name, &current_status) {
+            (Some(name), Some(status)) => format!("{name} · {status}"),
+            (Some(name), None) => format!("{name} · {}", locale.text("nav.projects")),
+            (None, _) => locale.text("nav.projects").to_owned(),
         };
 
         let projects_snapshot: Vec<(PathBuf, String, Option<String>, bool, bool)> = self
@@ -1649,11 +1666,16 @@ impl SaioApp {
                 .w(px(32.0))
                 .h(px(32.0))
                 .px_0()
+                .overflow_hidden()
                 .rounded(px(8.0))
-                .bg(s.accent_soft)
+                .bg(if current_open {
+                    s.accent_soft
+                } else {
+                    s.elevated
+                })
                 .border_1()
                 .border_color(s.border_strong)
-                .text_color(s.accent)
+                .text_color(if current_open { s.text } else { s.secondary })
                 .font_weight(FontWeight::SEMIBOLD)
                 .label(letter)
                 .tooltip(project_tip),
@@ -1690,9 +1712,11 @@ impl SaioApp {
                         PopupMenuItem::new(label)
                             .checked(*selected)
                             .disabled(!enabled)
-                            .on_click(move |_, _, cx| {
+                            .on_click(move |_, window, cx| {
                                 handle.update(cx, |app, cx| {
                                     app.select(root.clone());
+                                    let focus = app.focus_handle();
+                                    window.focus(&focus, cx);
                                     cx.notify();
                                 });
                             }),
@@ -1776,8 +1800,13 @@ impl SaioApp {
                     let selected =
                         tab == item_tab && (item_tab != Tab::Settings || stab == item_stab);
                     let mut tip = locale.text(key).to_owned();
-                    if show_live && live {
-                        tip = format!("{tip}: {}", locale.text("runs.status.running"));
+                    if show_live {
+                        if attention > 0 {
+                            tip =
+                                format!("{tip}: {}", locale.text("runs.status.awaiting_approval"));
+                        } else if live {
+                            tip = format!("{tip}: {}", locale.text("runs.status.running"));
+                        }
                     }
                     let root = root.clone();
                     let id = SharedString::from(format!("rail-{item_tab:?}-{item_stab:?}"));
@@ -2254,6 +2283,9 @@ impl Render for SaioApp {
             .bg(s.canvas)
             .text_color(s.text)
             .on_action(cx.listener(|app, _: &OpenCommandPalette, window, cx| {
+                if app.close_guard_active() {
+                    return;
+                }
                 if app.palette.open {
                     app.close_palette(window, cx);
                 } else {
@@ -2261,6 +2293,9 @@ impl Render for SaioApp {
                 }
             }))
             .on_action(cx.listener(|app, _: &ToggleSidebar, _, cx| {
+                if app.quit != Quit::Idle {
+                    return;
+                }
                 app.set_sidebar_open(!app.sidebar_open);
                 cx.notify();
             }))
@@ -2269,6 +2304,7 @@ impl Render for SaioApp {
                     app.close_palette(window, cx);
                 } else if app.quit == Quit::Asking || app.project_close.is_some() {
                     app.answer(Answer::Stay, cx);
+                    window.focus(&app.focus_handle, cx);
                 } else if let Some(root) = app.selected.clone()
                     && let Some(idx) = app.entry_index(&root)
                 {
@@ -2279,6 +2315,7 @@ impl Render for SaioApp {
                         Tab::Settings => app.projects[idx].screens.workflows.dismiss_overlay(),
                     };
                     if handled {
+                        window.focus(&app.focus_handle, cx);
                         cx.notify();
                     }
                 }
@@ -2775,6 +2812,23 @@ mod tests {
             assert_eq!(app.palette.selected, 0);
         });
 
+        // Type a non-empty query, then click a non-interactive spot on the card: focus must stay
+        // usable for Escape and not become orphaned.
+        visual_cx.simulate_keystrokes("t o g g l e");
+        visual_cx.run_until_parked();
+        visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+        app.read_with(visual_cx, |app, _| {
+            assert_eq!(app.palette.query, "toggle");
+        });
+        let card = visual_cx
+            .debug_bounds("command-palette-card")
+            .expect("palette card is rendered");
+        let card_header_edge = point(card.right() - px(12.0), card.top() + px(12.0));
+        visual_cx.simulate_mouse_down(card_header_edge, MouseButton::Left, Modifiers::default());
+        visual_cx.simulate_mouse_up(card_header_edge, MouseButton::Left, Modifiers::default());
+        visual_cx.run_until_parked();
+        assert!(app.read_with(visual_cx, |app, _| app.palette.open));
+
         // Escape dismisses the palette and restores root focus so shortcuts keep working.
         visual_cx.simulate_keystrokes("escape");
         visual_cx.run_until_parked();
@@ -2783,24 +2837,72 @@ mod tests {
             assert!(!app.palette.open);
         });
 
-        // Reopening exercises the cached `InputState` path (`set_value` + `focus`), and a second
-        // Ctrl+K toggles it closed again.
+        // Reopening clears the cached `InputState` query (`set_value` + `focus`), and pressing
+        // Enter runs the matching action exactly once (no double-Enter).
         visual_cx.simulate_keystrokes(palette_shortcut);
         visual_cx.run_until_parked();
         visual_cx.update(|window, cx| window.draw(cx).clear(cx));
         app.read_with(visual_cx, |app, _| {
             assert!(app.palette.open);
+            assert!(app.palette.query.is_empty());
         });
-
-        visual_cx.simulate_keystrokes(palette_shortcut);
+        let before_sidebar = app.read_with(visual_cx, |app, _| app.sidebar_open);
+        visual_cx.simulate_keystrokes("t o g g l e");
         visual_cx.run_until_parked();
+        visual_cx.simulate_keystrokes("enter");
+        visual_cx.run_until_parked();
+        visual_cx.update(|window, cx| window.draw(cx).clear(cx));
         app.read_with(visual_cx, |app, _| {
             assert!(!app.palette.open);
+            assert_eq!(app.sidebar_open, !before_sidebar);
         });
+
+        // Clicking the backdrop closes the palette and restores root focus so Ctrl+K reopens.
+        visual_cx.simulate_keystrokes(palette_shortcut);
+        visual_cx.run_until_parked();
+        visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(app.read_with(visual_cx, |app, _| app.palette.open));
+        let backdrop = visual_cx
+            .debug_bounds("command-palette-backdrop")
+            .expect("palette backdrop is rendered");
+        let outside = point(backdrop.left() + px(8.0), backdrop.top() + px(8.0));
+        visual_cx.simulate_mouse_down(outside, MouseButton::Left, Modifiers::default());
+        visual_cx.simulate_mouse_up(outside, MouseButton::Left, Modifiers::default());
+        visual_cx.run_until_parked();
+        visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(!app.read_with(visual_cx, |app, _| app.palette.open));
+
+        // Ctrl+K toggles open and closed again.
+        visual_cx.simulate_keystrokes(palette_shortcut);
+        visual_cx.run_until_parked();
+        visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(app.read_with(visual_cx, |app, _| app.palette.open));
+        visual_cx.simulate_keystrokes(palette_shortcut);
+        visual_cx.run_until_parked();
+        assert!(!app.read_with(visual_cx, |app, _| app.palette.open));
+
+        // While the close guard is active, Ctrl+K must never open the palette behind it, and
+        // Escape must dismiss the close guard.
+        visual_cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                app.quit = Quit::Asking;
+                app.open_palette(window, cx);
+                cx.notify();
+            });
+        });
+        visual_cx.run_until_parked();
+        visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(!app.read_with(visual_cx, |app, _| app.palette.open));
+        visual_cx.simulate_keystrokes(palette_shortcut);
+        visual_cx.run_until_parked();
+        assert!(!app.read_with(visual_cx, |app, _| app.palette.open));
+        visual_cx.simulate_keystrokes("escape");
+        visual_cx.run_until_parked();
+        assert_eq!(app.read_with(visual_cx, |app, _| app.quit), Quit::Idle);
     }
 
     #[gpui_kit::test]
-    fn titlebar_buttons_respond_to_clicks_without_triggering_window_drag(cx: &mut TestAppContext) {
+    fn titlebar_controls_handle_clicks_and_restore_shortcut_focus(cx: &mut TestAppContext) {
         init_test_app(cx);
         let fake = Scripted::shared();
         let seed = seeded("titlebar-clicks", flow_nodes);
@@ -2859,7 +2961,7 @@ mod tests {
         click_with_drift(visual_cx, search_at);
         assert!(app.read_with(visual_cx, |app, _| app.palette.open));
 
-        // Dismiss the palette and verify occluded theme/locale dropdowns remain interactive.
+        // Dismiss the palette and verify occluded theme/locale dropdowns open and restore root focus.
         visual_cx.simulate_keystrokes("escape");
         visual_cx.run_until_parked();
         visual_cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -2873,42 +2975,70 @@ mod tests {
             app.read_with(visual_cx, |app, _| app.registry.theme),
             ThemePreference::System
         );
-        visual_cx.simulate_mouse_down(theme_at, MouseButton::Left, Modifiers::default());
-        visual_cx.run_until_parked();
-        visual_cx.update(|window, cx| window.draw(cx).clear(cx));
-        // Clicking the occluded dropdown trigger must open the PopupMenu and not trigger window drag.
-        visual_cx.simulate_mouse_move(
-            point(theme_at.x + px(1.0), theme_at.y),
-            Some(MouseButton::Left),
-            Modifiers::default(),
-        );
-        visual_cx.simulate_mouse_up(
-            point(theme_at.x + px(1.0), theme_at.y),
-            MouseButton::Left,
-            Modifiers::default(),
-        );
-        visual_cx.run_until_parked();
-        // The PopupMenu focuses itself when open: Down selects "Dark" (2nd item) and Enter applies it.
+        click_with_drift(visual_cx, theme_at);
         visual_cx.simulate_keystrokes("down");
         visual_cx.simulate_keystrokes("down");
         visual_cx.simulate_keystrokes("enter");
         visual_cx.run_until_parked();
+        visual_cx.update(|window, cx| window.draw(cx).clear(cx));
         assert_eq!(
             app.read_with(visual_cx, |app, _| app.registry.theme),
             ThemePreference::Dark
         );
 
-        // Refocus root and confirm Ctrl+B / Cmd+B toggles the sidebar too.
-        let focus = app.read_with(visual_cx, |app, _| app.focus_handle());
-        visual_cx.update(|window, cx| window.focus(&focus, cx));
+        // No manual refocus: Ctrl+B / Cmd+B must work immediately after closing the theme menu.
         #[cfg(target_os = "macos")]
-        let sidebar_shortcut = "cmd-b";
+        let (palette_shortcut, sidebar_shortcut) = ("cmd-k", "cmd-b");
         #[cfg(not(target_os = "macos"))]
-        let sidebar_shortcut = "ctrl-b";
+        let (palette_shortcut, sidebar_shortcut) = ("ctrl-k", "ctrl-b");
         let before = app.read_with(visual_cx, |app, _| app.sidebar_open);
         visual_cx.simulate_keystrokes(sidebar_shortcut);
         visual_cx.run_until_parked();
         assert_eq!(app.read_with(visual_cx, |app, _| app.sidebar_open), !before);
+
+        // TitleBar locale dropdown must switch locale, invalidate palette input, and restore focus.
+        let locale_at = visual_cx
+            .debug_bounds("titlebar-locale")
+            .expect("locale button is rendered")
+            .center();
+        click_with_drift(visual_cx, locale_at);
+        visual_cx.simulate_keystrokes("down");
+        visual_cx.simulate_keystrokes("down");
+        visual_cx.simulate_keystrokes("enter");
+        visual_cx.run_until_parked();
+        visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(
+            app.read_with(visual_cx, |app, _| app.locale),
+            Locale::PortugueseBrazil
+        );
+        visual_cx.simulate_keystrokes(palette_shortcut);
+        visual_cx.run_until_parked();
+        visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(app.read_with(visual_cx, |app, _| app.palette.open));
+        visual_cx.simulate_keystrokes("escape");
+        visual_cx.run_until_parked();
+        assert!(!app.read_with(visual_cx, |app, _| app.palette.open));
+
+        // TitleBar fleet status pill must jump directly to Runs when attention is pending.
+        visual_cx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                app.projects[0].tab = Tab::Tasks;
+                app.projects[0].live = true;
+                app.projects[0].attention_count = 1;
+                cx.notify();
+            });
+        });
+        visual_cx.run_until_parked();
+        visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+        let fleet_at = visual_cx
+            .debug_bounds("titlebar-fleet-pill")
+            .expect("fleet pill is rendered when attention > 0")
+            .center();
+        click_with_drift(visual_cx, fleet_at);
+        assert_eq!(
+            app.read_with(visual_cx, |app, _| app.projects[0].tab),
+            Tab::Runs
+        );
     }
 
     #[gpui_kit::test]

@@ -98,8 +98,19 @@ impl State {
 
     /// Drops the cached `InputState` so the next open picks up an updated locale placeholder.
     pub fn invalidate_input(&mut self) {
+        self.close();
         self.input = None;
         self.subscription = None;
+    }
+
+    pub fn focus_input(&self, window: &mut Window, cx: &mut Context<SaioApp>) {
+        if let Some(input) = &self.input {
+            input.update(cx, |state, cx| {
+                if !state.focus_handle(cx).is_focused(window) {
+                    state.focus(window, cx);
+                }
+            });
+        }
     }
 
     pub fn move_selection(&mut self, delta: isize, count: usize) {
@@ -522,6 +533,7 @@ pub fn render(
     Some(
         div()
             .id("command-palette-backdrop")
+            .debug_selector(|| "command-palette-backdrop".into())
             .occlude()
             .absolute()
             .inset_0()
@@ -571,6 +583,7 @@ pub fn render(
             .child(
                 v_flex()
                     .id("command-palette-card")
+                    .debug_selector(|| "command-palette-card".into())
                     .w(px(560.0))
                     .max_w(px(620.0))
                     .rounded(px(theme::MODAL_RADIUS))
@@ -579,9 +592,13 @@ pub fn render(
                     .border_color(s.border_strong)
                     .shadow_xl()
                     .overflow_hidden()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                        cx.stop_propagation();
-                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|app, _, window, cx| {
+                            app.palette.focus_input(window, cx);
+                            cx.stop_propagation();
+                        }),
+                    )
                     .child(
                         h_flex()
                             .w_full()
