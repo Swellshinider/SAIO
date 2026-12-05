@@ -2599,6 +2599,7 @@ mod tests {
         act(&app, ui::runs::Act::Start, cx);
         pump_until(&app, cx, "the run to wait at its gate", |app| {
             first_run(app).is_some_and(|r| r.status == RunStatus::AwaitingApproval)
+                && app.projects[0].attention_count == 1
         });
         assert_eq!(fake.launched.lock().unwrap().as_slice(), ["a"]);
 
