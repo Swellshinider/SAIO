@@ -39,6 +39,16 @@ impl State {
     pub fn load_task(&mut self, task_id: String) {
         self.selected_task = Some(task_id);
     }
+
+    pub fn invalidate_input(&mut self) {
+        self.prompt_input = None;
+    }
+
+    #[cfg(test)]
+    pub fn set_prompt_for_test(&mut self, prompt: impl Into<String>) {
+        self.prompt = prompt.into();
+        self.selected_task = None;
+    }
 }
 
 /// Splits a free-form prompt into `(title, description)`: first non-empty trimmed line is the
@@ -166,8 +176,8 @@ pub(crate) fn launch_from_composer(
     let selected_task = app.projects[index].screens.home.selected_task.clone();
     let prompt_text = app.projects[index].screens.home.prompt.clone();
 
-    let task_id = match selected_task {
-        Some(id) => id,
+    let (task_id, created_task) = match selected_task {
+        Some(id) => (id, None),
         None => {
             let Some((title, description)) = parse_prompt(&prompt_text) else {
                 app.toasts
@@ -178,6 +188,13 @@ pub(crate) fn launch_from_composer(
             let Mode::Project(ws) = &app.projects[index].mode else {
                 return false;
             };
+            if let Some(reason) = runs::check_flow_start(&ws.store, &flow_id) {
+                let message = reason.text(app.locale);
+                app.projects[index].screens.home.refresh();
+                app.toasts.push(message, Tone::Danger);
+                cx.notify();
+                return false;
+            }
             match ws.store.create_task(TaskInput {
                 title,
                 description,
@@ -185,7 +202,7 @@ pub(crate) fn launch_from_composer(
                 priority: Priority::Medium,
                 labels: Vec::new(),
             }) {
-                Ok(task) => task.id,
+                Ok(task) => (task.id.clone(), Some(task.id)),
                 Err(err) => {
                     app.toasts.push(error_text(app.locale, &err), Tone::Danger);
                     cx.notify();
@@ -238,6 +255,10 @@ pub(crate) fn launch_from_composer(
             true
         }
         Err(message) => {
+            if let (Some(created_id), Mode::Project(ws)) = (created_task, &app.projects[index].mode)
+            {
+                let _ = ws.store.delete_task(&created_id);
+            }
             app.projects[index].screens.home.refresh();
             app.projects[index].screens.tasks.refresh();
             app.refresh_project_summary(root);
@@ -559,11 +580,7 @@ pub fn render(
                     .xsmall()
                     .label(locale.text("nav.home.open_active_run").to_owned())
                     .on_click(cx.listener(move |app, _, _, cx| {
-                        if let Some(i) = app.entry_index(&r_open) {
-                            app.projects[i].tab = Tab::Runs;
-                            app.projects[i].screens.runs.entered();
-                            cx.notify();
-                        }
+                        app.open_active_run(r_open.clone(), cx);
                     })),
             )
     });

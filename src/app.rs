@@ -170,13 +170,17 @@ pub(crate) enum Quit {
 pub(crate) enum OpenOutcome {
     /// Resolved to a canonical path that already belongs to another open entry.
     Duplicate(PathBuf),
+    /// Resolved to a canonical path whose previous entry is still shutting down (`Mode::Closing`).
+    Closing,
     /// The chosen path does not exist or is not a directory.
     InvalidPath(Error),
     /// Folder is initialized, locked, and its runner is spawned off the UI thread.
+    /// `runner` is declared before `workspace` so an implicit drop always stops the
+    /// engine before `.saio/lock` on `workspace` is released.
     Opened {
         root: PathBuf,
-        workspace: Box<Workspace>,
         runner: crate::error::Result<Runner>,
+        workspace: Box<Workspace>,
     },
     /// Folder has no `.saio/` yet.
     Setup { root: PathBuf },
@@ -835,11 +839,15 @@ impl SaioApp {
     }
 
     pub(crate) fn entry(&self, root: &Path) -> Option<&ProjectEntry> {
-        self.projects.iter().find(|entry| entry.root == root)
+        self.projects
+            .iter()
+            .find(|entry| entry.root == root && !matches!(entry.mode, Mode::Closing(_)))
     }
 
     pub(crate) fn entry_index(&self, root: &Path) -> Option<usize> {
-        self.projects.iter().position(|entry| entry.root == root)
+        self.projects
+            .iter()
+            .position(|entry| entry.root == root && !matches!(entry.mode, Mode::Closing(_)))
     }
 
     pub(crate) fn current(&self) -> Option<&ProjectEntry> {
@@ -848,9 +856,7 @@ impl SaioApp {
 
     pub(crate) fn current_index(&self) -> Option<usize> {
         let selected = self.selected.as_ref()?;
-        self.projects
-            .iter()
-            .position(|entry| &entry.root == selected)
+        self.entry_index(selected)
     }
 
     pub(crate) fn select(&mut self, root: PathBuf) {
@@ -958,6 +964,7 @@ impl SaioApp {
                 .push(ui::error_text(self.locale, &error), Tone::Danger),
         }
         entry.mode = Mode::Project(Box::new(workspace));
+        entry.setup = ui::setup::State::default();
         entry.wired = false;
         entry.wire(&self.wake);
         entry.refresh_summary();
@@ -966,6 +973,9 @@ impl SaioApp {
     /// Opens a folder on a background thread so canonicalization, lock acquisition,
     /// SQLite WAL open, and `Runner::spawn` never block the GPUI UI thread.
     pub(crate) fn start_open_project(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if matches!(self.quit, Quit::Stopping | Quit::Leaving) {
+            return;
+        }
         self.global_view = GlobalView::Project;
         if let Some(existing) = self
             .projects
@@ -977,6 +987,16 @@ impl SaioApp {
             cx.notify();
             return;
         }
+        if self
+            .projects
+            .iter()
+            .any(|entry| entry.root == path && matches!(entry.mode, Mode::Closing(_)))
+        {
+            self.toasts
+                .push(self.locale.text("nav.project_closing"), Tone::Warning);
+            cx.notify();
+            return;
+        }
 
         let existing_roots: Vec<PathBuf> = self
             .projects
@@ -984,7 +1004,13 @@ impl SaioApp {
             .filter(|entry| !matches!(entry.mode, Mode::Closing(_)))
             .map(|entry| entry.root.clone())
             .collect();
-        let worker = self.spawn_open_worker(path.clone(), existing_roots, false);
+        let closing_roots: Vec<PathBuf> = self
+            .projects
+            .iter()
+            .filter(|entry| matches!(entry.mode, Mode::Closing(_)))
+            .map(|entry| entry.root.clone())
+            .collect();
+        let worker = self.spawn_open_worker(path.clone(), existing_roots, closing_roots, false);
         let mut entry = ProjectEntry::new(path.clone());
         entry.mode = Mode::Opening(worker);
         entry.expanded = true;
@@ -996,7 +1022,8 @@ impl SaioApp {
 
     /// Retries an unavailable project on a background thread without touching already-open entries.
     pub(crate) fn start_retry_project(&mut self, index: usize, cx: &mut Context<Self>) {
-        if index >= self.projects.len()
+        if matches!(self.quit, Quit::Stopping | Quit::Leaving)
+            || index >= self.projects.len()
             || !matches!(self.projects[index].mode, Mode::Unavailable(_))
         {
             return;
@@ -1009,7 +1036,13 @@ impl SaioApp {
             .filter(|(i, entry)| *i != index && !matches!(entry.mode, Mode::Closing(_)))
             .map(|(_, entry)| entry.root.clone())
             .collect();
-        let worker = self.spawn_open_worker(path, existing_roots, true);
+        let closing_roots: Vec<PathBuf> = self
+            .projects
+            .iter()
+            .filter(|entry| matches!(entry.mode, Mode::Closing(_)))
+            .map(|entry| entry.root.clone())
+            .collect();
+        let worker = self.spawn_open_worker(path, existing_roots, closing_roots, true);
         self.projects[index].mode = Mode::Opening(worker);
         self.schedule_poll_if_needed(cx);
         cx.notify();
@@ -1023,6 +1056,9 @@ impl SaioApp {
         request: project::CreateRequest,
         cx: &mut Context<Self>,
     ) {
+        if matches!(self.quit, Quit::Stopping | Quit::Leaving) {
+            return;
+        }
         let Some(index) = self.entry_index(&root) else {
             return;
         };
@@ -1034,8 +1070,9 @@ impl SaioApp {
         let stop = cancelled.clone();
         let backend = self.backend.clone();
         let wake = self.wake.clone();
+        let wake_fail = self.wake.clone();
         let create_root = root.clone();
-        let _ = thread::Builder::new()
+        if thread::Builder::new()
             .name("saio-project-create".into())
             .spawn(move || {
                 let outcome = match project::create(&create_root, request) {
@@ -1048,15 +1085,19 @@ impl SaioApp {
                             Runner::spawn(&project::db_path(&create_root), (backend)(&create_root));
                         OpenOutcome::Opened {
                             root: create_root,
-                            workspace: Box::new(workspace),
                             runner,
+                            workspace: Box::new(workspace),
                         }
                     }
                     Err(error) => OpenOutcome::CreateFailed { error },
                 };
                 let _ = tx.send(outcome);
                 wake.notify();
-            });
+            })
+            .is_err()
+        {
+            wake_fail.notify();
+        }
         self.projects[index].mode = Mode::Opening(OpeningWorker {
             rx,
             creating: true,
@@ -1071,6 +1112,7 @@ impl SaioApp {
         &self,
         path: PathBuf,
         existing_roots: Vec<PathBuf>,
+        closing_roots: Vec<PathBuf>,
         retrying: bool,
     ) -> OpeningWorker {
         let (tx, rx) = mpsc::channel();
@@ -1078,7 +1120,8 @@ impl SaioApp {
         let stop = cancelled.clone();
         let backend = self.backend.clone();
         let wake = self.wake.clone();
-        let _ = thread::Builder::new()
+        let wake_fail = self.wake.clone();
+        if thread::Builder::new()
             .name("saio-project-open".into())
             .spawn(move || {
                 let outcome = match project::canonical(&path) {
@@ -1087,7 +1130,9 @@ impl SaioApp {
                         if stop.load(Ordering::SeqCst) {
                             return;
                         }
-                        if existing_roots.iter().any(|existing| existing == &canon) {
+                        if closing_roots.iter().any(|closing| closing == &canon) {
+                            OpenOutcome::Closing
+                        } else if existing_roots.iter().any(|existing| existing == &canon) {
                             OpenOutcome::Duplicate(canon)
                         } else {
                             match project::open(&canon) {
@@ -1100,8 +1145,8 @@ impl SaioApp {
                                         Runner::spawn(&project::db_path(&canon), (backend)(&canon));
                                     OpenOutcome::Opened {
                                         root: canon,
-                                        workspace: Box::new(workspace),
                                         runner,
+                                        workspace: Box::new(workspace),
                                     }
                                 }
                                 Err(Error::NotInitialized) => OpenOutcome::Setup { root: canon },
@@ -1112,7 +1157,11 @@ impl SaioApp {
                 };
                 let _ = tx.send(outcome);
                 wake.notify();
-            });
+            })
+            .is_err()
+        {
+            wake_fail.notify();
+        }
         OpeningWorker {
             rx,
             creating: false,
@@ -1145,7 +1194,7 @@ impl SaioApp {
             let projects = self.registry.projects.clone();
             let wake = self.wake.clone();
             let (tx, rx) = mpsc::channel();
-            let _ = thread::Builder::new()
+            if thread::Builder::new()
                 .name("saio-recents-probe".into())
                 .spawn(move || {
                     let valid: Vec<project::Recent> = projects
@@ -1154,8 +1203,13 @@ impl SaioApp {
                         .collect();
                     let _ = tx.send(valid);
                     wake.notify();
-                });
-            self.recents_probe = Some(rx);
+                })
+                .is_ok()
+            {
+                self.recents_probe = Some(rx);
+            } else {
+                self.cached_recents = Some(Vec::new());
+            }
         }
     }
 
@@ -1192,9 +1246,11 @@ impl SaioApp {
             Ok(picked) => {
                 self.folder_pick = None;
                 self.picking_folder = false;
-                self.pending_activate = true;
-                if let Some(path) = picked {
-                    self.start_open_project(path, cx);
+                if self.quit == Quit::Idle {
+                    self.pending_activate = true;
+                    if let Some(path) = picked {
+                        self.start_open_project(path, cx);
+                    }
                 }
             }
             Err(TryRecvError::Empty) => {}
@@ -1214,6 +1270,14 @@ impl SaioApp {
             .map(|entry| entry.root.clone())
         {
             self.select(root);
+        }
+    }
+
+    fn select_or_restore(&mut self, root: PathBuf) {
+        self.selected = None;
+        self.select(root);
+        if self.selected.is_none() {
+            self.restore_selection_after_remove();
         }
     }
 
@@ -1241,13 +1305,30 @@ impl SaioApp {
             match result {
                 Ok(OpenOutcome::Opened {
                     root,
-                    workspace,
                     runner,
+                    workspace,
                 }) => {
-                    let duplicate_elsewhere = self.projects.iter().enumerate().any(|(j, entry)| {
+                    let other_idx = self.projects.iter().enumerate().position(|(j, entry)| {
                         j != i && entry.root == root && !matches!(entry.mode, Mode::Closing(_))
                     });
-                    if duplicate_elsewhere {
+                    if let Some(other) = other_idx {
+                        if matches!(self.projects[other].mode, Mode::Unavailable(_)) {
+                            // Prefer the live opened workspace over a stale/racing Unavailable entry.
+                            let other_selected = self.selected.as_ref() == Some(&root);
+                            self.projects.remove(other);
+                            if other < i {
+                                i -= 1;
+                            }
+                            self.projects[i].root = root.clone();
+                            self.projects[i].expanded = true;
+                            if was_selected || other_selected {
+                                self.selected = Some(root);
+                            }
+                            self.attach_opened(i, *workspace, runner);
+                            self.save_session();
+                            i += 1;
+                            continue;
+                        }
                         let wake = self.wake.clone();
                         thread::spawn(move || {
                             drop(runner);
@@ -1256,8 +1337,7 @@ impl SaioApp {
                         });
                         self.projects.remove(i);
                         if was_selected {
-                            self.selected = None;
-                            self.select(root);
+                            self.select_or_restore(root);
                         }
                         continue;
                     }
@@ -1277,8 +1357,7 @@ impl SaioApp {
                     if duplicate_elsewhere {
                         self.projects.remove(i);
                         if was_selected {
-                            self.selected = None;
-                            self.select(root);
+                            self.select_or_restore(root);
                         }
                         continue;
                     }
@@ -1298,8 +1377,7 @@ impl SaioApp {
                     if duplicate_elsewhere {
                         self.projects.remove(i);
                         if was_selected {
-                            self.selected = None;
-                            self.select(root);
+                            self.select_or_restore(root);
                         }
                         continue;
                     }
@@ -1320,11 +1398,25 @@ impl SaioApp {
                 Ok(OpenOutcome::Duplicate(canon)) => {
                     self.projects.remove(i);
                     if was_selected {
-                        self.selected = None;
-                        self.select(canon);
+                        self.select_or_restore(canon);
                     }
                 }
+                Ok(OpenOutcome::Closing) => {
+                    if retrying {
+                        self.projects[i].mode = Mode::Unavailable(Error::Locked);
+                        i += 1;
+                    } else {
+                        self.projects.remove(i);
+                        if was_selected {
+                            self.restore_selection_after_remove();
+                        }
+                    }
+                    self.toasts
+                        .push(self.locale.text("nav.project_closing"), Tone::Warning);
+                }
                 Ok(OpenOutcome::InvalidPath(error)) => {
+                    self.cached_recents = None;
+                    self.recents_probe = None;
                     if retrying {
                         self.projects[i].mode = Mode::Unavailable(error);
                         i += 1;
@@ -1387,6 +1479,37 @@ impl SaioApp {
         if let Some(idx) = self.entry_index(&root) {
             self.projects[idx].tab = Tab::Runs;
             self.projects[idx].screens.runs.select_run(run_id);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn open_active_run(&mut self, root: PathBuf, cx: &mut Context<Self>) {
+        self.global_view = GlobalView::Project;
+        self.select(root.clone());
+        if let Some(idx) = self.entry_index(&root) {
+            let target_run = self.projects[idx]
+                .attention_items
+                .first()
+                .map(|item| item.run_id.clone())
+                .or_else(|| {
+                    self.projects[idx]
+                        .sidebar_runs
+                        .iter()
+                        .find(|r| r.status.is_active())
+                        .map(|r| r.id.clone())
+                })
+                .or_else(|| {
+                    let Mode::Project(ws) = &self.projects[idx].mode else {
+                        return None;
+                    };
+                    ws.store.active_run().ok().flatten().map(|r| r.id)
+                });
+            self.projects[idx].tab = Tab::Runs;
+            if let Some(run_id) = target_run {
+                self.projects[idx].screens.runs.select_run(run_id);
+            } else {
+                self.projects[idx].screens.runs.entered();
+            }
         }
         cx.notify();
     }
@@ -1466,6 +1589,8 @@ impl SaioApp {
                 .any(|entry| matches!(entry.mode, Mode::Opening(_) | Mode::Closing(_)))
         {
             soonest = Some(soonest.map_or(FAST_POLL, |cur| cur.min(FAST_POLL)));
+        } else if self.folder_pick.is_some() {
+            soonest = Some(soonest.map_or(LIVE_POLL, |cur| cur.min(LIVE_POLL)));
         }
 
         // Check if an active run ended while the close guard was asking.
@@ -1508,7 +1633,7 @@ impl SaioApp {
                     || e.screens.providers.has_pending()
             }) {
             Some(FAST_POLL)
-        } else if self.projects.iter().any(|e| e.live) {
+        } else if self.folder_pick.is_some() || self.projects.iter().any(|e| e.live) {
             Some(LIVE_POLL)
         } else {
             None
@@ -1606,7 +1731,7 @@ impl SaioApp {
 
     pub(crate) fn close_project(&mut self, root: PathBuf) {
         self.project_close = None;
-        if let Some(index) = self.projects.iter().position(|entry| entry.root == root) {
+        if let Some(index) = self.entry_index(&root) {
             match self.projects[index].mode {
                 Mode::Project(_) | Mode::Opening(_) => self.projects[index].stop(&self.wake),
                 Mode::Closing(_) => return,
@@ -1635,7 +1760,7 @@ impl SaioApp {
     /// owner attachment and delivers the selected path before releasing COM objects and
     /// calling `CoUninitialize()`, avoiding multi-second Windows Shell teardown stalls.
     pub(crate) fn prompt_add_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.picking_folder {
+        if self.close_guard_active() || self.picking_folder {
             return;
         }
         let prompt = self.locale.text("nav.choose_folder").to_owned();
@@ -1644,7 +1769,12 @@ impl SaioApp {
         #[cfg(all(target_os = "windows", not(test)))]
         {
             let _ = window;
-            self.folder_pick = Some(pick_folder_windows(prompt, self.wake.clone()));
+            if let Some(rx) = pick_folder_windows(prompt, self.wake.clone()) {
+                self.folder_pick = Some(rx);
+                self.schedule_poll_if_needed(cx);
+            } else {
+                self.picking_folder = false;
+            }
             cx.notify();
         }
 
@@ -1665,7 +1795,9 @@ impl SaioApp {
                     .and_then(|paths| paths.into_iter().next());
                 let _ = weak.update(cx, |app, cx| {
                     app.picking_folder = false;
-                    if let Some(path) = picked {
+                    if app.quit == Quit::Idle
+                        && let Some(path) = picked
+                    {
                         app.start_open_project(path, cx);
                     } else {
                         cx.notify();
@@ -1679,6 +1811,10 @@ impl SaioApp {
     pub(crate) fn set_locale(&mut self, locale: Locale) {
         self.locale = locale;
         self.palette.invalidate_input();
+        for entry in &mut self.projects {
+            entry.screens.home.invalidate_input();
+            entry.screens.runs.invalidate_inputs();
+        }
         self.registry.locale = Some(locale.code().to_owned());
         self.registry.save();
     }
@@ -1757,12 +1893,8 @@ impl SaioApp {
         window.focus(&self.focus_handle, cx);
         match action {
             PaletteAction::JumpAttention(root) => {
-                self.global_view = GlobalView::Project;
-                self.select(root.clone());
-                if let Some(idx) = self.entry_index(&root) {
-                    self.projects[idx].tab = Tab::Runs;
-                    self.projects[idx].screens.runs.entered();
-                }
+                self.open_active_run(root, cx);
+                return;
             }
             PaletteAction::OpenInbox => {
                 self.global_view = GlobalView::Inbox;
@@ -2008,13 +2140,7 @@ impl SaioApp {
                                         })
                                         .on_click(cx.listener(move |app, _, _, cx| {
                                             if let Some(root) = attention_root.clone() {
-                                                app.global_view = GlobalView::Project;
-                                                app.select(root.clone());
-                                                if let Some(idx) = app.entry_index(&root) {
-                                                    app.projects[idx].tab = Tab::Runs;
-                                                    app.projects[idx].screens.runs.entered();
-                                                }
-                                                cx.notify();
+                                                app.open_active_run(root, cx);
                                             }
                                         }))
                                         .child(theme::badge(tone, label, cx)),
@@ -3465,14 +3591,14 @@ impl Render for SaioApp {
                 }
             }))
             .on_action(cx.listener(|app, _: &ToggleSidebar, _, cx| {
-                if app.quit != Quit::Idle {
+                if app.close_guard_active() {
                     return;
                 }
                 app.set_sidebar_open(!app.sidebar_open);
                 cx.notify();
             }))
             .on_action(cx.listener(|app, _: &ToggleInspector, _, cx| {
-                if app.quit != Quit::Idle {
+                if app.close_guard_active() {
                     return;
                 }
                 app.set_inspector_open(!app.inspector_open);
@@ -3489,11 +3615,15 @@ impl Render for SaioApp {
                     && let Some(idx) = app.entry_index(&root)
                 {
                     let tab = app.projects[idx].tab;
+                    let settings_tab = app.projects[idx].settings_tab;
                     let handled = match tab {
                         Tab::Home => false,
                         Tab::Tasks => app.projects[idx].screens.tasks.dismiss_overlay(),
                         Tab::Runs => app.projects[idx].screens.runs.dismiss_overlay(),
-                        Tab::Settings => app.projects[idx].screens.workflows.dismiss_overlay(),
+                        Tab::Settings if settings_tab == SettingsTab::Workflows => {
+                            app.projects[idx].screens.workflows.dismiss_overlay()
+                        }
+                        Tab::Settings => false,
                     };
                     if handled {
                         window.focus(&app.focus_handle, cx);
@@ -3512,7 +3642,10 @@ impl Render for SaioApp {
 /// cross-thread owner attachment, and sends the picked path before releasing COM objects or
 /// calling `CoUninitialize()` so Shell namespace teardown never stalls project import.
 #[cfg(all(target_os = "windows", not(test)))]
-fn pick_folder_windows(prompt: String, wake: Arc<WakeSignal>) -> mpsc::Receiver<Option<PathBuf>> {
+fn pick_folder_windows(
+    prompt: String,
+    wake: Arc<WakeSignal>,
+) -> Option<mpsc::Receiver<Option<PathBuf>>> {
     use windows::Win32::Foundation::ERROR_CANCELLED;
     use windows::Win32::System::Com::{
         CLSCTX_ALL, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoCreateInstance,
@@ -3525,7 +3658,7 @@ fn pick_folder_windows(prompt: String, wake: Arc<WakeSignal>) -> mpsc::Receiver<
     use windows::core::{HRESULT, HSTRING};
 
     let (tx, rx) = mpsc::channel();
-    let _ = thread::Builder::new()
+    thread::Builder::new()
         .name("saio-folder-dialog".into())
         .spawn(move || {
             let com_ok = unsafe {
@@ -3550,7 +3683,7 @@ fn pick_folder_windows(prompt: String, wake: Arc<WakeSignal>) -> mpsc::Receiver<
                 let options =
                     FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR;
                 if dialog.SetOptions(options).is_ok() {
-                    let _ = dialog.SetOkButtonLabel(&HSTRING::from(prompt.as_str()));
+                    let _ = dialog.SetTitle(&HSTRING::from(prompt.as_str()));
                     match dialog.Show(None) {
                         Ok(()) => match dialog.GetResult() {
                             Ok(item) => {
@@ -3582,8 +3715,9 @@ fn pick_folder_windows(prompt: String, wake: Arc<WakeSignal>) -> mpsc::Receiver<
             drop(item_guard);
             drop(dialog);
             unsafe { CoUninitialize() };
-        });
-    rx
+        })
+        .ok()
+        .map(|_| rx)
 }
 
 #[cfg(test)]
@@ -3763,7 +3897,7 @@ mod tests {
             app.request_project_close(root.clone(), cx);
         });
         pump_until(&app, cx, "the lock to be released", |app| {
-            app.entry(&root).is_none()
+            app.projects.iter().all(|e| e.root != root)
         });
         app.read_with(cx, |app, _| {
             assert!(app.registry.open_projects.is_empty());
@@ -4341,7 +4475,7 @@ mod tests {
             root.view().clone().downcast::<SaioApp>().unwrap()
         });
 
-        visual_cx.update(|window, cx| {
+        let before_toasts = visual_cx.update(|window, cx| {
             app.update(cx, |app, cx| {
                 let items = command_palette::build_items(app);
                 assert!(items.iter().any(|i| i.action == PaletteAction::NewTask));
@@ -4391,14 +4525,14 @@ mod tests {
                 );
                 assert_eq!(app.projects.len(), 2);
                 assert!(matches!(app.projects[1].mode, Mode::Opening(_)));
-                let _ = before_toasts;
-            });
+                before_toasts
+            })
         });
         wait("missing recent project async open to settle", || {
             visual_cx.update(|_, cx| {
                 app.update(cx, |app, cx| {
                     app.tick(cx);
-                    app.projects.len() == 1 && !app.toasts.is_empty()
+                    app.projects.len() == 1 && app.toasts.len() > before_toasts
                 })
             })
         });
@@ -4663,9 +4797,279 @@ mod tests {
             &app,
             cx,
             "closing-while-opening worker to release lock",
-            |app| app.entry(&closing_root).is_none(),
+            |app| app.projects.iter().all(|e| e.root != closing_root),
         );
         // Lock was cleanly released by the background closer, so reopening succeeds.
         assert!(project::open(&closing_root).is_ok());
+    }
+
+    #[gpui_kit::test]
+    fn lifecycle_guards_cover_quit_closing_duplicate_active_run_and_stale_flow(
+        cx: &mut TestAppContext,
+    ) {
+        init_test_app(cx);
+        let fake = Scripted::shared();
+
+        // 1. Folder pick delivered during Quit::Stopping is ignored and does not block exit.
+        let fresh = Scratch::new("quit-pick-guard");
+        let app =
+            cx.new(|cx| SaioApp::empty(Locale::English, Registry::default(), factory(&fake), cx));
+        app.update(cx, |app, cx| {
+            let (tx, rx) = mpsc::channel();
+            app.picking_folder = true;
+            app.folder_pick = Some(rx);
+            app.quit = Quit::Stopping;
+            tx.send(Some(fresh.0.clone())).unwrap();
+            app.tick(cx);
+            assert!(!app.picking_folder);
+            assert!(app.projects.is_empty());
+            assert_eq!(app.quit, Quit::Leaving);
+        });
+
+        // 2. Reopening a root that is still Mode::Closing shows a toast and does not add a duplicate.
+        let closing_seed = seeded("reopen-while-closing", flow_nodes);
+        let closing_root = project::canonical(&closing_seed.dir.0).unwrap();
+        let app2 = cx.new(|cx| {
+            SaioApp::new_for_test(
+                closing_root.clone(),
+                Some(closing_seed.ws),
+                Locale::English,
+                Registry::default(),
+                factory(&fake),
+                cx,
+            )
+        });
+        app2.update(cx, |app, cx| {
+            let (tx, rx) = mpsc::channel::<()>();
+            let handle = thread::spawn(move || {
+                let _ = rx.recv();
+            });
+            app.projects[0].runner = None;
+            app.projects[0].mode = Mode::Closing(handle);
+            let before_toasts = app.toasts.len();
+            app.start_open_project(closing_root.clone(), cx);
+            assert_eq!(app.projects.len(), 1);
+            assert!(matches!(app.projects[0].mode, Mode::Closing(_)));
+            assert_eq!(app.toasts.len(), before_toasts + 1);
+            // Release and join the closing worker so the test exits cleanly.
+            let _ = tx.send(());
+            if let Mode::Closing(h) = std::mem::replace(&mut app.projects[0].mode, Mode::Setup) {
+                let _ = h.join();
+            }
+            app.projects.clear();
+        });
+
+        // 3. Concurrent open landing when an Unavailable entry exists at the same root replaces
+        //    the Unavailable entry with the live Workspace + Runner, and Duplicate restores selection.
+        let seed_a = seeded("dup-replace-a", flow_nodes);
+        let seed_b = seeded("dup-replace-b", flow_nodes);
+        let root_a = project::canonical(&seed_a.dir.0).unwrap();
+        let root_b = project::canonical(&seed_b.dir.0).unwrap();
+        drop(seed_b.ws);
+
+        let app3 = cx.new(|cx| {
+            let mut app = SaioApp::new_for_test(
+                root_a.clone(),
+                Some(seed_a.ws),
+                Locale::English,
+                Registry::default(),
+                factory(&fake),
+                cx,
+            );
+            // Existing Unavailable entry for root_b alongside an Opening entry for root_b.
+            let mut unavail = ProjectEntry::new(root_b.clone());
+            unavail.mode = Mode::Unavailable(Error::Locked);
+            app.projects.push(unavail);
+
+            let (tx, rx) = mpsc::channel();
+            let mut opening = ProjectEntry::new(root_b.clone());
+            opening.mode = Mode::Opening(OpeningWorker {
+                rx,
+                creating: false,
+                retrying: false,
+                cancelled: Arc::new(AtomicBool::new(false)),
+            });
+            app.projects.push(opening);
+            let ws_b = project::open(&root_b).unwrap();
+            let runner_b = Runner::spawn(&project::db_path(&root_b), (app.backend)(&root_b));
+            tx.send(OpenOutcome::Opened {
+                root: root_b.clone(),
+                runner: runner_b,
+                workspace: Box::new(ws_b),
+            })
+            .unwrap();
+
+            // Also deliver a Duplicate outcome for a selected ghost root whose target was closed.
+            let (dup_tx, dup_rx) = mpsc::channel();
+            let ghost_root = PathBuf::from("/nonexistent-ghost-dup");
+            let mut ghost = ProjectEntry::new(ghost_root.clone());
+            ghost.mode = Mode::Opening(OpeningWorker {
+                rx: dup_rx,
+                creating: false,
+                retrying: false,
+                cancelled: Arc::new(AtomicBool::new(false)),
+            });
+            app.projects.push(ghost);
+            app.selected = Some(ghost_root.clone());
+            dup_tx.send(OpenOutcome::Duplicate(ghost_root)).unwrap();
+            app
+        });
+        app3.update(cx, |app, cx| {
+            app.tick(cx);
+            assert_eq!(app.projects.len(), 2);
+            assert!(matches!(app.entry(&root_b).unwrap().mode, Mode::Project(_)));
+            assert!(app.entry(&root_b).unwrap().runner.is_some());
+            assert!(app.selected.is_some());
+            assert!(app.current().is_some());
+        });
+        assert!(matches!(project::open(&root_b), Err(Error::Locked)));
+
+        // 4. open_active_run selects the active run even when Runs previously viewed an older run.
+        let seed_runs_dir = seeded("active-run-jump", flow_nodes);
+        seed_runs(
+            &seed_runs_dir.ws.store,
+            &seed_runs_dir.task,
+            &seed_runs_dir.flow,
+        );
+        let root_r = project::canonical(&seed_runs_dir.dir.0).unwrap();
+        let app4 = cx.new(|cx| {
+            SaioApp::new_for_test(
+                root_r.clone(),
+                Some(seed_runs_dir.ws),
+                Locale::English,
+                Registry::default(),
+                factory(&fake),
+                cx,
+            )
+        });
+        app4.update(cx, |app, cx| {
+            app.open_run(root_r.clone(), "run-seed4".into(), cx);
+            assert_eq!(
+                app.projects[0].screens.runs.shown_run_id(),
+                Some("run-seed4")
+            );
+            app.projects[0].tab = Tab::Home;
+            app.open_active_run(root_r.clone(), cx);
+            assert_eq!(app.projects[0].tab, Tab::Runs);
+            assert_ne!(
+                app.projects[0].screens.runs.shown_run_id(),
+                Some("run-seed4")
+            );
+        });
+
+        // 5. Home composer refuses a stale cached workflow (deleted from store after caching)
+        //    before creating an orphan task.
+        let (stale_dir, app5, _task, stale_flow) = app_on("home-stale-flow", &fake, cx);
+        let stale_root = stale_dir.0.clone();
+        app5.update(cx, |app, cx| {
+            // Prime Home's cached_flows with the existing workflow, then delete it from the store.
+            assert!(!ui::home::launch_from_composer(app, &stale_root, None, cx));
+            if let Mode::Project(ws) = &app.projects[0].mode {
+                ws.store.remove(crate::store::FLOW, &stale_flow).unwrap();
+            }
+            app.projects[0]
+                .screens
+                .home
+                .set_prompt_for_test("Brand new task that must not leak");
+            let before = match &app.projects[0].mode {
+                Mode::Project(ws) => ws.store.tasks().unwrap().len(),
+                _ => panic!(),
+            };
+            let started = ui::home::launch_from_composer(app, &stale_root, None, cx);
+            assert!(!started);
+            let after = match &app.projects[0].mode {
+                Mode::Project(ws) => ws.store.tasks().unwrap().len(),
+                _ => panic!(),
+            };
+            assert_eq!(before, after);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn runs_inspector_tabs_stay_decoupled_and_test_results_render_in_both_panes(
+        cx: &mut TestAppContext,
+    ) {
+        init_test_app(cx);
+        let fake = Scripted::shared();
+        let seed = seeded("inspector-test-results", |profile| {
+            let mut a = FlowNode::new("a", NodeKind::Agent);
+            a.profile_id = Some(profile.into());
+            let mut t = FlowNode::new("tests", NodeKind::TestPipeline);
+            t.depends_on = vec!["a".into()];
+            t.config.commands = vec!["cargo test".into()];
+            vec![a, t]
+        });
+        let mut run = crate::run::prepare(
+            &seed.ws.store,
+            &crate::run::fake::ScriptedGit::default(),
+            &seed.task,
+            &seed.flow,
+        )
+        .unwrap();
+        run.id = "run-tests-1".into();
+        run.status = RunStatus::Failed;
+        run.nodes[0].status = NodeStatus::Succeeded;
+        run.nodes[1].status = NodeStatus::Failed;
+        let report = crate::run::report::TestReport::new(
+            vec![crate::run::report::CommandResult {
+                command: "cargo test".into(),
+                exit_code: Some(1),
+                passed: false,
+                output: "1 failed".into(),
+            }],
+            0,
+        );
+        run.nodes[1].reports = vec![serde_json::to_string(&report).unwrap()];
+        seed.ws.store.save_run(&run).unwrap();
+
+        let root = seed.dir.0.clone();
+        let f = factory(&fake);
+        let (window, visual_cx) = cx.add_window_view(|window, cx| {
+            let app = cx.new(|cx| {
+                SaioApp::new_for_test(
+                    root,
+                    Some(seed.ws),
+                    Locale::English,
+                    Registry::default(),
+                    f,
+                    cx,
+                )
+            });
+            gpui_kit::component::Root::new(app, window, cx)
+        });
+        let app = window.read_with(visual_cx, |root, _| {
+            root.view().clone().downcast::<SaioApp>().unwrap()
+        });
+
+        // Switch inspector to Log while center stream stays on Agent; both panes render the
+        // TestPipeline results card without colliding ElementIds.
+        visual_cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                app.inspector_open = true;
+                app.projects[0].tab = Tab::Runs;
+                app.projects[0]
+                    .screens
+                    .runs
+                    .select_run("run-tests-1".into());
+                app.projects[0].screens.runs.set_inspector_tab_for_test(1);
+                assert!(app.projects[0].screens.runs.center_tab_is_agent());
+                assert_eq!(app.projects[0].screens.runs.inspector_tab_index(), 1);
+                app.set_theme(ThemePreference::Dark, Some(window), cx);
+                cx.notify();
+            });
+        });
+        visual_cx.run_until_parked();
+        visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        // Collapsing the inspector preserves center tab == Agent (does not switch center to Log).
+        visual_cx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                app.inspector_open = false;
+                assert!(app.projects[0].screens.runs.center_tab_is_agent());
+                cx.notify();
+            });
+        });
+        visual_cx.run_until_parked();
+        visual_cx.update(|window, cx| window.draw(cx).clear(cx));
     }
 }

@@ -6,6 +6,7 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement;
+use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{Disableable, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -194,7 +195,13 @@ pub fn render(
     let current_source = source.clone();
     let others_for_menu = others.clone();
 
-    let copy_control: AnyElement = if others.is_empty() {
+    let copy_control: AnyElement = if !recents_loaded && others.is_empty() {
+        h_flex()
+            .items_center()
+            .gap(px(8.0))
+            .child(Spinner::new().xsmall())
+            .into_any_element()
+    } else if others.is_empty() {
         div()
             .text_sm()
             .text_color(s.muted)

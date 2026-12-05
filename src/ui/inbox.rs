@@ -136,7 +136,11 @@ pub fn render(app: &SaioApp, cx: &mut Context<SaioApp>) -> AnyElement {
     let locale = app.locale;
     let filter = app.inbox.filter;
     let attention = collect_attention(app);
-    let run_rows = collect_runs(app, filter);
+    let run_rows = if filter == Filter::Attention {
+        Vec::new()
+    } else {
+        collect_runs(app, filter)
+    };
     let (running, total_attention) = app.fleet_summary();
     let has_open_project = app
         .projects

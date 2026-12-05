@@ -193,6 +193,27 @@ impl State {
             .or(self.selected.as_deref())
     }
 
+    /// Clears cached GPUI input entities so placeholders recreate in the new locale
+    /// while preserving draft answer text in `self.answers`.
+    pub fn invalidate_inputs(&mut self) {
+        self.answer_inputs.clear();
+    }
+
+    #[cfg(test)]
+    pub fn set_inspector_tab_for_test(&mut self, idx: usize) {
+        self.inspector_tab = InspectorTab::from_index(idx);
+    }
+
+    #[cfg(test)]
+    pub fn center_tab_is_agent(&self) -> bool {
+        self.tab == Tab::Agent
+    }
+
+    #[cfg(test)]
+    pub fn inspector_tab_index(&self) -> usize {
+        self.inspector_tab.index()
+    }
+
     /// The screen is shown again. What it lists (tasks, workflows and what they need) may
     /// have changed under other tabs, so it is read again.
     pub fn entered(&mut self) {
@@ -470,6 +491,17 @@ pub fn start_refusal(flow: &WorkflowDefinition, agents: &[AgentProfile]) -> Opti
         })
 }
 
+/// Why `flow_id` cannot start right now, looking at the store without requiring a task yet.
+pub fn check_flow_start(store: &Store, flow_id: &str) -> Option<Refusal> {
+    let flow = match store.find::<WorkflowDefinition>(crate::store::FLOW, flow_id) {
+        Ok(Some(flow)) => flow,
+        Ok(None) => return Some(Refusal::plain("runs.refusal.flow_gone")),
+        Err(_) => return Some(Refusal::plain("runs.refusal.unreadable")),
+    };
+    let agents = store.agents().ok()?;
+    start_refusal(&flow, &agents)
+}
+
 /// Why a run of `flow_id` on `task_id` cannot start now, as a catalog key, looking at the
 /// project as it is at this moment. `None` when nothing stands in the way that can be seen
 /// without Git: the rest is decided by `run::prepare`.
@@ -482,13 +514,7 @@ pub fn check_start(store: &Store, task_id: &str, flow_id: &str) -> Option<Refusa
     if !startable(&task) {
         return Some(Refusal::plain("runs.task.done"));
     }
-    let flow = match store.find::<WorkflowDefinition>(crate::store::FLOW, flow_id) {
-        Ok(Some(flow)) => flow,
-        Ok(None) => return Some(Refusal::plain("runs.refusal.flow_gone")),
-        Err(_) => return Some(Refusal::plain("runs.refusal.unreadable")),
-    };
-    let agents = store.agents().ok()?;
-    start_refusal(&flow, &agents)
+    check_flow_start(store, flow_id)
 }
 
 /// A task can take a new run unless it is done.
@@ -845,14 +871,6 @@ impl InspectorTab {
 
     fn from_index(idx: usize) -> Self {
         Self::ALL.get(idx).copied().unwrap_or(Self::Overview)
-    }
-
-    fn to_tab(self) -> Tab {
-        match self {
-            Self::Overview => Tab::Overview,
-            Self::Log => Tab::Log,
-            Self::Events => Tab::Events,
-        }
     }
 }
 
@@ -1779,14 +1797,8 @@ pub fn render(
                 .split
                 .clone()
                 .expect("split initialized in sync_entities");
-            let effective_inspector_tab = match tab {
-                Tab::Overview => InspectorTab::Overview,
-                Tab::Log => InspectorTab::Log,
-                Tab::Events => InspectorTab::Events,
-                Tab::Agent => inspector_tab,
-            };
             let inspector_pane =
-                render_inspector_pane(app, index, &run, &root, locale, effective_inspector_tab, cx);
+                render_inspector_pane(app, index, &run, &root, locale, inspector_tab, cx);
             let initial_inspector_width = app.inspector_width;
             let app_handle = cx.entity().clone();
             h_resizable("runs-inspector-split")
@@ -2234,7 +2246,21 @@ fn render_stream_column(
                 .selected_index(tab.index())
                 .on_click(cx.listener(move |app, selected: &usize, _, cx| {
                     if let Some(idx) = app.entry_index(&root_tab) {
-                        app.projects[idx].screens.runs.tab = Tab::from_index(*selected);
+                        let picked = Tab::from_index(*selected);
+                        app.projects[idx].screens.runs.tab = picked;
+                        match picked {
+                            Tab::Overview => {
+                                app.projects[idx].screens.runs.inspector_tab =
+                                    InspectorTab::Overview;
+                            }
+                            Tab::Log => {
+                                app.projects[idx].screens.runs.inspector_tab = InspectorTab::Log;
+                            }
+                            Tab::Events => {
+                                app.projects[idx].screens.runs.inspector_tab = InspectorTab::Events;
+                            }
+                            Tab::Agent => {}
+                        }
                         cx.notify();
                     }
                 }))
@@ -2343,6 +2369,8 @@ fn render_stream_column(
         Some(
             v_flex()
                 .w_full()
+                .max_h(px(320.0))
+                .overflow_y_scrollbar()
                 .flex_shrink_0()
                 .items_center()
                 .border_t_1()
@@ -2422,9 +2450,7 @@ fn render_inspector_pane(
         .selected_index(active_tab.index())
         .on_click(cx.listener(move |app, selected: &usize, _, cx| {
             if let Some(idx) = app.entry_index(&root_tab) {
-                let picked = InspectorTab::from_index(*selected);
-                app.projects[idx].screens.runs.inspector_tab = picked;
-                app.projects[idx].screens.runs.tab = picked.to_tab();
+                app.projects[idx].screens.runs.inspector_tab = InspectorTab::from_index(*selected);
                 cx.notify();
             }
         }))
@@ -3696,7 +3722,8 @@ fn render_log_head(
             .nodes
             .iter()
             .any(|n| n.id == node && n.kind == NodeKind::TestPipeline)
-        && let Some(test_el) = render_test_results(app, index, &run.id, state, root, locale, cx)
+        && let Some(test_el) =
+            render_test_results(app, index, &run.id, state, root, "inspector", cx)
     {
         head = head.child(test_el);
         explained = true;
@@ -3743,9 +3770,10 @@ fn render_test_results(
     run_id: &str,
     node: &NodeState,
     root: &Path,
-    locale: Locale,
+    scope: &str,
     cx: &mut Context<SaioApp>,
 ) -> Option<AnyElement> {
+    let locale = app.locale;
     let s = theme::surfaces(cx);
     let Some(raw) = node.reports.first() else {
         return test_step_finished(node).then(|| {
@@ -3814,7 +3842,7 @@ fn render_test_results(
             .gap(px(6.0))
             .child(
                 h_flex()
-                    .id(ElementId::Name(format!("cmd-{fold_key}").into()))
+                    .id(ElementId::Name(format!("cmd-{scope}-{fold_key}").into()))
                     .items_center()
                     .gap(px(8.0))
                     .cursor_pointer()
@@ -3926,7 +3954,7 @@ fn render_agent_stream(
             .nodes
             .iter()
             .any(|n| n.id == node && n.kind == NodeKind::TestPipeline)
-        && let Some(test_el) = render_test_results(app, index, &run.id, state, root, locale, cx)
+        && let Some(test_el) = render_test_results(app, index, &run.id, state, root, "stream", cx)
     {
         feed = feed.child(test_el);
         explained = true;
