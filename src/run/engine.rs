@@ -2750,7 +2750,7 @@ fn entry_form(entry: &str) -> String {
     out
 }
 
-fn normalize(part: &str) -> String {
+pub(super) fn normalize(part: &str) -> String {
     let text: String = part.chars().filter(|c| !matches!(c, '\'' | '"')).collect();
     let mut words = text.split_whitespace().peekable();
     let mut wrapped = false;

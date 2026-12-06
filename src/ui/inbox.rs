@@ -12,9 +12,9 @@ use gpui_kit::*;
 
 use crate::app::{AttentionItem, AttentionKind, Mode, SaioApp};
 use crate::i18n::Locale;
-use crate::model::RunStatus;
+use crate::model::{RunStatus, ThreadStatus};
 use crate::theme::{self, Tone};
-use crate::ui::runs;
+use crate::ui::{runs, threads};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Filter {
@@ -104,6 +104,50 @@ pub(crate) fn collect_runs(app: &SaioApp, filter: Filter) -> Vec<InboxRunRow> {
     rows
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct InboxThreadRow {
+    pub project_root: PathBuf,
+    pub project_name: String,
+    pub thread_id: String,
+    pub title: String,
+    pub profile_name: String,
+    pub status: ThreadStatus,
+    pub updated_at: String,
+    pub attention_count: usize,
+}
+
+/// Collects recent threads across all open projects, filtered by `filter`, newest first.
+pub(crate) fn collect_threads(app: &SaioApp, filter: Filter) -> Vec<InboxThreadRow> {
+    let mut rows: Vec<InboxThreadRow> = app
+        .projects
+        .iter()
+        .filter(|e| matches!(e.mode, Mode::Project(_)))
+        .flat_map(|entry| {
+            let root = entry.root.clone();
+            let name = entry.name();
+            entry.sidebar_threads.iter().map(move |t| InboxThreadRow {
+                project_root: root.clone(),
+                project_name: name.clone(),
+                thread_id: t.id.clone(),
+                title: t.title.clone(),
+                profile_name: t.profile_name.clone(),
+                status: t.status,
+                updated_at: t.updated_at.clone(),
+                attention_count: t.attention_count,
+            })
+        })
+        .filter(|row| match filter {
+            Filter::All | Filter::Recent => true,
+            Filter::Attention => {
+                row.attention_count > 0 || row.status == ThreadStatus::AwaitingApproval
+            }
+            Filter::Active => row.status.is_active(),
+        })
+        .collect();
+    rows.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    rows
+}
+
 fn attention_summary(locale: Locale, kind: &AttentionKind) -> String {
     match kind {
         AttentionKind::Approval { action, node_id } => {
@@ -128,6 +172,14 @@ fn attention_summary(locale: Locale, kind: &AttentionKind) -> String {
         AttentionKind::InterruptedAgent { node_id } => {
             locale.format("nav.inbox.attention.interrupted", &[("node", node_id)])
         }
+        AttentionKind::ThreadApproval { preview, .. } => {
+            let head = locale.text("nav.inbox.attention.thread_approval");
+            if preview.is_empty() {
+                head.to_owned()
+            } else {
+                format!("{head} · {preview}")
+            }
+        }
     }
 }
 
@@ -136,6 +188,11 @@ pub fn render(app: &SaioApp, cx: &mut Context<SaioApp>) -> AnyElement {
     let locale = app.locale;
     let filter = app.inbox.filter;
     let attention = collect_attention(app);
+    let thread_rows = if filter == Filter::Attention {
+        Vec::new()
+    } else {
+        collect_threads(app, filter)
+    };
     let run_rows = if filter == Filter::Attention {
         Vec::new()
     } else {
@@ -230,6 +287,7 @@ pub fn render(app: &SaioApp, cx: &mut Context<SaioApp>) -> AnyElement {
         .child(filter_bar);
 
     let show_attention = matches!(filter, Filter::All | Filter::Attention) && !attention.is_empty();
+    let show_threads = !thread_rows.is_empty() && filter != Filter::Attention;
     let show_runs = !run_rows.is_empty() && filter != Filter::Attention;
 
     let mut content = v_flex()
@@ -244,6 +302,10 @@ pub fn render(app: &SaioApp, cx: &mut Context<SaioApp>) -> AnyElement {
         for (idx, item) in attention.iter().enumerate() {
             let root = item.project_root.clone();
             let run_id = item.run_id.clone();
+            let thread_target = match &item.kind {
+                AttentionKind::ThreadApproval { thread_id, .. } => Some(thread_id.clone()),
+                _ => None,
+            };
             let reason = attention_summary(locale, &item.kind);
             list = list.child(
                 h_flex()
@@ -261,7 +323,11 @@ pub fn render(app: &SaioApp, cx: &mut Context<SaioApp>) -> AnyElement {
                     .justify_between()
                     .gap(px(12.0))
                     .on_click(cx.listener(move |app, _, _, cx| {
-                        app.open_run(root.clone(), run_id.clone(), cx);
+                        if let Some(tid) = thread_target.clone() {
+                            app.open_thread(root.clone(), tid, cx);
+                        } else {
+                            app.open_run(root.clone(), run_id.clone(), cx);
+                        }
                     }))
                     .child(
                         h_flex()
@@ -347,6 +413,109 @@ pub fn render(app: &SaioApp, cx: &mut Context<SaioApp>) -> AnyElement {
                         )),
                 )
                 .child(list),
+        );
+    }
+
+    if show_threads {
+        let mut rows = v_flex()
+            .w_full()
+            .rounded(px(theme::CARD_RADIUS))
+            .bg(s.surface)
+            .border_1()
+            .border_color(s.border)
+            .overflow_hidden();
+
+        for (idx, row) in thread_rows.iter().enumerate() {
+            let root = row.project_root.clone();
+            let tid = row.thread_id.clone();
+            let tone = threads::thread_tone(row.status);
+            let status_label = threads::status_label(locale, row.status);
+            let title = if row.title.is_empty() {
+                locale.text("threads.untitled").to_owned()
+            } else {
+                row.title.clone()
+            };
+            let meta = format!(
+                "{} · {}",
+                row.profile_name,
+                runs::format_minute(&row.updated_at),
+            );
+            let indicator: AnyElement = if row.status == ThreadStatus::Running {
+                Spinner::new().xsmall().into_any_element()
+            } else {
+                theme::status_dot(tone, cx).into_any_element()
+            };
+
+            rows = rows.child(
+                h_flex()
+                    .id(("inbox-thread", idx))
+                    .w_full()
+                    .px(px(16.0))
+                    .py(px(12.0))
+                    .when(idx > 0, |el| el.border_t_1().border_color(s.border))
+                    .hover(|st| st.bg(s.hover))
+                    .cursor_pointer()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.0))
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        app.open_thread(root.clone(), tid.clone(), cx);
+                    }))
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .items_center()
+                            .gap(px(12.0))
+                            .child(indicator)
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap(px(2.0))
+                                    .child(
+                                        h_flex()
+                                            .items_center()
+                                            .gap(px(8.0))
+                                            .min_w_0()
+                                            .child(
+                                                div()
+                                                    .min_w_0()
+                                                    .text_sm()
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(s.text)
+                                                    .truncate()
+                                                    .child(title),
+                                            )
+                                            .child(theme::chip(row.project_name.clone(), cx)),
+                                    )
+                                    .child(
+                                        div().text_xs().text_color(s.muted).truncate().child(meta),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .flex_shrink_0()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(theme::badge(tone, status_label, cx)),
+                    ),
+            );
+        }
+
+        content = content.child(
+            v_flex()
+                .w_full()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(s.secondary)
+                        .child(locale.text("nav.inbox.threads").to_owned()),
+                )
+                .child(rows),
         );
     }
 
@@ -450,16 +619,16 @@ pub fn render(app: &SaioApp, cx: &mut Context<SaioApp>) -> AnyElement {
         );
     }
 
-    if !show_attention && !show_runs {
+    if !show_attention && !show_threads && !show_runs {
         let cta: Option<AnyElement> = if let Some(root) = fallback_root {
             Some(
-                Button::new("inbox-empty-new-run")
+                Button::new("inbox-empty-new-thread")
                     .primary()
                     .small()
                     .icon(theme::icon::PLUS)
-                    .label(locale.text("nav.new_run").to_owned())
+                    .label(locale.text("nav.new_thread").to_owned())
                     .on_click(cx.listener(move |app, _, _, cx| {
-                        app.open_home(root.clone(), cx);
+                        app.open_new_thread(root.clone(), cx);
                     }))
                     .into_any_element(),
             )

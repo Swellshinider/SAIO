@@ -1,0 +1,2712 @@
+//! Per-project thread supervisor for interactive multi-turn conversations.
+//!
+//! Runs on its own worker thread with its own SQLite `Store` connection alongside the
+//! workflow `Runner`. Serializes turn admission and thread metadata mutations, enforces
+//! profile/policy/mode gates, binds inline one-time approvals to `(session_epoch, turn,
+//! request_id)` without replay, tracks active runtime paused during operator approvals,
+//! avoids double-counting usage, applies `Warn`/`PauseForApproval`/`Stop` budget actions,
+//! closes idle sessions after a timeout, and denies pending approvals before shutdown.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use super::agent;
+use super::redact::Redactor;
+use super::session::{
+    ApprovalReply, EffectDecision, InteractiveSession, MAX_DIFF_CHARS, MAX_MESSAGE_CHARS,
+    MAX_NAME_CHARS, MAX_OPERATOR_MESSAGE_CHARS, MAX_REASONING_CHARS, MAX_SUMMARY_CHARS,
+    MAX_TOOL_IO_CHARS, SessionEvent, SessionOpen, SessionTurn, StreamRedactor, default_redactor,
+    evaluate_effect, sanitize_line, sanitize_multiline,
+};
+use super::{Backend, Failure, Waker};
+use crate::error::{Error, Result};
+use crate::model::*;
+use crate::providers;
+use crate::store::{Store, clean_thread_title};
+
+/// Close idle interactive sessions after 10 minutes of inactivity (ADR-0015).
+pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+/// Wait briefly for a client to confirm `Stop` before closing the session and reconciling.
+const DEFAULT_INTERRUPT_GRACE: Duration = Duration::from_secs(2);
+/// Supervisor internal poll cadence for active turn timers, interrupt grace and idle checks.
+const TICK_INTERVAL: Duration = Duration::from_millis(100);
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ThreadCommand {
+    /// Atomically validates, opens the session, creates the thread, and dispatches turn 1.
+    /// Avoids creating empty orphan threads when `open_session` fails (e.g. `session_unsupported`).
+    StartThread {
+        input: ThreadCreate,
+        text: String,
+    },
+    SendMessage {
+        thread_id: String,
+        text: String,
+    },
+    Rename {
+        thread_id: String,
+        title: String,
+    },
+    UpdateControls {
+        thread_id: String,
+        model_override: Option<String>,
+        permission_mode: PermissionMode,
+    },
+    Stop {
+        thread_id: String,
+    },
+    Approve {
+        thread_id: String,
+        request_id: String,
+    },
+    Deny {
+        thread_id: String,
+        request_id: String,
+    },
+    ExtendBudget {
+        thread_id: String,
+        dimension: BudgetDimension,
+        delta: u64,
+    },
+    Archive {
+        thread_id: String,
+    },
+    Shutdown,
+}
+
+#[derive(Debug)]
+pub enum ThreadNotice {
+    /// A brand-new thread was created and its first turn admitted.
+    Created(String),
+    /// Thread state or transcript items changed. Re-read from `Store`.
+    Changed(String),
+    /// Thread was archived by the supervisor.
+    Archived(String),
+    Failed {
+        thread_id: Option<String>,
+        error: Error,
+        /// Original operator message to restore in the UI if admission failed before sending.
+        restore_text: Option<String>,
+    },
+}
+
+enum Msg {
+    Command(ThreadCommand),
+    Event {
+        thread_id: String,
+        epoch: u64,
+        event: SessionEvent,
+    },
+}
+
+/// Tracks one active interactive session owned by the supervisor.
+struct LiveSession {
+    epoch: u64,
+    session: Box<dyn InteractiveSession>,
+    profile: AgentProfile,
+    policy: ToolPolicy,
+    permission_mode: PermissionMode,
+    model_override: Option<String>,
+    /// Active turn number if a turn is currently in progress.
+    active_turn: Option<u32>,
+    /// Active runtime accumulator (paused while awaiting operator approval).
+    active_segment_started: Option<Instant>,
+    turn_active_elapsed: Duration,
+    /// Whole seconds already charged into `thread.usage.runtime_seconds` for the active turn.
+    turn_charged_secs: u64,
+    /// Tokens & cost already added to `thread.usage` during this turn via `UsageUpdated`.
+    turn_usage_recorded: ThreadUsage,
+    /// When the thread last became idle (for `idle_timeout` shutdown).
+    idle_since: Option<Instant>,
+    /// Set when the operator pressed Stop and we await confirmation before force-closing.
+    interrupt_requested: Option<Instant>,
+    /// Current streaming `AgentMessage` item ID + stateful PEM/boundary redactor.
+    streaming_message_id: Option<String>,
+    message_redactor: StreamRedactor,
+    /// Current streaming `Reasoning` item ID + stateful PEM/boundary redactor.
+    streaming_reasoning_id: Option<String>,
+    reasoning_redactor: StreamRedactor,
+    /// Active `ToolCall` item IDs indexed by client `call_id`.
+    tool_items: HashMap<String, String>,
+    /// Pending inline approvals bound strictly to `(epoch, turn, request_id)`.
+    pending_approvals: HashMap<String, PendingApproval>,
+    /// Every `request_id` already seen in the current turn (prevents replay after resolution).
+    seen_request_ids: HashSet<String>,
+}
+
+impl LiveSession {
+    fn start_turn_state(&mut self, turn: u32, mode: PermissionMode) {
+        self.permission_mode = mode;
+        self.active_turn = Some(turn);
+        self.active_segment_started = Some(Instant::now());
+        self.turn_active_elapsed = Duration::ZERO;
+        self.turn_charged_secs = 0;
+        self.turn_usage_recorded = ThreadUsage::default();
+        self.idle_since = None;
+        self.interrupt_requested = None;
+        self.streaming_message_id = None;
+        self.message_redactor = StreamRedactor::default();
+        self.streaming_reasoning_id = None;
+        self.reasoning_redactor = StreamRedactor::default();
+        self.tool_items.clear();
+        self.pending_approvals.clear();
+        self.seen_request_ids.clear();
+    }
+
+    fn pause_active_timer(&mut self) {
+        if let Some(started) = self.active_segment_started.take() {
+            self.turn_active_elapsed += started.elapsed();
+        }
+    }
+
+    fn resume_active_timer(&mut self) {
+        if self.active_turn.is_some()
+            && self.pending_approvals.is_empty()
+            && self.active_segment_started.is_none()
+        {
+            self.active_segment_started = Some(Instant::now());
+        }
+    }
+
+    fn total_active_secs(&self) -> u64 {
+        let extra = self
+            .active_segment_started
+            .map_or(Duration::ZERO, |s| s.elapsed());
+        (self.turn_active_elapsed + extra).as_secs()
+    }
+
+    fn take_uncharged_secs(&mut self) -> (u64, u64) {
+        self.pause_active_timer();
+        let total = self.turn_active_elapsed.as_secs();
+        let remainder = total.saturating_sub(self.turn_charged_secs);
+        self.turn_charged_secs = total;
+        (total, remainder)
+    }
+
+    /// Denies all live pending approvals in the client session before closing it (ADR-0015).
+    fn deny_pending_and_shutdown(&mut self, reason: &'static str) {
+        for (request_id, pending) in &self.pending_approvals {
+            let _ = self.session.respond_approval(ApprovalReply {
+                request_id: request_id.clone(),
+                turn: pending.turn,
+                approved: false,
+                reason: Some(reason),
+            });
+        }
+        self.session.shutdown();
+    }
+}
+
+struct PendingApproval {
+    turn: u32,
+    item_id: String,
+    #[allow(dead_code)]
+    action: ThreadApprovalAction,
+}
+
+/// Handle held by each open project (`ProjectEntry`) alongside `Runner`.
+pub struct ThreadSupervisor {
+    tx: Sender<Msg>,
+    notices: Receiver<ThreadNotice>,
+    waker: Arc<Mutex<Option<Waker>>>,
+    thread: Option<JoinHandle<()>>,
+    admitting: Arc<AtomicUsize>,
+    active: Arc<AtomicUsize>,
+    closing: Arc<AtomicBool>,
+}
+
+impl ThreadSupervisor {
+    pub fn spawn(database: &Path, root: &Path, backend: Arc<dyn Backend>) -> Result<Self> {
+        Self::spawn_with_timeouts(
+            database,
+            root,
+            backend,
+            DEFAULT_IDLE_TIMEOUT,
+            DEFAULT_INTERRUPT_GRACE,
+        )
+    }
+
+    pub fn spawn_with_timeouts(
+        database: &Path,
+        root: &Path,
+        backend: Arc<dyn Backend>,
+        idle_timeout: Duration,
+        interrupt_grace: Duration,
+    ) -> Result<Self> {
+        let store = Store::open(database)?;
+        let (tx, rx) = mpsc::channel();
+        let (notice_tx, engine_notices) = mpsc::channel();
+        let (out_tx, notices) = mpsc::channel();
+        let waker: Arc<Mutex<Option<Waker>>> = Arc::default();
+        let wake = waker.clone();
+        std::thread::spawn(move || {
+            for notice in engine_notices {
+                if out_tx.send(notice).is_err() {
+                    break;
+                }
+                let wake = wake.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                if let Some(wake) = wake {
+                    wake();
+                }
+            }
+        });
+        let admitting = Arc::new(AtomicUsize::new(0));
+        let active = Arc::new(AtomicUsize::new(0));
+        let closing = Arc::new(AtomicBool::new(false));
+        let worker = Worker {
+            store,
+            root: root.to_path_buf(),
+            backend,
+            tx: tx.clone(),
+            notices: notice_tx,
+            redactor: default_redactor(),
+            sessions: HashMap::new(),
+            next_epoch: 1,
+            idle_timeout,
+            interrupt_grace,
+            admitting: admitting.clone(),
+            active: active.clone(),
+        };
+        let stop = closing.clone();
+        let handle = std::thread::spawn(move || worker.run_loop(rx, stop));
+        Ok(Self {
+            tx,
+            notices,
+            waker,
+            thread: Some(handle),
+            admitting,
+            active,
+            closing,
+        })
+    }
+
+    pub fn on_notice(&self, wake: Waker) {
+        *self.waker.lock().unwrap_or_else(|e| e.into_inner()) = Some(wake);
+    }
+
+    pub fn send(&self, command: ThreadCommand) {
+        let admits = matches!(
+            command,
+            ThreadCommand::StartThread { .. } | ThreadCommand::SendMessage { .. }
+        );
+        if admits {
+            self.admitting.fetch_add(1, Ordering::SeqCst);
+        }
+        if self.tx.send(Msg::Command(command)).is_err() {
+            self.admitting.store(0, Ordering::SeqCst);
+        }
+    }
+
+    pub fn notices(&self) -> impl Iterator<Item = ThreadNotice> + '_ {
+        self.notices.try_iter()
+    }
+
+    /// True if a turn admission is queued or any thread has an active turn in memory.
+    pub fn busy(&self) -> bool {
+        self.admitting.load(Ordering::SeqCst) > 0 || self.active.load(Ordering::SeqCst) > 0
+    }
+
+    pub fn request_shutdown(&self) {
+        if !self.closing.swap(true, Ordering::SeqCst) {
+            let _ = self.tx.send(Msg::Command(ThreadCommand::Shutdown));
+        }
+    }
+}
+
+impl Drop for ThreadSupervisor {
+    fn drop(&mut self) {
+        self.request_shutdown();
+        if let Some(handle) = self.thread.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+struct Worker {
+    store: Store,
+    root: PathBuf,
+    backend: Arc<dyn Backend>,
+    tx: Sender<Msg>,
+    notices: Sender<ThreadNotice>,
+    redactor: Redactor,
+    sessions: HashMap<String, LiveSession>,
+    next_epoch: u64,
+    idle_timeout: Duration,
+    interrupt_grace: Duration,
+    admitting: Arc<AtomicUsize>,
+    active: Arc<AtomicUsize>,
+}
+
+impl Worker {
+    fn run_loop(mut self, rx: Receiver<Msg>, closing: Arc<AtomicBool>) {
+        loop {
+            match rx.recv_timeout(TICK_INTERVAL) {
+                Ok(Msg::Command(ThreadCommand::Shutdown)) => {
+                    self.shutdown_all();
+                    break;
+                }
+                Ok(Msg::Command(cmd)) => {
+                    let was_admit = matches!(
+                        cmd,
+                        ThreadCommand::StartThread { .. } | ThreadCommand::SendMessage { .. }
+                    );
+                    if closing.load(Ordering::SeqCst) {
+                        if was_admit {
+                            self.dec_admitting();
+                        }
+                        self.shutdown_all();
+                        break;
+                    }
+                    self.handle_command(cmd);
+                    // Sync active count BEFORE clearing admitting to avoid any TOCTOU dip in `busy()`.
+                    self.sync_active_count();
+                    if was_admit {
+                        self.dec_admitting();
+                    }
+                }
+                Ok(Msg::Event {
+                    thread_id,
+                    epoch,
+                    event,
+                }) => {
+                    self.handle_event(&thread_id, epoch, event);
+                    self.sync_active_count();
+                }
+                Err(RecvTimeoutError::Timeout) => {
+                    if closing.load(Ordering::SeqCst) {
+                        self.shutdown_all();
+                        break;
+                    }
+                    self.tick();
+                    self.sync_active_count();
+                }
+                Err(RecvTimeoutError::Disconnected) => {
+                    self.shutdown_all();
+                    break;
+                }
+            }
+        }
+        self.admitting.store(0, Ordering::SeqCst);
+        self.active.store(0, Ordering::SeqCst);
+    }
+
+    fn dec_admitting(&self) {
+        let _ = self
+            .admitting
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |v| {
+                Some(v.saturating_sub(1))
+            });
+    }
+
+    fn sync_active_count(&self) {
+        let count = self
+            .sessions
+            .values()
+            .filter(|s| s.active_turn.is_some())
+            .count();
+        self.active.store(count, Ordering::SeqCst);
+    }
+
+    fn emit_created(&self, thread_id: &str) {
+        let _ = self
+            .notices
+            .send(ThreadNotice::Created(thread_id.to_owned()));
+    }
+
+    fn emit_changed(&self, thread_id: &str) {
+        let _ = self
+            .notices
+            .send(ThreadNotice::Changed(thread_id.to_owned()));
+    }
+
+    fn emit_archived(&self, thread_id: &str) {
+        let _ = self
+            .notices
+            .send(ThreadNotice::Archived(thread_id.to_owned()));
+    }
+
+    fn emit_failed(&self, thread_id: Option<&str>, error: Error, restore_text: Option<String>) {
+        let _ = self.notices.send(ThreadNotice::Failed {
+            thread_id: thread_id.map(str::to_owned),
+            error,
+            restore_text,
+        });
+    }
+
+    fn handle_command(&mut self, cmd: ThreadCommand) {
+        match cmd {
+            ThreadCommand::StartThread { input, text } => {
+                if let Err(err) = self.start_thread(input, &text) {
+                    self.emit_failed(None, err, Some(text));
+                }
+            }
+            ThreadCommand::SendMessage { thread_id, text } => {
+                if let Err(err) = self.send_message(&thread_id, &text) {
+                    self.emit_failed(Some(&thread_id), err, Some(text));
+                }
+            }
+            ThreadCommand::Rename { thread_id, title } => {
+                match self.store.rename_thread(&thread_id, &title) {
+                    Ok(_) => self.emit_changed(&thread_id),
+                    Err(err) => self.emit_failed(Some(&thread_id), err, None),
+                }
+            }
+            ThreadCommand::UpdateControls {
+                thread_id,
+                model_override,
+                permission_mode,
+            } => {
+                if self
+                    .sessions
+                    .get(&thread_id)
+                    .is_some_and(|s| s.active_turn.is_some())
+                {
+                    self.emit_failed(Some(&thread_id), Error::Validation("thread_active"), None);
+                    return;
+                }
+                match self
+                    .store
+                    .update_thread_controls(&thread_id, model_override, permission_mode)
+                {
+                    Ok(_) => self.emit_changed(&thread_id),
+                    Err(err) => self.emit_failed(Some(&thread_id), err, None),
+                }
+            }
+            ThreadCommand::Stop { thread_id } => {
+                if let Err(err) = self.stop_turn(&thread_id) {
+                    self.emit_failed(Some(&thread_id), err, None);
+                }
+            }
+            ThreadCommand::Approve {
+                thread_id,
+                request_id,
+            } => {
+                if let Err(err) = self.resolve_approval(&thread_id, &request_id, true) {
+                    self.emit_failed(Some(&thread_id), err, None);
+                }
+            }
+            ThreadCommand::Deny {
+                thread_id,
+                request_id,
+            } => {
+                if let Err(err) = self.resolve_approval(&thread_id, &request_id, false) {
+                    self.emit_failed(Some(&thread_id), err, None);
+                }
+            }
+            ThreadCommand::ExtendBudget {
+                thread_id,
+                dimension,
+                delta,
+            } => match self
+                .store
+                .extend_thread_budget(&thread_id, dimension, delta)
+            {
+                Ok(_) => self.emit_changed(&thread_id),
+                Err(err) => self.emit_failed(Some(&thread_id), err, None),
+            },
+            ThreadCommand::Archive { thread_id } => {
+                if let Err(err) = self.archive_thread(&thread_id) {
+                    self.emit_failed(Some(&thread_id), err, None);
+                }
+            }
+            ThreadCommand::Shutdown => self.shutdown_all(),
+        }
+    }
+
+    fn validate_runnable_profile(
+        &self,
+        profile_id: &str,
+        model_override: Option<&str>,
+    ) -> Result<(AgentProfile, ToolPolicy)> {
+        let profile = self.store.agent(profile_id)?;
+        if !profile.enabled {
+            return Err(Error::Validation("agent_disabled"));
+        }
+        let provider = self
+            .store
+            .find::<Provider>(crate::store::PROVIDER, &profile.model_policy.provider)?
+            .filter(|p| p.kind == ProviderKind::NativeClient && providers::command(&p.id).is_some())
+            .ok_or(Error::Validation("provider_not_runnable"))?;
+        if !provider.enabled {
+            return Err(Error::Validation("provider_disabled"));
+        }
+        if provider.status != ProviderStatus::Available {
+            return Err(Error::Validation("provider_not_checked"));
+        }
+        if let Some(model) = model_override
+            && !agent::safe_model(model)
+        {
+            return Err(Error::Validation("model_required"));
+        }
+        let policy = self.store.tool_policy()?;
+        Ok((profile, policy))
+    }
+
+    fn open_live_session(
+        &mut self,
+        thread_id: &str,
+        profile: &AgentProfile,
+        policy: &ToolPolicy,
+        model_override: Option<String>,
+        permission_mode: PermissionMode,
+        location: ExecutionLocation,
+    ) -> Result<LiveSession> {
+        let epoch = self.next_epoch;
+        self.next_epoch += 1;
+        let (ev_tx, ev_rx) = mpsc::channel();
+        let config = SessionOpen {
+            thread_id: thread_id.to_owned(),
+            profile: profile.clone(),
+            model_override: model_override.clone(),
+            policy: policy.clone(),
+            permission_mode,
+            location,
+            workdir: self.root.clone(),
+            idle_timeout: self.idle_timeout,
+        };
+        let session = self
+            .backend
+            .open_session(config, ev_tx)
+            .map_err(Error::Validation)?;
+        let bridge_tx = self.tx.clone();
+        let bridge_thread = thread_id.to_owned();
+        std::thread::spawn(move || {
+            for event in ev_rx {
+                if bridge_tx
+                    .send(Msg::Event {
+                        thread_id: bridge_thread.clone(),
+                        epoch,
+                        event,
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        Ok(LiveSession {
+            epoch,
+            session,
+            profile: profile.clone(),
+            policy: policy.clone(),
+            permission_mode,
+            model_override,
+            active_turn: None,
+            active_segment_started: None,
+            turn_active_elapsed: Duration::ZERO,
+            turn_charged_secs: 0,
+            turn_usage_recorded: ThreadUsage::default(),
+            idle_since: None,
+            interrupt_requested: None,
+            streaming_message_id: None,
+            message_redactor: StreamRedactor::default(),
+            streaming_reasoning_id: None,
+            reasoning_redactor: StreamRedactor::default(),
+            tool_items: HashMap::new(),
+            pending_approvals: HashMap::new(),
+            seen_request_ids: HashSet::new(),
+        })
+    }
+
+    fn start_thread(&mut self, input: ThreadCreate, raw_text: &str) -> Result<()> {
+        let cleaned =
+            sanitize_multiline(&self.redactor, raw_text.trim(), MAX_OPERATOR_MESSAGE_CHARS);
+        if cleaned.trim().is_empty() {
+            return Err(Error::Validation("empty_message"));
+        }
+        if input.location == ExecutionLocation::Local && self.store.has_active_local_thread(None)? {
+            return Err(Error::Validation("local_turn_active"));
+        }
+        let (profile, policy) =
+            self.validate_runnable_profile(&input.profile_id, input.model_override.as_deref())?;
+        let permission_mode = input
+            .permission_mode
+            .unwrap_or_else(|| PermissionMode::default_for(&profile));
+
+        // Open the interactive session BEFORE creating any DB record so failures such as
+        // `session_unsupported` never leave an empty orphan thread in the store or sidebar.
+        let thread_id = self.store.new_id("th")?;
+        let mut live = self.open_live_session(
+            &thread_id,
+            &profile,
+            &policy,
+            input.model_override.clone(),
+            permission_mode,
+            input.location,
+        )?;
+
+        let mut thread = match self.store.build_thread(thread_id.clone(), input) {
+            Ok(thread) => thread,
+            Err(err) => {
+                live.deny_pending_and_shutdown("start_failed");
+                return Err(err);
+            }
+        };
+        if thread.title.is_empty() {
+            thread.title = derive_title_from_message(&cleaned);
+            thread.title_is_default = false;
+        }
+        let now = thread.updated_at.clone();
+        thread.status = ThreadStatus::Running;
+        thread.active_turn = 1;
+        thread.usage.turns = 1;
+        thread.last_turn_at = Some(now.clone());
+        let item = ThreadItem {
+            id: self.store.new_id("ti")?,
+            thread_id: thread_id.clone(),
+            turn: 1,
+            seq: 1,
+            created_at: now,
+            kind: ThreadItemKind::OperatorMessage {
+                text: cleaned.clone(),
+            },
+        };
+        if let Err(err) = self.store.atomic(|store| {
+            store.save_thread(&thread)?;
+            store.save_thread_item(&item)?;
+            Ok(())
+        }) {
+            live.deny_pending_and_shutdown("storage_error");
+            return Err(err);
+        }
+
+        live.start_turn_state(1, permission_mode);
+        let send_res = live.session.send_turn(SessionTurn {
+            turn: 1,
+            text: cleaned,
+            permission_mode,
+            model_override: thread.model_override.clone(),
+        });
+        self.sessions.insert(thread_id.clone(), live);
+        if let Err(code) = send_res {
+            let dead = self.sessions.remove(&thread_id);
+            self.fail_active_turn(&thread_id, dead, code, None, None);
+            self.emit_created(&thread_id);
+            self.emit_failed(Some(&thread_id), Error::Validation(code), None);
+            return Ok(());
+        }
+
+        self.emit_created(&thread_id);
+        Ok(())
+    }
+
+    fn send_message(&mut self, thread_id: &str, raw_text: &str) -> Result<()> {
+        let cleaned =
+            sanitize_multiline(&self.redactor, raw_text.trim(), MAX_OPERATOR_MESSAGE_CHARS);
+        if cleaned.trim().is_empty() {
+            return Err(Error::Validation("empty_message"));
+        }
+
+        let mut thread = self.store.thread(thread_id)?;
+        if thread.archived {
+            return Err(Error::Validation("thread_archived"));
+        }
+        if thread.status.is_active()
+            || self
+                .sessions
+                .get(thread_id)
+                .is_some_and(|s| s.active_turn.is_some())
+        {
+            return Err(Error::Validation("thread_active"));
+        }
+        if thread.location == ExecutionLocation::Local
+            && self.store.has_active_local_thread(Some(thread_id))?
+        {
+            return Err(Error::Validation("local_turn_active"));
+        }
+        if thread.status == ThreadStatus::BudgetExceeded || thread.budget.exhausted.is_some() {
+            return Err(Error::Validation("thread_budget_exceeded"));
+        }
+        if let Some(dim) = thread.budget.hard_exceeded(&thread.usage) {
+            thread.budget.exhausted = Some(dim);
+            thread.status = ThreadStatus::BudgetExceeded;
+            thread.updated_at = self.store.now()?;
+            self.store.save_thread(&thread)?;
+            self.emit_changed(thread_id);
+            return Err(Error::Validation("thread_budget_exceeded"));
+        }
+
+        let (profile, policy) =
+            self.validate_runnable_profile(&thread.profile_id, thread.model_override.as_deref())?;
+
+        // Reuse existing live session only if profile, policy, model override AND permission mode match.
+        let needs_new_session = match self.sessions.get(thread_id) {
+            Some(live) => {
+                live.profile != profile
+                    || live.policy != policy
+                    || live.model_override != thread.model_override
+                    || live.permission_mode != thread.permission_mode
+            }
+            None => true,
+        };
+        if needs_new_session {
+            if let Some(mut old) = self.sessions.remove(thread_id) {
+                old.deny_pending_and_shutdown("session_replaced");
+            }
+            let live = self.open_live_session(
+                thread_id,
+                &profile,
+                &policy,
+                thread.model_override.clone(),
+                thread.permission_mode,
+                thread.location,
+            )?;
+            self.sessions.insert(thread_id.to_owned(), live);
+        }
+
+        let next_turn = thread.active_turn.saturating_add(1);
+        let now = self.store.now()?;
+        if thread.title_is_default || thread.title.trim().is_empty() {
+            let derived = derive_title_from_message(&cleaned);
+            if !derived.is_empty() {
+                thread.title = derived;
+                thread.title_is_default = false;
+            }
+        }
+        thread.active_turn = next_turn;
+        thread.usage.turns = thread.usage.turns.saturating_add(1);
+        thread.status = ThreadStatus::Running;
+        thread.updated_at = now.clone();
+        thread.last_turn_at = Some(now.clone());
+
+        let seq = self.store.next_thread_seq(thread_id)?;
+        let item = ThreadItem {
+            id: self.store.new_id("ti")?,
+            thread_id: thread_id.to_owned(),
+            turn: next_turn,
+            seq,
+            created_at: now,
+            kind: ThreadItemKind::OperatorMessage {
+                text: cleaned.clone(),
+            },
+        };
+        self.store.atomic(|store| {
+            store.save_thread(&thread)?;
+            store.save_thread_item(&item)?;
+            Ok(())
+        })?;
+
+        let send_res = {
+            let live = self
+                .sessions
+                .get_mut(thread_id)
+                .ok_or(Error::Validation("invalid_state"))?;
+            live.start_turn_state(next_turn, thread.permission_mode);
+            live.session.send_turn(SessionTurn {
+                turn: next_turn,
+                text: cleaned,
+                permission_mode: thread.permission_mode,
+                model_override: thread.model_override.clone(),
+            })
+        };
+
+        if let Err(code) = send_res {
+            let dead = self.sessions.remove(thread_id);
+            self.fail_active_turn(thread_id, dead, code, None, None);
+            return Err(Error::Validation(code));
+        }
+
+        self.emit_changed(thread_id);
+        Ok(())
+    }
+
+    fn stop_turn(&mut self, thread_id: &str) -> Result<()> {
+        let Some(live) = self.sessions.get_mut(thread_id) else {
+            let thread = self.store.thread(thread_id)?;
+            if thread.status.is_active() {
+                self.reconcile_interrupted(thread_id, None, None);
+                return Ok(());
+            }
+            return Err(Error::Validation("invalid_state"));
+        };
+        if live.active_turn.is_none() {
+            return Err(Error::Validation("invalid_state"));
+        }
+        let interrupt_result = live.session.interrupt();
+        if interrupt_result.is_ok() {
+            live.interrupt_requested = Some(Instant::now());
+            Ok(())
+        } else {
+            // Client cannot confirm interruption: deny pending approvals, close session & reconcile.
+            let mut removed = self.sessions.remove(thread_id);
+            if let Some(ref mut dead) = removed {
+                dead.deny_pending_and_shutdown("interrupted");
+            }
+            self.reconcile_interrupted(thread_id, removed, None);
+            Ok(())
+        }
+    }
+
+    fn resolve_approval(
+        &mut self,
+        thread_id: &str,
+        request_id: &str,
+        approved: bool,
+    ) -> Result<()> {
+        let Some(live) = self.sessions.get_mut(thread_id) else {
+            return Err(Error::Validation("approval_stale"));
+        };
+        let Some(active_turn) = live.active_turn else {
+            return Err(Error::Validation("approval_stale"));
+        };
+        let Some(pending) = live.pending_approvals.remove(request_id) else {
+            return Err(Error::Validation("approval_stale"));
+        };
+        if pending.turn != active_turn {
+            return Err(Error::Validation("approval_stale"));
+        }
+
+        let now = self.store.now()?;
+        let mut item: ThreadItem = self
+            .store
+            .get(crate::store::THREAD_ITEM, &pending.item_id)?;
+        if let ThreadItemKind::Approval {
+            status, decided_at, ..
+        } = &mut item.kind
+        {
+            if *status != ThreadApprovalStatus::Pending {
+                return Err(Error::Validation("approval_decided"));
+            }
+            *status = if approved {
+                ThreadApprovalStatus::Approved
+            } else {
+                ThreadApprovalStatus::Denied
+            };
+            *decided_at = Some(now.clone());
+        } else {
+            return Err(Error::Validation("invalid_state"));
+        }
+
+        let mut thread = self.store.thread(thread_id)?;
+        let still_waiting = !live.pending_approvals.is_empty();
+        if !still_waiting {
+            if thread.status == ThreadStatus::AwaitingApproval {
+                thread.status = ThreadStatus::Running;
+            }
+            live.resume_active_timer();
+        }
+        thread.updated_at = now;
+        self.store.atomic(|store| {
+            store.save_thread_item(&item)?;
+            store.save_thread(&thread)?;
+            Ok(())
+        })?;
+
+        let reply = ApprovalReply {
+            request_id: request_id.to_owned(),
+            turn: pending.turn,
+            approved,
+            reason: (!approved).then_some("operator_denied"),
+        };
+        if let Err(code) = live.session.respond_approval(reply) {
+            let mut dead = self.sessions.remove(thread_id);
+            if let Some(ref mut s) = dead {
+                s.deny_pending_and_shutdown(code);
+            }
+            self.fail_active_turn(thread_id, dead, code, None, None);
+            return Err(Error::Validation(code));
+        }
+
+        self.emit_changed(thread_id);
+        Ok(())
+    }
+
+    fn archive_thread(&mut self, thread_id: &str) -> Result<()> {
+        if self
+            .sessions
+            .get(thread_id)
+            .is_some_and(|s| s.active_turn.is_some())
+        {
+            return Err(Error::Validation("thread_active"));
+        }
+        self.store.archive_thread(thread_id)?;
+        if let Some(mut live) = self.sessions.remove(thread_id) {
+            live.deny_pending_and_shutdown("archived");
+        }
+        self.emit_archived(thread_id);
+        Ok(())
+    }
+
+    fn handle_event(&mut self, thread_id: &str, epoch: u64, event: SessionEvent) {
+        let Some(live_epoch) = self.sessions.get(thread_id).map(|s| s.epoch) else {
+            return;
+        };
+        if live_epoch != epoch {
+            return;
+        }
+        match event {
+            SessionEvent::Started { session_ref } => {
+                if let Ok(mut thread) = self.store.thread(thread_id) {
+                    thread.session = session_ref;
+                    if let Ok(now) = self.store.now() {
+                        thread.updated_at = now;
+                    }
+                    let _ = self.store.save_thread(&thread);
+                    self.emit_changed(thread_id);
+                }
+            }
+            SessionEvent::TextDelta { turn, text } => {
+                self.append_streaming_item(thread_id, turn, &text, false);
+            }
+            SessionEvent::ReasoningDelta { turn, text } => {
+                self.append_streaming_item(thread_id, turn, &text, true);
+            }
+            SessionEvent::ToolStarted {
+                turn,
+                call_id,
+                name,
+                summary,
+                input,
+            } => {
+                self.handle_tool_started(thread_id, turn, &call_id, &name, &summary, &input);
+            }
+            SessionEvent::ToolUpdated {
+                turn,
+                call_id,
+                output,
+                state,
+            } => {
+                self.handle_tool_updated(thread_id, turn, &call_id, output.as_deref(), state);
+            }
+            SessionEvent::FileChanged {
+                turn,
+                path,
+                kind,
+                diff,
+            } => {
+                self.handle_file_changed(thread_id, turn, &path, kind, diff.as_deref());
+            }
+            SessionEvent::ApprovalRequested {
+                turn,
+                request_id,
+                action,
+                description,
+            } => {
+                self.handle_approval_requested(thread_id, turn, request_id, action, &description);
+            }
+            SessionEvent::UsageUpdated { turn, usage } => {
+                self.handle_usage_updated(thread_id, turn, usage);
+            }
+            SessionEvent::TurnCompleted { turn, usage } => {
+                self.finish_turn(thread_id, turn, usage, false);
+            }
+            SessionEvent::TurnInterrupted { turn, usage } => {
+                self.finish_turn(thread_id, turn, usage, true);
+            }
+            SessionEvent::TurnFailed {
+                turn,
+                code,
+                detail,
+                usage,
+            } => {
+                if self
+                    .sessions
+                    .get(thread_id)
+                    .is_some_and(|s| s.active_turn == Some(turn))
+                {
+                    self.fail_active_turn(thread_id, None, code, detail.as_deref(), usage);
+                }
+            }
+            SessionEvent::SessionClosed { reason } => {
+                let removed = self.sessions.remove(thread_id);
+                let was_active = removed.as_ref().is_some_and(|s| s.active_turn.is_some());
+                if was_active {
+                    if let Some(code) = reason {
+                        self.fail_active_turn(thread_id, removed, code, None, None);
+                    } else {
+                        self.reconcile_interrupted(thread_id, removed, None);
+                    }
+                }
+            }
+        }
+    }
+
+    fn append_streaming_item(&mut self, thread_id: &str, turn: u32, delta: &str, reasoning: bool) {
+        let Some(live) = self.sessions.get_mut(thread_id) else {
+            return;
+        };
+        if live.active_turn != Some(turn) {
+            return;
+        }
+        let existing_id = if reasoning {
+            live.streaming_reasoning_id.clone()
+        } else {
+            live.streaming_message_id.clone()
+        };
+        if let Some(item_id) = existing_id
+            && let Ok(mut item) = self
+                .store
+                .get::<ThreadItem>(crate::store::THREAD_ITEM, &item_id)
+        {
+            match &mut item.kind {
+                ThreadItemKind::AgentMessage { text, streaming } if !reasoning => {
+                    live.message_redactor
+                        .push(&self.redactor, text, delta, MAX_MESSAGE_CHARS);
+                    *streaming = true;
+                }
+                ThreadItemKind::Reasoning { summary, streaming } if reasoning => {
+                    live.reasoning_redactor.push(
+                        &self.redactor,
+                        summary,
+                        delta,
+                        MAX_REASONING_CHARS,
+                    );
+                    *streaming = true;
+                }
+                _ => {}
+            }
+            let _ = self.store.save_thread_item(&item);
+            self.emit_changed(thread_id);
+            return;
+        }
+
+        let cap = if reasoning {
+            MAX_REASONING_CHARS
+        } else {
+            MAX_MESSAGE_CHARS
+        };
+        let mut fresh_redactor = StreamRedactor::default();
+        let mut initial = String::new();
+        fresh_redactor.push(&self.redactor, &mut initial, delta, cap);
+        if initial.is_empty() {
+            return;
+        }
+        let Ok(seq) = self.store.next_thread_seq(thread_id) else {
+            return;
+        };
+        let Ok(id) = self.store.new_id("ti") else {
+            return;
+        };
+        let Ok(now) = self.store.now() else {
+            return;
+        };
+        let kind = if reasoning {
+            ThreadItemKind::Reasoning {
+                summary: initial,
+                streaming: true,
+            }
+        } else {
+            ThreadItemKind::AgentMessage {
+                text: initial,
+                streaming: true,
+            }
+        };
+        let item = ThreadItem {
+            id: id.clone(),
+            thread_id: thread_id.to_owned(),
+            turn,
+            seq,
+            created_at: now,
+            kind,
+        };
+        if self.store.save_thread_item(&item).is_ok() {
+            if let Some(live) = self.sessions.get_mut(thread_id) {
+                if reasoning {
+                    live.streaming_reasoning_id = Some(id);
+                    live.reasoning_redactor = fresh_redactor;
+                } else {
+                    live.streaming_message_id = Some(id);
+                    live.message_redactor = fresh_redactor;
+                }
+            }
+            self.emit_changed(thread_id);
+        }
+    }
+
+    fn handle_tool_started(
+        &mut self,
+        thread_id: &str,
+        turn: u32,
+        call_id: &str,
+        name: &str,
+        summary: &str,
+        input: &str,
+    ) {
+        let Some(live) = self.sessions.get_mut(thread_id) else {
+            return;
+        };
+        if live.active_turn != Some(turn) {
+            return;
+        }
+        let prev_msg = live.streaming_message_id.take();
+        let prev_reason = live.streaming_reasoning_id.take();
+        live.message_redactor = StreamRedactor::default();
+        live.reasoning_redactor = StreamRedactor::default();
+        self.close_streaming_item(prev_msg.as_deref());
+        self.close_streaming_item(prev_reason.as_deref());
+
+        let Ok(seq) = self.store.next_thread_seq(thread_id) else {
+            return;
+        };
+        let Ok(id) = self.store.new_id("ti") else {
+            return;
+        };
+        let Ok(now) = self.store.now() else {
+            return;
+        };
+        let item = ThreadItem {
+            id: id.clone(),
+            thread_id: thread_id.to_owned(),
+            turn,
+            seq,
+            created_at: now,
+            kind: ThreadItemKind::ToolCall {
+                call_id: sanitize_line(&self.redactor, call_id, MAX_NAME_CHARS),
+                name: sanitize_line(&self.redactor, name, MAX_NAME_CHARS),
+                summary: sanitize_line(&self.redactor, summary, MAX_SUMMARY_CHARS),
+                input: sanitize_multiline(&self.redactor, input, MAX_TOOL_IO_CHARS),
+                output: None,
+                state: ToolItemState::Running,
+            },
+        };
+        if self.store.save_thread_item(&item).is_ok() {
+            if let Some(live) = self.sessions.get_mut(thread_id) {
+                live.tool_items.insert(call_id.to_owned(), id);
+            }
+            self.emit_changed(thread_id);
+        }
+    }
+
+    fn handle_tool_updated(
+        &mut self,
+        thread_id: &str,
+        turn: u32,
+        call_id: &str,
+        output: Option<&str>,
+        state: ToolItemState,
+    ) {
+        let item_id = {
+            let Some(live) = self.sessions.get(thread_id) else {
+                return;
+            };
+            if live.active_turn != Some(turn) {
+                return;
+            }
+            live.tool_items.get(call_id).cloned()
+        };
+        let Some(item_id) = item_id else {
+            return;
+        };
+        if let Ok(mut item) = self
+            .store
+            .get::<ThreadItem>(crate::store::THREAD_ITEM, &item_id)
+        {
+            if let ThreadItemKind::ToolCall {
+                output: slot,
+                state: st,
+                ..
+            } = &mut item.kind
+            {
+                if let Some(text) = output {
+                    let clean = sanitize_multiline(&self.redactor, text, MAX_TOOL_IO_CHARS);
+                    *slot = (!clean.is_empty()).then_some(clean);
+                }
+                *st = state;
+            }
+            let _ = self.store.save_thread_item(&item);
+            self.emit_changed(thread_id);
+        }
+    }
+
+    fn handle_file_changed(
+        &mut self,
+        thread_id: &str,
+        turn: u32,
+        path: &str,
+        kind: FileChangeKind,
+        diff: Option<&str>,
+    ) {
+        if !self
+            .sessions
+            .get(thread_id)
+            .is_some_and(|s| s.active_turn == Some(turn))
+        {
+            return;
+        }
+        let Ok(seq) = self.store.next_thread_seq(thread_id) else {
+            return;
+        };
+        let Ok(id) = self.store.new_id("ti") else {
+            return;
+        };
+        let Ok(now) = self.store.now() else {
+            return;
+        };
+        let item = ThreadItem {
+            id,
+            thread_id: thread_id.to_owned(),
+            turn,
+            seq,
+            created_at: now,
+            kind: ThreadItemKind::FileChange {
+                path: sanitize_line(&self.redactor, path, MAX_SUMMARY_CHARS),
+                kind,
+                diff: diff
+                    .map(|d| sanitize_multiline(&self.redactor, d, MAX_DIFF_CHARS))
+                    .filter(|d| !d.is_empty()),
+            },
+        };
+        if self.store.save_thread_item(&item).is_ok() {
+            self.emit_changed(thread_id);
+        }
+    }
+
+    fn handle_approval_requested(
+        &mut self,
+        thread_id: &str,
+        turn: u32,
+        request_id: String,
+        action: ThreadApprovalAction,
+        description: &str,
+    ) {
+        let decision = {
+            let Some(live) = self.sessions.get_mut(thread_id) else {
+                return;
+            };
+            if live.active_turn != Some(turn) {
+                return;
+            }
+            // Reject empty or replayed request IDs within the same turn (even after resolution).
+            if request_id.trim().is_empty() || !live.seen_request_ids.insert(request_id.clone()) {
+                let _ = live.session.respond_approval(ApprovalReply {
+                    request_id,
+                    turn,
+                    approved: false,
+                    reason: Some("approval_stale"),
+                });
+                return;
+            }
+            evaluate_effect(
+                &action,
+                &live.profile,
+                &live.policy,
+                live.permission_mode,
+                &self.root,
+            )
+        };
+
+        let safe_action = sanitize_action(&self.redactor, &action);
+        let safe_desc = sanitize_multiline(&self.redactor, description, MAX_SUMMARY_CHARS * 4);
+        let Ok(now) = self.store.now() else {
+            return;
+        };
+        let Ok(seq) = self.store.next_thread_seq(thread_id) else {
+            return;
+        };
+        let Ok(id) = self.store.new_id("ti") else {
+            return;
+        };
+
+        match decision {
+            EffectDecision::PolicyDenied(reason) => {
+                let item = ThreadItem {
+                    id,
+                    thread_id: thread_id.to_owned(),
+                    turn,
+                    seq,
+                    created_at: now.clone(),
+                    kind: ThreadItemKind::Approval {
+                        request_id: request_id.clone(),
+                        turn,
+                        action: safe_action,
+                        description: safe_desc,
+                        status: ThreadApprovalStatus::PolicyDenied,
+                        decided_at: Some(now),
+                        reason: Some(reason.to_owned()),
+                    },
+                };
+                let _ = self.store.save_thread_item(&item);
+                let reply_res = self
+                    .sessions
+                    .get_mut(thread_id)
+                    .map(|live| {
+                        live.session.respond_approval(ApprovalReply {
+                            request_id,
+                            turn,
+                            approved: false,
+                            reason: Some(reason),
+                        })
+                    })
+                    .unwrap_or(Ok(()));
+                if let Err(code) = reply_res {
+                    let mut dead = self.sessions.remove(thread_id);
+                    if let Some(ref mut s) = dead {
+                        s.deny_pending_and_shutdown(code);
+                    }
+                    self.fail_active_turn(thread_id, dead, code, None, None);
+                    return;
+                }
+                self.emit_changed(thread_id);
+            }
+            EffectDecision::Allow => {
+                let reply_res = self
+                    .sessions
+                    .get_mut(thread_id)
+                    .map(|live| {
+                        live.session.respond_approval(ApprovalReply {
+                            request_id,
+                            turn,
+                            approved: true,
+                            reason: None,
+                        })
+                    })
+                    .unwrap_or(Ok(()));
+                if let Err(code) = reply_res {
+                    let mut dead = self.sessions.remove(thread_id);
+                    if let Some(ref mut s) = dead {
+                        s.deny_pending_and_shutdown(code);
+                    }
+                    self.fail_active_turn(thread_id, dead, code, None, None);
+                }
+            }
+            EffectDecision::Ask => {
+                let item = ThreadItem {
+                    id: id.clone(),
+                    thread_id: thread_id.to_owned(),
+                    turn,
+                    seq,
+                    created_at: now.clone(),
+                    kind: ThreadItemKind::Approval {
+                        request_id: request_id.clone(),
+                        turn,
+                        action: safe_action,
+                        description: safe_desc,
+                        status: ThreadApprovalStatus::Pending,
+                        decided_at: None,
+                        reason: None,
+                    },
+                };
+                let saved = self.store.thread(thread_id).and_then(|mut thread| {
+                    thread.status = ThreadStatus::AwaitingApproval;
+                    thread.updated_at = now;
+                    self.store.atomic(|store| {
+                        store.save_thread_item(&item)?;
+                        store.save_thread(&thread)?;
+                        Ok(())
+                    })
+                });
+                if saved.is_ok() {
+                    if let Some(live) = self.sessions.get_mut(thread_id) {
+                        live.pause_active_timer();
+                        live.pending_approvals.insert(
+                            request_id,
+                            PendingApproval {
+                                turn,
+                                item_id: id,
+                                action,
+                            },
+                        );
+                    }
+                    self.emit_changed(thread_id);
+                } else {
+                    // Fail closed: deny to the session so it never hangs waiting on an unsaved prompt.
+                    if let Some(live) = self.sessions.get_mut(thread_id) {
+                        let _ = live.session.respond_approval(ApprovalReply {
+                            request_id,
+                            turn,
+                            approved: false,
+                            reason: Some("storage"),
+                        });
+                    }
+                    let mut dead = self.sessions.remove(thread_id);
+                    if let Some(ref mut s) = dead {
+                        s.deny_pending_and_shutdown("storage");
+                    }
+                    self.fail_active_turn(thread_id, dead, "storage", None, None);
+                }
+            }
+        }
+    }
+
+    fn handle_usage_updated(&mut self, thread_id: &str, turn: u32, delta: ThreadUsage) {
+        let Some(live) = self.sessions.get_mut(thread_id) else {
+            return;
+        };
+        if live.active_turn != Some(turn) {
+            return;
+        }
+        let Ok(mut thread) = self.store.thread(thread_id) else {
+            return;
+        };
+        let clean_delta = ThreadUsage {
+            turns: 0,
+            input_tokens: delta.input_tokens,
+            output_tokens: delta.output_tokens,
+            total_tokens: delta.total_tokens,
+            cost_usd: delta.cost_usd,
+            runtime_seconds: 0, // Runtime is tracked by the supervisor's active timer.
+        };
+        live.turn_usage_recorded.add(&clean_delta);
+        thread.usage.add(&clean_delta);
+        if let Ok(now) = self.store.now() {
+            thread.updated_at = now;
+        }
+        let action = self.evaluate_budget_state(&mut thread);
+        let _ = self.store.save_thread(&thread);
+
+        if let Some(dim) = action {
+            self.enforce_budget_exceeded(thread_id, dim);
+            return;
+        }
+        self.emit_changed(thread_id);
+    }
+
+    /// Evaluates hard limits and warning threshold actions (`Warn`, `PauseForApproval`, `Stop`).
+    /// Returns `Some(dim)` when the active turn must be stopped/paused and held for extension.
+    fn evaluate_budget_state(&self, thread: &mut Thread) -> Option<BudgetDimension> {
+        if let Some(dim) = thread.budget.hard_exceeded(&thread.usage) {
+            return Some(dim);
+        }
+        if !thread.budget.warning_noticed
+            && let Some(dim) = thread.budget.warning_dimension(&thread.usage)
+        {
+            thread.budget.warning_noticed = true;
+            match thread.budget.on_threshold {
+                BudgetAction::Warn => {}
+                BudgetAction::PauseForApproval | BudgetAction::Stop => {
+                    return Some(dim);
+                }
+            }
+        }
+        None
+    }
+
+    fn finish_turn(
+        &mut self,
+        thread_id: &str,
+        turn: u32,
+        usage: Option<ThreadUsage>,
+        interrupted: bool,
+    ) {
+        let state = {
+            let Some(live) = self.sessions.get_mut(thread_id) else {
+                return;
+            };
+            if live.active_turn != Some(turn) {
+                return;
+            }
+            let prev_msg = live.streaming_message_id.take();
+            let prev_reason = live.streaming_reasoning_id.take();
+            live.message_redactor = StreamRedactor::default();
+            live.reasoning_redactor = StreamRedactor::default();
+            let pending = std::mem::take(&mut live.pending_approvals);
+            let tool_ids: Vec<String> = live.tool_items.drain().map(|(_, v)| v).collect();
+            let (total_active_secs, remainder_secs) = live.take_uncharged_secs();
+            let recorded_so_far = std::mem::take(&mut live.turn_usage_recorded);
+            live.active_turn = None;
+            live.interrupt_requested = None;
+            live.idle_since = Some(Instant::now());
+            live.seen_request_ids.clear();
+            (
+                prev_msg,
+                prev_reason,
+                pending,
+                tool_ids,
+                total_active_secs,
+                remainder_secs,
+                recorded_so_far,
+            )
+        };
+        let (
+            prev_msg,
+            prev_reason,
+            pending,
+            tool_ids,
+            total_active_secs,
+            remainder_secs,
+            recorded_so_far,
+        ) = state;
+        self.close_streaming_item(prev_msg.as_deref());
+        self.close_streaming_item(prev_reason.as_deref());
+        self.withdraw_pending_items(pending.values().map(|p| p.item_id.as_str()));
+        self.fail_running_tool_items(tool_ids.iter().map(String::as_str));
+
+        let Ok(mut thread) = self.store.thread(thread_id) else {
+            return;
+        };
+        let (delta_for_thread, summary_usage) =
+            reconcile_turn_usage(usage, &recorded_so_far, total_active_secs, remainder_secs);
+        thread.usage.add(&delta_for_thread);
+
+        let budget_stop = self.evaluate_budget_state(&mut thread);
+        if let Some(dim) = budget_stop {
+            thread.budget.exhausted = Some(dim);
+            thread.status = ThreadStatus::BudgetExceeded;
+        } else if interrupted {
+            thread.status = ThreadStatus::Interrupted;
+        } else {
+            thread.status = ThreadStatus::Idle;
+        }
+
+        let Ok(now) = self.store.now() else {
+            return;
+        };
+        thread.updated_at = now.clone();
+        let summary_item = self.store.next_thread_seq(thread_id).ok().and_then(|seq| {
+            self.store.new_id("ti").ok().map(|id| ThreadItem {
+                id,
+                thread_id: thread_id.to_owned(),
+                turn,
+                seq,
+                created_at: now,
+                kind: ThreadItemKind::TurnSummary {
+                    usage: summary_usage,
+                    interrupted,
+                },
+            })
+        });
+        let _ = self.store.atomic(|store| {
+            store.save_thread(&thread)?;
+            if let Some(item) = &summary_item {
+                store.save_thread_item(item)?;
+            }
+            Ok(())
+        });
+        self.emit_changed(thread_id);
+    }
+
+    fn fail_active_turn(
+        &mut self,
+        thread_id: &str,
+        mut removed: Option<LiveSession>,
+        code: Failure,
+        detail: Option<&str>,
+        usage: Option<ThreadUsage>,
+    ) {
+        let extracted = if let Some(ref mut live) = removed {
+            Some(extract_live_cleanup(live, false))
+        } else {
+            self.sessions
+                .get_mut(thread_id)
+                .map(|live| extract_live_cleanup(live, true))
+        };
+
+        let (turn, total_active_secs, remainder_secs, recorded_so_far) =
+            if let Some((turn, msg, reason, pending, tool_ids, total_secs, rem_secs, rec)) =
+                extracted
+            {
+                self.close_streaming_item(msg.as_deref());
+                self.close_streaming_item(reason.as_deref());
+                self.withdraw_pending_items(pending.values().map(|p| p.item_id.as_str()));
+                self.fail_running_tool_items(tool_ids.iter().map(String::as_str));
+                (turn, total_secs, rem_secs, rec)
+            } else {
+                (0, 0, 0, ThreadUsage::default())
+            };
+
+        let Ok(mut thread) = self.store.thread(thread_id) else {
+            return;
+        };
+        let turn = if turn > 0 { turn } else { thread.active_turn };
+        let (delta_for_thread, _) =
+            reconcile_turn_usage(usage, &recorded_so_far, total_active_secs, remainder_secs);
+        thread.usage.add(&delta_for_thread);
+
+        if let Some(dim) = self.evaluate_budget_state(&mut thread) {
+            thread.budget.exhausted = Some(dim);
+            thread.status = ThreadStatus::BudgetExceeded;
+        } else {
+            thread.status = ThreadStatus::Idle;
+        }
+        let Ok(now) = self.store.now() else {
+            return;
+        };
+        thread.updated_at = now.clone();
+        let safe_detail = detail
+            .map(|d| sanitize_line(&self.redactor, d, MAX_SUMMARY_CHARS))
+            .filter(|d| !d.is_empty());
+        let err_item = self.store.next_thread_seq(thread_id).ok().and_then(|seq| {
+            self.store.new_id("ti").ok().map(|id| ThreadItem {
+                id,
+                thread_id: thread_id.to_owned(),
+                turn,
+                seq,
+                created_at: now,
+                kind: ThreadItemKind::Error {
+                    code: code.to_owned(),
+                    detail: safe_detail,
+                },
+            })
+        });
+        let _ = self.store.atomic(|store| {
+            store.save_thread(&thread)?;
+            if let Some(item) = &err_item {
+                store.save_thread_item(item)?;
+            }
+            Ok(())
+        });
+        self.emit_changed(thread_id);
+    }
+
+    fn enforce_budget_exceeded(&mut self, thread_id: &str, dim: BudgetDimension) {
+        let mut remainder_secs = 0u64;
+        if let Some(mut live) = self.sessions.remove(thread_id) {
+            let (_, rem) = live.take_uncharged_secs();
+            remainder_secs = rem;
+            let _ = live.session.interrupt();
+            live.deny_pending_and_shutdown("budget_exceeded");
+            self.close_streaming_item(live.streaming_message_id.as_deref());
+            self.close_streaming_item(live.streaming_reasoning_id.as_deref());
+            self.withdraw_pending_items(
+                live.pending_approvals.values().map(|p| p.item_id.as_str()),
+            );
+            self.fail_running_tool_items(live.tool_items.values().map(String::as_str));
+        }
+        if let Ok(mut thread) = self.store.thread(thread_id) {
+            thread.usage.runtime_seconds =
+                thread.usage.runtime_seconds.saturating_add(remainder_secs);
+            thread.budget.exhausted = Some(dim);
+            thread.status = ThreadStatus::BudgetExceeded;
+            if let Ok(now) = self.store.now() {
+                thread.updated_at = now;
+            }
+            let _ = self.store.save_thread(&thread);
+        }
+        self.emit_changed(thread_id);
+    }
+
+    fn reconcile_interrupted(
+        &mut self,
+        thread_id: &str,
+        mut removed: Option<LiveSession>,
+        usage: Option<ThreadUsage>,
+    ) {
+        let remainder_secs = removed
+            .as_mut()
+            .map_or(0, |live| live.take_uncharged_secs().1);
+        if let Ok(mut thread) = self.store.thread(thread_id) {
+            if let Some(mut u) = usage {
+                u.turns = 0;
+                u.runtime_seconds = 0;
+                thread.usage.add(&u);
+            }
+            thread.usage.runtime_seconds =
+                thread.usage.runtime_seconds.saturating_add(remainder_secs);
+            let Ok(now) = self.store.now() else {
+                return;
+            };
+            let (mut items, _) = self
+                .store
+                .thread_items_lenient(thread_id)
+                .unwrap_or_default();
+            for item in &mut items {
+                let mut dirty = false;
+                match &mut item.kind {
+                    ThreadItemKind::AgentMessage { streaming, .. }
+                    | ThreadItemKind::Reasoning { streaming, .. }
+                        if *streaming =>
+                    {
+                        *streaming = false;
+                        dirty = true;
+                    }
+                    ThreadItemKind::ToolCall { state, .. } if *state == ToolItemState::Running => {
+                        *state = ToolItemState::Failed;
+                        dirty = true;
+                    }
+                    ThreadItemKind::Approval {
+                        status, decided_at, ..
+                    } if *status == ThreadApprovalStatus::Pending => {
+                        *status = ThreadApprovalStatus::Withdrawn;
+                        *decided_at = Some(now.clone());
+                        dirty = true;
+                    }
+                    _ => {}
+                }
+                if dirty {
+                    let _ = self.store.save_thread_item(item);
+                }
+            }
+            thread.status = ThreadStatus::Interrupted;
+            thread.updated_at = now;
+            let _ = self.store.save_thread(&thread);
+            self.emit_changed(thread_id);
+        }
+    }
+
+    fn close_streaming_item(&self, item_id: Option<&str>) {
+        let Some(id) = item_id else {
+            return;
+        };
+        if let Ok(mut item) = self.store.get::<ThreadItem>(crate::store::THREAD_ITEM, id) {
+            let changed = match &mut item.kind {
+                ThreadItemKind::AgentMessage { streaming, .. }
+                | ThreadItemKind::Reasoning { streaming, .. }
+                    if *streaming =>
+                {
+                    *streaming = false;
+                    true
+                }
+                _ => false,
+            };
+            if changed {
+                let _ = self.store.save_thread_item(&item);
+            }
+        }
+    }
+
+    fn withdraw_pending_items<'a>(&self, ids: impl Iterator<Item = &'a str>) {
+        let Ok(now) = self.store.now() else {
+            return;
+        };
+        for id in ids {
+            if let Ok(mut item) = self.store.get::<ThreadItem>(crate::store::THREAD_ITEM, id)
+                && let ThreadItemKind::Approval {
+                    status, decided_at, ..
+                } = &mut item.kind
+                && *status == ThreadApprovalStatus::Pending
+            {
+                *status = ThreadApprovalStatus::Withdrawn;
+                *decided_at = Some(now.clone());
+                let _ = self.store.save_thread_item(&item);
+            }
+        }
+    }
+
+    fn fail_running_tool_items<'a>(&self, ids: impl Iterator<Item = &'a str>) {
+        for id in ids {
+            if let Ok(mut item) = self.store.get::<ThreadItem>(crate::store::THREAD_ITEM, id)
+                && let ThreadItemKind::ToolCall { state, .. } = &mut item.kind
+                && *state == ToolItemState::Running
+            {
+                *state = ToolItemState::Failed;
+                let _ = self.store.save_thread_item(&item);
+            }
+        }
+    }
+
+    fn tick(&mut self) {
+        let now = Instant::now();
+        let mut timed_out_interrupts = Vec::new();
+        let mut timed_out_idle = Vec::new();
+        let mut budget_runtime_exceeded = Vec::new();
+
+        for (thread_id, live) in &mut self.sessions {
+            if let Some(requested) = live.interrupt_requested
+                && now.duration_since(requested) >= self.interrupt_grace
+            {
+                timed_out_interrupts.push(thread_id.clone());
+                continue;
+            }
+            if live.active_turn.is_none()
+                && let Some(since) = live.idle_since
+                && now.duration_since(since) >= self.idle_timeout
+            {
+                timed_out_idle.push(thread_id.clone());
+                continue;
+            }
+            // Charge elapsed active runtime seconds ONLY while running (paused during approvals).
+            if live.active_turn.is_some() && live.pending_approvals.is_empty() {
+                let elapsed = live.total_active_secs();
+                if elapsed > live.turn_charged_secs {
+                    let delta = elapsed - live.turn_charged_secs;
+                    live.turn_charged_secs = elapsed;
+                    if let Ok(mut thread) = self.store.thread(thread_id) {
+                        thread.usage.runtime_seconds =
+                            thread.usage.runtime_seconds.saturating_add(delta);
+                        let exceeded = if let Some(dim) = thread.budget.hard_exceeded(&thread.usage)
+                        {
+                            Some(dim)
+                        } else if !thread.budget.warning_noticed
+                            && let Some(dim) = thread.budget.warning_dimension(&thread.usage)
+                        {
+                            thread.budget.warning_noticed = true;
+                            match thread.budget.on_threshold {
+                                BudgetAction::Warn => None,
+                                BudgetAction::PauseForApproval | BudgetAction::Stop => Some(dim),
+                            }
+                        } else {
+                            None
+                        };
+                        let _ = self.store.save_thread(&thread);
+                        if let Some(dim) = exceeded {
+                            budget_runtime_exceeded.push((thread_id.clone(), dim));
+                        }
+                    }
+                }
+            }
+        }
+
+        for thread_id in timed_out_interrupts {
+            let mut removed = self.sessions.remove(&thread_id);
+            if let Some(ref mut dead) = removed {
+                dead.deny_pending_and_shutdown("interrupt_timeout");
+            }
+            self.reconcile_interrupted(&thread_id, removed, None);
+        }
+        for thread_id in timed_out_idle {
+            if let Some(mut live) = self.sessions.remove(&thread_id) {
+                live.deny_pending_and_shutdown("idle_timeout");
+            }
+        }
+        for (thread_id, dim) in budget_runtime_exceeded {
+            self.enforce_budget_exceeded(&thread_id, dim);
+        }
+    }
+
+    fn shutdown_all(&mut self) {
+        let sessions: Vec<(String, LiveSession)> = self.sessions.drain().collect();
+        for (_, mut live) in sessions {
+            live.deny_pending_and_shutdown("shutdown");
+        }
+        let _ = self.store.interrupt_threads();
+    }
+}
+
+type LiveCleanup = (
+    u32,
+    Option<String>,
+    Option<String>,
+    HashMap<String, PendingApproval>,
+    Vec<String>,
+    u64,
+    u64,
+    ThreadUsage,
+);
+
+fn extract_live_cleanup(live: &mut LiveSession, keep_idle: bool) -> LiveCleanup {
+    let turn = live.active_turn.take().unwrap_or(0);
+    let prev_msg = live.streaming_message_id.take();
+    let prev_reason = live.streaming_reasoning_id.take();
+    live.message_redactor = StreamRedactor::default();
+    live.reasoning_redactor = StreamRedactor::default();
+    let pending = std::mem::take(&mut live.pending_approvals);
+    let tool_ids: Vec<String> = live.tool_items.drain().map(|(_, v)| v).collect();
+    let (total_secs, rem_secs) = live.take_uncharged_secs();
+    let recorded = std::mem::take(&mut live.turn_usage_recorded);
+    live.interrupt_requested = None;
+    live.seen_request_ids.clear();
+    if keep_idle {
+        live.idle_since = Some(Instant::now());
+    }
+    (
+        turn,
+        prev_msg,
+        prev_reason,
+        pending,
+        tool_ids,
+        total_secs,
+        rem_secs,
+        recorded,
+    )
+}
+
+/// Computes `(delta_to_add_to_thread, total_turn_summary)` without double-counting tokens/cost
+/// already recorded via `UsageUpdated`, and without losing or doubling supervisor-measured runtime.
+fn reconcile_turn_usage(
+    final_report: Option<ThreadUsage>,
+    recorded_so_far: &ThreadUsage,
+    total_active_secs: u64,
+    remainder_secs: u64,
+) -> (ThreadUsage, ThreadUsage) {
+    let reported = final_report.unwrap_or_default();
+    let rep_total_tokens = if reported.total_tokens > 0 {
+        reported.total_tokens
+    } else {
+        reported.input_tokens.saturating_add(reported.output_tokens)
+    };
+
+    // If the client reported a final turn total, charge only the positive delta above what
+    // `UsageUpdated` already recorded for this turn (preventing double-counting).
+    let delta_in = reported
+        .input_tokens
+        .saturating_sub(recorded_so_far.input_tokens);
+    let delta_out = reported
+        .output_tokens
+        .saturating_sub(recorded_so_far.output_tokens);
+    let delta_tokens = rep_total_tokens.saturating_sub(recorded_so_far.total_tokens);
+    let delta_cost = match (
+        reported.cost_usd.filter(|c| c.is_finite() && *c >= 0.0),
+        recorded_so_far.cost_usd,
+    ) {
+        (Some(rep), Some(rec)) => {
+            let diff = rep - rec;
+            (diff > 0.0).then_some(diff)
+        }
+        (Some(rep), None) => Some(rep),
+        (None, _) => None,
+    };
+
+    // Runtime: prefer supervisor's measured active seconds; fall back to client report only if
+    // the supervisor measured 0 (e.g. instant fake turns in tests).
+    let summary_runtime = if total_active_secs > 0 {
+        total_active_secs
+    } else {
+        reported.runtime_seconds
+    };
+    let delta_runtime = if total_active_secs > 0 {
+        remainder_secs
+    } else {
+        reported.runtime_seconds
+    };
+
+    let delta_for_thread = ThreadUsage {
+        turns: 0,
+        input_tokens: delta_in,
+        output_tokens: delta_out,
+        total_tokens: delta_tokens,
+        cost_usd: delta_cost,
+        runtime_seconds: delta_runtime,
+    };
+    let summary_usage = ThreadUsage {
+        turns: 0,
+        input_tokens: recorded_so_far.input_tokens.saturating_add(delta_in),
+        output_tokens: recorded_so_far.output_tokens.saturating_add(delta_out),
+        total_tokens: recorded_so_far.total_tokens.saturating_add(delta_tokens),
+        cost_usd: match (recorded_so_far.cost_usd, delta_cost) {
+            (Some(a), Some(b)) => Some(a + b),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        },
+        runtime_seconds: summary_runtime,
+    };
+    (delta_for_thread, summary_usage)
+}
+
+fn sanitize_action(redactor: &Redactor, action: &ThreadApprovalAction) -> ThreadApprovalAction {
+    match action {
+        ThreadApprovalAction::WriteFile { path } => ThreadApprovalAction::WriteFile {
+            path: sanitize_line(redactor, path, MAX_SUMMARY_CHARS),
+        },
+        ThreadApprovalAction::DeleteFile { path } => ThreadApprovalAction::DeleteFile {
+            path: sanitize_line(redactor, path, MAX_SUMMARY_CHARS),
+        },
+        ThreadApprovalAction::ExecCommand { command } => ThreadApprovalAction::ExecCommand {
+            command: sanitize_line(redactor, command, MAX_SUMMARY_CHARS),
+        },
+        ThreadApprovalAction::NetworkAccess { host } => ThreadApprovalAction::NetworkAccess {
+            host: sanitize_line(redactor, host, MAX_SUMMARY_CHARS),
+        },
+        ThreadApprovalAction::ToolCall { tool, summary } => ThreadApprovalAction::ToolCall {
+            tool: sanitize_line(redactor, tool, MAX_NAME_CHARS),
+            summary: sanitize_line(redactor, summary, MAX_SUMMARY_CHARS),
+        },
+    }
+}
+
+fn derive_title_from_message(message: &str) -> String {
+    let first_line = message
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("");
+    clean_thread_title(first_line)
+        .chars()
+        .take(72)
+        .collect::<String>()
+        .trim()
+        .to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::project::{self, tests::Scratch};
+    use crate::run::fake::{Scripted, ScriptedTurn, wait};
+    use crate::store::tests::agent_input;
+
+    fn setup_project(label: &str, writable: bool) -> (Scratch, project::Workspace, String) {
+        let dir = Scratch::new(label);
+        let ws = project::create(&dir.0, project::tests::plain("Demo")).unwrap();
+        ws.store.set_provider_enabled("claude-code", true).unwrap();
+        ws.store
+            .record_check("claude-code", ProviderStatus::Available, Some("2.1".into()))
+            .unwrap();
+        let mut input = agent_input("Builder", "worker");
+        input.permissions.filesystem.write = writable;
+        input.permissions.filesystem.delete = writable;
+        input.permissions.shell_execute = writable;
+        let profile = ws.store.create_agent(input).unwrap();
+        (dir, ws, profile.id)
+    }
+
+    #[test]
+    fn multi_turn_streaming_tools_files_and_secret_redaction() {
+        let (dir, ws, profile_id) = setup_project("th-stream", true);
+        let fake = Scripted::shared();
+        fake.sessions.push(ScriptedTurn::Reply {
+            deltas: vec![
+                "Hello ".into(),
+                "world! Secret is sk-ant-api03-".into(),
+                "AbCdEfGhIjKlMnOpQrStUv\n-----BEGIN PRIVATE KEY-----\nMIIE".into(),
+                "vQIBADANBgkqhkiG9w0BAQEF\n-----END PRIVATE KEY-----\ndone".into(),
+            ],
+            reasoning: vec!["Checking src/lib.rs".into()],
+            tools: vec![(
+                "call-1".into(),
+                "Read".into(),
+                "src/lib.rs".into(),
+                "path: src/lib.rs".into(),
+                Some("fn main() {}".into()),
+                ToolItemState::Done,
+            )],
+            files: vec![(
+                "src/lib.rs".into(),
+                FileChangeKind::Modified,
+                Some("+let token=supersecret123456".into()),
+            )],
+            usage: ThreadUsage {
+                turns: 0,
+                input_tokens: 100,
+                output_tokens: 50,
+                total_tokens: 150,
+                cost_usd: Some(0.05),
+                runtime_seconds: 2,
+            },
+        });
+
+        let thread = ws
+            .store
+            .create_thread(ThreadCreate {
+                profile_id,
+                title: None,
+                model_override: None,
+                permission_mode: Some(PermissionMode::Ask),
+                location: ExecutionLocation::Worktree,
+                task_id: None,
+            })
+            .unwrap();
+
+        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+        sup.send(ThreadCommand::SendMessage {
+            thread_id: thread.id.clone(),
+            text: "Inspect the crate and update lib.rs".into(),
+        });
+
+        wait("turn 1 completes", || {
+            let th = ws.store.thread(&thread.id).unwrap();
+            th.active_turn == 1 && th.status == ThreadStatus::Idle
+        });
+
+        let th = ws.store.thread(&thread.id).unwrap();
+        assert_eq!(th.title, "Inspect the crate and update lib.rs");
+        assert_eq!(th.usage.turns, 1);
+        assert_eq!(th.usage.total_tokens, 150);
+        assert_eq!(th.usage.cost_usd, Some(0.05));
+
+        let (items, skipped) = ws.store.thread_items_lenient(&thread.id).unwrap();
+        assert_eq!(skipped, 0);
+        assert!(items.iter().any(|i| matches!(
+            &i.kind,
+            ThreadItemKind::AgentMessage { text, streaming: false }
+                if text.contains("Hello world!")
+                    && text.contains("[redacted]")
+                    && !text.contains("AbCdEfGhIjKlMnOpQrStUv")
+                    && !text.contains("vQIBADANBgkqhkiG9w0BAQEF")
+                    && text.contains("done")
+        )));
+        assert!(items.iter().any(|i| matches!(
+            &i.kind,
+            ThreadItemKind::FileChange { diff: Some(d), .. }
+                if d.contains("[redacted]") && !d.contains("supersecret123456")
+        )));
+
+        // Second turn fails -> records sanitized Error item and returns thread to Idle.
+        fake.sessions.push(ScriptedTurn::Fail {
+            code: "client_mismatch",
+            detail: Some("token=secret999999".into()),
+            usage: Some(ThreadUsage {
+                total_tokens: 12,
+                cost_usd: Some(0.01),
+                ..ThreadUsage::default()
+            }),
+        });
+        sup.send(ThreadCommand::SendMessage {
+            thread_id: thread.id.clone(),
+            text: "Follow up".into(),
+        });
+        wait("turn 2 fails and settles", || {
+            let th = ws.store.thread(&thread.id).unwrap();
+            th.active_turn == 2 && th.status == ThreadStatus::Idle
+        });
+        assert_eq!(fake.sessions.opened.load(Ordering::SeqCst), 1);
+        let (items, _) = ws.store.thread_items_lenient(&thread.id).unwrap();
+        assert!(items.iter().any(|i| matches!(
+            &i.kind,
+            ThreadItemKind::Error { code, detail: Some(d) }
+                if code == "client_mismatch" && d.contains("[redacted]") && !d.contains("secret999999")
+        )));
+    }
+
+    #[test]
+    fn start_thread_failure_leaves_no_orphan_thread_and_returns_restore_text() {
+        let (dir, ws, profile_id) = setup_project("th-no-orphan", true);
+        let fake = Scripted::shared();
+        *fake.sessions.open_error.lock().unwrap() = Some("session_unsupported");
+
+        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake).unwrap();
+        sup.send(ThreadCommand::StartThread {
+            input: ThreadCreate {
+                profile_id,
+                title: None,
+                model_override: None,
+                permission_mode: Some(PermissionMode::Ask),
+                location: ExecutionLocation::Worktree,
+                task_id: None,
+            },
+            text: "Keep my prompt!".into(),
+        });
+        let mut restored = None;
+        wait("StartThread failure notice", || {
+            for n in sup.notices() {
+                if let ThreadNotice::Failed {
+                    error: Error::Validation("session_unsupported"),
+                    restore_text,
+                    ..
+                } = n
+                {
+                    restored = restore_text;
+                    return true;
+                }
+            }
+            false
+        });
+        assert_eq!(restored.as_deref(), Some("Keep my prompt!"));
+        assert!(
+            ws.store
+                .recent_threads(10, true)
+                .unwrap()
+                .threads
+                .is_empty(),
+            "failed StartThread must not create an empty orphan thread"
+        );
+    }
+
+    #[test]
+    fn ask_mode_approval_deny_stale_and_policy_denial_without_prompt() {
+        let (dir, ws, profile_id) = setup_project("th-approvals", true);
+        let fake = Scripted::shared();
+
+        // Turn 1: Policy-denied path (.env) must be denied immediately without prompting.
+        fake.sessions.push(ScriptedTurn::RequestApproval {
+            request_id: "req-policy".into(),
+            action: ThreadApprovalAction::WriteFile {
+                path: ".env".into(),
+            },
+            description: "Write .env".into(),
+            after_approve: "should never happen".into(),
+            after_deny: "Policy blocked .env write.".into(),
+            usage: ThreadUsage {
+                total_tokens: 20,
+                cost_usd: None,
+                ..ThreadUsage::default()
+            },
+        });
+        // Turn 2: Allowed path in Ask prompts once and resumes on Approve.
+        fake.sessions.push(ScriptedTurn::RequestApproval {
+            request_id: "req-ok".into(),
+            action: ThreadApprovalAction::WriteFile {
+                path: "src/main.rs".into(),
+            },
+            description: "Update main.rs".into(),
+            after_approve: "Updated src/main.rs.".into(),
+            after_deny: "Denied.".into(),
+            usage: ThreadUsage {
+                total_tokens: 40,
+                cost_usd: Some(0.02),
+                ..ThreadUsage::default()
+            },
+        });
+
+        let thread = ws
+            .store
+            .create_thread(ThreadCreate {
+                profile_id,
+                title: Some("Approvals".into()),
+                model_override: None,
+                permission_mode: Some(PermissionMode::Ask),
+                location: ExecutionLocation::Worktree,
+                task_id: None,
+            })
+            .unwrap();
+        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+
+        sup.send(ThreadCommand::SendMessage {
+            thread_id: thread.id.clone(),
+            text: "Write .env".into(),
+        });
+        wait("turn 1 auto-denied by policy", || {
+            let th = ws.store.thread(&thread.id).unwrap();
+            th.active_turn == 1 && th.status == ThreadStatus::Idle
+        });
+        let (items, _) = ws.store.thread_items_lenient(&thread.id).unwrap();
+        assert!(items.iter().any(|i| matches!(
+            &i.kind,
+            ThreadItemKind::Approval {
+                request_id,
+                status: ThreadApprovalStatus::PolicyDenied,
+                ..
+            } if request_id == "req-policy"
+        )));
+        assert_eq!(ws.store.thread(&thread.id).unwrap().usage.cost_usd, None);
+
+        sup.send(ThreadCommand::SendMessage {
+            thread_id: thread.id.clone(),
+            text: "Edit main.rs".into(),
+        });
+        wait("turn 2 awaits approval", || {
+            ws.store.thread(&thread.id).unwrap().status == ThreadStatus::AwaitingApproval
+        });
+
+        // Stale request id is rejected cleanly.
+        sup.send(ThreadCommand::Approve {
+            thread_id: thread.id.clone(),
+            request_id: "req-wrong".into(),
+        });
+        wait("stale approval rejected", || {
+            sup.notices().any(|n| {
+                matches!(
+                    n,
+                    ThreadNotice::Failed {
+                        error: Error::Validation("approval_stale"),
+                        ..
+                    }
+                )
+            })
+        });
+
+        // Approving the live request completes turn 2.
+        sup.send(ThreadCommand::Approve {
+            thread_id: thread.id.clone(),
+            request_id: "req-ok".into(),
+        });
+        wait("turn 2 finishes after approval", || {
+            ws.store.thread(&thread.id).unwrap().status == ThreadStatus::Idle
+        });
+        let (items, _) = ws.store.thread_items_lenient(&thread.id).unwrap();
+        assert!(items.iter().any(|i| matches!(
+            &i.kind,
+            ThreadItemKind::Approval {
+                request_id,
+                status: ThreadApprovalStatus::Approved,
+                ..
+            } if request_id == "req-ok"
+        )));
+    }
+
+    #[test]
+    fn stop_confirmed_and_unconfirmed_reconciles_thread_and_keeps_it_usable() {
+        let (dir, ws, profile_id) = setup_project("th-stop", true);
+        let fake = Scripted::shared();
+        fake.sessions.hold_turn.store(true, Ordering::SeqCst);
+        fake.sessions.push(ScriptedTurn::Hold {
+            confirm_interrupt: true,
+            initial_delta: Some("Working...".into()),
+        });
+        fake.sessions.push(ScriptedTurn::Hold {
+            confirm_interrupt: false,
+            initial_delta: Some("Unresponsive...".into()),
+        });
+
+        let thread = ws
+            .store
+            .create_thread(ThreadCreate {
+                profile_id,
+                title: Some("Stop test".into()),
+                model_override: None,
+                permission_mode: Some(PermissionMode::Ask),
+                location: ExecutionLocation::Worktree,
+                task_id: None,
+            })
+            .unwrap();
+        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+
+        sup.send(ThreadCommand::SendMessage {
+            thread_id: thread.id.clone(),
+            text: "Start long task".into(),
+        });
+        wait("turn 1 running", || {
+            ws.store.thread(&thread.id).unwrap().status == ThreadStatus::Running
+        });
+        sup.send(ThreadCommand::Stop {
+            thread_id: thread.id.clone(),
+        });
+        wait("turn 1 interrupted", || {
+            ws.store.thread(&thread.id).unwrap().status == ThreadStatus::Interrupted
+        });
+
+        sup.send(ThreadCommand::SendMessage {
+            thread_id: thread.id.clone(),
+            text: "Start unresponsive task".into(),
+        });
+        wait("turn 2 running", || {
+            let th = ws.store.thread(&thread.id).unwrap();
+            th.active_turn == 2 && th.status == ThreadStatus::Running
+        });
+        sup.send(ThreadCommand::Stop {
+            thread_id: thread.id.clone(),
+        });
+        wait("turn 2 force-reconciled", || {
+            ws.store.thread(&thread.id).unwrap().status == ThreadStatus::Interrupted
+        });
+        assert!(fake.sessions.shut_down.load(Ordering::SeqCst) >= 1);
+
+        fake.sessions.hold_turn.store(false, Ordering::SeqCst);
+        sup.send(ThreadCommand::SendMessage {
+            thread_id: thread.id.clone(),
+            text: "Continue".into(),
+        });
+        wait("turn 3 completes", || {
+            let th = ws.store.thread(&thread.id).unwrap();
+            th.active_turn == 3 && th.status == ThreadStatus::Idle
+        });
+    }
+
+    #[test]
+    fn local_turn_limit_idle_timeout_budget_extension_and_shutdown_withdraws_pending() {
+        let (dir, ws, profile_id) = setup_project("th-limits", true);
+        let mut budget = ws.store.budget().unwrap();
+        budget.max_agent_runs = 1;
+        ws.store.save_budget(&budget).unwrap();
+
+        let fake = Scripted::shared();
+        fake.sessions.hold_turn.store(true, Ordering::SeqCst);
+        fake.sessions.push(ScriptedTurn::Hold {
+            confirm_interrupt: true,
+            initial_delta: None,
+        });
+
+        let th_a = ws
+            .store
+            .create_thread(ThreadCreate {
+                profile_id: profile_id.clone(),
+                title: Some("Local A".into()),
+                model_override: None,
+                permission_mode: Some(PermissionMode::Ask),
+                location: ExecutionLocation::Local,
+                task_id: None,
+            })
+            .unwrap();
+        let th_b = ws
+            .store
+            .create_thread(ThreadCreate {
+                profile_id,
+                title: Some("Local B".into()),
+                model_override: None,
+                permission_mode: Some(PermissionMode::Ask),
+                location: ExecutionLocation::Local,
+                task_id: None,
+            })
+            .unwrap();
+
+        let sup = ThreadSupervisor::spawn_with_timeouts(
+            &project::db_path(&dir.0),
+            &dir.0,
+            fake.clone(),
+            Duration::from_millis(150),
+            Duration::from_millis(200),
+        )
+        .unwrap();
+
+        sup.send(ThreadCommand::SendMessage {
+            thread_id: th_a.id.clone(),
+            text: "Work locally".into(),
+        });
+        wait("Local A active", || {
+            ws.store.thread(&th_a.id).unwrap().status == ThreadStatus::Running
+        });
+        sup.send(ThreadCommand::SendMessage {
+            thread_id: th_b.id.clone(),
+            text: "Second local".into(),
+        });
+        wait("Local B refused", || {
+            sup.notices().any(|n| {
+                matches!(
+                    n,
+                    ThreadNotice::Failed {
+                        error: Error::Validation("local_turn_active"),
+                        ..
+                    }
+                )
+            })
+        });
+
+        fake.sessions.hold_turn.store(false, Ordering::SeqCst);
+        wait("Local A hits turn budget", || {
+            ws.store.thread(&th_a.id).unwrap().status == ThreadStatus::BudgetExceeded
+        });
+        wait("idle session shut down", || {
+            fake.sessions.shut_down.load(Ordering::SeqCst) >= 1
+        });
+
+        sup.send(ThreadCommand::ExtendBudget {
+            thread_id: th_a.id.clone(),
+            dimension: BudgetDimension::Turns,
+            delta: 5,
+        });
+        wait("Local A budget extended", || {
+            ws.store.thread(&th_a.id).unwrap().status == ThreadStatus::Idle
+        });
+
+        fake.sessions.push(ScriptedTurn::RequestApproval {
+            request_id: "req-shutdown".into(),
+            action: ThreadApprovalAction::WriteFile {
+                path: "README.md".into(),
+            },
+            description: "Edit README".into(),
+            after_approve: "done".into(),
+            after_deny: "denied".into(),
+            usage: ThreadUsage::default(),
+        });
+        sup.send(ThreadCommand::SendMessage {
+            thread_id: th_a.id.clone(),
+            text: "Ask before shutdown".into(),
+        });
+        wait("Local A awaits approval", || {
+            ws.store.thread(&th_a.id).unwrap().status == ThreadStatus::AwaitingApproval
+        });
+
+        drop(sup);
+        assert_eq!(
+            ws.store.thread(&th_a.id).unwrap().status,
+            ThreadStatus::Interrupted
+        );
+        let replies = fake.sessions.replies.lock().unwrap();
+        assert!(
+            replies
+                .iter()
+                .any(|r| r.request_id == "req-shutdown" && !r.approved)
+        );
+    }
+
+    #[test]
+    fn reconcile_turn_usage_never_double_counts_or_drops_runtime() {
+        let recorded = ThreadUsage {
+            turns: 0,
+            input_tokens: 100,
+            output_tokens: 50,
+            total_tokens: 150,
+            cost_usd: Some(0.05),
+            runtime_seconds: 0,
+        };
+        // Client sends cumulative turn totals on TurnCompleted; supervisor already charged 4 of 5s.
+        let final_rep = ThreadUsage {
+            turns: 0,
+            input_tokens: 120,
+            output_tokens: 80,
+            total_tokens: 200,
+            cost_usd: Some(0.07),
+            runtime_seconds: 5,
+        };
+        let (delta, summary) = reconcile_turn_usage(Some(final_rep), &recorded, 5, 1);
+        assert_eq!(delta.total_tokens, 50);
+        assert!((delta.cost_usd.unwrap() - 0.02).abs() < 1e-9);
+        assert_eq!(delta.runtime_seconds, 1);
+        assert_eq!(summary.total_tokens, 200);
+        assert!((summary.cost_usd.unwrap() - 0.07).abs() < 1e-9);
+        assert_eq!(summary.runtime_seconds, 5);
+    }
+
+    #[test]
+    fn start_thread_rename_controls_permission_change_and_archive_via_supervisor() {
+        let (dir, ws, profile_id) = setup_project("th-sup-cmds", true);
+        let fake = Scripted::shared();
+        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+
+        sup.send(ThreadCommand::StartThread {
+            input: ThreadCreate {
+                profile_id,
+                title: None,
+                model_override: None,
+                permission_mode: Some(PermissionMode::Ask),
+                location: ExecutionLocation::Worktree,
+                task_id: None,
+            },
+            text: "First turn".into(),
+        });
+
+        let mut created_id = None;
+        wait("thread created and completed", || {
+            for notice in sup.notices() {
+                if let ThreadNotice::Created(id) = notice {
+                    created_id = Some(id);
+                }
+            }
+            created_id
+                .as_deref()
+                .and_then(|id| ws.store.thread(id).ok())
+                .is_some_and(|th| th.active_turn == 1 && th.status == ThreadStatus::Idle)
+        });
+        let tid = created_id.unwrap();
+        assert_eq!(fake.sessions.opened.load(Ordering::SeqCst), 1);
+
+        // Rename through supervisor.
+        sup.send(ThreadCommand::Rename {
+            thread_id: tid.clone(),
+            title: "Renamed via worker".into(),
+        });
+        wait("thread renamed", || {
+            ws.store.thread(&tid).unwrap().title == "Renamed via worker"
+        });
+
+        // Switch permission mode between turns -> next turn must open a fresh session.
+        sup.send(ThreadCommand::UpdateControls {
+            thread_id: tid.clone(),
+            model_override: None,
+            permission_mode: PermissionMode::Auto,
+        });
+        wait("permission updated", || {
+            ws.store.thread(&tid).unwrap().permission_mode == PermissionMode::Auto
+        });
+
+        sup.send(ThreadCommand::SendMessage {
+            thread_id: tid.clone(),
+            text: "Second turn under Auto".into(),
+        });
+        wait("second turn completes on fresh session", || {
+            let th = ws.store.thread(&tid).unwrap();
+            th.active_turn == 2 && th.status == ThreadStatus::Idle
+        });
+        assert_eq!(fake.sessions.opened.load(Ordering::SeqCst), 2);
+
+        // Archive through supervisor emits Archived notice.
+        let mut archived_seen = false;
+        sup.send(ThreadCommand::Archive {
+            thread_id: tid.clone(),
+        });
+        wait("archived notice delivered", || {
+            for notice in sup.notices() {
+                if matches!(notice, ThreadNotice::Archived(ref id) if id == &tid) {
+                    archived_seen = true;
+                }
+            }
+            archived_seen && ws.store.thread(&tid).unwrap().archived
+        });
+    }
+
+    #[test]
+    fn session_closed_mid_turn_cleans_up_streaming_tools_and_pending_approvals() {
+        let (dir, ws, profile_id) = setup_project("th-crash-clean", true);
+        let fake = Scripted::shared();
+        fake.sessions.push(ScriptedTurn::CrashMidTurn {
+            delta: "Partial answer".into(),
+            request_id: "req-crash".into(),
+            action: ThreadApprovalAction::WriteFile {
+                path: "src/lib.rs".into(),
+            },
+        });
+        let thread = ws
+            .store
+            .create_thread(ThreadCreate {
+                profile_id,
+                title: Some("Crash test".into()),
+                model_override: None,
+                permission_mode: Some(PermissionMode::Ask),
+                location: ExecutionLocation::Worktree,
+                task_id: None,
+            })
+            .unwrap();
+        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake).unwrap();
+        sup.send(ThreadCommand::SendMessage {
+            thread_id: thread.id.clone(),
+            text: "Trigger crash".into(),
+        });
+        wait("thread settles to Idle with error item", || {
+            let th = ws.store.thread(&thread.id).unwrap();
+            let (items, _) = ws.store.thread_items_lenient(&thread.id).unwrap();
+            th.status == ThreadStatus::Idle
+                && items
+                    .iter()
+                    .any(|it| matches!(it.kind, ThreadItemKind::Error { .. }))
+        });
+        let (items, _) = ws.store.thread_items_lenient(&thread.id).unwrap();
+        assert!(items.iter().any(|it| matches!(
+            &it.kind,
+            ThreadItemKind::AgentMessage {
+                streaming: false,
+                ..
+            }
+        )));
+        assert!(items.iter().any(|it| matches!(
+            &it.kind,
+            ThreadItemKind::ToolCall {
+                state: ToolItemState::Failed,
+                ..
+            }
+        )));
+        assert!(items.iter().any(|it| matches!(
+            &it.kind,
+            ThreadItemKind::Approval {
+                request_id,
+                status: ThreadApprovalStatus::Withdrawn,
+                ..
+            } if request_id == "req-crash"
+        )));
+    }
+
+    #[test]
+    fn pause_for_approval_budget_warning_blocks_thread_on_warning_dimension() {
+        let (dir, ws, profile_id) = setup_project("th-pause-warn", true);
+        let mut budget = ws.store.budget().unwrap();
+        budget.max_agent_runs = 10;
+        budget.max_total_tokens = 1_000;
+        budget.warning_threshold_percent = 50;
+        budget.on_threshold = BudgetAction::PauseForApproval;
+        ws.store.save_budget(&budget).unwrap();
+
+        let fake = Scripted::shared();
+        fake.sessions.push(ScriptedTurn::Reply {
+            deltas: vec!["Halfway".into()],
+            reasoning: vec![],
+            tools: vec![],
+            files: vec![],
+            usage: ThreadUsage {
+                turns: 0,
+                input_tokens: 300,
+                output_tokens: 300,
+                total_tokens: 600,
+                cost_usd: Some(0.01),
+                runtime_seconds: 1,
+            },
+        });
+        let thread = ws
+            .store
+            .create_thread(ThreadCreate {
+                profile_id,
+                title: Some("Budget warn".into()),
+                model_override: None,
+                permission_mode: Some(PermissionMode::Ask),
+                location: ExecutionLocation::Worktree,
+                task_id: None,
+            })
+            .unwrap();
+        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake).unwrap();
+        sup.send(ThreadCommand::SendMessage {
+            thread_id: thread.id.clone(),
+            text: "Use 600 tokens".into(),
+        });
+        wait("thread pauses at warning threshold", || {
+            ws.store.thread(&thread.id).unwrap().status == ThreadStatus::BudgetExceeded
+        });
+        let updated = ws.store.thread(&thread.id).unwrap();
+        assert_eq!(updated.budget.exhausted, Some(BudgetDimension::Tokens));
+        assert!(updated.budget.warning_noticed);
+
+        // A follow-up message must be refused with `thread_budget_exceeded` even though hard
+        // limit (1000 tokens) was not yet reached — operator must explicitly extend the limit.
+        sup.send(ThreadCommand::SendMessage {
+            thread_id: thread.id.clone(),
+            text: "Try to bypass warning pause".into(),
+        });
+        wait("follow-up refused with thread_budget_exceeded", || {
+            sup.notices().any(|n| {
+                matches!(
+                    n,
+                    ThreadNotice::Failed {
+                        error: Error::Validation("thread_budget_exceeded"),
+                        ..
+                    }
+                )
+            })
+        });
+        assert_eq!(
+            ws.store.thread(&thread.id).unwrap().status,
+            ThreadStatus::BudgetExceeded
+        );
+    }
+}

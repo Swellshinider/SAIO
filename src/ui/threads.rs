@@ -1,0 +1,3353 @@
+//! Threads & Chat: unified New Thread launcher (interactive chat OR quick workflow launch)
+//! and multi-turn conversation stream with inline approvals, collapsible reasoning/tool/diff
+//! rows, budget progress bars, and a collapsible right-hand Inspector.
+//!
+//! All agent and tool text is rendered strictly as sanitized plain text (never Markdown, HTML,
+//! or clickable links) per ADR-0015 and ADR-0016.
+
+use std::collections::HashMap;
+use std::path::Path;
+
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_kit::component::progress::Progress;
+use gpui_kit::component::resizable::{h_resizable, resizable_panel};
+use gpui_kit::component::scroll::ScrollableElement;
+use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::{Disableable, Icon, ResizableState, Sizable, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
+
+use super::{error_text, runs};
+use crate::app::{INSPECTOR_RANGE, Mode, ProjectEntry, SaioApp, SettingsTab, Tab};
+use crate::i18n::Locale;
+use crate::model::{Priority, Task, *};
+use crate::providers;
+use crate::run::Runner;
+use crate::run::thread::ThreadCommand;
+use crate::theme::{self, Tone};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ComposerMode {
+    #[default]
+    Chat,
+    Workflow,
+}
+
+pub struct State {
+    /// `None` renders the centered New Thread launcher; `Some(id)` opens that thread's stream.
+    selected: Option<String>,
+    composer_mode: ComposerMode,
+    /// Draft text in the New Thread / Workflow launcher composer.
+    prompt: String,
+    selected_profile: Option<String>,
+    model_override: Option<String>,
+    permission_mode: Option<PermissionMode>,
+    location: ExecutionLocation,
+    /// `None` creates a new task from `prompt`; `Some(id)` runs an existing task (Workflow mode).
+    selected_task: Option<String>,
+    selected_flow: Option<String>,
+    /// Per-thread draft text in the active thread's bottom reply dock.
+    reply_drafts: HashMap<String, String>,
+    /// Prevents duplicate `StartThread` dispatches while the worker is opening the session.
+    pending_start: bool,
+    /// Inline title editing state for the active thread header.
+    editing_title: bool,
+    title_draft: String,
+    confirm_archive: bool,
+    /// Dismissible error key from the thread supervisor.
+    problem: Option<String>,
+    /// Collapsible disclosure state for reasoning, tool calls, and diffs.
+    folds: HashMap<String, bool>,
+    /// Cached store snapshots (reloaded on `stale`, never queried per frame).
+    stale: bool,
+    cached_agents: Option<Vec<AgentProfile>>,
+    cached_providers: Option<Vec<Provider>>,
+    cached_tasks: Option<Vec<Task>>,
+    cached_flows: Option<(Vec<WorkflowDefinition>, usize)>,
+    cached_thread: Option<(Thread, Vec<ThreadItem>, usize)>,
+    /// Lazy GPUI entities & subscriptions.
+    prompt_input: Option<(Entity<TextareaState>, Subscription)>,
+    reply_input: Option<(Entity<TextareaState>, Subscription)>,
+    title_input: Option<(Entity<InputState>, Subscription)>,
+    split: Option<Entity<ResizableState>>,
+    scroll: ScrollHandle,
+    last_item_count: usize,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            selected: None,
+            composer_mode: ComposerMode::Chat,
+            prompt: String::new(),
+            selected_profile: None,
+            model_override: None,
+            permission_mode: None,
+            location: ExecutionLocation::Worktree,
+            selected_task: None,
+            selected_flow: None,
+            reply_drafts: HashMap::new(),
+            pending_start: false,
+            editing_title: false,
+            title_draft: String::new(),
+            confirm_archive: false,
+            problem: None,
+            folds: HashMap::new(),
+            stale: true,
+            cached_agents: None,
+            cached_providers: None,
+            cached_tasks: None,
+            cached_flows: None,
+            cached_thread: None,
+            prompt_input: None,
+            reply_input: None,
+            title_input: None,
+            split: None,
+            scroll: ScrollHandle::new(),
+            last_item_count: 0,
+        }
+    }
+}
+
+impl State {
+    pub fn refresh(&mut self) {
+        self.stale = true;
+        self.cached_agents = None;
+        self.cached_providers = None;
+        self.cached_tasks = None;
+        self.cached_flows = None;
+        self.cached_thread = None;
+    }
+
+    pub fn open_new(&mut self) {
+        self.selected = None;
+        self.composer_mode = ComposerMode::Chat;
+        self.editing_title = false;
+        self.confirm_archive = false;
+        self.problem = None;
+        self.pending_start = false;
+        self.prompt_input = None;
+        self.refresh();
+    }
+
+    pub fn open_new_workflow(&mut self) {
+        self.open_new();
+        self.composer_mode = ComposerMode::Workflow;
+        self.prompt_input = None;
+    }
+
+    pub fn select_thread(&mut self, thread_id: String) {
+        if self.selected.as_deref() != Some(thread_id.as_str()) {
+            self.selected = Some(thread_id);
+            self.editing_title = false;
+            self.confirm_archive = false;
+            self.problem = None;
+            self.last_item_count = 0;
+            self.reply_input = None;
+            self.title_input = None;
+        }
+        self.cached_thread = None;
+        self.stale = true;
+    }
+
+    pub fn on_thread_created(&mut self, thread_id: String) {
+        self.pending_start = false;
+        self.prompt.clear();
+        self.prompt_input = None;
+        self.select_thread(thread_id);
+    }
+
+    pub fn on_thread_archived(&mut self, thread_id: &str) {
+        self.reply_drafts.remove(thread_id);
+        if self.selected.as_deref() == Some(thread_id) {
+            self.open_new();
+        } else {
+            self.refresh();
+        }
+    }
+
+    pub fn on_start_failed(&mut self) {
+        self.pending_start = false;
+    }
+
+    pub fn restore_failed_draft(&mut self, thread_id: Option<&str>, text: String) {
+        match thread_id {
+            None => {
+                self.pending_start = false;
+                if self.prompt.trim().is_empty() {
+                    self.prompt = text;
+                    self.prompt_input = None;
+                }
+            }
+            Some(id) => {
+                let entry = self.reply_drafts.entry(id.to_owned()).or_default();
+                if entry.trim().is_empty() {
+                    *entry = text;
+                    if self.selected.as_deref() == Some(id) {
+                        self.reply_input = None;
+                    }
+                }
+            }
+        }
+    }
+
+    pub(crate) fn current_reply_draft(&self) -> &str {
+        self.selected
+            .as_deref()
+            .and_then(|id| self.reply_drafts.get(id))
+            .map_or("", String::as_str)
+    }
+
+    pub fn shown_thread_id(&self) -> Option<&str> {
+        self.selected.as_deref()
+    }
+
+    pub fn changed(&mut self, thread_id: &str) {
+        if self.selected.as_deref() == Some(thread_id) {
+            self.cached_thread = None;
+            self.stale = true;
+        }
+    }
+
+    pub fn problem(&mut self, code: &str) {
+        self.problem = Some(format!("error.{code}"));
+    }
+
+    pub fn load_task(&mut self, task_id: String) {
+        self.selected_task = Some(task_id);
+        self.composer_mode = ComposerMode::Workflow;
+        self.prompt_input = None;
+    }
+
+    pub fn invalidate_inputs(&mut self) {
+        self.prompt_input = None;
+        self.reply_input = None;
+        self.title_input = None;
+    }
+
+    pub fn dismiss_overlay(&mut self) -> bool {
+        if self.editing_title {
+            self.editing_title = false;
+            self.title_input = None;
+            true
+        } else if self.confirm_archive {
+            self.confirm_archive = false;
+            true
+        } else {
+            false
+        }
+    }
+
+    #[cfg(test)]
+    pub fn set_prompt_for_test(&mut self, prompt: impl Into<String>) {
+        self.prompt = prompt.into();
+        self.selected_task = None;
+    }
+
+    #[cfg(test)]
+    pub fn set_location_for_test(&mut self, location: ExecutionLocation) {
+        self.location = location;
+    }
+
+    #[cfg(test)]
+    pub fn set_reply_draft_for_test(&mut self, text: impl Into<String>) {
+        if let Some(id) = self.selected.clone() {
+            self.reply_drafts.insert(id, text.into());
+        }
+    }
+
+    #[cfg(test)]
+    pub fn set_permission_mode_for_test(&mut self, mode: PermissionMode) {
+        self.permission_mode = Some(mode);
+    }
+}
+
+pub fn thread_tone(status: ThreadStatus) -> Tone {
+    match status {
+        ThreadStatus::Idle => Tone::Neutral,
+        ThreadStatus::Running => Tone::Info,
+        ThreadStatus::AwaitingApproval => Tone::Warning,
+        ThreadStatus::Interrupted => Tone::Warning,
+        ThreadStatus::BudgetExceeded => Tone::Danger,
+        ThreadStatus::Archived => Tone::Neutral,
+    }
+}
+
+pub fn status_label(locale: Locale, status: ThreadStatus) -> String {
+    locale
+        .text(&format!("threads.status.{}", status.key()))
+        .to_owned()
+}
+
+/// Splits a free-form prompt into `(title, description)`: first non-empty trimmed line is the
+/// task title, and the remaining text (trimmed) becomes its description.
+pub(crate) fn parse_prompt(raw: &str) -> Option<(String, String)> {
+    let mut lines = raw.lines();
+    let title = lines.find_map(|line| {
+        let trimmed = line.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    })?;
+    let rest: Vec<&str> = lines.collect();
+    let description = rest.join("\n").trim().to_owned();
+    Some((title, description))
+}
+
+fn ensure_data(app: &mut SaioApp, index: usize) {
+    let state = &app.projects[index].screens.threads;
+    let needs_agents = state.cached_agents.is_none();
+    let needs_providers = state.cached_providers.is_none();
+    let needs_tasks = state.cached_tasks.is_none();
+    let needs_flows = state.cached_flows.is_none();
+    let selected = state.selected.clone();
+    let needs_thread = selected.is_some() && (state.stale || state.cached_thread.is_none());
+
+    if !needs_agents && !needs_providers && !needs_tasks && !needs_flows && !needs_thread {
+        return;
+    }
+
+    let fetched = {
+        let Mode::Project(ws) = &app.projects[index].mode else {
+            return;
+        };
+        let agents = needs_agents.then(|| ws.store.agents().unwrap_or_default());
+        let providers = needs_providers.then(|| ws.store.providers().unwrap_or_default());
+        let tasks = needs_tasks.then(|| ws.store.tasks().unwrap_or_default());
+        let flows = needs_flows.then(|| {
+            runs::startable_flows(&ws.store)
+                .map(|(ok, hidden)| (ok, hidden.len()))
+                .unwrap_or_default()
+        });
+        let thread = if needs_thread {
+            selected.as_deref().and_then(|id| {
+                ws.store
+                    .snapshot(|store| {
+                        let thread = store.thread(id)?;
+                        let (items, skipped) = store.thread_items_lenient(id)?;
+                        Ok((thread, items, skipped))
+                    })
+                    .ok()
+            })
+        } else {
+            None
+        };
+        (agents, providers, tasks, flows, thread)
+    };
+
+    let state = &mut app.projects[index].screens.threads;
+    if let Some(agents) = fetched.0 {
+        state.cached_agents = Some(agents);
+    }
+    if let Some(providers) = fetched.1 {
+        state.cached_providers = Some(providers);
+    }
+    if let Some(tasks) = fetched.2 {
+        state.cached_tasks = Some(tasks);
+    }
+    if let Some(flows) = fetched.3 {
+        state.cached_flows = Some(flows);
+    }
+    if needs_thread {
+        if let Some((thread, items, skipped)) = fetched.4 {
+            let count = items.len();
+            if thread.status.is_active() && count > state.last_item_count {
+                state.scroll.scroll_to_bottom();
+            }
+            state.last_item_count = count;
+            state.cached_thread = Some((thread, items, skipped));
+        } else {
+            state.selected = None;
+            state.cached_thread = None;
+        }
+    }
+    state.stale = false;
+}
+
+fn ensure_prompt_input(
+    app: &mut SaioApp,
+    index: usize,
+    window: &mut Window,
+    cx: &mut Context<SaioApp>,
+) {
+    if app.projects[index].screens.threads.prompt_input.is_some() {
+        return;
+    }
+    let root = app.projects[index].root.clone();
+    let placeholder_key = match app.projects[index].screens.threads.composer_mode {
+        ComposerMode::Chat => "threads.composer.placeholder",
+        ComposerMode::Workflow => "threads.workflow.placeholder",
+    };
+    let placeholder = app.locale.text(placeholder_key).to_owned();
+    let initial = app.projects[index].screens.threads.prompt.clone();
+    let entity = cx.new(|cx| {
+        TextareaState::new(window, cx)
+            .rows(3)
+            .placeholder(placeholder)
+            .default_value(initial)
+    });
+    let sub = cx.subscribe(&entity, move |app, input, ev: &InputEvent, cx| {
+        if matches!(ev, InputEvent::Change)
+            && let Some(i) = app.entry_index(&root)
+        {
+            app.projects[i].screens.threads.prompt = input.read(cx).value().to_string();
+            cx.notify();
+        }
+    });
+    app.projects[index].screens.threads.prompt_input = Some((entity, sub));
+}
+
+fn ensure_reply_input(
+    app: &mut SaioApp,
+    index: usize,
+    window: &mut Window,
+    cx: &mut Context<SaioApp>,
+) {
+    if app.projects[index].screens.threads.reply_input.is_some() {
+        return;
+    }
+    let root = app.projects[index].root.clone();
+    let placeholder = app.locale.text("threads.reply.placeholder").to_owned();
+    let initial = app.projects[index]
+        .screens
+        .threads
+        .current_reply_draft()
+        .to_owned();
+    let entity = cx.new(|cx| {
+        TextareaState::new(window, cx)
+            .rows(2)
+            .placeholder(placeholder)
+            .default_value(initial)
+    });
+    let sub = cx.subscribe(&entity, move |app, input, ev: &InputEvent, cx| {
+        if matches!(ev, InputEvent::Change)
+            && let Some(i) = app.entry_index(&root)
+            && let Some(tid) = app.projects[i].screens.threads.selected.clone()
+        {
+            app.projects[i]
+                .screens
+                .threads
+                .reply_drafts
+                .insert(tid, input.read(cx).value().to_string());
+            cx.notify();
+        }
+    });
+    app.projects[index].screens.threads.reply_input = Some((entity, sub));
+}
+
+fn ensure_title_input(
+    app: &mut SaioApp,
+    index: usize,
+    window: &mut Window,
+    cx: &mut Context<SaioApp>,
+) {
+    if !app.projects[index].screens.threads.editing_title {
+        app.projects[index].screens.threads.title_input = None;
+        return;
+    }
+    if app.projects[index].screens.threads.title_input.is_some() {
+        return;
+    }
+    let root = app.projects[index].root.clone();
+    let initial = app.projects[index].screens.threads.title_draft.clone();
+    let entity = cx.new(|cx| InputState::new(window, cx).default_value(initial));
+    let sub = cx.subscribe_in(
+        &entity,
+        window,
+        move |app, input, ev: &InputEvent, _window, cx| match ev {
+            InputEvent::Change => {
+                if let Some(i) = app.entry_index(&root) {
+                    app.projects[i].screens.threads.title_draft =
+                        input.read(cx).value().to_string();
+                }
+            }
+            InputEvent::PressEnter { .. } => {
+                commit_title_edit(app, &root, cx);
+            }
+            _ => {}
+        },
+    );
+    app.projects[index].screens.threads.title_input = Some((entity, sub));
+}
+
+fn ensure_split(app: &mut SaioApp, index: usize, cx: &mut Context<SaioApp>) {
+    if app.projects[index].screens.threads.split.is_none() {
+        app.projects[index].screens.threads.split = Some(cx.new(|_| ResizableState::default()));
+    }
+}
+
+/// Picks the active profile for a new thread (selected or first enabled profile).
+fn resolved_profile(state: &State) -> Option<AgentProfile> {
+    let agents = state.cached_agents.as_deref().unwrap_or(&[]);
+    let enabled: Vec<&AgentProfile> = agents.iter().filter(|a| a.enabled).collect();
+    if enabled.is_empty() {
+        return None;
+    }
+    state
+        .selected_profile
+        .as_deref()
+        .and_then(|id| enabled.iter().find(|a| a.id == id).copied())
+        .or_else(|| enabled.first().copied())
+        .cloned()
+}
+
+/// Checks whether a profile's provider is ready to run interactively.
+fn profile_block_reason(
+    profile: &AgentProfile,
+    providers_list: &[Provider],
+    locale: Locale,
+) -> Option<String> {
+    let provider = providers_list
+        .iter()
+        .find(|p| p.id == profile.model_policy.provider);
+    let Some(p) = provider else {
+        return Some(locale.text("error.provider_not_runnable").to_owned());
+    };
+    if p.kind != ProviderKind::NativeClient || providers::command(&p.id).is_none() {
+        return Some(locale.text("error.provider_not_runnable").to_owned());
+    }
+    if !p.enabled {
+        return Some(locale.text("error.provider_disabled").to_owned());
+    }
+    if p.status != ProviderStatus::Available {
+        return Some(locale.text("error.provider_not_checked").to_owned());
+    }
+    None
+}
+
+/// Dispatches a new thread creation + first turn to the project's `ThreadSupervisor`.
+///
+/// The worker opens the interactive session before persisting the thread row so an
+/// unsupported backend or startup failure never leaves an empty orphan thread behind.
+pub(crate) fn send_new_thread(
+    app: &mut SaioApp,
+    root: &Path,
+    _window: Option<&mut Window>,
+    cx: &mut Context<SaioApp>,
+) -> bool {
+    let Some(index) = app.entry_index(root) else {
+        return false;
+    };
+    if app.projects[index].screens.threads.pending_start {
+        return false;
+    }
+    ensure_data(app, index);
+
+    let prompt = app.projects[index].screens.threads.prompt.trim().to_owned();
+    if prompt.is_empty() {
+        app.toasts
+            .push(app.locale.text("error.empty_message"), Tone::Warning);
+        cx.notify();
+        return false;
+    }
+
+    let Some(profile) = resolved_profile(&app.projects[index].screens.threads) else {
+        app.toasts
+            .push(app.locale.text("threads.composer.no_agents"), Tone::Danger);
+        cx.notify();
+        return false;
+    };
+    if let Some(reason) = profile_block_reason(
+        &profile,
+        app.projects[index]
+            .screens
+            .threads
+            .cached_providers
+            .as_deref()
+            .unwrap_or(&[]),
+        app.locale,
+    ) {
+        app.toasts.push(reason, Tone::Danger);
+        cx.notify();
+        return false;
+    }
+    if app.projects[index].threads.is_none() {
+        app.toasts
+            .push(app.locale.text("threads.unavailable"), Tone::Danger);
+        cx.notify();
+        return false;
+    }
+
+    let model_override = app.projects[index].screens.threads.model_override.clone();
+    let permission_mode = app.projects[index]
+        .screens
+        .threads
+        .permission_mode
+        .unwrap_or_else(|| PermissionMode::default_for(&profile));
+    let location = app.projects[index].screens.threads.location;
+
+    if let Some(supervisor) = &app.projects[index].threads {
+        supervisor.send(ThreadCommand::StartThread {
+            input: ThreadCreate {
+                profile_id: profile.id,
+                title: None,
+                model_override,
+                permission_mode: Some(permission_mode),
+                location,
+                task_id: None,
+            },
+            text: prompt,
+        });
+    }
+
+    app.projects[index].screens.threads.pending_start = true;
+    app.projects[index].screens.threads.problem = None;
+    app.schedule_poll_if_needed(cx);
+    cx.notify();
+    true
+}
+
+/// Sends a follow-up message in the currently selected thread.
+pub(crate) fn send_reply(
+    app: &mut SaioApp,
+    root: &Path,
+    window: Option<&mut Window>,
+    cx: &mut Context<SaioApp>,
+) -> bool {
+    let Some(index) = app.entry_index(root) else {
+        return false;
+    };
+    let Some(thread_id) = app.projects[index].screens.threads.selected.clone() else {
+        return false;
+    };
+    let text = app.projects[index]
+        .screens
+        .threads
+        .current_reply_draft()
+        .trim()
+        .to_owned();
+    if text.is_empty() {
+        app.toasts
+            .push(app.locale.text("error.empty_message"), Tone::Warning);
+        cx.notify();
+        return false;
+    }
+    let Some(supervisor) = &app.projects[index].threads else {
+        app.toasts
+            .push(app.locale.text("threads.unavailable"), Tone::Danger);
+        cx.notify();
+        return false;
+    };
+    supervisor.send(ThreadCommand::SendMessage {
+        thread_id: thread_id.clone(),
+        text,
+    });
+    app.projects[index]
+        .screens
+        .threads
+        .reply_drafts
+        .remove(&thread_id);
+    if let (Some(window), Some(input)) = (
+        window,
+        app.projects[index]
+            .screens
+            .threads
+            .reply_input
+            .as_ref()
+            .map(|(e, _)| e.clone()),
+    ) {
+        input.update(cx, |state, cx| state.set_value("", window, cx));
+    }
+    app.projects[index].screens.threads.problem = None;
+    app.schedule_poll_if_needed(cx);
+    cx.notify();
+    true
+}
+
+/// Launches a workflow run from the unified composer (Workflow mode), preserving the Home
+/// quick-run behavior: creates a task from the prompt (or uses the selected task) and starts
+/// the chosen workflow on the project's `Runner`.
+pub(crate) fn launch_from_composer(
+    app: &mut SaioApp,
+    root: &Path,
+    window: Option<&mut Window>,
+    cx: &mut Context<SaioApp>,
+) -> bool {
+    let Some(index) = app.entry_index(root) else {
+        return false;
+    };
+    ensure_data(app, index);
+
+    let flow_id = {
+        let state = &app.projects[index].screens.threads;
+        let flows: Vec<(String, String)> = state
+            .cached_flows
+            .as_ref()
+            .map(|(list, _)| {
+                list.iter()
+                    .map(|f| (f.id.clone(), f.name.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if flows.is_empty() {
+            app.toasts
+                .push(app.locale.text("runs.start.no_flows"), Tone::Danger);
+            cx.notify();
+            return false;
+        }
+        let picked = runs::pick(&state.selected_flow, &flows);
+        flows[picked].0.clone()
+    };
+
+    if app.projects[index].runner.is_none() {
+        app.toasts
+            .push(app.locale.text("runs.start.unavailable"), Tone::Danger);
+        cx.notify();
+        return false;
+    }
+    if app.projects[index].run_in_progress() {
+        app.toasts
+            .push(app.locale.text("runs.start.busy"), Tone::Danger);
+        cx.notify();
+        return false;
+    }
+
+    let selected_task = app.projects[index].screens.threads.selected_task.clone();
+    let prompt_text = app.projects[index].screens.threads.prompt.clone();
+
+    let (task_id, created_task) = match selected_task {
+        Some(id) => (id, None),
+        None => {
+            let Some((title, description)) = parse_prompt(&prompt_text) else {
+                app.toasts.push(
+                    app.locale.text("threads.workflow.empty_prompt"),
+                    Tone::Warning,
+                );
+                cx.notify();
+                return false;
+            };
+            let Mode::Project(ws) = &app.projects[index].mode else {
+                return false;
+            };
+            if let Some(reason) = runs::check_flow_start(&ws.store, &flow_id) {
+                let message = reason.text(app.locale);
+                app.projects[index].screens.threads.refresh();
+                app.toasts.push(message, Tone::Danger);
+                cx.notify();
+                return false;
+            }
+            match ws.store.create_task(TaskInput {
+                title,
+                description,
+                acceptance_criteria: Vec::new(),
+                priority: Priority::Medium,
+                labels: Vec::new(),
+            }) {
+                Ok(task) => (task.id.clone(), Some(task.id)),
+                Err(err) => {
+                    app.toasts.push(error_text(app.locale, &err), Tone::Danger);
+                    cx.notify();
+                    return false;
+                }
+            }
+        }
+    };
+
+    let start_outcome = {
+        let ProjectEntry {
+            mode: Mode::Project(ws),
+            runner,
+            ..
+        } = &app.projects[index]
+        else {
+            return false;
+        };
+        if let Some(reason) = runs::check_start(&ws.store, &task_id, &flow_id) {
+            Err(reason.text(app.locale))
+        } else if let Some(runner) = runner {
+            runner
+                .start(&task_id, &flow_id)
+                .map_err(|err| error_text(app.locale, &err))
+        } else {
+            Err(app.locale.text("runs.start.unavailable").to_owned())
+        }
+    };
+
+    match start_outcome {
+        Ok(()) => {
+            app.projects[index].screens.threads.prompt.clear();
+            app.projects[index].screens.threads.selected_task = None;
+            app.projects[index].screens.threads.refresh();
+            app.projects[index].screens.tasks.refresh();
+            if let (Some(window), Some(input)) = (
+                window,
+                app.projects[index]
+                    .screens
+                    .threads
+                    .prompt_input
+                    .as_ref()
+                    .map(|(e, _)| e.clone()),
+            ) {
+                input.update(cx, |state, cx| state.set_value("", window, cx));
+            }
+            app.refresh_project_summary(root);
+            app.open_runs_following(root);
+            cx.notify();
+            true
+        }
+        Err(message) => {
+            if let (Some(created_id), Mode::Project(ws)) = (created_task, &app.projects[index].mode)
+            {
+                let _ = ws.store.delete_task(&created_id);
+            }
+            app.projects[index].screens.threads.refresh();
+            app.projects[index].screens.tasks.refresh();
+            app.refresh_project_summary(root);
+            app.toasts.push(message, Tone::Danger);
+            cx.notify();
+            false
+        }
+    }
+}
+
+fn commit_title_edit(app: &mut SaioApp, root: &Path, cx: &mut Context<SaioApp>) {
+    let Some(index) = app.entry_index(root) else {
+        return;
+    };
+    let Some(thread_id) = app.projects[index].screens.threads.selected.clone() else {
+        return;
+    };
+    let draft = app.projects[index].screens.threads.title_draft.clone();
+    if draft.trim().is_empty() {
+        app.toasts
+            .push(app.locale.text("error.title_required"), Tone::Warning);
+        cx.notify();
+        return;
+    }
+    let Some(supervisor) = &app.projects[index].threads else {
+        app.toasts
+            .push(app.locale.text("threads.unavailable"), Tone::Danger);
+        cx.notify();
+        return;
+    };
+    supervisor.send(ThreadCommand::Rename {
+        thread_id,
+        title: draft,
+    });
+    app.projects[index].screens.threads.editing_title = false;
+    app.projects[index].screens.threads.title_input = None;
+    app.schedule_poll_if_needed(cx);
+    cx.notify();
+}
+
+pub fn render(
+    app: &mut SaioApp,
+    index: usize,
+    window: &mut Window,
+    cx: &mut Context<SaioApp>,
+) -> AnyElement {
+    ensure_data(app, index);
+
+    if app.projects[index].screens.threads.selected.is_some() {
+        ensure_reply_input(app, index, window, cx);
+        ensure_title_input(app, index, window, cx);
+        ensure_split(app, index, cx);
+        render_thread_view(app, index, window, cx)
+    } else {
+        ensure_prompt_input(app, index, window, cx);
+        render_new_thread_launcher(app, index, window, cx)
+    }
+}
+
+// ---- New Thread / Quick Workflow Launcher ----------------------------------
+
+fn render_new_thread_launcher(
+    app: &mut SaioApp,
+    index: usize,
+    _window: &mut Window,
+    cx: &mut Context<SaioApp>,
+) -> AnyElement {
+    let s = theme::surfaces(cx);
+    let locale = app.locale;
+    let root = app.projects[index].root.clone();
+    let project_name = app.projects[index].name();
+    let project_path = root.display().to_string();
+    let mode = app.projects[index].screens.threads.composer_mode;
+
+    let mode_switch = h_flex()
+        .items_center()
+        .gap(px(4.0))
+        .p(px(3.0))
+        .rounded(px(theme::WIDGET_RADIUS))
+        .bg(s.elevated)
+        .border_1()
+        .border_color(s.border)
+        .children(
+            [
+                (ComposerMode::Chat, "threads.mode.chat", theme::icon::ROBOT),
+                (
+                    ComposerMode::Workflow,
+                    "threads.mode.workflow",
+                    theme::icon::WORKFLOW,
+                ),
+            ]
+            .into_iter()
+            .map(|(m, key, icon)| {
+                let active = mode == m;
+                let r = root.clone();
+                h_flex()
+                    .id(SharedString::from(format!("threads-composer-mode-{m:?}")))
+                    .px(px(10.0))
+                    .py(px(5.0))
+                    .rounded(px(6.0))
+                    .gap(px(6.0))
+                    .items_center()
+                    .cursor_pointer()
+                    .bg(if active {
+                        s.surface
+                    } else {
+                        hsla(0.0, 0.0, 0.0, 0.0)
+                    })
+                    .when(active, |el| el.border_1().border_color(s.border_strong))
+                    .hover(|st| st.bg(if active { s.surface } else { s.hover }))
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        if let Some(i) = app.entry_index(&r)
+                            && app.projects[i].screens.threads.composer_mode != m
+                        {
+                            app.projects[i].screens.threads.composer_mode = m;
+                            app.projects[i].screens.threads.prompt_input = None;
+                            cx.notify();
+                        }
+                    }))
+                    .child(Icon::new(icon).xsmall().text_color(if active {
+                        s.text
+                    } else {
+                        s.muted
+                    }))
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(if active {
+                                FontWeight::MEDIUM
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .text_color(if active { s.text } else { s.secondary })
+                            .child(locale.text(key).to_owned()),
+                    )
+            }),
+        );
+
+    let composer_card = match mode {
+        ComposerMode::Chat => render_chat_launcher_composer(app, index, cx),
+        ComposerMode::Workflow => render_workflow_launcher_composer(app, index, cx),
+    };
+
+    let local_warning = (mode == ComposerMode::Chat
+        && app.projects[index].screens.threads.location == ExecutionLocation::Local)
+        .then(|| {
+            theme::notice(
+                Tone::Warning,
+                locale.text("threads.location.local_warning").to_owned(),
+                cx,
+            )
+        });
+
+    let recent_threads = app.projects[index].sidebar_threads.clone();
+    let recent_runs = app.projects[index].sidebar_runs.clone();
+    let startable_tasks: Vec<Task> = app.projects[index]
+        .screens
+        .threads
+        .cached_tasks
+        .as_deref()
+        .unwrap_or(&[])
+        .iter()
+        .filter(|t| runs::startable(t))
+        .cloned()
+        .collect();
+
+    let threads_col = v_flex()
+        .flex_1()
+        .min_w_0()
+        .gap(px(8.0))
+        .child(
+            div()
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(s.muted)
+                .child(locale.text("threads.recent").to_owned()),
+        )
+        .when(recent_threads.is_empty(), |col| {
+            col.child(
+                div()
+                    .text_xs()
+                    .text_color(s.muted)
+                    .child(locale.text("threads.none_yet").to_owned()),
+            )
+        })
+        .children(
+            recent_threads
+                .into_iter()
+                .take(4)
+                .enumerate()
+                .map(|(idx, th)| {
+                    let r_open = root.clone();
+                    let tid = th.id.clone();
+                    let tone = thread_tone(th.status);
+                    let indicator: AnyElement = if th.status == ThreadStatus::Running {
+                        Spinner::new().xsmall().into_any_element()
+                    } else {
+                        theme::status_dot(tone, cx).into_any_element()
+                    };
+                    let title = if th.title.is_empty() {
+                        locale.text("threads.untitled").to_owned()
+                    } else {
+                        th.title
+                    };
+                    h_flex()
+                        .id(("launcher-recent-thread", idx))
+                        .w_full()
+                        .px(px(12.0))
+                        .py(px(10.0))
+                        .rounded(px(theme::WIDGET_RADIUS))
+                        .bg(s.surface)
+                        .border_1()
+                        .border_color(s.border)
+                        .hover(|st| st.bg(s.hover))
+                        .cursor_pointer()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            app.open_thread(r_open.clone(), tid.clone(), cx);
+                        }))
+                        .child(
+                            h_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(indicator)
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_xs()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(s.text)
+                                        .truncate()
+                                        .child(title),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(s.muted)
+                                .flex_shrink_0()
+                                .child(th.profile_name),
+                        )
+                }),
+        );
+
+    let r_board = root.clone();
+    let tasks_col = v_flex()
+        .flex_1()
+        .min_w_0()
+        .gap(px(8.0))
+        .child(
+            h_flex()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(s.muted)
+                        .child(locale.text("threads.open_tasks").to_owned()),
+                )
+                .child(
+                    Button::new("threads-view-board")
+                        .ghost()
+                        .xsmall()
+                        .label(locale.text("threads.view_board").to_owned())
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            if let Some(i) = app.entry_index(&r_board) {
+                                app.projects[i].tab = Tab::Tasks;
+                                cx.notify();
+                            }
+                        })),
+                ),
+        )
+        .when(startable_tasks.is_empty(), |col| {
+            col.child(
+                div()
+                    .text_xs()
+                    .text_color(s.muted)
+                    .child(locale.text("threads.no_open_tasks").to_owned()),
+            )
+        })
+        .children(
+            startable_tasks
+                .into_iter()
+                .take(4)
+                .enumerate()
+                .map(|(idx, task)| {
+                    let r_pick = root.clone();
+                    let tid = task.id.clone();
+                    let dot_tone = match task.status {
+                        TaskStatus::Open => Tone::Neutral,
+                        TaskStatus::InProgress => Tone::Info,
+                        TaskStatus::Blocked => Tone::Danger,
+                        TaskStatus::Done => Tone::Success,
+                    };
+                    h_flex()
+                        .id(("launcher-open-task", idx))
+                        .w_full()
+                        .px(px(12.0))
+                        .py(px(10.0))
+                        .rounded(px(theme::WIDGET_RADIUS))
+                        .bg(s.surface)
+                        .border_1()
+                        .border_color(s.border)
+                        .hover(|st| st.bg(s.hover))
+                        .cursor_pointer()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            if let Some(i) = app.entry_index(&r_pick) {
+                                app.projects[i].screens.threads.load_task(tid.clone());
+                                cx.notify();
+                            }
+                        }))
+                        .child(
+                            h_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(theme::status_dot(dot_tone, cx))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_xs()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(s.text)
+                                        .truncate()
+                                        .child(task.title),
+                                ),
+                        )
+                        .child(Icon::new(theme::icon::PLUS).xsmall().text_color(s.muted))
+                }),
+        );
+
+    let runs_col = (!recent_runs.is_empty()).then(|| {
+        v_flex()
+            .w_full()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(s.muted)
+                    .child(locale.text("threads.recent_runs").to_owned()),
+            )
+            .child(
+                h_flex().w_full().flex_wrap().gap(px(8.0)).children(
+                    recent_runs
+                        .into_iter()
+                        .take(4)
+                        .enumerate()
+                        .map(|(idx, run)| {
+                            let r_run = root.clone();
+                            let rid = run.id.clone();
+                            let tone = runs::run_tone(run.status);
+                            h_flex()
+                                .id(("launcher-recent-run", idx))
+                                .px(px(10.0))
+                                .py(px(7.0))
+                                .rounded(px(theme::WIDGET_RADIUS))
+                                .bg(s.surface)
+                                .border_1()
+                                .border_color(s.border)
+                                .hover(|st| st.bg(s.hover))
+                                .cursor_pointer()
+                                .items_center()
+                                .gap(px(8.0))
+                                .on_click(cx.listener(move |app, _, _, cx| {
+                                    app.open_run(r_run.clone(), rid.clone(), cx);
+                                }))
+                                .child(theme::status_dot(tone, cx))
+                                .child(div().text_xs().text_color(s.text).child(run.task_title))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(s.muted)
+                                        .child(runs::format_money(run.cost_usd)),
+                                )
+                        }),
+                ),
+            )
+    });
+
+    v_flex()
+        .size_full()
+        .overflow_y_scrollbar()
+        .items_center()
+        .px(px(32.0))
+        .py(px(44.0))
+        .child(
+            v_flex()
+                .w_full()
+                .max_w(px(760.0))
+                .gap(px(18.0))
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_end()
+                        .justify_between()
+                        .gap(px(12.0))
+                        .child(
+                            v_flex()
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .text_size(px(24.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(s.text)
+                                        .child(project_name),
+                                )
+                                .child(h_flex().child(theme::mono_chip(project_path, cx))),
+                        )
+                        .child(mode_switch),
+                )
+                .child(composer_card)
+                .when_some(local_warning, |col, warn| col.child(warn))
+                .child(
+                    div().pt(px(8.0)).child(
+                        h_flex()
+                            .w_full()
+                            .items_start()
+                            .gap(px(20.0))
+                            .child(threads_col)
+                            .child(tasks_col),
+                    ),
+                )
+                .when_some(runs_col, |col, r| col.child(r)),
+        )
+        .child(div().h(px(24.0)))
+        .into_any_element()
+}
+
+fn render_chat_launcher_composer(
+    app: &mut SaioApp,
+    index: usize,
+    cx: &mut Context<SaioApp>,
+) -> AnyElement {
+    let s = theme::surfaces(cx);
+    let locale = app.locale;
+    let root = app.projects[index].root.clone();
+
+    let agents: Vec<AgentProfile> = app.projects[index]
+        .screens
+        .threads
+        .cached_agents
+        .as_deref()
+        .unwrap_or(&[])
+        .iter()
+        .filter(|a| a.enabled)
+        .cloned()
+        .collect();
+    let providers_list = app.projects[index]
+        .screens
+        .threads
+        .cached_providers
+        .clone()
+        .unwrap_or_default();
+    let picked = resolved_profile(&app.projects[index].screens.threads);
+    if let Some(ref p) = picked {
+        app.projects[index].screens.threads.selected_profile = Some(p.id.clone());
+    }
+    let effective_mode = app.projects[index]
+        .screens
+        .threads
+        .permission_mode
+        .unwrap_or_else(|| {
+            picked
+                .as_ref()
+                .map_or(PermissionMode::Ask, PermissionMode::default_for)
+        });
+    let location = app.projects[index].screens.threads.location;
+    let model_override = app.projects[index].screens.threads.model_override.clone();
+    let prompt_ready = !app.projects[index].screens.threads.prompt.trim().is_empty();
+    let pending_start = app.projects[index].screens.threads.pending_start;
+    let has_supervisor = app.projects[index].threads.is_some();
+
+    let blocked_tip: Option<String> = if !has_supervisor {
+        Some(locale.text("threads.unavailable").to_owned())
+    } else if pending_start {
+        Some(locale.text("threads.status.running").to_owned())
+    } else if let Some(ref p) = picked {
+        if let Some(why) = profile_block_reason(p, &providers_list, locale) {
+            Some(why)
+        } else if !prompt_ready {
+            Some(locale.text("error.empty_message").to_owned())
+        } else {
+            None
+        }
+    } else {
+        Some(locale.text("threads.composer.no_agents").to_owned())
+    };
+
+    // Profile selector dropdown
+    let profile_label = picked
+        .as_ref()
+        .map(|p| p.name.clone())
+        .unwrap_or_else(|| locale.text("threads.composer.agent").to_owned());
+    let current_pid = picked.as_ref().map(|p| p.id.clone());
+    let app_for_agent = cx.entity().clone();
+    let root_for_agent = root.clone();
+    let agent_items: Vec<(String, String, PermissionMode)> = agents
+        .iter()
+        .map(|a| (a.id.clone(), a.name.clone(), PermissionMode::default_for(a)))
+        .collect();
+    let none_label = locale.text("common.none").to_owned();
+
+    let agent_selector = Button::new("thread-composer-agent")
+        .ghost()
+        .xsmall()
+        .icon(theme::icon::ROBOT)
+        .label(profile_label)
+        .dropdown_caret(true)
+        .dropdown_menu(move |mut menu, _, _| {
+            if agent_items.is_empty() {
+                return menu.label(none_label.clone());
+            }
+            for (aid, name, default_mode) in &agent_items {
+                let h = app_for_agent.clone();
+                let r = root_for_agent.clone();
+                let id = aid.clone();
+                let dm = *default_mode;
+                menu = menu.item(
+                    PopupMenuItem::new(name.clone())
+                        .checked(current_pid.as_deref() == Some(aid.as_str()))
+                        .on_click(move |_, _, cx| {
+                            h.update(cx, |app, cx| {
+                                if let Some(i) = app.entry_index(&r) {
+                                    app.projects[i].screens.threads.selected_profile =
+                                        Some(id.clone());
+                                    app.projects[i].screens.threads.model_override = None;
+                                    app.projects[i].screens.threads.permission_mode = Some(dm);
+                                    cx.notify();
+                                }
+                            });
+                        }),
+                );
+            }
+            menu
+        });
+
+    // Model override selector
+    let provider_id = picked
+        .as_ref()
+        .map(|p| p.model_policy.provider.clone())
+        .unwrap_or_default();
+    let default_model_name = picked
+        .as_ref()
+        .map(|p| p.model_policy.model.clone())
+        .unwrap_or_default();
+    let model_label = model_override.clone().unwrap_or_else(|| {
+        if default_model_name.is_empty() {
+            locale.text("threads.composer.model_default").to_owned()
+        } else {
+            default_model_name.clone()
+        }
+    });
+    let catalog_models: Vec<String> = providers::models_for(&provider_id)
+        .into_iter()
+        .map(|m| m.name.to_owned())
+        .collect();
+    let app_for_model = cx.entity().clone();
+    let root_for_model = root.clone();
+    let current_override = model_override.clone();
+    let default_item_label = locale.format(
+        "threads.composer.model_profile",
+        &[("model", &default_model_name)],
+    );
+
+    let model_selector = Button::new("thread-composer-model")
+        .ghost()
+        .xsmall()
+        .icon(theme::icon::PROVIDER)
+        .label(model_label)
+        .dropdown_caret(true)
+        .dropdown_menu(move |mut menu, _, _| {
+            let h = app_for_model.clone();
+            let r = root_for_model.clone();
+            menu = menu.item(
+                PopupMenuItem::new(default_item_label.clone())
+                    .checked(current_override.is_none())
+                    .on_click(move |_, _, cx| {
+                        h.update(cx, |app, cx| {
+                            if let Some(i) = app.entry_index(&r) {
+                                app.projects[i].screens.threads.model_override = None;
+                                cx.notify();
+                            }
+                        });
+                    }),
+            );
+            for model in &catalog_models {
+                let h = app_for_model.clone();
+                let r = root_for_model.clone();
+                let m = model.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(model.clone())
+                        .checked(current_override.as_deref() == Some(model.as_str()))
+                        .on_click(move |_, _, cx| {
+                            h.update(cx, |app, cx| {
+                                if let Some(i) = app.entry_index(&r) {
+                                    app.projects[i].screens.threads.model_override =
+                                        Some(m.clone());
+                                    cx.notify();
+                                }
+                            });
+                        }),
+                );
+            }
+            menu
+        });
+
+    // Permission mode selector
+    let perm_label = locale
+        .text(&format!("threads.permission.{}", effective_mode.key()))
+        .to_owned();
+    let app_for_perm = cx.entity().clone();
+    let root_for_perm = root.clone();
+    let perm_selector = Button::new("thread-composer-perm")
+        .ghost()
+        .xsmall()
+        .icon(theme::icon::POLICY)
+        .label(perm_label)
+        .dropdown_caret(true)
+        .dropdown_menu(move |mut menu, _, _| {
+            for pm in PermissionMode::ALL {
+                let h = app_for_perm.clone();
+                let r = root_for_perm.clone();
+                let label = locale
+                    .text(&format!("threads.permission.{}", pm.key()))
+                    .to_owned();
+                menu = menu.item(
+                    PopupMenuItem::new(label)
+                        .checked(effective_mode == pm)
+                        .on_click(move |_, _, cx| {
+                            h.update(cx, |app, cx| {
+                                if let Some(i) = app.entry_index(&r) {
+                                    app.projects[i].screens.threads.permission_mode = Some(pm);
+                                    cx.notify();
+                                }
+                            });
+                        }),
+                );
+            }
+            menu
+        });
+
+    // Location selector (Worktree default, Local explicit)
+    let loc_label = locale
+        .text(&format!("threads.location.{}", location.key()))
+        .to_owned();
+    let app_for_loc = cx.entity().clone();
+    let root_for_loc = root.clone();
+    let loc_selector = Button::new("thread-composer-location")
+        .ghost()
+        .xsmall()
+        .icon(theme::icon::FOLDER)
+        .label(loc_label)
+        .dropdown_caret(true)
+        .dropdown_menu(move |mut menu, _, _| {
+            for loc in ExecutionLocation::ALL {
+                let h = app_for_loc.clone();
+                let r = root_for_loc.clone();
+                let label = locale
+                    .text(&format!("threads.location.{}", loc.key()))
+                    .to_owned();
+                menu = menu.item(PopupMenuItem::new(label).checked(location == loc).on_click(
+                    move |_, _, cx| {
+                        h.update(cx, |app, cx| {
+                            if let Some(i) = app.entry_index(&r) {
+                                app.projects[i].screens.threads.location = loc;
+                                cx.notify();
+                            }
+                        });
+                    },
+                ));
+            }
+            menu
+        });
+
+    let root_send = root.clone();
+    let mut send_button = Button::new("thread-composer-send")
+        .primary()
+        .small()
+        .icon(theme::icon::ARROW_UP)
+        .label(locale.text("threads.send").to_owned())
+        .disabled(blocked_tip.is_some())
+        .on_click(cx.listener(move |app, _, window, cx| {
+            send_new_thread(app, &root_send, Some(window), cx);
+        }));
+    if let Some(tip) = blocked_tip {
+        send_button = send_button.tooltip(tip);
+    }
+
+    let prompt_input = app.projects[index]
+        .screens
+        .threads
+        .prompt_input
+        .as_ref()
+        .map(|(e, _)| e.clone());
+
+    theme::composer_card(cx)
+        .overflow_hidden()
+        .child(
+            div()
+                .w_full()
+                .px(px(14.0))
+                .pt(px(12.0))
+                .pb(px(4.0))
+                .when_some(prompt_input, |el, input| {
+                    el.child(
+                        Textarea::new(&input)
+                            .appearance(false)
+                            .bordered(false)
+                            .h(px(96.0)),
+                    )
+                }),
+        )
+        .child(
+            h_flex()
+                .w_full()
+                .px(px(12.0))
+                .py(px(10.0))
+                .border_t_1()
+                .border_color(s.border)
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .child(
+                    h_flex()
+                        .items_center()
+                        .flex_wrap()
+                        .gap(px(4.0))
+                        .min_w_0()
+                        .child(agent_selector)
+                        .child(model_selector)
+                        .child(perm_selector)
+                        .child(loc_selector),
+                )
+                .child(send_button),
+        )
+        .into_any_element()
+}
+
+fn render_workflow_launcher_composer(
+    app: &mut SaioApp,
+    index: usize,
+    cx: &mut Context<SaioApp>,
+) -> AnyElement {
+    let s = theme::surfaces(cx);
+    let locale = app.locale;
+    let root = app.projects[index].root.clone();
+    let live = app.projects[index].run_live;
+    let starting = app.projects[index]
+        .runner
+        .as_ref()
+        .is_some_and(Runner::starting);
+    let has_runner = app.projects[index].runner.is_some();
+    let busy = live || starting;
+
+    let tasks = app.projects[index]
+        .screens
+        .threads
+        .cached_tasks
+        .clone()
+        .unwrap_or_default();
+    let (flows, hidden_flows) = app.projects[index]
+        .screens
+        .threads
+        .cached_flows
+        .clone()
+        .unwrap_or_default();
+    let startable_tasks: Vec<Task> = tasks
+        .iter()
+        .filter(|t| runs::startable(t))
+        .cloned()
+        .collect();
+    let flow_options: Vec<(String, String)> = flows
+        .iter()
+        .map(|f| (f.id.clone(), f.name.clone()))
+        .collect();
+
+    let selected_task_obj = app.projects[index]
+        .screens
+        .threads
+        .selected_task
+        .as_ref()
+        .and_then(|id| startable_tasks.iter().find(|t| &t.id == id).cloned());
+    if selected_task_obj.is_none() {
+        app.projects[index].screens.threads.selected_task = None;
+    }
+
+    let flow_idx = runs::pick(
+        &app.projects[index].screens.threads.selected_flow,
+        &flow_options,
+    );
+    let picked_flow = flow_options.get(flow_idx).cloned();
+    if let Some((ref id, _)) = picked_flow {
+        app.projects[index].screens.threads.selected_flow = Some(id.clone());
+    }
+
+    let prompt_ready = selected_task_obj.is_some()
+        || parse_prompt(&app.projects[index].screens.threads.prompt).is_some();
+
+    let blocked_tip: Option<String> = if !has_runner {
+        Some(locale.text("runs.start.unavailable").to_owned())
+    } else if busy {
+        Some(locale.text("runs.start.busy").to_owned())
+    } else if picked_flow.is_none() {
+        Some(locale.text("runs.start.no_flows").to_owned())
+    } else if !prompt_ready {
+        Some(locale.text("threads.workflow.empty_prompt").to_owned())
+    } else {
+        None
+    };
+
+    let task_pill_label = selected_task_obj
+        .as_ref()
+        .map(|t| t.title.clone())
+        .unwrap_or_else(|| locale.text("threads.workflow.new_task").to_owned());
+    let task_menu_items: Vec<(String, String)> = startable_tasks
+        .iter()
+        .map(|t| (t.id.clone(), t.title.clone()))
+        .collect();
+    let current_task_id = selected_task_obj.as_ref().map(|t| t.id.clone());
+    let app_for_task = cx.entity().clone();
+    let root_for_task = root.clone();
+    let new_task_label = locale.text("threads.workflow.new_task").to_owned();
+
+    let task_selector = Button::new("thread-workflow-task")
+        .ghost()
+        .xsmall()
+        .icon(theme::icon::CHECK_CIRCLE)
+        .label(task_pill_label)
+        .dropdown_caret(true)
+        .dropdown_menu(move |mut menu, _, _| {
+            let h = app_for_task.clone();
+            let r = root_for_task.clone();
+            menu = menu.item(
+                PopupMenuItem::new(new_task_label.clone())
+                    .checked(current_task_id.is_none())
+                    .on_click(move |_, _, cx| {
+                        h.update(cx, |app, cx| {
+                            if let Some(i) = app.entry_index(&r) {
+                                app.projects[i].screens.threads.selected_task = None;
+                                cx.notify();
+                            }
+                        });
+                    }),
+            );
+            for (tid, title) in &task_menu_items {
+                let h = app_for_task.clone();
+                let r = root_for_task.clone();
+                let id = tid.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(title.clone())
+                        .checked(current_task_id.as_deref() == Some(tid.as_str()))
+                        .on_click(move |_, _, cx| {
+                            h.update(cx, |app, cx| {
+                                if let Some(i) = app.entry_index(&r) {
+                                    app.projects[i].screens.threads.selected_task =
+                                        Some(id.clone());
+                                    cx.notify();
+                                }
+                            });
+                        }),
+                );
+            }
+            menu
+        });
+
+    let flow_pill_label = picked_flow
+        .as_ref()
+        .map(|(_, name)| name.clone())
+        .unwrap_or_else(|| locale.text("threads.workflow.label").to_owned());
+    let current_flow_id = picked_flow.as_ref().map(|(id, _)| id.clone());
+    let app_for_flow = cx.entity().clone();
+    let root_for_flow = root.clone();
+    let flow_menu_items = flow_options.clone();
+    let no_flows_label = locale.text("common.none").to_owned();
+
+    let flow_selector = Button::new("thread-workflow-flow")
+        .ghost()
+        .xsmall()
+        .icon(theme::icon::WORKFLOW)
+        .label(flow_pill_label)
+        .dropdown_caret(true)
+        .dropdown_menu(move |mut menu, _, _| {
+            if flow_menu_items.is_empty() {
+                return menu.label(no_flows_label.clone());
+            }
+            for (fid, name) in &flow_menu_items {
+                let h = app_for_flow.clone();
+                let r = root_for_flow.clone();
+                let id = fid.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(name.clone())
+                        .checked(current_flow_id.as_deref() == Some(fid.as_str()))
+                        .on_click(move |_, _, cx| {
+                            h.update(cx, |app, cx| {
+                                if let Some(i) = app.entry_index(&r) {
+                                    app.projects[i].screens.threads.selected_flow =
+                                        Some(id.clone());
+                                    cx.notify();
+                                }
+                            });
+                        }),
+                );
+            }
+            menu
+        });
+
+    let root_launch = root.clone();
+    let mut run_button = Button::new("thread-workflow-start")
+        .primary()
+        .small()
+        .icon(theme::icon::ARROW_UP)
+        .label(locale.text("threads.workflow.start").to_owned())
+        .disabled(blocked_tip.is_some())
+        .on_click(cx.listener(move |app, _, window, cx| {
+            launch_from_composer(app, &root_launch, Some(window), cx);
+        }));
+    if let Some(tip) = blocked_tip {
+        run_button = run_button.tooltip(tip);
+    }
+
+    let prompt_input = app.projects[index]
+        .screens
+        .threads
+        .prompt_input
+        .as_ref()
+        .map(|(e, _)| e.clone());
+
+    let composer_body: AnyElement = if let Some(task) = &selected_task_obj {
+        let r_clear = root.clone();
+        v_flex()
+            .w_full()
+            .px(px(18.0))
+            .pt(px(16.0))
+            .pb(px(12.0))
+            .gap(px(6.0))
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(s.text)
+                            .truncate()
+                            .child(task.title.clone()),
+                    )
+                    .child(
+                        Button::new("thread-workflow-clear-task")
+                            .ghost()
+                            .xsmall()
+                            .icon(theme::icon::CLOSE)
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                if let Some(i) = app.entry_index(&r_clear) {
+                                    app.projects[i].screens.threads.selected_task = None;
+                                    cx.notify();
+                                }
+                            })),
+                    ),
+            )
+            .when(!task.description.trim().is_empty(), |col| {
+                col.child(
+                    div()
+                        .text_xs()
+                        .text_color(s.secondary)
+                        .child(task.description.clone()),
+                )
+            })
+            .into_any_element()
+    } else if let Some(input) = &prompt_input {
+        div()
+            .w_full()
+            .px(px(14.0))
+            .pt(px(12.0))
+            .pb(px(4.0))
+            .child(
+                Textarea::new(input)
+                    .appearance(false)
+                    .bordered(false)
+                    .h(px(96.0)),
+            )
+            .into_any_element()
+    } else {
+        div().into_any_element()
+    };
+
+    let mut stack = v_flex().w_full().gap(px(10.0)).child(
+        theme::composer_card(cx)
+            .overflow_hidden()
+            .child(composer_body)
+            .child(
+                h_flex()
+                    .w_full()
+                    .px(px(12.0))
+                    .py(px(10.0))
+                    .border_t_1()
+                    .border_color(s.border)
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .min_w_0()
+                            .child(task_selector)
+                            .child(flow_selector),
+                    )
+                    .child(run_button),
+            ),
+    );
+
+    if flow_options.is_empty() {
+        let r_wf = root.clone();
+        stack = stack.child(
+            h_flex()
+                .w_full()
+                .px(px(14.0))
+                .py(px(10.0))
+                .rounded(px(theme::WIDGET_RADIUS))
+                .bg(s.surface)
+                .border_1()
+                .border_color(s.border)
+                .items_center()
+                .justify_between()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_xs()
+                        .text_color(s.muted)
+                        .child(locale.text("runs.start.no_flows").to_owned()),
+                )
+                .child(
+                    Button::new("thread-open-workflows")
+                        .ghost()
+                        .xsmall()
+                        .label(locale.text("threads.workflow.configure").to_owned())
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            if let Some(i) = app.entry_index(&r_wf) {
+                                app.projects[i].tab = Tab::Settings;
+                                app.projects[i].settings_tab = SettingsTab::Workflows;
+                                cx.notify();
+                            }
+                        })),
+                ),
+        );
+    } else if hidden_flows > 0 {
+        stack =
+            stack.child(div().text_xs().text_color(s.muted).child(
+                locale.format("runs.start.hidden", &[("count", &hidden_flows.to_string())]),
+            ));
+    }
+
+    stack.into_any_element()
+}
+
+// ---- Active Thread Conversation View ---------------------------------------
+
+fn render_thread_view(
+    app: &mut SaioApp,
+    index: usize,
+    _window: &mut Window,
+    cx: &mut Context<SaioApp>,
+) -> AnyElement {
+    let s = theme::surfaces(cx);
+    let locale = app.locale;
+    let root = app.projects[index].root.clone();
+
+    let Some((thread, items, skipped)) = app.projects[index].screens.threads.cached_thread.clone()
+    else {
+        return render_new_thread_launcher(app, index, _window, cx);
+    };
+
+    let inspector_open = app.inspector_open;
+    let top_bar = render_thread_top_bar(app, index, &thread, inspector_open, cx);
+    let stream_pane = render_thread_stream_pane(app, index, &thread, &items, skipped, cx);
+
+    let workspace: AnyElement = if inspector_open {
+        let split_state = app.projects[index]
+            .screens
+            .threads
+            .split
+            .clone()
+            .expect("split initialized");
+        let inspector = render_thread_inspector(&thread, &root, locale, cx);
+        let initial_width = app.inspector_width;
+        let app_handle = cx.entity().clone();
+        h_resizable("threads-inspector-split")
+            .with_state(&split_state)
+            .on_resize(move |state, _window, cx| {
+                let st = state.read(cx);
+                if !st.is_resizing()
+                    && let Some(right) = st.sizes().get(1)
+                {
+                    let width: f32 = (*right).into();
+                    app_handle.update(cx, |app, cx| {
+                        app.remember_inspector_width(width);
+                        cx.notify();
+                    });
+                }
+            })
+            .child(resizable_panel().child(stream_pane))
+            .child(
+                resizable_panel()
+                    .size(px(initial_width))
+                    .size_range(px(*INSPECTOR_RANGE.start())..px(*INSPECTOR_RANGE.end()))
+                    .child(inspector),
+            )
+            .into_any_element()
+    } else {
+        stream_pane
+    };
+
+    v_flex()
+        .size_full()
+        .bg(s.canvas)
+        .child(top_bar)
+        .child(div().flex_1().min_h_0().w_full().child(workspace))
+        .into_any_element()
+}
+
+fn render_thread_top_bar(
+    app: &mut SaioApp,
+    index: usize,
+    thread: &Thread,
+    inspector_open: bool,
+    cx: &mut Context<SaioApp>,
+) -> AnyElement {
+    let s = theme::surfaces(cx);
+    let locale = app.locale;
+    let root = app.projects[index].root.clone();
+    let editing = app.projects[index].screens.threads.editing_title;
+    let confirm_archive = app.projects[index].screens.threads.confirm_archive;
+    let title_input = app.projects[index]
+        .screens
+        .threads
+        .title_input
+        .as_ref()
+        .map(|(e, _)| e.clone());
+
+    let display_title = if thread.title.is_empty() {
+        locale.text("threads.untitled").to_owned()
+    } else {
+        thread.title.clone()
+    };
+
+    let title_block: AnyElement = if editing && let Some(input) = title_input {
+        let r_save = root.clone();
+        let r_cancel = root.clone();
+        h_flex()
+            .items_center()
+            .gap(px(6.0))
+            .flex_1()
+            .min_w_0()
+            .child(div().w(px(280.0)).child(Input::new(&input).small()))
+            .child(
+                Button::new("thread-title-save")
+                    .primary()
+                    .xsmall()
+                    .label(locale.text("common.save").to_owned())
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        commit_title_edit(app, &r_save, cx);
+                    })),
+            )
+            .child(
+                Button::new("thread-title-cancel")
+                    .ghost()
+                    .xsmall()
+                    .label(locale.text("common.cancel").to_owned())
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        if let Some(i) = app.entry_index(&r_cancel) {
+                            app.projects[i].screens.threads.editing_title = false;
+                            app.projects[i].screens.threads.title_input = None;
+                            cx.notify();
+                        }
+                    })),
+            )
+            .into_any_element()
+    } else {
+        let r_edit = root.clone();
+        let raw_title = thread.title.clone();
+        let can_edit = !thread.archived;
+        h_flex()
+            .items_center()
+            .gap(px(8.0))
+            .flex_1()
+            .min_w_0()
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(s.text)
+                    .truncate()
+                    .child(display_title),
+            )
+            .when(can_edit, |row| {
+                row.child(
+                    Button::new("thread-title-edit")
+                        .ghost()
+                        .xsmall()
+                        .label(locale.text("common.edit").to_owned())
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            if let Some(i) = app.entry_index(&r_edit) {
+                                app.projects[i].screens.threads.editing_title = true;
+                                app.projects[i].screens.threads.title_draft = raw_title.clone();
+                                app.projects[i].screens.threads.title_input = None;
+                                cx.notify();
+                            }
+                        })),
+                )
+            })
+            .into_any_element()
+    };
+
+    let tone = thread_tone(thread.status);
+    let status_chip = theme::badge(tone, status_label(locale, thread.status), cx);
+    let loc_label = locale
+        .text(&format!("threads.location.{}", thread.location.key()))
+        .to_owned();
+
+    let archive_area: AnyElement = if thread.archived {
+        div().into_any_element()
+    } else if confirm_archive {
+        let r_no = root.clone();
+        let r_yes = root.clone();
+        let tid = thread.id.clone();
+        h_flex()
+            .items_center()
+            .gap(px(6.0))
+            .child(
+                Button::new("thread-archive-cancel")
+                    .secondary()
+                    .xsmall()
+                    .label(locale.text("common.cancel").to_owned())
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        if let Some(i) = app.entry_index(&r_no) {
+                            app.projects[i].screens.threads.confirm_archive = false;
+                            cx.notify();
+                        }
+                    })),
+            )
+            .child(
+                Button::new("thread-archive-confirm")
+                    .danger()
+                    .xsmall()
+                    .label(locale.text("threads.archive.confirm").to_owned())
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        if let Some(i) = app.entry_index(&r_yes) {
+                            app.projects[i].screens.threads.confirm_archive = false;
+                            if let Some(sup) = &app.projects[i].threads {
+                                sup.send(ThreadCommand::Archive {
+                                    thread_id: tid.clone(),
+                                });
+                                app.schedule_poll_if_needed(cx);
+                            } else {
+                                app.toasts
+                                    .push(app.locale.text("threads.unavailable"), Tone::Danger);
+                            }
+                            cx.notify();
+                        }
+                    })),
+            )
+            .into_any_element()
+    } else {
+        let r_ask = root.clone();
+        Button::new("thread-archive")
+            .ghost()
+            .xsmall()
+            .icon(theme::icon::TRASH)
+            .tooltip(locale.text("threads.archive").to_owned())
+            .disabled(thread.status.is_active())
+            .on_click(cx.listener(move |app, _, _, cx| {
+                if let Some(i) = app.entry_index(&r_ask) {
+                    app.projects[i].screens.threads.confirm_archive = true;
+                    cx.notify();
+                }
+            }))
+            .into_any_element()
+    };
+
+    let inspector_icon = if inspector_open {
+        theme::icon::INSPECTOR_CLOSE
+    } else {
+        theme::icon::INSPECTOR_OPEN
+    };
+
+    h_flex()
+        .w_full()
+        .h(px(48.0))
+        .px(px(20.0))
+        .border_b_1()
+        .border_color(s.border)
+        .bg(s.canvas)
+        .items_center()
+        .justify_between()
+        .gap(px(12.0))
+        .child(title_block)
+        .child(
+            h_flex()
+                .items_center()
+                .gap(px(8.0))
+                .flex_shrink_0()
+                .child(theme::chip(
+                    format!("{} · {}", thread.profile_name, thread.effective_model()),
+                    cx,
+                ))
+                .child(theme::chip(loc_label, cx))
+                .child(status_chip)
+                .child(archive_area)
+                .child(
+                    Button::new("thread-toggle-inspector")
+                        .ghost()
+                        .xsmall()
+                        .icon(inspector_icon)
+                        .tooltip(locale.text("threads.inspector.toggle").to_owned())
+                        .on_click(cx.listener(|app, _, _, cx| {
+                            app.set_inspector_open(!app.inspector_open);
+                            cx.notify();
+                        })),
+                ),
+        )
+        .into_any_element()
+}
+
+fn render_thread_stream_pane(
+    app: &mut SaioApp,
+    index: usize,
+    thread: &Thread,
+    items: &[ThreadItem],
+    skipped: usize,
+    cx: &mut Context<SaioApp>,
+) -> AnyElement {
+    let s = theme::surfaces(cx);
+    let locale = app.locale;
+    let root = app.projects[index].root.clone();
+    let problem = app.projects[index].screens.threads.problem.clone();
+    let scroll_handle = app.projects[index].screens.threads.scroll.clone();
+
+    let mut feed = v_flex()
+        .w_full()
+        .max_w(px(theme::STREAM_MAX_WIDTH))
+        .gap(px(14.0));
+
+    if let Some(key) = problem {
+        let r_dismiss = root.clone();
+        feed = feed.child(
+            h_flex()
+                .w_full()
+                .items_center()
+                .gap(px(8.0))
+                .child(div().flex_1().min_w_0().child(theme::notice(
+                    Tone::Danger,
+                    locale.text(&key).to_owned(),
+                    cx,
+                )))
+                .child(
+                    Button::new("thread-dismiss-problem")
+                        .ghost()
+                        .xsmall()
+                        .label(locale.text("runs.dismiss").to_owned())
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            if let Some(i) = app.entry_index(&r_dismiss) {
+                                app.projects[i].screens.threads.problem = None;
+                                cx.notify();
+                            }
+                        })),
+                ),
+        );
+    }
+
+    if skipped > 0 {
+        feed = feed.child(theme::notice(
+            Tone::Warning,
+            locale.format("threads.skipped_items", &[("count", &skipped.to_string())]),
+            cx,
+        ));
+    }
+
+    if thread.location == ExecutionLocation::Local {
+        feed = feed.child(theme::notice(
+            Tone::Warning,
+            locale.text("threads.location.local_warning").to_owned(),
+            cx,
+        ));
+    }
+
+    if items.is_empty() {
+        feed = feed.child(
+            div()
+                .py(px(32.0))
+                .text_sm()
+                .text_color(s.muted)
+                .child(locale.text("threads.empty_stream").to_owned()),
+        );
+    } else {
+        for item in items {
+            feed = feed.child(render_thread_item(app, index, thread, item, cx));
+        }
+    }
+
+    if thread.status == ThreadStatus::BudgetExceeded
+        && let Some(dim) = thread.budget.exhausted
+    {
+        feed = feed.child(render_budget_exceeded_banner(
+            thread, dim, &root, locale, cx,
+        ));
+    }
+
+    let dock = render_reply_dock(app, index, thread, cx);
+
+    v_flex()
+        .size_full()
+        .child(
+            div()
+                .id("thread-stream-scroll")
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .track_scroll(&scroll_handle)
+                .overflow_y_scrollbar()
+                .child(
+                    v_flex()
+                        .w_full()
+                        .items_center()
+                        .px(px(28.0))
+                        .py(px(24.0))
+                        .child(feed)
+                        .child(div().h(px(24.0))),
+                ),
+        )
+        .child(dock)
+        .into_any_element()
+}
+
+fn render_thread_item(
+    app: &SaioApp,
+    index: usize,
+    thread: &Thread,
+    item: &ThreadItem,
+    cx: &mut Context<SaioApp>,
+) -> AnyElement {
+    let s = theme::surfaces(cx);
+    let locale = app.locale;
+    let root = app.projects[index].root.clone();
+    let fold_key = item.id.clone();
+    let expanded = app.projects[index]
+        .screens
+        .threads
+        .folds
+        .get(&fold_key)
+        .copied()
+        .unwrap_or(false);
+
+    match &item.kind {
+        ThreadItemKind::OperatorMessage { text } => h_flex()
+            .w_full()
+            .justify_end()
+            .child(
+                div()
+                    .max_w(px(620.0))
+                    .px(px(14.0))
+                    .py(px(10.0))
+                    .rounded(px(theme::CARD_RADIUS))
+                    .bg(s.elevated)
+                    .border_1()
+                    .border_color(s.border_strong)
+                    .text_sm()
+                    .text_color(s.text)
+                    .child(text.clone()),
+            )
+            .into_any_element(),
+
+        ThreadItemKind::AgentMessage { text, streaming } => v_flex()
+            .w_full()
+            .gap(px(6.0))
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(Icon::new(theme::icon::ROBOT).xsmall().text_color(s.muted))
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(s.secondary)
+                            .child(thread.profile_name.clone()),
+                    )
+                    .when(*streaming, |row| row.child(Spinner::new().xsmall())),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .pl(px(22.0))
+                    .text_sm()
+                    .text_color(s.text)
+                    .child(text.clone()),
+            )
+            .into_any_element(),
+
+        ThreadItemKind::Reasoning { summary, streaming } => {
+            let r_fold = root.clone();
+            let k = fold_key.clone();
+            v_flex()
+                .w_full()
+                .rounded(px(theme::WIDGET_RADIUS))
+                .bg(s.surface)
+                .border_1()
+                .border_color(s.border)
+                .child(
+                    h_flex()
+                        .id(SharedString::from(format!("thread-reason-{}", item.id)))
+                        .w_full()
+                        .px(px(12.0))
+                        .py(px(8.0))
+                        .items_center()
+                        .justify_between()
+                        .cursor_pointer()
+                        .hover(|st| st.bg(s.hover))
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            if let Some(i) = app.entry_index(&r_fold) {
+                                let entry = app.projects[i]
+                                    .screens
+                                    .threads
+                                    .folds
+                                    .entry(k.clone())
+                                    .or_insert(false);
+                                *entry = !*entry;
+                                cx.notify();
+                            }
+                        }))
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(
+                                    Icon::new(if expanded {
+                                        theme::icon::CHEVRON_DOWN
+                                    } else {
+                                        theme::icon::CHEVRON_RIGHT
+                                    })
+                                    .xsmall()
+                                    .text_color(s.muted),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(s.secondary)
+                                        .child(locale.text("threads.item.reasoning").to_owned()),
+                                )
+                                .when(*streaming, |row| row.child(Spinner::new().xsmall())),
+                        ),
+                )
+                .when(expanded, |col| {
+                    col.child(
+                        div()
+                            .w_full()
+                            .px(px(14.0))
+                            .pb(px(12.0))
+                            .pt(px(4.0))
+                            .border_t_1()
+                            .border_color(s.border)
+                            .text_xs()
+                            .text_color(s.secondary)
+                            .child(summary.clone()),
+                    )
+                })
+                .into_any_element()
+        }
+
+        ThreadItemKind::ToolCall {
+            name,
+            summary,
+            input,
+            output,
+            state,
+            ..
+        } => {
+            let r_fold = root.clone();
+            let k = fold_key.clone();
+            let tone = match state {
+                ToolItemState::Running => Tone::Info,
+                ToolItemState::Done => Tone::Success,
+                ToolItemState::Failed => Tone::Danger,
+            };
+            let state_text = locale
+                .text(&format!("threads.tool.{}", state.key()))
+                .to_owned();
+            v_flex()
+                .w_full()
+                .rounded(px(theme::WIDGET_RADIUS))
+                .bg(s.surface)
+                .border_1()
+                .border_color(s.border)
+                .child(
+                    h_flex()
+                        .id(SharedString::from(format!("thread-tool-{}", item.id)))
+                        .w_full()
+                        .px(px(12.0))
+                        .py(px(8.0))
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .cursor_pointer()
+                        .hover(|st| st.bg(s.hover))
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            if let Some(i) = app.entry_index(&r_fold) {
+                                let entry = app.projects[i]
+                                    .screens
+                                    .threads
+                                    .folds
+                                    .entry(k.clone())
+                                    .or_insert(false);
+                                *entry = !*entry;
+                                cx.notify();
+                            }
+                        }))
+                        .child(
+                            h_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(
+                                    Icon::new(if expanded {
+                                        theme::icon::CHEVRON_DOWN
+                                    } else {
+                                        theme::icon::CHEVRON_RIGHT
+                                    })
+                                    .xsmall()
+                                    .text_color(s.muted),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(s.text)
+                                        .child(name.clone()),
+                                )
+                                .when(!summary.is_empty(), |row| {
+                                    row.child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_xs()
+                                            .text_color(s.muted)
+                                            .truncate()
+                                            .child(summary.clone()),
+                                    )
+                                }),
+                        )
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .when(*state == ToolItemState::Running, |row| {
+                                    row.child(Spinner::new().xsmall())
+                                })
+                                .child(theme::tone_chip(tone, state_text, cx)),
+                        ),
+                )
+                .when(expanded, |col| {
+                    col.child(
+                        v_flex()
+                            .w_full()
+                            .px(px(14.0))
+                            .py(px(10.0))
+                            .gap(px(8.0))
+                            .border_t_1()
+                            .border_color(s.border)
+                            .when(!input.is_empty(), |inner| {
+                                inner.child(
+                                    v_flex()
+                                        .gap(px(4.0))
+                                        .child(
+                                            div().text_xs().text_color(s.muted).child(
+                                                locale.text("threads.tool.input").to_owned(),
+                                            ),
+                                        )
+                                        .child(
+                                            div()
+                                                .p(px(8.0))
+                                                .rounded(px(6.0))
+                                                .bg(s.elevated)
+                                                .text_xs()
+                                                .text_color(s.text)
+                                                .child(input.clone()),
+                                        ),
+                                )
+                            })
+                            .when_some(output.clone(), |inner, out| {
+                                inner.child(
+                                    v_flex()
+                                        .gap(px(4.0))
+                                        .child(
+                                            div().text_xs().text_color(s.muted).child(
+                                                locale.text("threads.tool.output").to_owned(),
+                                            ),
+                                        )
+                                        .child(
+                                            div()
+                                                .p(px(8.0))
+                                                .rounded(px(6.0))
+                                                .bg(s.elevated)
+                                                .text_xs()
+                                                .text_color(s.secondary)
+                                                .child(out),
+                                        ),
+                                )
+                            }),
+                    )
+                })
+                .into_any_element()
+        }
+
+        ThreadItemKind::FileChange { path, kind, diff } => {
+            let r_fold = root.clone();
+            let k = fold_key.clone();
+            let kind_tone = match kind {
+                FileChangeKind::Created => Tone::Success,
+                FileChangeKind::Modified => Tone::Info,
+                FileChangeKind::Deleted => Tone::Danger,
+            };
+            let kind_label = locale
+                .text(&format!("threads.file.{}", kind.key()))
+                .to_owned();
+            let has_diff = diff.is_some();
+            v_flex()
+                .w_full()
+                .rounded(px(theme::WIDGET_RADIUS))
+                .bg(s.surface)
+                .border_1()
+                .border_color(s.border)
+                .child(
+                    h_flex()
+                        .id(SharedString::from(format!("thread-file-{}", item.id)))
+                        .w_full()
+                        .px(px(12.0))
+                        .py(px(8.0))
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .when(has_diff, |el| {
+                            el.cursor_pointer()
+                                .hover(|st| st.bg(s.hover))
+                                .on_click(cx.listener(move |app, _, _, cx| {
+                                    if let Some(i) = app.entry_index(&r_fold) {
+                                        let entry = app.projects[i]
+                                            .screens
+                                            .threads
+                                            .folds
+                                            .entry(k.clone())
+                                            .or_insert(false);
+                                        *entry = !*entry;
+                                        cx.notify();
+                                    }
+                                }))
+                        })
+                        .child(
+                            h_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .items_center()
+                                .gap(px(8.0))
+                                .when(has_diff, |row| {
+                                    row.child(
+                                        Icon::new(if expanded {
+                                            theme::icon::CHEVRON_DOWN
+                                        } else {
+                                            theme::icon::CHEVRON_RIGHT
+                                        })
+                                        .xsmall()
+                                        .text_color(s.muted),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_xs()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(s.text)
+                                        .truncate()
+                                        .child(path.clone()),
+                                ),
+                        )
+                        .child(theme::tone_chip(kind_tone, kind_label, cx)),
+                )
+                .when(expanded, |col| {
+                    col.when_some(diff.clone(), |inner, diff_text| {
+                        inner.child(
+                            div()
+                                .w_full()
+                                .p(px(12.0))
+                                .border_t_1()
+                                .border_color(s.border)
+                                .bg(s.elevated)
+                                .text_xs()
+                                .text_color(s.secondary)
+                                .child(diff_text),
+                        )
+                    })
+                })
+                .into_any_element()
+        }
+
+        ThreadItemKind::Approval {
+            request_id,
+            action,
+            description,
+            status,
+            reason,
+            ..
+        } => {
+            let tone = match status {
+                ThreadApprovalStatus::Pending => Tone::Warning,
+                ThreadApprovalStatus::Approved => Tone::Success,
+                ThreadApprovalStatus::Denied | ThreadApprovalStatus::PolicyDenied => Tone::Danger,
+                ThreadApprovalStatus::Withdrawn => Tone::Neutral,
+            };
+            let tc = theme::tone_colors(tone, cx);
+            let action_label = locale
+                .text(&format!("threads.approval.action.{}", action.key()))
+                .to_owned();
+            let status_text = locale
+                .text(&format!("threads.approval.status.{}", status.key()))
+                .to_owned();
+            let summary_target = approval_target(action);
+            let reason_text = reason
+                .as_deref()
+                .filter(|r| !r.is_empty())
+                .map(|r| approval_reason_text(locale, r));
+            let pending = *status == ThreadApprovalStatus::Pending;
+
+            let r_deny = root.clone();
+            let r_approve = root.clone();
+            let tid_deny = thread.id.clone();
+            let tid_approve = thread.id.clone();
+            let req_deny = request_id.clone();
+            let req_approve = request_id.clone();
+
+            v_flex()
+                .w_full()
+                .p(px(14.0))
+                .gap(px(10.0))
+                .rounded(px(theme::CARD_RADIUS))
+                .bg(s.surface)
+                .border_1()
+                .border_color(tc.border)
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(theme::status_dot(tone, cx))
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(s.text)
+                                        .child(action_label),
+                                ),
+                        )
+                        .child(theme::tone_chip(tone, status_text, cx)),
+                )
+                .when(!summary_target.is_empty(), |col| {
+                    col.child(theme::mono_chip(summary_target, cx))
+                })
+                .when(!description.is_empty(), |col| {
+                    col.child(
+                        div()
+                            .text_xs()
+                            .text_color(s.secondary)
+                            .child(description.clone()),
+                    )
+                })
+                .when_some(reason_text, |col, why| {
+                    col.child(div().text_xs().text_color(tc.fg).child(why))
+                })
+                .when(pending, |col| {
+                    col.child(
+                        h_flex()
+                            .w_full()
+                            .pt(px(6.0))
+                            .border_t_1()
+                            .border_color(s.border)
+                            .justify_end()
+                            .gap(px(8.0))
+                            .child(
+                                Button::new(SharedString::from(format!("thread-deny-{}", item.id)))
+                                    .secondary()
+                                    .small()
+                                    .label(locale.text("threads.approval.deny").to_owned())
+                                    .on_click(cx.listener(move |app, _, _, cx| {
+                                        if let Some(i) = app.entry_index(&r_deny)
+                                            && let Some(sup) = &app.projects[i].threads
+                                        {
+                                            sup.send(ThreadCommand::Deny {
+                                                thread_id: tid_deny.clone(),
+                                                request_id: req_deny.clone(),
+                                            });
+                                            app.schedule_poll_if_needed(cx);
+                                            cx.notify();
+                                        }
+                                    })),
+                            )
+                            .child(
+                                Button::new(SharedString::from(format!(
+                                    "thread-approve-{}",
+                                    item.id
+                                )))
+                                .primary()
+                                .small()
+                                .label(locale.text("threads.approval.approve").to_owned())
+                                .on_click(cx.listener(
+                                    move |app, _, _, cx| {
+                                        if let Some(i) = app.entry_index(&r_approve)
+                                            && let Some(sup) = &app.projects[i].threads
+                                        {
+                                            sup.send(ThreadCommand::Approve {
+                                                thread_id: tid_approve.clone(),
+                                                request_id: req_approve.clone(),
+                                            });
+                                            app.schedule_poll_if_needed(cx);
+                                            cx.notify();
+                                        }
+                                    },
+                                )),
+                            ),
+                    )
+                })
+                .into_any_element()
+        }
+
+        ThreadItemKind::Error { code, detail } => {
+            let key = format!("error.{code}");
+            let base = locale.text(&key);
+            let msg = match detail {
+                Some(d) if !d.is_empty() => format!("{base} ({d})"),
+                _ => base.to_owned(),
+            };
+            theme::notice(Tone::Danger, msg, cx).into_any_element()
+        }
+
+        ThreadItemKind::TurnSummary { usage, interrupted } => {
+            let cost = match usage.cost_usd {
+                Some(usd) => runs::format_money(usd),
+                None => locale.text("threads.usage.cost_unavailable").to_owned(),
+            };
+            let tokens = usage.total_tokens.to_string();
+            let summary = if *interrupted {
+                locale.format(
+                    "threads.turn.interrupted_summary",
+                    &[("tokens", &tokens), ("cost", &cost)],
+                )
+            } else {
+                locale.format(
+                    "threads.turn.summary",
+                    &[("tokens", &tokens), ("cost", &cost)],
+                )
+            };
+            h_flex()
+                .w_full()
+                .items_center()
+                .gap(px(8.0))
+                .py(px(2.0))
+                .child(div().flex_1().h(px(1.0)).bg(s.border))
+                .child(div().text_xs().text_color(s.muted).child(summary))
+                .child(div().flex_1().h(px(1.0)).bg(s.border))
+                .into_any_element()
+        }
+
+        ThreadItemKind::RunCard { run_id } => {
+            let r_open = root.clone();
+            let rid = run_id.clone();
+            h_flex()
+                .id(SharedString::from(format!("thread-run-card-{}", item.id)))
+                .w_full()
+                .px(px(14.0))
+                .py(px(10.0))
+                .rounded(px(theme::CARD_RADIUS))
+                .bg(s.surface)
+                .border_1()
+                .border_color(s.border)
+                .hover(|st| st.bg(s.hover))
+                .cursor_pointer()
+                .items_center()
+                .justify_between()
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    app.open_run(r_open.clone(), rid.clone(), cx);
+                }))
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(Icon::new(theme::icon::PLAY).xsmall().text_color(s.accent))
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(s.text)
+                                .child(locale.format("threads.run_card", &[("id", run_id)])),
+                        ),
+                )
+                .child(
+                    Icon::new(theme::icon::CHEVRON_RIGHT)
+                        .xsmall()
+                        .text_color(s.muted),
+                )
+                .into_any_element()
+        }
+    }
+}
+
+fn approval_reason_text(locale: Locale, code: &str) -> String {
+    let key = format!("threads.approval.reason.{code}");
+    let text = locale.text(&key);
+    if text == key {
+        code.to_owned()
+    } else {
+        text.to_owned()
+    }
+}
+
+fn approval_target(action: &ThreadApprovalAction) -> String {
+    match action {
+        ThreadApprovalAction::WriteFile { path } | ThreadApprovalAction::DeleteFile { path } => {
+            path.clone()
+        }
+        ThreadApprovalAction::ExecCommand { command } => command.clone(),
+        ThreadApprovalAction::NetworkAccess { host } => host.clone(),
+        ThreadApprovalAction::ToolCall { tool, summary } => {
+            if summary.is_empty() {
+                tool.clone()
+            } else {
+                format!("{tool}: {summary}")
+            }
+        }
+    }
+}
+
+fn default_extend_delta(dim: BudgetDimension) -> u64 {
+    match dim {
+        BudgetDimension::Cost => 5,
+        BudgetDimension::Turns => 10,
+        BudgetDimension::Tokens => 250_000,
+        BudgetDimension::Runtime => 30,
+    }
+}
+
+fn render_budget_exceeded_banner(
+    thread: &Thread,
+    dim: BudgetDimension,
+    root: &Path,
+    locale: Locale,
+    cx: &mut Context<SaioApp>,
+) -> AnyElement {
+    let s = theme::surfaces(cx);
+    let danger = theme::tone_colors(Tone::Danger, cx);
+    let dim_label = locale
+        .text(&format!("threads.budget.dim.{}", dim.key()))
+        .to_owned();
+    let msg = locale.format("threads.budget.exceeded", &[("dimension", &dim_label)]);
+    let r_ext = root.to_path_buf();
+    let tid = thread.id.clone();
+    let delta = default_extend_delta(dim);
+
+    h_flex()
+        .w_full()
+        .px(px(14.0))
+        .py(px(12.0))
+        .rounded(px(theme::CARD_RADIUS))
+        .bg(s.surface)
+        .border_1()
+        .border_color(danger.border)
+        .items_center()
+        .justify_between()
+        .gap(px(12.0))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_xs()
+                .text_color(danger.fg)
+                .child(msg),
+        )
+        .child(
+            Button::new("thread-extend-budget")
+                .primary()
+                .xsmall()
+                .label(locale.text("threads.budget.extend").to_owned())
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    if let Some(i) = app.entry_index(&r_ext)
+                        && let Some(sup) = &app.projects[i].threads
+                    {
+                        sup.send(ThreadCommand::ExtendBudget {
+                            thread_id: tid.clone(),
+                            dimension: dim,
+                            delta,
+                        });
+                        app.schedule_poll_if_needed(cx);
+                        cx.notify();
+                    }
+                })),
+        )
+        .into_any_element()
+}
+
+fn render_reply_dock(
+    app: &SaioApp,
+    index: usize,
+    thread: &Thread,
+    cx: &mut Context<SaioApp>,
+) -> AnyElement {
+    let s = theme::surfaces(cx);
+    let locale = app.locale;
+    let root = app.projects[index].root.clone();
+
+    if thread.archived {
+        return div()
+            .w_full()
+            .px(px(28.0))
+            .py(px(14.0))
+            .border_t_1()
+            .border_color(s.border)
+            .child(
+                div()
+                    .w_full()
+                    .max_w(px(theme::STREAM_MAX_WIDTH))
+                    .mx_auto()
+                    .child(theme::notice(
+                        Tone::Neutral,
+                        locale.text("threads.archived_notice").to_owned(),
+                        cx,
+                    )),
+            )
+            .into_any_element();
+    }
+
+    let active = thread.status.is_active();
+    let budget_blocked = thread.status == ThreadStatus::BudgetExceeded;
+    let draft_empty = app.projects[index]
+        .screens
+        .threads
+        .current_reply_draft()
+        .trim()
+        .is_empty();
+    let send_disabled =
+        active || budget_blocked || draft_empty || app.projects[index].threads.is_none();
+
+    let reply_input = app.projects[index]
+        .screens
+        .threads
+        .reply_input
+        .as_ref()
+        .map(|(e, _)| e.clone());
+
+    // Permission mode switcher (editable between turns only)
+    let current_mode = thread.permission_mode;
+    let current_override = thread.model_override.clone();
+    let tid_perm = thread.id.clone();
+    let app_for_perm = cx.entity().clone();
+    let root_for_perm = root.clone();
+    let perm_selector = Button::new("thread-reply-perm")
+        .ghost()
+        .xsmall()
+        .icon(theme::icon::POLICY)
+        .label(
+            locale
+                .text(&format!("threads.permission.{}", current_mode.key()))
+                .to_owned(),
+        )
+        .dropdown_caret(true)
+        .disabled(active)
+        .dropdown_menu(move |mut menu, _, _| {
+            for pm in PermissionMode::ALL {
+                let h = app_for_perm.clone();
+                let r = root_for_perm.clone();
+                let tid = tid_perm.clone();
+                let ov = current_override.clone();
+                let label = locale
+                    .text(&format!("threads.permission.{}", pm.key()))
+                    .to_owned();
+                menu = menu.item(
+                    PopupMenuItem::new(label)
+                        .checked(current_mode == pm)
+                        .on_click(move |_, _, cx| {
+                            h.update(cx, |app, cx| {
+                                if let Some(i) = app.entry_index(&r) {
+                                    if let Some(sup) = &app.projects[i].threads {
+                                        sup.send(ThreadCommand::UpdateControls {
+                                            thread_id: tid.clone(),
+                                            model_override: ov.clone(),
+                                            permission_mode: pm,
+                                        });
+                                        app.schedule_poll_if_needed(cx);
+                                    } else {
+                                        app.toasts.push(
+                                            app.locale.text("threads.unavailable"),
+                                            Tone::Danger,
+                                        );
+                                    }
+                                    cx.notify();
+                                }
+                            });
+                        }),
+                );
+            }
+            menu
+        });
+
+    let r_send = root.clone();
+    let r_stop = root.clone();
+    let tid_stop = thread.id.clone();
+
+    let action_btn: AnyElement = if active {
+        Button::new("thread-stop")
+            .danger()
+            .small()
+            .label(locale.text("threads.stop").to_owned())
+            .on_click(cx.listener(move |app, _, _, cx| {
+                if let Some(i) = app.entry_index(&r_stop)
+                    && let Some(sup) = &app.projects[i].threads
+                {
+                    sup.send(ThreadCommand::Stop {
+                        thread_id: tid_stop.clone(),
+                    });
+                    app.schedule_poll_if_needed(cx);
+                    cx.notify();
+                }
+            }))
+            .into_any_element()
+    } else {
+        Button::new("thread-send-reply")
+            .primary()
+            .small()
+            .icon(theme::icon::ARROW_UP)
+            .label(locale.text("threads.send").to_owned())
+            .disabled(send_disabled)
+            .on_click(cx.listener(move |app, _, window, cx| {
+                send_reply(app, &r_send, Some(window), cx);
+            }))
+            .into_any_element()
+    };
+
+    div()
+        .w_full()
+        .px(px(28.0))
+        .py(px(14.0))
+        .border_t_1()
+        .border_color(s.border)
+        .bg(s.canvas)
+        .child(
+            div()
+                .w_full()
+                .max_w(px(theme::STREAM_MAX_WIDTH))
+                .mx_auto()
+                .child(
+                    theme::composer_card(cx)
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .w_full()
+                                .px(px(12.0))
+                                .pt(px(8.0))
+                                .pb(px(2.0))
+                                .when_some(reply_input, |el, input| {
+                                    el.child(
+                                        Textarea::new(&input)
+                                            .appearance(false)
+                                            .bordered(false)
+                                            .h(px(64.0)),
+                                    )
+                                }),
+                        )
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .px(px(12.0))
+                                .py(px(8.0))
+                                .border_t_1()
+                                .border_color(s.border)
+                                .items_center()
+                                .justify_between()
+                                .gap(px(8.0))
+                                .child(perm_selector)
+                                .child(action_btn),
+                        ),
+                ),
+        )
+        .into_any_element()
+}
+
+// ---- Collapsible Thread Inspector ------------------------------------------
+
+fn render_thread_inspector(
+    thread: &Thread,
+    root: &Path,
+    locale: Locale,
+    cx: &mut Context<SaioApp>,
+) -> AnyElement {
+    let s = theme::surfaces(cx);
+    let cost_display = match thread.usage.cost_usd {
+        Some(usd) => format!(
+            "{} / {}",
+            runs::format_money(usd),
+            runs::format_money(thread.budget.max_cost_usd)
+        ),
+        None => locale.text("threads.usage.cost_unavailable").to_owned(),
+    };
+    let cost_pct = thread
+        .usage
+        .cost_usd
+        .map_or(0.0, |c| ratio_pct(c, thread.budget.max_cost_usd));
+    let turns_pct = ratio_pct(
+        f64::from(thread.usage.turns),
+        f64::from(thread.budget.max_turns),
+    );
+    let tokens_pct = ratio_pct(
+        thread.usage.total_tokens as f64,
+        thread.budget.max_total_tokens as f64,
+    );
+    let max_secs = u64::from(thread.budget.max_runtime_minutes).saturating_mul(60);
+    let time_pct = ratio_pct(thread.usage.runtime_seconds as f64, max_secs as f64);
+
+    let r_ext = root.to_path_buf();
+    let tid = thread.id.clone();
+    let extend_dim = thread
+        .budget
+        .exhausted
+        .or_else(|| thread.budget.hard_exceeded(&thread.usage))
+        .unwrap_or(BudgetDimension::Turns);
+    let delta = default_extend_delta(extend_dim);
+
+    v_flex()
+        .size_full()
+        .bg(s.sidebar)
+        .border_l_1()
+        .border_color(s.border)
+        .overflow_y_scrollbar()
+        .p(px(16.0))
+        .gap(px(16.0))
+        .child(
+            div()
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(s.muted)
+                .child(locale.text("threads.inspector.title").to_owned()),
+        )
+        .child(
+            v_flex()
+                .w_full()
+                .p(px(12.0))
+                .gap(px(8.0))
+                .rounded(px(theme::WIDGET_RADIUS))
+                .bg(s.surface)
+                .border_1()
+                .border_color(s.border)
+                .child(meta_row(
+                    locale.text("threads.composer.agent"),
+                    &thread.profile_name,
+                    cx,
+                ))
+                .child(meta_row(
+                    locale.text("threads.inspector.provider"),
+                    &thread.provider_id,
+                    cx,
+                ))
+                .child(meta_row(
+                    locale.text("threads.inspector.model"),
+                    thread.effective_model(),
+                    cx,
+                ))
+                .child(meta_row(
+                    locale.text("threads.inspector.permission"),
+                    locale.text(&format!(
+                        "threads.permission.{}",
+                        thread.permission_mode.key()
+                    )),
+                    cx,
+                ))
+                .child(meta_row(
+                    locale.text("threads.inspector.location"),
+                    locale.text(&format!("threads.location.{}", thread.location.key())),
+                    cx,
+                )),
+        )
+        .child(
+            v_flex()
+                .w_full()
+                .p(px(12.0))
+                .gap(px(10.0))
+                .rounded(px(theme::WIDGET_RADIUS))
+                .bg(s.surface)
+                .border_1()
+                .border_color(s.border)
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(s.text)
+                                .child(locale.text("threads.inspector.budget").to_owned()),
+                        )
+                        .when(!thread.archived, |row| {
+                            row.child(
+                                Button::new("inspector-extend-budget")
+                                    .ghost()
+                                    .xsmall()
+                                    .label(locale.text("threads.budget.extend").to_owned())
+                                    .on_click(cx.listener(move |app, _, _, cx| {
+                                        if let Some(i) = app.entry_index(&r_ext)
+                                            && let Some(sup) = &app.projects[i].threads
+                                        {
+                                            sup.send(ThreadCommand::ExtendBudget {
+                                                thread_id: tid.clone(),
+                                                dimension: extend_dim,
+                                                delta,
+                                            });
+                                            app.schedule_poll_if_needed(cx);
+                                            cx.notify();
+                                        }
+                                    })),
+                            )
+                        }),
+                )
+                .child(budget_meter(
+                    "cost",
+                    locale.text("threads.budget.dim.cost"),
+                    &cost_display,
+                    cost_pct,
+                    cx,
+                ))
+                .child(budget_meter(
+                    "turns",
+                    locale.text("threads.budget.dim.turns"),
+                    &format!("{} / {}", thread.usage.turns, thread.budget.max_turns),
+                    turns_pct,
+                    cx,
+                ))
+                .child(budget_meter(
+                    "tokens",
+                    locale.text("threads.budget.dim.tokens"),
+                    &format!(
+                        "{} / {}",
+                        thread.usage.total_tokens, thread.budget.max_total_tokens
+                    ),
+                    tokens_pct,
+                    cx,
+                ))
+                .child(budget_meter(
+                    "runtime",
+                    locale.text("threads.budget.dim.runtime"),
+                    &format!(
+                        "{}s / {}m",
+                        thread.usage.runtime_seconds, thread.budget.max_runtime_minutes
+                    ),
+                    time_pct,
+                    cx,
+                )),
+        )
+        .into_any_element()
+}
+
+fn meta_row(label: &str, value: &str, cx: &App) -> AnyElement {
+    let s = theme::surfaces(cx);
+    h_flex()
+        .w_full()
+        .items_center()
+        .justify_between()
+        .gap(px(8.0))
+        .child(div().text_xs().text_color(s.muted).child(label.to_owned()))
+        .child(
+            div()
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(s.text)
+                .truncate()
+                .child(value.to_owned()),
+        )
+        .into_any_element()
+}
+
+fn budget_meter(id: &'static str, label: &str, value: &str, pct: f32, cx: &App) -> AnyElement {
+    let s = theme::surfaces(cx);
+    v_flex()
+        .w_full()
+        .gap(px(4.0))
+        .child(
+            h_flex()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(s.secondary)
+                        .child(label.to_owned()),
+                )
+                .child(div().text_xs().text_color(s.muted).child(value.to_owned())),
+        )
+        .child(Progress::new(SharedString::from(format!("thread-budget-{id}"))).value(pct))
+        .into_any_element()
+}
+
+fn ratio_pct(used: f64, limit: f64) -> f32 {
+    if limit <= 0.0 || !used.is_finite() {
+        return 0.0;
+    }
+    ((used / limit) * 100.0).clamp(0.0, 100.0) as f32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn prompt_splits_first_non_empty_line_as_title_and_rest_as_description() {
+        assert_eq!(parse_prompt("   \n  "), None);
+        assert_eq!(
+            parse_prompt("Add dark mode"),
+            Some(("Add dark mode".into(), String::new()))
+        );
+        assert_eq!(
+            parse_prompt("\n  Fix login retry \n\nKeep backoff capped at 30s.\nAdd unit test.  "),
+            Some((
+                "Fix login retry".into(),
+                "Keep backoff capped at 30s.\nAdd unit test.".into()
+            ))
+        );
+    }
+}

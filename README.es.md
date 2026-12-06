@@ -48,15 +48,17 @@ abrir la Paleta de comandos y acceder rápido a la navegación, al cambio de pro
 acciones. Para un proyecto nuevo, la configuración puede copiar ajustes elegidos de un proyecto
 que abriste antes.
 
-Cada proyecto tiene su propia pantalla de inicio para lanzar ejecuciones (a partir de un prompt o
-de una tarea existente), tablero de Tareas, stream de Ejecuciones con un Inspector plegable a la
-derecha y Configuración unificada, mientras que **Bandeja de entrada** en la barra lateral reúne
-aprobaciones pendientes, preguntas de agentes y ejecuciones recientes de todos los espacios de
-trabajo abiertos. En Ejecuciones puedes seguir el stream del agente, pasos, registros, costo y
-aprobaciones, responder preguntas, cancelar, reanudar, reintentar u omitir. Las ejecuciones
-continúan cuando cambias de proyecto. Si otra ventana está usando un proyecto, aparece bloqueado y
-puedes volver a intentar o quitarlo de la lista. Cerrar un proyecto o una ventana con una ejecución
-activa pide confirmación. Los datos del proyecto se guardan en `<project>/.saio/`, que Git ignora.
+Cada proyecto tiene su propia vista de Hilos y Chat (un compositor unificado **Nuevo hilo** para
+conversar con un perfil de agente o iniciar una ejecución de flujo a partir de un prompt o de una
+tarea existente, con conversaciones recientes y aprobaciones integradas), tablero de Tareas, stream
+de Ejecuciones con un Inspector plegable a la derecha y Configuración unificada, mientras que
+**Bandeja de entrada** en la barra lateral reúne aprobaciones pendientes, preguntas de agentes e
+hilos y ejecuciones recientes de todos los espacios de trabajo abiertos. En Ejecuciones puedes
+seguir el stream del agente, pasos, registros, costo y aprobaciones, responder preguntas, cancelar,
+reanudar, reintentar u omitir. Las ejecuciones y los hilos continúan cuando cambias de proyecto. Si
+otra ventana está usando un proyecto, aparece bloqueado y puedes volver a intentar o quitarlo de la
+lista. Cerrar un proyecto o una ventana con una ejecución o un turno de conversación activo pide
+confirmación. Los datos del proyecto se guardan en `<project>/.saio/`, que Git ignora.
 
 Una ejecución inicia el cliente que elegiste, con los permisos del perfil del agente, y nada se
 envía con push ni se abre como pull request sin tu aprobación. SAIO en sí no hace llamadas a

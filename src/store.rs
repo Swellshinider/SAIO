@@ -30,16 +30,27 @@ pub const SETTINGS: &str = "settings";
 pub const RUN: &str = "run";
 pub const RUN_EVENT: &str = "run_event";
 pub const APPROVAL: &str = "approval";
+pub const THREAD: &str = "thread";
+pub const THREAD_ITEM: &str = "thread_item";
 const BUDGET_ID: &str = "budget";
 const POLICY_ID: &str = "tool_policy";
 
 const MAX_ENTRY: usize = 120;
 const MAX_TOOL_NAME: usize = 120;
+pub const MAX_THREAD_TITLE: usize = 120;
 
 /// The newest runs of a project, see `Store::recent_runs`.
 pub struct RecentRuns {
     pub runs: Vec<Run>,
     pub total: usize,
+    pub skipped: usize,
+}
+
+/// The newest threads of a project, see `Store::recent_threads`.
+pub struct RecentThreads {
+    pub threads: Vec<Thread>,
+    pub total: usize,
+    #[allow(dead_code)]
     pub skipped: usize,
 }
 
@@ -771,6 +782,318 @@ impl Store {
         })
     }
 
+    // ---- Threads -----------------------------------------------------------
+
+    pub fn build_thread(&self, id: String, input: ThreadCreate) -> Result<Thread> {
+        let profile = self.agent(&input.profile_id)?;
+        if !profile.enabled {
+            return Err(Error::Validation("agent_disabled"));
+        }
+        let model_override = clean_model_override(input.model_override)?;
+        let (title, title_is_default) = match input.title.as_deref().map(clean_thread_title) {
+            Some(t) if !t.is_empty() => (t, false),
+            _ => (String::new(), true),
+        };
+        let permission_mode = input
+            .permission_mode
+            .unwrap_or_else(|| PermissionMode::default_for(&profile));
+        let budget = ThreadBudget::from_project_budget(&self.budget()?);
+        let now = self.now()?;
+        Ok(Thread {
+            id,
+            title,
+            title_is_default,
+            profile_id: profile.id,
+            profile_name: profile.name,
+            provider_id: profile.model_policy.provider,
+            profile_model: profile.model_policy.model,
+            model_override,
+            location: input.location,
+            permission_mode,
+            task_id: input.task_id,
+            status: ThreadStatus::Idle,
+            active_turn: 0,
+            session: None,
+            usage: ThreadUsage::default(),
+            budget,
+            worktree_branch: None,
+            base_commit: None,
+            archived: false,
+            created_at: now.clone(),
+            updated_at: now,
+            last_turn_at: None,
+        })
+    }
+
+    #[cfg(test)]
+    pub fn create_thread(&self, input: ThreadCreate) -> Result<Thread> {
+        let id = self.new_id("th")?;
+        let thread = self.build_thread(id, input)?;
+        self.put(THREAD, &thread.id, &thread)?;
+        Ok(thread)
+    }
+
+    pub fn thread(&self, id: &str) -> Result<Thread> {
+        self.get(THREAD, id)
+    }
+
+    pub fn save_thread(&self, thread: &Thread) -> Result<()> {
+        self.put(THREAD, &thread.id, thread)
+    }
+
+    /// Threads of the project, newest updated first, capped at `limit`.
+    /// Corrupted documents are skipped and counted, never blocking the listing or inflating `total`.
+    pub fn recent_threads(&self, limit: usize, include_archived: bool) -> Result<RecentThreads> {
+        let filter = if include_archived {
+            "1 = 1"
+        } else {
+            "CASE WHEN json_valid(data) THEN COALESCE(json_extract(data, '$.archived'), 0) = 0 ELSE 1 END"
+        };
+        let query_sql = format!(
+            "SELECT data FROM docs WHERE kind = ?1 AND ({filter})
+             ORDER BY CASE WHEN json_valid(data) THEN COALESCE(json_extract(data, '$.updated_at'), '') ELSE '' END DESC,
+                      rowid DESC"
+        );
+        let mut statement = self.conn.prepare(&query_sql)?;
+        let rows = statement.query_map(params![THREAD], |row| row.get::<_, String>(0))?;
+        let (mut threads, mut total, mut skipped) = (Vec::new(), 0usize, 0usize);
+        for row in rows {
+            match serde_json::from_str::<Thread>(&row?) {
+                Ok(thread) => {
+                    total += 1;
+                    if threads.len() < limit {
+                        threads.push(thread);
+                    }
+                }
+                Err(_) => skipped += 1,
+            }
+        }
+        Ok(RecentThreads {
+            threads,
+            total,
+            skipped,
+        })
+    }
+
+    /// Threads currently executing a turn or waiting on an inline approval.
+    /// Lenient: unreadable documents are skipped so one damaged record never hides active threads.
+    pub fn active_threads(&self) -> Result<Vec<Thread>> {
+        let mut statement = self.conn.prepare(
+            "SELECT data FROM docs WHERE kind = ?1 AND CASE WHEN json_valid(data)
+             THEN json_extract(data, '$.status') IN ('running', 'awaiting_approval')
+             ELSE 0 END ORDER BY rowid",
+        )?;
+        let rows = statement.query_map(params![THREAD], |row| row.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for row in rows {
+            if let Ok(thread) = serde_json::from_str::<Thread>(&row?) {
+                out.push(thread);
+            }
+        }
+        Ok(out)
+    }
+
+    /// True if any thread in the project has an active turn or pending approval.
+    pub fn has_active_thread(&self) -> Result<bool> {
+        let count: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM docs WHERE kind = ?1 AND CASE WHEN json_valid(data)
+             THEN json_extract(data, '$.status') IN ('running', 'awaiting_approval')
+             ELSE 0 END",
+            params![THREAD],
+            |row| row.get(0),
+        )?;
+        Ok(count > 0)
+    }
+
+    /// True if another Local-mode thread currently owns the project checkout.
+    pub fn has_active_local_thread(&self, exclude_id: Option<&str>) -> Result<bool> {
+        let mut statement = self.conn.prepare(
+            "SELECT id FROM docs WHERE kind = ?1 AND CASE WHEN json_valid(data)
+             THEN json_extract(data, '$.status') IN ('running', 'awaiting_approval')
+              AND json_extract(data, '$.location') = 'local'
+             ELSE 0 END",
+        )?;
+        let rows = statement.query_map(params![THREAD], |row| row.get::<_, String>(0))?;
+        for row in rows {
+            let id = row?;
+            if exclude_id != Some(id.as_str()) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    pub fn rename_thread(&self, id: &str, title: &str) -> Result<Thread> {
+        let title = clean_thread_title(title);
+        if title.is_empty() {
+            return Err(Error::Validation("title_required"));
+        }
+        let mut thread = self.thread(id)?;
+        if thread.archived {
+            return Err(Error::Validation("thread_archived"));
+        }
+        thread.title = title;
+        thread.title_is_default = false;
+        thread.updated_at = self.now()?;
+        self.save_thread(&thread)?;
+        Ok(thread)
+    }
+
+    /// Updates between-turn controls (optional model override and permission mode).
+    pub fn update_thread_controls(
+        &self,
+        id: &str,
+        model_override: Option<String>,
+        permission_mode: PermissionMode,
+    ) -> Result<Thread> {
+        let model_override = clean_model_override(model_override)?;
+        let mut thread = self.thread(id)?;
+        if thread.archived {
+            return Err(Error::Validation("thread_archived"));
+        }
+        if thread.status.is_active() {
+            return Err(Error::Validation("thread_active"));
+        }
+        thread.model_override = model_override;
+        thread.permission_mode = permission_mode;
+        thread.updated_at = self.now()?;
+        self.save_thread(&thread)?;
+        Ok(thread)
+    }
+
+    pub fn archive_thread(&self, id: &str) -> Result<Thread> {
+        let mut thread = self.thread(id)?;
+        if thread.status.is_active() {
+            return Err(Error::Validation("thread_active"));
+        }
+        if !thread.archived {
+            thread.archived = true;
+            thread.status = ThreadStatus::Archived;
+            thread.session = None;
+            thread.updated_at = self.now()?;
+            self.save_thread(&thread)?;
+        }
+        Ok(thread)
+    }
+
+    pub fn extend_thread_budget(
+        &self,
+        id: &str,
+        dimension: BudgetDimension,
+        delta: u64,
+    ) -> Result<Thread> {
+        if delta == 0 {
+            return Err(Error::Validation("limits_invalid"));
+        }
+        let mut thread = self.thread(id)?;
+        if thread.archived {
+            return Err(Error::Validation("thread_archived"));
+        }
+        let usage = thread.usage.clone();
+        thread.budget.extend(dimension, delta, &usage);
+        if thread.status == ThreadStatus::BudgetExceeded && thread.budget.exhausted.is_none() {
+            thread.status = ThreadStatus::Idle;
+        }
+        thread.updated_at = self.now()?;
+        self.save_thread(&thread)?;
+        Ok(thread)
+    }
+
+    /// Ordered transcript items of `thread_id`, skipping unreadable documents leniently.
+    pub fn thread_items_lenient(&self, thread_id: &str) -> Result<(Vec<ThreadItem>, usize)> {
+        let mut statement = self.conn.prepare(
+            "SELECT data FROM docs WHERE kind = ?1 AND CASE WHEN json_valid(data)
+             THEN json_extract(data, '$.thread_id') = ?2 ELSE 0 END ORDER BY rowid",
+        )?;
+        let rows = statement.query_map(params![THREAD_ITEM, thread_id], |row| {
+            row.get::<_, String>(0)
+        })?;
+        let (mut items, mut skipped) = (Vec::new(), 0);
+        for row in rows {
+            match serde_json::from_str::<ThreadItem>(&row?) {
+                Ok(item) => items.push(item),
+                Err(_) => skipped += 1,
+            }
+        }
+        items.sort_by_key(|i| i.seq);
+        Ok((items, skipped))
+    }
+
+    pub fn save_thread_item(&self, item: &ThreadItem) -> Result<()> {
+        self.put(THREAD_ITEM, &item.id, item)
+    }
+
+    pub fn next_thread_seq(&self, thread_id: &str) -> Result<u64> {
+        let max_seq: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT MAX(CAST(json_extract(data, '$.seq') AS INTEGER))
+                 FROM docs WHERE kind = ?1 AND CASE WHEN json_valid(data)
+                 THEN json_extract(data, '$.thread_id') = ?2 ELSE 0 END",
+                params![THREAD_ITEM, thread_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
+        Ok(max_seq.map_or(1, |n| u64::try_from(n).unwrap_or(0).saturating_add(1)))
+    }
+
+    /// Marks every active thread `interrupted`, closes streaming items, and withdraws any
+    /// pending inline approvals. Runs on project open under `.saio/lock` and on shutdown.
+    pub fn interrupt_threads(&self) -> Result<Vec<String>> {
+        self.atomic(|store| {
+            let mut changed = Vec::new();
+            let now = store.now()?;
+            for mut thread in store.list_lenient::<Thread>(THREAD)?.0 {
+                let was_active = thread.status.is_active();
+                let stale_session = thread.session.as_ref().is_some_and(|s| !s.resumable);
+                if !was_active && !stale_session {
+                    continue;
+                }
+                if was_active {
+                    let (mut items, _) = store.thread_items_lenient(&thread.id)?;
+                    for item in &mut items {
+                        let mut dirty = false;
+                        match &mut item.kind {
+                            ThreadItemKind::AgentMessage { streaming, .. }
+                            | ThreadItemKind::Reasoning { streaming, .. }
+                                if *streaming =>
+                            {
+                                *streaming = false;
+                                dirty = true;
+                            }
+                            ThreadItemKind::ToolCall { state, .. }
+                                if *state == ToolItemState::Running =>
+                            {
+                                *state = ToolItemState::Failed;
+                                dirty = true;
+                            }
+                            ThreadItemKind::Approval {
+                                status, decided_at, ..
+                            } if *status == ThreadApprovalStatus::Pending => {
+                                *status = ThreadApprovalStatus::Withdrawn;
+                                *decided_at = Some(now.clone());
+                                dirty = true;
+                            }
+                            _ => {}
+                        }
+                        if dirty {
+                            store.save_thread_item(item)?;
+                        }
+                    }
+                    thread.status = ThreadStatus::Interrupted;
+                    thread.updated_at = now.clone();
+                    changed.push(thread.id.clone());
+                }
+                if stale_session {
+                    thread.session = None;
+                }
+                store.save_thread(&thread)?;
+            }
+            Ok(changed)
+        })
+    }
+
     // ---- Project settings --------------------------------------------------
 
     pub fn budget(&self) -> Result<Budget> {
@@ -948,6 +1271,33 @@ fn trimmed(list: Vec<String>) -> Vec<String> {
         .map(|e| e.trim().to_owned())
         .filter(|e| !e.is_empty())
         .collect()
+}
+
+pub(crate) fn clean_thread_title(raw: &str) -> String {
+    let plain = crate::run::logs::plain(raw);
+    plain
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(MAX_THREAD_TITLE)
+        .collect()
+}
+
+fn clean_model_override(override_model: Option<String>) -> Result<Option<String>> {
+    match override_model {
+        None => Ok(None),
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                Ok(None)
+            } else if crate::run::agent::safe_model(trimmed) {
+                Ok(Some(trimmed.to_owned()))
+            } else {
+                Err(Error::Validation("model_required"))
+            }
+        }
+    }
 }
 
 fn slug(name: &str, fallback: &str) -> String {
@@ -1460,5 +1810,191 @@ pub(crate) mod tests {
         });
         assert!(result.is_err());
         assert!(store.tasks().unwrap().is_empty());
+    }
+
+    #[test]
+    fn threads_crud_controls_archive_lenient_listing_and_crash_recovery() {
+        let store = memory();
+        let ro_agent = store
+            .create_agent(agent_input("Planner", "planner"))
+            .unwrap();
+        let mut rw_input = agent_input("Builder", "worker");
+        rw_input.permissions.filesystem.write = true;
+        let rw_agent = store.create_agent(rw_input).unwrap();
+
+        // Default permission mode follows profile write capability (ADR-0015).
+        let mut th_ro = store
+            .create_thread(ThreadCreate {
+                profile_id: ro_agent.id.clone(),
+                title: None,
+                model_override: None,
+                permission_mode: None,
+                location: ExecutionLocation::Worktree,
+                task_id: None,
+            })
+            .unwrap();
+        assert_eq!(th_ro.permission_mode, PermissionMode::ReadOnly);
+        assert!(th_ro.title_is_default);
+
+        let mut th_rw = store
+            .create_thread(ThreadCreate {
+                profile_id: rw_agent.id.clone(),
+                title: Some("  Fix parser\u{1b}[31m  ".into()),
+                model_override: Some("opus".into()),
+                permission_mode: None,
+                location: ExecutionLocation::Local,
+                task_id: None,
+            })
+            .unwrap();
+        assert_eq!(th_rw.permission_mode, PermissionMode::Ask);
+        assert_eq!(th_rw.title, "Fix parser");
+        assert_eq!(th_rw.effective_model(), "opus");
+
+        // Between-turn control updates work while Idle.
+        th_rw = store
+            .update_thread_controls(&th_rw.id, None, PermissionMode::Auto)
+            .unwrap();
+        assert_eq!(th_rw.permission_mode, PermissionMode::Auto);
+        assert_eq!(th_rw.effective_model(), "sonnet");
+
+        // Rename works and rejects blank titles.
+        assert_eq!(
+            store.rename_thread(&th_rw.id, "   ").unwrap_err(),
+            Error::Validation("title_required")
+        );
+        th_rw = store.rename_thread(&th_rw.id, "Renamed thread").unwrap();
+        assert_eq!(th_rw.title, "Renamed thread");
+
+        // Simulate active Local thread with streaming item + pending approval.
+        th_rw.status = ThreadStatus::AwaitingApproval;
+        th_rw.active_turn = 1;
+        store.save_thread(&th_rw).unwrap();
+        assert!(store.has_active_thread().unwrap());
+        assert!(store.has_active_local_thread(None).unwrap());
+        assert!(!store.has_active_local_thread(Some(&th_rw.id)).unwrap());
+
+        // Controls and archive are refused while active.
+        assert_eq!(
+            store
+                .update_thread_controls(&th_rw.id, None, PermissionMode::Ask)
+                .unwrap_err(),
+            Error::Validation("thread_active")
+        );
+        assert_eq!(
+            store.archive_thread(&th_rw.id).unwrap_err(),
+            Error::Validation("thread_active")
+        );
+
+        let now = store.now().unwrap();
+        store
+            .save_thread_item(&ThreadItem {
+                id: "ti-1".into(),
+                thread_id: th_rw.id.clone(),
+                turn: 1,
+                seq: 1,
+                created_at: now.clone(),
+                kind: ThreadItemKind::AgentMessage {
+                    text: "partial".into(),
+                    streaming: true,
+                },
+            })
+            .unwrap();
+        store
+            .save_thread_item(&ThreadItem {
+                id: "ti-2".into(),
+                thread_id: th_rw.id.clone(),
+                turn: 1,
+                seq: 2,
+                created_at: now,
+                kind: ThreadItemKind::Approval {
+                    request_id: "req-1".into(),
+                    turn: 1,
+                    action: ThreadApprovalAction::WriteFile {
+                        path: "src/lib.rs".into(),
+                    },
+                    description: "Write src/lib.rs".into(),
+                    status: ThreadApprovalStatus::Pending,
+                    decided_at: None,
+                    reason: None,
+                },
+            })
+            .unwrap();
+
+        // Corrupted thread doc is skipped leniently in active_threads and recent_threads
+        // without inflating `total` or consuming `limit`.
+        store.put_raw(THREAD, "th-broken", "{not-json");
+        let active = store.active_threads().unwrap();
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].id, th_rw.id);
+        let recent = store.recent_threads(10, false).unwrap();
+        assert_eq!(recent.threads.len(), 2);
+        assert_eq!(recent.total, 2);
+        assert_eq!(recent.skipped, 1);
+        let limited = store.recent_threads(2, false).unwrap();
+        assert_eq!(limited.threads.len(), 2);
+        assert_eq!(limited.total, 2);
+
+        // Crash recovery interrupts active threads, closes streaming items, withdraws approvals,
+        // and clears stale non-resumable session refs even on idle threads.
+        th_ro.session = Some(ThreadSessionRef {
+            provider: "claude-code".into(),
+            session_id: "ext-stale".into(),
+            client_version: None,
+            resumable: false,
+        });
+        store.save_thread(&th_ro).unwrap();
+        let interrupted = store.interrupt_threads().unwrap();
+        assert_eq!(interrupted, vec![th_rw.id.clone()]);
+        assert!(!store.has_active_thread().unwrap());
+        assert!(store.thread(&th_ro.id).unwrap().session.is_none());
+        let recovered = store.thread(&th_rw.id).unwrap();
+        assert_eq!(recovered.status, ThreadStatus::Interrupted);
+        let (items, _) = store.thread_items_lenient(&th_rw.id).unwrap();
+        assert!(matches!(
+            items[0].kind,
+            ThreadItemKind::AgentMessage {
+                streaming: false,
+                ..
+            }
+        ));
+        assert!(matches!(
+            items[1].kind,
+            ThreadItemKind::Approval {
+                status: ThreadApprovalStatus::Withdrawn,
+                ..
+            }
+        ));
+
+        // Multi-dimension budget exhaustion: extending one dimension keeps BudgetExceeded
+        // pointing at the remaining exhausted dimension until all exceeded limits are extended.
+        let mut over = recovered;
+        over.usage.turns = over.budget.max_turns;
+        over.usage.total_tokens = over.budget.max_total_tokens;
+        over.budget.exhausted = Some(BudgetDimension::Turns);
+        over.status = ThreadStatus::BudgetExceeded;
+        store.save_thread(&over).unwrap();
+        let still_over = store
+            .extend_thread_budget(&over.id, BudgetDimension::Turns, 5)
+            .unwrap();
+        assert_eq!(still_over.status, ThreadStatus::BudgetExceeded);
+        assert_eq!(still_over.budget.exhausted, Some(BudgetDimension::Tokens));
+        assert_eq!(still_over.usage.turns, over.usage.turns);
+        assert_eq!(still_over.budget.max_turns, over.budget.max_turns + 5);
+
+        let extended = store
+            .extend_thread_budget(&over.id, BudgetDimension::Tokens, 100_000)
+            .unwrap();
+        assert_eq!(extended.status, ThreadStatus::Idle);
+        assert_eq!(extended.budget.exhausted, None);
+
+        // Archiving hides from default recent listing and blocks further mutations.
+        let archived = store.archive_thread(&th_ro.id).unwrap();
+        assert!(archived.archived);
+        assert_eq!(archived.status, ThreadStatus::Archived);
+        assert_eq!(store.recent_threads(10, false).unwrap().threads.len(), 1);
+        assert_eq!(
+            store.rename_thread(&th_ro.id, "nope").unwrap_err(),
+            Error::Validation("thread_archived")
+        );
     }
 }

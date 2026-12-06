@@ -44,9 +44,12 @@ available in Runs, with the same approvals and questions in both views.
 
 The [desktop requirements](desktop-app.md#planned-harness) define the planned workflow
 and acceptance checks. [ADR-0015](../adr/0015-interactive-sessions.md) governs client
-verification and live permissions. With the multi-project shell in place, delivery
-continues with fake-backed threads, real adapters, Git workspaces and finally
-workflow, task and budget integration. Provider login, direct APIs, cloud, scheduled
+verification and live permissions. With the multi-project shell and Phase 1 fake-backed
+threads foundation (domain model, SQLite persistence, crash recovery, policy/mode gate,
+stream redaction, `ThreadSupervisor`, unified Threads/Chat UI, Inbox/Fleet/close-guard
+integration) in place, delivery continues with real client adapters (after ADR-0015
+manual verification), thread Git workspaces, and finally workflow-from-thread run cards
+and task-to-thread integration. Provider login, direct APIs, cloud, scheduled
 automation, MCP settings, embedded browsing, image attachments and queued messages are
 outside this deliverable.
 
