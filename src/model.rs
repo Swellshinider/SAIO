@@ -1560,6 +1560,9 @@ pub struct Thread {
     pub worktree_branch: Option<String>,
     #[serde(default)]
     pub base_commit: Option<String>,
+    /// How Git registered the worktree (its `.git` file), so a later turn can verify and reuse it.
+    #[serde(default)]
+    pub worktree_checkpoint: Option<String>,
     #[serde(default)]
     pub archived: bool,
     pub created_at: Iso8601,

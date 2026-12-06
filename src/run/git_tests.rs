@@ -1575,3 +1575,83 @@ fn resume_refuses_an_intact_worktree_whose_ownership_changed() {
     );
     assert_eq!(fs::read_to_string(first.join("saved.txt")).unwrap(), "kept");
 }
+
+// ---- Thread worktrees --------------------------------------------------------
+
+/// A thread's tree: the folder and the branch both carry the thread's id.
+fn thread_spec(fx: &Fx, id: &str) -> TreeSpec {
+    TreeSpec {
+        run_id: id.into(),
+        name: id.into(),
+        branch: Some(format!("saio/{id}/{id}")),
+        start: None,
+        base: fx.head(),
+        merge: vec![],
+    }
+}
+
+#[test]
+fn a_thread_tree_survives_reopen_and_rebuild_then_commits_on_its_branch_only() {
+    let fx = Fx::new("thread-tree");
+    let spec = thread_spec(&fx, "th-1");
+    let tree = fx.git.worktree(&spec).unwrap();
+    assert_eq!(tree, fx.root.0.join(".saio/worktrees/th-1/th-1"));
+    let checkpoint = fx.git.checkpoint_worktree(&tree).unwrap();
+    fs::write(tree.join("agent.txt"), "work").unwrap();
+
+    // Reopened: the same folder, with the uncommitted work, and a checkpoint that did not change.
+    let reopened = Fx::isolated_git(&fx.root.0, &fx.home.0);
+    assert_eq!(
+        reopened.resume_worktree(&spec, Some(&checkpoint)),
+        Ok(tree.clone())
+    );
+    assert_eq!(fs::read_to_string(tree.join("agent.txt")).unwrap(), "work");
+    assert_eq!(reopened.checkpoint_worktree(&tree).unwrap(), checkpoint);
+
+    // The folder is deleted: rebuilt from the branch, with the same registration.
+    fs::remove_dir_all(&tree).unwrap();
+    let rebuilt = reopened.resume_worktree(&spec, Some(&checkpoint)).unwrap();
+    assert_eq!(reopened.checkpoint_worktree(&rebuilt).unwrap(), checkpoint);
+
+    // Archiving: commit what is there, remove the folder, keep the branch.
+    fs::write(rebuilt.join("agent.txt"), "work").unwrap();
+    let who = Author {
+        name: "SAIO".into(),
+        email: "saio@saio.invalid".into(),
+    };
+    reopened
+        .commit(&rebuilt, &who, "saio: save thread changes")
+        .unwrap();
+    assert!(reopened.remove_worktrees("th-1", &|| true));
+    assert!(!rebuilt.exists());
+    assert_eq!(fx.sh(&["show", "saio/th-1/th-1:agent.txt"]), "work");
+    // The project's own checkout and branch never moved.
+    assert!(!fx.root.0.join("agent.txt").exists());
+    assert_eq!(fx.sh(&["rev-parse", "main"]), spec.base);
+}
+
+#[test]
+fn a_branch_is_deleted_only_when_nothing_is_lost() {
+    let fx = Fx::new("thread-branch");
+    let kept = thread_spec(&fx, "th-1");
+    let tree = fx.git.worktree(&kept).unwrap();
+    fs::write(tree.join("agent.txt"), "work").unwrap();
+    let who = Author {
+        name: "SAIO".into(),
+        email: "saio@saio.invalid".into(),
+    };
+    fx.git.commit(&tree, &who, "work").unwrap();
+    assert!(fx.git.remove_worktrees("th-1", &|| true));
+    // Unmerged work: `-d` refuses, and the branch stays.
+    assert_eq!(fx.git.delete_branch("saio/th-1/th-1"), Err("git_failed"));
+    assert!(fx.git.has_branch("saio/th-1/th-1"));
+
+    // A tree that was never used goes with its branch, and doing it again is harmless.
+    let unused = thread_spec(&fx, "th-2");
+    fx.git.worktree(&unused).unwrap();
+    assert!(fx.git.remove_worktrees("th-2", &|| true));
+    assert_eq!(fx.git.delete_branch("saio/th-2/th-2"), Ok(()));
+    assert!(!fx.git.has_branch("saio/th-2/th-2"));
+    assert_eq!(fx.git.delete_branch("saio/th-2/th-2"), Ok(()));
+    assert_eq!(fx.git.delete_branch("-D"), Err("git_failed"));
+}

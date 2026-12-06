@@ -47,9 +47,9 @@ and acceptance checks. [ADR-0015](../adr/0015-interactive-sessions.md) governs c
 verification and live permissions. With the multi-project shell and Phase 1 fake-backed
 threads foundation (domain model, SQLite persistence, crash recovery, policy/mode gate,
 stream redaction, `ThreadSupervisor`, unified Threads/Chat UI, Inbox/Fleet/close-guard
-integration) in place, delivery continues with real client adapters (after ADR-0015
-manual verification), thread Git workspaces, and finally workflow-from-thread run cards
-and task-to-thread integration. Provider login, direct APIs, cloud, scheduled
+integration) and per-thread Git worktrees in place, delivery continues with real client
+adapters (after ADR-0015 manual verification), the changes view and worktree actions, and
+finally workflow-from-thread run cards and task-to-thread integration. Provider login, direct APIs, cloud, scheduled
 automation, MCP settings, embedded browsing, image attachments and queued messages are
 outside this deliverable.
 

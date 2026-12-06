@@ -252,6 +252,11 @@ pub trait Vcs: Send + Sync {
     /// worktree is being made, and a `false` means the run started again since:
     /// nothing is removed then. Returns whether none is left.
     fn remove_worktrees(&self, run_id: &str, current: &dyn Fn() -> bool) -> bool;
+    /// Deletes a branch nothing else holds (`git branch -d`), to undo a worktree that was
+    /// made and never used. A branch that is gone is fine. Remove its worktree first.
+    fn delete_branch(&self, _branch: &str) -> std::result::Result<(), Failure> {
+        Ok(())
+    }
     fn remove_worktrees_except(
         &self,
         run_id: &str,
@@ -285,6 +290,11 @@ pub trait Backend: Send + Sync {
     fn seconds(&self) -> u64 {
         static START: OnceLock<Instant> = OnceLock::new();
         START.get_or_init(Instant::now).elapsed().as_secs()
+    }
+    /// Whether `open_session` can succeed. Threads ask first, so nothing is made on disk (a
+    /// worktree) for a session that cannot open. False until an adapter is verified (ADR-0015).
+    fn sessions_supported(&self) -> bool {
+        false
     }
     /// Opens an interactive multi-turn session for a thread.
     /// Returns `Err("session_unsupported")` until a real client adapter is verified (ADR-0015).

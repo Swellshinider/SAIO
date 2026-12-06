@@ -272,14 +272,16 @@ fn check_file_path(
         if is_denied_path_clean(&abs_clean, &policy.denied_paths) {
             return Err("denied_path");
         }
-        if has_protected_segment(&abs_clean) {
-            return Err("protected_path");
-        }
         if has_parent_traversal(&slashed) {
             return Err("outside_workspace");
         }
         let work_clean = clean_absolute_lexical(&normal_workdir_slash(workdir));
-        strip_workdir_prefix(&abs_clean, &work_clean).ok_or("outside_workspace")?
+        // A worktree lives under `.saio/`, so only the part below the workdir can be protected.
+        match strip_workdir_prefix(&abs_clean, &work_clean) {
+            Some(rel) => rel,
+            None if has_protected_segment(&abs_clean) => return Err("protected_path"),
+            None => return Err("outside_workspace"),
+        }
     } else {
         let rel = clean_relative_lexical(&slashed).ok_or("outside_workspace")?;
         if is_denied_path_clean(&rel, &policy.denied_paths) {
@@ -478,9 +480,8 @@ fn check_symlinks_inside_workdir(
             }
             let target_slash =
                 clean_absolute_lexical(&target_norm.to_string_lossy().replace('\\', "/"));
-            if has_protected_segment(&target_slash) {
-                return Err("protected_path");
-            }
+            // The target is inside the workdir (checked above), so only its relative part is
+            // checked for `.git`/`.saio`: a worktree's own path contains `.saio`.
             if is_denied_path_clean(&target_slash, denied_paths) {
                 return Err("denied_path");
             }
@@ -1540,5 +1541,52 @@ mod tests {
                 "expected outside_workspace for {path}"
             );
         }
+    }
+
+    #[test]
+    fn worktree_workdir_under_saio_accepts_inner_absolute_paths_and_keeps_protections() {
+        let project = crate::project::tests::Scratch::new("sess-worktree-workdir");
+        let workdir = project
+            .0
+            .join(".saio")
+            .join("worktrees")
+            .join("th-1")
+            .join("th-1");
+        fs::create_dir_all(workdir.join("src")).unwrap();
+        let profile = test_profile(true, true, true, NetworkMode::Disabled);
+        let policy = ToolPolicy::default();
+        let decide = |path: String| {
+            evaluate_effect(
+                &ThreadApprovalAction::WriteFile { path },
+                &profile,
+                &policy,
+                PermissionMode::Auto,
+                &workdir,
+            )
+        };
+        let inside = |rel: &str| format!("{}/{rel}", workdir.display());
+        let outside = |rel: &str| format!("{}/{rel}", project.0.display());
+
+        assert_eq!(decide(inside("src/lib.rs")), EffectDecision::Allow);
+        assert_eq!(decide("src/lib.rs".into()), EffectDecision::Allow);
+        for denied in [inside(".git/HEAD"), inside(".saio/saio.db"), "../x".into()] {
+            assert!(
+                matches!(decide(denied.clone()), EffectDecision::PolicyDenied(_)),
+                "{denied}"
+            );
+        }
+        // The project checkout and its own protected folders stay out of reach.
+        assert_eq!(
+            decide(outside("src/lib.rs")),
+            EffectDecision::PolicyDenied("outside_workspace")
+        );
+        assert_eq!(
+            decide(outside(".saio/saio.db")),
+            EffectDecision::PolicyDenied("protected_path")
+        );
+        assert_eq!(
+            decide(outside(".git/HEAD")),
+            EffectDecision::PolicyDenied("protected_path")
+        );
     }
 }

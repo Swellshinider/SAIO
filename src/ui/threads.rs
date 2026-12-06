@@ -933,14 +933,18 @@ fn render_new_thread_launcher(
         ComposerMode::Workflow => render_workflow_launcher_composer(app, index, cx),
     };
 
-    let local_warning = (mode == ComposerMode::Chat
-        && app.projects[index].screens.threads.location == ExecutionLocation::Local)
-        .then(|| {
-            theme::notice(
+    let local_warning =
+        (mode == ComposerMode::Chat).then(|| match app.projects[index].screens.threads.location {
+            ExecutionLocation::Local => theme::notice(
                 Tone::Warning,
                 locale.text("threads.location.local_warning").to_owned(),
                 cx,
-            )
+            ),
+            ExecutionLocation::Worktree => theme::notice(
+                Tone::Info,
+                locale.text("threads.location.worktree_note").to_owned(),
+                cx,
+            ),
         });
 
     let recent_threads = app.projects[index].sidebar_threads.clone();
@@ -2038,6 +2042,15 @@ fn render_thread_top_bar(
         h_flex()
             .items_center()
             .gap(px(6.0))
+            .when(thread.worktree_branch.is_some(), |row| {
+                row.child(
+                    div()
+                        .max_w(px(360.0))
+                        .text_xs()
+                        .text_color(s.muted)
+                        .child(locale.text("threads.archive.worktree_note").to_owned()),
+                )
+            })
             .child(
                 Button::new("thread-archive-cancel")
                     .secondary()
@@ -3199,7 +3212,25 @@ fn render_thread_inspector(
                     locale.text("threads.inspector.location"),
                     locale.text(&format!("threads.location.{}", thread.location.key())),
                     cx,
-                )),
+                ))
+                .when_some(thread.worktree_branch.as_deref(), |col, branch| {
+                    let base = thread.base_commit.as_deref().unwrap_or_default();
+                    col.child(meta_row(
+                        locale.text("threads.inspector.branch"),
+                        branch,
+                        cx,
+                    ))
+                    .child(meta_row(
+                        locale.text("threads.inspector.base"),
+                        base.get(..7).unwrap_or(base),
+                        cx,
+                    ))
+                    .child(meta_row(
+                        locale.text("threads.inspector.worktree_folder"),
+                        &format!(".saio/worktrees/{0}/{0}", thread.id),
+                        cx,
+                    ))
+                }),
         )
         .child(
             v_flex()

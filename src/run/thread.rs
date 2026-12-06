@@ -23,7 +23,7 @@ use super::session::{
     MAX_TOOL_IO_CHARS, SessionEvent, SessionOpen, SessionTurn, StreamRedactor, default_redactor,
     evaluate_effect, sanitize_line, sanitize_multiline,
 };
-use super::{Backend, Failure, Waker};
+use super::{Author, Backend, Failure, TreeSpec, Waker};
 use crate::error::{Error, Result};
 use crate::model::*;
 use crate::providers;
@@ -104,10 +104,43 @@ enum Msg {
     },
 }
 
+/// The worktree of a thread: `.saio/worktrees/<thread>/<thread>`, on branch
+/// `saio/<thread>/<thread>`. The name is the thread's, so Git's own folder for it never gets a
+/// numeric suffix and the checkpoint (the `.git` file) stays valid when the tree is rebuilt.
+fn tree_spec(thread_id: &str, base: &str) -> TreeSpec {
+    TreeSpec {
+        run_id: thread_id.to_owned(),
+        name: thread_id.to_owned(),
+        branch: Some(format!("saio/{thread_id}/{thread_id}")),
+        start: None,
+        base: base.to_owned(),
+        merge: Vec::new(),
+    }
+}
+
+fn tree_dir(root: &Path, thread_id: &str) -> PathBuf {
+    root.join(crate::project::DIR)
+        .join("worktrees")
+        .join(thread_id)
+        .join(thread_id)
+}
+
+/// Whether a command takes a turn or touches a thread's worktree, so the window asks before closing.
+fn admits(command: &ThreadCommand) -> bool {
+    matches!(
+        command,
+        ThreadCommand::StartThread { .. }
+            | ThreadCommand::SendMessage { .. }
+            | ThreadCommand::Archive { .. }
+    )
+}
+
 /// Tracks one active interactive session owned by the supervisor.
 struct LiveSession {
     epoch: u64,
     session: Box<dyn InteractiveSession>,
+    /// Where the client works: the thread's worktree, or the project folder for a Local thread.
+    workdir: PathBuf,
     profile: AgentProfile,
     policy: ToolPolicy,
     permission_mode: PermissionMode,
@@ -290,11 +323,7 @@ impl ThreadSupervisor {
     }
 
     pub fn send(&self, command: ThreadCommand) {
-        let admits = matches!(
-            command,
-            ThreadCommand::StartThread { .. } | ThreadCommand::SendMessage { .. }
-        );
-        if admits {
+        if admits(&command) {
             self.admitting.fetch_add(1, Ordering::SeqCst);
         }
         if self.tx.send(Msg::Command(command)).is_err() {
@@ -351,10 +380,7 @@ impl Worker {
                     break;
                 }
                 Ok(Msg::Command(cmd)) => {
-                    let was_admit = matches!(
-                        cmd,
-                        ThreadCommand::StartThread { .. } | ThreadCommand::SendMessage { .. }
-                    );
+                    let was_admit = admits(&cmd);
                     if closing.load(Ordering::SeqCst) {
                         if was_admit {
                             self.dec_admitting();
@@ -547,6 +573,7 @@ impl Worker {
         Ok((profile, policy))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn open_live_session(
         &mut self,
         thread_id: &str,
@@ -555,6 +582,7 @@ impl Worker {
         model_override: Option<String>,
         permission_mode: PermissionMode,
         location: ExecutionLocation,
+        workdir: PathBuf,
     ) -> Result<LiveSession> {
         let epoch = self.next_epoch;
         self.next_epoch += 1;
@@ -566,7 +594,7 @@ impl Worker {
             policy: policy.clone(),
             permission_mode,
             location,
-            workdir: self.root.clone(),
+            workdir: workdir.clone(),
             idle_timeout: self.idle_timeout,
         };
         let session = self
@@ -592,6 +620,7 @@ impl Worker {
         Ok(LiveSession {
             epoch,
             session,
+            workdir,
             profile: profile.clone(),
             policy: policy.clone(),
             permission_mode,
@@ -613,6 +642,92 @@ impl Worker {
         })
     }
 
+    /// Makes the thread's worktree on first use, then verifies and reuses it. The branch, base
+    /// and checkpoint are set on `thread` for the caller to save. A later turn never makes the
+    /// tree again, and never resumes it without a checkpoint: both would replace a tree that
+    /// holds the agent's work.
+    ///
+    /// ponytail: Git runs on the supervisor's thread, so a slow checkout delays every thread
+    /// of the project. Move it to a worker if that is noticed.
+    fn ensure_worktree(&self, thread: &mut Thread) -> Result<PathBuf> {
+        let vcs = self.backend.vcs();
+        if thread.worktree_branch.is_none() {
+            let base = vcs.inspect().map_err(Error::Validation)?.head;
+            let spec = tree_spec(&thread.id, &base);
+            let made = vcs.worktree(&spec).and_then(|dir| {
+                vcs.checkpoint_worktree(&dir)
+                    .map(|checkpoint| (dir, checkpoint))
+            });
+            let (dir, checkpoint) = match made {
+                Ok(made) => made,
+                Err(code) => {
+                    self.discard_worktree(&thread.id);
+                    return Err(Error::Validation(code));
+                }
+            };
+            thread.worktree_branch = spec.branch;
+            thread.base_commit = Some(base);
+            thread.worktree_checkpoint = Some(checkpoint);
+            return Ok(dir);
+        }
+        let (Some(base), Some(checkpoint)) = (&thread.base_commit, &thread.worktree_checkpoint)
+        else {
+            return Err(Error::Validation("worktree_failed"));
+        };
+        let spec = tree_spec(&thread.id, base);
+        if thread.worktree_branch != spec.branch {
+            return Err(Error::Validation("worktree_failed"));
+        }
+        let dir = vcs
+            .resume_worktree(&spec, Some(checkpoint))
+            .map_err(Error::Validation)?;
+        // The folder may have been rebuilt from the branch, so the registration is noted again.
+        thread.worktree_checkpoint =
+            Some(vcs.checkpoint_worktree(&dir).map_err(Error::Validation)?);
+        Ok(dir)
+    }
+
+    /// Undoes a worktree that was made and never saved: the folder, then its branch.
+    ///
+    /// ponytail: a crash between making the tree and saving the thread leaves them behind;
+    /// nothing sweeps those. Add a sweep of `th-*` folders without a thread if it matters.
+    fn discard_worktree(&self, thread_id: &str) {
+        let vcs = self.backend.vcs();
+        vcs.remove_worktrees(thread_id, &|| true);
+        if let Some(branch) = tree_spec(thread_id, "").branch {
+            let _ = vcs.delete_branch(&branch);
+        }
+    }
+
+    /// Saves what the agent left in the worktree on the thread's branch, then removes the
+    /// folder. The branch stays. A worktree that is already gone needs nothing. One that cannot
+    /// be verified or committed is kept, and the error says so: deleting its folder by hand is
+    /// the way out.
+    fn retire_worktree(&self, thread: &Thread) -> Result<()> {
+        if thread.worktree_branch.is_none()
+            || std::fs::symlink_metadata(tree_dir(&self.root, &thread.id)).is_err()
+        {
+            return Ok(());
+        }
+        let (Some(base), Some(checkpoint)) = (&thread.base_commit, &thread.worktree_checkpoint)
+        else {
+            return Err(Error::Validation("worktree_failed"));
+        };
+        let vcs = self.backend.vcs();
+        let dir = vcs
+            .resume_worktree(&tree_spec(&thread.id, base), Some(checkpoint))
+            .map_err(Error::Validation)?;
+        let author = Author {
+            name: "SAIO".into(),
+            email: "saio@saio.invalid".into(),
+        };
+        vcs.commit(&dir, &author, "saio: save thread changes")
+            .map_err(Error::Validation)?;
+        // A stuck folder is left for the next clean up; the work is already on the branch.
+        vcs.remove_worktrees(&thread.id, &|| true);
+        Ok(())
+    }
+
     fn start_thread(&mut self, input: ThreadCreate, raw_text: &str) -> Result<()> {
         let cleaned =
             sanitize_multiline(&self.redactor, raw_text.trim(), MAX_OPERATOR_MESSAGE_CHARS);
@@ -627,26 +742,46 @@ impl Worker {
         let permission_mode = input
             .permission_mode
             .unwrap_or_else(|| PermissionMode::default_for(&profile));
+        // Before anything is made on disk: a backend without sessions would only have its
+        // worktree taken away again.
+        if !self.backend.sessions_supported() {
+            return Err(Error::Validation("session_unsupported"));
+        }
 
         // Open the interactive session BEFORE creating any DB record so failures such as
         // `session_unsupported` never leave an empty orphan thread in the store or sidebar.
+        // The worktree comes first, as the session works in it, and goes again on any failure.
         let thread_id = self.store.new_id("th")?;
-        let mut live = self.open_live_session(
+        let location = input.location;
+        let model_override = input.model_override.clone();
+        let mut thread = self.store.build_thread(thread_id.clone(), input)?;
+        let worktree = location == ExecutionLocation::Worktree;
+        let workdir = if worktree {
+            self.ensure_worktree(&mut thread)?
+        } else {
+            self.root.clone()
+        };
+        let undo = |worker: &Self| {
+            if worktree {
+                worker.discard_worktree(&thread_id);
+            }
+        };
+        let mut live = match self.open_live_session(
             &thread_id,
             &profile,
             &policy,
-            input.model_override.clone(),
+            model_override,
             permission_mode,
-            input.location,
-        )?;
-
-        let mut thread = match self.store.build_thread(thread_id.clone(), input) {
-            Ok(thread) => thread,
+            location,
+            workdir,
+        ) {
+            Ok(live) => live,
             Err(err) => {
-                live.deny_pending_and_shutdown("start_failed");
+                undo(self);
                 return Err(err);
             }
         };
+
         if thread.title.is_empty() {
             thread.title = derive_title_from_message(&cleaned);
             thread.title_is_default = false;
@@ -672,6 +807,7 @@ impl Worker {
             Ok(())
         }) {
             live.deny_pending_and_shutdown("storage_error");
+            undo(self);
             return Err(err);
         }
 
@@ -733,6 +869,32 @@ impl Worker {
 
         let (profile, policy) =
             self.validate_runnable_profile(&thread.profile_id, thread.model_override.as_deref())?;
+        if !self.backend.sessions_supported() {
+            return Err(Error::Validation("session_unsupported"));
+        }
+
+        // A worktree thread is verified at every turn (and rebuilt from its branch if its folder
+        // is gone), and what that recorded is saved before any session can use it.
+        let workdir = if thread.location == ExecutionLocation::Worktree {
+            let had_branch = thread.worktree_branch.is_some();
+            let tree_gone = self
+                .sessions
+                .get(thread_id)
+                .is_some_and(|live| !live.workdir.join(".git").exists());
+            let dir = self.ensure_worktree(&mut thread)?;
+            if let Err(err) = self.store.save_thread(&thread) {
+                if !had_branch {
+                    self.discard_worktree(thread_id);
+                }
+                return Err(err);
+            }
+            if tree_gone && let Some(mut old) = self.sessions.remove(thread_id) {
+                old.deny_pending_and_shutdown("worktree_rebuilt");
+            }
+            dir
+        } else {
+            self.root.clone()
+        };
 
         // Reuse existing live session only if profile, policy, model override AND permission mode match.
         let needs_new_session = match self.sessions.get(thread_id) {
@@ -755,6 +917,7 @@ impl Worker {
                 thread.model_override.clone(),
                 thread.permission_mode,
                 thread.location,
+                workdir,
             )?;
             self.sessions.insert(thread_id.to_owned(), live);
         }
@@ -917,17 +1080,22 @@ impl Worker {
     }
 
     fn archive_thread(&mut self, thread_id: &str) -> Result<()> {
-        if self
-            .sessions
-            .get(thread_id)
-            .is_some_and(|s| s.active_turn.is_some())
+        let thread = self.store.thread(thread_id)?;
+        if thread.status.is_active()
+            || self
+                .sessions
+                .get(thread_id)
+                .is_some_and(|s| s.active_turn.is_some())
         {
             return Err(Error::Validation("thread_active"));
         }
-        self.store.archive_thread(thread_id)?;
+        // The client holds the worktree, so it goes first. If the worktree then cannot be
+        // saved, the thread stays as it was and the next message opens a new session.
         if let Some(mut live) = self.sessions.remove(thread_id) {
             live.deny_pending_and_shutdown("archived");
         }
+        self.retire_worktree(&thread)?;
+        self.store.archive_thread(thread_id)?;
         self.emit_archived(thread_id);
         Ok(())
     }
@@ -1286,7 +1454,7 @@ impl Worker {
                 &live.profile,
                 &live.policy,
                 live.permission_mode,
-                &self.root,
+                &live.workdir,
             )
         };
 
@@ -2010,6 +2178,13 @@ mod tests {
     use crate::run::fake::{Scripted, ScriptedTurn, wait};
     use crate::store::tests::agent_input;
 
+    /// A fake backend whose worktrees are real folders under the project, as Git makes them.
+    fn scripted_in(dir: &Scratch) -> Arc<Scripted> {
+        let fake = Scripted::shared();
+        *fake.git.tree_root.lock().unwrap() = Some(dir.0.clone());
+        fake
+    }
+
     fn setup_project(label: &str, writable: bool) -> (Scratch, project::Workspace, String) {
         let dir = Scratch::new(label);
         let ws = project::create(&dir.0, project::tests::plain("Demo")).unwrap();
@@ -2028,7 +2203,7 @@ mod tests {
     #[test]
     fn multi_turn_streaming_tools_files_and_secret_redaction() {
         let (dir, ws, profile_id) = setup_project("th-stream", true);
-        let fake = Scripted::shared();
+        let fake = scripted_in(&dir);
         fake.sessions.push(ScriptedTurn::Reply {
             deltas: vec![
                 "Hello ".into(),
@@ -2136,7 +2311,7 @@ mod tests {
     #[test]
     fn start_thread_failure_leaves_no_orphan_thread_and_returns_restore_text() {
         let (dir, ws, profile_id) = setup_project("th-no-orphan", true);
-        let fake = Scripted::shared();
+        let fake = scripted_in(&dir);
         *fake.sessions.open_error.lock().unwrap() = Some("session_unsupported");
 
         let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake).unwrap();
@@ -2180,7 +2355,7 @@ mod tests {
     #[test]
     fn ask_mode_approval_deny_stale_and_policy_denial_without_prompt() {
         let (dir, ws, profile_id) = setup_project("th-approvals", true);
-        let fake = Scripted::shared();
+        let fake = scripted_in(&dir);
 
         // Turn 1: Policy-denied path (.env) must be denied immediately without prompting.
         fake.sessions.push(ScriptedTurn::RequestApproval {
@@ -2292,7 +2467,7 @@ mod tests {
     #[test]
     fn stop_confirmed_and_unconfirmed_reconciles_thread_and_keeps_it_usable() {
         let (dir, ws, profile_id) = setup_project("th-stop", true);
-        let fake = Scripted::shared();
+        let fake = scripted_in(&dir);
         fake.sessions.hold_turn.store(true, Ordering::SeqCst);
         fake.sessions.push(ScriptedTurn::Hold {
             confirm_interrupt: true,
@@ -2364,7 +2539,7 @@ mod tests {
         budget.max_agent_runs = 1;
         ws.store.save_budget(&budget).unwrap();
 
-        let fake = Scripted::shared();
+        let fake = scripted_in(&dir);
         fake.sessions.hold_turn.store(true, Ordering::SeqCst);
         fake.sessions.push(ScriptedTurn::Hold {
             confirm_interrupt: true,
@@ -2505,7 +2680,7 @@ mod tests {
     #[test]
     fn start_thread_rename_controls_permission_change_and_archive_via_supervisor() {
         let (dir, ws, profile_id) = setup_project("th-sup-cmds", true);
-        let fake = Scripted::shared();
+        let fake = scripted_in(&dir);
         let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
 
         sup.send(ThreadCommand::StartThread {
@@ -2582,7 +2757,7 @@ mod tests {
     #[test]
     fn session_closed_mid_turn_cleans_up_streaming_tools_and_pending_approvals() {
         let (dir, ws, profile_id) = setup_project("th-crash-clean", true);
-        let fake = Scripted::shared();
+        let fake = scripted_in(&dir);
         fake.sessions.push(ScriptedTurn::CrashMidTurn {
             delta: "Partial answer".into(),
             request_id: "req-crash".into(),
@@ -2649,7 +2824,7 @@ mod tests {
         budget.on_threshold = BudgetAction::PauseForApproval;
         ws.store.save_budget(&budget).unwrap();
 
-        let fake = Scripted::shared();
+        let fake = scripted_in(&dir);
         fake.sessions.push(ScriptedTurn::Reply {
             deltas: vec!["Halfway".into()],
             reasoning: vec![],
@@ -2708,5 +2883,350 @@ mod tests {
             ws.store.thread(&thread.id).unwrap().status,
             ThreadStatus::BudgetExceeded
         );
+    }
+
+    // ---- Worktrees ---------------------------------------------------------
+
+    fn create_input(profile_id: String, location: ExecutionLocation) -> ThreadCreate {
+        ThreadCreate {
+            profile_id,
+            title: None,
+            model_override: None,
+            permission_mode: Some(PermissionMode::Auto),
+            location,
+            task_id: None,
+        }
+    }
+
+    fn worktree_thread(ws: &project::Workspace, profile_id: String) -> Thread {
+        let input = create_input(profile_id, ExecutionLocation::Worktree);
+        ws.store.create_thread(input).unwrap()
+    }
+
+    fn send_and_settle(
+        sup: &ThreadSupervisor,
+        ws: &project::Workspace,
+        id: &str,
+        text: &str,
+        turn: u32,
+    ) {
+        sup.send(ThreadCommand::SendMessage {
+            thread_id: id.to_owned(),
+            text: text.into(),
+        });
+        wait("turn settles", || {
+            let th = ws.store.thread(id).unwrap();
+            th.active_turn == turn && th.status == ThreadStatus::Idle
+        });
+    }
+
+    fn failure_code(sup: &ThreadSupervisor, code: &'static str) {
+        wait("failure notice", || {
+            sup.notices().any(|n| {
+                matches!(n, ThreadNotice::Failed { error: Error::Validation(c), .. } if c == code)
+            })
+        });
+    }
+
+    #[test]
+    fn worktree_is_made_once_verified_every_turn_and_rebuilt_when_its_folder_is_gone() {
+        let (dir, ws, profile_id) = setup_project("th-tree-reuse", true);
+        let fake = scripted_in(&dir);
+        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+
+        sup.send(ThreadCommand::StartThread {
+            input: create_input(profile_id, ExecutionLocation::Worktree),
+            text: "First".into(),
+        });
+        let mut id = None;
+        wait("first turn settles", || {
+            for n in sup.notices() {
+                if let ThreadNotice::Created(created) = n {
+                    id = Some(created);
+                }
+            }
+            id.as_deref()
+                .and_then(|i| ws.store.thread(i).ok())
+                .is_some_and(|t| t.active_turn == 1 && t.status == ThreadStatus::Idle)
+        });
+        let id = id.unwrap();
+        let tree = tree_dir(&dir.0, &id);
+
+        let th = ws.store.thread(&id).unwrap();
+        assert_eq!(th.worktree_branch, Some(format!("saio/{id}/{id}")));
+        assert_eq!(th.base_commit.as_deref(), Some(crate::run::fake::BASE));
+        assert!(th.worktree_checkpoint.is_some());
+        assert_eq!(*fake.sessions.workdirs.lock().unwrap(), vec![tree.clone()]);
+
+        // The next turn verifies the tree and keeps the session: no second `worktree`.
+        send_and_settle(&sup, &ws, &id, "Second", 2);
+        assert_eq!(
+            fake.git.calls(),
+            vec![format!("worktree:{id}"), format!("resume:{id}:some")]
+        );
+        assert_eq!(fake.sessions.opened.load(Ordering::SeqCst), 1);
+
+        // Its folder is deleted: the tree is rebuilt from the branch, and the client restarts in it.
+        std::fs::remove_dir_all(&tree).unwrap();
+        send_and_settle(&sup, &ws, &id, "Third", 3);
+        assert!(tree.join(".git").exists());
+        assert_eq!(fake.sessions.opened.load(Ordering::SeqCst), 2);
+        let calls = fake.git.calls();
+        assert_eq!(calls.last(), Some(&format!("resume:{id}:some")));
+        assert!(!calls.iter().skip(1).any(|c| c.starts_with("worktree:")));
+    }
+
+    #[test]
+    fn thread_from_before_worktrees_gets_its_tree_on_the_next_message() {
+        let (dir, ws, profile_id) = setup_project("th-tree-lazy", true);
+        let fake = scripted_in(&dir);
+        let thread = worktree_thread(&ws, profile_id);
+        assert_eq!(thread.worktree_branch, None);
+        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+
+        send_and_settle(&sup, &ws, &thread.id, "Hello", 1);
+        let th = ws.store.thread(&thread.id).unwrap();
+        assert!(th.worktree_branch.is_some() && th.worktree_checkpoint.is_some());
+        assert_eq!(fake.git.calls(), vec![format!("worktree:{}", thread.id)]);
+    }
+
+    #[test]
+    fn a_tree_without_its_checkpoint_is_never_remade_or_resumed_blind() {
+        let (dir, ws, profile_id) = setup_project("th-tree-nocheck", true);
+        let fake = scripted_in(&dir);
+        let mut thread = worktree_thread(&ws, profile_id);
+        thread.worktree_branch = Some(format!("saio/{0}/{0}", thread.id));
+        thread.base_commit = Some(crate::run::fake::BASE.into());
+        ws.store.save_thread(&thread).unwrap();
+        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+
+        sup.send(ThreadCommand::SendMessage {
+            thread_id: thread.id.clone(),
+            text: "Hello".into(),
+        });
+        failure_code(&sup, "worktree_failed");
+        assert!(fake.git.calls().is_empty(), "{:?}", fake.git.calls());
+        assert_eq!(fake.sessions.opened.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn a_session_that_cannot_open_takes_its_worktree_and_branch_away_again() {
+        let (dir, ws, profile_id) = setup_project("th-tree-undo", true);
+        let fake = scripted_in(&dir);
+        *fake.sessions.open_error.lock().unwrap() = Some("client_mismatch");
+        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+
+        sup.send(ThreadCommand::StartThread {
+            input: create_input(profile_id, ExecutionLocation::Worktree),
+            text: "Hello".into(),
+        });
+        failure_code(&sup, "client_mismatch");
+        let calls = fake.git.calls();
+        let id = calls[0].strip_prefix("worktree:").unwrap().to_owned();
+        assert_eq!(calls[1], format!("delete_branch:saio/{id}/{id}"));
+        assert_eq!(*fake.git.removed.lock().unwrap(), vec![id.clone()]);
+        assert!(!tree_dir(&dir.0, &id).exists());
+        assert!(
+            ws.store
+                .recent_threads(10, true)
+                .unwrap()
+                .threads
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_failed_worktree_is_cleaned_up_and_no_thread_is_made() {
+        let (dir, ws, profile_id) = setup_project("th-tree-fail", true);
+        let fake = scripted_in(&dir);
+        *fake.git.worktree_error.lock().unwrap() = Some("worktree_failed");
+        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+
+        sup.send(ThreadCommand::StartThread {
+            input: create_input(profile_id, ExecutionLocation::Worktree),
+            text: "Hello".into(),
+        });
+        failure_code(&sup, "worktree_failed");
+        assert!(
+            fake.git
+                .calls()
+                .iter()
+                .any(|c| c.starts_with("delete_branch:"))
+        );
+        assert_eq!(fake.sessions.opened.load(Ordering::SeqCst), 0);
+        assert!(
+            ws.store
+                .recent_threads(10, true)
+                .unwrap()
+                .threads
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_backend_without_sessions_makes_nothing_on_disk() {
+        let (dir, ws, profile_id) = setup_project("th-tree-unsupported", true);
+        let fake = scripted_in(&dir);
+        fake.sessions.unsupported.store(true, Ordering::SeqCst);
+        let thread = worktree_thread(&ws, profile_id.clone());
+        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+
+        sup.send(ThreadCommand::StartThread {
+            input: create_input(profile_id, ExecutionLocation::Worktree),
+            text: "Hello".into(),
+        });
+        failure_code(&sup, "session_unsupported");
+        sup.send(ThreadCommand::SendMessage {
+            thread_id: thread.id,
+            text: "Hello".into(),
+        });
+        failure_code(&sup, "session_unsupported");
+        assert!(fake.git.calls().is_empty());
+        assert!(!dir.0.join(".saio").join("worktrees").exists());
+    }
+
+    #[test]
+    fn local_threads_work_in_the_project_folder_and_make_no_worktree() {
+        let (dir, ws, profile_id) = setup_project("th-tree-local", true);
+        let fake = scripted_in(&dir);
+        let input = create_input(profile_id, ExecutionLocation::Local);
+        let thread = ws.store.create_thread(input).unwrap();
+        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+
+        send_and_settle(&sup, &ws, &thread.id, "Hello", 1);
+        assert!(fake.git.calls().is_empty());
+        assert_eq!(*fake.sessions.workdirs.lock().unwrap(), vec![dir.0.clone()]);
+    }
+
+    #[test]
+    fn approvals_are_judged_against_the_worktree_not_the_project_folder() {
+        let (dir, ws, profile_id) = setup_project("th-tree-gate", true);
+        let fake = scripted_in(&dir);
+        let mut thread = worktree_thread(&ws, profile_id);
+        thread.permission_mode = PermissionMode::Ask;
+        ws.store.save_thread(&thread).unwrap();
+        let inside = tree_dir(&dir.0, &thread.id).join("src").join("lib.rs");
+        let outside = dir.0.join("src").join("lib.rs");
+        for (request_id, path) in [("req-in", &inside), ("req-out", &outside)] {
+            fake.sessions.push(ScriptedTurn::RequestApproval {
+                request_id: request_id.into(),
+                action: ThreadApprovalAction::WriteFile {
+                    path: path.to_string_lossy().into_owned(),
+                },
+                description: "Write".into(),
+                after_approve: "ok".into(),
+                after_deny: "no".into(),
+                usage: ThreadUsage::default(),
+            });
+        }
+        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+
+        sup.send(ThreadCommand::SendMessage {
+            thread_id: thread.id.clone(),
+            text: "Inside".into(),
+        });
+        wait("inside path asks the operator", || {
+            ws.store.thread(&thread.id).unwrap().status == ThreadStatus::AwaitingApproval
+        });
+        sup.send(ThreadCommand::Deny {
+            thread_id: thread.id.clone(),
+            request_id: "req-in".into(),
+        });
+        wait("turn 1 ends", || {
+            ws.store.thread(&thread.id).unwrap().status == ThreadStatus::Idle
+        });
+
+        send_and_settle(&sup, &ws, &thread.id, "Outside", 2);
+        let (items, _) = ws.store.thread_items_lenient(&thread.id).unwrap();
+        let status = |wanted: &str| {
+            items.iter().find_map(|i| match &i.kind {
+                ThreadItemKind::Approval {
+                    request_id, status, ..
+                } if request_id == wanted => Some(*status),
+                _ => None,
+            })
+        };
+        assert_eq!(status("req-in"), Some(ThreadApprovalStatus::Denied));
+        assert_eq!(status("req-out"), Some(ThreadApprovalStatus::PolicyDenied));
+    }
+
+    #[test]
+    fn archiving_saves_the_work_on_the_branch_then_removes_the_folder() {
+        let (dir, ws, profile_id) = setup_project("th-tree-archive", true);
+        let fake = scripted_in(&dir);
+        let thread = worktree_thread(&ws, profile_id);
+        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+        send_and_settle(&sup, &ws, &thread.id, "Hello", 1);
+        let tree = tree_dir(&dir.0, &thread.id);
+        assert!(tree.exists());
+
+        sup.send(ThreadCommand::Archive {
+            thread_id: thread.id.clone(),
+        });
+        wait("archived", || ws.store.thread(&thread.id).unwrap().archived);
+        let calls = fake.git.calls();
+        let id = &thread.id;
+        assert_eq!(
+            calls[calls.len() - 2..],
+            [format!("resume:{id}:some"), format!("commit:{id}")]
+        );
+        assert_eq!(*fake.git.removed.lock().unwrap(), vec![id.clone()]);
+        assert!(!tree.exists());
+        assert_eq!(fake.sessions.shut_down.load(Ordering::SeqCst), 1);
+        // The branch stays: only a failed start deletes one.
+        assert!(!calls.iter().any(|c| c.starts_with("delete_branch:")));
+    }
+
+    #[test]
+    fn archiving_is_refused_and_the_folder_kept_when_its_work_cannot_be_saved() {
+        let (dir, ws, profile_id) = setup_project("th-tree-archive-fail", true);
+        let fake = scripted_in(&dir);
+        let thread = worktree_thread(&ws, profile_id);
+        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+        send_and_settle(&sup, &ws, &thread.id, "Hello", 1);
+        *fake.git.commit_error.lock().unwrap() = Some("commit_failed");
+
+        sup.send(ThreadCommand::Archive {
+            thread_id: thread.id.clone(),
+        });
+        failure_code(&sup, "commit_failed");
+        assert!(!ws.store.thread(&thread.id).unwrap().archived);
+        assert!(tree_dir(&dir.0, &thread.id).exists());
+        assert!(fake.git.removed.lock().unwrap().is_empty());
+
+        // The operator can still talk to it: a new session opens in the same tree.
+        *fake.git.commit_error.lock().unwrap() = None;
+        send_and_settle(&sup, &ws, &thread.id, "Again", 2);
+        assert_eq!(fake.sessions.opened.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn archiving_a_thread_whose_folder_is_already_gone_does_not_touch_git() {
+        let (dir, ws, profile_id) = setup_project("th-tree-archive-gone", true);
+        let fake = scripted_in(&dir);
+        let thread = worktree_thread(&ws, profile_id);
+        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+        send_and_settle(&sup, &ws, &thread.id, "Hello", 1);
+        std::fs::remove_dir_all(tree_dir(&dir.0, &thread.id)).unwrap();
+        let before = fake.git.calls();
+
+        sup.send(ThreadCommand::Archive {
+            thread_id: thread.id.clone(),
+        });
+        wait("archived", || ws.store.thread(&thread.id).unwrap().archived);
+        assert_eq!(fake.git.calls(), before);
+    }
+
+    #[test]
+    fn archive_counts_as_work_that_the_window_asks_about_before_closing() {
+        let archive = ThreadCommand::Archive {
+            thread_id: "th-1".into(),
+        };
+        let rename = ThreadCommand::Rename {
+            thread_id: "th-1".into(),
+            title: "x".into(),
+        };
+        assert!(admits(&archive));
+        assert!(!admits(&rename));
     }
 }

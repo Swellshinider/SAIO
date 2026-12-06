@@ -818,6 +818,7 @@ impl Store {
             budget,
             worktree_branch: None,
             base_commit: None,
+            worktree_checkpoint: None,
             archived: false,
             created_at: now.clone(),
             updated_at: now,

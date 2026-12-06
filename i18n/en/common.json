@@ -136,6 +136,8 @@
   "error.gh_missing": "The workflow opens a pull request, and the GitHub CLI (gh) was not found on the PATH.",
   "error.merge_conflict": "The worker branches conflict and could not be merged. Nothing was changed in your branch.",
   "error.git_failed": "Git could not be started. Check that it is installed and runs, then try again.",
+  "error.worktree_failed": "The conversation's worktree could not be made or checked, or it was changed. If you cannot archive the conversation, delete its folder under .saio/worktrees and try again. Its branch is kept.",
+  "error.commit_failed": "The changes in the conversation's worktree could not be committed to its branch, so it was not archived.",
   "error.git_timeout": "Git took too long to answer. Check the repository and try again.",
   "error.git_setup_unsafe": "SAIO could not set Git up safely: its empty hooks folder has something in it or is a link, or the repository defines more settings than SAIO can check.",
   "error.permission_not_enforceable": "The client of an agent cannot enforce a permission that the agent or the tool policy asks for, such as a host allowlist, a list of paths, secrets, pushing, or a shell it cannot confine, so the run was not started. Change the agent or the tool policy.",
