@@ -18,7 +18,9 @@ pub mod process;
 pub(crate) mod recovery_profile;
 mod redact;
 pub mod report;
+pub mod session;
 mod sessions;
+pub mod thread;
 pub mod transcript;
 
 use std::cell::RefCell;
@@ -283,6 +285,15 @@ pub trait Backend: Send + Sync {
     fn seconds(&self) -> u64 {
         static START: OnceLock<Instant> = OnceLock::new();
         START.get_or_init(Instant::now).elapsed().as_secs()
+    }
+    /// Opens an interactive multi-turn session for a thread.
+    /// Returns `Err("session_unsupported")` until a real client adapter is verified (ADR-0015).
+    fn open_session(
+        &self,
+        _config: session::SessionOpen,
+        _events: mpsc::Sender<session::SessionEvent>,
+    ) -> std::result::Result<Box<dyn session::InteractiveSession>, Failure> {
+        Err("session_unsupported")
     }
 }
 

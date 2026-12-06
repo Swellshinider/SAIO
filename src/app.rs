@@ -34,9 +34,11 @@ use crate::error::Error;
 use crate::i18n::Locale;
 use crate::model::{
     ApprovalAction, ApprovalStatus, InstanceStatus, NodeStatus, RunStatus, TaskStatus,
+    ThreadApprovalStatus, ThreadItemKind, ThreadStatus,
 };
 use crate::project::{self, Registry, ThemePreference, Workspace};
 use crate::run::logs;
+use crate::run::thread::{ThreadNotice, ThreadSupervisor};
 use crate::run::{Backend, Notice, Runner};
 use crate::theme::{self, Tone};
 use crate::ui::command_palette::{self, PaletteAction};
@@ -97,10 +99,20 @@ pub(crate) enum GlobalView {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Tab {
-    Home,
+    Threads,
     Tasks,
     Runs,
     Settings,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct SidebarThread {
+    pub id: String,
+    pub title: String,
+    pub profile_name: String,
+    pub status: ThreadStatus,
+    pub updated_at: String,
+    pub attention_count: usize,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -126,6 +138,10 @@ pub(crate) enum AttentionKind {
     },
     InterruptedAgent {
         node_id: String,
+    },
+    ThreadApproval {
+        thread_id: String,
+        preview: String,
     },
 }
 
@@ -167,6 +183,15 @@ pub(crate) enum Quit {
     Leaving,
 }
 
+pub(crate) struct OpenedWorkspace {
+    pub root: PathBuf,
+    /// `runner` and `threads` are declared before `workspace` so an implicit drop always stops
+    /// both workers before `.saio/lock` on `workspace` is released.
+    pub runner: crate::error::Result<Runner>,
+    pub threads: crate::error::Result<ThreadSupervisor>,
+    pub workspace: Box<Workspace>,
+}
+
 pub(crate) enum OpenOutcome {
     /// Resolved to a canonical path that already belongs to another open entry.
     Duplicate(PathBuf),
@@ -174,14 +199,8 @@ pub(crate) enum OpenOutcome {
     Closing,
     /// The chosen path does not exist or is not a directory.
     InvalidPath(Error),
-    /// Folder is initialized, locked, and its runner is spawned off the UI thread.
-    /// `runner` is declared before `workspace` so an implicit drop always stops the
-    /// engine before `.saio/lock` on `workspace` is released.
-    Opened {
-        root: PathBuf,
-        runner: crate::error::Result<Runner>,
-        workspace: Box<Workspace>,
-    },
+    /// Folder is initialized, locked, and its workers are spawned off the UI thread.
+    Opened(Box<OpenedWorkspace>),
     /// Folder has no `.saio/` yet.
     Setup { root: PathBuf },
     /// Folder could not be opened (locked, damaged, unsafe link, etc.).
@@ -212,7 +231,7 @@ pub(crate) enum Mode {
 
 #[derive(Default)]
 pub(crate) struct Screens {
-    pub home: ui::home::State,
+    pub threads: ui::threads::State,
     pub tasks: ui::tasks::State,
     pub runs: ui::runs::State,
     pub agents: ui::agents::State,
@@ -223,18 +242,24 @@ pub(crate) struct Screens {
 
 pub(crate) struct ProjectEntry {
     pub root: PathBuf,
-    /// The engine of the open project. Declared before `mode` so it stops first while
-    /// `.saio/lock` is still held: dropping it interrupts an active run.
+    /// The workers of the open project. Declared before `mode` so both stop first while
+    /// `.saio/lock` is still held: dropping them interrupts active runs and thread turns.
     pub runner: Option<Runner>,
+    pub threads: Option<ThreadSupervisor>,
     pub mode: Mode,
     pub tab: Tab,
     pub settings_tab: SettingsTab,
     pub screens: Screens,
     pub setup: ui::setup::State,
-    /// A run was active at the last tick.
+    /// A run or thread turn was active at the last tick.
     pub live: bool,
-    /// Pending approvals + unanswered agent questions on the active run.
+    /// Pending approvals + unanswered agent questions across runs and threads.
     pub attention_count: usize,
+    /// Cached recent threads for the sidebar and global Inbox (never queried per frame).
+    pub sidebar_threads: Vec<SidebarThread>,
+    pub sidebar_total_threads: usize,
+    pub sidebar_threads_expanded: bool,
+    pub sidebar_threads_limit: usize,
     /// Cached recent runs for the sidebar and global Inbox (never queried per frame).
     pub sidebar_runs: Vec<SidebarRun>,
     pub sidebar_total_runs: usize,
@@ -243,11 +268,11 @@ pub(crate) struct ProjectEntry {
     pub sidebar_runs_limit: usize,
     /// Cached pending approvals, agent questions and recoverable sessions for Inbox.
     pub attention_items: Vec<AttentionItem>,
-    /// The previous pass saw preparation or a queued resume.
+    /// The previous pass saw preparation, a queued resume, or a thread turn admitting.
     admitting: bool,
-    /// The runner wakes the foreground loop when it emits a notice.
+    /// The runner and thread supervisor wake the foreground loop when they emit a notice.
     pub wired: bool,
-    /// The tab rendered last, so entering Runs or Home reloads its lists.
+    /// The tab rendered last, so entering Runs or Threads reloads its lists.
     drawn: Option<Tab>,
     pub expanded: bool,
 }
@@ -346,13 +371,18 @@ impl ProjectEntry {
         Self {
             root,
             runner: None,
+            threads: None,
             mode: Mode::Setup,
-            tab: Tab::Home,
+            tab: Tab::Threads,
             settings_tab: SettingsTab::Agents,
             screens: Screens::default(),
             setup: ui::setup::State::default(),
             live: false,
             attention_count: 0,
+            sidebar_threads: Vec::new(),
+            sidebar_total_threads: 0,
+            sidebar_threads_expanded: false,
+            sidebar_threads_limit: SIDEBAR_RUNS_PAGE,
             sidebar_runs: Vec::new(),
             sidebar_total_runs: 0,
             sidebar_open_tasks: 0,
@@ -392,8 +422,7 @@ impl ProjectEntry {
         }
     }
 
-    /// A run is active or a start is preparing one. When the store cannot say, it counts as
-    /// active, so the close guard asks instead of letting a run be cut off unasked.
+    /// A workflow run is active or preparing.
     pub(crate) fn run_in_progress(&self) -> bool {
         let (Some(runner), Mode::Project(ws)) = (&self.runner, &self.mode) else {
             return false;
@@ -401,10 +430,25 @@ impl ProjectEntry {
         runner.admitting() || ws.store.active_run().map_or(true, |run| run.is_some())
     }
 
+    /// A thread turn is active, awaiting approval, or being admitted.
+    pub(crate) fn thread_in_progress(&self) -> bool {
+        let (Some(sup), Mode::Project(ws)) = (&self.threads, &self.mode) else {
+            return false;
+        };
+        sup.busy() || ws.store.has_active_thread().unwrap_or(true)
+    }
+
+    /// Either a workflow run or an interactive thread turn is active (gates close confirmation).
+    pub(crate) fn work_in_progress(&self) -> bool {
+        self.run_in_progress() || self.thread_in_progress()
+    }
+
     pub(crate) fn refresh_summary(&mut self) {
         let Mode::Project(ws) = &self.mode else {
             self.live = false;
             self.attention_count = 0;
+            self.sidebar_threads.clear();
+            self.sidebar_total_threads = 0;
             self.sidebar_runs.clear();
             self.sidebar_total_runs = 0;
             self.sidebar_open_tasks = 0;
@@ -414,10 +458,35 @@ impl ProjectEntry {
 
         let project_root = self.root.clone();
         let project_name = ws.info.name.clone();
-        let limit = self.sidebar_runs_limit;
+        let run_limit = self.sidebar_runs_limit;
+        let thread_limit = self.sidebar_threads_limit;
 
         let snapshot = ws.store.snapshot(|store| {
-            let recent = store.recent_runs(limit)?;
+            let recent = store.recent_runs(run_limit)?;
+            let recent_threads = store.recent_threads(thread_limit, false)?;
+            let active_threads = store.active_threads().unwrap_or_default();
+            let mut thread_approvals = Vec::new();
+            for th in &active_threads {
+                if th.status == ThreadStatus::AwaitingApproval
+                    && let Ok((items, _)) = store.thread_items_lenient(&th.id)
+                {
+                    for item in items {
+                        if let ThreadItemKind::Approval {
+                            status: ThreadApprovalStatus::Pending,
+                            description,
+                            ..
+                        } = item.kind
+                        {
+                            thread_approvals.push((
+                                th.id.clone(),
+                                th.title.clone(),
+                                description,
+                                item.created_at,
+                            ));
+                        }
+                    }
+                }
+            }
             let open_tasks = store
                 .tasks()
                 .map(|list| {
@@ -440,25 +509,69 @@ impl ProjectEntry {
                     .unwrap_or_default(),
                 None => Vec::new(),
             };
-            Ok((recent, open_tasks, active_live, active, active_approvals))
+            Ok((
+                recent,
+                recent_threads,
+                active_threads,
+                thread_approvals,
+                open_tasks,
+                active_live,
+                active,
+                active_approvals,
+            ))
         });
 
-        let Ok((recent, open_tasks, active_live, active, active_approvals)) = snapshot else {
-            self.live = self.run_in_progress();
+        let Ok((
+            recent,
+            recent_threads,
+            active_threads,
+            thread_approvals,
+            open_tasks,
+            active_live,
+            active,
+            active_approvals,
+        )) = snapshot
+        else {
+            self.live = self.work_in_progress();
             return;
         };
 
-        self.live = self.runner.as_ref().is_some_and(Runner::admitting) || active_live;
+        let thread_live =
+            self.threads.as_ref().is_some_and(ThreadSupervisor::busy) || !active_threads.is_empty();
+        self.live =
+            self.runner.as_ref().is_some_and(Runner::admitting) || active_live || thread_live;
         self.sidebar_open_tasks = open_tasks;
         self.sidebar_total_runs = recent.total;
+        self.sidebar_total_threads = recent_threads.total;
 
         let mut items = Vec::new();
         let mut active_attention = 0usize;
+        let mut run_attention = 0usize;
         let active_id = active.as_ref().map(|r| r.id.clone());
+
+        let mut thread_attn_counts: std::collections::HashMap<String, usize> =
+            std::collections::HashMap::new();
+        for (tid, title, desc, at) in thread_approvals {
+            active_attention += 1;
+            *thread_attn_counts.entry(tid.clone()).or_insert(0) += 1;
+            let preview: String = logs::plain(&desc).chars().take(100).collect();
+            items.push(AttentionItem {
+                project_root: project_root.clone(),
+                project_name: project_name.clone(),
+                run_id: String::new(),
+                task_title: title,
+                kind: AttentionKind::ThreadApproval {
+                    thread_id: tid,
+                    preview,
+                },
+                at,
+            });
+        }
 
         if let Some(run) = &active {
             for ap in &active_approvals {
                 active_attention += 1;
+                run_attention += 1;
                 items.push(AttentionItem {
                     project_root: project_root.clone(),
                     project_name: project_name.clone(),
@@ -476,6 +589,7 @@ impl ProjectEntry {
                     for inst in &node.agent_instances {
                         if let Some(q) = inst.question.as_deref() {
                             active_attention += 1;
+                            run_attention += 1;
                             let preview: String = logs::plain(q).chars().take(100).collect();
                             items.push(AttentionItem {
                                 project_root: project_root.clone(),
@@ -537,12 +651,27 @@ impl ProjectEntry {
 
         self.attention_count = active_attention;
         self.attention_items = items;
+        self.sidebar_threads = recent_threads
+            .threads
+            .into_iter()
+            .map(|th| {
+                let attn = thread_attn_counts.get(&th.id).copied().unwrap_or(0);
+                SidebarThread {
+                    id: th.id,
+                    title: th.title,
+                    profile_name: th.profile_name,
+                    status: th.status,
+                    updated_at: th.updated_at,
+                    attention_count: attn,
+                }
+            })
+            .collect();
         self.sidebar_runs = recent
             .runs
             .into_iter()
             .map(|run| {
                 let attn = if active_id.as_deref() == Some(run.id.as_str()) {
-                    active_attention
+                    run_attention
                 } else {
                     0
                 };
@@ -560,14 +689,20 @@ impl ProjectEntry {
     }
 
     fn wire(&mut self, wake: &Arc<WakeSignal>) {
-        if let (false, Some(runner)) = (self.wired, &self.runner) {
-            let wake = wake.clone();
-            runner.on_notice(Arc::new(move || wake.notify()));
+        if !self.wired && (self.runner.is_some() || self.threads.is_some()) {
+            if let Some(runner) = &self.runner {
+                let wake = wake.clone();
+                runner.on_notice(Arc::new(move || wake.notify()));
+            }
+            if let Some(threads) = &self.threads {
+                let wake = wake.clone();
+                threads.on_notice(Arc::new(move || wake.notify()));
+            }
             self.wired = true;
         }
     }
 
-    /// Takes what the runner and provider checks report; returns the shortest poll cadence needed.
+    /// Takes what the runner, thread supervisor and provider checks report; returns the shortest poll cadence needed.
     fn tick(
         &mut self,
         wake: &Arc<WakeSignal>,
@@ -591,27 +726,48 @@ impl ProjectEntry {
                 next_poll = Some(FAST_POLL);
             }
         }
-        let Some(runner) = &self.runner else {
-            return next_poll;
-        };
-        let admitting = runner.admitting();
         let mut changed = false;
-        for notice in runner.notices() {
-            changed = true;
-            match notice {
-                Notice::Changed(id) => {
-                    self.screens.runs.changed(&id);
-                    self.screens.tasks.refresh();
-                    self.screens.home.refresh();
-                }
-                Notice::Failed(error) => {
-                    let text = ui::error_text(locale, &error);
-                    toasts.push(format!("{} · {text}", self.name()), Tone::Danger);
-                    self.screens.runs.problem(error.code());
-                    self.screens.runs.refused();
+        let run_admitting = self.runner.as_ref().is_some_and(Runner::admitting);
+        let thread_busy = self.threads.as_ref().is_some_and(ThreadSupervisor::busy);
+
+        if let Some(runner) = &self.runner {
+            for notice in runner.notices() {
+                changed = true;
+                match notice {
+                    Notice::Changed(id) => {
+                        self.screens.runs.changed(&id);
+                        self.screens.tasks.refresh();
+                        self.screens.threads.refresh();
+                    }
+                    Notice::Failed(error) => {
+                        let text = ui::error_text(locale, &error);
+                        toasts.push(format!("{} · {text}", self.name()), Tone::Danger);
+                        self.screens.runs.problem(error.code());
+                        self.screens.runs.refused();
+                    }
                 }
             }
         }
+        if let Some(threads) = &self.threads {
+            for notice in threads.notices() {
+                changed = true;
+                match notice {
+                    ThreadNotice::Changed(id) => {
+                        self.screens.threads.changed(&id);
+                    }
+                    ThreadNotice::Failed { thread_id, error } => {
+                        let text = ui::error_text(locale, &error);
+                        toasts.push(format!("{} · {text}", self.name()), Tone::Danger);
+                        self.screens.threads.problem(error.code());
+                        if let Some(id) = thread_id {
+                            self.screens.threads.changed(&id);
+                        }
+                    }
+                }
+            }
+        }
+
+        let admitting = run_admitting || thread_busy;
         if self.admitting != admitting || changed {
             self.refresh_summary();
         }
@@ -633,16 +789,22 @@ impl ProjectEntry {
                     unreachable!()
                 };
                 let runner = self.runner.take();
+                let threads = self.threads.take();
                 if let Some(runner) = &runner {
                     runner.request_shutdown();
                 }
+                if let Some(threads) = &threads {
+                    threads.request_shutdown();
+                }
                 self.live = false;
                 self.attention_count = 0;
+                self.sidebar_threads.clear();
                 self.sidebar_runs.clear();
                 self.attention_items.clear();
                 let wake = wake.clone();
                 self.mode = Mode::Closing(thread::spawn(move || {
                     drop(runner);
+                    drop(threads);
                     drop(workspace);
                     wake.notify();
                 }));
@@ -654,16 +816,13 @@ impl ProjectEntry {
                 worker.cancelled.store(true, Ordering::SeqCst);
                 self.live = false;
                 self.attention_count = 0;
+                self.sidebar_threads.clear();
                 self.sidebar_runs.clear();
                 self.attention_items.clear();
                 let wake = wake.clone();
                 self.mode = Mode::Closing(thread::spawn(move || {
-                    if let Ok(OpenOutcome::Opened {
-                        runner, workspace, ..
-                    }) = worker.rx.recv()
-                    {
-                        drop(runner);
-                        drop(workspace);
+                    if let Ok(OpenOutcome::Opened(opened)) = worker.rx.recv() {
+                        drop(opened);
                     }
                     wake.notify();
                 }));
@@ -938,11 +1097,12 @@ impl SaioApp {
     }
 
     pub(crate) fn open(&mut self, index: usize, workspace: Workspace) {
-        let runner = Runner::spawn(
-            &project::db_path(&self.projects[index].root),
-            (self.backend)(&self.projects[index].root),
-        );
-        self.attach_opened(index, workspace, runner);
+        let root = self.projects[index].root.clone();
+        let db = project::db_path(&root);
+        let backend = (self.backend)(&root);
+        let runner = Runner::spawn(&db, backend.clone());
+        let threads = ThreadSupervisor::spawn(&db, &root, backend);
+        self.attach_opened(index, workspace, runner, threads);
     }
 
     fn attach_opened(
@@ -950,6 +1110,7 @@ impl SaioApp {
         index: usize,
         workspace: Workspace,
         runner: crate::error::Result<Runner>,
+        threads: crate::error::Result<ThreadSupervisor>,
     ) {
         let entry = &mut self.projects[index];
         if let Ok(now) = workspace.store.now() {
@@ -959,6 +1120,12 @@ impl SaioApp {
         }
         match runner {
             Ok(runner) => entry.runner = Some(runner),
+            Err(error) => self
+                .toasts
+                .push(ui::error_text(self.locale, &error), Tone::Danger),
+        }
+        match threads {
+            Ok(threads) => entry.threads = Some(threads),
             Err(error) => self
                 .toasts
                 .push(ui::error_text(self.locale, &error), Tone::Danger),
@@ -1081,13 +1248,16 @@ impl SaioApp {
                             drop(workspace);
                             return;
                         }
-                        let runner =
-                            Runner::spawn(&project::db_path(&create_root), (backend)(&create_root));
-                        OpenOutcome::Opened {
+                        let db = project::db_path(&create_root);
+                        let b = (backend)(&create_root);
+                        let runner = Runner::spawn(&db, b.clone());
+                        let threads = ThreadSupervisor::spawn(&db, &create_root, b);
+                        OpenOutcome::Opened(Box::new(OpenedWorkspace {
                             root: create_root,
                             runner,
+                            threads,
                             workspace: Box::new(workspace),
-                        }
+                        }))
                     }
                     Err(error) => OpenOutcome::CreateFailed { error },
                 };
@@ -1141,13 +1311,16 @@ impl SaioApp {
                                         drop(workspace);
                                         return;
                                     }
-                                    let runner =
-                                        Runner::spawn(&project::db_path(&canon), (backend)(&canon));
-                                    OpenOutcome::Opened {
+                                    let db = project::db_path(&canon);
+                                    let b = (backend)(&canon);
+                                    let runner = Runner::spawn(&db, b.clone());
+                                    let threads = ThreadSupervisor::spawn(&db, &canon, b);
+                                    OpenOutcome::Opened(Box::new(OpenedWorkspace {
                                         root: canon,
                                         runner,
+                                        threads,
                                         workspace: Box::new(workspace),
-                                    }
+                                    }))
                                 }
                                 Err(Error::NotInitialized) => OpenOutcome::Setup { root: canon },
                                 Err(error) => OpenOutcome::Unavailable { root: canon, error },
@@ -1303,11 +1476,13 @@ impl SaioApp {
             let was_selected = self.selected.as_ref() == Some(&old_root);
 
             match result {
-                Ok(OpenOutcome::Opened {
-                    root,
-                    runner,
-                    workspace,
-                }) => {
+                Ok(OpenOutcome::Opened(opened)) => {
+                    let OpenedWorkspace {
+                        root,
+                        runner,
+                        threads,
+                        workspace,
+                    } = *opened;
                     let other_idx = self.projects.iter().enumerate().position(|(j, entry)| {
                         j != i && entry.root == root && !matches!(entry.mode, Mode::Closing(_))
                     });
@@ -1324,7 +1499,7 @@ impl SaioApp {
                             if was_selected || other_selected {
                                 self.selected = Some(root);
                             }
-                            self.attach_opened(i, *workspace, runner);
+                            self.attach_opened(i, *workspace, runner, threads);
                             self.save_session();
                             i += 1;
                             continue;
@@ -1332,6 +1507,7 @@ impl SaioApp {
                         let wake = self.wake.clone();
                         thread::spawn(move || {
                             drop(runner);
+                            drop(threads);
                             drop(workspace);
                             wake.notify();
                         });
@@ -1346,7 +1522,7 @@ impl SaioApp {
                     if was_selected {
                         self.selected = Some(root);
                     }
-                    self.attach_opened(i, *workspace, runner);
+                    self.attach_opened(i, *workspace, runner, threads);
                     self.save_session();
                     i += 1;
                 }
@@ -1463,12 +1639,32 @@ impl SaioApp {
         cx.notify();
     }
 
-    pub(crate) fn open_home(&mut self, root: PathBuf, cx: &mut Context<Self>) {
+    pub(crate) fn open_new_thread(&mut self, root: PathBuf, cx: &mut Context<Self>) {
         self.global_view = GlobalView::Project;
         self.select(root.clone());
         if let Some(idx) = self.entry_index(&root) {
-            self.projects[idx].tab = Tab::Home;
-            self.projects[idx].screens.home.refresh();
+            self.projects[idx].tab = Tab::Threads;
+            self.projects[idx].screens.threads.open_new();
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn open_new_workflow(&mut self, root: PathBuf, cx: &mut Context<Self>) {
+        self.global_view = GlobalView::Project;
+        self.select(root.clone());
+        if let Some(idx) = self.entry_index(&root) {
+            self.projects[idx].tab = Tab::Threads;
+            self.projects[idx].screens.threads.open_new_workflow();
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn open_thread(&mut self, root: PathBuf, thread_id: String, cx: &mut Context<Self>) {
+        self.global_view = GlobalView::Project;
+        self.select(root.clone());
+        if let Some(idx) = self.entry_index(&root) {
+            self.projects[idx].tab = Tab::Threads;
+            self.projects[idx].screens.threads.select_thread(thread_id);
         }
         cx.notify();
     }
@@ -1487,9 +1683,20 @@ impl SaioApp {
         self.global_view = GlobalView::Project;
         self.select(root.clone());
         if let Some(idx) = self.entry_index(&root) {
-            let target_run = self.projects[idx]
+            if let Some(AttentionKind::ThreadApproval { thread_id, .. }) = self.projects[idx]
                 .attention_items
                 .first()
+                .map(|item| item.kind.clone())
+            {
+                self.projects[idx].tab = Tab::Threads;
+                self.projects[idx].screens.threads.select_thread(thread_id);
+                cx.notify();
+                return;
+            }
+            let target_run = self.projects[idx]
+                .attention_items
+                .iter()
+                .find(|item| !item.run_id.is_empty())
                 .map(|item| item.run_id.clone())
                 .or_else(|| {
                     self.projects[idx]
@@ -1504,6 +1711,18 @@ impl SaioApp {
                     };
                     ws.store.active_run().ok().flatten().map(|r| r.id)
                 });
+            if target_run.is_none()
+                && let Some(active_th) = self.projects[idx]
+                    .sidebar_threads
+                    .iter()
+                    .find(|t| t.status.is_active())
+                    .map(|t| t.id.clone())
+            {
+                self.projects[idx].tab = Tab::Threads;
+                self.projects[idx].screens.threads.select_thread(active_th);
+                cx.notify();
+                return;
+            }
             self.projects[idx].tab = Tab::Runs;
             if let Some(run_id) = target_run {
                 self.projects[idx].screens.runs.select_run(run_id);
@@ -1550,8 +1769,8 @@ impl SaioApp {
         }
     }
 
-    pub(crate) fn run_in_progress(&self) -> bool {
-        self.projects.iter().any(ProjectEntry::run_in_progress)
+    pub(crate) fn work_in_progress(&self) -> bool {
+        self.projects.iter().any(ProjectEntry::work_in_progress)
     }
 
     pub(crate) fn fleet_summary(&self) -> (usize, usize) {
@@ -1593,9 +1812,9 @@ impl SaioApp {
             soonest = Some(soonest.map_or(LIVE_POLL, |cur| cur.min(LIVE_POLL)));
         }
 
-        // Check if an active run ended while the close guard was asking.
+        // Check if active work ended while the close guard was asking.
         match self.quit {
-            Quit::Asking if !self.run_in_progress() => {
+            Quit::Asking if !self.work_in_progress() => {
                 self.leave();
                 soonest = Some(FAST_POLL);
             }
@@ -1615,7 +1834,7 @@ impl SaioApp {
         if let Some(root) = self.project_close.clone()
             && self
                 .entry(&root)
-                .is_some_and(|entry| !entry.run_in_progress())
+                .is_some_and(|entry| !entry.work_in_progress())
         {
             self.close_project(root);
             soonest = Some(FAST_POLL);
@@ -1625,10 +1844,11 @@ impl SaioApp {
         cx.notify();
     }
 
-    fn schedule_poll_if_needed(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn schedule_poll_if_needed(&mut self, cx: &mut Context<Self>) {
         let cadence = if self.recents_probe.is_some()
             || self.projects.iter().any(|e| {
                 e.admitting
+                    || e.threads.as_ref().is_some_and(ThreadSupervisor::busy)
                     || matches!(e.mode, Mode::Opening(_) | Mode::Closing(_))
                     || e.screens.providers.has_pending()
             }) {
@@ -1677,7 +1897,7 @@ impl SaioApp {
         if self.quit == Quit::Idle {
             self.project_close = None;
             self.palette.close();
-            if self.run_in_progress() {
+            if self.work_in_progress() {
                 self.quit = Quit::Asking;
             } else {
                 self.leave();
@@ -1721,7 +1941,10 @@ impl SaioApp {
     }
 
     pub(crate) fn request_project_close(&mut self, root: PathBuf, cx: &mut Context<Self>) {
-        if self.entry(&root).is_some_and(ProjectEntry::run_in_progress) {
+        if self
+            .entry(&root)
+            .is_some_and(ProjectEntry::work_in_progress)
+        {
             self.project_close = Some(root);
         } else {
             self.close_project(root);
@@ -1812,7 +2035,7 @@ impl SaioApp {
         self.locale = locale;
         self.palette.invalidate_input();
         for entry in &mut self.projects {
-            entry.screens.home.invalidate_input();
+            entry.screens.threads.invalidate_inputs();
             entry.screens.runs.invalidate_inputs();
         }
         self.registry.locale = Some(locale.code().to_owned());
@@ -1904,8 +2127,8 @@ impl SaioApp {
                 if let Some(idx) = self.current_index() {
                     self.projects[idx].tab = tab;
                     self.projects[idx].settings_tab = stab;
-                    if tab == Tab::Home {
-                        self.projects[idx].screens.home.refresh();
+                    if tab == Tab::Threads {
+                        self.projects[idx].screens.threads.open_new();
                     }
                 }
             }
@@ -1986,7 +2209,13 @@ impl SaioApp {
             crumb = crumb.child(BreadcrumbItem::new(entry.name()));
             if matches!(entry.mode, Mode::Project(_)) {
                 let area = match (entry.tab, entry.settings_tab) {
-                    (Tab::Home, _) => locale.text("nav.new_run"),
+                    (Tab::Threads, _) => {
+                        if entry.screens.threads.shown_thread_id().is_some() {
+                            locale.text("nav.threads")
+                        } else {
+                            locale.text("nav.new_thread")
+                        }
+                    }
                     (Tab::Tasks, _) => locale.text("nav.tasks"),
                     (Tab::Runs, _) => locale.text("runs.title"),
                     (Tab::Settings, SettingsTab::Agents) => locale.text("settings.agents"),
@@ -2235,12 +2464,14 @@ impl SaioApp {
             })
             .map(|e| e.root.clone());
 
-        let new_run_active = !in_inbox
-            && self
-                .current()
-                .is_some_and(|e| matches!(e.mode, Mode::Project(_)) && e.tab == Tab::Home);
+        let new_thread_active = !in_inbox
+            && self.current().is_some_and(|e| {
+                matches!(e.mode, Mode::Project(_))
+                    && e.tab == Tab::Threads
+                    && e.screens.threads.shown_thread_id().is_none()
+            });
 
-        // 1. Top global navigation: New run + Inbox.
+        // 1. Top global navigation: New thread + Inbox.
         let top_nav = v_flex()
             .w_full()
             .px(px(8.0))
@@ -2251,14 +2482,14 @@ impl SaioApp {
                 let target_root = active_open_root.clone();
                 let enabled = target_root.is_some();
                 h_flex()
-                    .id("sidebar-new-run")
+                    .id("sidebar-new-thread")
                     .w_full()
                     .h(px(32.0))
                     .px(px(10.0))
                     .rounded(px(theme::WIDGET_RADIUS))
                     .items_center()
                     .gap(px(8.0))
-                    .bg(if new_run_active {
+                    .bg(if new_thread_active {
                         s.active_row
                     } else {
                         hsla(0.0, 0.0, 0.0, 0.0)
@@ -2266,7 +2497,7 @@ impl SaioApp {
                     .when(enabled, |row| {
                         row.cursor_pointer()
                             .hover(|st| {
-                                st.bg(if new_run_active {
+                                st.bg(if new_thread_active {
                                     s.active_row
                                 } else {
                                     s.hover
@@ -2274,7 +2505,7 @@ impl SaioApp {
                             })
                             .on_click(cx.listener(move |app, _, _, cx| {
                                 if let Some(root) = target_root.clone() {
-                                    app.open_home(root, cx);
+                                    app.open_new_thread(root, cx);
                                 }
                             }))
                     })
@@ -2283,7 +2514,7 @@ impl SaioApp {
                             .xsmall()
                             .text_color(if !enabled {
                                 s.muted
-                            } else if new_run_active {
+                            } else if new_thread_active {
                                 s.text
                             } else {
                                 s.secondary
@@ -2294,20 +2525,20 @@ impl SaioApp {
                             .flex_1()
                             .min_w_0()
                             .text_sm()
-                            .font_weight(if new_run_active {
+                            .font_weight(if new_thread_active {
                                 FontWeight::MEDIUM
                             } else {
                                 FontWeight::NORMAL
                             })
                             .text_color(if !enabled {
                                 s.muted
-                            } else if new_run_active {
+                            } else if new_thread_active {
                                 s.text
                             } else {
                                 s.secondary
                             })
                             .truncate()
-                            .child(locale.text("nav.new_run").to_owned()),
+                            .child(locale.text("nav.new_thread").to_owned()),
                     )
             })
             .child(
@@ -2383,6 +2614,21 @@ impl SaioApp {
             let attention = entry.attention_count;
             let tab = entry.tab;
             let open_tasks = entry.sidebar_open_tasks;
+            let shown_thread = entry.screens.threads.shown_thread_id().map(str::to_owned);
+            let total_threads = entry.sidebar_total_threads;
+            let threads_expanded = entry.sidebar_threads_expanded;
+            let visible_threads_count = if threads_expanded {
+                entry.sidebar_threads.len()
+            } else {
+                entry.sidebar_threads.len().min(SIDEBAR_RUNS_PREVIEW)
+            };
+            let visible_threads: Vec<SidebarThread> = entry
+                .sidebar_threads
+                .iter()
+                .take(visible_threads_count)
+                .cloned()
+                .collect();
+            let loaded_threads = entry.sidebar_threads.len();
             let shown_run = entry.screens.runs.shown_run_id().map(str::to_owned);
             let total_runs = entry.sidebar_total_runs;
             let runs_expanded = entry.sidebar_runs_expanded;
@@ -2509,13 +2755,13 @@ impl SaioApp {
                             .flex_shrink_0()
                             .when(is_project, |row| {
                                 row.child(
-                                    Button::new(("project-new-run", idx))
+                                    Button::new(("project-new-thread", idx))
                                         .ghost()
                                         .xsmall()
                                         .icon(theme::icon::PLUS)
-                                        .tooltip(locale.text("nav.new_run").to_owned())
+                                        .tooltip(locale.text("nav.new_thread").to_owned())
                                         .on_click(cx.listener(move |app, _, _, cx| {
-                                            app.open_home(root_new.clone(), cx);
+                                            app.open_new_thread(root_new.clone(), cx);
                                         })),
                                 )
                             })
@@ -2556,10 +2802,30 @@ impl SaioApp {
                     .pl(px(10.0))
                     .border_l_1()
                     .border_color(s.border)
-                    .gap(px(2.0))
-                    .child(
+                    .gap(px(2.0));
+
+                // Recent threads for this workspace.
+                for (t_idx, th) in visible_threads.into_iter().enumerate() {
+                    let th_active = is_selected
+                        && tab == Tab::Threads
+                        && shown_thread.as_deref() == Some(th.id.as_str());
+                    let tone = ui::threads::thread_tone(th.status);
+                    let indicator: AnyElement = if th.status == ThreadStatus::Running {
+                        Spinner::new().xsmall().into_any_element()
+                    } else {
+                        theme::status_dot(tone, cx).into_any_element()
+                    };
+                    let title = if th.title.is_empty() {
+                        locale.text("threads.untitled").to_owned()
+                    } else {
+                        th.title
+                    };
+                    let r_open = root.clone();
+                    let tid = th.id.clone();
+
+                    tree = tree.child(
                         h_flex()
-                            .id(("project-tasks", idx))
+                            .id(SharedString::from(format!("sidebar-thread-{idx}-{t_idx}")))
                             .w_full()
                             .h(px(28.0))
                             .px(px(8.0))
@@ -2568,19 +2834,14 @@ impl SaioApp {
                             .justify_between()
                             .gap(px(8.0))
                             .cursor_pointer()
-                            .bg(if tasks_active {
+                            .bg(if th_active {
                                 s.active_row
                             } else {
                                 hsla(0.0, 0.0, 0.0, 0.0)
                             })
-                            .hover(|st| st.bg(if tasks_active { s.active_row } else { s.hover }))
+                            .hover(|st| st.bg(if th_active { s.active_row } else { s.hover }))
                             .on_click(cx.listener(move |app, _, _, cx| {
-                                app.global_view = GlobalView::Project;
-                                if let Some(i) = app.entry_index(&root_tasks) {
-                                    app.projects[i].tab = Tab::Tasks;
-                                }
-                                app.select(root_tasks.clone());
-                                cx.notify();
+                                app.open_thread(r_open.clone(), tid.clone(), cx);
                             }))
                             .child(
                                 h_flex()
@@ -2588,39 +2849,153 @@ impl SaioApp {
                                     .min_w_0()
                                     .items_center()
                                     .gap(px(8.0))
-                                    .child(
-                                        Icon::new(theme::icon::CHECK_CIRCLE).xsmall().text_color(
-                                            if tasks_active { s.text } else { s.muted },
-                                        ),
-                                    )
+                                    .child(indicator)
                                     .child(
                                         div()
                                             .flex_1()
                                             .min_w_0()
                                             .text_xs()
-                                            .font_weight(if tasks_active {
+                                            .font_weight(if th_active {
                                                 FontWeight::MEDIUM
                                             } else {
                                                 FontWeight::NORMAL
                                             })
-                                            .text_color(if tasks_active {
+                                            .text_color(if th_active {
                                                 s.text
                                             } else {
                                                 s.secondary
                                             })
                                             .truncate()
-                                            .child(locale.text("nav.tasks").to_owned()),
+                                            .child(title),
                                     ),
                             )
-                            .when(open_tasks > 0, |row| {
-                                row.child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(s.muted)
-                                        .child(open_tasks.to_string()),
-                                )
+                            .when(th.attention_count > 0, |row| {
+                                row.child(theme::tone_chip(
+                                    Tone::Warning,
+                                    th.attention_count.to_string(),
+                                    cx,
+                                ))
                             }),
                     );
+                }
+
+                if total_threads > SIDEBAR_RUNS_PREVIEW {
+                    let r_more = root.clone();
+                    let toggle_label = if threads_expanded {
+                        locale.text("nav.show_less").to_owned()
+                    } else {
+                        locale.format("nav.see_all", &[("count", &total_threads.to_string())])
+                    };
+                    tree = tree.child(
+                        div()
+                            .id(("sidebar-threads-toggle", idx))
+                            .w_full()
+                            .h(px(26.0))
+                            .px(px(8.0))
+                            .rounded(px(6.0))
+                            .flex()
+                            .items_center()
+                            .cursor_pointer()
+                            .hover(|st| st.bg(s.hover))
+                            .text_xs()
+                            .text_color(s.muted)
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                if let Some(i) = app.entry_index(&r_more) {
+                                    app.projects[i].sidebar_threads_expanded =
+                                        !app.projects[i].sidebar_threads_expanded;
+                                    cx.notify();
+                                }
+                            }))
+                            .child(toggle_label),
+                    );
+                }
+
+                if threads_expanded && total_threads > loaded_threads {
+                    let r_older = root.clone();
+                    tree = tree.child(
+                        div()
+                            .id(("sidebar-threads-older", idx))
+                            .w_full()
+                            .h(px(26.0))
+                            .px(px(8.0))
+                            .rounded(px(6.0))
+                            .flex()
+                            .items_center()
+                            .cursor_pointer()
+                            .hover(|st| st.bg(s.hover))
+                            .text_xs()
+                            .text_color(s.muted)
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                if let Some(i) = app.entry_index(&r_older) {
+                                    app.projects[i].sidebar_threads_limit += SIDEBAR_RUNS_PAGE;
+                                    app.projects[i].refresh_summary();
+                                    cx.notify();
+                                }
+                            }))
+                            .child(locale.text("nav.show_older_threads").to_owned()),
+                    );
+                }
+
+                tree = tree.child(
+                    h_flex()
+                        .id(("project-tasks", idx))
+                        .w_full()
+                        .h(px(28.0))
+                        .px(px(8.0))
+                        .rounded(px(6.0))
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .cursor_pointer()
+                        .bg(if tasks_active {
+                            s.active_row
+                        } else {
+                            hsla(0.0, 0.0, 0.0, 0.0)
+                        })
+                        .hover(|st| st.bg(if tasks_active { s.active_row } else { s.hover }))
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            app.global_view = GlobalView::Project;
+                            if let Some(i) = app.entry_index(&root_tasks) {
+                                app.projects[i].tab = Tab::Tasks;
+                            }
+                            app.select(root_tasks.clone());
+                            cx.notify();
+                        }))
+                        .child(
+                            h_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(
+                                    Icon::new(theme::icon::CHECK_CIRCLE)
+                                        .xsmall()
+                                        .text_color(if tasks_active { s.text } else { s.muted }),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_xs()
+                                        .font_weight(if tasks_active {
+                                            FontWeight::MEDIUM
+                                        } else {
+                                            FontWeight::NORMAL
+                                        })
+                                        .text_color(if tasks_active { s.text } else { s.secondary })
+                                        .truncate()
+                                        .child(locale.text("nav.tasks").to_owned()),
+                                ),
+                        )
+                        .when(open_tasks > 0, |row| {
+                            row.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(s.muted)
+                                    .child(open_tasks.to_string()),
+                            )
+                        }),
+                );
 
                 if visible_runs.is_empty() {
                     let root_first = root.clone();
@@ -2636,7 +3011,7 @@ impl SaioApp {
                             .cursor_pointer()
                             .hover(|st| st.bg(s.hover))
                             .on_click(cx.listener(move |app, _, _, cx| {
-                                app.open_home(root_first.clone(), cx);
+                                app.open_new_workflow(root_first.clone(), cx);
                             }))
                             .child(Icon::new(theme::icon::PLAY).xsmall().text_color(s.muted))
                             .child(
@@ -3054,7 +3429,7 @@ impl SaioApp {
 
             rail = rail.child(divider());
             for (item_tab, icon, key, show_live) in [
-                (Tab::Home, theme::icon::PLUS, "nav.new_run", false),
+                (Tab::Threads, theme::icon::PLUS, "nav.new_thread", false),
                 (Tab::Tasks, theme::icon::CHECK_CIRCLE, "nav.tasks", false),
                 (Tab::Runs, theme::icon::PLAY, "runs.title", true),
             ] {
@@ -3079,8 +3454,8 @@ impl SaioApp {
                         app.global_view = GlobalView::Project;
                         if let Some(i) = app.entry_index(&root) {
                             app.projects[i].tab = item_tab;
-                            if item_tab == Tab::Home {
-                                app.projects[i].screens.home.refresh();
+                            if item_tab == Tab::Threads {
+                                app.projects[i].screens.threads.open_new();
                             }
                             cx.notify();
                         }
@@ -3365,14 +3740,14 @@ impl SaioApp {
         if self.projects[index].drawn != Some(tab) {
             if tab == Tab::Runs {
                 self.projects[index].screens.runs.entered();
-            } else if tab == Tab::Home {
-                self.projects[index].screens.home.refresh();
+            } else if tab == Tab::Threads {
+                self.projects[index].screens.threads.refresh();
             }
             self.projects[index].drawn = Some(tab);
         }
 
         match tab {
-            Tab::Home => ui::home::render(self, index, window, cx),
+            Tab::Threads => ui::threads::render(self, index, window, cx),
             Tab::Tasks => ui::tasks::render(self, index, window, cx),
             Tab::Runs => ui::runs::render(self, index, window, cx),
             Tab::Settings => ui::settings::render(self, index, window, cx),
@@ -3617,7 +3992,7 @@ impl Render for SaioApp {
                     let tab = app.projects[idx].tab;
                     let settings_tab = app.projects[idx].settings_tab;
                     let handled = match tab {
-                        Tab::Home => false,
+                        Tab::Threads => app.projects[idx].screens.threads.dismiss_overlay(),
                         Tab::Tasks => app.projects[idx].screens.tasks.dismiss_overlay(),
                         Tab::Runs => app.projects[idx].screens.runs.dismiss_overlay(),
                         Tab::Settings if settings_tab == SettingsTab::Workflows => {
@@ -4096,7 +4471,7 @@ mod tests {
         for pref in [ThemePreference::Light, ThemePreference::Dark] {
             for locale in Locale::ALL {
                 for (tab, stab) in [
-                    (Tab::Home, SettingsTab::Agents),
+                    (Tab::Threads, SettingsTab::Agents),
                     (Tab::Tasks, SettingsTab::Agents),
                     (Tab::Runs, SettingsTab::Agents),
                     (Tab::Settings, SettingsTab::Agents),
@@ -4636,7 +5011,7 @@ mod tests {
 
         // Empty prompt is refused without creating a task.
         app.update(cx, |app, cx| {
-            let started = ui::home::launch_from_composer(app, &root, None, cx);
+            let started = ui::threads::launch_from_composer(app, &root, None, cx);
             assert!(!started);
             let Mode::Project(ws) = &app.projects[0].mode else {
                 panic!()
@@ -4648,9 +5023,9 @@ mod tests {
         app.update(cx, |app, cx| {
             app.projects[0]
                 .screens
-                .home
+                .threads
                 .load_task(existing_task.clone());
-            let started = ui::home::launch_from_composer(app, &root, None, cx);
+            let started = ui::threads::launch_from_composer(app, &root, None, cx);
             assert!(started);
             assert_eq!(app.projects[0].tab, Tab::Runs);
             let Mode::Project(ws) = &app.projects[0].mode else {
@@ -4671,7 +5046,7 @@ mod tests {
                 Mode::Project(ws) => ws.store.tasks().unwrap().len(),
                 _ => panic!(),
             };
-            let started = ui::home::launch_from_composer(app, &root, None, cx);
+            let started = ui::threads::launch_from_composer(app, &root, None, cx);
             assert!(!started);
             let after = match &app.projects[0].mode {
                 Mode::Project(ws) => ws.store.tasks().unwrap().len(),
@@ -4781,15 +5156,16 @@ mod tests {
             ));
             // Deliver an already-opened workspace after close was requested; Closing must drop it.
             let ws = project::open(&closing_root).unwrap();
-            let runner = Runner::spawn(
-                &project::db_path(&closing_root),
-                (app.backend)(&closing_root),
-            );
-            tx.send(OpenOutcome::Opened {
+            let b = (app.backend)(&closing_root);
+            let db = project::db_path(&closing_root);
+            let runner = Runner::spawn(&db, b.clone());
+            let threads = ThreadSupervisor::spawn(&db, &closing_root, b);
+            tx.send(OpenOutcome::Opened(Box::new(OpenedWorkspace {
                 root: closing_root.clone(),
                 workspace: Box::new(ws),
                 runner,
-            })
+                threads,
+            })))
             .unwrap();
             app.schedule_poll_if_needed(cx);
         });
@@ -4891,12 +5267,16 @@ mod tests {
             });
             app.projects.push(opening);
             let ws_b = project::open(&root_b).unwrap();
-            let runner_b = Runner::spawn(&project::db_path(&root_b), (app.backend)(&root_b));
-            tx.send(OpenOutcome::Opened {
+            let b = (app.backend)(&root_b);
+            let db_b = project::db_path(&root_b);
+            let runner_b = Runner::spawn(&db_b, b.clone());
+            let threads_b = ThreadSupervisor::spawn(&db_b, &root_b, b);
+            tx.send(OpenOutcome::Opened(Box::new(OpenedWorkspace {
                 root: root_b.clone(),
                 runner: runner_b,
+                threads: threads_b,
                 workspace: Box::new(ws_b),
-            })
+            })))
             .unwrap();
 
             // Also deliver a Duplicate outcome for a selected ghost root whose target was closed.
@@ -4948,7 +5328,7 @@ mod tests {
                 app.projects[0].screens.runs.shown_run_id(),
                 Some("run-seed4")
             );
-            app.projects[0].tab = Tab::Home;
+            app.projects[0].tab = Tab::Threads;
             app.open_active_run(root_r.clone(), cx);
             assert_eq!(app.projects[0].tab, Tab::Runs);
             assert_ne!(
@@ -4957,25 +5337,30 @@ mod tests {
             );
         });
 
-        // 5. Home composer refuses a stale cached workflow (deleted from store after caching)
+        // 5. Workflow composer refuses a stale cached workflow (deleted from store after caching)
         //    before creating an orphan task.
         let (stale_dir, app5, _task, stale_flow) = app_on("home-stale-flow", &fake, cx);
         let stale_root = stale_dir.0.clone();
         app5.update(cx, |app, cx| {
-            // Prime Home's cached_flows with the existing workflow, then delete it from the store.
-            assert!(!ui::home::launch_from_composer(app, &stale_root, None, cx));
+            // Prime Threads' cached_flows with the existing workflow, then delete it from the store.
+            assert!(!ui::threads::launch_from_composer(
+                app,
+                &stale_root,
+                None,
+                cx
+            ));
             if let Mode::Project(ws) = &app.projects[0].mode {
                 ws.store.remove(crate::store::FLOW, &stale_flow).unwrap();
             }
             app.projects[0]
                 .screens
-                .home
+                .threads
                 .set_prompt_for_test("Brand new task that must not leak");
             let before = match &app.projects[0].mode {
                 Mode::Project(ws) => ws.store.tasks().unwrap().len(),
                 _ => panic!(),
             };
-            let started = ui::home::launch_from_composer(app, &stale_root, None, cx);
+            let started = ui::threads::launch_from_composer(app, &stale_root, None, cx);
             assert!(!started);
             let after = match &app.projects[0].mode {
                 Mode::Project(ws) => ws.store.tasks().unwrap().len(),
@@ -5071,5 +5456,216 @@ mod tests {
         });
         visual_cx.run_until_parked();
         visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+
+    #[gpui_kit::test]
+    fn threads_end_to_end_inbox_fleet_concurrent_projects_and_close_guards(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::model::{
+            ExecutionLocation, PermissionMode, ThreadApprovalAction, ThreadStatus, ThreadUsage,
+        };
+        use crate::run::fake::ScriptedTurn;
+
+        init_test_app(cx);
+        let fake = Scripted::shared();
+        let seed_a = seeded("threads-e2e-a", flow_nodes);
+        let seed_b = seeded("threads-e2e-b", flow_nodes);
+        // Make project A's worker writable so Ask prompts for a file write.
+        let mut edit_a = crate::model::AgentInput::from_profile(
+            &seed_a.ws.store.agent(&seed_a.profile).unwrap(),
+        );
+        edit_a.permissions.filesystem.write = true;
+        seed_a
+            .ws
+            .store
+            .update_agent(&seed_a.profile, edit_a)
+            .unwrap();
+
+        let root_a = project::canonical(&seed_a.dir.0).unwrap();
+        let root_b = project::canonical(&seed_b.dir.0).unwrap();
+
+        fake.sessions.push(ScriptedTurn::RequestApproval {
+            request_id: "req-e2e".into(),
+            action: ThreadApprovalAction::WriteFile {
+                path: "src/lib.rs".into(),
+            },
+            description: "Modify src/lib.rs".into(),
+            after_approve: "Done updating src/lib.rs.".into(),
+            after_deny: "Skipped.".into(),
+            usage: ThreadUsage {
+                total_tokens: 75,
+                cost_usd: Some(0.03),
+                runtime_seconds: 1,
+                ..ThreadUsage::default()
+            },
+        });
+        fake.sessions.hold_turn.store(true, Ordering::SeqCst);
+        fake.sessions.push(ScriptedTurn::Hold {
+            confirm_interrupt: true,
+            initial_delta: Some("Running in project B...".into()),
+        });
+
+        let (window, visual_cx) = cx.add_window_view(|window, cx| {
+            theme::apply(ThemePreference::Dark, Some(window), cx);
+            let app = cx.new(|cx| {
+                let mut app = SaioApp::new_for_test(
+                    root_a.clone(),
+                    Some(seed_a.ws),
+                    Locale::English,
+                    Registry::default(),
+                    factory(&fake),
+                    cx,
+                );
+                app.projects.push(ProjectEntry::new(root_b.clone()));
+                app.open(1, seed_b.ws);
+                app
+            });
+            gpui_kit::component::Root::new(app, window, cx)
+        });
+        let app = window.read_with(visual_cx, |root, _| {
+            root.view().clone().downcast::<SaioApp>().unwrap()
+        });
+
+        // 1. Send a new thread turn in Project A (pauses at Ask approval) and concurrently
+        //    start a running turn in Project B.
+        let thread_a = visual_cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                app.projects[0]
+                    .screens
+                    .threads
+                    .set_permission_mode_for_test(PermissionMode::Ask);
+                app.projects[0]
+                    .screens
+                    .threads
+                    .set_location_for_test(ExecutionLocation::Worktree);
+                app.projects[0]
+                    .screens
+                    .threads
+                    .set_prompt_for_test("Update lib.rs safely");
+                ui::threads::send_new_thread(app, &root_a, Some(window), cx).unwrap()
+            })
+        });
+        let thread_b = visual_cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                app.projects[1]
+                    .screens
+                    .threads
+                    .set_prompt_for_test("Analyze project B");
+                ui::threads::send_new_thread(app, &root_b, Some(window), cx).unwrap()
+            })
+        });
+
+        pump_until(
+            &app,
+            visual_cx,
+            "project A awaits approval and project B runs concurrently",
+            |app| {
+                let a_wait = app.projects[0]
+                    .sidebar_threads
+                    .iter()
+                    .any(|t| t.id == thread_a && t.status == ThreadStatus::AwaitingApproval);
+                let b_run = app.projects[1]
+                    .sidebar_threads
+                    .iter()
+                    .any(|t| t.id == thread_b && t.status == ThreadStatus::Running);
+                a_wait && b_run
+            },
+        );
+
+        // 2. Fleet summary and Inbox surface the pending thread approval and both active projects.
+        visual_cx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                let (running, attention) = app.fleet_summary();
+                assert_eq!(running, 2);
+                assert_eq!(attention, 1);
+                let inbox_attn = ui::inbox::collect_attention(app);
+                assert!(inbox_attn.iter().any(|item| matches!(
+                    &item.kind,
+                    AttentionKind::ThreadApproval { thread_id, .. } if thread_id == &thread_a
+                )));
+                // Clicking Fleet Status / active attention jumps straight to Project A's thread.
+                app.open_inbox(cx);
+                app.open_active_run(root_a.clone(), cx);
+                assert_eq!(app.global_view, GlobalView::Project);
+                assert_eq!(app.projects[0].tab, Tab::Threads);
+                assert_eq!(
+                    app.projects[0].screens.threads.shown_thread_id(),
+                    Some(thread_a.as_str())
+                );
+            });
+        });
+
+        // 3. Render active thread + Inbox across all locales & themes with Inspector open/closed.
+        for pref in [ThemePreference::Light, ThemePreference::Dark] {
+            for locale in Locale::ALL {
+                for inspector in [true, false] {
+                    visual_cx.update(|window, cx| {
+                        app.update(cx, |app, cx| {
+                            app.set_theme(pref, Some(window), cx);
+                            app.set_locale(locale);
+                            app.inspector_open = inspector;
+                            app.global_view = GlobalView::Project;
+                            app.projects[0].tab = Tab::Threads;
+                            cx.notify();
+                        });
+                    });
+                    visual_cx.run_until_parked();
+                    visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+                }
+            }
+        }
+        visual_cx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                app.open_inbox(cx);
+            });
+        });
+        visual_cx.run_until_parked();
+        visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        // 4. Close guards block both project close and window close while turns are active.
+        visual_cx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                app.request_project_close(root_a.clone(), cx);
+                assert_eq!(app.project_close, Some(root_a.clone()));
+                app.answer(Answer::Stay, cx);
+                assert_eq!(app.project_close, None);
+
+                assert!(!app.request_window_close(cx));
+                assert_eq!(app.quit, Quit::Asking);
+                app.answer(Answer::Stay, cx);
+                assert_eq!(app.quit, Quit::Idle);
+            });
+        });
+
+        // 5. Approving Project A's request completes its turn; releasing Project B completes B.
+        visual_cx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                app.projects[0].threads.as_ref().unwrap().send(
+                    crate::run::thread::ThreadCommand::Approve {
+                        thread_id: thread_a.clone(),
+                        request_id: "req-e2e".into(),
+                    },
+                );
+                app.schedule_poll_if_needed(cx);
+            });
+        });
+        fake.sessions.hold_turn.store(false, Ordering::SeqCst);
+        pump_until(&app, visual_cx, "both threads return to Idle", |app| {
+            let a_idle = app.projects[0]
+                .sidebar_threads
+                .iter()
+                .any(|t| t.id == thread_a && t.status == ThreadStatus::Idle);
+            let b_idle = app.projects[1]
+                .sidebar_threads
+                .iter()
+                .any(|t| t.id == thread_b && t.status == ThreadStatus::Idle);
+            a_idle && b_idle
+        });
+        visual_cx.update(|_, cx| {
+            app.update(cx, |app, _| {
+                assert!(!app.work_in_progress());
+            });
+        });
     }
 }

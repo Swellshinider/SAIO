@@ -348,24 +348,24 @@ redact secrets. Record base commits and detect drift before integrating agent
 changes. Preserve deterministic test results and reject malformed
 machine-readable artifacts at the workflow boundary.
 
-## Planned interactive sessions
+## Interactive sessions (Phase 1 foundation + ADR-0015 gate)
 
-The [multi-project shell](adr/0014-multi-project-harness.md) will apply the same lock to
-thread workers. A turn interrupted by a shutdown or crash has any pending approval denied.
+Each open project runs a `ThreadSupervisor` (`src/run/thread.rs`) under the project's
+exclusive `.saio/lock`, shutting down live sessions and withdrawing pending approvals before
+the lock is released. On open, `Store::interrupt_threads` reconciles any active turn as
+`interrupted` and withdraws any outstanding approval without ever granting it.
 
-[ADR-0015](adr/0015-interactive-sessions.md) adds native stdio sessions behind the runner's
-`Backend`, using the existing process and environment boundary. It adds no listener or MCP
-server. Before a client can act, verify the requested sandbox, project and profile policy,
-and ownership of the workspace. Worktrees must protect the main checkout, shared Git
-metadata and project data. Local turns explicitly use the project checkout, with one
-active Local turn per project. Push and PR creation still require separate approvals.
+`src/run/session.rs` enforces the fail-closed effect gate (`evaluate_effect`) in every mode:
+`.saio/` and `.git/` metadata writes/deletes, `ToolPolicy::denied_paths`,
+`ToolPolicy::denied_commands`, `git push`, unauthorized network hosts, and capabilities outside
+the profile are immediately denied (`PolicyDenied`) before any approval prompt is shown.
+In `Ask`, one-time approval replies are bound to the live `(session_epoch, turn, request_id)`;
+stale or replayed replies are rejected with `approval_stale`. At most one `Local` turn may run
+per project at a time. All streaming fragments, tool I/O, diffs and approval descriptions pass
+through boundary-aware redaction and ANSI/bidi stripping before storage and render strictly as
+plain text.
 
-All modes enforce denied paths and commands and restrictions on network and hosts. In Ask,
-the operator sees the exact requested effect in redacted form and authorizes only that
-request. Deny effects outside policy before showing an approval. Bind replies to the live
-request and refuse unsupported controls, including cases where a shell, repository config,
-native escalation or subprocess could bypass the required checks. Render tool and agent
-output as untrusted text. Redact bounded strings before writing history or logs and
-account for sensitive values split across stream fragments. Native reference ownership
-and the exact verified client combination govern whether a session can resume after its
-process exits.
+[ADR-0015](adr/0015-interactive-sessions.md) governs enabling real native stdio adapters behind
+`Backend::open_session`. Until client verification is completed, `RealBackend::open_session`
+fails closed with `session_unsupported` and starts no interactive client process or network
+listener.

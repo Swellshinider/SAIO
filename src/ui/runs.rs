@@ -1839,7 +1839,7 @@ pub fn render(
                 .icon(theme::icon::PLAY)
                 .label(locale.text("runs.start.button").to_owned())
                 .on_click(cx.listener(move |app, _, _, cx| {
-                    app.open_home(root_home.clone(), cx);
+                    app.open_new_workflow(root_home.clone(), cx);
                 }))
                 .into_any_element()
         });
@@ -2075,9 +2075,9 @@ fn render_run_top_bar(
                 .ghost()
                 .xsmall()
                 .icon(theme::icon::PLUS)
-                .tooltip(locale.text("nav.new_run").to_owned())
+                .tooltip(locale.text("nav.new_thread").to_owned())
                 .on_click(cx.listener(move |app, _, _, cx| {
-                    app.open_home(root_new.clone(), cx);
+                    app.open_new_workflow(root_new.clone(), cx);
                 })),
         )
         .child(
@@ -2413,7 +2413,7 @@ fn render_stream_column(
                         .icon(theme::icon::PLUS)
                         .label(locale.text("runs.stream.start_another").to_owned())
                         .on_click(cx.listener(move |app, _, _, cx| {
-                            app.open_home(r_another.clone(), cx);
+                            app.open_new_workflow(r_another.clone(), cx);
                         })),
                 )
                 .into_any_element(),

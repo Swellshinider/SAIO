@@ -292,7 +292,7 @@ fn save_form_action(app: &mut SaioApp, root: &Path, cx: &mut Context<SaioApp>) {
             screens.tasks.form = None;
             screens.tasks.inputs = None;
             screens.tasks.tasks = None;
-            screens.home.refresh();
+            screens.threads.refresh();
             app.refresh_project_summary(root);
         }
         Err(err) => app.toasts.push(error_text(app.locale, &err), Tone::Danger),
@@ -336,7 +336,7 @@ fn move_task_action(
         match ws.store.set_task_status(task_id, status) {
             Ok(_) => {
                 screens.tasks.tasks = None;
-                screens.home.refresh();
+                screens.threads.refresh();
                 app.refresh_project_summary(root);
             }
             Err(err) => app.toasts.push(error_text(app.locale, &err), Tone::Danger),
@@ -872,7 +872,7 @@ fn render_detail_drawer(
                                         screens.tasks.selected = None;
                                         screens.tasks.confirm_delete = false;
                                         screens.tasks.tasks = None;
-                                        screens.home.refresh();
+                                        screens.threads.refresh();
                                         app.refresh_project_summary(&r_del);
                                     }
                                     Err(err) => {

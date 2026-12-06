@@ -3,12 +3,13 @@
 //! and touches nothing on disk. `hold` makes Git's first question wait, as a slow repository
 //! does. The engine has its own, richer fake in `tests.rs`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
+use super::session::{ApprovalReply, InteractiveSession, SessionEvent, SessionOpen, SessionTurn};
 use super::{
     AgentFailure, AgentJob, AgentResult, Author, Backend, Failure, Notice, Repo, Runner, TestJob,
     TestResult, TreeSpec, Vcs,
@@ -19,6 +20,274 @@ use crate::store::tests::{agent_input, task_input};
 
 pub const BASE: &str = "0123456789abcdef0123456789abcdef01234567";
 
+/// Scripted turn behavior for fake interactive sessions in tests.
+#[derive(Clone, Debug)]
+pub enum ScriptedTurn {
+    /// Streams text/reasoning/tools/files and completes immediately with `usage`.
+    Reply {
+        deltas: Vec<String>,
+        reasoning: Vec<String>,
+        tools: Vec<(
+            String,
+            String,
+            String,
+            String,
+            Option<String>,
+            ToolItemState,
+        )>,
+        files: Vec<(String, FileChangeKind, Option<String>)>,
+        usage: ThreadUsage,
+    },
+    /// Holds the turn open until interrupted or released.
+    Hold {
+        /// If false, `interrupt()` returns `Err("interrupt_failed")` to test forced close + reconcile.
+        confirm_interrupt: bool,
+        initial_delta: Option<String>,
+    },
+    /// Requests one inline approval, then completes with `after_approve` or `after_deny`.
+    RequestApproval {
+        request_id: String,
+        action: ThreadApprovalAction,
+        description: String,
+        after_approve: String,
+        after_deny: String,
+        usage: ThreadUsage,
+    },
+    /// Fails the turn immediately with `code`.
+    Fail {
+        code: Failure,
+        detail: Option<String>,
+        usage: Option<ThreadUsage>,
+    },
+}
+
+/// Shared control plane for fake interactive sessions on `Scripted`.
+#[derive(Default)]
+pub struct ScriptedSessions {
+    /// If set, `open_session` returns `Err(code)`.
+    pub open_error: Mutex<Option<Failure>>,
+    /// Queued turn scripts consumed in FIFO order; defaults to a simple echo reply when empty.
+    pub turns: Mutex<VecDeque<ScriptedTurn>>,
+    /// Observed approval replies sent by the supervisor.
+    pub replies: Mutex<Vec<ApprovalReply>>,
+    /// Count of opened and shut-down sessions.
+    pub opened: AtomicUsize,
+    pub shut_down: AtomicUsize,
+    /// When set, `Hold` turns finish as soon as cleared.
+    pub hold_turn: AtomicBool,
+}
+
+impl ScriptedSessions {
+    pub fn push(&self, turn: ScriptedTurn) {
+        self.turns.lock().unwrap().push_back(turn);
+    }
+}
+
+struct FakeInteractiveSession {
+    control: Arc<ScriptedSessions>,
+    events: mpsc::Sender<SessionEvent>,
+    active_turn: Option<u32>,
+    pending_approval: Option<(String, String, String, ThreadUsage)>,
+    confirm_interrupt: bool,
+    interrupted_tx: Option<mpsc::Sender<()>>,
+}
+
+impl InteractiveSession for FakeInteractiveSession {
+    fn send_turn(&mut self, turn: SessionTurn) -> Result<(), Failure> {
+        self.active_turn = Some(turn.turn);
+        let script = self
+            .control
+            .turns
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or_else(|| ScriptedTurn::Reply {
+                deltas: vec![format!("Echo: {}", turn.text)],
+                reasoning: vec![],
+                tools: vec![],
+                files: vec![],
+                usage: ThreadUsage {
+                    turns: 0,
+                    input_tokens: 10,
+                    output_tokens: 20,
+                    total_tokens: 30,
+                    cost_usd: Some(0.01),
+                    runtime_seconds: 1,
+                },
+            });
+        match script {
+            ScriptedTurn::Reply {
+                deltas,
+                reasoning,
+                tools,
+                files,
+                usage,
+            } => {
+                for r in reasoning {
+                    let _ = self.events.send(SessionEvent::ReasoningDelta {
+                        turn: turn.turn,
+                        text: r,
+                    });
+                }
+                for (call_id, name, summary, input, output, state) in tools {
+                    let _ = self.events.send(SessionEvent::ToolStarted {
+                        turn: turn.turn,
+                        call_id: call_id.clone(),
+                        name,
+                        summary,
+                        input,
+                    });
+                    let _ = self.events.send(SessionEvent::ToolUpdated {
+                        turn: turn.turn,
+                        call_id,
+                        output,
+                        state,
+                    });
+                }
+                for (path, kind, diff) in files {
+                    let _ = self.events.send(SessionEvent::FileChanged {
+                        turn: turn.turn,
+                        path,
+                        kind,
+                        diff,
+                    });
+                }
+                for delta in deltas {
+                    let _ = self.events.send(SessionEvent::TextDelta {
+                        turn: turn.turn,
+                        text: delta,
+                    });
+                }
+                let _ = self.events.send(SessionEvent::TurnCompleted {
+                    turn: turn.turn,
+                    usage: Some(usage),
+                });
+                self.active_turn = None;
+            }
+            ScriptedTurn::Hold {
+                confirm_interrupt,
+                initial_delta,
+            } => {
+                self.confirm_interrupt = confirm_interrupt;
+                if let Some(delta) = initial_delta {
+                    let _ = self.events.send(SessionEvent::TextDelta {
+                        turn: turn.turn,
+                        text: delta,
+                    });
+                }
+                let (tx, rx) = mpsc::channel();
+                self.interrupted_tx = Some(tx);
+                let events = self.events.clone();
+                let control = self.control.clone();
+                let turn_no = turn.turn;
+                std::thread::spawn(move || {
+                    let until = Instant::now() + Duration::from_secs(30);
+                    while control.hold_turn.load(Ordering::SeqCst) && Instant::now() < until {
+                        if rx.recv_timeout(Duration::from_millis(5)).is_ok() {
+                            return;
+                        }
+                    }
+                    if rx.try_recv().is_err() {
+                        let _ = events.send(SessionEvent::TurnCompleted {
+                            turn: turn_no,
+                            usage: Some(ThreadUsage {
+                                total_tokens: 15,
+                                cost_usd: Some(0.01),
+                                ..ThreadUsage::default()
+                            }),
+                        });
+                    }
+                });
+            }
+            ScriptedTurn::RequestApproval {
+                request_id,
+                action,
+                description,
+                after_approve,
+                after_deny,
+                usage,
+            } => {
+                self.confirm_interrupt = true;
+                self.pending_approval =
+                    Some((request_id.clone(), after_approve, after_deny, usage));
+                let _ = self.events.send(SessionEvent::ApprovalRequested {
+                    turn: turn.turn,
+                    request_id,
+                    action,
+                    description,
+                });
+            }
+            ScriptedTurn::Fail {
+                code,
+                detail,
+                usage,
+            } => {
+                let _ = self.events.send(SessionEvent::TurnFailed {
+                    turn: turn.turn,
+                    code,
+                    detail,
+                    usage,
+                });
+                self.active_turn = None;
+            }
+        }
+        Ok(())
+    }
+
+    fn respond_approval(&mut self, reply: ApprovalReply) -> Result<(), Failure> {
+        self.control.replies.lock().unwrap().push(reply.clone());
+        if let Some((req_id, after_approve, after_deny, usage)) = self.pending_approval.take()
+            && req_id == reply.request_id
+        {
+            let text = if reply.approved {
+                after_approve
+            } else {
+                after_deny
+            };
+            if !text.is_empty() {
+                let _ = self.events.send(SessionEvent::TextDelta {
+                    turn: reply.turn,
+                    text,
+                });
+            }
+            let _ = self.events.send(SessionEvent::TurnCompleted {
+                turn: reply.turn,
+                usage: Some(usage),
+            });
+            self.active_turn = None;
+        }
+        Ok(())
+    }
+
+    fn interrupt(&mut self) -> Result<(), Failure> {
+        if let Some(tx) = self.interrupted_tx.take() {
+            let _ = tx.send(());
+        }
+        if !self.confirm_interrupt {
+            return Err("invalid_state");
+        }
+        if let Some(turn) = self.active_turn.take() {
+            let _ = self.events.send(SessionEvent::TurnInterrupted {
+                turn,
+                usage: Some(ThreadUsage {
+                    total_tokens: 5,
+                    cost_usd: None,
+                    runtime_seconds: 1,
+                    ..ThreadUsage::default()
+                }),
+            });
+        }
+        Ok(())
+    }
+
+    fn shutdown(&mut self) {
+        if let Some(tx) = self.interrupted_tx.take() {
+            let _ = tx.send(());
+        }
+        self.control.shut_down.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
 #[derive(Default)]
 pub struct Scripted {
     pub git: ScriptedGit,
@@ -28,6 +297,8 @@ pub struct Scripted {
     pub hold_agent: AtomicBool,
     /// Node ids in the order their agents started.
     pub launched: Mutex<Vec<String>>,
+    /// Fake interactive thread sessions.
+    pub sessions: Arc<ScriptedSessions>,
 }
 
 pub struct ScriptedGit {
@@ -153,6 +424,33 @@ impl Backend for Scripted {
             passed: true,
             report: None,
         })
+    }
+
+    fn open_session(
+        &self,
+        config: SessionOpen,
+        events: mpsc::Sender<SessionEvent>,
+    ) -> Result<Box<dyn InteractiveSession>, Failure> {
+        if let Some(code) = *self.sessions.open_error.lock().unwrap() {
+            return Err(code);
+        }
+        let n = self.sessions.opened.fetch_add(1, Ordering::SeqCst) + 1;
+        let _ = events.send(SessionEvent::Started {
+            session_ref: Some(ThreadSessionRef {
+                provider: config.profile.model_policy.provider.clone(),
+                session_id: format!("fake-sess-{n}"),
+                client_version: Some("fake-1.0".into()),
+                resumable: false,
+            }),
+        });
+        Ok(Box::new(FakeInteractiveSession {
+            control: self.sessions.clone(),
+            events,
+            active_turn: None,
+            pending_approval: None,
+            confirm_interrupt: true,
+            interrupted_tx: None,
+        }))
     }
 }
 

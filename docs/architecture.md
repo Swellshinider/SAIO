@@ -23,11 +23,13 @@ validation run in one process.
 ```text
 src/main.rs       arguments, startup errors, GPUI application and window setup
 src/app.rs        shell: title bar, Antigravity-style workspace sidebar, command palette, project-owned screens/runners, close guards
-src/ui/           one module per screen (home.rs, inbox.rs, runs.rs, tasks.rs, settings.rs, ...), command palette, plus shared widgets
+src/ui/           one module per screen (threads.rs, inbox.rs, runs.rs, tasks.rs, settings.rs, ...), command palette, plus shared widgets
 src/model.rs      domain types, serialized as the stored JSON
 src/store.rs      SQLite access, validation and version history
 src/flow.rs       workflow definition validation
-src/run/          the runner: scheduler thread, backend boundary, run start checks
+src/run/          the runner: scheduler thread, thread supervisor, backend boundary, run start checks
+src/run/session.rs interactive session trait, fail-closed policy/permission gate, stream redaction
+src/run/thread.rs  per-project ThreadSupervisor: turn admission, live approvals, budget, idle timeout, shutdown
 src/run/git.rs    the real Git and gh layer: worktrees, commits, merges, push, pull request
 src/run/backend.rs the real backend: Claude Code and Codex clients, test commands, Git
 src/run/agent.rs   what each client can enforce, its command line, prompt and event stream
@@ -171,20 +173,22 @@ local branch. Pushing and opening a pull request each require their own approval
 Machine-read outputs use versioned schemas validated before they drive workflow state. See
 the [security model](security.md) and the [development guide](development.md).
 
-## Planned harness
+## Interactive threads harness
 
-Each open project will add a thread supervisor alongside its workflow runner. It uses a
-worker-side `Store` connection and keeps one interactive process per active thread
-behind `Backend`. The worker serializes turn admission, approval resolution and session
-shutdown. Thread documents carry identity, profile and optional model override, execution
-location, permission mode, linked task, session reference, usage, status and timestamps.
-Ordered item documents carry the transcript and reference workflow runs by ID. Both fit
-the existing JSON document table. When the project opens, the lock allows recovery to
-mark active turns interrupted and resolve pending approvals before new work starts.
+Each open project runs a `ThreadSupervisor` (`src/run/thread.rs`) alongside its workflow
+`Runner`. It opens a worker-side `Store` connection and manages interactive sessions behind
+`Backend::open_session` (`src/run/session.rs`). The worker serializes turn admission, enforces
+at most one active `Local` turn per project, evaluates profile/policy/mode gates (`ReadOnly`,
+`Ask`, `Auto`) before any approval prompt is shown, binds one-time approvals to the live
+`(session_epoch, turn, request_id)`, tracks per-thread budget and active runtime with
+`ExtendBudget`, closes idle sessions after 10 minutes, and reconciles active turns and pending
+approvals on shutdown before releasing `.saio/lock`.
 
-Both the thread card and Runs read the same run, approval and question records and
-send commands to the owning `Runner`. Preparing a run from a thread stores its run card
-and any new task link in the same transaction as the run. Git checks and process I/O stay
-off the UI thread. Thread worktrees are owned and checked by the Git layer independently
-of run worktrees. [ADR-0015](adr/0015-interactive-sessions.md) specifies the interactive
-session controls and verification gates.
+`Thread` and ordered `ThreadItem` documents live in the existing SQLite `docs(kind, id, data)`
+table (`thread` and `thread_item`), keeping full schema compatibility. When a project opens
+under its exclusive lock, `Store::interrupt_threads` marks active turns `interrupted`, closes
+open streaming items and withdraws pending approvals. `RealBackend` currently refuses
+`open_session` fail-closed with `session_unsupported` pending [ADR-0015](adr/0015-interactive-sessions.md)
+client verification; automated tests exercise the full supervisor and UI stack with scripted
+sessions in `src/run/fake.rs`. Git thread worktrees and workflow-from-thread run cards follow in
+subsequent slices.

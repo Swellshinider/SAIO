@@ -23,11 +23,12 @@ real and local.
   through the native OS folder dialog without blocking the UI thread; opening, retrying, and
   creating projects run in the background with a non-blocking progress indicator, and recent
   project existence checks are cached off the UI thread.
-  The sidebar opens with global **New run** and **Inbox** navigation at the top, followed by
-  expandable **Workspaces** where each project lists **Tasks** (with open count) and its recent
-  **Runs** with live status indicators (expanding via **See all** / **Show older runs**), plus a
-  pinned footer with unified **Project settings** (Agents, Workflows, Providers, Limits and tools)
-  and **Add project**. Selecting a different project leaves its run and screen state in place.
+  The sidebar opens with global **New thread** and **Inbox** navigation at the top, followed by
+  expandable **Workspaces** where each project lists recent **Threads** (with live status and
+  approval badges), **Tasks** (with open count) and its recent **Runs** with live status
+  indicators (expanding via **See all** / **Show older**), plus a pinned footer with unified
+  **Project settings** (Agents, Workflows, Providers, Limits and tools) and **Add project**.
+  Selecting a different project leaves its runs, threads and screen state in place.
   Closing a project removes it from the saved list and keeps it in the recent list for setup.
 - The sidebar folds to a narrow icon rail (`56` points) with the toggle in the title bar or
   `Ctrl+B` / `Cmd+B` (labels become tooltips), or drag its handle to resize it between 200 and
@@ -58,12 +59,20 @@ copied. The copy has its own ID and folder and changes independently of its sour
 
 ## Workspace
 
-- **Inbox.** A cross-project feed aggregating pending approvals, unanswered agent questions,
-  recoverable interrupted sessions, and recent runs across all open workspaces, with category
-  filters (`All`, `Needs attention`, `Active`, `Recent`) and direct jump to each run.
-- **New run (Home).** A centered composer for the active project: type a prompt to create a new
-  task and start a workflow in one step, or pick an existing task and workflow from the inline
-  toolbar, alongside shortcuts to recent runs and open tasks.
+- **Inbox.** A cross-project feed aggregating pending run and thread approvals, unanswered agent
+  questions, recoverable interrupted sessions, and recent threads and runs across all open
+  workspaces, with category filters (`All`, `Needs attention`, `Active`, `Recent`) and direct
+  jump to each thread or run.
+- **Threads & Chat (New thread).** The main workspace view: a centered composer supporting both
+  **Chat** mode (choose an agent profile, optional model override, permission mode
+  `Read-only` / `Ask` / `Auto`, and workspace `Worktree` / `Local` with local checkout warning)
+  and **Workflow** mode (type a prompt to create a new task and start a workflow, or pick an
+  existing task and workflow), alongside shortcuts to recent conversations, recent runs and open
+  tasks. Opening a thread shows an editable title, centered 780px sanitized plain-text stream
+  (operator messages, streaming agent messages, collapsible reasoning, tool calls, file diffs,
+  one-time inline approvals, errors, turn usage and budget-limit extension), anchored bottom
+  composer with Send/Stop, and a collapsible right-hand Inspector. Real native client sessions
+  stay fail-closed (`session_unsupported`) until verified under ADR-0015.
 - **Tasks.** A board with Open, In progress, Blocked and Done. Create and edit tasks in a
   slide-in detail/edit drawer with a title, description, acceptance criteria, priority and
   labels. Drag a card to another column with native GPUI drag-and-drop, or open the drawer and

@@ -168,11 +168,11 @@ pub fn build_items(app: &SaioApp) -> Vec<PaletteItem> {
     if let Some(entry) = current_project {
         for (tab, stab, key, icon, kw) in [
             (
-                Tab::Home,
+                Tab::Threads,
                 SettingsTab::Agents,
-                "nav.palette.open_home",
+                "nav.palette.new_thread",
                 theme::icon::PLUS,
-                "home start composer new run",
+                "chat thread conversation home start composer new run",
             ),
             (
                 Tab::Tasks,
