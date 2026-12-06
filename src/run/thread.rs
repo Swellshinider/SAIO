@@ -35,6 +35,9 @@ pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const DEFAULT_INTERRUPT_GRACE: Duration = Duration::from_secs(2);
 /// Supervisor internal poll cadence for active turn timers, interrupt grace and idle checks.
 const TICK_INTERVAL: Duration = Duration::from_millis(100);
+/// Tries, and the pause between them, to remove a thread's worktree when it is archived.
+const TREE_REMOVE_TRIES: u32 = 4;
+const TREE_REMOVE_PAUSE: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ThreadCommand {
@@ -701,8 +704,8 @@ impl Worker {
 
     /// Saves what the agent left in the worktree on the thread's branch, then removes the
     /// folder. The branch stays. A worktree that is already gone needs nothing. One that cannot
-    /// be verified or committed is kept, and the error says so: deleting its folder by hand is
-    /// the way out.
+    /// be verified, committed or removed is kept and the thread is not archived; the operator
+    /// saves what they need from the folder and deletes it by hand (see `error.worktree_failed`).
     fn retire_worktree(&self, thread: &Thread) -> Result<()> {
         if thread.worktree_branch.is_none()
             || std::fs::symlink_metadata(tree_dir(&self.root, &thread.id)).is_err()
@@ -723,9 +726,18 @@ impl Worker {
         };
         vcs.commit(&dir, &author, "saio: save thread changes")
             .map_err(Error::Validation)?;
-        // A stuck folder is left for the next clean up; the work is already on the branch.
-        vcs.remove_worktrees(&thread.id, &|| true);
-        Ok(())
+        // A client that has just stopped can still hold its folder for a moment. If it does
+        // not let go, the thread stays unarchived (the work is already on the branch, and a
+        // second try commits nothing new) rather than reporting a folder removed that is not.
+        for attempt in 0..TREE_REMOVE_TRIES {
+            if attempt > 0 {
+                std::thread::sleep(TREE_REMOVE_PAUSE);
+            }
+            if vcs.remove_worktrees(&thread.id, &|| true) {
+                return Ok(());
+            }
+        }
+        Err(Error::Validation("worktree_busy"))
     }
 
     fn start_thread(&mut self, input: ThreadCreate, raw_text: &str) -> Result<()> {
@@ -3215,6 +3227,98 @@ mod tests {
         });
         wait("archived", || ws.store.thread(&thread.id).unwrap().archived);
         assert_eq!(fake.git.calls(), before);
+    }
+
+    #[test]
+    fn archiving_waits_for_a_folder_still_in_use_and_can_be_tried_again() {
+        let (dir, ws, profile_id) = setup_project("th-tree-busy", true);
+        let fake = scripted_in(&dir);
+        let thread = worktree_thread(&ws, profile_id);
+        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+        send_and_settle(&sup, &ws, &thread.id, "Hello", 1);
+        fake.git.remove_busy.store(true, Ordering::SeqCst);
+
+        sup.send(ThreadCommand::Archive {
+            thread_id: thread.id.clone(),
+        });
+        failure_code(&sup, "worktree_busy");
+        assert!(!ws.store.thread(&thread.id).unwrap().archived);
+        let tries = fake.git.removed.lock().unwrap().len();
+        assert_eq!(tries, TREE_REMOVE_TRIES as usize);
+
+        fake.git.remove_busy.store(false, Ordering::SeqCst);
+        sup.send(ThreadCommand::Archive {
+            thread_id: thread.id.clone(),
+        });
+        wait("archived on the second try", || {
+            ws.store.thread(&thread.id).unwrap().archived
+        });
+        assert!(!tree_dir(&dir.0, &thread.id).exists());
+    }
+
+    #[test]
+    fn archiving_is_refused_when_the_worktree_cannot_be_verified() {
+        let (dir, ws, profile_id) = setup_project("th-tree-unverified", true);
+        let fake = scripted_in(&dir);
+        let thread = worktree_thread(&ws, profile_id);
+        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+        send_and_settle(&sup, &ws, &thread.id, "Hello", 1);
+        *fake.git.resume_error.lock().unwrap() = Some("worktree_failed");
+
+        sup.send(ThreadCommand::Archive {
+            thread_id: thread.id.clone(),
+        });
+        failure_code(&sup, "worktree_failed");
+        assert!(!ws.store.thread(&thread.id).unwrap().archived);
+        assert!(tree_dir(&dir.0, &thread.id).exists());
+        let calls = fake.git.calls();
+        assert!(!calls.iter().any(|c| c.starts_with("commit:")), "{calls:?}");
+        assert!(fake.git.removed.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn archiving_without_a_saved_checkpoint_never_touches_the_folder() {
+        let (dir, ws, profile_id) = setup_project("th-tree-archive-nocheck", true);
+        let fake = scripted_in(&dir);
+        let mut thread = worktree_thread(&ws, profile_id);
+        thread.worktree_branch = Some(format!("saio/{0}/{0}", thread.id));
+        thread.base_commit = Some(crate::run::fake::BASE.into());
+        ws.store.save_thread(&thread).unwrap();
+        std::fs::create_dir_all(tree_dir(&dir.0, &thread.id)).unwrap();
+        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+
+        sup.send(ThreadCommand::Archive {
+            thread_id: thread.id.clone(),
+        });
+        failure_code(&sup, "worktree_failed");
+        assert!(!ws.store.thread(&thread.id).unwrap().archived);
+        assert!(tree_dir(&dir.0, &thread.id).exists());
+        assert!(fake.git.calls().is_empty());
+    }
+
+    #[test]
+    fn a_tree_that_fails_on_a_later_message_leaves_the_thread_without_one() {
+        let (dir, ws, profile_id) = setup_project("th-tree-lazy-fail", true);
+        let fake = scripted_in(&dir);
+        *fake.git.worktree_error.lock().unwrap() = Some("worktree_failed");
+        let thread = worktree_thread(&ws, profile_id);
+        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+
+        sup.send(ThreadCommand::SendMessage {
+            thread_id: thread.id.clone(),
+            text: "Hello".into(),
+        });
+        failure_code(&sup, "worktree_failed");
+        let th = ws.store.thread(&thread.id).unwrap();
+        assert_eq!(th.worktree_branch, None);
+        assert_eq!(th.active_turn, 0);
+        assert!(
+            fake.git
+                .calls()
+                .iter()
+                .any(|c| c.starts_with("delete_branch:"))
+        );
+        assert_eq!(fake.sessions.opened.load(Ordering::SeqCst), 0);
     }
 
     #[test]

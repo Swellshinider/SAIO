@@ -77,7 +77,10 @@ copied. The copy has its own ID and folder and changes independently of its sour
   next message of an older thread). The Inspector shows its branch, base commit and folder, and the
   composer says that uncommitted changes in the project are not included. Archiving commits what
   is in the worktree to its branch, removes the folder and keeps the branch; if that commit fails,
-  the thread stays unarchived with the worktree in place. Live native client adapters
+  or the folder is still in use after a few tries (`worktree_busy`), the thread stays unarchived
+  with the worktree in place. An agent that changes its worktree's branch or `.git` file makes
+  every later message and the archive fail with `worktree_failed`; the operator saves what they
+  need from the folder, deletes it and tries again, and the branch is kept. Live native client adapters
   (`claude` / `codex`) arrive in a later phase (`RealBackend` stays fail-closed with
   `session_unsupported` pending ADR-0015 verification, and a thread then makes no worktree).
 - **Tasks.** A board with Open, In progress, Blocked and Done. Create and edit tasks in a

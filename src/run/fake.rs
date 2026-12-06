@@ -360,6 +360,10 @@ pub struct ScriptedGit {
     pub commit_error: Mutex<Option<Failure>>,
     /// `worktree` fails with this code while set.
     pub worktree_error: Mutex<Option<Failure>>,
+    /// `resume_worktree` fails with this code while set.
+    pub resume_error: Mutex<Option<Failure>>,
+    /// `remove_worktrees` removes nothing and reports the folder still in use while set.
+    pub remove_busy: AtomicBool,
 }
 
 impl ScriptedGit {
@@ -394,6 +398,8 @@ impl Default for ScriptedGit {
             log: Mutex::default(),
             commit_error: Mutex::default(),
             worktree_error: Mutex::default(),
+            resume_error: Mutex::default(),
+            remove_busy: AtomicBool::new(false),
             repo: Mutex::new(Ok(Repo {
                 head: BASE.into(),
                 dirty: false,
@@ -447,6 +453,9 @@ impl Vcs for ScriptedGit {
     ) -> Result<PathBuf, Failure> {
         let given = if checkpoint.is_some() { "some" } else { "none" };
         self.note(format!("resume:{}:{given}", spec.run_id));
+        if let Some(code) = *self.resume_error.lock().unwrap() {
+            return Err(code);
+        }
         Ok(self.make_tree(&spec.run_id, &spec.name))
     }
 
@@ -490,6 +499,9 @@ impl Vcs for ScriptedGit {
             std::thread::sleep(Duration::from_millis(2));
         }
         self.removed.lock().unwrap().push(run_id.to_owned());
+        if self.remove_busy.load(Ordering::SeqCst) {
+            return false;
+        }
         if let Some(root) = self.tree_root.lock().unwrap().clone() {
             let _ = std::fs::remove_dir_all(root.join(".saio").join("worktrees").join(run_id));
         }

@@ -371,7 +371,9 @@ runner's Git layer. The effect gate resolves paths against that folder, so an ab
 it is judged by its part below the folder (`.git` and `.saio` there stay protected) and any path
 outside it, the project's own checkout included, is denied. A tree whose registration, `.git`
 file or branch no longer matches what SAIO saved is refused with `worktree_failed`, and a thread
-that has a branch but no saved checkpoint is never rebuilt blind. Archiving runs `git add -A` and a
+that has a branch but no saved checkpoint is never rebuilt blind. Because the folder may then
+hold uncommitted work, the error asks the operator to save what they need before deleting it.
+Archiving runs `git add -A` and a
 commit (`SAIO <saio@saio.invalid>`, no hooks, no signing) in the tree, so it saves any secret the
 agent wrote to a file Git does not ignore, takes `.gitattributes` filters such as LFS as not applied,
 turns a nested repository into a link without its contents, and then deletes files Git ignores
