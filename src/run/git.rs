@@ -1292,6 +1292,22 @@ impl Vcs for Git {
         self.remove_worktrees_except(run_id, &[], current)
     }
 
+    fn delete_branch(&self, branch: &str) -> Result<(), Failure> {
+        if !is_safe_branch(branch) {
+            return Err("git_failed");
+        }
+        let _gate = self.lock();
+        if !self.has_branch(branch) {
+            return Ok(());
+        }
+        // `-d`, never `-D`: a branch with work on it that is not merged stays.
+        if self.git_ok(&self.root, &["branch", "-d", "--", branch]) {
+            Ok(())
+        } else {
+            Err("git_failed")
+        }
+    }
+
     fn remove_worktrees_except(
         &self,
         run_id: &str,

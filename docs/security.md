@@ -50,6 +50,7 @@ to a minute per question, so a screen must call it off its UI thread):
 | `git add -A`, `diff-index`, `commit --no-verify --no-gpg-sign -m <text>` | After a writer finishes | The text is one argument | Only inside a worktree SAIO made and has checked. The author is the profile and `<id>@saio.invalid`. |
 | `git reset --hard`, `git clean -ffdxq` | After a read-only role finishes | Fixed | Only inside a worktree SAIO made and has checked. |
 | `git merge --no-ff --no-verify --no-verify-signatures --no-gpg-sign` | Integration, and the tree of a test pipeline | A full `refs/heads/...` name | Only inside a worktree SAIO made and has checked. A conflict is aborted. |
+| `git branch -d -- <branch>` | A thread's worktree was made and its start failed | A branch name that passed the name check, then `--` | Never `-D`: a branch with unmerged work stays. Run after the tree is removed. |
 | `git remote get-url [--push] -- origin` | Source control | Fixed | Reads the repository's configuration. |
 | `git ls-remote --exit-code --heads --upload-pack=git-upload-pack -- <url> refs/heads/<branch>` | Source control, reconciliation, before any approval | The run branch | Read only. Network. |
 | `git push --no-verify --no-signed --receive-pack=git-receive-pack -- <url> <ref>:<ref>` | After the push approval | The run branch | Never forced. Network. |
@@ -364,6 +365,19 @@ stale or replayed replies are rejected with `approval_stale`. At most one `Local
 per project at a time. All streaming fragments, tool I/O, diffs and approval descriptions pass
 through boundary-aware redaction and ANSI/bidi stripping before storage and render strictly as
 plain text.
+
+A `Worktree` thread works in `.saio/worktrees/<thread>/<thread>`, made and verified with the
+runner's Git layer. The effect gate resolves paths against that folder, so an absolute path inside
+it is judged by its part below the folder (`.git` and `.saio` there stay protected) and any path
+outside it, the project's own checkout included, is denied. A tree whose registration, `.git`
+file or branch no longer matches what SAIO saved is refused with `worktree_failed`, and a thread
+that has a branch but no saved checkpoint is never rebuilt blind. Because the folder may then
+hold uncommitted work, the error asks the operator to save what they need before deleting it.
+Archiving runs `git add -A` and a
+commit (`SAIO <saio@saio.invalid>`, no hooks, no signing) in the tree, so it saves any secret the
+agent wrote to a file Git does not ignore, takes `.gitattributes` filters such as LFS as not applied,
+turns a nested repository into a link without its contents, and then deletes files Git ignores
+along with the folder. The branch stays.
 
 [ADR-0015](adr/0015-interactive-sessions.md) governs enabling real native stdio adapters behind
 `Backend::open_session`. Until client verification is completed, `RealBackend::open_session`

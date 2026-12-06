@@ -72,10 +72,17 @@ copied. The copy has its own ID and folder and changes independently of its sour
   (operator messages, streaming agent messages, collapsible reasoning, tool calls, file diffs,
   one-time inline approvals with policy denial reasons, errors, turn usage and budget-limit
   extension), anchored bottom composer with Send/Stop, and a collapsible right-hand Inspector.
-  In Phase 1, `Worktree` records the preferred execution location and enforces workspace
-  confinement against the project directory, while dedicated Git worktree provisioning and live
-  native client adapters (`claude` / `codex`) arrive in later phases (`RealBackend` stays
-  fail-closed with `session_unsupported` pending ADR-0015 verification).
+  A `Worktree` thread works in its own Git worktree, `.saio/worktrees/<thread>/<thread>` on branch
+  `saio/<thread>/<thread>`, made from the project's last commit when the thread starts (or on the
+  next message of an older thread). The Inspector shows its branch, base commit and folder, and the
+  composer says that uncommitted changes in the project are not included. Archiving commits what
+  is in the worktree to its branch, removes the folder and keeps the branch; if that commit fails,
+  or the folder is still in use after a few tries (`worktree_busy`), the thread stays unarchived
+  with the worktree in place. An agent that changes its worktree's branch or `.git` file makes
+  every later message and the archive fail with `worktree_failed`; the operator saves what they
+  need from the folder, deletes it and tries again, and the branch is kept. Live native client adapters
+  (`claude` / `codex`) arrive in a later phase (`RealBackend` stays fail-closed with
+  `session_unsupported` pending ADR-0015 verification, and a thread then makes no worktree).
 - **Tasks.** A board with Open, In progress, Blocked and Done. Create and edit tasks in a
   slide-in detail/edit drawer with a title, description, acceptance criteria, priority and
   labels. Drag a card to another column with native GPUI drag-and-drop, or open the drawer and
@@ -161,8 +168,8 @@ following requirements remain for the next harness phases:
 - **Native client adapters (Phase 2).** Wire verified `claude` and `codex` interactive session
   protocols behind `Backend::open_session` after manual CLI verification per
   [ADR-0015](../adr/0015-interactive-sessions.md).
-- **Changes & dedicated worktrees (Phase 3).** Provision an isolated Git worktree per Worktree
-  thread and clean it up on archive while keeping its branch. Show changed files and unified diff
+- **Changes & dedicated worktrees (Phase 3).** The isolated Git worktree per Worktree thread, with
+  its cleanup on archive, is delivered (see above). Still to do: show changed files and unified diff
   against the recorded base in a worktree or HEAD in Local. Worktree actions include commit with
   an editable message, merge into the local base branch with conflict feedback, separately
   approved push and PR, and discard with confirmation.

@@ -81,6 +81,10 @@ pub struct ScriptedSessions {
     pub shut_down: AtomicUsize,
     /// When set, `Hold` turns finish as soon as cleared.
     pub hold_turn: AtomicBool,
+    /// The folder of each session opened, in order.
+    pub workdirs: Mutex<Vec<PathBuf>>,
+    /// The backend cannot open sessions at all, as the real one today.
+    pub unsupported: AtomicBool,
 }
 
 impl ScriptedSessions {
@@ -346,6 +350,40 @@ pub struct ScriptedGit {
     pub panic_inspect: AtomicBool,
     /// The runs whose worktrees were asked to be removed, in order.
     pub removed: Mutex<Vec<String>>,
+    /// When set, worktrees are real folders (with a `.git` file) under
+    /// `<root>/.saio/worktrees/<run>/<name>`, as `Git` makes them. Otherwise nothing is on disk.
+    pub tree_root: Mutex<Option<PathBuf>>,
+    /// Worktree-related calls in order: `worktree:<run>`, `resume:<run>:<some|none>`,
+    /// `commit:<run>`, `delete_branch:<branch>`.
+    pub log: Mutex<Vec<String>>,
+    /// `commit` fails with this code while set.
+    pub commit_error: Mutex<Option<Failure>>,
+    /// `worktree` fails with this code while set.
+    pub worktree_error: Mutex<Option<Failure>>,
+    /// `resume_worktree` fails with this code while set.
+    pub resume_error: Mutex<Option<Failure>>,
+    /// `remove_worktrees` removes nothing and reports the folder still in use while set.
+    pub remove_busy: AtomicBool,
+}
+
+impl ScriptedGit {
+    fn note(&self, entry: String) {
+        self.log.lock().unwrap().push(entry);
+    }
+
+    fn make_tree(&self, run_id: &str, name: &str) -> PathBuf {
+        let Some(root) = self.tree_root.lock().unwrap().clone() else {
+            return PathBuf::from("fake").join(run_id).join(name);
+        };
+        let dir = root.join(".saio").join("worktrees").join(run_id).join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(".git"), "gitdir: fake\n").unwrap();
+        dir
+    }
+
+    pub fn calls(&self) -> Vec<String> {
+        self.log.lock().unwrap().clone()
+    }
 }
 
 impl Default for ScriptedGit {
@@ -356,6 +394,12 @@ impl Default for ScriptedGit {
             hold_remove: AtomicBool::new(false),
             panic_inspect: AtomicBool::new(false),
             removed: Mutex::default(),
+            tree_root: Mutex::default(),
+            log: Mutex::default(),
+            commit_error: Mutex::default(),
+            worktree_error: Mutex::default(),
+            resume_error: Mutex::default(),
+            remove_busy: AtomicBool::new(false),
             repo: Mutex::new(Ok(Repo {
                 head: BASE.into(),
                 dirty: false,
@@ -391,10 +435,41 @@ impl Vcs for ScriptedGit {
     }
 
     fn worktree(&self, spec: &TreeSpec) -> Result<PathBuf, Failure> {
-        Ok(PathBuf::from("fake").join(&spec.run_id).join(&spec.name))
+        self.note(format!("worktree:{}", spec.run_id));
+        if let Some(code) = *self.worktree_error.lock().unwrap() {
+            return Err(code);
+        }
+        Ok(self.make_tree(&spec.run_id, &spec.name))
     }
 
-    fn commit(&self, _: &Path, _: &Author, _: &str) -> Result<(), Failure> {
+    fn checkpoint_worktree(&self, _: &Path) -> Result<String, Failure> {
+        Ok("gitdir: fake".into())
+    }
+
+    fn resume_worktree(
+        &self,
+        spec: &TreeSpec,
+        checkpoint: Option<&str>,
+    ) -> Result<PathBuf, Failure> {
+        let given = if checkpoint.is_some() { "some" } else { "none" };
+        self.note(format!("resume:{}:{given}", spec.run_id));
+        if let Some(code) = *self.resume_error.lock().unwrap() {
+            return Err(code);
+        }
+        Ok(self.make_tree(&spec.run_id, &spec.name))
+    }
+
+    fn commit(&self, dir: &Path, _: &Author, _: &str) -> Result<(), Failure> {
+        let run = dir.parent().and_then(|p| p.file_name()).unwrap_or_default();
+        self.note(format!("commit:{}", run.to_string_lossy()));
+        match *self.commit_error.lock().unwrap() {
+            Some(code) => Err(code),
+            None => Ok(()),
+        }
+    }
+
+    fn delete_branch(&self, branch: &str) -> Result<(), Failure> {
+        self.note(format!("delete_branch:{branch}"));
         Ok(())
     }
 
@@ -424,6 +499,12 @@ impl Vcs for ScriptedGit {
             std::thread::sleep(Duration::from_millis(2));
         }
         self.removed.lock().unwrap().push(run_id.to_owned());
+        if self.remove_busy.load(Ordering::SeqCst) {
+            return false;
+        }
+        if let Some(root) = self.tree_root.lock().unwrap().clone() {
+            let _ = std::fs::remove_dir_all(root.join(".saio").join("worktrees").join(run_id));
+        }
         true
     }
 }
@@ -459,6 +540,10 @@ impl Backend for Scripted {
         })
     }
 
+    fn sessions_supported(&self) -> bool {
+        !self.sessions.unsupported.load(Ordering::SeqCst)
+    }
+
     fn open_session(
         &self,
         config: SessionOpen,
@@ -467,6 +552,11 @@ impl Backend for Scripted {
         if let Some(code) = *self.sessions.open_error.lock().unwrap() {
             return Err(code);
         }
+        self.sessions
+            .workdirs
+            .lock()
+            .unwrap()
+            .push(config.workdir.clone());
         let n = self.sessions.opened.fetch_add(1, Ordering::SeqCst) + 1;
         let _ = events.send(SessionEvent::Started {
             session_ref: Some(ThreadSessionRef {

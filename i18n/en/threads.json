@@ -11,6 +11,7 @@
   "threads.stop": "Stop",
   "threads.archive": "Archive conversation",
   "threads.archive.confirm": "Archive",
+  "threads.archive.worktree_note": "Changes in this conversation's worktree are committed to its branch, and files Git ignores are deleted. The branch is kept.",
   "threads.archived_notice": "This conversation is archived and read-only.",
   "threads.empty_stream": "Send a message to start the conversation.",
   "threads.skipped_items": "{count} items could not be read and were skipped.",
@@ -27,6 +28,7 @@
   "threads.location.worktree": "Worktree",
   "threads.location.local": "Local",
   "threads.location.local_warning": "Local mode runs directly in your project folder. Changes affect your checkout immediately, and only one Local turn can run per project.",
+  "threads.location.worktree_note": "A worktree gets its own folder and branch, starting from your last commit. Uncommitted changes in your project are not included, and your checkout stays untouched.",
   "threads.workflow.placeholder": "Describe a task to run with a workflow…",
   "threads.workflow.new_task": "New task",
   "threads.workflow.label": "Workflow",
@@ -91,5 +93,8 @@
   "threads.inspector.model": "Model",
   "threads.inspector.permission": "Permission mode",
   "threads.inspector.location": "Workspace",
+  "threads.inspector.branch": "Branch",
+  "threads.inspector.base": "Base commit",
+  "threads.inspector.worktree_folder": "Worktree folder",
   "threads.inspector.budget": "Budget & usage"
 }

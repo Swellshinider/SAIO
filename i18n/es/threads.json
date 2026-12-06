@@ -11,6 +11,7 @@
   "threads.stop": "Detener",
   "threads.archive": "Archivar conversación",
   "threads.archive.confirm": "Archivar",
+  "threads.archive.worktree_note": "Los cambios en el worktree de esta conversación se confirman con commit en su rama, y los archivos que Git ignora se eliminan. La rama se conserva.",
   "threads.archived_notice": "Esta conversación está archivada y es de solo lectura.",
   "threads.empty_stream": "Envía un mensaje para iniciar la conversación.",
   "threads.skipped_items": "No se pudieron leer {count} elementos y se omitieron.",
@@ -27,6 +28,7 @@
   "threads.location.worktree": "Worktree",
   "threads.location.local": "Local",
   "threads.location.local_warning": "El modo Local se ejecuta directamente en la carpeta del proyecto. Los cambios afectan tu copia de trabajo de inmediato y solo puede ejecutarse un turno Local por proyecto.",
+  "threads.location.worktree_note": "Un worktree tiene su propia carpeta y rama, a partir de tu último commit. Los cambios sin confirmar de tu proyecto no se incluyen, y tu copia de trabajo no se toca.",
   "threads.workflow.placeholder": "Describe una tarea para ejecutar con un flujo…",
   "threads.workflow.new_task": "Nueva tarea",
   "threads.workflow.label": "Flujo",
@@ -91,5 +93,8 @@
   "threads.inspector.model": "Modelo",
   "threads.inspector.permission": "Modo de permisos",
   "threads.inspector.location": "Espacio de trabajo",
+  "threads.inspector.branch": "Rama",
+  "threads.inspector.base": "Commit base",
+  "threads.inspector.worktree_folder": "Carpeta del worktree",
   "threads.inspector.budget": "Presupuesto y uso"
 }

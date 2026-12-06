@@ -190,5 +190,16 @@ under its exclusive lock, `Store::interrupt_threads` marks active turns `interru
 open streaming items and withdraws pending approvals. `RealBackend` currently refuses
 `open_session` fail-closed with `session_unsupported` pending [ADR-0015](adr/0015-interactive-sessions.md)
 client verification; automated tests exercise the full supervisor and UI stack with scripted
-sessions in `src/run/fake.rs`. Git thread worktrees and workflow-from-thread run cards follow in
-subsequent slices.
+sessions in `src/run/fake.rs`.
+
+A `Worktree` thread gets its Git worktree from the supervisor, through the same `Vcs` as the
+workflow runner: `worktree` on the first message, then `resume_worktree` with the saved checkpoint
+on every later one (which verifies the tree and rebuilds it from its branch if the folder is
+gone), and never `worktree` again, because that replaces a tree holding the agent's work. The
+branch, base commit and checkpoint are saved on the `Thread` before a session can use them, the
+session and the effect gate use the worktree as their working directory, and a failed start
+removes the tree and its branch again. Backends that cannot open sessions (`sessions_supported`)
+are asked first, so nothing is made on disk for them. Archiving commits the tree to its branch,
+removes the folder and keeps the branch. The supervisor runs Git on its own thread, so a slow
+checkout delays the project's other threads. Workflow-from-thread run cards, the changes view and
+worktree actions follow in subsequent slices.
