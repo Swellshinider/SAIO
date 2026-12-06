@@ -3,15 +3,16 @@
 //! See ADR-0015 (`docs/adr/0015-interactive-sessions.md`) and `docs/security.md`.
 //! All side effects requested by an interactive agent pass through `evaluate_effect`
 //! before any approval prompt is shown or any action is authorized. Every fragment
-//! of text is redacted (including across chunk boundaries) and stripped of control
-//! and invisible bidi characters before being stored or displayed.
+//! of text is redacted (including across chunk boundaries and multiline PEM blocks)
+//! and stripped of control and invisible bidi characters without mangling spaces.
 
-use std::path::PathBuf;
+use std::fs;
+use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use super::Failure;
-use super::engine::{file_name, is_denied};
-use super::logs::plain;
+use super::engine::{file_name, is_denied, normalize as normalize_cmd};
+use super::process::normal;
 use super::redact::Redactor;
 use crate::model::{
     AgentProfile, ExecutionLocation, FileChangeKind, NetworkMode, PermissionMode,
@@ -26,6 +27,20 @@ pub const MAX_DIFF_CHARS: usize = 16_000;
 pub const MAX_SUMMARY_CHARS: usize = 240;
 pub const MAX_NAME_CHARS: usize = 120;
 pub const MAX_OPERATOR_MESSAGE_CHARS: usize = 16_000;
+const MAX_PEM_BLOCK_BYTES: usize = 128 * 1024;
+const STREAM_REDACT_WINDOW_CHARS: usize = 512;
+
+/// Shells that can hide an inner command (`sh -c "git push"` / `cmd /c ...`).
+const SHELL_WRAPPERS: [&str; 8] = [
+    "sh",
+    "bash",
+    "zsh",
+    "dash",
+    "fish",
+    "cmd",
+    "pwsh",
+    "powershell",
+];
 
 /// Configuration handed to `Backend::open_session` to start one long-lived session.
 /// Fields are read by client adapters (Phase 2) and scripted test sessions.
@@ -125,8 +140,6 @@ pub enum SessionEvent {
 }
 
 /// A live interactive agent session behind `Backend`.
-/// Real adapters (Claude Code stream-json, Codex app-server) and scripted fakes both
-/// implement this trait so the supervisor, policy gate and UI are tested identically.
 pub trait InteractiveSession: Send {
     fn send_turn(&mut self, turn: SessionTurn) -> std::result::Result<(), Failure>;
     fn respond_approval(&mut self, reply: ApprovalReply) -> std::result::Result<(), Failure>;
@@ -142,32 +155,32 @@ pub enum EffectDecision {
     Allow,
     /// Must prompt the operator once for this exact request (Ask mode, within profile & policy).
     Ask,
-    /// Forbidden by profile permissions, project tool policy, protected paths, or Read-only mode.
-    /// Never prompts the operator.
+    /// Forbidden by profile permissions, project tool policy, protected paths, workspace
+    /// boundary, or Read-only mode. Never prompts the operator.
     PolicyDenied(&'static str),
 }
 
 /// Evaluates whether `action` may run, must prompt, or must be denied before prompting.
 ///
 /// Order of checks (fail-closed):
-/// 1. Protected SAIO / Git internal metadata paths are always denied.
-/// 2. Project `ToolPolicy` (denied paths, denied commands, network mode & allowlist).
-/// 3. `AgentProfile::permissions` (write, delete, shell/tools, git, network).
-/// 4. Thread `PermissionMode` (`ReadOnly` denies all side effects; `Ask` prompts; `Auto` allows).
+/// 1. Workspace confinement, lexical normalization, symlink verification, protected `.saio`/`.git`
+///    metadata, `ToolPolicy::denied_paths` / `denied_commands` / `network_mode`.
+/// 2. `AgentProfile::permissions` (`filesystem`, `allowed_paths`, `shell_execute`, `git`, `network`,
+///    assigned custom `tools`).
+/// 3. Thread `PermissionMode` (`ReadOnly` denies all side effects; `Ask` prompts; `Auto` allows
+///    verified in-policy effects while keeping unmapped `ToolCall` actions gated by `Ask`).
 pub fn evaluate_effect(
     action: &ThreadApprovalAction,
     profile: &AgentProfile,
     policy: &ToolPolicy,
     mode: PermissionMode,
+    workdir: &Path,
 ) -> EffectDecision {
     let p = &profile.permissions;
     match action {
         ThreadApprovalAction::WriteFile { path } => {
-            if is_protected_path(path) {
-                return EffectDecision::PolicyDenied("protected_path");
-            }
-            if is_denied_path(path, &policy.denied_paths) {
-                return EffectDecision::PolicyDenied("denied_path");
+            if let Err(code) = check_file_path(path, workdir, policy, &p.filesystem.allowed_paths) {
+                return EffectDecision::PolicyDenied(code);
             }
             if !p.filesystem.write {
                 return EffectDecision::PolicyDenied("write_denied");
@@ -175,11 +188,8 @@ pub fn evaluate_effect(
             decide_by_mode(mode)
         }
         ThreadApprovalAction::DeleteFile { path } => {
-            if is_protected_path(path) {
-                return EffectDecision::PolicyDenied("protected_path");
-            }
-            if is_denied_path(path, &policy.denied_paths) {
-                return EffectDecision::PolicyDenied("denied_path");
+            if let Err(code) = check_file_path(path, workdir, policy, &p.filesystem.allowed_paths) {
+                return EffectDecision::PolicyDenied(code);
             }
             if !p.filesystem.delete {
                 return EffectDecision::PolicyDenied("delete_denied");
@@ -187,30 +197,8 @@ pub fn evaluate_effect(
             decide_by_mode(mode)
         }
         ThreadApprovalAction::ExecCommand { command } => {
-            let trimmed = command.trim();
-            if trimmed.is_empty() {
-                return EffectDecision::PolicyDenied("denied_command");
-            }
-            if is_denied(trimmed, &policy.denied_commands) {
-                return EffectDecision::PolicyDenied("denied_command");
-            }
-            // Git push is always a separate approved Git job, never an inline exec.
-            let words: Vec<&str> = trimmed.split_whitespace().collect();
-            if let Some(at) = words.iter().position(|w| file_name(w) == "git") {
-                if words[at..].contains(&"push") {
-                    return EffectDecision::PolicyDenied("git_push_denied");
-                }
-                if words[at..].contains(&"commit") && !p.git.commit {
-                    return EffectDecision::PolicyDenied("git_commit_denied");
-                }
-                if !p.git.read {
-                    return EffectDecision::PolicyDenied("git_read_denied");
-                }
-            }
-            let normalized = words.join(" ");
-            let matches_assigned_tool = assigned(p, policy).any(|tool| tool.command == normalized);
-            if !p.shell_execute && !matches_assigned_tool {
-                return EffectDecision::PolicyDenied("shell_denied");
+            if let Err(code) = check_exec_command(command, profile, policy) {
+                return EffectDecision::PolicyDenied(code);
             }
             decide_by_mode(mode)
         }
@@ -220,7 +208,23 @@ pub fn evaluate_effect(
             }
             decide_by_mode(mode)
         }
-        ThreadApprovalAction::ToolCall { .. } => decide_by_mode(mode),
+        ThreadApprovalAction::ToolCall { tool, .. } => {
+            if mode == PermissionMode::ReadOnly {
+                return EffectDecision::PolicyDenied("read_only_mode");
+            }
+            // Fail closed: an opaque ToolCall cannot be verified against file/net/exec rules,
+            // so even in Auto it still requires explicit operator approval unless it matches an
+            // explicitly assigned custom tool whose command clears policy.
+            let assigned_ok = assigned(p, policy).any(|t| {
+                (t.id == *tool || t.name.eq_ignore_ascii_case(tool))
+                    && check_exec_command(&t.command, profile, policy).is_ok()
+            });
+            if assigned_ok && mode == PermissionMode::Auto {
+                EffectDecision::Allow
+            } else {
+                EffectDecision::Ask
+            }
+        }
     }
 }
 
@@ -232,29 +236,279 @@ fn decide_by_mode(mode: PermissionMode) -> EffectDecision {
     }
 }
 
-/// Protects `.saio/` and `.git/` metadata from direct writes/deletes in any mode.
-pub fn is_protected_path(raw: &str) -> bool {
-    let norm = normalize_path(raw);
-    if norm.is_empty() {
-        return true;
+// ---- Path confinement, normalization, symlinks, denied & allowed paths -----
+
+fn check_file_path(
+    raw: &str,
+    workdir: &Path,
+    policy: &ToolPolicy,
+    allowed_paths: &[String],
+) -> Result<(), &'static str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') || trimmed.chars().any(char::is_control) {
+        return Err("outside_workspace");
     }
-    norm.split('/')
-        .any(|seg| seg.eq_ignore_ascii_case(".saio") || seg.eq_ignore_ascii_case(".git"))
+
+    // Reject UNC paths (`\\server\share` or `//server/share`) and Windows drive-relative paths (`C:foo`).
+    let slashed = trimmed.replace('\\', "/");
+    if slashed.starts_with("//") {
+        // Still check denied_paths on collapsed form so `//etc/passwd` reports denied_path.
+        let collapsed = clean_abs_unix(&slashed);
+        if is_denied_path_clean(&collapsed, &policy.denied_paths) {
+            return Err("denied_path");
+        }
+        return Err("outside_workspace");
+    }
+    let bytes = slashed.as_bytes();
+    let has_drive = bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
+    if has_drive && bytes.get(2) != Some(&b'/') {
+        // Drive-relative path like `C:.git/HEAD`: ambiguous and unsafe.
+        return Err("outside_workspace");
+    }
+
+    let is_abs = slashed.starts_with('/') || has_drive;
+    let rel_clean = if is_abs {
+        let abs_clean = clean_absolute_lexical(&slashed);
+        if is_denied_path_clean(&abs_clean, &policy.denied_paths) {
+            return Err("denied_path");
+        }
+        if has_protected_segment(&abs_clean) {
+            return Err("protected_path");
+        }
+        if has_parent_traversal(&slashed) {
+            return Err("outside_workspace");
+        }
+        let work_clean = clean_absolute_lexical(&normal_workdir_slash(workdir));
+        strip_workdir_prefix(&abs_clean, &work_clean).ok_or("outside_workspace")?
+    } else {
+        let rel = clean_relative_lexical(&slashed).ok_or("outside_workspace")?;
+        if is_denied_path_clean(&rel, &policy.denied_paths) {
+            return Err("denied_path");
+        }
+        if has_protected_segment(&rel) {
+            return Err("protected_path");
+        }
+        // Reject ANY `..` segment even when lexical collapsing stays inside the workspace,
+        // because an intermediate symlink (`docs/link/../passwd` where `docs/link -> /etc/nginx`)
+        // would be skipped by lexical collapse while the OS resolves the symlink first.
+        if has_parent_traversal(&slashed) {
+            return Err("outside_workspace");
+        }
+        rel
+    };
+
+    if rel_clean.is_empty() {
+        return Err("outside_workspace");
+    }
+    if has_protected_segment(&rel_clean) {
+        return Err("protected_path");
+    }
+    if is_denied_path_clean(&rel_clean, &policy.denied_paths) {
+        return Err("denied_path");
+    }
+
+    // Also check full resolved path against denied_paths (e.g., `/home/user/.ssh/...`).
+    let full_abs = format!(
+        "{}/{}",
+        clean_absolute_lexical(&normal_workdir_slash(workdir)).trim_end_matches('/'),
+        rel_clean
+    );
+    if is_denied_path_clean(&full_abs, &policy.denied_paths) {
+        return Err("denied_path");
+    }
+
+    // Verify no existing path component is a symlink escaping `workdir` or pointing into `.git`/`.saio`.
+    check_symlinks_inside_workdir(workdir, &rel_clean, &policy.denied_paths)?;
+
+    // Enforce `profile.permissions.filesystem.allowed_paths` fail-closed.
+    if !is_allowed_path(&rel_clean, allowed_paths) {
+        return Err("path_not_allowed");
+    }
+    Ok(())
 }
 
-/// Checks `path` against the project's `denied_paths` patterns (e.g. `**/.env`, `/etc/**`, `~/.ssh/**`).
-pub fn is_denied_path(path: &str, denied: &[String]) -> bool {
-    let norm_path = normalize_path(path);
-    if norm_path.is_empty() {
-        return true;
+fn normal_workdir_slash(workdir: &Path) -> String {
+    let resolved = normal(workdir);
+    resolved.to_string_lossy().replace('\\', "/")
+}
+
+fn has_parent_traversal(slashed: &str) -> bool {
+    slashed
+        .split('/')
+        .any(|seg| seg == ".." || seg.trim() == "..")
+}
+
+/// Strips trailing dots and spaces from a path segment (Windows silently strips them, so
+/// `.git.` and `.env ` refer to `.git` and `.env`). Applied on all platforms for fail-closed parity.
+fn clean_segment(seg: &str) -> &str {
+    seg.trim_end_matches(['.', ' '])
+}
+
+fn clean_relative_lexical(slashed: &str) -> Option<String> {
+    let mut stack: Vec<String> = Vec::new();
+    for raw_seg in slashed.split('/') {
+        if raw_seg.is_empty() || raw_seg == "." {
+            continue;
+        }
+        if raw_seg == ".." {
+            stack.pop()?;
+            continue;
+        }
+        let cleaned = clean_segment(raw_seg);
+        if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
+            return None;
+        }
+        let norm = if cfg!(windows) {
+            cleaned.to_ascii_lowercase()
+        } else {
+            cleaned.to_owned()
+        };
+        stack.push(norm);
     }
-    denied.iter().any(|pattern| {
-        let pat = normalize_path(pattern);
-        !pat.is_empty() && path_glob_match(&norm_path, &pat)
+    Some(stack.join("/"))
+}
+
+fn clean_abs_unix(slashed: &str) -> String {
+    let mut stack: Vec<String> = Vec::new();
+    for raw_seg in slashed.split('/') {
+        if raw_seg.is_empty() || raw_seg == "." {
+            continue;
+        }
+        if raw_seg == ".." {
+            stack.pop();
+            continue;
+        }
+        let cleaned = clean_segment(raw_seg);
+        if cleaned.is_empty() {
+            continue;
+        }
+        stack.push(if cfg!(windows) {
+            cleaned.to_ascii_lowercase()
+        } else {
+            cleaned.to_owned()
+        });
+    }
+    format!("/{}", stack.join("/"))
+}
+
+fn clean_absolute_lexical(slashed: &str) -> String {
+    let bytes = slashed.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        let drive = (bytes[0] as char).to_ascii_lowercase();
+        let rest = &slashed[2..];
+        let mut stack: Vec<String> = Vec::new();
+        for raw_seg in rest.split('/') {
+            if raw_seg.is_empty() || raw_seg == "." {
+                continue;
+            }
+            if raw_seg == ".." {
+                stack.pop();
+                continue;
+            }
+            let cleaned = clean_segment(raw_seg);
+            if cleaned.is_empty() {
+                continue;
+            }
+            stack.push(cleaned.to_ascii_lowercase());
+        }
+        format!("{drive}:/{}", stack.join("/"))
+    } else {
+        clean_abs_unix(slashed)
+    }
+}
+
+fn strip_workdir_prefix(abs_clean: &str, work_clean: &str) -> Option<String> {
+    let work = work_clean.trim_end_matches('/');
+    let rest = if cfg!(windows) {
+        let abs_low = abs_clean.to_ascii_lowercase();
+        let work_low = work.to_ascii_lowercase();
+        if abs_low == work_low {
+            return Some(String::new());
+        }
+        let prefix = format!("{work_low}/");
+        abs_low.strip_prefix(&prefix)?.to_owned()
+    } else {
+        if abs_clean == work {
+            return Some(String::new());
+        }
+        let prefix = format!("{work}/");
+        abs_clean.strip_prefix(&prefix)?.to_owned()
+    };
+    Some(rest)
+}
+
+fn has_protected_segment(clean_path: &str) -> bool {
+    clean_path.split('/').any(|seg| {
+        let s = clean_segment(seg);
+        s.eq_ignore_ascii_case(".saio") || s.eq_ignore_ascii_case(".git")
     })
 }
 
-fn normalize_path(raw: &str) -> String {
+fn is_link_meta(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        meta.file_type().is_symlink() || (meta.file_attributes() & 0x400 != 0)
+    }
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
+}
+
+fn check_symlinks_inside_workdir(
+    workdir: &Path,
+    rel_clean: &str,
+    denied_paths: &[String],
+) -> Result<(), &'static str> {
+    let work_real = normal(workdir);
+    let mut current = workdir.to_path_buf();
+    for seg in rel_clean.split('/') {
+        current.push(seg);
+        let Ok(meta) = fs::symlink_metadata(&current) else {
+            break;
+        };
+        if is_link_meta(&meta) {
+            let Ok(target) = fs::canonicalize(&current) else {
+                return Err("outside_workspace");
+            };
+            let target_norm = normal(&target);
+            if !target_norm.starts_with(&work_real) {
+                return Err("outside_workspace");
+            }
+            let target_slash =
+                clean_absolute_lexical(&target_norm.to_string_lossy().replace('\\', "/"));
+            if has_protected_segment(&target_slash) {
+                return Err("protected_path");
+            }
+            if is_denied_path_clean(&target_slash, denied_paths) {
+                return Err("denied_path");
+            }
+            // Check relative target segments against denied_paths too.
+            if let Ok(rel_target) = target_norm.strip_prefix(&work_real) {
+                let rel_str = rel_target.to_string_lossy().replace('\\', "/");
+                if has_protected_segment(&rel_str) {
+                    return Err("protected_path");
+                }
+                if is_denied_path_clean(&rel_str, denied_paths) {
+                    return Err("denied_path");
+                }
+            }
+        }
+    }
+    // Also double-check the full path does not contain any ParentDir component.
+    if Path::new(rel_clean).components().any(|c| {
+        matches!(
+            c,
+            Component::ParentDir | Component::RootDir | Component::Prefix(_)
+        )
+    }) {
+        return Err("outside_workspace");
+    }
+    Ok(())
+}
+
+fn normalize_pattern(raw: &str) -> String {
     let replaced = raw.trim().replace('\\', "/");
     let stripped = replaced.strip_prefix("./").unwrap_or(&replaced);
     if cfg!(windows) {
@@ -264,11 +518,39 @@ fn normalize_path(raw: &str) -> String {
     }
 }
 
+fn is_denied_path_clean(clean_path: &str, denied: &[String]) -> bool {
+    let p = if cfg!(windows) {
+        clean_path.to_ascii_lowercase()
+    } else {
+        clean_path.to_owned()
+    };
+    denied.iter().any(|pattern| {
+        let pat = normalize_pattern(pattern);
+        !pat.is_empty() && path_glob_match(&p, &pat)
+    })
+}
+
+fn is_allowed_path(rel_clean: &str, allowed: &[String]) -> bool {
+    let entries: Vec<String> = allowed
+        .iter()
+        .map(|e| normalize_pattern(e))
+        .filter(|e| !e.is_empty())
+        .collect();
+    if entries.is_empty() {
+        return false;
+    }
+    let p = if cfg!(windows) {
+        rel_clean.to_ascii_lowercase()
+    } else {
+        rel_clean.to_owned()
+    };
+    entries.iter().any(|pat| path_glob_match(&p, pat))
+}
+
 fn path_glob_match(path: &str, pattern: &str) -> bool {
     if pattern == "**" || pattern == "**/*" {
         return true;
     }
-    // `**/suffix` matches `suffix` at root or after any `/`
     if let Some(rest) = pattern.strip_prefix("**/") {
         if path_glob_match(path, rest) {
             return true;
@@ -277,12 +559,10 @@ fn path_glob_match(path: &str, pattern: &str) -> bool {
             .match_indices('/')
             .any(|(idx, _)| path_glob_match(&path[idx + 1..], rest));
     }
-    // `prefix/**` matches `prefix` or anything under `prefix/`
     if let Some(prefix) = pattern.strip_suffix("/**") {
         if path == prefix || path.starts_with(&format!("{prefix}/")) {
             return true;
         }
-        // Handle `~/...` matching expanded home directories such as `/home/user/.ssh/id_rsa`.
         if let Some(after_tilde) = prefix.strip_prefix("~/") {
             let needle = format!("/{after_tilde}");
             if path.ends_with(&needle) || path.contains(&format!("{needle}/")) {
@@ -291,7 +571,6 @@ fn path_glob_match(path: &str, pattern: &str) -> bool {
         }
         return false;
     }
-    // Single-level `*` wildcard matching.
     wildcard_match(path, pattern)
 }
 
@@ -324,96 +603,424 @@ fn wildcard_match(text: &str, pattern: &str) -> bool {
     }
 }
 
-fn network_allowed(host: &str, profile_net: NetworkMode, policy: &ToolPolicy) -> bool {
-    let host = host.trim().to_ascii_lowercase();
-    if host.is_empty() {
-        return false;
+// ---- Hardened command policy check -----------------------------------------
+
+fn check_exec_command(
+    command: &str,
+    profile: &AgentProfile,
+    policy: &ToolPolicy,
+) -> Result<(), &'static str> {
+    let p = &profile.permissions;
+    let trimmed = command.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return Err("denied_command");
     }
+    // Always block command/process substitution, even if `denied_commands` is empty.
+    if ["$(", "`", "<(", ">("].iter().any(|s| trimmed.contains(s)) {
+        return Err("denied_command");
+    }
+    if is_denied(trimmed, &policy.denied_commands) {
+        return Err("denied_command");
+    }
+
+    // Split on shell control operators and normalize each subcommand using `engine::normalize`
+    // (strips quotes, skips env assignments/wrappers, resolves executable basename).
+    let parts: Vec<String> = trimmed
+        .split([';', '&', '|', '\n', '\r'])
+        .map(normalize_cmd)
+        .filter(|part| !part.is_empty())
+        .collect();
+    if parts.is_empty() {
+        return Err("denied_command");
+    }
+
+    for part in &parts {
+        let words: Vec<&str> = part.split_whitespace().collect();
+        let Some(&prog) = words.first() else {
+            continue;
+        };
+        // Reject nested shell invocations (`sh -c ...`, `cmd /c ...`, `pwsh -c ...`) because they
+        // can hide `git push`, `git commit`, or denied commands from static inspection.
+        if SHELL_WRAPPERS.contains(&prog) {
+            return Err("shell_wrapper_denied");
+        }
+        if prog == "git" {
+            // Inspect subcommand tokens (skipping leading flags such as `-C <dir>`, `--git-dir=...`).
+            let sub_words = &words[1..];
+            if sub_words.contains(&"push") {
+                return Err("git_push_denied");
+            }
+            if sub_words.contains(&"commit") && !p.git.commit {
+                return Err("git_commit_denied");
+            }
+            if !p.git.read {
+                return Err("git_read_denied");
+            }
+        }
+        // Catch `git` appearing after an unrecognized wrapper or option token (e.g., `xargs git push`).
+        if let Some(at) = words.iter().position(|w| file_name(w) == "git") {
+            let sub = &words[at + 1..];
+            if sub.contains(&"push") {
+                return Err("git_push_denied");
+            }
+            if sub.contains(&"commit") && !p.git.commit {
+                return Err("git_commit_denied");
+            }
+            if !p.git.read {
+                return Err("git_read_denied");
+            }
+        }
+    }
+
+    let single_cmd = parts.len() == 1 && !trimmed.contains([';', '&', '|', '\n', '\r', '\'', '"']);
+    let collapsed = trimmed.split_whitespace().collect::<Vec<_>>().join(" ");
+    let matches_assigned_tool =
+        single_cmd && assigned(p, policy).any(|tool| tool.command == collapsed);
+    if !p.shell_execute && !matches_assigned_tool {
+        return Err("shell_denied");
+    }
+    Ok(())
+}
+
+// ---- Strict host parsing & allowlist matching ------------------------------
+
+fn network_allowed(host: &str, profile_net: NetworkMode, policy: &ToolPolicy) -> bool {
+    let Some((parsed_host, parsed_port)) = parse_host_and_port(host) else {
+        return false;
+    };
     match (profile_net, policy.network_mode) {
         (NetworkMode::Disabled, _) | (_, NetworkMode::Disabled) => false,
         (NetworkMode::Unrestricted, NetworkMode::Unrestricted) => true,
         (NetworkMode::Allowlist, _)
         | (_, NetworkMode::Allowlist)
         | (NetworkMode::Restricted, _)
-        | (_, NetworkMode::Restricted) => host_in_allowlist(&host, &policy.allowlist),
+        | (_, NetworkMode::Restricted) => {
+            host_in_allowlist(&parsed_host, parsed_port, &policy.allowlist)
+        }
     }
 }
 
-fn host_in_allowlist(host: &str, allowlist: &[String]) -> bool {
-    let host_no_port = host.split(':').next().unwrap_or(host);
+/// Parses a bare host (or `[ipv6]`) with an optional `:port`. Rejects userinfo (`@`), paths
+/// (`/`), queries (`?`), fragments (`#`), schemes (`://`), whitespace, and malformed labels.
+fn parse_host_and_port(raw: &str) -> Option<(String, Option<u16>)> {
+    let s = raw.trim();
+    if s.is_empty()
+        || s.chars().any(|c| {
+            c.is_whitespace() || c.is_control() || matches!(c, '@' | '/' | '\\' | '?' | '#')
+        })
+    {
+        return None;
+    }
+    if let Some(after_open) = s.strip_prefix('[') {
+        let close = after_open.find(']')?;
+        let inner = &after_open[..close];
+        let rest = &after_open[close + 1..];
+        if inner.is_empty()
+            || !inner
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() || matches!(b, b':' | b'.'))
+            || !inner.contains(':')
+        {
+            return None;
+        }
+        let port = if rest.is_empty() {
+            None
+        } else {
+            let p_str = rest.strip_prefix(':')?;
+            if p_str.is_empty() || !p_str.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            Some(p_str.parse::<u16>().ok()?)
+        };
+        return Some((format!("[{}]", inner.to_ascii_lowercase()), port));
+    }
+
+    let (host_part, port) = match s.split_once(':') {
+        Some((h, p_str)) => {
+            if p_str.contains(':') || p_str.is_empty() || !p_str.bytes().all(|b| b.is_ascii_digit())
+            {
+                return None;
+            }
+            (h, Some(p_str.parse::<u16>().ok()?))
+        }
+        None => (s, None),
+    };
+
+    if !valid_hostname(host_part) {
+        return None;
+    }
+    Some((host_part.to_ascii_lowercase(), port))
+}
+
+fn valid_hostname(host: &str) -> bool {
+    if host.is_empty() || host.len() > 253 {
+        return false;
+    }
+    host.split('.').all(|label| {
+        (1..=63).contains(&label.len())
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    })
+}
+
+fn host_in_allowlist(host: &str, port: Option<u16>, allowlist: &[String]) -> bool {
     allowlist.iter().any(|entry| {
         let e = entry.trim().to_ascii_lowercase();
         if e.is_empty() {
             return false;
         }
-        if let Some(suffix) = e.strip_prefix("*.") {
-            let target = if e.contains(':') { host } else { host_no_port };
-            target.len() > suffix.len() + 1
-                && target.ends_with(suffix)
-                && target.as_bytes()[target.len() - suffix.len() - 1] == b'.'
-        } else if e.contains(':') {
-            host == e
+        if let Some(after_star) = e.strip_prefix("*.") {
+            let (pat_domain, pat_port) = match after_star.split_once(':') {
+                Some((d, p)) => {
+                    let Ok(parsed_p) = p.parse::<u16>() else {
+                        return false;
+                    };
+                    (d, Some(parsed_p))
+                }
+                None => (after_star, None),
+            };
+            if !valid_hostname(pat_domain) {
+                return false;
+            }
+            if let Some(pp) = pat_port
+                && port != Some(pp)
+            {
+                return false;
+            }
+            let suffix = format!(".{pat_domain}");
+            host.strip_suffix(&suffix).is_some_and(valid_hostname)
         } else {
-            host_no_port == e
+            let Some((pat_host, pat_port)) = parse_host_and_port(&e) else {
+                return false;
+            };
+            if let Some(pp) = pat_port
+                && port != Some(pp)
+            {
+                return false;
+            }
+            host == pat_host
         }
     })
 }
 
-// ---- Sanitization & streaming redaction ------------------------------------
+// ---- Sanitization & stateful streaming redaction ---------------------------
 
-/// Sanitizes multi-line untrusted text: redacts secrets, strips terminal escapes, control
-/// characters and invisible bidi/format characters per line while preserving `\n`, and bounds
-/// total characters to `cap`.
-pub fn sanitize_multiline(redactor: &Redactor, text: &str, cap: usize) -> String {
-    let redacted = redactor.text(text);
+/// Strips terminal escape sequences (CSI/OSC/ESC), control characters (keeping `\n` when
+/// `keep_newlines` is true), and invisible Unicode format/bidi characters WITHOUT trimming
+/// leading/trailing spaces and WITHOUT truncating lines at `LINE_CHARS`.
+fn strip_unsafe(text: &str, keep_newlines: bool, cap: usize) -> String {
     let mut out = String::new();
-    let mut used = 0usize;
-    for (idx, line) in redacted.split('\n').enumerate() {
-        if idx > 0 {
-            if used >= cap {
-                break;
-            }
-            out.push('\n');
-            used += 1;
-        }
-        let cleaned = plain(line.strip_suffix('\r').unwrap_or(line));
-        let remaining = cap.saturating_sub(used);
-        if remaining == 0 {
+    let mut count = 0usize;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if count >= cap {
             break;
         }
-        let chunk: String = cleaned.chars().take(remaining).collect();
-        used += chunk.chars().count();
-        out.push_str(&chunk);
+        match c {
+            '\u{1b}' | '\u{9b}' => {
+                let csi = c == '\u{9b}' || chars.next_if_eq(&'[').is_some();
+                if csi {
+                    for next in chars.by_ref() {
+                        if ('@'..='~').contains(&next) {
+                            break;
+                        }
+                    }
+                } else if chars.next_if_eq(&']').is_some() {
+                    while let Some(next) = chars.next() {
+                        if next == '\u{7}'
+                            || (next == '\u{1b}' && chars.next_if_eq(&'\\').is_some())
+                        {
+                            break;
+                        }
+                    }
+                } else {
+                    chars.next();
+                }
+            }
+            '\r' => {
+                if keep_newlines && chars.peek() == Some(&'\n') {
+                    // Drop CR of CRLF; LF follows.
+                } else if keep_newlines {
+                    out.push('\n');
+                    count += 1;
+                } else {
+                    out.push(' ');
+                    count += 1;
+                }
+            }
+            '\n' => {
+                out.push(if keep_newlines { '\n' } else { ' ' });
+                count += 1;
+            }
+            '\t' => {
+                out.push(' ');
+                count += 1;
+            }
+            '\u{2028}' | '\u{2029}' => {
+                out.push(if keep_newlines { '\n' } else { ' ' });
+                count += 1;
+            }
+            c if c.is_control() => {
+                out.push(' ');
+                count += 1;
+            }
+            c if is_format_char(c) => {}
+            c => {
+                out.push(c);
+                count += 1;
+            }
+        }
     }
     out
 }
 
-/// Single-line sanitized & redacted string bounded to `cap` characters.
-pub fn sanitize_line(redactor: &Redactor, text: &str, cap: usize) -> String {
-    let redacted = redactor.text(text);
-    plain(&redacted).chars().take(cap).collect()
+fn is_format_char(c: char) -> bool {
+    matches!(
+        c,
+        '\u{ad}'
+            | '\u{600}'..='\u{605}'
+            | '\u{61c}'
+            | '\u{6dd}'
+            | '\u{70f}'
+            | '\u{8e2}'
+            | '\u{180e}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{206f}'
+            | '\u{feff}'
+            | '\u{fff9}'..='\u{fffb}'
+            | '\u{110bd}'
+            | '\u{110cd}'
+            | '\u{13430}'..='\u{1343f}'
+            | '\u{1bca0}'..='\u{1bca3}'
+            | '\u{1d173}'..='\u{1d17a}'
+            | '\u{e0001}'
+            | '\u{e0020}'..='\u{e007f}'
+    )
 }
 
-/// Appends a streaming fragment onto an accumulated item string, re-running redaction across
-/// the boundary window so secrets split across chunks are scrubbed before persistence.
-pub fn append_stream_delta(redactor: &Redactor, accumulated: &mut String, delta: &str, cap: usize) {
-    if accumulated.chars().count() >= cap || delta.is_empty() {
-        return;
+/// Sanitizes multi-line untrusted text while preserving spaces, newlines and honoring `cap`.
+pub fn sanitize_multiline(redactor: &Redactor, text: &str, cap: usize) -> String {
+    let cleaned = strip_unsafe(text, true, cap.saturating_mul(2).max(cap));
+    let redacted = redactor.text(&cleaned);
+    redacted.chars().take(cap).collect()
+}
+
+/// Single-line sanitized & redacted string bounded to `cap` characters.
+pub fn sanitize_line(redactor: &Redactor, text: &str, cap: usize) -> String {
+    let cleaned = strip_unsafe(text, false, cap.saturating_mul(2).max(cap));
+    redactor.text(&cleaned).trim().chars().take(cap).collect()
+}
+
+/// Stateful redactor for one streaming text item (`AgentMessage` or `Reasoning`).
+/// Tracks open multiline PEM blocks across chunks and re-redacts a rolling boundary window
+/// so secrets split across deltas (including `-----BEGIN ...` and provider tokens) never leak,
+/// while preserving whitespace between token chunks.
+#[derive(Default, Debug)]
+pub struct StreamRedactor {
+    in_pem_block: bool,
+    pem_bytes: usize,
+    pem_tail: String,
+}
+
+impl StreamRedactor {
+    pub fn push(&mut self, redactor: &Redactor, accumulated: &mut String, delta: &str, cap: usize) {
+        if delta.is_empty() || accumulated.chars().count() >= cap {
+            return;
+        }
+        let cleaned = strip_unsafe(delta, true, cap.saturating_mul(2).max(cap));
+        if cleaned.is_empty() {
+            return;
+        }
+
+        let mut slice = cleaned.as_str();
+        if self.in_pem_block {
+            // Keep a small tail across chunks in case `-----END ...-----` is split across deltas.
+            let mut probe = std::mem::take(&mut self.pem_tail);
+            probe.push_str(slice);
+            if let Some(end_idx) = find_pem_close(&probe) {
+                self.in_pem_block = false;
+                self.pem_bytes = 0;
+                let remainder = probe[end_idx..].to_owned();
+                if !remainder.is_empty() {
+                    self.push_non_pem(redactor, accumulated, &remainder, cap);
+                }
+                return;
+            }
+            self.pem_bytes = self.pem_bytes.saturating_add(slice.len());
+            if self.pem_bytes > MAX_PEM_BLOCK_BYTES {
+                self.in_pem_block = false;
+                self.pem_bytes = 0;
+            } else {
+                // Retain last 64 chars to detect a split closing banner.
+                let keep = probe.chars().count().saturating_sub(64);
+                let byte = probe.char_indices().nth(keep).map_or(0, |(i, _)| i);
+                self.pem_tail = probe[byte..].to_owned();
+            }
+            return;
+        }
+
+        // Handle normal text (which may open a new PEM block, possibly split with the tail).
+        self.push_non_pem(redactor, accumulated, slice, cap);
+        let _ = &mut slice;
     }
-    // Re-redact the trailing window together with the incoming fragment so tokens/headers/PEMs
-    // split across delta boundaries are caught immediately.
-    const WINDOW_CHARS: usize = 512;
-    let keep_prefix_chars = accumulated.chars().count().saturating_sub(WINDOW_CHARS);
-    let split_byte = accumulated
-        .char_indices()
-        .nth(keep_prefix_chars)
-        .map_or(accumulated.len(), |(idx, _)| idx);
-    let mut window = accumulated[split_byte..].to_owned();
-    window.push_str(delta);
-    let sanitized_window =
-        sanitize_multiline(redactor, &window, cap.saturating_sub(keep_prefix_chars));
-    accumulated.truncate(split_byte);
-    accumulated.push_str(&sanitized_window);
+
+    fn push_non_pem(
+        &mut self,
+        redactor: &Redactor,
+        accumulated: &mut String,
+        cleaned_delta: &str,
+        cap: usize,
+    ) {
+        let keep_prefix_chars = accumulated
+            .chars()
+            .count()
+            .saturating_sub(STREAM_REDACT_WINDOW_CHARS);
+        let split_byte = accumulated
+            .char_indices()
+            .nth(keep_prefix_chars)
+            .map_or(accumulated.len(), |(idx, _)| idx);
+
+        let mut window = accumulated[split_byte..].to_owned();
+        window.push_str(cleaned_delta);
+
+        // Detect an unclosed PEM block beginning inside `window` BEFORE `redactor.text` erases
+        // the `-----BEGIN ` header. Preserve the trailing 64 chars so a closing `-----END ` banner
+        // split across the opening chunk and the next chunk is still recognized.
+        if let Some(begin_at) = window.rfind("-----BEGIN ")
+            && find_pem_close(&window[begin_at..]).is_none()
+        {
+            self.in_pem_block = true;
+            self.pem_bytes = window.len().saturating_sub(begin_at);
+            self.pem_tail = window[begin_at..]
+                .chars()
+                .rev()
+                .take(64)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect();
+        }
+
+        let redacted_window: String = redactor
+            .text(&window)
+            .chars()
+            .take(cap.saturating_sub(keep_prefix_chars))
+            .collect();
+        accumulated.truncate(split_byte);
+        accumulated.push_str(&redacted_window);
+    }
+}
+
+fn find_pem_close(text: &str) -> Option<usize> {
+    let at = text.find("-----END ")?;
+    let after = at + "-----END ".len();
+    let close = text[after..].find("-----")?;
+    Some(after + close + 5)
 }
 
 /// Builds a `Redactor` seeded with secret-looking environment variables from the host process.
@@ -439,6 +1046,7 @@ mod tests {
         AgentLimits, AgentPermissions, FilesystemPermissions, GitPermissions, Instructions,
         ModelPolicy, SecretsMode, Tool,
     };
+    use crate::project::tests::Scratch;
 
     fn test_profile(write: bool, delete: bool, shell: bool, net: NetworkMode) -> AgentProfile {
         AgentProfile {
@@ -484,8 +1092,9 @@ mod tests {
 
     #[test]
     fn policy_denials_block_before_prompting_in_every_mode() {
+        let dir = Scratch::new("sess-policy");
         let profile = test_profile(true, true, true, NetworkMode::Unrestricted);
-        let policy = ToolPolicy::default(); // denies **/.env, /etc/**, ~/.ssh/**, sudo *, rm -rf /, network disabled
+        let policy = ToolPolicy::default();
 
         for mode in PermissionMode::ALL {
             assert_eq!(
@@ -496,6 +1105,7 @@ mod tests {
                     &profile,
                     &policy,
                     mode,
+                    &dir.0,
                 ),
                 EffectDecision::PolicyDenied("denied_path")
             );
@@ -507,6 +1117,7 @@ mod tests {
                     &profile,
                     &policy,
                     mode,
+                    &dir.0,
                 ),
                 EffectDecision::PolicyDenied("protected_path")
             );
@@ -518,6 +1129,7 @@ mod tests {
                     &profile,
                     &policy,
                     mode,
+                    &dir.0,
                 ),
                 EffectDecision::PolicyDenied("protected_path")
             );
@@ -529,6 +1141,7 @@ mod tests {
                     &profile,
                     &policy,
                     mode,
+                    &dir.0,
                 ),
                 EffectDecision::PolicyDenied("denied_command")
             );
@@ -540,6 +1153,7 @@ mod tests {
                     &profile,
                     &policy,
                     mode,
+                    &dir.0,
                 ),
                 EffectDecision::PolicyDenied("git_push_denied")
             );
@@ -551,6 +1165,7 @@ mod tests {
                     &profile,
                     &policy,
                     mode,
+                    &dir.0,
                 ),
                 EffectDecision::PolicyDenied("network_denied")
             );
@@ -558,7 +1173,179 @@ mod tests {
     }
 
     #[test]
+    fn path_traversal_windows_variants_and_allowed_paths_are_enforced() {
+        let dir = Scratch::new("sess-paths");
+        let mut profile = test_profile(true, true, true, NetworkMode::Disabled);
+        profile.permissions.filesystem.allowed_paths = vec!["src/**".into()];
+        let policy = ToolPolicy::default();
+
+        for bad in [
+            "../../outside.rs",
+            "/tmp/pwned.rs",
+            "//server/share/file.rs",
+            "C:.git/HEAD",
+            "/var/../etc/passwd",
+            "//etc/passwd",
+            ".saio./saio.db",
+            ".git./HEAD",
+            ".git /config",
+            "././.env",
+            "config/.env.",
+            "README.md", // outside `src/**`
+        ] {
+            let dec = evaluate_effect(
+                &ThreadApprovalAction::WriteFile { path: bad.into() },
+                &profile,
+                &policy,
+                PermissionMode::Auto,
+                &dir.0,
+            );
+            assert!(
+                matches!(dec, EffectDecision::PolicyDenied(_)),
+                "expected PolicyDenied for {bad}, got {dec:?}"
+            );
+        }
+
+        assert_eq!(
+            evaluate_effect(
+                &ThreadApprovalAction::WriteFile {
+                    path: "src/lib.rs".into()
+                },
+                &profile,
+                &policy,
+                PermissionMode::Auto,
+                &dir.0,
+            ),
+            EffectDecision::Allow
+        );
+    }
+
+    #[test]
+    fn command_obfuscation_shell_wrappers_and_opaque_tool_calls_fail_closed() {
+        let dir = Scratch::new("sess-cmds");
+        let profile = test_profile(true, true, true, NetworkMode::Disabled);
+        let empty_policy = ToolPolicy {
+            denied_commands: vec![],
+            ..Default::default()
+        };
+
+        for bad_cmd in [
+            "git \"push\" origin main",
+            "git push;true",
+            "echo ok;git push",
+            "sh -c \"git push origin main\"",
+            "cmd /c git push",
+            "echo $(whoami)",
+            "echo `id`",
+            "env git push",
+        ] {
+            let dec = evaluate_effect(
+                &ThreadApprovalAction::ExecCommand {
+                    command: bad_cmd.into(),
+                },
+                &profile,
+                &empty_policy,
+                PermissionMode::Auto,
+                &dir.0,
+            );
+            assert!(
+                matches!(dec, EffectDecision::PolicyDenied(_)),
+                "expected PolicyDenied for {bad_cmd}, got {dec:?}"
+            );
+        }
+
+        // Opaque ToolCall never auto-approves even in Auto mode.
+        assert_eq!(
+            evaluate_effect(
+                &ThreadApprovalAction::ToolCall {
+                    tool: "unknown_tool".into(),
+                    summary: "do something".into(),
+                },
+                &profile,
+                &empty_policy,
+                PermissionMode::Auto,
+                &dir.0,
+            ),
+            EffectDecision::Ask
+        );
+        assert_eq!(
+            evaluate_effect(
+                &ThreadApprovalAction::ToolCall {
+                    tool: "unknown_tool".into(),
+                    summary: "do something".into(),
+                },
+                &profile,
+                &empty_policy,
+                PermissionMode::ReadOnly,
+                &dir.0,
+            ),
+            EffectDecision::PolicyDenied("read_only_mode")
+        );
+    }
+
+    #[test]
+    fn host_allowlist_rejects_userinfo_paths_and_malformed_wildcards() {
+        let dir = Scratch::new("sess-net");
+        let profile = test_profile(true, true, true, NetworkMode::Allowlist);
+        let policy = ToolPolicy {
+            network_mode: NetworkMode::Allowlist,
+            allowlist: vec![
+                "api.example.com".into(),
+                "*.docs.rs".into(),
+                "[::1]:8080".into(),
+            ],
+            ..Default::default()
+        };
+
+        for bad_host in [
+            "api.example.com:443@evil.com",
+            "api.example.com:80/x",
+            "evil.com@sub.docs.rs",
+            "docs.rs",
+            "evil-docs.rs",
+            "[::1]:9999",
+            "https://api.example.com",
+        ] {
+            assert_eq!(
+                evaluate_effect(
+                    &ThreadApprovalAction::NetworkAccess {
+                        host: bad_host.into()
+                    },
+                    &profile,
+                    &policy,
+                    PermissionMode::Auto,
+                    &dir.0,
+                ),
+                EffectDecision::PolicyDenied("network_denied"),
+                "host {bad_host} must be denied"
+            );
+        }
+
+        for ok_host in [
+            "api.example.com",
+            "api.example.com:443",
+            "sub.docs.rs",
+            "[::1]:8080",
+        ] {
+            assert_eq!(
+                evaluate_effect(
+                    &ThreadApprovalAction::NetworkAccess {
+                        host: ok_host.into()
+                    },
+                    &profile,
+                    &policy,
+                    PermissionMode::Auto,
+                    &dir.0,
+                ),
+                EffectDecision::Allow,
+                "host {ok_host} must be allowed"
+            );
+        }
+    }
+
+    #[test]
     fn permission_modes_enforce_read_only_ask_and_auto() {
+        let dir = Scratch::new("sess-modes");
         let profile = test_profile(true, true, true, NetworkMode::Allowlist);
         let policy = ToolPolicy {
             network_mode: NetworkMode::Allowlist,
@@ -575,46 +1362,40 @@ mod tests {
         let net_ok = ThreadApprovalAction::NetworkAccess {
             host: "sub.docs.rs".into(),
         };
-        let net_bad = ThreadApprovalAction::NetworkAccess {
-            host: "evil.com".into(),
-        };
 
         assert_eq!(
-            evaluate_effect(&write, &profile, &policy, PermissionMode::ReadOnly),
+            evaluate_effect(&write, &profile, &policy, PermissionMode::ReadOnly, &dir.0),
             EffectDecision::PolicyDenied("read_only_mode")
         );
         assert_eq!(
-            evaluate_effect(&cmd, &profile, &policy, PermissionMode::ReadOnly),
+            evaluate_effect(&cmd, &profile, &policy, PermissionMode::ReadOnly, &dir.0),
             EffectDecision::PolicyDenied("read_only_mode")
         );
         assert_eq!(
-            evaluate_effect(&write, &profile, &policy, PermissionMode::Ask),
+            evaluate_effect(&write, &profile, &policy, PermissionMode::Ask, &dir.0),
             EffectDecision::Ask
         );
         assert_eq!(
-            evaluate_effect(&cmd, &profile, &policy, PermissionMode::Ask),
+            evaluate_effect(&cmd, &profile, &policy, PermissionMode::Ask, &dir.0),
             EffectDecision::Ask
         );
         assert_eq!(
-            evaluate_effect(&net_ok, &profile, &policy, PermissionMode::Ask),
+            evaluate_effect(&net_ok, &profile, &policy, PermissionMode::Ask, &dir.0),
             EffectDecision::Ask
         );
         assert_eq!(
-            evaluate_effect(&write, &profile, &policy, PermissionMode::Auto),
+            evaluate_effect(&write, &profile, &policy, PermissionMode::Auto, &dir.0),
             EffectDecision::Allow
         );
         assert_eq!(
-            evaluate_effect(&net_ok, &profile, &policy, PermissionMode::Auto),
+            evaluate_effect(&net_ok, &profile, &policy, PermissionMode::Auto, &dir.0),
             EffectDecision::Allow
-        );
-        assert_eq!(
-            evaluate_effect(&net_bad, &profile, &policy, PermissionMode::Auto),
-            EffectDecision::PolicyDenied("network_denied")
         );
     }
 
     #[test]
     fn profile_without_shell_permits_only_assigned_custom_tools() {
+        let dir = Scratch::new("sess-tools");
         let mut profile = test_profile(false, false, false, NetworkMode::Disabled);
         profile.permissions.tools = vec!["tool-test".into()];
         let mut policy = ToolPolicy::default();
@@ -634,37 +1415,130 @@ mod tests {
                 &profile,
                 &policy,
                 PermissionMode::Ask,
+                &dir.0,
             ),
             EffectDecision::Ask
         );
         assert_eq!(
             evaluate_effect(
                 &ThreadApprovalAction::ExecCommand {
-                    command: "cargo test --all".into()
+                    command: "cargo test; rm -rf x".into()
                 },
                 &profile,
                 &policy,
                 PermissionMode::Ask,
+                &dir.0,
             ),
             EffectDecision::PolicyDenied("shell_denied")
         );
     }
 
     #[test]
-    fn streaming_redaction_catches_secrets_split_across_chunks_and_strips_ansi() {
+    fn stream_redactor_preserves_spaces_long_lines_and_scrubs_split_pems_and_keys() {
         let redactor = Redactor::new([]);
+
+        // 1. Token-by-token streaming preserves trailing spaces and does not truncate at 2000 chars.
+        let mut sr = StreamRedactor::default();
         let mut acc = String::new();
-        append_stream_delta(&redactor, &mut acc, "Key is \u{1b}[31msk-ant-api03-", 1000);
-        append_stream_delta(
+        sr.push(&redactor, &mut acc, "Hello ", 10_000);
+        sr.push(&redactor, &mut acc, "world!", 10_000);
+        assert_eq!(acc, "Hello world!");
+
+        let long_line = "a".repeat(3500);
+        let sanitized = sanitize_multiline(&redactor, &long_line, 10_000);
+        assert_eq!(sanitized.len(), 3500);
+
+        // 2. Multiline PEM private key split across chunks never leaks any body chunk.
+        let mut sr_pem = StreamRedactor::default();
+        let mut pem_acc = String::new();
+        sr_pem.push(&redactor, &mut pem_acc, "Key:\n-----BEG", 10_000);
+        sr_pem.push(
             &redactor,
-            &mut acc,
+            &mut pem_acc,
+            "IN PRIVATE KEY-----\nMIIEvQIBADAN",
+            10_000,
+        );
+        sr_pem.push(
+            &redactor,
+            &mut pem_acc,
+            "BgkqhkiG9w0BAQEFAASCBKcwggSj\n",
+            10_000,
+        );
+        sr_pem.push(
+            &redactor,
+            &mut pem_acc,
+            "-----END PRIVATE KEY-----\nAfter.",
+            10_000,
+        );
+        assert!(!pem_acc.contains("MIIEvQIBADAN"), "{pem_acc}");
+        assert!(
+            !pem_acc.contains("BgkqhkiG9w0BAQEFAASCBKcwggSj"),
+            "{pem_acc}"
+        );
+        assert!(pem_acc.contains("[redacted]"), "{pem_acc}");
+        assert!(pem_acc.contains("After."), "{pem_acc}");
+
+        // 3. Split provider key + ANSI/bidi stripping.
+        let mut sr_key = StreamRedactor::default();
+        let mut key_acc = String::new();
+        sr_key.push(
+            &redactor,
+            &mut key_acc,
+            "Key is \u{1b}[31msk-ant-api03-",
+            1000,
+        );
+        sr_key.push(
+            &redactor,
+            &mut key_acc,
             "AbCdEfGhIjKlMnOpQrStUv\u{1b}[0m\nnext\u{202e}line",
             1000,
         );
-        assert!(!acc.contains("AbCdEfGhIjKlMnOpQrStUv"), "{acc}");
-        assert!(acc.contains("[redacted]"), "{acc}");
-        assert!(!acc.contains('\u{1b}'), "{acc}");
-        assert!(!acc.contains('\u{202e}'), "{acc}");
-        assert!(acc.contains('\n'), "{acc}");
+        assert!(!key_acc.contains("AbCdEfGhIjKlMnOpQrStUv"), "{key_acc}");
+        assert!(key_acc.contains("[redacted]"), "{key_acc}");
+        assert!(!key_acc.contains('\u{1b}'), "{key_acc}");
+        assert!(!key_acc.contains('\u{202e}'), "{key_acc}");
+        assert!(key_acc.contains('\n'), "{key_acc}");
+
+        // 4. PEM block whose closing banner starts in the same chunk as `-----BEGIN `.
+        let mut sr_split_close = StreamRedactor::default();
+        let mut split_acc = String::new();
+        sr_split_close.push(
+            &redactor,
+            &mut split_acc,
+            "-----BEGIN PRIVATE KEY-----\nSECRETBODY\n-----END PRIVATE ",
+            10_000,
+        );
+        sr_split_close.push(&redactor, &mut split_acc, "KEY-----\nVisible tail", 10_000);
+        assert!(!split_acc.contains("SECRETBODY"), "{split_acc}");
+        assert!(split_acc.contains("Visible tail"), "{split_acc}");
+    }
+
+    #[test]
+    fn parent_traversal_segments_are_rejected_even_when_lexically_inside_workspace() {
+        let dir = crate::project::tests::Scratch::new("sess-parent-dotdot");
+        let workdir = &dir.0;
+        let profile = test_profile(true, true, true, NetworkMode::Disabled);
+        let policy = ToolPolicy::default();
+
+        // Lexical collapse of `docs/link/../passwd` would skip checking `docs/link` (which could
+        // be a symlink outside the workspace), so any `..` segment must be denied fail-closed.
+        let abs_traversal = format!("{}/docs/link/../passwd", workdir.display());
+        for path in [
+            "docs/link/../passwd",
+            "src/../src/lib.rs",
+            abs_traversal.as_str(),
+        ] {
+            assert_eq!(
+                evaluate_effect(
+                    &ThreadApprovalAction::WriteFile { path: path.into() },
+                    &profile,
+                    &policy,
+                    PermissionMode::Auto,
+                    workdir,
+                ),
+                EffectDecision::PolicyDenied("outside_workspace"),
+                "expected outside_workspace for {path}"
+            );
+        }
     }
 }

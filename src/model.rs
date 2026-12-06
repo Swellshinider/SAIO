@@ -1462,23 +1462,32 @@ impl ThreadBudget {
         }
     }
 
-    /// Checks whether any dimension has reached the warning threshold percentage.
-    pub fn warning_reached(&self, usage: &ThreadUsage) -> bool {
+    /// Returns the first dimension that has reached the warning threshold percentage.
+    pub fn warning_dimension(&self, usage: &ThreadUsage) -> Option<BudgetDimension> {
         let pct = f64::from(self.warning_threshold_percent.clamp(1, 100)) / 100.0;
-        let turns_hit =
-            self.max_turns > 0 && f64::from(usage.turns) >= f64::from(self.max_turns) * pct;
-        let cost_hit =
-            self.max_cost_usd > 0.0 && usage.cost_usd.is_some_and(|c| c >= self.max_cost_usd * pct);
-        let tokens_hit = self.max_total_tokens > 0
-            && (usage.total_tokens as f64) >= (self.max_total_tokens as f64) * pct;
-        let max_secs = u64::from(self.max_runtime_minutes).saturating_mul(60);
-        let runtime_hit = max_secs > 0 && (usage.runtime_seconds as f64) >= (max_secs as f64) * pct;
-        turns_hit || cost_hit || tokens_hit || runtime_hit
+        if self.max_turns > 0 && f64::from(usage.turns) >= f64::from(self.max_turns) * pct {
+            Some(BudgetDimension::Turns)
+        } else if self.max_cost_usd > 0.0
+            && usage.cost_usd.is_some_and(|c| c >= self.max_cost_usd * pct)
+        {
+            Some(BudgetDimension::Cost)
+        } else if self.max_total_tokens > 0
+            && (usage.total_tokens as f64) >= (self.max_total_tokens as f64) * pct
+        {
+            Some(BudgetDimension::Tokens)
+        } else {
+            let max_secs = u64::from(self.max_runtime_minutes).saturating_mul(60);
+            if max_secs > 0 && (usage.runtime_seconds as f64) >= (max_secs as f64) * pct {
+                Some(BudgetDimension::Runtime)
+            } else {
+                None
+            }
+        }
     }
 
     /// Increases the allowance for `dimension` while preserving all already-recorded usage.
     /// For `Cost`, `delta` is interpreted in whole US dollars (minimum 1).
-    pub fn extend(&mut self, dimension: BudgetDimension, delta: u64) {
+    pub fn extend(&mut self, dimension: BudgetDimension, delta: u64, usage: &ThreadUsage) {
         let delta = delta.max(1);
         match dimension {
             BudgetDimension::Cost => {
@@ -1498,9 +1507,7 @@ impl ThreadBudget {
                     .saturating_add(u32::try_from(delta).unwrap_or(u32::MAX));
             }
         }
-        if self.exhausted == Some(dimension) {
-            self.exhausted = None;
-        }
+        self.exhausted = self.hard_exceeded(usage);
         self.warning_noticed = false;
     }
 }

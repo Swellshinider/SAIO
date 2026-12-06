@@ -784,7 +784,7 @@ impl Store {
 
     // ---- Threads -----------------------------------------------------------
 
-    pub fn create_thread(&self, input: ThreadCreate) -> Result<Thread> {
+    pub fn build_thread(&self, id: String, input: ThreadCreate) -> Result<Thread> {
         let profile = self.agent(&input.profile_id)?;
         if !profile.enabled {
             return Err(Error::Validation("agent_disabled"));
@@ -799,8 +799,8 @@ impl Store {
             .unwrap_or_else(|| PermissionMode::default_for(&profile));
         let budget = ThreadBudget::from_project_budget(&self.budget()?);
         let now = self.now()?;
-        let thread = Thread {
-            id: self.new_id("th")?,
+        Ok(Thread {
+            id,
             title,
             title_is_default,
             profile_id: profile.id,
@@ -822,7 +822,13 @@ impl Store {
             created_at: now.clone(),
             updated_at: now,
             last_turn_at: None,
-        };
+        })
+    }
+
+    #[cfg(test)]
+    pub fn create_thread(&self, input: ThreadCreate) -> Result<Thread> {
+        let id = self.new_id("th")?;
+        let thread = self.build_thread(id, input)?;
         self.put(THREAD, &thread.id, &thread)?;
         Ok(thread)
     }
@@ -836,41 +842,41 @@ impl Store {
     }
 
     /// Threads of the project, newest updated first, capped at `limit`.
-    /// Corrupted documents are skipped and counted, never blocking the listing.
+    /// Corrupted documents are skipped and counted, never blocking the listing or inflating `total`.
     pub fn recent_threads(&self, limit: usize, include_archived: bool) -> Result<RecentThreads> {
         let filter = if include_archived {
             "1 = 1"
         } else {
             "CASE WHEN json_valid(data) THEN COALESCE(json_extract(data, '$.archived'), 0) = 0 ELSE 1 END"
         };
-        let total_sql = format!("SELECT COUNT(*) FROM docs WHERE kind = ?1 AND ({filter})");
-        let total: i64 = self
-            .conn
-            .query_row(&total_sql, params![THREAD], |row| row.get(0))?;
         let query_sql = format!(
             "SELECT data FROM docs WHERE kind = ?1 AND ({filter})
              ORDER BY CASE WHEN json_valid(data) THEN COALESCE(json_extract(data, '$.updated_at'), '') ELSE '' END DESC,
-                      rowid DESC
-             LIMIT ?2"
+                      rowid DESC"
         );
         let mut statement = self.conn.prepare(&query_sql)?;
-        let rows =
-            statement.query_map(params![THREAD, limit as i64], |row| row.get::<_, String>(0))?;
-        let (mut threads, mut skipped) = (Vec::new(), 0);
+        let rows = statement.query_map(params![THREAD], |row| row.get::<_, String>(0))?;
+        let (mut threads, mut total, mut skipped) = (Vec::new(), 0usize, 0usize);
         for row in rows {
             match serde_json::from_str::<Thread>(&row?) {
-                Ok(thread) => threads.push(thread),
+                Ok(thread) => {
+                    total += 1;
+                    if threads.len() < limit {
+                        threads.push(thread);
+                    }
+                }
                 Err(_) => skipped += 1,
             }
         }
         Ok(RecentThreads {
             threads,
-            total: usize::try_from(total).unwrap_or(0),
+            total,
             skipped,
         })
     }
 
     /// Threads currently executing a turn or waiting on an inline approval.
+    /// Lenient: unreadable documents are skipped so one damaged record never hides active threads.
     pub fn active_threads(&self) -> Result<Vec<Thread>> {
         let mut statement = self.conn.prepare(
             "SELECT data FROM docs WHERE kind = ?1 AND CASE WHEN json_valid(data)
@@ -880,7 +886,9 @@ impl Store {
         let rows = statement.query_map(params![THREAD], |row| row.get::<_, String>(0))?;
         let mut out = Vec::new();
         for row in rows {
-            out.push(serde_json::from_str(&row?)?);
+            if let Ok(thread) = serde_json::from_str::<Thread>(&row?) {
+                out.push(thread);
+            }
         }
         Ok(out)
     }
@@ -981,10 +989,9 @@ impl Store {
         if thread.archived {
             return Err(Error::Validation("thread_archived"));
         }
-        thread.budget.extend(dimension, delta);
-        if thread.status == ThreadStatus::BudgetExceeded
-            && thread.budget.hard_exceeded(&thread.usage).is_none()
-        {
+        let usage = thread.usage.clone();
+        thread.budget.extend(dimension, delta, &usage);
+        if thread.status == ThreadStatus::BudgetExceeded && thread.budget.exhausted.is_none() {
             thread.status = ThreadStatus::Idle;
         }
         thread.updated_at = self.now()?;
@@ -1038,46 +1045,50 @@ impl Store {
             let mut changed = Vec::new();
             let now = store.now()?;
             for mut thread in store.list_lenient::<Thread>(THREAD)?.0 {
-                if !thread.status.is_active() {
+                let was_active = thread.status.is_active();
+                let stale_session = thread.session.as_ref().is_some_and(|s| !s.resumable);
+                if !was_active && !stale_session {
                     continue;
                 }
-                let (mut items, _) = store.thread_items_lenient(&thread.id)?;
-                for item in &mut items {
-                    let mut dirty = false;
-                    match &mut item.kind {
-                        ThreadItemKind::AgentMessage { streaming, .. }
-                        | ThreadItemKind::Reasoning { streaming, .. }
-                            if *streaming =>
-                        {
-                            *streaming = false;
-                            dirty = true;
+                if was_active {
+                    let (mut items, _) = store.thread_items_lenient(&thread.id)?;
+                    for item in &mut items {
+                        let mut dirty = false;
+                        match &mut item.kind {
+                            ThreadItemKind::AgentMessage { streaming, .. }
+                            | ThreadItemKind::Reasoning { streaming, .. }
+                                if *streaming =>
+                            {
+                                *streaming = false;
+                                dirty = true;
+                            }
+                            ThreadItemKind::ToolCall { state, .. }
+                                if *state == ToolItemState::Running =>
+                            {
+                                *state = ToolItemState::Failed;
+                                dirty = true;
+                            }
+                            ThreadItemKind::Approval {
+                                status, decided_at, ..
+                            } if *status == ThreadApprovalStatus::Pending => {
+                                *status = ThreadApprovalStatus::Withdrawn;
+                                *decided_at = Some(now.clone());
+                                dirty = true;
+                            }
+                            _ => {}
                         }
-                        ThreadItemKind::ToolCall { state, .. }
-                            if *state == ToolItemState::Running =>
-                        {
-                            *state = ToolItemState::Failed;
-                            dirty = true;
+                        if dirty {
+                            store.save_thread_item(item)?;
                         }
-                        ThreadItemKind::Approval {
-                            status, decided_at, ..
-                        } if *status == ThreadApprovalStatus::Pending => {
-                            *status = ThreadApprovalStatus::Withdrawn;
-                            *decided_at = Some(now.clone());
-                            dirty = true;
-                        }
-                        _ => {}
                     }
-                    if dirty {
-                        store.save_thread_item(item)?;
-                    }
+                    thread.status = ThreadStatus::Interrupted;
+                    thread.updated_at = now.clone();
+                    changed.push(thread.id.clone());
                 }
-                thread.status = ThreadStatus::Interrupted;
-                if thread.session.as_ref().is_some_and(|s| !s.resumable) {
+                if stale_session {
                     thread.session = None;
                 }
-                thread.updated_at = now.clone();
                 store.save_thread(&thread)?;
-                changed.push(thread.id);
             }
             Ok(changed)
         })
@@ -1812,7 +1823,7 @@ pub(crate) mod tests {
         let rw_agent = store.create_agent(rw_input).unwrap();
 
         // Default permission mode follows profile write capability (ADR-0015).
-        let th_ro = store
+        let mut th_ro = store
             .create_thread(ThreadCreate {
                 profile_id: ro_agent.id.clone(),
                 title: None,
@@ -1909,16 +1920,33 @@ pub(crate) mod tests {
             })
             .unwrap();
 
-        // Corrupted thread doc is skipped leniently in recent_threads.
+        // Corrupted thread doc is skipped leniently in active_threads and recent_threads
+        // without inflating `total` or consuming `limit`.
         store.put_raw(THREAD, "th-broken", "{not-json");
+        let active = store.active_threads().unwrap();
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].id, th_rw.id);
         let recent = store.recent_threads(10, false).unwrap();
         assert_eq!(recent.threads.len(), 2);
+        assert_eq!(recent.total, 2);
         assert_eq!(recent.skipped, 1);
+        let limited = store.recent_threads(2, false).unwrap();
+        assert_eq!(limited.threads.len(), 2);
+        assert_eq!(limited.total, 2);
 
-        // Crash recovery interrupts active threads, closes streaming items and withdraws approvals.
+        // Crash recovery interrupts active threads, closes streaming items, withdraws approvals,
+        // and clears stale non-resumable session refs even on idle threads.
+        th_ro.session = Some(ThreadSessionRef {
+            provider: "claude-code".into(),
+            session_id: "ext-stale".into(),
+            client_version: None,
+            resumable: false,
+        });
+        store.save_thread(&th_ro).unwrap();
         let interrupted = store.interrupt_threads().unwrap();
         assert_eq!(interrupted, vec![th_rw.id.clone()]);
         assert!(!store.has_active_thread().unwrap());
+        assert!(store.thread(&th_ro.id).unwrap().session.is_none());
         let recovered = store.thread(&th_rw.id).unwrap();
         assert_eq!(recovered.status, ThreadStatus::Interrupted);
         let (items, _) = store.thread_items_lenient(&th_rw.id).unwrap();
@@ -1937,18 +1965,27 @@ pub(crate) mod tests {
             }
         ));
 
-        // Budget extension preserves recorded usage and clears BudgetExceeded.
+        // Multi-dimension budget exhaustion: extending one dimension keeps BudgetExceeded
+        // pointing at the remaining exhausted dimension until all exceeded limits are extended.
         let mut over = recovered;
         over.usage.turns = over.budget.max_turns;
+        over.usage.total_tokens = over.budget.max_total_tokens;
         over.budget.exhausted = Some(BudgetDimension::Turns);
         over.status = ThreadStatus::BudgetExceeded;
         store.save_thread(&over).unwrap();
-        let extended = store
+        let still_over = store
             .extend_thread_budget(&over.id, BudgetDimension::Turns, 5)
             .unwrap();
+        assert_eq!(still_over.status, ThreadStatus::BudgetExceeded);
+        assert_eq!(still_over.budget.exhausted, Some(BudgetDimension::Tokens));
+        assert_eq!(still_over.usage.turns, over.usage.turns);
+        assert_eq!(still_over.budget.max_turns, over.budget.max_turns + 5);
+
+        let extended = store
+            .extend_thread_budget(&over.id, BudgetDimension::Tokens, 100_000)
+            .unwrap();
         assert_eq!(extended.status, ThreadStatus::Idle);
-        assert_eq!(extended.usage.turns, over.usage.turns);
-        assert_eq!(extended.budget.max_turns, over.budget.max_turns + 5);
+        assert_eq!(extended.budget.exhausted, None);
 
         // Archiving hides from default recent listing and blocks further mutations.
         let archived = store.archive_thread(&th_ro.id).unwrap();

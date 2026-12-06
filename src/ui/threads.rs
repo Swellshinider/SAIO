@@ -48,8 +48,10 @@ pub struct State {
     /// `None` creates a new task from `prompt`; `Some(id)` runs an existing task (Workflow mode).
     selected_task: Option<String>,
     selected_flow: Option<String>,
-    /// Draft text in the active thread's bottom reply dock.
-    reply_draft: String,
+    /// Per-thread draft text in the active thread's bottom reply dock.
+    reply_drafts: HashMap<String, String>,
+    /// Prevents duplicate `StartThread` dispatches while the worker is opening the session.
+    pending_start: bool,
     /// Inline title editing state for the active thread header.
     editing_title: bool,
     title_draft: String,
@@ -86,7 +88,8 @@ impl Default for State {
             location: ExecutionLocation::Worktree,
             selected_task: None,
             selected_flow: None,
-            reply_draft: String::new(),
+            reply_drafts: HashMap::new(),
+            pending_start: false,
             editing_title: false,
             title_draft: String::new(),
             confirm_archive: false,
@@ -120,15 +123,19 @@ impl State {
 
     pub fn open_new(&mut self) {
         self.selected = None;
+        self.composer_mode = ComposerMode::Chat;
         self.editing_title = false;
         self.confirm_archive = false;
         self.problem = None;
+        self.pending_start = false;
+        self.prompt_input = None;
         self.refresh();
     }
 
     pub fn open_new_workflow(&mut self) {
         self.open_new();
         self.composer_mode = ComposerMode::Workflow;
+        self.prompt_input = None;
     }
 
     pub fn select_thread(&mut self, thread_id: String) {
@@ -138,9 +145,59 @@ impl State {
             self.confirm_archive = false;
             self.problem = None;
             self.last_item_count = 0;
+            self.reply_input = None;
+            self.title_input = None;
         }
         self.cached_thread = None;
         self.stale = true;
+    }
+
+    pub fn on_thread_created(&mut self, thread_id: String) {
+        self.pending_start = false;
+        self.prompt.clear();
+        self.prompt_input = None;
+        self.select_thread(thread_id);
+    }
+
+    pub fn on_thread_archived(&mut self, thread_id: &str) {
+        self.reply_drafts.remove(thread_id);
+        if self.selected.as_deref() == Some(thread_id) {
+            self.open_new();
+        } else {
+            self.refresh();
+        }
+    }
+
+    pub fn on_start_failed(&mut self) {
+        self.pending_start = false;
+    }
+
+    pub fn restore_failed_draft(&mut self, thread_id: Option<&str>, text: String) {
+        match thread_id {
+            None => {
+                self.pending_start = false;
+                if self.prompt.trim().is_empty() {
+                    self.prompt = text;
+                    self.prompt_input = None;
+                }
+            }
+            Some(id) => {
+                let entry = self.reply_drafts.entry(id.to_owned()).or_default();
+                if entry.trim().is_empty() {
+                    *entry = text;
+                    if self.selected.as_deref() == Some(id) {
+                        self.reply_input = None;
+                    }
+                }
+            }
+        }
+    }
+
+    pub(crate) fn current_reply_draft(&self) -> &str {
+        self.selected
+            .as_deref()
+            .and_then(|id| self.reply_drafts.get(id))
+            .map_or("", String::as_str)
     }
 
     pub fn shown_thread_id(&self) -> Option<&str> {
@@ -161,6 +218,7 @@ impl State {
     pub fn load_task(&mut self, task_id: String) {
         self.selected_task = Some(task_id);
         self.composer_mode = ComposerMode::Workflow;
+        self.prompt_input = None;
     }
 
     pub fn invalidate_inputs(&mut self) {
@@ -191,6 +249,13 @@ impl State {
     #[cfg(test)]
     pub fn set_location_for_test(&mut self, location: ExecutionLocation) {
         self.location = location;
+    }
+
+    #[cfg(test)]
+    pub fn set_reply_draft_for_test(&mut self, text: impl Into<String>) {
+        if let Some(id) = self.selected.clone() {
+            self.reply_drafts.insert(id, text.into());
+        }
     }
 
     #[cfg(test)]
@@ -343,7 +408,11 @@ fn ensure_reply_input(
     }
     let root = app.projects[index].root.clone();
     let placeholder = app.locale.text("threads.reply.placeholder").to_owned();
-    let initial = app.projects[index].screens.threads.reply_draft.clone();
+    let initial = app.projects[index]
+        .screens
+        .threads
+        .current_reply_draft()
+        .to_owned();
     let entity = cx.new(|cx| {
         TextareaState::new(window, cx)
             .rows(2)
@@ -353,8 +422,13 @@ fn ensure_reply_input(
     let sub = cx.subscribe(&entity, move |app, input, ev: &InputEvent, cx| {
         if matches!(ev, InputEvent::Change)
             && let Some(i) = app.entry_index(&root)
+            && let Some(tid) = app.projects[i].screens.threads.selected.clone()
         {
-            app.projects[i].screens.threads.reply_draft = input.read(cx).value().to_string();
+            app.projects[i]
+                .screens
+                .threads
+                .reply_drafts
+                .insert(tid, input.read(cx).value().to_string());
             cx.notify();
         }
     });
@@ -441,14 +515,22 @@ fn profile_block_reason(
     None
 }
 
-/// Creates a new thread from the New Thread composer and dispatches its first message.
+/// Dispatches a new thread creation + first turn to the project's `ThreadSupervisor`.
+///
+/// The worker opens the interactive session before persisting the thread row so an
+/// unsupported backend or startup failure never leaves an empty orphan thread behind.
 pub(crate) fn send_new_thread(
     app: &mut SaioApp,
     root: &Path,
-    window: Option<&mut Window>,
+    _window: Option<&mut Window>,
     cx: &mut Context<SaioApp>,
-) -> Option<String> {
-    let index = app.entry_index(root)?;
+) -> bool {
+    let Some(index) = app.entry_index(root) else {
+        return false;
+    };
+    if app.projects[index].screens.threads.pending_start {
+        return false;
+    }
     ensure_data(app, index);
 
     let prompt = app.projects[index].screens.threads.prompt.trim().to_owned();
@@ -456,14 +538,14 @@ pub(crate) fn send_new_thread(
         app.toasts
             .push(app.locale.text("error.empty_message"), Tone::Warning);
         cx.notify();
-        return None;
+        return false;
     }
 
     let Some(profile) = resolved_profile(&app.projects[index].screens.threads) else {
         app.toasts
             .push(app.locale.text("threads.composer.no_agents"), Tone::Danger);
         cx.notify();
-        return None;
+        return false;
     };
     if let Some(reason) = profile_block_reason(
         &profile,
@@ -477,13 +559,13 @@ pub(crate) fn send_new_thread(
     ) {
         app.toasts.push(reason, Tone::Danger);
         cx.notify();
-        return None;
+        return false;
     }
     if app.projects[index].threads.is_none() {
         app.toasts
             .push(app.locale.text("threads.unavailable"), Tone::Danger);
         cx.notify();
-        return None;
+        return false;
     }
 
     let model_override = app.projects[index].screens.threads.model_override.clone();
@@ -494,56 +576,25 @@ pub(crate) fn send_new_thread(
         .unwrap_or_else(|| PermissionMode::default_for(&profile));
     let location = app.projects[index].screens.threads.location;
 
-    let created = {
-        let Mode::Project(ws) = &app.projects[index].mode else {
-            return None;
-        };
-        ws.store.create_thread(ThreadCreate {
-            profile_id: profile.id.clone(),
-            title: None,
-            model_override,
-            permission_mode: Some(permission_mode),
-            location,
-            task_id: None,
-        })
-    };
-
-    let thread = match created {
-        Ok(thread) => thread,
-        Err(err) => {
-            app.toasts.push(error_text(app.locale, &err), Tone::Danger);
-            cx.notify();
-            return None;
-        }
-    };
-
     if let Some(supervisor) = &app.projects[index].threads {
-        supervisor.send(ThreadCommand::SendMessage {
-            thread_id: thread.id.clone(),
+        supervisor.send(ThreadCommand::StartThread {
+            input: ThreadCreate {
+                profile_id: profile.id,
+                title: None,
+                model_override,
+                permission_mode: Some(permission_mode),
+                location,
+                task_id: None,
+            },
             text: prompt,
         });
     }
 
-    app.projects[index].screens.threads.prompt.clear();
-    if let (Some(window), Some(input)) = (
-        window,
-        app.projects[index]
-            .screens
-            .threads
-            .prompt_input
-            .as_ref()
-            .map(|(e, _)| e.clone()),
-    ) {
-        input.update(cx, |state, cx| state.set_value("", window, cx));
-    }
-    app.projects[index]
-        .screens
-        .threads
-        .select_thread(thread.id.clone());
-    app.refresh_project_summary(root);
+    app.projects[index].screens.threads.pending_start = true;
+    app.projects[index].screens.threads.problem = None;
     app.schedule_poll_if_needed(cx);
     cx.notify();
-    Some(thread.id)
+    true
 }
 
 /// Sends a follow-up message in the currently selected thread.
@@ -562,7 +613,7 @@ pub(crate) fn send_reply(
     let text = app.projects[index]
         .screens
         .threads
-        .reply_draft
+        .current_reply_draft()
         .trim()
         .to_owned();
     if text.is_empty() {
@@ -577,8 +628,15 @@ pub(crate) fn send_reply(
         cx.notify();
         return false;
     };
-    supervisor.send(ThreadCommand::SendMessage { thread_id, text });
-    app.projects[index].screens.threads.reply_draft.clear();
+    supervisor.send(ThreadCommand::SendMessage {
+        thread_id: thread_id.clone(),
+        text,
+    });
+    app.projects[index]
+        .screens
+        .threads
+        .reply_drafts
+        .remove(&thread_id);
     if let (Some(window), Some(input)) = (
         window,
         app.projects[index]
@@ -750,23 +808,25 @@ fn commit_title_edit(app: &mut SaioApp, root: &Path, cx: &mut Context<SaioApp>) 
         return;
     };
     let draft = app.projects[index].screens.threads.title_draft.clone();
-    let res = {
-        let Mode::Project(ws) = &app.projects[index].mode else {
-            return;
-        };
-        ws.store.rename_thread(&thread_id, &draft)
-    };
-    match res {
-        Ok(_) => {
-            app.projects[index].screens.threads.editing_title = false;
-            app.projects[index].screens.threads.title_input = None;
-            app.projects[index].screens.threads.changed(&thread_id);
-            app.refresh_project_summary(root);
-        }
-        Err(err) => {
-            app.toasts.push(error_text(app.locale, &err), Tone::Danger);
-        }
+    if draft.trim().is_empty() {
+        app.toasts
+            .push(app.locale.text("error.title_required"), Tone::Warning);
+        cx.notify();
+        return;
     }
+    let Some(supervisor) = &app.projects[index].threads else {
+        app.toasts
+            .push(app.locale.text("threads.unavailable"), Tone::Danger);
+        cx.notify();
+        return;
+    };
+    supervisor.send(ThreadCommand::Rename {
+        thread_id,
+        title: draft,
+    });
+    app.projects[index].screens.threads.editing_title = false;
+    app.projects[index].screens.threads.title_input = None;
+    app.schedule_poll_if_needed(cx);
     cx.notify();
 }
 
@@ -1212,10 +1272,13 @@ fn render_chat_launcher_composer(
     let location = app.projects[index].screens.threads.location;
     let model_override = app.projects[index].screens.threads.model_override.clone();
     let prompt_ready = !app.projects[index].screens.threads.prompt.trim().is_empty();
+    let pending_start = app.projects[index].screens.threads.pending_start;
     let has_supervisor = app.projects[index].threads.is_some();
 
     let blocked_tip: Option<String> = if !has_supervisor {
         Some(locale.text("threads.unavailable").to_owned())
+    } else if pending_start {
+        Some(locale.text("threads.status.running").to_owned())
     } else if let Some(ref p) = picked {
         if let Some(why) = profile_block_reason(p, &providers_list, locale) {
             Some(why)
@@ -1486,7 +1549,7 @@ fn render_workflow_launcher_composer(
     let s = theme::surfaces(cx);
     let locale = app.locale;
     let root = app.projects[index].root.clone();
-    let live = app.projects[index].live;
+    let live = app.projects[index].run_live;
     let starting = app.projects[index]
         .runner
         .as_ref()
@@ -1926,7 +1989,7 @@ fn render_thread_top_bar(
             .into_any_element()
     } else {
         let r_edit = root.clone();
-        let cur_title = display_title.clone();
+        let raw_title = thread.title.clone();
         let can_edit = !thread.archived;
         h_flex()
             .items_center()
@@ -1950,7 +2013,7 @@ fn render_thread_top_bar(
                         .on_click(cx.listener(move |app, _, _, cx| {
                             if let Some(i) = app.entry_index(&r_edit) {
                                 app.projects[i].screens.threads.editing_title = true;
-                                app.projects[i].screens.threads.title_draft = cur_title.clone();
+                                app.projects[i].screens.threads.title_draft = raw_title.clone();
                                 app.projects[i].screens.threads.title_input = None;
                                 cx.notify();
                             }
@@ -1999,9 +2062,11 @@ fn render_thread_top_bar(
                                 sup.send(ThreadCommand::Archive {
                                     thread_id: tid.clone(),
                                 });
+                                app.schedule_poll_if_needed(cx);
+                            } else {
+                                app.toasts
+                                    .push(app.locale.text("threads.unavailable"), Tone::Danger);
                             }
-                            app.projects[i].screens.threads.open_new();
-                            app.refresh_project_summary(&r_yes);
                             cx.notify();
                         }
                     })),
@@ -2555,6 +2620,7 @@ fn render_thread_item(
             action,
             description,
             status,
+            reason,
             ..
         } => {
             let tone = match status {
@@ -2571,6 +2637,10 @@ fn render_thread_item(
                 .text(&format!("threads.approval.status.{}", status.key()))
                 .to_owned();
             let summary_target = approval_target(action);
+            let reason_text = reason
+                .as_deref()
+                .filter(|r| !r.is_empty())
+                .map(|r| approval_reason_text(locale, r));
             let pending = *status == ThreadApprovalStatus::Pending;
 
             let r_deny = root.clone();
@@ -2619,6 +2689,9 @@ fn render_thread_item(
                             .text_color(s.secondary)
                             .child(description.clone()),
                     )
+                })
+                .when_some(reason_text, |col, why| {
+                    col.child(div().text_xs().text_color(tc.fg).child(why))
                 })
                 .when(pending, |col| {
                     col.child(
@@ -2755,6 +2828,16 @@ fn render_thread_item(
     }
 }
 
+fn approval_reason_text(locale: Locale, code: &str) -> String {
+    let key = format!("threads.approval.reason.{code}");
+    let text = locale.text(&key);
+    if text == key {
+        code.to_owned()
+    } else {
+        text.to_owned()
+    }
+}
+
 fn approval_target(action: &ThreadApprovalAction) -> String {
     match action {
         ThreadApprovalAction::WriteFile { path } | ThreadApprovalAction::DeleteFile { path } => {
@@ -2875,7 +2958,7 @@ fn render_reply_dock(
     let draft_empty = app.projects[index]
         .screens
         .threads
-        .reply_draft
+        .current_reply_draft()
         .trim()
         .is_empty();
     let send_disabled =
@@ -2919,18 +3002,19 @@ fn render_reply_dock(
                         .checked(current_mode == pm)
                         .on_click(move |_, _, cx| {
                             h.update(cx, |app, cx| {
-                                if let Some(i) = app.entry_index(&r)
-                                    && let Mode::Project(ws) = &app.projects[i].mode
-                                {
-                                    match ws.store.update_thread_controls(&tid, ov.clone(), pm) {
-                                        Ok(_) => {
-                                            app.projects[i].screens.threads.changed(&tid);
-                                            app.refresh_project_summary(&r);
-                                        }
-                                        Err(err) => {
-                                            app.toasts
-                                                .push(error_text(app.locale, &err), Tone::Danger);
-                                        }
+                                if let Some(i) = app.entry_index(&r) {
+                                    if let Some(sup) = &app.projects[i].threads {
+                                        sup.send(ThreadCommand::UpdateControls {
+                                            thread_id: tid.clone(),
+                                            model_override: ov.clone(),
+                                            permission_mode: pm,
+                                        });
+                                        app.schedule_poll_if_needed(cx);
+                                    } else {
+                                        app.toasts.push(
+                                            app.locale.text("threads.unavailable"),
+                                            Tone::Danger,
+                                        );
                                     }
                                     cx.notify();
                                 }
@@ -3057,7 +3141,11 @@ fn render_thread_inspector(
 
     let r_ext = root.to_path_buf();
     let tid = thread.id.clone();
-    let extend_dim = thread.budget.exhausted.unwrap_or(BudgetDimension::Turns);
+    let extend_dim = thread
+        .budget
+        .exhausted
+        .or_else(|| thread.budget.hard_exceeded(&thread.usage))
+        .unwrap_or(BudgetDimension::Turns);
     let delta = default_extend_delta(extend_dim);
 
     v_flex()

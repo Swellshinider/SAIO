@@ -253,8 +253,16 @@ pub(crate) struct ProjectEntry {
     pub setup: ui::setup::State,
     /// A run or thread turn was active at the last tick.
     pub live: bool,
+    /// A workflow run was active or admitting at the last tick.
+    pub run_live: bool,
+    /// An interactive thread turn was active or admitting at the last tick.
+    pub thread_live: bool,
     /// Pending approvals + unanswered agent questions across runs and threads.
     pub attention_count: usize,
+    /// Pending approvals + unanswered agent questions for workflow runs.
+    pub run_attention: usize,
+    /// Pending approvals for interactive threads.
+    pub thread_attention: usize,
     /// Cached recent threads for the sidebar and global Inbox (never queried per frame).
     pub sidebar_threads: Vec<SidebarThread>,
     pub sidebar_total_threads: usize,
@@ -378,7 +386,11 @@ impl ProjectEntry {
             screens: Screens::default(),
             setup: ui::setup::State::default(),
             live: false,
+            run_live: false,
+            thread_live: false,
             attention_count: 0,
+            run_attention: 0,
+            thread_attention: 0,
             sidebar_threads: Vec::new(),
             sidebar_total_threads: 0,
             sidebar_threads_expanded: false,
@@ -446,7 +458,11 @@ impl ProjectEntry {
     pub(crate) fn refresh_summary(&mut self) {
         let Mode::Project(ws) = &self.mode else {
             self.live = false;
+            self.run_live = false;
+            self.thread_live = false;
             self.attention_count = 0;
+            self.run_attention = 0;
+            self.thread_attention = 0;
             self.sidebar_threads.clear();
             self.sidebar_total_threads = 0;
             self.sidebar_runs.clear();
@@ -532,14 +548,18 @@ impl ProjectEntry {
             active_approvals,
         )) = snapshot
         else {
-            self.live = self.work_in_progress();
+            self.run_live = self.run_in_progress();
+            self.thread_live = self.thread_in_progress();
+            self.live = self.run_live || self.thread_live;
             return;
         };
 
+        let run_live = self.runner.as_ref().is_some_and(Runner::admitting) || active_live;
         let thread_live =
             self.threads.as_ref().is_some_and(ThreadSupervisor::busy) || !active_threads.is_empty();
-        self.live =
-            self.runner.as_ref().is_some_and(Runner::admitting) || active_live || thread_live;
+        self.run_live = run_live;
+        self.thread_live = thread_live;
+        self.live = run_live || thread_live;
         self.sidebar_open_tasks = open_tasks;
         self.sidebar_total_runs = recent.total;
         self.sidebar_total_threads = recent_threads.total;
@@ -547,12 +567,14 @@ impl ProjectEntry {
         let mut items = Vec::new();
         let mut active_attention = 0usize;
         let mut run_attention = 0usize;
+        let mut thread_attention = 0usize;
         let active_id = active.as_ref().map(|r| r.id.clone());
 
         let mut thread_attn_counts: std::collections::HashMap<String, usize> =
             std::collections::HashMap::new();
         for (tid, title, desc, at) in thread_approvals {
             active_attention += 1;
+            thread_attention += 1;
             *thread_attn_counts.entry(tid.clone()).or_insert(0) += 1;
             let preview: String = logs::plain(&desc).chars().take(100).collect();
             items.push(AttentionItem {
@@ -650,6 +672,8 @@ impl ProjectEntry {
         }
 
         self.attention_count = active_attention;
+        self.run_attention = run_attention;
+        self.thread_attention = thread_attention;
         self.attention_items = items;
         self.sidebar_threads = recent_threads
             .threads
@@ -752,13 +776,30 @@ impl ProjectEntry {
             for notice in threads.notices() {
                 changed = true;
                 match notice {
+                    ThreadNotice::Created(id) => {
+                        self.screens.threads.on_thread_created(id);
+                    }
                     ThreadNotice::Changed(id) => {
                         self.screens.threads.changed(&id);
                     }
-                    ThreadNotice::Failed { thread_id, error } => {
+                    ThreadNotice::Archived(id) => {
+                        self.screens.threads.on_thread_archived(&id);
+                    }
+                    ThreadNotice::Failed {
+                        thread_id,
+                        error,
+                        restore_text,
+                    } => {
                         let text = ui::error_text(locale, &error);
                         toasts.push(format!("{} · {text}", self.name()), Tone::Danger);
                         self.screens.threads.problem(error.code());
+                        if let Some(draft) = restore_text {
+                            self.screens
+                                .threads
+                                .restore_failed_draft(thread_id.as_deref(), draft);
+                        } else if thread_id.is_none() {
+                            self.screens.threads.on_start_failed();
+                        }
                         if let Some(id) = thread_id {
                             self.screens.threads.changed(&id);
                         }
@@ -797,7 +838,11 @@ impl ProjectEntry {
                     threads.request_shutdown();
                 }
                 self.live = false;
+                self.run_live = false;
+                self.thread_live = false;
                 self.attention_count = 0;
+                self.run_attention = 0;
+                self.thread_attention = 0;
                 self.sidebar_threads.clear();
                 self.sidebar_runs.clear();
                 self.attention_items.clear();
@@ -815,7 +860,11 @@ impl ProjectEntry {
                 };
                 worker.cancelled.store(true, Ordering::SeqCst);
                 self.live = false;
+                self.run_live = false;
+                self.thread_live = false;
                 self.attention_count = 0;
+                self.run_attention = 0;
+                self.thread_attention = 0;
                 self.sidebar_threads.clear();
                 self.sidebar_runs.clear();
                 self.attention_items.clear();
@@ -3424,23 +3473,35 @@ impl SaioApp {
         {
             let root = entry.root.clone();
             let tab = entry.tab;
-            let live = entry.live;
-            let attention = entry.attention_count;
+            let run_live = entry.run_live;
+            let run_attention = entry.run_attention;
+            let thread_live = entry.thread_live;
+            let thread_attention = entry.thread_attention;
 
             rail = rail.child(divider());
-            for (item_tab, icon, key, show_live) in [
-                (Tab::Threads, theme::icon::PLUS, "nav.new_thread", false),
-                (Tab::Tasks, theme::icon::CHECK_CIRCLE, "nav.tasks", false),
-                (Tab::Runs, theme::icon::PLAY, "runs.title", true),
+            for (item_tab, icon, key, item_live, item_attention) in [
+                (
+                    Tab::Threads,
+                    theme::icon::PLUS,
+                    "nav.new_thread",
+                    thread_live,
+                    thread_attention,
+                ),
+                (Tab::Tasks, theme::icon::CHECK_CIRCLE, "nav.tasks", false, 0),
+                (
+                    Tab::Runs,
+                    theme::icon::PLAY,
+                    "runs.title",
+                    run_live,
+                    run_attention,
+                ),
             ] {
                 let selected = !in_inbox && tab == item_tab;
                 let mut tip = locale.text(key).to_owned();
-                if show_live {
-                    if attention > 0 {
-                        tip = format!("{tip}: {}", locale.text("runs.status.awaiting_approval"));
-                    } else if live {
-                        tip = format!("{tip}: {}", locale.text("runs.status.running"));
-                    }
+                if item_attention > 0 {
+                    tip = format!("{tip}: {}", locale.text("runs.status.awaiting_approval"));
+                } else if item_live {
+                    tip = format!("{tip}: {}", locale.text("runs.status.running"));
                 }
                 let root = root.clone();
                 let id = SharedString::from(format!("rail-{item_tab:?}"));
@@ -3462,9 +3523,9 @@ impl SaioApp {
                     }));
 
                 rail = rail.child(div().relative().child(btn).when(
-                    show_live && (attention > 0 || live),
+                    item_attention > 0 || item_live,
                     |wrap| {
-                        let tone = if attention > 0 {
+                        let tone = if item_attention > 0 {
                             Tone::Warning
                         } else {
                             Tone::Success
@@ -5529,7 +5590,7 @@ mod tests {
 
         // 1. Send a new thread turn in Project A (pauses at Ask approval) and concurrently
         //    start a running turn in Project B.
-        let thread_a = visual_cx.update(|window, cx| {
+        visual_cx.update(|window, cx| {
             app.update(cx, |app, cx| {
                 app.projects[0]
                     .screens
@@ -5543,16 +5604,16 @@ mod tests {
                     .screens
                     .threads
                     .set_prompt_for_test("Update lib.rs safely");
-                ui::threads::send_new_thread(app, &root_a, Some(window), cx).unwrap()
+                assert!(ui::threads::send_new_thread(app, &root_a, Some(window), cx));
             })
         });
-        let thread_b = visual_cx.update(|window, cx| {
+        visual_cx.update(|window, cx| {
             app.update(cx, |app, cx| {
                 app.projects[1]
                     .screens
                     .threads
                     .set_prompt_for_test("Analyze project B");
-                ui::threads::send_new_thread(app, &root_b, Some(window), cx).unwrap()
+                assert!(ui::threads::send_new_thread(app, &root_b, Some(window), cx));
             })
         });
 
@@ -5564,14 +5625,58 @@ mod tests {
                 let a_wait = app.projects[0]
                     .sidebar_threads
                     .iter()
-                    .any(|t| t.id == thread_a && t.status == ThreadStatus::AwaitingApproval);
+                    .any(|t| t.status == ThreadStatus::AwaitingApproval);
                 let b_run = app.projects[1]
                     .sidebar_threads
                     .iter()
-                    .any(|t| t.id == thread_b && t.status == ThreadStatus::Running);
+                    .any(|t| t.status == ThreadStatus::Running);
                 a_wait && b_run
             },
         );
+        let thread_a = app.read_with(visual_cx, |app, _| {
+            app.projects[0].sidebar_threads[0].id.clone()
+        });
+        let thread_b = app.read_with(visual_cx, |app, _| {
+            app.projects[1].sidebar_threads[0].id.clone()
+        });
+
+        // Verify per-kind liveness: active threads do NOT mark `run_live`, so workflow launch
+        // remains enabled, and reply drafts stay isolated per thread.
+        visual_cx.update(|_, cx| {
+            app.update(cx, |app, _| {
+                assert!(app.projects[0].thread_live);
+                assert!(!app.projects[0].run_live);
+                assert_eq!(app.projects[0].thread_attention, 1);
+                assert_eq!(app.projects[0].run_attention, 0);
+                assert!(app.projects[1].thread_live);
+                assert!(!app.projects[1].run_live);
+                assert_eq!(
+                    app.projects[0].screens.threads.shown_thread_id(),
+                    Some(thread_a.as_str())
+                );
+                assert_eq!(
+                    app.projects[1].screens.threads.shown_thread_id(),
+                    Some(thread_b.as_str())
+                );
+                app.projects[0]
+                    .screens
+                    .threads
+                    .set_reply_draft_for_test("draft for A");
+                app.projects[0]
+                    .screens
+                    .threads
+                    .select_thread("other-thread".into());
+                assert_eq!(app.projects[0].screens.threads.current_reply_draft(), "");
+                app.projects[0]
+                    .screens
+                    .threads
+                    .select_thread(thread_a.clone());
+                assert_eq!(
+                    app.projects[0].screens.threads.current_reply_draft(),
+                    "draft for A"
+                );
+            });
+        });
 
         // 2. Fleet summary and Inbox surface the pending thread approval and both active projects.
         visual_cx.update(|_, cx| {

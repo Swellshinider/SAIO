@@ -70,9 +70,12 @@ copied. The copy has its own ID and folder and changes independently of its sour
   existing task and workflow), alongside shortcuts to recent conversations, recent runs and open
   tasks. Opening a thread shows an editable title, centered 780px sanitized plain-text stream
   (operator messages, streaming agent messages, collapsible reasoning, tool calls, file diffs,
-  one-time inline approvals, errors, turn usage and budget-limit extension), anchored bottom
-  composer with Send/Stop, and a collapsible right-hand Inspector. Real native client sessions
-  stay fail-closed (`session_unsupported`) until verified under ADR-0015.
+  one-time inline approvals with policy denial reasons, errors, turn usage and budget-limit
+  extension), anchored bottom composer with Send/Stop, and a collapsible right-hand Inspector.
+  In Phase 1, `Worktree` records the preferred execution location and enforces workspace
+  confinement against the project directory, while dedicated Git worktree provisioning and live
+  native client adapters (`claude` / `codex`) arrive in later phases (`RealBackend` stays
+  fail-closed with `session_unsupported` pending ADR-0015 verification).
 - **Tasks.** A board with Open, In progress, Blocked and Done. Create and edit tasks in a
   slide-in detail/edit drawer with a title, description, acceptance criteria, priority and
   labels. Drag a card to another column with native GPUI drag-and-drop, or open the drawer and
@@ -150,29 +153,23 @@ Artifacts, external task sources, and provider sign-in and quota checks.
 
 ## Planned harness
 
-The following requirements apply as the harness is delivered. The launch and workspace
-sections above describe the current app.
+Phase 1 delivered the multi-project Threads & Chat workspace, sidebar recent threads with status
+badges, close confirmation for active turns, multi-turn stream items, inline one-time approvals,
+budget progress bars and limit extension, and the `InteractiveSession` backend trait. The
+following requirements remain for the next harness phases:
 
-- **Projects.** The multi-project sidebar will add recent threads with status badges
-  and New Thread above Tasks, Runs and Settings. Close confirmation will also cover active turns.
-- **Threads.** Choose a profile, optionally override its model and use its default
-  permission mode or choose another between turns. The editable title starts from the
-  first message. Display operator and agent messages, reasoning summaries, tool calls
-  and their bounded output, file changes, approvals, errors, turn usage and run cards.
-  Disable Send while a turn runs. Stop interrupts the turn and keeps the thread usable.
-  Archive hides the thread after confirmation and removes its owned worktree while keeping
-  the branch. See [ADR-0015](../adr/0015-interactive-sessions.md) for live permissions and
-  session continuation.
-- **Changes.** Use an isolated worktree by default. Local requires an explicit choice
-  and warns that changes affect the project folder. Show changed files and unified diff
-  against the recorded base in a worktree or HEAD in Local. Worktree actions include
-  commit with an editable message, merge into the local base branch with conflict feedback,
-  separately approved push and PR, and discard with confirmation.
-- **Tasks and runs.** Start Thread from an existing task with the title, description and
-  criteria ready to edit before sending. Choose a workflow from the thread composer or
-  the task menu. The thread uses its linked task or creates one from its title and first
-  message. Its run card links to Runs and shows live status, approvals and agent questions.
-  Display turn and thread usage and offer Extend Limit when the thread hits its budget.
+- **Native client adapters (Phase 2).** Wire verified `claude` and `codex` interactive session
+  protocols behind `Backend::open_session` after manual CLI verification per
+  [ADR-0015](../adr/0015-interactive-sessions.md).
+- **Changes & dedicated worktrees (Phase 3).** Provision an isolated Git worktree per Worktree
+  thread and clean it up on archive while keeping its branch. Show changed files and unified diff
+  against the recorded base in a worktree or HEAD in Local. Worktree actions include commit with
+  an editable message, merge into the local base branch with conflict feedback, separately
+  approved push and PR, and discard with confirmation.
+- **Tasks and inline runs (Phase 4).** Start Thread from an existing task with the title,
+  description and criteria ready to edit before sending. Choose a workflow from the thread
+  composer or the task menu so the thread uses its linked task (or creates one) and embeds a live
+  run card synced with Runs for status, approvals and agent questions.
 
 ### Harness acceptance
 

@@ -59,6 +59,12 @@ pub enum ScriptedTurn {
         detail: Option<String>,
         usage: Option<ThreadUsage>,
     },
+    /// Emits partial stream + running tool + pending approval, then drops the session abruptly.
+    CrashMidTurn {
+        delta: String,
+        request_id: String,
+        action: ThreadApprovalAction,
+    },
 }
 
 /// Shared control plane for fake interactive sessions on `Scripted`.
@@ -227,6 +233,33 @@ impl InteractiveSession for FakeInteractiveSession {
                     code,
                     detail,
                     usage,
+                });
+                self.active_turn = None;
+            }
+            ScriptedTurn::CrashMidTurn {
+                delta,
+                request_id,
+                action,
+            } => {
+                let _ = self.events.send(SessionEvent::TextDelta {
+                    turn: turn.turn,
+                    text: delta,
+                });
+                let _ = self.events.send(SessionEvent::ToolStarted {
+                    turn: turn.turn,
+                    call_id: "call-crash".into(),
+                    name: "Bash".into(),
+                    summary: "cargo test".into(),
+                    input: "cargo test".into(),
+                });
+                let _ = self.events.send(SessionEvent::ApprovalRequested {
+                    turn: turn.turn,
+                    request_id,
+                    action,
+                    description: "Pending when session dies".into(),
+                });
+                let _ = self.events.send(SessionEvent::SessionClosed {
+                    reason: Some("session_closed"),
                 });
                 self.active_turn = None;
             }
