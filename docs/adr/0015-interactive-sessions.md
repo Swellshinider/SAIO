@@ -1,7 +1,7 @@
 # 0015. Native interactive sessions and live permissions
 
-- Status: Accepted, pending client verification
-- Date: 2026-11-30
+- Status: Accepted
+- Date: 2026-11-30, adapters verified 2026-12-07
 
 ## Context
 
@@ -87,6 +87,64 @@ the controls. Record sanitized request and response shapes, exit outcomes, versi
 observed usage and any unsupported combinations. The [recovery probe](../development.md#verify-session-recovery-by-hand)
 has separate requirements for resume after process exit.
 
+## Verified client protocols
+
+Measured on Windows x64 on 2026-12-07 with Claude Code 2.1.332 (`claude-haiku-4-5`) and
+codex-cli 0.172.0 (`gpt-5.6-luna`), using the operator's own sign-in. Each client ran three short
+turns on one process in a scratch Git repository: one write approved, one command denied, Stop
+during the second turn, then a third turn. `RealBackend` opens sessions only for the verified
+builds, matched by major and minor version (`SESSION_VERIFIED` in `src/run/backend.rs`). Any
+other build is refused with `session_unverified` before a worktree is made.
+
+**Claude Code** (`src/run/session_claude.rs`)
+
+- Arguments: `-p --input-format stream-json --output-format stream-json --verbose
+  --include-partial-messages --permission-prompt-tool stdio --restricted --setting-sources=
+  --strict-mcp-config --disable-slash-commands --no-session-persistence`. The model, the tool
+  list and a settings file under `.saio/sessions/<thread>/` are added.
+- The settings file allows only the read tools, keeps the profile's deny rules and sets
+  `ask: ["Bash"]`. Writes, commands and web access therefore arrive as `can_use_tool` control
+  requests, and SAIO's effect gate decides them in every mode, Auto included.
+- Without `--restricted`, and with the parent's environment, a `Write` to the client's own
+  scratch folder outside the workspace ran without a prompt. With `--restricted` and the
+  runner's environment allowlist, the same `Write` arrived as a request.
+- A read-only `Bash` command (`echo`) was still accepted by the client's own rules without a
+  request. Such commands run in Ask mode without a prompt: a known gap. `ask: ["Bash"]` is set
+  against it, but is not verified.
+- An `initialize` control request is answered before any turn.
+- `system/init` comes at the start of every turn. It is checked for no MCP servers and no tool
+  outside the plan, otherwise the session closes with `client_mismatch`.
+- An `interrupt` control request ends the turn with a `result` of subtype
+  `error_during_execution`, and the next turn runs normally.
+- `total_cost_usd` is cumulative for the process. The per-turn cost is the sum of
+  `model_usage_since_last_result[*].costUSD`, and `usage` is per turn.
+
+**Codex** (`src/run/session_codex.rs`)
+
+- Starts as `app-server` with every `CODEX_OFF` feature disabled. Then: `initialize`, then
+  `initialized`, then `thread/start` with the workdir, the model, the sandbox (`read-only` or
+  `workspace-write`), `approvalPolicy: "untrusted"` and `ephemeral: true`.
+- With `untrusted`, every command and every file change was sent as an approval request, even
+  `git branch`. SAIO's gate decides each one.
+- Because of that, denied commands and denied paths do not refuse a Codex session the way they
+  refuse a workflow run: the gate applies them. The exception is Auto with denied paths, where a
+  command that reads one would run unasked. That case is refused with
+  `permission_not_enforceable`.
+- A file-change request names only its item. The matching `item/started` arrives first and
+  carries the paths and diff.
+- Commands arrive wrapped in the client's shell (`pwsh.exe -Command '…'` on Windows). Only that
+  exact form is unwrapped for the gate; any other wrapper is denied as `shell_wrapper_denied`.
+- `turn/interrupt` ends the turn as `interrupted`, and the next `turn/start` works.
+- `thread/tokenUsage/updated` carries a cumulative `total` and a `last` that can repeat, so
+  usage is counted from the change in `total`. Codex reports no cost.
+- `app-server` has no equivalent of `codex exec --ignore-user-config`, and `-c` overrides do
+  not remove the operator's MCP servers or `~/.codex/AGENTS.md`. The operator accepted that
+  sessions load their own Codex configuration, which is a known gap.
+
+Both clients exit when stdin closes. The adapters still stop the whole process tree on shutdown.
+Codex on Windows is an npm `.cmd` shim, so only plain arguments are passed, and every message
+goes over stdin.
+
 ## Worktrees and operator Git jobs
 
 The thread worktree and Changes implementation uses the runner's `Vcs` boundary. A Worktree
@@ -108,5 +166,5 @@ See the [security rules](../security.md#git-and-gh).
 The wire format alone cannot certify a permission mode. The UI disables unsupported
 provider, version, platform, workspace and policy combinations with a reason. The
 [ADR-0013](0013-native-session-recovery.md) resume allowlist remains empty pending its own
-verification. An expired session still leaves the conversation available in the project.
+verification, so every session is opened with `resumable: false`. An expired session still leaves the conversation available in the project.
 The workflow engine keeps its existing scheduling, approvals and budgeting.

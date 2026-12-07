@@ -383,7 +383,7 @@ redact secrets. Record base commits and detect drift before integrating agent
 changes. Preserve deterministic test results and reject malformed
 machine-readable artifacts at the workflow boundary.
 
-## Interactive sessions (Phase 1 foundation + ADR-0015 gate)
+## Interactive sessions
 
 Each open project runs a `ThreadSupervisor` (`src/run/thread.rs`) under the project's
 exclusive `.saio/lock`, shutting down live sessions and withdrawing pending approvals before
@@ -414,7 +414,29 @@ agent wrote to a file Git does not ignore, takes `.gitattributes` filters such a
 turns a nested repository into a link without its contents, and then deletes files Git ignores
 along with the folder. The branch stays.
 
-[ADR-0015](adr/0015-interactive-sessions.md) governs enabling real native stdio adapters behind
-`Backend::open_session`. Until client verification is completed, `RealBackend::open_session`
-fails closed with `session_unsupported` and starts no interactive client process or network
-listener.
+`RealBackend::open_session` starts the native adapters of
+[ADR-0015](adr/0015-interactive-sessions.md#verified-client-protocols) only for client builds
+verified by hand (`session_unverified` otherwise). The client is found and started the way the
+runner starts it: the PATH lookup, plain arguments for a `.cmd` shim, the environment allowlist,
+and a process-tree kill on shutdown, close or crash. Every message goes over stdin. SAIO opens
+no network listener and no MCP server.
+
+- Claude Code runs with `--restricted`, no setting sources but SAIO's file, no MCP servers and
+  the host permission protocol. Its settings file allows only the read tools, so every write,
+  command and web request reaches the effect gate as a `can_use_tool` request.
+- Codex runs `app-server` with the runner's disabled features, a `read-only` or
+  `workspace-write` sandbox and `approvalPolicy: "untrusted"`, so every command and file change
+  reaches the gate as an approval request. The gate applies the denied commands, and the
+  denied paths to writes. A command that reads a denied path could only be caught by a person,
+  so a Codex thread is refused in Auto when the policy denies paths. A multi-file patch is one
+  request, so it is always asked, even in Auto.
+- A reply never grants a session-wide or persistent permission.
+
+Known gaps:
+
+- Claude Code runs a read-only shell command it recognizes, such as `echo`, without asking, in
+  every mode.
+- Codex sessions load the operator's own Codex configuration (MCP servers and `AGENTS.md`),
+  because `app-server` cannot ignore it.
+- Claude Code reports usage when the turn ends, so a budget is checked after the turn rather
+  than during it.

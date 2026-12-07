@@ -167,5 +167,11 @@
   "error.empty_message": "Write a message before sending.",
   "error.session_unsupported": "Interactive native client sessions are not enabled for this client yet pending protocol verification (ADR-0015).",
   "error.approval_stale": "That approval request is no longer active.",
-  "error.policy_denied": "That action is blocked by the agent profile or project tool policy."
+  "error.policy_denied": "That action is blocked by the agent profile or project tool policy.",
+  "error.session_unverified": "This version of the client has not been verified for conversations. Install a verified version (see the decision record on interactive sessions) or use a workflow.",
+  "error.session_closed": "The client session ended unexpectedly. Send the message again to start a new session.",
+  "error.client_missing": "The client was not found on the PATH. Install it and check the provider again.",
+  "error.client_unsafe": "An argument or the path of the client could not be passed safely, so the client was not started.",
+  "error.client_mismatch": "The client did not start with the tools and controls SAIO asked for, so the session was closed.",
+  "error.turn_failed": "The client reported that the turn failed."
 }

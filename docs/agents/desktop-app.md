@@ -99,9 +99,9 @@ copied. The copy has its own ID and folder and changes independently of its sour
   the thread stays unarchived
   with the worktree in place. An agent that changes its worktree's branch or `.git` file makes
   every later message and the archive fail with `worktree_failed`; the operator saves what they
-  need from the folder, deletes it and tries again, and the branch is kept. Live native client adapters
-  (`claude` / `codex`) arrive in a later phase (`RealBackend` stays fail-closed with
-  `session_unsupported` pending ADR-0015 verification, and a thread then makes no worktree).
+  need from the folder, deletes it and tries again, and the branch is kept. Threads run on the
+  native `claude` and `codex` clients. A client build that has not been verified is refused with
+  `session_unverified`, and the thread then makes no worktree.
 - **Tasks.** A board with Open, In progress, Blocked and Done. Create and edit tasks in a
   slide-in detail/edit drawer with a title, description, acceptance criteria, priority and
   labels. Drag a card to another column with native GPUI drag-and-drop, or open the drawer and
@@ -188,17 +188,17 @@ badges, close confirmation for active turns, multi-turn stream items, inline one
 budget progress bars and limit extension, and the `InteractiveSession` backend trait.
 Phase 3 delivered dedicated thread worktrees with cleanup on archive, the Inspector's Changes
 tab and Worktree Git actions described under [Threads & Chat](#workspace).
+Phase 2 delivered the native client adapters: verified Claude Code and Codex sessions open
+behind `Backend::open_session` (`src/run/session_claude.rs`, `src/run/session_codex.rs`), so
+threads, the Changes tab and the Git actions run on the real clients. See
+[ADR-0015](../adr/0015-interactive-sessions.md#verified-client-protocols) for the verified
+builds and the known gaps.
 
 ## Planned harness
 
 The following requirements remain:
 
-- **Native client adapters (Phase 2), the next implementation step.** Wire verified `claude` and
-  `codex` interactive session protocols behind `Backend::open_session` after manual CLI
-  verification per [ADR-0015](../adr/0015-interactive-sessions.md). Until it lands the real
-  backend refuses every thread with `session_unsupported`, so the Changes tab and the Git actions
-  are covered by automated tests only and cannot be reached in the running app.
-- **Tasks and inline runs (Phase 4).** Start Thread from an existing task with the title,
+- **Tasks and inline runs (Phase 4), the next implementation step.** Start Thread from an existing task with the title,
   description and criteria ready to edit before sending. Choose a workflow from the thread
   composer or the task menu so the thread uses its linked task (or creates one) and embeds a live
   run card synced with Runs for status, approvals and agent questions.

@@ -245,15 +245,114 @@ pub fn run(spec: &Spec, mut on_chunk: impl FnMut(&[u8]) + Send + 'static) -> Ran
     Ran { end, drained }
 }
 
+/// The command for `program`: no inherited environment, no console window, and on Unix its own
+/// process group, so the whole tree can be stopped.
+fn command(program: &Path, args: &[OsString], dir: &Path, env: &[(OsString, OsString)]) -> Command {
+    let mut process = Command::new(program);
+    process
+        .args(args)
+        .current_dir(dir)
+        .env_clear()
+        .envs(env.iter().map(|(k, v)| (k, v)));
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        process.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        process.process_group(0);
+    }
+    process
+}
+
+/// A program that keeps running: its input stays open for more, and its output and errors
+/// come back on their own pipes. Dropping it stops the program and everything it started.
+pub struct Live {
+    child: std::process::Child,
+    stopped: bool,
+}
+
+pub struct LivePipes {
+    pub stdin: std::process::ChildStdin,
+    pub stdout: std::process::ChildStdout,
+    pub stderr: std::process::ChildStderr,
+}
+
+/// Starts a long-lived program (an interactive client session, ADR-0015).
+pub fn spawn_live(
+    program: &Path,
+    args: &[OsString],
+    dir: &Path,
+    env: &[(OsString, OsString)],
+) -> std::io::Result<(Live, LivePipes)> {
+    let mut tries = 0;
+    let mut child = loop {
+        let mut process = command(program, args, dir, env);
+        process
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        match process.spawn() {
+            Ok(child) => break child,
+            Err(e) if tries < 20 && transient(&e) => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Err(e) => return Err(e),
+        }
+    };
+    let pipes = match (child.stdin.take(), child.stdout.take(), child.stderr.take()) {
+        (Some(stdin), Some(stdout), Some(stderr)) => LivePipes {
+            stdin,
+            stdout,
+            stderr,
+        },
+        _ => {
+            stop_tree(&mut child);
+            return Err(std::io::Error::other("pipes"));
+        }
+    };
+    Ok((
+        Live {
+            child,
+            stopped: false,
+        },
+        pipes,
+    ))
+}
+
+impl Live {
+    /// The exit code once it has ended: `Some(None)` for an exit without one.
+    pub fn try_wait(&mut self) -> Option<Option<i32>> {
+        match self.child.try_wait() {
+            Ok(Some(status)) => Some(status.code()),
+            Ok(None) => None,
+            Err(_) => Some(None),
+        }
+    }
+
+    /// Stops the program and its tree. Safe to call again, and after it has ended.
+    pub fn kill(&mut self) {
+        if !self.stopped {
+            self.stopped = true;
+            stop_tree(&mut self.child);
+            let _ = self.child.wait();
+        }
+    }
+}
+
+impl Drop for Live {
+    fn drop(&mut self) {
+        self.kill();
+    }
+}
+
 /// Starts the program, with the read end of the pipe its output goes into.
 fn start(spec: &Spec) -> std::io::Result<(std::process::Child, std::io::PipeReader)> {
     let (reader, writer) = std::io::pipe()?;
-    let mut process = Command::new(spec.program);
-    process
-        .args(spec.args)
-        .current_dir(spec.dir)
-        .env_clear()
-        .envs(spec.env.iter().map(|(k, v)| (k, v)));
+    let mut process = command(spec.program, spec.args, spec.dir, spec.env);
     process.stdin(if spec.input.is_some() {
         Stdio::piped()
     } else {
@@ -266,17 +365,6 @@ fn start(spec: &Spec) -> std::io::Result<(std::process::Child, std::io::PipeRead
         drop(writer);
         Stdio::null()
     });
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        process.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
-    #[cfg(unix)]
-    {
-        // Its own process group, so the whole tree can be stopped.
-        use std::os::unix::process::CommandExt;
-        process.process_group(0);
-    }
     let child = process.spawn()?;
     // Our copies of the write end go with the command, or the reader never sees the end.
     drop(process);
