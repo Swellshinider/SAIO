@@ -200,7 +200,8 @@ settings files for `Ask` and `Auto`, so `ClaudeSession` reuses its live process 
 switches involving `ReadOnly` (and all Codex mode switches) start a fresh session process.
 The first turn of every new interactive session process includes a bounded, sanitized and
 redacted `Session context` preamble with the profile identity, role, preset and custom
-instructions, active permission mode and effective capabilities. It warns against disabled
+instructions, active permission mode and effective capabilities (including any assigned custom
+commands allowed by the effect gate in `Ask`/`Auto`). It warns against disabled
 writing and shell execution and explains that chat cannot override permissions. Live session
 reuse sends only the clean operator message, including across Claude Code `Ask` ↔ `Auto` switches.
 Whenever a new session process opens on an existing thread (after an idle timeout, restart,

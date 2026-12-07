@@ -403,7 +403,8 @@ plain text.
 
 The first turn of every new interactive session process includes the sanitized, redacted
 profile identity, role, preset and custom instructions (each instruction field bounded to 4,000
-characters), plus its active mode and effective permission/capability boundaries. The preamble
+characters), plus its active mode and effective permission/capability boundaries (listing only
+enabled, policy-permitted assigned custom commands in `Ask`/`Auto`, as operator text). The preamble
 explicitly forbids effects in Read-only mode, warns about disabled writing and shell execution,
 and states that operator chat cannot override permissions. This is model guidance; the runtime
 and client controls still enforce permissions. SQLite stores only the clean operator message,

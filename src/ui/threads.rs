@@ -237,12 +237,24 @@ impl State {
     /// Targeted refresh when a workflow run changes so inline `RunCard`s stay in sync with Runs.
     /// Keeps the last rendered `cached_runs` in place until `ensure_data` swaps in the fresh
     /// snapshot, avoiding blank frames between `Notice::Changed` and the next draw.
-    pub fn on_run_changed(&mut self, run_id: &str) {
+    /// Preserves any open cancel confirmation across ordinary runtime ticks; `reconcile_cancel_confirm`
+    /// clears it once the run is no longer cancellable.
+    pub fn on_run_changed(&mut self, _run_id: &str) {
         self.stale = true;
         self.cached_active_run = None;
         self.cached_tasks = None;
         self.cached_flows = None;
-        if self.confirm_cancel_run.as_deref() == Some(run_id) {
+    }
+
+    /// Drops an open inline cancel confirmation once the target run is no longer cancellable
+    /// (or is no longer part of the currently displayed thread).
+    pub(crate) fn reconcile_cancel_confirm(&mut self) {
+        if let Some(confirm_id) = self.confirm_cancel_run.as_deref()
+            && !self
+                .cached_runs
+                .get(confirm_id)
+                .is_some_and(|(run, _)| runs::can_cancel(run))
+        {
             self.confirm_cancel_run = None;
         }
     }
@@ -620,11 +632,13 @@ pub(crate) fn ensure_data(app: &mut SaioApp, index: usize) {
             state.cached_thread = Some((thread, items, skipped));
             state.cached_runs = runs_map;
             state.cached_active_run = active_run;
+            state.reconcile_cancel_confirm();
         } else {
             state.selected = None;
             state.cached_thread = None;
             state.cached_runs.clear();
             state.cached_active_run = None;
+            state.reconcile_cancel_confirm();
         }
     }
     state.stale = false;
@@ -4284,5 +4298,115 @@ mod tests {
         // Clicking a default-collapsed done tool expands it.
         toggle_tool_call_fold(&mut folds, "t-ok", ToolItemState::Done);
         assert!(tool_call_expanded(&folds, "t-ok", ToolItemState::Done));
+    }
+
+    #[test]
+    fn prune_run_answers_preserves_other_thread_drafts_and_clears_resolved_ones() {
+        let q = |run: &str, node: &str, id: u32| {
+            (
+                run.to_owned(),
+                node.to_owned(),
+                crate::run::QuestionTarget {
+                    instance: 0,
+                    round: 1,
+                    question: id,
+                },
+            )
+        };
+        let a_active = q("run-a", "build", 1);
+        let a_resolved = q("run-a", "build", 2);
+        let b_other_thread = q("run-b", "plan", 1);
+
+        let mut answers = HashMap::from([
+            (a_active.clone(), "keep draft A".into()),
+            (a_resolved.clone(), "stale resolved A".into()),
+            (b_other_thread.clone(), "draft in thread B".into()),
+        ]);
+
+        // Inspecting thread A prunes only resolved questions on run-a; thread B's draft survives.
+        let inspected_a = std::collections::HashSet::from(["run-a".to_owned()]);
+        run_card::prune_run_answers(&mut answers, &inspected_a, std::slice::from_ref(&a_active));
+        assert_eq!(
+            answers.get(&a_active).map(String::as_str),
+            Some("keep draft A")
+        );
+        assert!(!answers.contains_key(&a_resolved));
+        assert_eq!(
+            answers.get(&b_other_thread).map(String::as_str),
+            Some("draft in thread B")
+        );
+
+        // Switching to a thread with no runs preserves all existing drafts.
+        let inspected_empty = std::collections::HashSet::new();
+        run_card::prune_run_answers(&mut answers, &inspected_empty, &[]);
+        assert_eq!(
+            answers.get(&a_active).map(String::as_str),
+            Some("keep draft A")
+        );
+        assert_eq!(
+            answers.get(&b_other_thread).map(String::as_str),
+            Some("draft in thread B")
+        );
+    }
+
+    #[test]
+    fn cancel_confirm_survives_run_changed_ticks_until_uncancellable() {
+        let store = crate::store::tests::memory();
+        crate::defaults::seed(&store).unwrap();
+        let flow = store.flows().unwrap().into_iter().next().unwrap();
+        let task = store
+            .create_task(TaskInput {
+                title: "Test".into(),
+                description: String::new(),
+                acceptance_criteria: vec![],
+                priority: Priority::Medium,
+                labels: vec![],
+            })
+            .unwrap();
+        let make_run = |status: RunStatus| Run {
+            id: "run-1".into(),
+            task: task.clone(),
+            flow: flow.clone(),
+            profiles: vec![],
+            budget: Budget::default(),
+            tool_policy: ToolPolicy::default(),
+            status,
+            base_commit: String::new(),
+            branch: String::new(),
+            nodes: vec![],
+            rework_loops: vec![],
+            rework_notes: vec![],
+            totals: RunTotals::default(),
+            budget_noticed: false,
+            budget_approval: None,
+            cause: None,
+            created_at: "2026-12-07T00:00:00Z".into(),
+            updated_at: "2026-12-07T00:00:00Z".into(),
+            finished_at: None,
+        };
+
+        let mut state = State::default();
+        state
+            .cached_runs
+            .insert("run-1".into(), (make_run(RunStatus::Running), vec![]));
+        state.confirm_cancel_run = Some("run-1".into());
+
+        // Periodic Engine::tick Notice::Changed updates must not dismiss the confirmation.
+        state.on_run_changed("run-1");
+        assert_eq!(state.confirm_cancel_run.as_deref(), Some("run-1"));
+        state.reconcile_cancel_confirm();
+        assert_eq!(state.confirm_cancel_run.as_deref(), Some("run-1"));
+
+        // Once the run is no longer cancellable, reconcile clears the confirmation.
+        state
+            .cached_runs
+            .insert("run-1".into(), (make_run(RunStatus::Succeeded), vec![]));
+        state.reconcile_cancel_confirm();
+        assert_eq!(state.confirm_cancel_run, None);
+
+        // If the confirmed run disappears from the thread, reconcile clears it too.
+        state.confirm_cancel_run = Some("run-missing".into());
+        state.reconcile_cancel_confirm();
+        assert_eq!(state.confirm_cancel_run, None);
     }
 }

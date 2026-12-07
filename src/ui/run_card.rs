@@ -4,7 +4,7 @@
 //! the same `Runner`, so status, approvals and agent questions stay in sync across both views.
 //! All untrusted agent/report/question text is rendered strictly as sanitized plain text.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -62,6 +62,16 @@ fn dispatch_command(
     cx.notify();
 }
 
+/// Prunes answered/resolved question drafts only for runs inspected in the current thread,
+/// preserving drafts belonging to runs in other threads across navigation.
+pub(crate) fn prune_run_answers(
+    answers: &mut HashMap<AnswerKey, String>,
+    inspected_runs: &HashSet<String>,
+    active_questions: &[AnswerKey],
+) {
+    answers.retain(|k, _| !inspected_runs.contains(&k.0) || active_questions.contains(k));
+}
+
 /// Keeps GPUI `TextareaState` entities synced with pending agent questions across all
 /// embedded `RunCard`s in the currently open thread.
 pub(crate) fn sync_question_inputs(
@@ -71,6 +81,13 @@ pub(crate) fn sync_question_inputs(
     cx: &mut Context<SaioApp>,
 ) {
     let root = app.projects[index].root.clone();
+    let inspected_runs: HashSet<String> = app.projects[index]
+        .screens
+        .threads
+        .cached_runs
+        .keys()
+        .cloned()
+        .collect();
     let active_questions: Vec<AnswerKey> = app.projects[index]
         .screens
         .threads
@@ -107,9 +124,7 @@ pub(crate) fn sync_question_inputs(
 
     {
         let threads = &mut app.projects[index].screens.threads;
-        threads
-            .run_answers
-            .retain(|k, _| active_questions.contains(k));
+        prune_run_answers(&mut threads.run_answers, &inspected_runs, &active_questions);
         threads
             .run_answer_inputs
             .retain(|k, _| active_questions.contains(k));
