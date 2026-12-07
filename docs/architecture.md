@@ -194,7 +194,14 @@ open streaming items and withdraws pending approvals. `RealBackend::open_session
 Claude Code or Codex adapter for client builds verified per
 [ADR-0015](adr/0015-interactive-sessions.md#verified-client-protocols). Both adapters speak one
 JSON value per line over `session_wire.rs`, and they turn the client's permission requests into
-`ApprovalRequested` events for the supervisor's gate. Supervisor and UI tests use scripted
+`ApprovalRequested` events for the supervisor's gate. Claude Code starts with identical tool and
+settings files for `Ask` and `Auto`, so `ClaudeSession` reuses its live process across `Ask` ↔
+`Auto` switches while `ThreadSupervisor` enforces the new mode on every `can_use_tool` request;
+switches involving `ReadOnly` (and all Codex mode switches) start a fresh session process.
+Whenever a new session process opens on an existing thread (after an idle timeout, restart,
+profile/policy/model change, or mode restart), the supervisor carries a bounded, redacted,
+nonce-delimited excerpt of recent prior messages into the turn prompt while persisting only the
+operator's clean message in SQLite. Supervisor and UI tests use scripted
 sessions in `src/run/fake.rs`. The adapters are tested with inline protocol lines, and through
 `RealBackend` with the fake client process in `src/run/backend_tests.rs`.
 

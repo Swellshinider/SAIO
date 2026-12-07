@@ -76,9 +76,13 @@ pub struct ScriptedSessions {
     pub turns: Mutex<VecDeque<ScriptedTurn>>,
     /// Observed approval replies sent by the supervisor.
     pub replies: Mutex<Vec<ApprovalReply>>,
+    /// Observed turns sent to `InteractiveSession::send_turn`, in order.
+    pub received_turns: Mutex<Vec<SessionTurn>>,
     /// Count of opened and shut-down sessions.
     pub opened: AtomicUsize,
     pub shut_down: AtomicUsize,
+    /// When set, `FakeInteractiveSession::supports_mode_switch` allows `Ask` ↔ `Auto` reuse.
+    pub supports_ask_auto_switch: AtomicBool,
     /// When set, `Hold` turns finish as soon as cleared.
     pub hold_turn: AtomicBool,
     /// The folder of each session opened, in order.
@@ -104,6 +108,11 @@ struct FakeInteractiveSession {
 
 impl InteractiveSession for FakeInteractiveSession {
     fn send_turn(&mut self, turn: SessionTurn) -> Result<(), Failure> {
+        self.control
+            .received_turns
+            .lock()
+            .unwrap()
+            .push(turn.clone());
         self.active_turn = Some(turn.turn);
         let script = self
             .control
@@ -322,6 +331,15 @@ impl InteractiveSession for FakeInteractiveSession {
             let _ = tx.send(());
         }
         self.control.shut_down.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn supports_mode_switch(&self, from: PermissionMode, to: PermissionMode) -> bool {
+        self.control.supports_ask_auto_switch.load(Ordering::SeqCst)
+            && matches!(
+                (from, to),
+                (PermissionMode::Ask, PermissionMode::Auto)
+                    | (PermissionMode::Auto, PermissionMode::Ask)
+            )
     }
 }
 

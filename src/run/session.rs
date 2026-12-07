@@ -145,6 +145,12 @@ pub trait InteractiveSession: Send {
     fn respond_approval(&mut self, reply: ApprovalReply) -> std::result::Result<(), Failure>;
     fn interrupt(&mut self) -> std::result::Result<(), Failure>;
     fn shutdown(&mut self);
+
+    /// Whether this live session can switch between `from` and `to` permission modes on the
+    /// next turn without restarting its underlying client process.
+    fn supports_mode_switch(&self, _from: PermissionMode, _to: PermissionMode) -> bool {
+        false
+    }
 }
 
 // ---- Policy & permission mode gate -----------------------------------------

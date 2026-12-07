@@ -591,6 +591,20 @@ impl InteractiveSession for ClaudeSession {
         }
         self.wire.kill();
     }
+
+    fn supports_mode_switch(&self, from: PermissionMode, to: PermissionMode) -> bool {
+        claude_supports_mode_switch(from, to)
+    }
+}
+
+/// Claude Code starts with the same tool list and settings file for `Ask` and `Auto`, while
+/// `ThreadSupervisor` enforces `permission_mode` on every `can_use_tool` request. Transitions
+/// involving `ReadOnly` change the allowed tool list and must restart the client process.
+fn claude_supports_mode_switch(from: PermissionMode, to: PermissionMode) -> bool {
+    matches!(
+        (from, to),
+        (PermissionMode::Ask, PermissionMode::Auto) | (PermissionMode::Auto, PermissionMode::Ask)
+    )
 }
 
 impl Drop for ClaudeSession {
@@ -1153,5 +1167,41 @@ mod tests {
         assert_eq!(url_authority("https://docs.rs/x"), "docs.rs");
         assert_eq!(url_authority("http://[::1]:8080?q"), "[::1]:8080");
         assert_eq!(url_authority("docs.rs#a"), "docs.rs");
+    }
+
+    #[test]
+    fn supports_mode_switch_only_allows_ask_and_auto_transitions() {
+        let all = controls(true, true, true, true);
+        assert_eq!(
+            tools(&all, PermissionMode::Ask),
+            tools(&all, PermissionMode::Auto)
+        );
+        assert_ne!(
+            tools(&all, PermissionMode::ReadOnly),
+            tools(&all, PermissionMode::Ask)
+        );
+
+        assert!(claude_supports_mode_switch(
+            PermissionMode::Ask,
+            PermissionMode::Auto
+        ));
+        assert!(claude_supports_mode_switch(
+            PermissionMode::Auto,
+            PermissionMode::Ask
+        ));
+        for (from, to) in [
+            (PermissionMode::ReadOnly, PermissionMode::Ask),
+            (PermissionMode::ReadOnly, PermissionMode::Auto),
+            (PermissionMode::Ask, PermissionMode::ReadOnly),
+            (PermissionMode::Auto, PermissionMode::ReadOnly),
+            (PermissionMode::ReadOnly, PermissionMode::ReadOnly),
+            (PermissionMode::Ask, PermissionMode::Ask),
+            (PermissionMode::Auto, PermissionMode::Auto),
+        ] {
+            assert!(
+                !claude_supports_mode_switch(from, to),
+                "unexpected mode switch allowed: {from:?} -> {to:?}"
+            );
+        }
     }
 }

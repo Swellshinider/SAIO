@@ -65,6 +65,7 @@ pub struct State {
     /// Cached store snapshots (reloaded on `stale`, never queried per frame).
     stale: bool,
     cached_agents: Option<Vec<AgentProfile>>,
+    cached_policy: Option<ToolPolicy>,
     cached_providers: Option<Vec<Provider>>,
     cached_tasks: Option<Vec<Task>>,
     cached_flows: Option<(Vec<WorkflowDefinition>, usize)>,
@@ -115,6 +116,7 @@ impl Default for State {
             folds: HashMap::new(),
             stale: true,
             cached_agents: None,
+            cached_policy: None,
             cached_providers: None,
             cached_tasks: None,
             cached_flows: None,
@@ -140,6 +142,7 @@ impl State {
     pub fn refresh(&mut self) {
         self.stale = true;
         self.cached_agents = None;
+        self.cached_policy = None;
         self.cached_providers = None;
         self.cached_tasks = None;
         self.cached_flows = None;
@@ -196,6 +199,8 @@ impl State {
             self.run_answer_inputs.clear();
         }
         self.cached_thread = None;
+        self.cached_agents = None;
+        self.cached_policy = None;
         self.cached_runs.clear();
         self.stale = true;
     }
@@ -451,16 +456,100 @@ pub(crate) fn format_task_prompt(task: &Task, locale: Locale) -> String {
     parts.join("\n\n")
 }
 
+/// Formats a profile's active capabilities (Read, Write, Shell, Network, and enabled custom
+/// tools) as a concise localized summary for the Thread Inspector.
+pub(crate) fn format_profile_capabilities(
+    profile: &AgentProfile,
+    policy: Option<&ToolPolicy>,
+    locale: Locale,
+) -> String {
+    let p = &profile.permissions;
+    let mut parts: Vec<String> = Vec::new();
+    if p.filesystem.read {
+        parts.push(locale.text("agents.read").to_owned());
+    }
+    if p.filesystem.write {
+        parts.push(locale.text("agents.write").to_owned());
+    }
+    if p.shell_execute {
+        parts.push(locale.text("agents.shell").to_owned());
+    }
+    if p.network != NetworkMode::Disabled {
+        parts.push(locale.text("agents.network").to_owned());
+    }
+    let tool_count = match policy {
+        Some(pol) => assigned(p, pol).count(),
+        None => p.tools.len(),
+    };
+    if tool_count > 0 {
+        parts.push(locale.format(
+            "threads.capabilities.tools",
+            &[("count", &tool_count.to_string())],
+        ));
+    }
+    if parts.is_empty() {
+        locale.text("common.none").to_owned()
+    } else {
+        parts.join(" · ")
+    }
+}
+
+/// Whether the Chat launcher composer should show the subtle hint explaining that shell
+/// commands are disabled on the selected agent profile.
+pub(crate) fn should_show_shell_disabled_hint(
+    profile: Option<&AgentProfile>,
+    effective_mode: PermissionMode,
+) -> bool {
+    profile
+        .is_some_and(|p| effective_mode != PermissionMode::ReadOnly && !p.permissions.shell_execute)
+}
+
+/// Default disclosure state for a `ToolCall` row when the operator has not explicitly toggled it.
+pub(crate) fn tool_call_default_expanded(state: ToolItemState) -> bool {
+    state == ToolItemState::Failed
+}
+
+/// Current disclosure state for a `ToolCall` row, honoring an explicit fold toggle or falling
+/// back to `tool_call_default_expanded`.
+pub(crate) fn tool_call_expanded(
+    folds: &HashMap<String, bool>,
+    item_id: &str,
+    state: ToolItemState,
+) -> bool {
+    folds
+        .get(item_id)
+        .copied()
+        .unwrap_or_else(|| tool_call_default_expanded(state))
+}
+
+/// Toggles a `ToolCall` row's disclosure state from its current value (or default if unseen).
+pub(crate) fn toggle_tool_call_fold(
+    folds: &mut HashMap<String, bool>,
+    item_id: &str,
+    state: ToolItemState,
+) {
+    let default = tool_call_default_expanded(state);
+    let entry = folds.entry(item_id.to_owned()).or_insert(default);
+    *entry = !*entry;
+}
+
 pub(crate) fn ensure_data(app: &mut SaioApp, index: usize) {
     let state = &app.projects[index].screens.threads;
     let needs_agents = state.cached_agents.is_none();
+    let needs_policy = state.cached_policy.is_none();
     let needs_providers = state.cached_providers.is_none();
     let needs_tasks = state.cached_tasks.is_none();
     let needs_flows = state.cached_flows.is_none();
     let selected = state.selected.clone();
     let needs_thread = selected.is_some() && (state.stale || state.cached_thread.is_none());
 
-    if !needs_agents && !needs_providers && !needs_tasks && !needs_flows && !needs_thread {
+    if !needs_agents
+        && !needs_policy
+        && !needs_providers
+        && !needs_tasks
+        && !needs_flows
+        && !needs_thread
+    {
         return;
     }
 
@@ -469,6 +558,7 @@ pub(crate) fn ensure_data(app: &mut SaioApp, index: usize) {
             return;
         };
         let agents = needs_agents.then(|| ws.store.agents().unwrap_or_default());
+        let policy = needs_policy.then(|| ws.store.tool_policy().unwrap_or_default());
         let providers = needs_providers.then(|| ws.store.providers().unwrap_or_default());
         let tasks = needs_tasks.then(|| ws.store.tasks().unwrap_or_default());
         let flows = needs_flows.then(|| {
@@ -501,24 +591,27 @@ pub(crate) fn ensure_data(app: &mut SaioApp, index: usize) {
         } else {
             None
         };
-        (agents, providers, tasks, flows, thread)
+        (agents, policy, providers, tasks, flows, thread)
     };
 
     let state = &mut app.projects[index].screens.threads;
     if let Some(agents) = fetched.0 {
         state.cached_agents = Some(agents);
     }
-    if let Some(providers) = fetched.1 {
+    if let Some(policy) = fetched.1 {
+        state.cached_policy = Some(policy);
+    }
+    if let Some(providers) = fetched.2 {
         state.cached_providers = Some(providers);
     }
-    if let Some(tasks) = fetched.2 {
+    if let Some(tasks) = fetched.3 {
         state.cached_tasks = Some(tasks);
     }
-    if let Some(flows) = fetched.3 {
+    if let Some(flows) = fetched.4 {
         state.cached_flows = Some(flows);
     }
     if needs_thread {
-        if let Some((thread, items, skipped, runs_map, active_run)) = fetched.4 {
+        if let Some((thread, items, skipped, runs_map, active_run)) = fetched.5 {
             let count = items.len();
             if thread.status.is_active() && count > state.last_item_count {
                 state.scroll.scroll_to_bottom();
@@ -1944,47 +2037,80 @@ fn render_chat_launcher_composer(
         .as_ref()
         .map(|(e, _)| e.clone());
 
-    theme::composer_card(cx)
-        .overflow_hidden()
-        .when_some(linked_banner, |card, banner| card.child(banner))
-        .child(
-            div()
-                .w_full()
-                .px(px(14.0))
-                .pt(px(12.0))
-                .pb(px(4.0))
-                .when_some(prompt_input, |el, input| {
-                    el.child(
-                        Textarea::new(&input)
-                            .appearance(false)
-                            .bordered(false)
-                            .h(px(96.0)),
-                    )
-                }),
-        )
-        .child(
+    let shell_disabled_hint = should_show_shell_disabled_hint(picked.as_ref(), effective_mode)
+        .then(|| {
             h_flex()
                 .w_full()
-                .px(px(12.0))
-                .py(px(10.0))
-                .border_t_1()
-                .border_color(s.border)
-                .items_center()
-                .justify_between()
-                .gap(px(8.0))
+                .px(px(4.0))
+                .items_start()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .pt(px(2.0))
+                        .flex_shrink_0()
+                        .child(Icon::new(theme::icon::INFO).xsmall().text_color(s.muted)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_xs()
+                        .text_color(s.muted)
+                        .child(
+                            locale
+                                .text("threads.composer.shell_disabled_hint")
+                                .to_owned(),
+                        ),
+                )
+        });
+
+    v_flex()
+        .w_full()
+        .gap(px(8.0))
+        .child(
+            theme::composer_card(cx)
+                .overflow_hidden()
+                .when_some(linked_banner, |card, banner| card.child(banner))
+                .child(
+                    div()
+                        .w_full()
+                        .px(px(14.0))
+                        .pt(px(12.0))
+                        .pb(px(4.0))
+                        .when_some(prompt_input, |el, input| {
+                            el.child(
+                                Textarea::new(&input)
+                                    .appearance(false)
+                                    .bordered(false)
+                                    .h(px(96.0)),
+                            )
+                        }),
+                )
                 .child(
                     h_flex()
+                        .w_full()
+                        .px(px(12.0))
+                        .py(px(10.0))
+                        .border_t_1()
+                        .border_color(s.border)
                         .items_center()
-                        .flex_wrap()
-                        .gap(px(4.0))
-                        .min_w_0()
-                        .child(agent_selector)
-                        .child(model_selector)
-                        .child(perm_selector)
-                        .child(loc_selector),
-                )
-                .child(send_button),
+                        .justify_between()
+                        .gap(px(8.0))
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .flex_wrap()
+                                .gap(px(4.0))
+                                .min_w_0()
+                                .child(agent_selector)
+                                .child(model_selector)
+                                .child(perm_selector)
+                                .child(loc_selector),
+                        )
+                        .child(send_button),
+                ),
         )
+        .when_some(shell_disabled_hint, |col, hint| col.child(hint))
         .into_any_element()
 }
 
@@ -2842,6 +2968,12 @@ fn render_thread_item(
         } => {
             let r_fold = root.clone();
             let k = fold_key.clone();
+            let tool_state = *state;
+            let expanded = tool_call_expanded(
+                &app.projects[index].screens.threads.folds,
+                &fold_key,
+                tool_state,
+            );
             let tone = match state {
                 ToolItemState::Running => Tone::Info,
                 ToolItemState::Done => Tone::Success,
@@ -2869,13 +3001,11 @@ fn render_thread_item(
                         .hover(|st| st.bg(s.hover))
                         .on_click(cx.listener(move |app, _, _, cx| {
                             if let Some(i) = app.entry_index(&r_fold) {
-                                let entry = app.projects[i]
-                                    .screens
-                                    .threads
-                                    .folds
-                                    .entry(k.clone())
-                                    .or_insert(false);
-                                *entry = !*entry;
+                                toggle_tool_call_fold(
+                                    &mut app.projects[i].screens.threads.folds,
+                                    &k,
+                                    tool_state,
+                                );
                                 cx.notify();
                             }
                         }))
@@ -3636,6 +3766,16 @@ fn render_thread_inspector(
     let body = if changes_open {
         changes::render(app, index, thread, items, window, cx)
     } else {
+        let profile = app.projects[index]
+            .screens
+            .threads
+            .cached_agents
+            .as_deref()
+            .unwrap_or(&[])
+            .iter()
+            .find(|a| a.id == thread.profile_id)
+            .cloned();
+        let policy = app.projects[index].screens.threads.cached_policy.clone();
         let linked_task = thread.task_id.as_deref().and_then(|tid| {
             app.projects[index]
                 .screens
@@ -3649,6 +3789,8 @@ fn render_thread_inspector(
         });
         render_thread_overview(
             thread,
+            profile.as_ref(),
+            policy.as_ref(),
             linked_task.as_ref(),
             &app.projects[index].root,
             locale,
@@ -3673,6 +3815,8 @@ fn render_thread_inspector(
 
 fn render_thread_overview(
     thread: &Thread,
+    profile: Option<&AgentProfile>,
+    policy: Option<&ToolPolicy>,
     linked_task: Option<&Task>,
     root: &Path,
     locale: Locale,
@@ -3758,6 +3902,14 @@ fn render_thread_overview(
                     )),
                     cx,
                 ))
+                .when_some(profile, |col, prof| {
+                    let capabilities = format_profile_capabilities(prof, policy, locale);
+                    col.child(meta_row(
+                        locale.text("threads.inspector.capabilities"),
+                        &capabilities,
+                        cx,
+                    ))
+                })
                 .child(meta_row(
                     locale.text("threads.inspector.location"),
                     locale.text(&format!("threads.location.{}", thread.location.key())),
@@ -4025,5 +4177,112 @@ mod tests {
             format_task_prompt(&minimal, Locale::English),
             "Ship Phase 4"
         );
+    }
+
+    #[test]
+    fn format_profile_capabilities_lists_active_permissions_and_enabled_tools() {
+        let mut perms = AgentPermissions::read_only();
+        perms.filesystem.write = true;
+        let profile = AgentProfile {
+            id: "ag-1".into(),
+            name: "Builder".into(),
+            description: String::new(),
+            role: "worker".into(),
+            model_policy: ModelPolicy {
+                provider: "claude-code".into(),
+                model: "sonnet".into(),
+                fallbacks: vec![],
+            },
+            instructions: Instructions {
+                preset: "worker".into(),
+                custom: None,
+            },
+            permissions: perms,
+            limits: AgentLimits::default(),
+            output_schema: String::new(),
+            enabled: true,
+            version: 1,
+            versions: vec![],
+            updated_at: "2026-12-07T00:00:00Z".into(),
+        };
+
+        // Default Builder: Read + Write, no Shell, no Network, no tools.
+        assert_eq!(
+            format_profile_capabilities(&profile, None, Locale::English),
+            "Read · Write"
+        );
+        assert!(should_show_shell_disabled_hint(
+            Some(&profile),
+            PermissionMode::Ask
+        ));
+        assert!(should_show_shell_disabled_hint(
+            Some(&profile),
+            PermissionMode::Auto
+        ));
+        assert!(!should_show_shell_disabled_hint(
+            Some(&profile),
+            PermissionMode::ReadOnly
+        ));
+        assert!(!should_show_shell_disabled_hint(None, PermissionMode::Ask));
+
+        // With Shell, Network, and 1 enabled + 1 disabled custom tool.
+        let mut full = profile.clone();
+        full.permissions.shell_execute = true;
+        full.permissions.network = NetworkMode::Unrestricted;
+        full.permissions.tools = vec!["t-on".into(), "t-off".into()];
+        let policy = ToolPolicy {
+            tools: vec![
+                Tool {
+                    id: "t-on".into(),
+                    name: "Test".into(),
+                    description: String::new(),
+                    command: "cargo test".into(),
+                    enabled: true,
+                },
+                Tool {
+                    id: "t-off".into(),
+                    name: "Lint".into(),
+                    description: String::new(),
+                    command: "cargo clippy".into(),
+                    enabled: false,
+                },
+            ],
+            ..ToolPolicy::default()
+        };
+        assert_eq!(
+            format_profile_capabilities(&full, Some(&policy), Locale::English),
+            "Read · Write · Shell · Network · Tools (1)"
+        );
+        assert!(!should_show_shell_disabled_hint(
+            Some(&full),
+            PermissionMode::Auto
+        ));
+
+        // Empty permissions fall back to localized "None".
+        let mut empty = profile;
+        empty.permissions.filesystem.read = false;
+        empty.permissions.filesystem.write = false;
+        assert_eq!(
+            format_profile_capabilities(&empty, Some(&policy), Locale::English),
+            Locale::English.text("common.none")
+        );
+    }
+
+    #[test]
+    fn failed_tool_call_defaults_expanded_and_toggles_cleanly() {
+        let mut folds = HashMap::new();
+        assert!(!tool_call_expanded(&folds, "t-run", ToolItemState::Running));
+        assert!(!tool_call_expanded(&folds, "t-ok", ToolItemState::Done));
+        assert!(tool_call_expanded(&folds, "t-fail", ToolItemState::Failed));
+
+        // Clicking a default-open failed tool collapses it, and clicking again re-expands it.
+        toggle_tool_call_fold(&mut folds, "t-fail", ToolItemState::Failed);
+        assert!(!tool_call_expanded(&folds, "t-fail", ToolItemState::Failed));
+        toggle_tool_call_fold(&mut folds, "t-fail", ToolItemState::Failed);
+        assert!(tool_call_expanded(&folds, "t-fail", ToolItemState::Failed));
+
+        // Clicking a default-collapsed done tool expands it.
+        toggle_tool_call_fold(&mut folds, "t-ok", ToolItemState::Done);
+        assert!(tool_call_expanded(&folds, "t-ok", ToolItemState::Done));
     }
 }
