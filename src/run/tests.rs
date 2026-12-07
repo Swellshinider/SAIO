@@ -284,6 +284,12 @@ const BASE: &str = "0123456789abcdef0123456789abcdef01234567";
 /// from a script, and touches nothing on disk.
 struct FakeVcs {
     repo: Mutex<std::result::Result<Repo, Failure>>,
+    current_branch_result: Mutex<std::result::Result<Option<String>, Failure>>,
+    changes_result: Mutex<std::result::Result<Changes, Failure>>,
+    file_diff_result: Mutex<std::result::Result<FileDiff, Failure>>,
+    commit_message_result: Mutex<std::result::Result<bool, Failure>>,
+    merge_into_base_result: Mutex<std::result::Result<Merged, Failure>>,
+    git_calls: Mutex<Vec<String>>,
     gh: AtomicBool,
     head: Mutex<String>,
     trees: Mutex<Vec<TreeSpec>>,
@@ -317,6 +323,19 @@ impl Default for FakeVcs {
                 head: BASE.into(),
                 dirty: false,
             })),
+            current_branch_result: Mutex::new(Ok(Some("main".into()))),
+            changes_result: Mutex::new(Ok(Changes {
+                files: Vec::new(),
+                truncated: false,
+            })),
+            file_diff_result: Mutex::new(Ok(FileDiff {
+                path: String::new(),
+                text: String::new(),
+                truncated: false,
+            })),
+            commit_message_result: Mutex::new(Ok(true)),
+            merge_into_base_result: Mutex::new(Ok(Merged::UpToDate)),
+            git_calls: Mutex::default(),
             gh: AtomicBool::new(true),
             head: Mutex::new(BASE.into()),
             trees: Mutex::default(),
@@ -374,6 +393,70 @@ impl Vcs for FakeVcs {
 
     fn head(&self) -> std::result::Result<String, Failure> {
         Ok(self.head.lock().unwrap().clone())
+    }
+
+    fn branch_head(&self, branch: &str) -> std::result::Result<String, Failure> {
+        self.git_calls
+            .lock()
+            .unwrap()
+            .push(format!("branch_head:{branch}"));
+        self.head()
+    }
+
+    fn current_branch(&self) -> std::result::Result<Option<String>, Failure> {
+        self.git_calls.lock().unwrap().push("current_branch".into());
+        self.current_branch_result.lock().unwrap().clone()
+    }
+
+    fn changes(&self, dir: &std::path::Path, base: &str) -> std::result::Result<Changes, Failure> {
+        self.git_calls
+            .lock()
+            .unwrap()
+            .push(format!("changes:{}:{base}", dir.display()));
+        self.changes_result.lock().unwrap().clone()
+    }
+
+    fn file_diff(
+        &self,
+        dir: &std::path::Path,
+        base: &str,
+        path: &str,
+    ) -> std::result::Result<FileDiff, Failure> {
+        self.git_calls
+            .lock()
+            .unwrap()
+            .push(format!("file_diff:{}:{base}:{path}", dir.display()));
+        self.file_diff_result.lock().unwrap().clone()
+    }
+
+    fn commit_message(
+        &self,
+        dir: &std::path::Path,
+        author: &Author,
+        message: &str,
+    ) -> std::result::Result<bool, Failure> {
+        self.git_calls
+            .lock()
+            .unwrap()
+            .push(format!("commit_message:{}", dir.display()));
+        self.commits
+            .lock()
+            .unwrap()
+            .push((dir.to_path_buf(), author.clone(), message.to_owned()));
+        *self.commit_message_result.lock().unwrap()
+    }
+
+    fn merge_into_base(
+        &self,
+        dir: &std::path::Path,
+        branch: &str,
+        base_branch: &str,
+    ) -> std::result::Result<Merged, Failure> {
+        self.git_calls.lock().unwrap().push(format!(
+            "merge_into_base:{}:{branch}:{base_branch}",
+            dir.display()
+        ));
+        self.merge_into_base_result.lock().unwrap().clone()
     }
 
     fn worktree(&self, spec: &TreeSpec) -> std::result::Result<std::path::PathBuf, Failure> {

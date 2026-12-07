@@ -199,9 +199,89 @@ pub struct TreeSpec {
     pub merge: Vec<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChangedFile {
+    pub path: String,
+    pub kind: FileChangeKind,
+    pub additions: u32,
+    pub deletions: u32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Changes {
+    pub files: Vec<ChangedFile>,
+    pub truncated: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileDiff {
+    pub path: String,
+    pub text: String,
+    pub truncated: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(
+    dead_code,
+    reason = "B-supervisor consumes merge results after this foundation."
+)]
+pub enum Merged {
+    Done { head: String },
+    UpToDate,
+}
+
 /// Git and `gh`, for one project. Every call blocks, so the engine only calls
 /// them from worker threads, and `prepare` before it opens its transaction.
 pub trait Vcs: Send + Sync {
+    fn current_branch(&self) -> std::result::Result<Option<String>, Failure> {
+        Err("git_failed")
+    }
+    fn branch_head(&self, _branch: &str) -> std::result::Result<String, Failure> {
+        Err("git_failed")
+    }
+    #[allow(
+        dead_code,
+        reason = "B-supervisor calls this after the foundation lands."
+    )]
+    fn changes(&self, _dir: &Path, _base: &str) -> std::result::Result<Changes, Failure> {
+        Err("git_failed")
+    }
+    #[allow(
+        dead_code,
+        reason = "B-supervisor calls this after the foundation lands."
+    )]
+    fn file_diff(
+        &self,
+        _dir: &Path,
+        _base: &str,
+        _path: &str,
+    ) -> std::result::Result<FileDiff, Failure> {
+        Err("git_failed")
+    }
+    #[allow(
+        dead_code,
+        reason = "B-supervisor calls this after the foundation lands."
+    )]
+    fn commit_message(
+        &self,
+        _dir: &Path,
+        _author: &Author,
+        _message: &str,
+    ) -> std::result::Result<bool, Failure> {
+        Err("commit_failed")
+    }
+    #[allow(
+        dead_code,
+        reason = "B-supervisor calls this after the foundation lands."
+    )]
+    fn merge_into_base(
+        &self,
+        _dir: &Path,
+        _branch: &str,
+        _base_branch: &str,
+    ) -> std::result::Result<Merged, Failure> {
+        Err("git_failed")
+    }
     /// `git_missing`, or `not_a_git_repo` for a folder that is not a repository
     /// with a commit.
     fn inspect(&self) -> std::result::Result<Repo, Failure>;

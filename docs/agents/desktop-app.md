@@ -74,10 +74,29 @@ copied. The copy has its own ID and folder and changes independently of its sour
   extension), anchored bottom composer with Send/Stop, and a collapsible right-hand Inspector.
   A `Worktree` thread works in its own Git worktree, `.saio/worktrees/<thread>/<thread>` on branch
   `saio/<thread>/<thread>`, made from the project's last commit when the thread starts (or on the
-  next message of an older thread). The Inspector shows its branch, base commit and folder, and the
-  composer says that uncommitted changes in the project are not included. Archiving commits what
-  is in the worktree to its branch, removes the folder and keeps the branch; if that commit fails,
-  or the folder is still in use after a few tries (`worktree_busy`), the thread stays unarchived
+  next message of an older thread). The thread also records the project's checked-out branch as
+  `base_branch` when the worktree is first made; older threads and a detached HEAD may have none.
+  The Inspector shows its branch, base commit and folder, and the composer says that uncommitted
+  changes in the project are not included.
+  - **Changes.** The Inspector's Changes tab lists changed files, including untracked files, with
+    their change kind and added/removed line counts (`+`/`-`). Selecting a file loads a plain-text
+    unified diff; **Refresh** reloads the changes. Worktree diffs compare against the recorded base
+    commit, including changes already committed on the thread branch. Local diffs compare the
+    project checkout against `HEAD` and are read-only: no commit, merge, push, PR or discard.
+    Diffs are untrusted text, sanitized, redacted and size-capped, with truncation indicated.
+  - **Git actions.** An idle, unarchived Worktree thread offers **Commit** with an editable
+    multi-line message, **Merge** into its recorded base branch, **Push**, **Open pull request**,
+    and **Discard** with confirmation. Commit and discard act only on its registered worktree.
+    Merge is refused if the base branch is unknown, the project checkout is dirty, is not on that
+    branch, or has a merge or rebase in progress. A conflict aborts the merge and leaves the
+    checkout exactly as it was. Push and Open pull request each require their own one-time
+    approval bound to the thread, branch and current head; a changed head or replay is refused.
+    Both jobs check whether their effect already exists, and push is never forced. They run off
+    the supervisor and UI threads. Git actions are refused on active, archived or Local threads.
+
+  Archiving commits what is in the worktree to its branch, removes the folder and keeps the
+  branch; if that commit fails, or the folder is still in use after a few tries (`worktree_busy`),
+  the thread stays unarchived
   with the worktree in place. An agent that changes its worktree's branch or `.git` file makes
   every later message and the archive fail with `worktree_failed`; the operator saves what they
   need from the folder, deletes it and tries again, and the branch is kept. Live native client adapters
@@ -153,26 +172,32 @@ copied. The copy has its own ID and folder and changes independently of its sour
   closed window comes back as interrupted and can be resumed or cancelled.
 - Every visible string exists in all three catalogs, and the tests check key and
   placeholder parity.
+- The thread Inspector shows changes and diffs with the correct comparison base and enforces
+  the Worktree actions and Local read-only boundary in [Harness acceptance](#harness-acceptance).
+- Closing a project or window asks first while a thread commit, merge, discard, Git request or
+  approved Git job is admitted, as it does for a conversation turn.
 
 ## Not in this slice
 
 Artifacts, external task sources, and provider sign-in and quota checks.
 
-## Planned harness
+## Delivered harness
 
 Phase 1 delivered the multi-project Threads & Chat workspace, sidebar recent threads with status
 badges, close confirmation for active turns, multi-turn stream items, inline one-time approvals,
-budget progress bars and limit extension, and the `InteractiveSession` backend trait. The
-following requirements remain for the next harness phases:
+budget progress bars and limit extension, and the `InteractiveSession` backend trait.
+Phase 3 delivered dedicated thread worktrees with cleanup on archive, the Inspector's Changes
+tab and Worktree Git actions described under [Threads & Chat](#workspace).
 
-- **Native client adapters (Phase 2).** Wire verified `claude` and `codex` interactive session
-  protocols behind `Backend::open_session` after manual CLI verification per
-  [ADR-0015](../adr/0015-interactive-sessions.md).
-- **Changes & dedicated worktrees (Phase 3).** The isolated Git worktree per Worktree thread, with
-  its cleanup on archive, is delivered (see above). Still to do: show changed files and unified diff
-  against the recorded base in a worktree or HEAD in Local. Worktree actions include commit with
-  an editable message, merge into the local base branch with conflict feedback, separately
-  approved push and PR, and discard with confirmation.
+## Planned harness
+
+The following requirements remain:
+
+- **Native client adapters (Phase 2), the next implementation step.** Wire verified `claude` and
+  `codex` interactive session protocols behind `Backend::open_session` after manual CLI
+  verification per [ADR-0015](../adr/0015-interactive-sessions.md). Until it lands the real
+  backend refuses every thread with `session_unsupported`, so the Changes tab and the Git actions
+  are covered by automated tests only and cannot be reached in the running app.
 - **Tasks and inline runs (Phase 4).** Start Thread from an existing task with the title,
   description and criteria ready to edit before sending. Choose a workflow from the thread
   composer or the task menu so the thread uses its linked task (or creates one) and embeds a live
@@ -185,7 +210,19 @@ following requirements remain for the next harness phases:
   marks an active turn as interrupted.
 - Ask requires approval before writing or executing. Policy denials never prompt or run.
   A worktree turn leaves the project checkout untouched until the operator explicitly merges.
+- Changes lists file kinds and `+`/`-` counts, includes untracked files, and loads sanitized,
+  size-capped plain-text unified diffs with a truncation notice. Refresh reloads the list.
+  Worktree comparisons use the recorded base commit; Local comparisons use `HEAD` and offer
+  none of the Git actions.
+- Commit accepts an editable multi-line message, and discard requires confirmation. Both
+  validate the registered worktree. Active or archived threads refuse Git actions.
+- Merge targets the thread's recorded base branch. An unknown base branch, dirty project
+  checkout, another checked-out branch or an ongoing merge/rebase refuses it. A conflict is
+  aborted and leaves the checkout untouched.
+- Push and Open pull request are separate one-time jobs bound to the thread, branch and head.
+  Stale or replayed approvals run neither job. Each checks for an existing effect, push is never
+  forced, and neither job blocks the supervisor or UI thread.
 - The same run appears in the thread and in Runs. Approvals and answers in either view
   update that run and appear in both views.
-- Automated checks use fake clients. All labels, states and errors are present in English,
-  Brazilian Portuguese and Spanish.
+- Automated checks use fake clients, never real `claude`, `codex`, `gh` or the network. All
+  labels, states and errors are present in English, Brazilian Portuguese and Spanish.

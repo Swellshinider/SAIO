@@ -15,11 +15,12 @@ use gpui_kit::component::progress::Progress;
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::tab::{Tab as UiTab, TabBar};
 use gpui_kit::component::{Disableable, Icon, ResizableState, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use super::{error_text, runs};
+use super::{changes, error_text, runs};
 use crate::app::{INSPECTOR_RANGE, Mode, ProjectEntry, SaioApp, SettingsTab, Tab};
 use crate::i18n::Locale;
 use crate::model::{Priority, Task, *};
@@ -36,6 +37,7 @@ pub enum ComposerMode {
 }
 
 pub struct State {
+    pub(crate) changes: changes::State,
     /// `None` renders the centered New Thread launcher; `Some(id)` opens that thread's stream.
     selected: Option<String>,
     composer_mode: ComposerMode,
@@ -79,6 +81,7 @@ pub struct State {
 impl Default for State {
     fn default() -> Self {
         Self {
+            changes: changes::State::default(),
             selected: None,
             composer_mode: ComposerMode::Chat,
             prompt: String::new(),
@@ -122,6 +125,7 @@ impl State {
     }
 
     pub fn open_new(&mut self) {
+        self.changes.clear_view();
         self.selected = None;
         self.composer_mode = ComposerMode::Chat;
         self.editing_title = false;
@@ -140,6 +144,7 @@ impl State {
 
     pub fn select_thread(&mut self, thread_id: String) {
         if self.selected.as_deref() != Some(thread_id.as_str()) {
+            self.changes.clear_view();
             self.selected = Some(thread_id);
             self.editing_title = false;
             self.confirm_archive = false;
@@ -160,6 +165,7 @@ impl State {
     }
 
     pub fn on_thread_archived(&mut self, thread_id: &str) {
+        self.changes.archive(thread_id);
         self.reply_drafts.remove(thread_id);
         if self.selected.as_deref() == Some(thread_id) {
             self.open_new();
@@ -200,11 +206,18 @@ impl State {
             .map_or("", String::as_str)
     }
 
+    pub(crate) fn changes_data(&self) -> Option<(&Thread, &[ThreadItem])> {
+        self.cached_thread
+            .as_ref()
+            .map(|(thread, items, _)| (thread, items.as_slice()))
+    }
+
     pub fn shown_thread_id(&self) -> Option<&str> {
         self.selected.as_deref()
     }
 
     pub fn changed(&mut self, thread_id: &str) {
+        self.changes.changed(thread_id);
         if self.selected.as_deref() == Some(thread_id) {
             self.cached_thread = None;
             self.stale = true;
@@ -222,13 +235,16 @@ impl State {
     }
 
     pub fn invalidate_inputs(&mut self) {
+        self.changes.invalidate_input();
         self.prompt_input = None;
         self.reply_input = None;
         self.title_input = None;
     }
 
     pub fn dismiss_overlay(&mut self) -> bool {
-        if self.editing_title {
+        if self.changes.dismiss_overlay() {
+            true
+        } else if self.editing_title {
             self.editing_title = false;
             self.title_input = None;
             true
@@ -238,6 +254,13 @@ impl State {
         } else {
             false
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_thread_for_test(&mut self, thread: Thread, items: Vec<ThreadItem>) {
+        self.selected = Some(thread.id.clone());
+        self.cached_thread = Some((thread, items, 0));
+        self.stale = false;
     }
 
     #[cfg(test)]
@@ -1878,9 +1901,6 @@ fn render_thread_view(
     cx: &mut Context<SaioApp>,
 ) -> AnyElement {
     let s = theme::surfaces(cx);
-    let locale = app.locale;
-    let root = app.projects[index].root.clone();
-
     let Some((thread, items, skipped)) = app.projects[index].screens.threads.cached_thread.clone()
     else {
         return render_new_thread_launcher(app, index, _window, cx);
@@ -1897,7 +1917,7 @@ fn render_thread_view(
             .split
             .clone()
             .expect("split initialized");
-        let inspector = render_thread_inspector(&thread, &root, locale, cx);
+        let inspector = render_thread_inspector(app, index, &thread, &items, _window, cx);
         let initial_width = app.inspector_width;
         let app_handle = cx.entity().clone();
         h_resizable("threads-inspector-split")
@@ -2799,6 +2819,9 @@ fn render_thread_item(
                 .into_any_element()
         }
 
+        ThreadItemKind::GitJob { .. } => {
+            changes::render_job(app, index, thread, item, "stream", cx)
+        }
         ThreadItemKind::RunCard { run_id } => {
             let r_open = root.clone();
             let rid = run_id.clone();
@@ -3123,6 +3146,52 @@ fn render_reply_dock(
 // ---- Collapsible Thread Inspector ------------------------------------------
 
 fn render_thread_inspector(
+    app: &mut SaioApp,
+    index: usize,
+    thread: &Thread,
+    items: &[ThreadItem],
+    window: &mut Window,
+    cx: &mut Context<SaioApp>,
+) -> AnyElement {
+    let s = theme::surfaces(cx);
+    let locale = app.locale;
+    let root = app.projects[index].root.clone();
+    let changes_open = app.projects[index].screens.threads.changes.open;
+    let tab_bar = TabBar::new("thread-inspector-tabs")
+        .underline()
+        .xsmall()
+        .selected_index(usize::from(changes_open))
+        .children([
+            UiTab::new().label(locale.text("threads.changes.overview").to_owned()),
+            UiTab::new().label(locale.text("threads.changes.title").to_owned()),
+        ])
+        .on_click(cx.listener(move |app, selected: &usize, _, cx| {
+            if let Some(index) = app.entry_index(&root) {
+                changes::select_tab(app, index, *selected == 1, cx);
+            }
+        }));
+    let body = if changes_open {
+        changes::render(app, index, thread, items, window, cx)
+    } else {
+        render_thread_overview(thread, &app.projects[index].root, locale, cx)
+    };
+    v_flex()
+        .size_full()
+        .min_w_0()
+        .bg(s.sidebar)
+        .child(
+            div()
+                .w_full()
+                .h(px(40.0))
+                .flex_shrink_0()
+                .px(px(12.0))
+                .child(tab_bar),
+        )
+        .child(div().flex_1().min_h_0().w_full().child(body))
+        .into_any_element()
+}
+
+fn render_thread_overview(
     thread: &Thread,
     root: &Path,
     locale: Locale,

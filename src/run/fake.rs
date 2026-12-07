@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 
 use super::session::{ApprovalReply, InteractiveSession, SessionEvent, SessionOpen, SessionTurn};
 use super::{
-    AgentFailure, AgentJob, AgentResult, Author, Backend, Failure, Notice, Repo, Runner, TestJob,
-    TestResult, TreeSpec, Vcs,
+    AgentFailure, AgentJob, AgentResult, Author, Backend, Changes, Failure, FileDiff, Merged,
+    Notice, Repo, Runner, TestJob, TestResult, TreeSpec, Vcs,
 };
 use crate::model::*;
 use crate::project::{self, Workspace, tests::Scratch};
@@ -344,6 +344,22 @@ pub struct ScriptedGit {
     /// `inspect` was called.
     pub entered: AtomicBool,
     pub repo: Mutex<Result<Repo, Failure>>,
+    pub current_branch_result: Mutex<Result<Option<String>, Failure>>,
+    pub branch_head_result: Mutex<Result<String, Failure>>,
+    pub changes_result: Mutex<Result<Changes, Failure>>,
+    pub file_diff_result: Mutex<Result<FileDiff, Failure>>,
+    pub commit_message_result: Mutex<Result<bool, Failure>>,
+    pub merge_into_base_result: Mutex<Result<Merged, Failure>>,
+    pub git_calls: Mutex<Vec<String>>,
+    pub commit_messages: Mutex<Vec<(Author, String)>>,
+    pub remote_result: Mutex<Result<bool, Failure>>,
+    pub push_result: Mutex<Result<(), Failure>>,
+    pub pr_exists_result: Mutex<Result<bool, Failure>>,
+    pub pr_result: Mutex<Result<(), Failure>>,
+    pub discard_result: Mutex<Result<(), Failure>>,
+    pub pull_requests: Mutex<Vec<(String, String, String)>>,
+    pub hold_remote: AtomicBool,
+    pub panic_remote: AtomicBool,
     /// `remove_worktrees` waits while this is set, as Git does when it is busy.
     pub hold_remove: AtomicBool,
     /// `inspect` panics while this is set.
@@ -404,6 +420,29 @@ impl Default for ScriptedGit {
                 head: BASE.into(),
                 dirty: false,
             })),
+            current_branch_result: Mutex::new(Ok(Some("main".into()))),
+            branch_head_result: Mutex::new(Ok(BASE.into())),
+            changes_result: Mutex::new(Ok(Changes {
+                files: Vec::new(),
+                truncated: false,
+            })),
+            file_diff_result: Mutex::new(Ok(FileDiff {
+                path: String::new(),
+                text: String::new(),
+                truncated: false,
+            })),
+            commit_message_result: Mutex::new(Ok(true)),
+            merge_into_base_result: Mutex::new(Ok(Merged::UpToDate)),
+            git_calls: Mutex::default(),
+            commit_messages: Mutex::default(),
+            remote_result: Mutex::new(Ok(false)),
+            push_result: Mutex::new(Ok(())),
+            pr_exists_result: Mutex::new(Ok(false)),
+            pr_result: Mutex::new(Ok(())),
+            discard_result: Mutex::new(Ok(())),
+            pull_requests: Mutex::default(),
+            hold_remote: AtomicBool::new(false),
+            panic_remote: AtomicBool::new(false),
         }
     }
 }
@@ -415,6 +454,13 @@ impl Scripted {
 }
 
 impl Vcs for ScriptedGit {
+    fn branch_head(&self, branch: &str) -> Result<String, Failure> {
+        self.git_calls
+            .lock()
+            .unwrap()
+            .push(format!("branch_head:{branch}"));
+        self.branch_head_result.lock().unwrap().clone()
+    }
     fn inspect(&self) -> Result<Repo, Failure> {
         self.entered.store(true, Ordering::SeqCst);
         assert!(!self.panic_inspect.load(Ordering::SeqCst), "scripted panic");
@@ -432,6 +478,52 @@ impl Vcs for ScriptedGit {
 
     fn head(&self) -> Result<String, Failure> {
         Ok(BASE.into())
+    }
+
+    fn current_branch(&self) -> Result<Option<String>, Failure> {
+        self.git_calls.lock().unwrap().push("current_branch".into());
+        self.current_branch_result.lock().unwrap().clone()
+    }
+
+    fn changes(&self, dir: &Path, base: &str) -> Result<Changes, Failure> {
+        self.git_calls
+            .lock()
+            .unwrap()
+            .push(format!("changes:{}:{base}", dir.display()));
+        self.changes_result.lock().unwrap().clone()
+    }
+
+    fn file_diff(&self, dir: &Path, base: &str, path: &str) -> Result<FileDiff, Failure> {
+        self.git_calls
+            .lock()
+            .unwrap()
+            .push(format!("file_diff:{}:{base}:{path}", dir.display()));
+        self.file_diff_result.lock().unwrap().clone()
+    }
+
+    fn commit_message(&self, dir: &Path, author: &Author, message: &str) -> Result<bool, Failure> {
+        self.commit_messages
+            .lock()
+            .unwrap()
+            .push((author.clone(), message.to_owned()));
+        self.git_calls
+            .lock()
+            .unwrap()
+            .push(format!("commit_message:{}", dir.display()));
+        *self.commit_message_result.lock().unwrap()
+    }
+
+    fn merge_into_base(
+        &self,
+        dir: &Path,
+        branch: &str,
+        base_branch: &str,
+    ) -> Result<Merged, Failure> {
+        self.git_calls.lock().unwrap().push(format!(
+            "merge_into_base:{}:{branch}:{base_branch}",
+            dir.display()
+        ));
+        self.merge_into_base_result.lock().unwrap().clone()
     }
 
     fn worktree(&self, spec: &TreeSpec) -> Result<PathBuf, Failure> {
@@ -473,24 +565,56 @@ impl Vcs for ScriptedGit {
         Ok(())
     }
 
-    fn discard(&self, _: &Path) -> Result<(), Failure> {
-        Ok(())
+    fn discard(&self, dir: &Path) -> Result<(), Failure> {
+        self.git_calls
+            .lock()
+            .unwrap()
+            .push(format!("discard:{}", dir.display()));
+        *self.discard_result.lock().unwrap()
     }
 
-    fn remote_has(&self, _: &str) -> Result<bool, Failure> {
-        Ok(false)
+    fn remote_has(&self, branch: &str) -> Result<bool, Failure> {
+        self.git_calls
+            .lock()
+            .unwrap()
+            .push(format!("remote_has:{branch}"));
+        let until = Instant::now() + Duration::from_secs(30);
+        while self.hold_remote.load(Ordering::SeqCst) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(
+            !self.panic_remote.load(Ordering::SeqCst),
+            "scripted remote panic"
+        );
+        *self.remote_result.lock().unwrap()
     }
 
-    fn push(&self, _: &str) -> Result<(), Failure> {
-        Ok(())
+    fn push(&self, branch: &str) -> Result<(), Failure> {
+        self.git_calls
+            .lock()
+            .unwrap()
+            .push(format!("push:{branch}"));
+        *self.push_result.lock().unwrap()
     }
 
-    fn pull_request_exists(&self, _: &str) -> Result<bool, Failure> {
-        Ok(false)
+    fn pull_request_exists(&self, branch: &str) -> Result<bool, Failure> {
+        self.git_calls
+            .lock()
+            .unwrap()
+            .push(format!("pull_request_exists:{branch}"));
+        *self.pr_exists_result.lock().unwrap()
     }
 
-    fn open_pull_request(&self, _: &str, _: &str, _: &str) -> Result<(), Failure> {
-        Ok(())
+    fn open_pull_request(&self, branch: &str, title: &str, body: &str) -> Result<(), Failure> {
+        self.git_calls
+            .lock()
+            .unwrap()
+            .push(format!("open_pull_request:{branch}"));
+        self.pull_requests
+            .lock()
+            .unwrap()
+            .push((branch.into(), title.into(), body.into()));
+        *self.pr_result.lock().unwrap()
     }
 
     fn remove_worktrees(&self, run_id: &str, _: &dyn Fn() -> bool) -> bool {
@@ -662,6 +786,91 @@ pub fn wait(what: &str, mut done: impl FnMut() -> bool) {
 mod tests {
     use super::*;
     use crate::error::Error;
+
+    #[test]
+    fn thread_records_only_a_safe_base_branch_when_its_tree_is_first_made() {
+        use crate::run::thread::{ThreadCommand, ThreadSupervisor};
+
+        for branch in [Some("feature/base"), None, Some("-unsafe")] {
+            let seed = seeded("thread-base-branch", one_agent);
+            let fake = Scripted::shared();
+            *fake.git.current_branch_result.lock().unwrap() = Ok(branch.map(str::to_owned));
+            let thread = seed
+                .ws
+                .store
+                .create_thread(ThreadCreate {
+                    profile_id: seed.profile.clone(),
+                    title: None,
+                    model_override: None,
+                    permission_mode: Some(PermissionMode::ReadOnly),
+                    location: ExecutionLocation::Worktree,
+                    task_id: None,
+                })
+                .unwrap();
+            let supervisor =
+                ThreadSupervisor::spawn(&project::db_path(&seed.dir.0), &seed.dir.0, fake.clone())
+                    .unwrap();
+            for turn in 1..=2 {
+                supervisor.send(ThreadCommand::SendMessage {
+                    thread_id: thread.id.clone(),
+                    text: "Hello".into(),
+                });
+                wait("thread turn settles", || {
+                    let saved = seed.ws.store.thread(&thread.id).unwrap();
+                    saved.active_turn == turn && saved.status == ThreadStatus::Idle
+                });
+                assert_eq!(
+                    seed.ws
+                        .store
+                        .thread(&thread.id)
+                        .unwrap()
+                        .base_branch
+                        .as_deref(),
+                    branch.filter(|b| crate::run::git::is_safe_branch(b))
+                );
+                *fake.git.current_branch_result.lock().unwrap() = Ok(Some("another".into()));
+            }
+            assert_eq!(
+                fake.git.git_calls.lock().unwrap().as_slice(),
+                &["current_branch"]
+            );
+        }
+    }
+
+    #[test]
+    fn thread_git_actions_use_scripted_results_and_record_calls() {
+        let git = ScriptedGit::default();
+        let dir = Path::new("fake");
+        let author = Author {
+            name: "SAIO".into(),
+            email: "saio@saio.invalid".into(),
+        };
+        *git.current_branch_result.lock().unwrap() = Ok(None);
+        *git.changes_result.lock().unwrap() = Err("git_failed");
+        *git.file_diff_result.lock().unwrap() = Err("worktree_failed");
+        *git.commit_message_result.lock().unwrap() = Ok(false);
+        *git.merge_into_base_result.lock().unwrap() = Err("merge_base_dirty");
+
+        assert_eq!(git.current_branch(), Ok(None));
+        assert_eq!(git.changes(dir, BASE), Err("git_failed"));
+        assert_eq!(git.file_diff(dir, BASE, "a.txt"), Err("worktree_failed"));
+        assert_eq!(git.commit_message(dir, &author, "Title\n\nBody"), Ok(false));
+        assert_eq!(
+            git.merge_into_base(dir, "saio/th/th", "main"),
+            Err("merge_base_dirty")
+        );
+        assert_eq!(
+            git.git_calls.lock().unwrap().as_slice(),
+            &[
+                "current_branch".to_owned(),
+                format!("changes:fake:{BASE}"),
+                format!("file_diff:fake:{BASE}:a.txt"),
+                "commit_message:fake".into(),
+                "merge_into_base:fake:saio/th/th:main".into(),
+            ]
+        );
+        assert!(git.calls().is_empty());
+    }
 
     #[test]
     fn a_start_does_not_wait_for_git_and_a_second_one_is_refused() {

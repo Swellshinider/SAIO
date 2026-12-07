@@ -17,7 +17,9 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use super::process::{self, End, Spec, normal};
-use super::{Author, Failure, Repo, TreeSpec, Vcs};
+use super::session::{default_redactor, sanitize_line, sanitize_multiline};
+use super::{Author, ChangedFile, Changes, Failure, FileDiff, Merged, Repo, TreeSpec, Vcs};
+use crate::model::FileChangeKind;
 
 /// The one remote SAIO pushes to.
 const REMOTE: &str = "origin";
@@ -32,16 +34,20 @@ const PROTOCOLS: &str = "file:https:http:ssh";
 
 /// Commands that can reach what the repository's own configuration defines:
 /// a filter, a merge driver, a credential helper.
-const CHECKED: [&str; 9] = [
+const CHECKED: [&str; 13] = [
     "credential",
     "worktree",
     "add",
     "status",
     "merge",
+    "merge-tree",
     "reset",
     "commit",
     "ls-remote",
     "push",
+    "diff",
+    "diff-index",
+    "ls-files",
 ];
 
 const LOCAL_TIMEOUT: Duration = Duration::from_secs(300);
@@ -198,6 +204,12 @@ struct Done {
 impl Done {
     fn success(&self) -> bool {
         self.code == Some(0)
+    }
+
+    fn nul_fields(&self) -> impl Iterator<Item = &str> {
+        self.stdout
+            .split_inclusive('\0')
+            .filter_map(|field| field.strip_suffix('\0'))
     }
 }
 
@@ -906,6 +918,101 @@ impl Git {
             Err(Why::Spawn)
         }
     }
+
+    /// Reads may target the project checkout or an owned, revalidated worktree.
+    fn changes_tree(&self, dir: &Path, base: &str) -> Result<Option<Tree>, Failure> {
+        if normal(dir) == self.root_key {
+            if base != "HEAD" {
+                return Err("git_failed");
+            }
+            self.inspect()?;
+            Ok(None)
+        } else if is_commit_id(base) {
+            self.tree(dir).map(Some)
+        } else {
+            Err("git_failed")
+        }
+    }
+
+    fn read_git(&self, dir: &Path, tree: Option<&Tree>, args: &[&str]) -> Result<Done, Failure> {
+        self.try_git(
+            dir,
+            args,
+            Opts {
+                tree,
+                ..Opts::default()
+            },
+        )
+        .map_err(Why::code)
+    }
+
+    fn untracked(&self, dir: &Path, tree: Option<&Tree>) -> Result<Done, Failure> {
+        let done = self.read_git(
+            dir,
+            tree,
+            &["ls-files", "--others", "--exclude-standard", "-z"],
+        )?;
+        if !done.success() {
+            return Err("git_failed");
+        }
+        Ok(done)
+    }
+
+    fn checked_file(&self, dir: &Path, path: &str) -> Result<(), Failure> {
+        if path.is_empty() || path.contains(['\\', ':']) {
+            return Err("unsafe_path");
+        }
+        let mut at = dir.to_path_buf();
+        let parts: Vec<_> = Path::new(path).components().collect();
+        for (i, part) in parts.iter().enumerate() {
+            let Component::Normal(name) = part else {
+                return Err("unsafe_path");
+            };
+            if name.eq_ignore_ascii_case(".git") || name.eq_ignore_ascii_case(".saio") {
+                return Err("unsafe_path");
+            }
+            at.push(name);
+            // The final symlink is diffed as a link; never traverse a directory link.
+            if i + 1 < parts.len() && fs::symlink_metadata(&at).is_ok_and(|m| is_link(&m)) {
+                return Err("unsafe_path");
+            }
+        }
+        if fs::symlink_metadata(&at).is_ok_and(|m| m.is_dir()) {
+            return Err("unsafe_path");
+        }
+        Ok(())
+    }
+
+    fn new_file_diff(
+        &self,
+        dir: &Path,
+        tree: Option<&Tree>,
+        path: &str,
+        stat: bool,
+    ) -> Result<Done, Failure> {
+        self.checked_file(dir, path)?;
+        let format = if stat { "--numstat" } else { "--patch" };
+        let done = self.read_git(
+            dir,
+            tree,
+            &[
+                "diff",
+                "--no-index",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-color",
+                format,
+                "-z",
+                "--",
+                "/dev/null",
+                path,
+            ],
+        )?;
+        if !matches!(done.code, Some(0 | 1)) {
+            return Err("git_failed");
+        }
+        Ok(done)
+    }
 }
 
 /// The settings and variables every `git` starts with.
@@ -962,6 +1069,8 @@ fn repo_pairs(keys: &[String], driver: &str) -> Vec<(String, String)> {
             }
         } else if k.starts_with("merge.") && k.ends_with(".driver") {
             driver
+        } else if k.starts_with("branch.") && k.ends_with(".mergeoptions") {
+            ""
         } else {
             continue;
         };
@@ -1005,6 +1114,378 @@ fn pr_create_args(branch: &str, title: &str) -> Vec<String> {
 }
 
 impl Vcs for Git {
+    fn branch_head(&self, branch: &str) -> Result<String, Failure> {
+        if !is_safe_branch(branch) {
+            return Err("git_failed");
+        }
+        let reference = format!("refs/heads/{branch}");
+        let done = self.read_git(&self.root, None, &["rev-parse", "--verify", &reference])?;
+        let head = done.stdout.trim();
+        if done.success() && !done.truncated && is_commit_id(head) {
+            Ok(head.to_owned())
+        } else {
+            Err("git_failed")
+        }
+    }
+
+    fn current_branch(&self) -> Result<Option<String>, Failure> {
+        let done = self.read_git(&self.root, None, &["symbolic-ref", "--quiet", "HEAD"])?;
+        match done.code {
+            Some(0) if !done.truncated => done
+                .stdout
+                .trim()
+                .strip_prefix("refs/heads/")
+                .map(|branch| Some(branch.to_owned()))
+                .ok_or("git_failed"),
+            Some(1) => Ok(None),
+            _ => Err("git_failed"),
+        }
+    }
+
+    fn changes(&self, dir: &Path, base: &str) -> Result<Changes, Failure> {
+        let _gate = self.lock();
+        let tree = self.changes_tree(dir, base)?;
+        let tree = tree.as_ref();
+        let names = self.read_git(
+            dir,
+            tree,
+            &[
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-renames",
+                "--name-status",
+                "-z",
+                base,
+                "--",
+            ],
+        )?;
+        let stats = self.read_git(
+            dir,
+            tree,
+            &[
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-renames",
+                "--numstat",
+                "-z",
+                base,
+                "--",
+            ],
+        )?;
+        if !names.success() || !stats.success() {
+            return Err("git_failed");
+        }
+        let mut kinds = HashMap::new();
+        let mut fields = names.nul_fields();
+        while let (Some(status), Some(path)) = (fields.next(), fields.next()) {
+            let kind = match status {
+                "A" => FileChangeKind::Created,
+                "D" => FileChangeKind::Deleted,
+                _ => FileChangeKind::Modified,
+            };
+            kinds.insert(path, kind);
+        }
+        let redactor = default_redactor();
+        let mut changes = Changes {
+            files: Vec::new(),
+            truncated: names.truncated || stats.truncated,
+        };
+        for stat in stats.nul_fields() {
+            let mut fields = stat.splitn(3, '\t');
+            let (Some(add), Some(del), Some(path)) = (fields.next(), fields.next(), fields.next())
+            else {
+                continue;
+            };
+            let Some(kind) = kinds.get(path) else {
+                continue;
+            };
+            changes.files.push(ChangedFile {
+                path: sanitize_line(&redactor, path, OUTPUT_LIMIT as usize),
+                kind: *kind,
+                additions: add.parse().unwrap_or(0),
+                deletions: del.parse().unwrap_or(0),
+            });
+        }
+        let untracked = self.untracked(dir, tree)?;
+        changes.truncated |= untracked.truncated;
+        for path in untracked.nul_fields() {
+            if changes.files.iter().any(|file| file.path == path) {
+                continue;
+            }
+            let stat = self.new_file_diff(dir, tree, path, true)?;
+            changes.truncated |= stat.truncated;
+            changes.files.push(ChangedFile {
+                path: sanitize_line(&redactor, path, OUTPUT_LIMIT as usize),
+                kind: FileChangeKind::Created,
+                additions: stat
+                    .stdout
+                    .split('\t')
+                    .next()
+                    .and_then(|n| n.parse().ok())
+                    .unwrap_or(0),
+                deletions: 0,
+            });
+        }
+        changes.files.sort_by(|a, b| a.path.cmp(&b.path));
+        Ok(changes)
+    }
+
+    fn file_diff(&self, dir: &Path, base: &str, path: &str) -> Result<FileDiff, Failure> {
+        let _gate = self.lock();
+        let tree = self.changes_tree(dir, base)?;
+        let tree = tree.as_ref();
+        self.checked_file(dir, path)?;
+        if !dir.join(path).exists() {
+            let object = format!("{base}:{path}");
+            let kind = self.read_git(dir, tree, &["cat-file", "-t", &object])?;
+            if kind.success() && kind.stdout.trim() == "tree" {
+                return Err("unsafe_path");
+            }
+        }
+        let literal = format!(":(literal){path}");
+        let mut done = self.read_git(
+            dir,
+            tree,
+            &[
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-renames",
+                "--no-color",
+                base,
+                "--",
+                &literal,
+            ],
+        )?;
+        if !done.success() {
+            return Err("git_failed");
+        }
+        if done.stdout.is_empty() {
+            let untracked = self.read_git(
+                dir,
+                tree,
+                &[
+                    "ls-files",
+                    "--others",
+                    "--exclude-standard",
+                    "-z",
+                    "--",
+                    &literal,
+                ],
+            )?;
+            if !untracked.success() || untracked.truncated {
+                return Err("git_failed");
+            }
+            if untracked.nul_fields().any(|p| p == path) {
+                done = self.new_file_diff(dir, tree, path, false)?;
+            }
+        }
+        let redactor = default_redactor();
+        Ok(FileDiff {
+            path: sanitize_line(&redactor, path, OUTPUT_LIMIT as usize),
+            text: sanitize_multiline(&redactor, &done.stdout, OUTPUT_LIMIT as usize),
+            truncated: done.truncated,
+        })
+    }
+
+    fn commit_message(&self, dir: &Path, author: &Author, message: &str) -> Result<bool, Failure> {
+        let _gate = self.lock();
+        let tree = self.tree(dir)?;
+        if !self
+            .in_tree(dir, &tree, &["add", "-A"], None)
+            .is_some_and(|d| d.success())
+        {
+            return Err("commit_failed");
+        }
+        let staged = self.in_tree(
+            dir,
+            &tree,
+            &[
+                "diff-index",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--cached",
+                "--quiet",
+                "HEAD",
+                "--",
+            ],
+            None,
+        );
+        match staged.and_then(|d| d.code) {
+            Some(0) => return Ok(false),
+            Some(1) => {}
+            _ => return Err("commit_failed"),
+        }
+        let message = sanitize_multiline(&default_redactor(), message, 4000);
+        let opts = Opts {
+            tree: Some(&tree),
+            identity: Some(author),
+            input: Some(&message),
+            ..Opts::default()
+        };
+        let done = self
+            .try_git(
+                dir,
+                &[
+                    "commit",
+                    "--no-verify",
+                    "--no-gpg-sign",
+                    "--quiet",
+                    "-F",
+                    "-",
+                ],
+                opts,
+            )
+            .map_err(|_| "commit_failed")?;
+        if done.success() {
+            Ok(true)
+        } else {
+            Err("commit_failed")
+        }
+    }
+
+    fn merge_into_base(
+        &self,
+        dir: &Path,
+        branch: &str,
+        base_branch: &str,
+    ) -> Result<Merged, Failure> {
+        if !is_safe_branch(branch) || !is_safe_branch(base_branch) {
+            return Err("merge_base_moved");
+        }
+        let _gate = self.lock();
+        let tree = self.tree(dir)?;
+        if tree.branch.as_deref() != Some(branch) {
+            return Err("worktree_failed");
+        }
+        if self.current_branch()?.as_deref() != Some(base_branch) {
+            return Err("merge_base_moved");
+        }
+        let git_dir = self.read_git(&self.root, None, &["rev-parse", "--absolute-git-dir"])?;
+        if !git_dir.success() || git_dir.truncated {
+            return Err("git_failed");
+        }
+        let git_dir = PathBuf::from(git_dir.stdout.trim());
+        if ["MERGE_HEAD", "rebase-merge", "rebase-apply"]
+            .iter()
+            .any(|name| fs::symlink_metadata(git_dir.join(name)).is_ok())
+        {
+            return Err("merge_base_moved");
+        }
+        let status = self.read_git(
+            &self.root,
+            None,
+            &["status", "--porcelain", "--untracked-files=all"],
+        )?;
+        if !status.success() {
+            return Err("git_failed");
+        }
+        if status.truncated || !status.stdout.is_empty() {
+            return Err("merge_base_dirty");
+        }
+        let reference = format!("refs/heads/{branch}");
+        let ancestor = self.read_git(
+            &self.root,
+            None,
+            &["merge-base", "--is-ancestor", &reference, "HEAD"],
+        )?;
+        match ancestor.code {
+            Some(0) => return Ok(Merged::UpToDate),
+            Some(1) => {}
+            _ => return Err("git_failed"),
+        }
+        // Detect conflicts without rewriting clean checkout bytes (including line endings).
+        let preview = self.read_git(
+            &self.root,
+            None,
+            &[
+                "merge-tree",
+                "--write-tree",
+                "--no-messages",
+                "HEAD",
+                &reference,
+            ],
+        )?;
+        match preview.code {
+            Some(0) => {}
+            Some(1) => return Err("merge_conflict"),
+            _ => return Err("git_failed"),
+        }
+        // The checkout is clean, so a file the merge adds that already exists there is an
+        // ignored one, and Git would overwrite it without a word (`--no-overwrite-ignore`
+        // is not honoured by the ort strategy). Refuse before touching anything.
+        let result = preview.stdout.lines().next().unwrap_or_default().trim();
+        if result.is_empty() || result.starts_with('-') || preview.truncated {
+            return Err("git_failed");
+        }
+        let added = self.read_git(
+            &self.root,
+            None,
+            &[
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-renames",
+                "--name-only",
+                "--diff-filter=A",
+                "-z",
+                "HEAD",
+                result,
+                "--",
+            ],
+        )?;
+        if !added.success() || added.truncated {
+            return Err("git_failed");
+        }
+        if added
+            .stdout
+            .split('\0')
+            .filter(|p| !p.is_empty())
+            .any(|p| fs::symlink_metadata(self.root.join(p)).is_ok())
+        {
+            return Err("merge_base_dirty");
+        }
+        let who = Author {
+            name: "SAIO".into(),
+            email: "saio@saio.invalid".into(),
+        };
+        let message = format!("saio: merge {branch}");
+        let merged = self.git_with(
+            &self.root,
+            &[
+                "merge",
+                "--no-ff",
+                "--no-edit",
+                "--no-overwrite-ignore",
+                "--strategy=ort",
+                "--no-verify",
+                "--no-verify-signatures",
+                "--no-gpg-sign",
+                "--quiet",
+                "-m",
+                &message,
+                &reference,
+            ],
+            Some(&who),
+            false,
+        );
+        if merged.is_some_and(|d| d.success()) {
+            return Ok(Merged::Done { head: self.head()? });
+        }
+        if self.git_ok(
+            &self.root,
+            &["rev-parse", "--verify", "--quiet", "MERGE_HEAD"],
+        ) {
+            if !self.git_ok(&self.root, &["merge", "--abort"]) {
+                return Err("git_failed");
+            }
+            return Err("merge_conflict");
+        }
+        Err("git_failed")
+    }
+
     fn inspect(&self) -> Result<Repo, Failure> {
         if self.program_missing("git") {
             return Err("git_missing");

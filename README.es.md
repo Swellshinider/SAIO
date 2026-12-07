@@ -60,6 +60,11 @@ otra ventana está usando un proyecto, aparece bloqueado y puedes volver a inten
 lista. Cerrar un proyecto o una ventana con una ejecución o un turno de conversación activo pide
 confirmación. Los datos del proyecto se guardan en `<project>/.saio/`, que Git ignora.
 
+En Hilos y Chat, la pestaña **Cambios** del Inspector muestra los archivos modificados y sus diffs.
+Los hilos Worktree ofrecen commit, merge en la rama base registrada, descarte con confirmación y
+push y apertura de pull request como dos acciones aprobadas por separado; los hilos Local solo
+muestran los cambios.
+
 Una ejecución inicia el cliente que elegiste, con los permisos del perfil del agente, y nada se
 envía con push ni se abre como pull request sin tu aprobación. SAIO en sí no hace llamadas a
 proveedores, y probar un proveedor solo comprueba que su cliente esté instalado. El

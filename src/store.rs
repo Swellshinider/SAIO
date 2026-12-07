@@ -818,6 +818,7 @@ impl Store {
             budget,
             worktree_branch: None,
             base_commit: None,
+            base_branch: None,
             worktree_checkpoint: None,
             archived: false,
             created_at: now.clone(),
@@ -1024,6 +1025,23 @@ impl Store {
         self.put(THREAD_ITEM, &item.id, item)
     }
 
+    /// Unconsumed approvals never survive archive or process recovery.
+    pub fn withdraw_thread_git_jobs(&self, thread_id: &str) -> Result<()> {
+        let now = self.now()?;
+        for mut item in self.thread_items_lenient(thread_id)?.0 {
+            if let ThreadItemKind::GitJob {
+                status, decided_at, ..
+            } = &mut item.kind
+                && matches!(*status, GitJobStatus::Pending | GitJobStatus::Approved)
+            {
+                *status = GitJobStatus::Withdrawn;
+                *decided_at = Some(now.clone());
+                self.save_thread_item(&item)?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn next_thread_seq(&self, thread_id: &str) -> Result<u64> {
         let max_seq: Option<i64> = self
             .conn
@@ -1046,6 +1064,7 @@ impl Store {
             let mut changed = Vec::new();
             let now = store.now()?;
             for mut thread in store.list_lenient::<Thread>(THREAD)?.0 {
+                store.withdraw_thread_git_jobs(&thread.id)?;
                 let was_active = thread.status.is_active();
                 let stale_session = thread.session.as_ref().is_some_and(|s| !s.resumable);
                 if !was_active && !stale_session {
@@ -1836,6 +1855,13 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(th_ro.permission_mode, PermissionMode::ReadOnly);
         assert!(th_ro.title_is_default);
+        assert_eq!(th_ro.base_branch, None);
+        let mut old_thread = serde_json::to_value(&th_ro).unwrap();
+        old_thread.as_object_mut().unwrap().remove("base_branch");
+        let restored: Thread = serde_json::from_value(old_thread.clone()).unwrap();
+        assert_eq!(restored, th_ro);
+        store.put(THREAD, &th_ro.id, &old_thread).unwrap();
+        assert_eq!(store.thread(&th_ro.id).unwrap(), th_ro);
 
         let mut th_rw = store
             .create_thread(ThreadCreate {
