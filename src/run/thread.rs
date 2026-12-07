@@ -632,10 +632,11 @@ impl Worker {
             command,
             ThreadCommand::RefreshChanges { .. } | ThreadCommand::LoadDiff { .. }
         );
+        // Even a read only look would rebuild the worktree that archive removed.
+        if thread.archived {
+            return Err(Error::Validation("thread_archived"));
+        }
         if !read_only {
-            if thread.archived {
-                return Err(Error::Validation("thread_archived"));
-            }
             if thread.status.is_active()
                 || self
                     .sessions
@@ -694,6 +695,10 @@ impl Worker {
                     .clone()
                     .filter(|b| super::git::is_safe_branch(b))
                     .ok_or(Error::Validation("base_branch_unknown"))?;
+                // A Local turn works in the very checkout the merge changes.
+                if self.store.has_active_local_thread(None)? {
+                    return Err(Error::Validation("local_turn_active"));
+                }
                 let (dir, _) = self.changes_target(&mut thread)?;
                 let branch = thread
                     .worktree_branch
@@ -3670,6 +3675,19 @@ mod tests {
             sup.send(command);
             failure_code(&sup, "thread_archived");
         }
+        // Looking is refused too: it would rebuild the worktree that archive removed.
+        for command in [
+            ThreadCommand::RefreshChanges {
+                thread_id: th.id.clone(),
+            },
+            ThreadCommand::LoadDiff {
+                thread_id: th.id.clone(),
+                path: "a.txt".into(),
+            },
+        ] {
+            sup.send(command);
+            failure_code(&sup, "thread_archived");
+        }
         assert!(fake.git.git_calls.lock().unwrap().is_empty());
         assert!(fake.git.calls().is_empty());
         for command in mutating_git_commands(&th.id) {
@@ -3681,6 +3699,27 @@ mod tests {
     }
 
     #[test]
+    fn merge_waits_for_a_local_turn_that_works_in_the_checkout() {
+        let (dir, ws, profile) = setup_project("th-git-merge-local-turn", true);
+        let fake = scripted_in(&dir);
+        let mut local = ws
+            .store
+            .create_thread(create_input(profile.clone(), ExecutionLocation::Local))
+            .unwrap();
+        local.status = ThreadStatus::Running;
+        ws.store.save_thread(&local).unwrap();
+        let mut th = worktree_thread(&ws, profile);
+        th.base_branch = Some("main".into());
+        ws.store.save_thread(&th).unwrap();
+        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+        sup.send(ThreadCommand::Merge {
+            thread_id: th.id.clone(),
+        });
+        failure_code(&sup, "local_turn_active");
+        assert!(fake.git.calls().is_empty());
+    }
+
+    #[test]
     fn git_approvals_are_separate_one_time_jobs_bound_to_the_branch_head() {
         let (dir, ws, profile) = setup_project("th-git-approval", true);
         let fake = scripted_in(&dir);
@@ -3689,6 +3728,12 @@ mod tests {
         send_and_settle(&sup, &ws, &th.id, "Hello", 1);
         let branch = ws.store.thread(&th.id).unwrap().worktree_branch.unwrap();
         let request = request_git(&sup, &ws, &th.id, GitJobAction::Push);
+        assert!(
+            ws.store
+                .threads_with_pending_git_job()
+                .unwrap()
+                .contains(&th.id)
+        );
         assert!(
             !fake
                 .git
@@ -3709,6 +3754,7 @@ mod tests {
             request_id: request.clone(),
         });
         wait_git(&ws, &th.id, &request, GitJobStatus::Denied);
+        assert!(ws.store.threads_with_pending_git_job().unwrap().is_empty());
         sup.send(ThreadCommand::ApproveGit {
             thread_id: th.id.clone(),
             request_id: request,

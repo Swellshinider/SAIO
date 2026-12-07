@@ -87,6 +87,8 @@ impl State {
     }
 
     pub(crate) fn changed(&mut self, id: &str) {
+        // A confirmation was for what the operator saw: a new turn or any other change asks again.
+        self.confirm_discard = false;
         if let Some(snapshot) = self.snapshots.get_mut(id)
             && snapshot
                 .pending
@@ -214,6 +216,10 @@ pub(crate) fn act(app: &mut SaioApp, index: usize, action: Act, cx: &mut Context
     let Some((thread, items)) = app.projects[index].screens.threads.changes_data() else {
         return;
     };
+    // An archived thread has no worktree any more, and looking must not make one again.
+    if thread.archived && matches!(action, Act::Refresh | Act::File(_)) {
+        return;
+    }
     let thread = thread.clone();
     let items = items.to_vec();
     let state = &mut app.projects[index].screens.threads.changes;
@@ -442,7 +448,7 @@ pub(crate) fn render_job(
                 .child(branch.clone()),
         );
     if let Some(detail) = detail {
-        let text = if *status == GitJobStatus::Failed {
+        let text = if matches!(*status, GitJobStatus::Failed | GitJobStatus::Withdrawn) {
             locale.text(&format!("error.{detail}")).to_owned()
         } else {
             detail.clone()
@@ -887,6 +893,16 @@ mod tests {
                 status == GitJobStatus::Pending
             );
         }
+    }
+
+    #[test]
+    fn a_thread_change_withdraws_the_discard_confirmation() {
+        let mut state = State {
+            confirm_discard: true,
+            ..State::default()
+        };
+        state.changed("a");
+        assert!(!state.confirm_discard);
     }
 
     #[test]

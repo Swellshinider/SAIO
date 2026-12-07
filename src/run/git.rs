@@ -55,6 +55,8 @@ const NETWORK_TIMEOUT: Duration = Duration::from_secs(300);
 /// What a start of a run waits for Git, so the caller is not held for minutes.
 const INSPECT_TIMEOUT: Duration = Duration::from_secs(60);
 const OUTPUT_LIMIT: u64 = 64 * 1024;
+/// Untracked files whose added lines are counted in `changes`, one Git process each.
+const UNTRACKED_STAT_LIMIT: usize = 32;
 const MAX_WORKTREE_POINTER: u64 = 32 * 1024;
 
 fn is_link(meta: &fs::Metadata) -> bool {
@@ -1210,20 +1212,30 @@ impl Vcs for Git {
         }
         let untracked = self.untracked(dir, tree)?;
         changes.truncated |= untracked.truncated;
+        // One Git process per untracked file runs on the supervisor thread, so only the first
+        // few are counted. The rest are listed without counts and the list is marked cut.
+        let mut counted = 0;
         for path in untracked.nul_fields() {
             if changes.files.iter().any(|file| file.path == path) {
                 continue;
             }
-            let stat = self.new_file_diff(dir, tree, path, true)?;
-            changes.truncated |= stat.truncated;
+            // A nested repository (`sub/`) or an odd name has no diff, but it must never
+            // make the whole list fail: it is listed with no counts.
+            let stat = if counted < UNTRACKED_STAT_LIMIT {
+                counted += 1;
+                self.new_file_diff(dir, tree, path, true).ok()
+            } else {
+                changes.truncated = true;
+                None
+            };
+            if let Some(stat) = &stat {
+                changes.truncated |= stat.truncated;
+            }
             changes.files.push(ChangedFile {
                 path: sanitize_line(&redactor, path, OUTPUT_LIMIT as usize),
                 kind: FileChangeKind::Created,
                 additions: stat
-                    .stdout
-                    .split('\t')
-                    .next()
-                    .and_then(|n| n.parse().ok())
+                    .and_then(|s| s.stdout.split('\t').next()?.parse().ok())
                     .unwrap_or(0),
                 deletions: 0,
             });

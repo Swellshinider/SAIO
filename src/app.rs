@@ -482,7 +482,12 @@ impl ProjectEntry {
             let mut recent_threads = store.recent_threads(usize::MAX, false)?;
             let active_threads = store.active_threads().unwrap_or_default();
             let mut thread_approvals = Vec::new();
+            // Only a thread asking for an approval has a transcript worth reading here.
+            let git_waiting = store.threads_with_pending_git_job().unwrap_or_default();
             for th in &recent_threads.threads {
+                if th.status != ThreadStatus::AwaitingApproval && !git_waiting.contains(&th.id) {
+                    continue;
+                }
                 if let Ok((items, _)) = store.thread_items_lenient(&th.id) {
                     for item in items {
                         let description = match item.kind {

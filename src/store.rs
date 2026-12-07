@@ -1042,6 +1042,24 @@ impl Store {
         Ok(())
     }
 
+    /// Threads with a Git approval still waiting, found without reading any transcript.
+    pub fn threads_with_pending_git_job(&self) -> Result<std::collections::HashSet<String>> {
+        let mut statement = self.conn.prepare(
+            "SELECT DISTINCT json_extract(data, '$.thread_id') FROM docs WHERE kind = ?1
+             AND CASE WHEN json_valid(data)
+             THEN json_extract(data, '$.kind.type') = 'git_job'
+              AND json_extract(data, '$.kind.status') = 'pending'
+             ELSE 0 END",
+        )?;
+        let rows =
+            statement.query_map(params![THREAD_ITEM], |row| row.get::<_, Option<String>>(0))?;
+        let mut ids = std::collections::HashSet::new();
+        for row in rows {
+            ids.extend(row?);
+        }
+        Ok(ids)
+    }
+
     pub fn next_thread_seq(&self, thread_id: &str) -> Result<u64> {
         let max_seq: Option<i64> = self
             .conn

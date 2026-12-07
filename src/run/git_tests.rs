@@ -2105,6 +2105,56 @@ fn thread_changes_include_empty_and_binary_untracked_files() {
 }
 
 #[test]
+fn thread_changes_list_a_nested_repository_and_cap_the_counted_untracked_files() {
+    use crate::model::FileChangeKind;
+
+    let fx = Fx::new("thread-edge-nested-and-many-untracked");
+    let dir = fx.worker("w-0");
+    let base = fx.head();
+    let nested = dir.join("vendored");
+    fs::create_dir_all(&nested).unwrap();
+    fs::write(nested.join("lib.txt"), "x\n").unwrap();
+    for args in [
+        &["init", "-q"][..],
+        &["add", "-A"],
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t.invalid",
+            "commit",
+            "-q",
+            "-m",
+            "n",
+        ],
+    ] {
+        let done = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&nested)
+            .output()
+            .unwrap();
+        assert!(done.status.success());
+    }
+    let total = UNTRACKED_STAT_LIMIT + 3;
+    for n in 0..total {
+        fs::write(dir.join(format!("new-{n:03}.txt")), "a\nb\n").unwrap();
+    }
+    // Neither the nested repository nor the number of files may make the list fail.
+    let changes = fx.git.changes(&dir, &base).unwrap();
+    assert!(changes.truncated);
+    assert_eq!(changes.files.len(), total + 1);
+    assert!(
+        changes
+            .files
+            .iter()
+            .all(|f| f.kind == FileChangeKind::Created)
+    );
+    assert!(changes.files.iter().any(|f| f.path.starts_with("vendored")));
+    let counted = changes.files.iter().filter(|f| f.additions == 2).count();
+    assert_eq!(counted, UNTRACKED_STAT_LIMIT);
+}
+
+#[test]
 fn thread_changes_truncate_file_lists_at_complete_paths() {
     let fx = Fx::new("thread-edge-many-files");
     if cfg!(windows) {
