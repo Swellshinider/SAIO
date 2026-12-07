@@ -50,12 +50,13 @@ pub(super) fn open(
     if !agent::safe_model(model) {
         return Err("model_required");
     }
-    // Every command and file change comes back as an approval request (`untrusted`), so SAIO's
-    // gate applies the denied commands and, to a write, the denied paths. A command that reads
-    // a denied path is only caught by a person, so Auto keeps the client's refusal of them.
+    // Every command and file change comes back as an approval request (`untrusted`), so outside
+    // Auto a person sees each one: SAIO's gate applies the denied commands and paths as far as
+    // text allows, and the operator catches the rest. Auto has no one to catch a disguised
+    // command or a read of a denied path, so it keeps the client's refusal of both.
     let mut policy = config.policy.clone();
-    policy.denied_commands.clear();
     if config.permission_mode != PermissionMode::Auto {
+        policy.denied_commands.clear();
         policy.denied_paths.clear();
     }
     let controls = agent::controls(Client::Codex, &config.profile, &policy)
@@ -164,10 +165,15 @@ impl CodexSession {
             "cwd": config.workdir.to_string_lossy(),
             "sandbox": if read_only { "read-only" } else { "workspace-write" },
             "approvalPolicy": "untrusted",
+            // Every request to this client's person, never its own reviewer agent, whatever the
+            // operator's Codex config says.
+            "approvalsReviewer": "user",
             "ephemeral": true,
             "config": {
-                "web_search": if controls.web { "live" } else { "disabled" },
+                // A web search asks no one, so it is only on when nothing needs asking.
+                "web_search": if controls.web && config.permission_mode == PermissionMode::Auto { "live" } else { "disabled" },
                 "sandbox_workspace_write": {
+                    "writable_roots": [],
                     "network_access": controls.web,
                     "exclude_slash_tmp": true,
                     "exclude_tmpdir_env_var": true,
@@ -300,6 +306,8 @@ impl State {
         let params = json!({
             "threadId": self.thread_id,
             "input": [{"type": "text", "text": turn.text}],
+            "approvalPolicy": "untrusted",
+            "approvalsReviewer": "user",
         });
         let (id, message) = self.request("turn/start", params);
         self.turn = Some(Turn {
@@ -389,6 +397,9 @@ impl State {
         let Some(turn) = self.turn.as_mut() else {
             return vec![Out::Response(response.clone())];
         };
+        if turn.request.is_none() || response["id"].as_u64() != turn.request {
+            return vec![Out::Response(response.clone())];
+        }
         if let Some(error) = response.get("error") {
             let detail = error["message"].as_str().map(clean);
             return self.finish(|turn, usage| SessionEvent::TurnFailed {
@@ -648,6 +659,16 @@ impl State {
         else {
             return vec![Out::Send(decision(&id, false))];
         };
+        // Input to a running terminal (`writeStdin`) is code no rule can judge, and a root grant
+        // would widen the sandbox for the rest of the session: both are refused unasked.
+        let command_kind = params["kind"].as_str().unwrap_or("command");
+        if (method == "item/commandExecution/requestApproval" && command_kind != "command")
+            || params["grantRoot"]
+                .as_str()
+                .is_some_and(|root| !root.is_empty())
+        {
+            return vec![Out::Send(decision(&id, false))];
+        }
         let (action, summary) = if method == "item/commandExecution/requestApproval" {
             match params["networkApprovalContext"]["host"]
                 .as_str()
@@ -716,7 +737,8 @@ impl State {
             summary = format!("{summary} (writes under {root})");
         }
         ThreadApprovalAction::ToolCall {
-            tool: "apply_patch".into(),
+            // Not a name an operator's custom tool can have, so Auto never lets it through.
+            tool: "codex:apply_patch".into(),
             summary,
         }
     }
@@ -1151,7 +1173,7 @@ mod tests {
                     change("/elsewhere/b.txt", json!({"type": "add"})),
                 ],
                 ThreadApprovalAction::ToolCall {
-                    tool: "apply_patch".into(),
+                    tool: "codex:apply_patch".into(),
                     summary: "a.txt, /elsewhere/b.txt".into(),
                 },
             ),
@@ -1161,7 +1183,7 @@ mod tests {
                     json!({"type": "update", "move_path": r"C:\work\b.txt"}),
                 )],
                 ThreadApprovalAction::ToolCall {
-                    tool: "apply_patch".into(),
+                    tool: "codex:apply_patch".into(),
                     summary: "a.txt".into(),
                 },
             ),
@@ -1179,7 +1201,7 @@ mod tests {
             request["id"] = json!(10 + n);
             assert_eq!(approval(&mut state, request).1, expected);
         }
-        // A patch the adapter never saw, and a root grant, are opaque.
+        // A patch the adapter never saw is opaque.
         let mut unknown = note("item/fileChange/requestApproval", json!({"itemId": "nope"}));
         unknown["id"] = json!(20);
         assert!(matches!(
@@ -1198,10 +1220,22 @@ mod tests {
             json!({"itemId": "g", "grantRoot": r"C:\"}),
         );
         grant["id"] = json!(21);
-        assert!(matches!(
-            approval(&mut state, grant).1,
-            ThreadApprovalAction::ToolCall { .. }
-        ));
+        let out = feed(&mut state, grant);
+        assert!(
+            matches!(out.as_slice(), [Out::Send(reply)] if reply["result"]["decision"] == "decline"),
+            "a root grant is refused unasked: {out:?}"
+        );
+        // So is input to a terminal that is already running.
+        let mut stdin = note(
+            "item/commandExecution/requestApproval",
+            json!({"itemId": "x", "kind": "writeStdin", "command": "print(1)"}),
+        );
+        stdin["id"] = json!(22);
+        let out = feed(&mut state, stdin);
+        assert!(
+            matches!(out.as_slice(), [Out::Send(reply)] if reply["result"]["decision"] == "decline"),
+            "{out:?}"
+        );
     }
 
     #[test]

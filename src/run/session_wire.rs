@@ -1,13 +1,15 @@
 //! The pipe the interactive client adapters (`session_claude`, `session_codex`) speak over:
 //! one JSON value per line each way, on a client process that keeps running between turns
-//! (ADR-0015). Output is read on its own thread; errors are drained on another and only
+//! (ADR-0015). Input is written on its own thread, so a client that stops reading never
+//! blocks the supervisor. Output is read on another; errors are drained on a third and only
 //! their tail is kept, for the message when the client ends.
 
 use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -33,7 +35,10 @@ pub(super) struct Launch {
 }
 
 pub(super) struct Wire {
-    stdin: Mutex<Option<std::process::ChildStdin>>,
+    /// Lines for the writer thread. Gone once the client is stopped.
+    input: Mutex<Option<mpsc::Sender<Vec<u8>>>>,
+    /// The writer could not write: the client is gone.
+    broken: Arc<AtomicBool>,
     live: Mutex<Live>,
 }
 
@@ -57,9 +62,22 @@ pub(super) fn spawn(
             stderr,
         },
     ) = spawn_live(program, args, dir, env).map_err(|_| "client_missing")?;
+    let (input, lines) = mpsc::channel::<Vec<u8>>();
+    let broken = Arc::new(AtomicBool::new(false));
+    let flag = broken.clone();
+    std::thread::spawn(move || {
+        let mut stdin = stdin;
+        for line in lines {
+            if stdin.write_all(&line).and_then(|()| stdin.flush()).is_err() {
+                flag.store(true, Ordering::SeqCst);
+                break;
+            }
+        }
+    });
     Ok((
         Arc::new(Wire {
-            stdin: Mutex::new(Some(stdin)),
+            input: Mutex::new(Some(input)),
+            broken,
             live: Mutex::new(live),
         }),
         Output { stdout, stderr },
@@ -67,25 +85,25 @@ pub(super) fn spawn(
 }
 
 impl Wire {
-    /// Writes one value as a line. Fails once the client is gone.
+    /// Queues one value as a line for the client. Fails once the client is gone.
     pub(super) fn send(&self, value: &Value) -> Result<(), Failure> {
         let mut line = serde_json::to_vec(value).map_err(|_| "session_closed")?;
         line.push(b'\n');
-        let mut stdin = self.stdin.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(pipe) = stdin.as_mut() else {
-            return Err("session_closed");
-        };
-        if pipe.write_all(&line).and_then(|()| pipe.flush()).is_err() {
-            *stdin = None;
+        if self.broken.load(Ordering::SeqCst) {
             return Err("session_closed");
         }
-        Ok(())
+        let input = self.input.lock().unwrap_or_else(|e| e.into_inner());
+        match input.as_ref().map(|tx| tx.send(line)) {
+            Some(Ok(())) => Ok(()),
+            _ => Err("session_closed"),
+        }
     }
 
-    /// Stops the client and everything it started. Safe to call again.
+    /// Stops the client and everything it started. Safe to call again. The process goes
+    /// first, so a write blocked on a client that stopped reading ends with the pipe.
     pub(super) fn kill(&self) {
-        self.stdin.lock().unwrap_or_else(|e| e.into_inner()).take();
         self.live.lock().unwrap_or_else(|e| e.into_inner()).kill();
+        self.input.lock().unwrap_or_else(|e| e.into_inner()).take();
     }
 
     fn exit_code(&self, wait: Duration) -> Option<i32> {

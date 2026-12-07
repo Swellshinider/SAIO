@@ -425,18 +425,24 @@ no network listener and no MCP server.
   the host permission protocol. Its settings file allows only the read tools, so every write,
   command and web request reaches the effect gate as a `can_use_tool` request.
 - Codex runs `app-server` with the runner's disabled features, a `read-only` or
-  `workspace-write` sandbox and `approvalPolicy: "untrusted"`, so every command and file change
-  reaches the gate as an approval request. The gate applies the denied commands, and the
-  denied paths to writes. A command that reads a denied path could only be caught by a person,
-  so a Codex thread is refused in Auto when the policy denies paths. A multi-file patch is one
-  request, so it is always asked, even in Auto.
+  `workspace-write` sandbox with no extra writable roots, `approvalPolicy: "untrusted"` and
+  `approvalsReviewer: "user"`. Every command and file change therefore reaches the gate as an
+  approval request, and never goes to Codex's own reviewer agent. Outside Auto, the gate and the
+  operator apply the denied commands and paths. In Auto, a policy that denies commands or paths
+  refuses the Codex thread, because a disguised command or a read would run unasked.
+- Codex input to a running terminal (`writeStdin`) and requests for a writable root grant are
+  declined without asking. A multi-file patch is one opaque request, so it is always asked, even
+  in Auto. Web search, which asks no one, is on only in Auto.
 - A reply never grants a session-wide or persistent permission.
 
 Known gaps:
 
 - Claude Code runs a read-only shell command it recognizes, such as `echo`, without asking, in
   every mode.
-- Codex sessions load the operator's own Codex configuration (MCP servers and `AGENTS.md`),
-  because `app-server` cannot ignore it.
+- Codex sessions load the operator's own Codex configuration (MCP servers, `AGENTS.md` and
+  other settings), because `app-server` cannot ignore it. SAIO sets the approval policy,
+  reviewer and sandbox explicitly, but other settings can still change what the client does.
+- The protocols were verified on Windows only. Elsewhere, sessions are refused with
+  `session_unverified`.
 - Claude Code reports usage when the turn ends, so a budget is checked after the turn rather
   than during it.

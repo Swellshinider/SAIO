@@ -2023,7 +2023,9 @@ fn kill_pid(pid: u32) {
 
 // ---- Interactive sessions (ADR-0015) ----------------------------------------------------
 
-use crate::run::session::{ApprovalReply, SessionEvent, SessionOpen, SessionTurn};
+use crate::run::session::SessionOpen;
+#[cfg(windows)]
+use crate::run::session::{ApprovalReply, SessionEvent, SessionTurn};
 
 fn session_open(fx: &Fx, profile: AgentProfile) -> SessionOpen {
     SessionOpen {
@@ -2038,6 +2040,7 @@ fn session_open(fx: &Fx, profile: AgentProfile) -> SessionOpen {
     }
 }
 
+#[cfg(windows)]
 fn turn(turn: u32, text: &str) -> SessionTurn {
     SessionTurn {
         turn,
@@ -2047,6 +2050,7 @@ fn turn(turn: u32, text: &str) -> SessionTurn {
     }
 }
 
+#[cfg(windows)]
 /// The next event that is not a streamed fragment or usage, or a panic after a while.
 fn next_event(events: &std::sync::mpsc::Receiver<SessionEvent>) -> SessionEvent {
     events
@@ -2062,15 +2066,20 @@ fn a_client_build_not_verified_for_sessions_is_refused() {
         .backend
         .open_session(session_open(&fx, profile("coder", |_| {})), tx);
     assert_eq!(refused.err(), Some("session_unverified"));
-    assert!(session_verified(
-        "claude-code",
-        Some("2.1.332 (Claude Code)")
-    ));
-    assert!(session_verified("codex", Some("codex-cli 0.172.0")));
+    assert_eq!(
+        session_verified("claude-code", Some("2.1.332 (Claude Code)")),
+        cfg!(windows)
+    );
+    assert_eq!(
+        session_verified("codex", Some("codex-cli 0.172.0")),
+        cfg!(windows)
+    );
     assert!(!session_verified("codex", Some("codex-cli 0.173.0")));
     assert!(!session_verified("claude-code", None));
 }
 
+// Sessions are verified on Windows only, and refused elsewhere.
+#[cfg(windows)]
 #[test]
 fn a_claude_code_session_runs_two_turns_on_one_process_and_asks_before_a_write() {
     let fx = Fx::new(
@@ -2167,6 +2176,8 @@ hang"#,
     session.shutdown();
 }
 
+// Sessions are verified on Windows only, and refused elsewhere.
+#[cfg(windows)]
 #[test]
 fn a_codex_session_starts_a_thread_and_runs_a_turn() {
     let fx = Fx::new(
@@ -2227,6 +2238,8 @@ hang"#,
     session.shutdown();
 }
 
+// Sessions are verified on Windows only, and refused elsewhere.
+#[cfg(windows)]
 #[test]
 fn a_client_that_dies_mid_turn_closes_the_session() {
     let fx = Fx::new(

@@ -369,8 +369,12 @@ fn shim_path_safe(path: &Path) -> bool {
 /// of each adapter are the guard against a build that changed its protocol.
 const SESSION_VERIFIED: &[(&str, &str)] = &[("claude-code", "2.1."), ("codex", "0.172.")];
 
-/// Whether `version` (as `--version` prints it) is a build verified for sessions.
+/// Whether `version` (as `--version` prints it) is a build verified for sessions. Only Windows
+/// was verified: elsewhere the clients' shells and their idea of a safe command differ.
 fn session_verified(provider: &str, version: Option<&str>) -> bool {
+    if !cfg!(windows) {
+        return false;
+    }
     let Some(number) = version
         .unwrap_or_default()
         .split_whitespace()

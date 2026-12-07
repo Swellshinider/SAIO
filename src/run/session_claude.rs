@@ -51,9 +51,10 @@ pub(super) fn open(
         return Err("permission_not_enforceable");
     }
     let settings = launch.files.join("claude-settings.json");
+    // Relative to the workdir, so a project path with a space still passes a shim.
     let args = args(
         model,
-        &settings.to_string_lossy().replace('\\', "/"),
+        &relative_to(&settings, &config.workdir).replace('\\', "/"),
         &tools.join(","),
     );
     // A shim goes through `cmd.exe`: only plain arguments, or nothing runs.
@@ -283,7 +284,11 @@ impl State {
         vec![Out::Event(SessionEvent::Started {
             session_ref: Some(ThreadSessionRef {
                 provider: self.provider.clone(),
-                session_id: v["session_id"].as_str().unwrap_or_default().to_owned(),
+                session_id: v["session_id"]
+                    .as_str()
+                    .filter(|id| agent::safe_session(id))
+                    .unwrap_or_default()
+                    .to_owned(),
                 client_version: self.version.clone(),
                 resumable: false,
             }),
@@ -687,6 +692,19 @@ fn result_text(content: &Value) -> String {
     }
 }
 
+/// `path` as seen from `dir`, both absolute: `..` up to what they share, then down.
+fn relative_to(path: &Path, dir: &Path) -> String {
+    let path: Vec<_> = path.components().collect();
+    let dir: Vec<_> = dir.components().collect();
+    let shared = path.iter().zip(&dir).take_while(|(a, b)| a == b).count();
+    let mut rel = PathBuf::new();
+    for _ in shared..dir.len() {
+        rel.push("..");
+    }
+    rel.extend(&path[shared..]);
+    rel.to_string_lossy().into_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -766,6 +784,18 @@ mod tests {
         );
         let readers: Value = serde_json::from_str(&settings_json(&READ_TOOLS, &[])).unwrap();
         assert_eq!(readers["permissions"]["ask"], json!([]));
+    }
+
+    #[test]
+    fn the_settings_file_is_named_from_the_workdir() {
+        let root = Path::new("/my project");
+        let settings = root.join(".saio/sessions/th-1/claude-settings.json");
+        let rel = |dir: &Path| relative_to(&settings, dir).replace('\\', "/");
+        assert_eq!(
+            rel(&root.join(".saio/worktrees/th-1/th-1")),
+            "../../../sessions/th-1/claude-settings.json"
+        );
+        assert_eq!(rel(root), ".saio/sessions/th-1/claude-settings.json");
     }
 
     #[test]

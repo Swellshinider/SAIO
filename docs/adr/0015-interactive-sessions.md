@@ -93,8 +93,10 @@ Measured on Windows x64 on 2026-12-07 with Claude Code 2.1.332 (`claude-haiku-4-
 codex-cli 0.172.0 (`gpt-5.6-luna`), using the operator's own sign-in. Each client ran three short
 turns on one process in a scratch Git repository: one write approved, one command denied, Stop
 during the second turn, then a third turn. `RealBackend` opens sessions only for the verified
-builds, matched by major and minor version (`SESSION_VERIFIED` in `src/run/backend.rs`). Any
-other build is refused with `session_unverified` before a worktree is made.
+builds on Windows, matched by major and minor version (`SESSION_VERIFIED` in
+`src/run/backend.rs`). Any other build or platform is refused with `session_unverified` before a
+worktree is made. On Linux and macOS the client runs commands through another shell, and its list
+of commands safe to run unasked may differ.
 
 **Claude Code** (`src/run/session_claude.rs`)
 
@@ -126,10 +128,13 @@ other build is refused with `session_unverified` before a worktree is made.
   `workspace-write`), `approvalPolicy: "untrusted"` and `ephemeral: true`.
 - With `untrusted`, every command and every file change was sent as an approval request, even
   `git branch`. SAIO's gate decides each one.
-- Because of that, denied commands and denied paths do not refuse a Codex session the way they
-  refuse a workflow run: the gate applies them. The exception is Auto with denied paths, where a
-  command that reads one would run unasked. That case is refused with
-  `permission_not_enforceable`.
+- `approvalsReviewer: "user"` is set on the thread and on every turn, so the operator's Codex
+  configuration cannot route requests to Codex's own reviewer agent.
+- Outside Auto, denied commands and denied paths do not refuse a Codex session the way they
+  refuse a workflow run: the gate and the operator apply them. In Auto a disguised command or a
+  read would run unasked, so that case is refused with `permission_not_enforceable`.
+- Input to a running terminal (`kind: writeStdin`) and `grantRoot` requests, which would widen
+  the sandbox for the rest of the session, are declined without asking.
 - A file-change request names only its item. The matching `item/started` arrives first and
   carries the paths and diff.
 - Commands arrive wrapped in the client's shell (`pwsh.exe -Command '…'` on Windows). Only that
