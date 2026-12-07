@@ -29,6 +29,9 @@ src/store.rs      SQLite access, validation and version history
 src/flow.rs       workflow definition validation
 src/run/          the runner: scheduler thread, thread supervisor, backend boundary, run start checks
 src/run/session.rs interactive session trait, fail-closed policy/permission gate, stream redaction
+src/run/session_wire.rs  one JSON line each way over a long-lived client process
+src/run/session_claude.rs  Claude Code stream-json session adapter
+src/run/session_codex.rs   Codex app-server session adapter
 src/run/thread.rs  per-project ThreadSupervisor: turn admission, live approvals, budget, idle timeout, shutdown
 src/run/git.rs    the real Git and gh layer: worktrees, commits, merges, push, pull request
 src/run/backend.rs the real backend: Claude Code and Codex clients, test commands, Git
@@ -187,10 +190,13 @@ approvals on shutdown before releasing `.saio/lock`.
 `Thread` and ordered `ThreadItem` documents live in the existing SQLite `docs(kind, id, data)`
 table (`thread` and `thread_item`), keeping full schema compatibility. When a project opens
 under its exclusive lock, `Store::interrupt_threads` marks active turns `interrupted`, closes
-open streaming items and withdraws pending approvals. `RealBackend` currently refuses
-`open_session` fail-closed with `session_unsupported` pending [ADR-0015](adr/0015-interactive-sessions.md)
-client verification; automated tests exercise the full supervisor and UI stack with scripted
-sessions in `src/run/fake.rs`.
+open streaming items and withdraws pending approvals. `RealBackend::open_session` starts the
+Claude Code or Codex adapter for client builds verified per
+[ADR-0015](adr/0015-interactive-sessions.md#verified-client-protocols). Both adapters speak one
+JSON value per line over `session_wire.rs`, and they turn the client's permission requests into
+`ApprovalRequested` events for the supervisor's gate. Supervisor and UI tests use scripted
+sessions in `src/run/fake.rs`. The adapters are tested with inline protocol lines, and through
+`RealBackend` with the fake client process in `src/run/backend_tests.rs`.
 
 A `Worktree` thread gets its Git worktree from the supervisor, through the same `Vcs` as the
 workflow runner: `worktree` on the first message, then `resume_worktree` with the saved checkpoint

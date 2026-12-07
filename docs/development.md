@@ -72,6 +72,20 @@ specification](agents/runner.md#permissions) lists what each client can enforce.
 on the local branch `saio/<task>-<run>`, and a push or a pull request waits for your
 approval. Worktrees live in `.saio/worktrees/` while the run is active.
 
+## Verify a client build for conversations
+
+Threads open only on the client builds in `SESSION_VERIFIED` (`src/run/backend.rs`). To add a
+build, repeat the checks in [ADR-0015](adr/0015-interactive-sessions.md#verified-client-protocols)
+by hand, in a scratch Git repository. The checks call the installed client with your sign-in and
+cost a little, so get approval for the specific calls first.
+
+- Use the cheapest model and at most three short turns.
+- In Ask mode, require a write that arrives as a permission request and is approved, a command
+  that is denied, Stop during a turn, and a turn after the Stop.
+- Generate the Codex protocol schema with
+  `codex app-server generate-json-schema --out <scratch>`. This makes no calls.
+- Record the sanitized request and response shapes in the ADR before you add the prefix.
+
 <a id="try-a-question-by-hand"></a>
 
 ## Verify session recovery by hand

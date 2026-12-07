@@ -167,5 +167,11 @@
   "error.empty_message": "Escreva uma mensagem antes de enviar.",
   "error.session_unsupported": "Sessões interativas de cliente nativo ainda não estão habilitadas para este cliente enquanto aguardam verificação do protocolo (ADR-0015).",
   "error.approval_stale": "Essa solicitação de aprovação não está mais ativa.",
-  "error.policy_denied": "Essa ação é bloqueada pelo perfil do agente ou pela política de ferramentas do projeto."
+  "error.policy_denied": "Essa ação é bloqueada pelo perfil do agente ou pela política de ferramentas do projeto.",
+  "error.session_unverified": "Esta versão do cliente não foi verificada para conversas. Instale uma versão verificada (veja o registro de decisão sobre sessões interativas) ou use um fluxo.",
+  "error.session_closed": "A sessão do cliente terminou inesperadamente. Envie a mensagem de novo para iniciar uma nova sessão.",
+  "error.client_missing": "O cliente não foi encontrado no PATH. Instale-o e verifique o provedor de novo.",
+  "error.client_unsafe": "Um argumento ou o caminho do cliente não pôde ser passado com segurança, então o cliente não foi iniciado.",
+  "error.client_mismatch": "O cliente não iniciou com as ferramentas e os controles que o SAIO pediu, então a sessão foi encerrada.",
+  "error.turn_failed": "O cliente informou que o turno falhou."
 }

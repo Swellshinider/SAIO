@@ -22,7 +22,7 @@ Do not edit an accepted ADR to change the decision; write a new one that superse
 | [0012](0012-durable-agent-questions.md) | Agent questions survive client sessions | Accepted for fresh continuations |
 | [0013](0013-native-session-recovery.md) | Resume interrupted native agent sessions | Accepted, pending client verification |
 | [0014](0014-multi-project-harness.md) | Multi-project agent harness | Accepted, multi-project shell implemented; folder picker superseded by [0016](0016-gpui-desktop-ui.md) |
-| [0015](0015-interactive-sessions.md) | Native interactive sessions and live permissions | Accepted, pending client verification |
+| [0015](0015-interactive-sessions.md) | Native interactive sessions and live permissions | Accepted |
 | [0016](0016-gpui-desktop-ui.md) | GPUI and GPUI Component desktop UI | Accepted |
 
 ## Template

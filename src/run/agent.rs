@@ -37,7 +37,7 @@ const MAX_TOOL_NOTE: usize = 300;
 /// Codex features turned off on every run. Each is one `codex features list` shows as on, and
 /// that `--disable` turns off (checked on 0.172). An unknown name fails the start, so a
 /// version without one of them is noticed and not run.
-const CODEX_OFF: [&str; 16] = [
+pub(super) const CODEX_OFF: [&str; 16] = [
     "apps",
     "browser_use",
     "browser_use_external",

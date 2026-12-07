@@ -21,8 +21,11 @@ use super::process::{self, End, Program, Spec, normal};
 use super::recovery_profile;
 use super::redact::{Redactor, Scrub};
 use super::report::{CommandResult, MAX_REPORT_BYTES, TestReport};
+use super::session::{InteractiveSession, SessionEvent, SessionOpen};
+use super::session_wire::Launch;
 use super::sessions::{NativeLaunch, Sessions};
 use super::{AgentFailure, AgentJob, AgentResult, Backend, Failure, TestJob, TestResult, Vcs};
+use super::{session_claude, session_codex};
 use crate::model::{AgentProfile, InstanceStatus, Run, RunStatus};
 
 /// What a client or a test command inherits from SAIO, and nothing else:
@@ -360,6 +363,30 @@ fn shim_path_safe(path: &Path) -> bool {
     })
 }
 
+/// Client builds whose interactive protocol and permission prompts were checked by hand
+/// (ADR-0015), as provider and version prefix. Others are refused before a thread starts.
+/// ponytail: a major.minor prefix, because the clients update often; the startup checks
+/// of each adapter are the guard against a build that changed its protocol.
+const SESSION_VERIFIED: &[(&str, &str)] = &[("claude-code", "2.1."), ("codex", "0.172.")];
+
+/// Whether `version` (as `--version` prints it) is a build verified for sessions. Only Windows
+/// was verified: elsewhere the clients' shells and their idea of a safe command differ.
+fn session_verified(provider: &str, version: Option<&str>) -> bool {
+    if !cfg!(windows) {
+        return false;
+    }
+    let Some(number) = version
+        .unwrap_or_default()
+        .split_whitespace()
+        .find(|word| word.starts_with(|c: char| c.is_ascii_digit()))
+    else {
+        return false;
+    };
+    SESSION_VERIFIED
+        .iter()
+        .any(|(id, prefix)| *id == provider && number.starts_with(prefix))
+}
+
 fn claude_session_id() -> Result<String, Failure> {
     let conn = rusqlite::Connection::open_in_memory().map_err(|_| "log_failed")?;
     conn.query_row(
@@ -374,6 +401,51 @@ fn claude_session_id() -> Result<String, Failure> {
 impl Backend for RealBackend {
     fn vcs(&self) -> &dyn Vcs {
         &self.git
+    }
+
+    fn sessions_supported(&self) -> bool {
+        true
+    }
+
+    fn open_session(
+        &self,
+        config: SessionOpen,
+        events: std::sync::mpsc::Sender<SessionEvent>,
+    ) -> std::result::Result<Box<dyn InteractiveSession>, Failure> {
+        let provider = &config.profile.model_policy.provider;
+        let client = Client::for_provider(provider).ok_or("client_missing")?;
+        let program =
+            process::find_program(&self.dirs(), client.program()).ok_or("client_missing")?;
+        if program.shim && !shim_path_safe(&program.path) {
+            return Err("client_unsafe");
+        }
+        let version = self.client_version(&program, &AtomicBool::new(false));
+        if !session_verified(provider, version.as_deref()) {
+            return Err("session_unverified");
+        }
+        if config.thread_id.is_empty()
+            || !config
+                .thread_id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        {
+            return Err("unsafe_path");
+        }
+        let launch = Launch {
+            program: program.path,
+            shim: program.shim,
+            env: self.env(Some(client)),
+            version,
+            files: self
+                .root
+                .join(".saio")
+                .join("sessions")
+                .join(&config.thread_id),
+        };
+        match client {
+            Client::ClaudeCode => session_claude::open(launch, config, events),
+            Client::Codex => session_codex::open(launch, config, events),
+        }
     }
 
     fn recovery_configured(&self, profile: &AgentProfile) -> bool {
