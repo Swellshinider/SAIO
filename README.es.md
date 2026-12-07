@@ -49,16 +49,18 @@ acciones. Para un proyecto nuevo, la configuración puede copiar ajustes elegido
 que abriste antes.
 
 Cada proyecto tiene su propia vista de Hilos y Chat (un compositor unificado **Nuevo hilo** para
-conversar con un perfil de agente o iniciar una ejecución de flujo a partir de un prompt o de una
-tarea existente, con conversaciones recientes y aprobaciones integradas), tablero de Tareas, stream
-de Ejecuciones con un Inspector plegable a la derecha y Configuración unificada, mientras que
-**Bandeja de entrada** en la barra lateral reúne aprobaciones pendientes, preguntas de agentes e
-hilos y ejecuciones recientes de todos los espacios de trabajo abiertos. En Ejecuciones puedes
-seguir el stream del agente, pasos, registros, costo y aprobaciones, responder preguntas, cancelar,
-reanudar, reintentar u omitir. Las ejecuciones y los hilos continúan cuando cambias de proyecto. Si
-otra ventana está usando un proyecto, aparece bloqueado y puedes volver a intentar o quitarlo de la
-lista. Cerrar un proyecto o una ventana con una ejecución o un turno de conversación activo pide
-confirmación. Los datos del proyecto se guardan en `<project>/.saio/`, que Git ignora.
+conversar con un perfil de agente — opcionalmente prellenado y editable a partir de una tarea
+existente — o iniciar una ejecución de flujo a partir de un prompt, del compositor del hilo o de una
+tarea, integrando una tarjeta de ejecución en vivo sincronizada con Ejecuciones para estado,
+aprobaciones y preguntas de agentes), tablero de Tareas, stream de Ejecuciones con un Inspector
+plegable a la derecha y Configuración unificada, mientras que **Bandeja de entrada** en la barra
+lateral reúne aprobaciones pendientes, preguntas de agentes e hilos y ejecuciones recientes de todos
+los espacios de trabajo abiertos. En Ejecuciones puedes seguir el stream del agente, pasos,
+registros, costo y aprobaciones, responder preguntas, cancelar, reanudar, reintentar u omitir. Las
+ejecuciones y los hilos continúan cuando cambias de proyecto. Si otra ventana está usando un
+proyecto, aparece bloqueado y puedes volver a intentar o quitarlo de la lista. Cerrar un proyecto o
+una ventana con una ejecución o un turno de conversación activo pide confirmación. Los datos del
+proyecto se guardan en `<project>/.saio/`, que Git ignora.
 
 En Hilos y Chat, la pestaña **Cambios** del Inspector muestra los archivos modificados y sus diffs.
 Los hilos Worktree ofrecen commit, merge en la rama base registrada, descarte con confirmación y

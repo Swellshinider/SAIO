@@ -45,8 +45,9 @@ for quick navigation, project switching and actions.
 For a new project, the setup can copy selected settings from a project you opened before.
 
 Each project has its own Threads & Chat view (a unified **New thread** composer to chat with an
-agent profile or launch a workflow run from a prompt or existing task, with recent conversations
-and inline approvals), Tasks board, Runs stream with a collapsible right-hand Inspector, and
+agent profile — optionally pre-filled and editable from an existing task — or launch a workflow run
+from a prompt, thread composer or task, embedding a live run card synced with Runs for status,
+approvals and agent questions), Tasks board, Runs stream with a collapsible right-hand Inspector, and
 unified Settings, while **Inbox** in the sidebar gathers pending approvals, agent questions, and
 recent threads and runs across all open workspaces. In Runs you can follow the agent stream,
 steps, logs, cost and approvals, answer questions, cancel, resume, retry or skip.

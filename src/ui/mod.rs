@@ -7,6 +7,7 @@ pub mod command_palette;
 pub mod inbox;
 pub mod policies;
 pub mod providers;
+pub mod run_card;
 pub mod runs;
 pub mod settings;
 pub mod setup;

@@ -330,6 +330,8 @@ pub struct Scripted {
     pub git: ScriptedGit,
     /// Nodes whose agent fails with this code.
     pub failing: Mutex<HashMap<String, Failure>>,
+    /// Per-node queued agent outcomes (used by UI tests that need questions or custom reports).
+    pub scripted_agents: Mutex<HashMap<String, VecDeque<Result<AgentResult, AgentFailure>>>>,
     /// Agents run until this is cleared, or until the engine stops them.
     pub hold_agent: AtomicBool,
     /// Node ids in the order their agents started.
@@ -647,6 +649,15 @@ impl Backend for Scripted {
             }
             std::thread::sleep(Duration::from_millis(2));
         }
+        if let Some(outcome) = self
+            .scripted_agents
+            .lock()
+            .unwrap()
+            .get_mut(&job.node_id)
+            .and_then(VecDeque::pop_front)
+        {
+            return outcome;
+        }
         if let Some(code) = self.failing.lock().unwrap().get(&job.node_id) {
             return Err((*code).into());
         }
@@ -948,7 +959,7 @@ mod runner_tests {
             .notices()
             .filter_map(|n| match n {
                 Notice::Failed(error) => Some(error.code()),
-                Notice::Changed(_) => None,
+                Notice::Changed(_) | Notice::ThreadRunStarted { .. } => None,
             })
             .collect()
     }

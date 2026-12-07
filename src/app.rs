@@ -777,16 +777,25 @@ impl ProjectEntry {
             for notice in runner.notices() {
                 changed = true;
                 match notice {
+                    Notice::ThreadRunStarted { run_id, thread_id } => {
+                        self.screens.runs.changed(&run_id);
+                        self.screens.tasks.refresh();
+                        self.screens.threads.on_thread_run_started(thread_id);
+                    }
                     Notice::Changed(id) => {
                         self.screens.runs.changed(&id);
                         self.screens.tasks.refresh();
-                        self.screens.threads.refresh();
+                        self.screens.threads.on_run_changed(&id);
                     }
                     Notice::Failed(error) => {
                         let text = ui::error_text(locale, &error);
                         toasts.push(format!("{} · {text}", self.name()), Tone::Danger);
                         self.screens.runs.problem(error.code());
                         self.screens.runs.refused();
+                        self.screens.threads.on_run_failed();
+                        if self.tab == Tab::Threads {
+                            self.screens.threads.problem(error.code());
+                        }
                     }
                 }
             }
@@ -819,12 +828,14 @@ impl ProjectEntry {
         match notice {
             ThreadNotice::Created(id) => {
                 self.screens.threads.on_thread_created(id);
+                self.screens.tasks.refresh();
             }
             ThreadNotice::Changed(id) => {
                 self.screens.threads.changed(&id);
             }
             ThreadNotice::Archived(id) => {
                 self.screens.threads.on_thread_archived(&id);
+                self.screens.tasks.refresh();
             }
             ThreadNotice::Changes { thread_id, changes } => {
                 self.screens.threads.changes.on_changes(&thread_id, changes);
@@ -1753,6 +1764,48 @@ impl SaioApp {
             self.projects[idx].screens.threads.select_thread(thread_id);
         }
         cx.notify();
+    }
+
+    pub(crate) fn open_thread_from_task(
+        &mut self,
+        root: PathBuf,
+        task: crate::model::Task,
+        cx: &mut Context<Self>,
+    ) {
+        self.global_view = GlobalView::Project;
+        self.select(root.clone());
+        let locale = self.locale;
+        if let Some(idx) = self.entry_index(&root) {
+            self.projects[idx].tab = Tab::Threads;
+            self.projects[idx]
+                .screens
+                .threads
+                .open_from_task(&task, locale);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn open_task(&mut self, root: PathBuf, task_id: String, cx: &mut Context<Self>) {
+        self.global_view = GlobalView::Project;
+        self.select(root.clone());
+        if let Some(idx) = self.entry_index(&root) {
+            self.projects[idx].tab = Tab::Tasks;
+            self.projects[idx].screens.tasks.select_task(task_id);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn open_threads_following_run(&mut self, root: &Path) {
+        self.global_view = GlobalView::Project;
+        if let Some(index) = self.entry_index(root) {
+            self.projects[index].screens.runs.follow_next();
+            self.projects[index]
+                .screens
+                .threads
+                .follow_next_thread_run();
+            self.projects[index].tab = Tab::Threads;
+            self.wake.notify();
+        }
     }
 
     pub(crate) fn open_run(&mut self, root: PathBuf, run_id: String, cx: &mut Context<Self>) {
@@ -5192,7 +5245,7 @@ mod tests {
             assert_eq!(ws.store.tasks().unwrap().len(), 1);
         });
 
-        // Selecting an existing task starts a run without creating a duplicate task.
+        // Selecting an existing task starts a run into a linked thread without creating a duplicate task.
         app.update(cx, |app, cx| {
             app.projects[0]
                 .screens
@@ -5200,7 +5253,7 @@ mod tests {
                 .load_task(existing_task.clone());
             let started = ui::threads::launch_from_composer(app, &root, None, cx);
             assert!(started);
-            assert_eq!(app.projects[0].tab, Tab::Runs);
+            assert_eq!(app.projects[0].tab, Tab::Threads);
             let Mode::Project(ws) = &app.projects[0].mode else {
                 panic!()
             };
@@ -5209,23 +5262,51 @@ mod tests {
         pump_until(
             &app,
             cx,
-            "the run started from home to pause at gate",
-            |app| first_run(app).is_some_and(|r| r.status == RunStatus::AwaitingApproval),
+            "the run started from home to pause at gate and open in a thread",
+            |app| {
+                first_run(app).is_some_and(|r| r.status == RunStatus::AwaitingApproval)
+                    && app.projects[0].screens.threads.shown_thread_id().is_some()
+            },
         );
+        app.read_with(cx, |app, _| {
+            let Mode::Project(ws) = &app.projects[0].mode else {
+                panic!()
+            };
+            let tid = app.projects[0]
+                .screens
+                .threads
+                .shown_thread_id()
+                .expect("linked thread selected");
+            let thread = ws.store.thread(tid).unwrap();
+            assert_eq!(thread.task_id.as_deref(), Some(existing_task.as_str()));
+            let (items, _) = ws.store.thread_items_lenient(tid).unwrap();
+            let run = first_run(app).unwrap();
+            assert_eq!(
+                items.first().map(|i| &i.kind),
+                Some(&ThreadItemKind::RunCard { run_id: run.id })
+            );
+        });
 
-        // While a run is active, launching again is refused before creating a stray task.
+        // While a run is active, launching again is refused before creating a stray task or thread.
         app.update(cx, |app, cx| {
-            let before = match &app.projects[0].mode {
-                Mode::Project(ws) => ws.store.tasks().unwrap().len(),
+            let (tasks_before, threads_before) = match &app.projects[0].mode {
+                Mode::Project(ws) => (
+                    ws.store.tasks().unwrap().len(),
+                    ws.store.recent_threads(10, true).unwrap().total,
+                ),
                 _ => panic!(),
             };
             let started = ui::threads::launch_from_composer(app, &root, None, cx);
             assert!(!started);
-            let after = match &app.projects[0].mode {
-                Mode::Project(ws) => ws.store.tasks().unwrap().len(),
+            let (tasks_after, threads_after) = match &app.projects[0].mode {
+                Mode::Project(ws) => (
+                    ws.store.tasks().unwrap().len(),
+                    ws.store.recent_threads(10, true).unwrap().total,
+                ),
                 _ => panic!(),
             };
-            assert_eq!(before, after);
+            assert_eq!(tasks_before, tasks_after);
+            assert_eq!(threads_before, threads_after);
         });
     }
 
@@ -5883,6 +5964,284 @@ mod tests {
             app.update(cx, |app, _| {
                 assert!(!app.work_in_progress());
             });
+        });
+    }
+
+    #[gpui_kit::test]
+    fn phase4_task_to_thread_and_live_run_card_syncs_with_runs(cx: &mut TestAppContext) {
+        init_test_app(cx);
+        let fake = Scripted::shared();
+        let seed = seeded("phase4-sync", |profile| {
+            let mut gate = FlowNode::new("gate", NodeKind::HumanApproval);
+            gate.depends_on = vec![];
+            let mut ask_node = FlowNode::new("worker", NodeKind::Agent);
+            ask_node.profile_id = Some(profile.into());
+            ask_node.depends_on = vec!["gate".into()];
+            vec![gate, ask_node]
+        });
+        // Enable `can_ask` on the worker profile and enrich the task with description & criteria.
+        let mut worker_profile = seed.ws.store.agent(&seed.profile).unwrap();
+        let mut p_in = AgentInput::from_profile(&worker_profile);
+        p_in.permissions.can_ask = true;
+        worker_profile = seed
+            .ws
+            .store
+            .update_agent(&worker_profile.id, p_in)
+            .unwrap();
+        let enriched = seed
+            .ws
+            .store
+            .update_task(
+                &seed.task,
+                TaskInput {
+                    title: "Sync approvals and questions".into(),
+                    description: "Verify thread RunCard stays synced with Runs.".into(),
+                    acceptance_criteria: vec![
+                        "Pre-fill editable task prompt".into(),
+                        "Sync approvals and answers".into(),
+                    ],
+                    priority: crate::model::Priority::High,
+                    labels: vec!["phase4".into()],
+                },
+            )
+            .unwrap();
+        let root = seed.dir.0.clone();
+        let flow_id = seed.flow.clone();
+        let task_id = enriched.id.clone();
+
+        // Script worker node: first invocation asks a question, second succeeds after answer.
+        fake.scripted_agents.lock().unwrap().insert(
+            "worker".into(),
+            std::collections::VecDeque::from(vec![
+                Ok(crate::run::AgentResult {
+                    question: Some("Which branch target should we use?".into()),
+                    session: Some("sess-q1".into()),
+                    ..Default::default()
+                }),
+                Ok(crate::run::AgentResult::default()),
+            ]),
+        );
+
+        let (window, visual_cx) = cx.add_window_view(|window, cx| {
+            theme::apply(ThemePreference::Dark, Some(window), cx);
+            let app = cx.new(|cx| {
+                SaioApp::new_for_test(
+                    root.clone(),
+                    Some(seed.ws),
+                    Locale::English,
+                    Registry::default(),
+                    factory(&fake),
+                    cx,
+                )
+            });
+            gpui_kit::component::Root::new(app, window, cx)
+        });
+        let app = window.read_with(visual_cx, |root, _| {
+            root.view().clone().downcast::<SaioApp>().unwrap()
+        });
+
+        // 1. Start Thread from task: pre-fills editable prompt with title, description & criteria,
+        //    links task_id, and editing the prompt before sending leaves the stored Task intact.
+        visual_cx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                app.open_thread_from_task(root.clone(), enriched.clone(), cx);
+                assert_eq!(app.projects[0].tab, Tab::Threads);
+                assert_eq!(
+                    app.projects[0].screens.threads.selected_task_for_test(),
+                    Some(task_id.as_str())
+                );
+                let prefill = app.projects[0].screens.threads.prompt_for_test();
+                assert!(prefill.contains("Sync approvals and questions"));
+                assert!(prefill.contains("Verify thread RunCard stays synced with Runs."));
+                assert!(prefill.contains("- Pre-fill editable task prompt"));
+                assert!(prefill.contains("- Sync approvals and answers"));
+
+                // Operator edits the prompt before sending while keeping the linked task.
+                let edited = format!("{prefill}\n\nExtra operator note");
+                app.projects[0].screens.threads.edit_prompt_for_test(edited);
+                assert_eq!(
+                    app.projects[0].screens.threads.selected_task_for_test(),
+                    Some(task_id.as_str())
+                );
+                assert!(ui::threads::send_new_thread(app, &root, None, cx));
+            });
+        });
+
+        pump_until(
+            &app,
+            visual_cx,
+            "initial linked chat turn completes",
+            |app| {
+                app.projects[0]
+                    .sidebar_threads
+                    .first()
+                    .is_some_and(|t| t.status == ThreadStatus::Idle)
+            },
+        );
+
+        let thread_id = app.read_with(visual_cx, |app, _| {
+            let tid = app.projects[0]
+                .screens
+                .threads
+                .shown_thread_id()
+                .expect("created thread selected")
+                .to_owned();
+            let Mode::Project(ws) = &app.projects[0].mode else {
+                panic!()
+            };
+            let thread = ws.store.thread(&tid).unwrap();
+            assert_eq!(thread.task_id.as_deref(), Some(task_id.as_str()));
+            assert_eq!(thread.profile_id, worker_profile.id);
+            assert_eq!(ws.store.tasks().unwrap().len(), 1);
+            tid
+        });
+
+        // 2. Launch workflow from inside the open thread: reuses its linked task (no duplicate),
+        //    embeds a live RunCard, and syncs with Runs.
+        visual_cx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                assert!(ui::threads::launch_workflow_in_thread(
+                    app, &root, &thread_id, &flow_id, None, cx
+                ));
+            });
+        });
+
+        pump_until(&app, visual_cx, "run pauses at approval gate", |app| {
+            first_run(app).is_some_and(|r| r.status == RunStatus::AwaitingApproval)
+                && app.projects[0]
+                    .sidebar_runs
+                    .iter()
+                    .any(|r| r.status == RunStatus::AwaitingApproval)
+        });
+
+        // Draw thread view across locales & themes while approval is pending on the RunCard.
+        for pref in [ThemePreference::Light, ThemePreference::Dark] {
+            for locale in Locale::ALL {
+                visual_cx.update(|window, cx| {
+                    app.update(cx, |app, cx| {
+                        app.set_theme(pref, Some(window), cx);
+                        app.set_locale(locale);
+                        app.projects[0].tab = Tab::Threads;
+                        cx.notify();
+                    });
+                });
+                visual_cx.run_until_parked();
+                visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+            }
+        }
+
+        let (run_id, approval_id) = app.read_with(visual_cx, |app, _| {
+            let Mode::Project(ws) = &app.projects[0].mode else {
+                panic!()
+            };
+            assert_eq!(ws.store.tasks().unwrap().len(), 1);
+            let (items, _) = ws.store.thread_items_lenient(&thread_id).unwrap();
+            let run = first_run(app).unwrap();
+            assert!(items.iter().any(|i| {
+                matches!(&i.kind, ThreadItemKind::RunCard { run_id } if run_id == &run.id)
+            }));
+            let (cached_run, cached_approvals) = app.projects[0]
+                .screens
+                .threads
+                .cached_run_for_test(&run.id)
+                .expect("RunCard loaded live run snapshot");
+            assert_eq!(cached_run.status, RunStatus::AwaitingApproval);
+            let ap = cached_approvals
+                .iter()
+                .find(|a| a.status == ApprovalStatus::Pending)
+                .expect("pending approval visible on RunCard");
+            // Same run is visible on Runs screen too.
+            assert!(app.projects[0].sidebar_runs.iter().any(|r| r.id == run.id));
+            (run.id, ap.id.clone())
+        });
+
+        // 3. Approve the gate directly from the thread's RunCard -> advances to agent question.
+        visual_cx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                ui::run_card::decide_approval_for_test(app, &root, &run_id, &approval_id, true, cx);
+            });
+        });
+
+        pump_until(
+            &app,
+            visual_cx,
+            "worker node asks operator question",
+            |app| {
+                first_run(app).is_some_and(|r| {
+                    r.node("worker")
+                        .is_some_and(|n| n.status == NodeStatus::AwaitingAnswer)
+                }) && app.projects[0]
+                    .attention_items
+                    .iter()
+                    .any(|a| matches!(a.kind, AttentionKind::Question { .. }))
+            },
+        );
+
+        // Draw thread view with the inline agent question rendered on the RunCard.
+        visual_cx.update(|_, cx| app.update(cx, |app, cx| app.tick(cx)));
+        visual_cx.run_until_parked();
+        visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let target = app.read_with(visual_cx, |app, _| {
+            let (cached_run, cached_approvals) = app.projects[0]
+                .screens
+                .threads
+                .cached_run_for_test(&run_id)
+                .unwrap();
+            assert!(
+                cached_approvals
+                    .iter()
+                    .all(|a| a.status != ApprovalStatus::Pending)
+            );
+            let node = cached_run.node("worker").unwrap();
+            assert_eq!(node.status, NodeStatus::AwaitingAnswer);
+            crate::run::QuestionTarget {
+                instance: 0,
+                round: node.round,
+                question: node.agent_instances[0].question_id,
+            }
+        });
+
+        // 4. Answer the agent question directly from the RunCard -> run succeeds in both views.
+        visual_cx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                ui::run_card::answer_question_for_test(
+                    app,
+                    &root,
+                    &run_id,
+                    "worker",
+                    target,
+                    "Target main".into(),
+                    cx,
+                );
+            });
+        });
+
+        pump_until(&app, visual_cx, "run succeeds after inline answer", |app| {
+            first_run(app).is_some_and(|r| r.status == RunStatus::Succeeded)
+                && app.projects[0]
+                    .sidebar_runs
+                    .iter()
+                    .any(|r| r.status == RunStatus::Succeeded)
+        });
+
+        visual_cx.update(|_, cx| app.update(cx, |app, cx| app.tick(cx)));
+        visual_cx.run_until_parked();
+        visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+        app.read_with(visual_cx, |app, _| {
+            let (cached_run, _) = app.projects[0]
+                .screens
+                .threads
+                .cached_run_for_test(&run_id)
+                .unwrap();
+            assert_eq!(cached_run.status, RunStatus::Succeeded);
+            // Jumping to Runs selects that exact same run.
+            assert!(
+                app.projects[0]
+                    .sidebar_runs
+                    .iter()
+                    .any(|r| { r.id == run_id && r.status == RunStatus::Succeeded })
+            );
         });
     }
 }

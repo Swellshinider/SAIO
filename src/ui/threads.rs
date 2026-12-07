@@ -20,13 +20,13 @@ use gpui_kit::component::{Disableable, Icon, ResizableState, Sizable, h_flex, v_
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use super::{changes, error_text, runs};
+use super::{changes, error_text, run_card, runs};
 use crate::app::{INSPECTOR_RANGE, Mode, ProjectEntry, SaioApp, SettingsTab, Tab};
 use crate::i18n::Locale;
 use crate::model::{Priority, Task, *};
 use crate::providers;
-use crate::run::Runner;
 use crate::run::thread::ThreadCommand;
+use crate::run::{RunTaskSource, RunThreadTarget, Runner};
 use crate::theme::{self, Tone};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -58,10 +58,10 @@ pub struct State {
     editing_title: bool,
     title_draft: String,
     confirm_archive: bool,
-    /// Dismissible error key from the thread supervisor.
+    /// Dismissible error key from the thread supervisor or runner.
     problem: Option<String>,
-    /// Collapsible disclosure state for reasoning, tool calls, and diffs.
-    folds: HashMap<String, bool>,
+    /// Collapsible disclosure state for reasoning, tool calls, diffs, and inline run previews.
+    pub(crate) folds: HashMap<String, bool>,
     /// Cached store snapshots (reloaded on `stale`, never queried per frame).
     stale: bool,
     cached_agents: Option<Vec<AgentProfile>>,
@@ -69,6 +69,21 @@ pub struct State {
     cached_tasks: Option<Vec<Task>>,
     cached_flows: Option<(Vec<WorkflowDefinition>, usize)>,
     cached_thread: Option<(Thread, Vec<ThreadItem>, usize)>,
+    /// Live `(Run, Vec<Approval>)` snapshots for every `RunCard` item in `cached_thread`.
+    pub(crate) cached_runs: HashMap<String, (Run, Vec<Approval>)>,
+    /// Active run ID in this project (for `can_resume` checks on interrupted inline run cards).
+    pub(crate) cached_active_run: Option<String>,
+    /// Draft answers for inline agent questions inside embedded `RunCard`s.
+    pub(crate) run_answers: HashMap<run_card::AnswerKey, String>,
+    /// Lazy GPUI textarea entities for inline agent questions inside embedded `RunCard`s.
+    pub(crate) run_answer_inputs:
+        HashMap<run_card::AnswerKey, (Entity<TextareaState>, Subscription)>,
+    /// Inline cancel confirmation state for a specific `run_id` inside a `RunCard`.
+    pub(crate) confirm_cancel_run: Option<String>,
+    /// Select the newly created thread when `Notice::ThreadRunStarted` arrives.
+    follow_thread_run: bool,
+    /// Draft text saved before launching a workflow so async `prepare` failures restore it.
+    pending_workflow_draft: Option<(Option<String>, String)>,
     /// Lazy GPUI entities & subscriptions.
     prompt_input: Option<(Entity<TextareaState>, Subscription)>,
     reply_input: Option<(Entity<TextareaState>, Subscription)>,
@@ -104,6 +119,13 @@ impl Default for State {
             cached_tasks: None,
             cached_flows: None,
             cached_thread: None,
+            cached_runs: HashMap::new(),
+            cached_active_run: None,
+            run_answers: HashMap::new(),
+            run_answer_inputs: HashMap::new(),
+            confirm_cancel_run: None,
+            follow_thread_run: false,
+            pending_workflow_draft: None,
             prompt_input: None,
             reply_input: None,
             title_input: None,
@@ -122,14 +144,18 @@ impl State {
         self.cached_tasks = None;
         self.cached_flows = None;
         self.cached_thread = None;
+        self.cached_runs.clear();
+        self.cached_active_run = None;
     }
 
     pub fn open_new(&mut self) {
         self.changes.clear_view();
         self.selected = None;
         self.composer_mode = ComposerMode::Chat;
+        self.selected_task = None;
         self.editing_title = false;
         self.confirm_archive = false;
+        self.confirm_cancel_run = None;
         self.problem = None;
         self.pending_start = false;
         self.prompt_input = None;
@@ -142,26 +168,87 @@ impl State {
         self.prompt_input = None;
     }
 
+    /// Opens the New Thread composer in Chat mode pre-filled with an existing task's title,
+    /// description, and acceptance criteria so the operator can edit before sending.
+    pub fn open_from_task(&mut self, task: &Task, locale: Locale) {
+        self.open_new();
+        self.composer_mode = ComposerMode::Chat;
+        self.selected_task = Some(task.id.clone());
+        self.prompt = format_task_prompt(task, locale);
+        self.prompt_input = None;
+    }
+
+    pub fn follow_next_thread_run(&mut self) {
+        self.follow_thread_run = true;
+    }
+
     pub fn select_thread(&mut self, thread_id: String) {
         if self.selected.as_deref() != Some(thread_id.as_str()) {
             self.changes.clear_view();
             self.selected = Some(thread_id);
             self.editing_title = false;
             self.confirm_archive = false;
+            self.confirm_cancel_run = None;
             self.problem = None;
             self.last_item_count = 0;
             self.reply_input = None;
             self.title_input = None;
+            self.run_answer_inputs.clear();
         }
         self.cached_thread = None;
+        self.cached_runs.clear();
         self.stale = true;
     }
 
     pub fn on_thread_created(&mut self, thread_id: String) {
         self.pending_start = false;
         self.prompt.clear();
+        self.selected_task = None;
         self.prompt_input = None;
         self.select_thread(thread_id);
+    }
+
+    /// Called when `Runner` emits `Notice::ThreadRunStarted { run_id, thread_id }`.
+    pub fn on_thread_run_started(&mut self, thread_id: String) {
+        self.pending_workflow_draft = None;
+        if self.follow_thread_run {
+            self.follow_thread_run = false;
+            self.prompt.clear();
+            self.selected_task = None;
+            self.prompt_input = None;
+            self.select_thread(thread_id);
+        } else if self.selected.as_deref() == Some(thread_id.as_str()) {
+            self.cached_thread = None;
+            self.cached_runs.clear();
+            self.cached_tasks = None;
+            self.stale = true;
+            self.scroll.scroll_to_bottom();
+        } else {
+            self.cached_tasks = None;
+            self.stale = true;
+        }
+    }
+
+    /// Targeted refresh when a workflow run changes so inline `RunCard`s stay in sync with Runs.
+    /// Keeps the last rendered `cached_runs` in place until `ensure_data` swaps in the fresh
+    /// snapshot, avoiding blank frames between `Notice::Changed` and the next draw.
+    pub fn on_run_changed(&mut self, run_id: &str) {
+        self.stale = true;
+        self.cached_active_run = None;
+        self.cached_tasks = None;
+        self.cached_flows = None;
+        if self.confirm_cancel_run.as_deref() == Some(run_id) {
+            self.confirm_cancel_run = None;
+        }
+    }
+
+    /// Called when `Runner` emits `Notice::Failed` so pending thread navigation and drafts recover.
+    pub fn on_run_failed(&mut self) {
+        self.follow_thread_run = false;
+        if let Some((thread_id, draft)) = self.pending_workflow_draft.take() {
+            self.restore_failed_draft(thread_id.as_deref(), draft);
+        }
+        self.refresh();
     }
 
     pub fn on_thread_archived(&mut self, thread_id: &str) {
@@ -239,10 +326,11 @@ impl State {
         self.prompt_input = None;
         self.reply_input = None;
         self.title_input = None;
+        self.run_answer_inputs.clear();
     }
 
     pub fn dismiss_overlay(&mut self) -> bool {
-        if self.changes.dismiss_overlay() {
+        if self.changes.dismiss_overlay() || self.confirm_cancel_run.take().is_some() {
             true
         } else if self.editing_title {
             self.editing_title = false;
@@ -257,6 +345,21 @@ impl State {
     }
 
     #[cfg(test)]
+    pub(crate) fn prompt_for_test(&self) -> &str {
+        &self.prompt
+    }
+
+    #[cfg(test)]
+    pub(crate) fn selected_task_for_test(&self) -> Option<&str> {
+        self.selected_task.as_deref()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cached_run_for_test(&self, run_id: &str) -> Option<(&Run, &[Approval])> {
+        self.cached_runs.get(run_id).map(|(r, a)| (r, a.as_slice()))
+    }
+
+    #[cfg(test)]
     pub(crate) fn set_thread_for_test(&mut self, thread: Thread, items: Vec<ThreadItem>) {
         self.selected = Some(thread.id.clone());
         self.cached_thread = Some((thread, items, 0));
@@ -267,6 +370,11 @@ impl State {
     pub fn set_prompt_for_test(&mut self, prompt: impl Into<String>) {
         self.prompt = prompt.into();
         self.selected_task = None;
+    }
+
+    #[cfg(test)]
+    pub fn edit_prompt_for_test(&mut self, prompt: impl Into<String>) {
+        self.prompt = prompt.into();
     }
 
     #[cfg(test)]
@@ -317,7 +425,33 @@ pub(crate) fn parse_prompt(raw: &str) -> Option<(String, String)> {
     Some((title, description))
 }
 
-fn ensure_data(app: &mut SaioApp, index: usize) {
+/// Formats an existing task's title, description, and acceptance criteria into an editable
+/// plain-text prompt for the New Thread Chat composer.
+pub(crate) fn format_task_prompt(task: &Task, locale: Locale) -> String {
+    let mut parts = Vec::new();
+    let title = task.title.trim();
+    if !title.is_empty() {
+        parts.push(title.to_owned());
+    }
+    let desc = task.description.trim();
+    if !desc.is_empty() {
+        parts.push(desc.to_owned());
+    }
+    let criteria: Vec<String> = task
+        .acceptance_criteria
+        .iter()
+        .map(|c| c.trim())
+        .filter(|c| !c.is_empty())
+        .map(|c| format!("- {c}"))
+        .collect();
+    if !criteria.is_empty() {
+        let heading = locale.text("tasks.form.criteria");
+        parts.push(format!("{heading}:\n{}", criteria.join("\n")));
+    }
+    parts.join("\n\n")
+}
+
+pub(crate) fn ensure_data(app: &mut SaioApp, index: usize) {
     let state = &app.projects[index].screens.threads;
     let needs_agents = state.cached_agents.is_none();
     let needs_providers = state.cached_providers.is_none();
@@ -348,7 +482,19 @@ fn ensure_data(app: &mut SaioApp, index: usize) {
                     .snapshot(|store| {
                         let thread = store.thread(id)?;
                         let (items, skipped) = store.thread_items_lenient(id)?;
-                        Ok((thread, items, skipped))
+                        let mut runs_map = HashMap::new();
+                        for item in &items {
+                            if let ThreadItemKind::RunCard { run_id } = &item.kind
+                                && !runs_map.contains_key(run_id)
+                                && let Ok(Some(run)) = store.find::<Run>(crate::store::RUN, run_id)
+                            {
+                                let (approvals, _) =
+                                    store.approvals_lenient(run_id).unwrap_or_default();
+                                runs_map.insert(run_id.clone(), (run, approvals));
+                            }
+                        }
+                        let active_run = store.active_run().ok().flatten().map(|r| r.id);
+                        Ok((thread, items, skipped, runs_map, active_run))
                     })
                     .ok()
             })
@@ -372,16 +518,20 @@ fn ensure_data(app: &mut SaioApp, index: usize) {
         state.cached_flows = Some(flows);
     }
     if needs_thread {
-        if let Some((thread, items, skipped)) = fetched.4 {
+        if let Some((thread, items, skipped, runs_map, active_run)) = fetched.4 {
             let count = items.len();
             if thread.status.is_active() && count > state.last_item_count {
                 state.scroll.scroll_to_bottom();
             }
             state.last_item_count = count;
             state.cached_thread = Some((thread, items, skipped));
+            state.cached_runs = runs_map;
+            state.cached_active_run = active_run;
         } else {
             state.selected = None;
             state.cached_thread = None;
+            state.cached_runs.clear();
+            state.cached_active_run = None;
         }
     }
     state.stale = false;
@@ -598,6 +748,21 @@ pub(crate) fn send_new_thread(
         .permission_mode
         .unwrap_or_else(|| PermissionMode::default_for(&profile));
     let location = app.projects[index].screens.threads.location;
+    let task_id = app.projects[index]
+        .screens
+        .threads
+        .selected_task
+        .clone()
+        .filter(|id| {
+            app.projects[index]
+                .screens
+                .threads
+                .cached_tasks
+                .as_deref()
+                .unwrap_or(&[])
+                .iter()
+                .any(|t| &t.id == id)
+        });
 
     if let Some(supervisor) = &app.projects[index].threads {
         supervisor.send(ThreadCommand::StartThread {
@@ -607,7 +772,7 @@ pub(crate) fn send_new_thread(
                 model_override,
                 permission_mode: Some(permission_mode),
                 location,
-                task_id: None,
+                task_id,
             },
             text: prompt,
         });
@@ -677,9 +842,10 @@ pub(crate) fn send_reply(
     true
 }
 
-/// Launches a workflow run from the unified composer (Workflow mode), preserving the Home
-/// quick-run behavior: creates a task from the prompt (or uses the selected task) and starts
-/// the chosen workflow on the project's `Runner`.
+/// Launches a workflow run from the unified New Thread launcher (Workflow mode): atomically
+/// creates a task (or uses the selected task), starts the workflow, and creates a linked thread
+/// embedding a live `RunCard` synced with Runs (falling back to Runs only if the project has no
+/// enabled agent profile at all).
 pub(crate) fn launch_from_composer(
     app: &mut SaioApp,
     root: &Path,
@@ -727,9 +893,10 @@ pub(crate) fn launch_from_composer(
 
     let selected_task = app.projects[index].screens.threads.selected_task.clone();
     let prompt_text = app.projects[index].screens.threads.prompt.clone();
+    let location = app.projects[index].screens.threads.location;
 
-    let (task_id, created_task) = match selected_task {
-        Some(id) => (id, None),
+    let (task_source, saved_draft) = match selected_task {
+        Some(id) => (RunTaskSource::Existing(id), None),
         None => {
             let Some((title, description)) = parse_prompt(&prompt_text) else {
                 app.toasts.push(
@@ -739,34 +906,20 @@ pub(crate) fn launch_from_composer(
                 cx.notify();
                 return false;
             };
-            let Mode::Project(ws) = &app.projects[index].mode else {
-                return false;
-            };
-            if let Some(reason) = runs::check_flow_start(&ws.store, &flow_id) {
-                let message = reason.text(app.locale);
-                app.projects[index].screens.threads.refresh();
-                app.toasts.push(message, Tone::Danger);
-                cx.notify();
-                return false;
-            }
-            match ws.store.create_task(TaskInput {
-                title,
-                description,
-                acceptance_criteria: Vec::new(),
-                priority: Priority::Medium,
-                labels: Vec::new(),
-            }) {
-                Ok(task) => (task.id.clone(), Some(task.id)),
-                Err(err) => {
-                    app.toasts.push(error_text(app.locale, &err), Tone::Danger);
-                    cx.notify();
-                    return false;
-                }
-            }
+            (
+                RunTaskSource::Create(TaskInput {
+                    title,
+                    description,
+                    acceptance_criteria: Vec::new(),
+                    priority: Priority::Medium,
+                    labels: Vec::new(),
+                }),
+                Some((None, prompt_text.clone())),
+            )
         }
     };
 
-    let start_outcome = {
+    let (target, start_outcome) = {
         let ProjectEntry {
             mode: Mode::Project(ws),
             runner,
@@ -775,14 +928,30 @@ pub(crate) fn launch_from_composer(
         else {
             return false;
         };
-        if let Some(reason) = runs::check_start(&ws.store, &task_id, &flow_id) {
-            Err(reason.text(app.locale))
+        let refusal = match &task_source {
+            RunTaskSource::Existing(id) => runs::check_start(&ws.store, id, &flow_id),
+            RunTaskSource::Create(_) => runs::check_flow_start(&ws.store, &flow_id),
+        };
+        if let Some(reason) = refusal {
+            (None, Err(reason.text(app.locale)))
         } else if let Some(runner) = runner {
-            runner
-                .start(&task_id, &flow_id)
-                .map_err(|err| error_text(app.locale, &err))
+            let target = runs::preferred_thread_profile(&ws.store, &flow_id).map(|profile_id| {
+                RunThreadTarget::New {
+                    profile_id,
+                    title: None,
+                    location,
+                }
+            });
+            let opens_thread = target.is_some();
+            let res = runner
+                .start_for_thread(task_source, &flow_id, target)
+                .map_err(|err| error_text(app.locale, &err));
+            (Some(opens_thread), res)
         } else {
-            Err(app.locale.text("runs.start.unavailable").to_owned())
+            (
+                None,
+                Err(app.locale.text("runs.start.unavailable").to_owned()),
+            )
         }
     };
 
@@ -790,6 +959,8 @@ pub(crate) fn launch_from_composer(
         Ok(()) => {
             app.projects[index].screens.threads.prompt.clear();
             app.projects[index].screens.threads.selected_task = None;
+            app.projects[index].screens.threads.pending_workflow_draft = saved_draft;
+            app.projects[index].screens.threads.problem = None;
             app.projects[index].screens.threads.refresh();
             app.projects[index].screens.tasks.refresh();
             if let (Some(window), Some(input)) = (
@@ -804,18 +975,178 @@ pub(crate) fn launch_from_composer(
                 input.update(cx, |state, cx| state.set_value("", window, cx));
             }
             app.refresh_project_summary(root);
-            app.open_runs_following(root);
+            if target == Some(true) {
+                app.open_threads_following_run(root);
+            } else {
+                app.open_runs_following(root);
+            }
+            app.schedule_poll_if_needed(cx);
             cx.notify();
             true
         }
         Err(message) => {
-            if let (Some(created_id), Mode::Project(ws)) = (created_task, &app.projects[index].mode)
-            {
-                let _ = ws.store.delete_task(&created_id);
-            }
             app.projects[index].screens.threads.refresh();
             app.projects[index].screens.tasks.refresh();
             app.refresh_project_summary(root);
+            app.toasts.push(message, Tone::Danger);
+            cx.notify();
+            false
+        }
+    }
+}
+
+/// Launches a workflow run from inside an open thread's bottom composer: reuses the thread's
+/// linked task (or atomically creates one from the reply draft / thread title) and embeds a live
+/// `RunCard` directly into that thread's stream.
+pub(crate) fn launch_workflow_in_thread(
+    app: &mut SaioApp,
+    root: &Path,
+    thread_id: &str,
+    flow_id: &str,
+    window: Option<&mut Window>,
+    cx: &mut Context<SaioApp>,
+) -> bool {
+    let Some(index) = app.entry_index(root) else {
+        return false;
+    };
+    ensure_data(app, index);
+
+    if app.projects[index].runner.is_none() {
+        app.toasts
+            .push(app.locale.text("runs.start.unavailable"), Tone::Danger);
+        cx.notify();
+        return false;
+    }
+    if app.projects[index].run_in_progress() {
+        app.toasts
+            .push(app.locale.text("runs.start.busy"), Tone::Danger);
+        cx.notify();
+        return false;
+    }
+
+    let draft = app.projects[index]
+        .screens
+        .threads
+        .reply_drafts
+        .get(thread_id)
+        .cloned()
+        .unwrap_or_default();
+
+    let (task_source, used_draft, refusal) = {
+        let Mode::Project(ws) = &app.projects[index].mode else {
+            return false;
+        };
+        let thread = match ws.store.thread(thread_id) {
+            Ok(th) => th,
+            Err(err) => {
+                app.toasts.push(error_text(app.locale, &err), Tone::Danger);
+                cx.notify();
+                return false;
+            }
+        };
+        if thread.archived {
+            app.toasts
+                .push(app.locale.text("error.thread_archived"), Tone::Danger);
+            cx.notify();
+            return false;
+        }
+        if thread.status.is_active() {
+            app.toasts
+                .push(app.locale.text("error.thread_active"), Tone::Warning);
+            cx.notify();
+            return false;
+        }
+        let linked = thread.task_id.as_deref().and_then(|tid| {
+            ws.store
+                .find::<Task>(crate::store::TASK, tid)
+                .ok()
+                .flatten()
+        });
+        match linked {
+            Some(task) => {
+                let refusal = runs::check_start(&ws.store, &task.id, flow_id);
+                (RunTaskSource::Existing(task.id), false, refusal)
+            }
+            None => {
+                let parsed = parse_prompt(&draft).or_else(|| {
+                    let title = thread.title.trim();
+                    (!title.is_empty()).then(|| (title.to_owned(), String::new()))
+                });
+                let Some((title, description)) = parsed else {
+                    app.toasts.push(
+                        app.locale.text("threads.workflow.empty_prompt"),
+                        Tone::Warning,
+                    );
+                    cx.notify();
+                    return false;
+                };
+                let used_draft = parse_prompt(&draft).is_some();
+                let refusal = runs::check_flow_start(&ws.store, flow_id);
+                (
+                    RunTaskSource::Create(TaskInput {
+                        title,
+                        description,
+                        acceptance_criteria: Vec::new(),
+                        priority: Priority::Medium,
+                        labels: Vec::new(),
+                    }),
+                    used_draft,
+                    refusal,
+                )
+            }
+        }
+    };
+
+    if let Some(reason) = refusal {
+        app.toasts.push(reason.text(app.locale), Tone::Danger);
+        app.projects[index].screens.threads.refresh();
+        cx.notify();
+        return false;
+    }
+
+    let started = match &app.projects[index].runner {
+        Some(runner) => runner
+            .start_for_thread(
+                task_source,
+                flow_id,
+                Some(RunThreadTarget::Existing {
+                    thread_id: thread_id.to_owned(),
+                }),
+            )
+            .map_err(|err| error_text(app.locale, &err)),
+        None => Err(app.locale.text("runs.start.unavailable").to_owned()),
+    };
+
+    match started {
+        Ok(()) => {
+            if used_draft {
+                app.projects[index]
+                    .screens
+                    .threads
+                    .reply_drafts
+                    .remove(thread_id);
+                app.projects[index].screens.threads.pending_workflow_draft =
+                    Some((Some(thread_id.to_owned()), draft));
+                if let (Some(window), Some(input)) = (
+                    window,
+                    app.projects[index]
+                        .screens
+                        .threads
+                        .reply_input
+                        .as_ref()
+                        .map(|(e, _)| e.clone()),
+                ) {
+                    input.update(cx, |state, cx| state.set_value("", window, cx));
+                }
+            } else {
+                app.projects[index].screens.threads.pending_workflow_draft = None;
+            }
+            app.projects[index].screens.threads.problem = None;
+            app.schedule_poll_if_needed(cx);
+            cx.notify();
+            true
+        }
+        Err(message) => {
             app.toasts.push(message, Tone::Danger);
             cx.notify();
             false
@@ -865,6 +1196,7 @@ pub fn render(
         ensure_reply_input(app, index, window, cx);
         ensure_title_input(app, index, window, cx);
         ensure_split(app, index, cx);
+        run_card::sync_question_inputs(app, index, window, cx);
         render_thread_view(app, index, window, cx)
     } else {
         ensure_prompt_input(app, index, window, cx);
@@ -1111,7 +1443,7 @@ fn render_new_thread_launcher(
                 .enumerate()
                 .map(|(idx, task)| {
                     let r_pick = root.clone();
-                    let tid = task.id.clone();
+                    let task_click = task.clone();
                     let dot_tone = match task.status {
                         TaskStatus::Open => Tone::Neutral,
                         TaskStatus::InProgress => Tone::Info,
@@ -1133,8 +1465,21 @@ fn render_new_thread_launcher(
                         .justify_between()
                         .gap(px(8.0))
                         .on_click(cx.listener(move |app, _, _, cx| {
+                            let locale = app.locale;
                             if let Some(i) = app.entry_index(&r_pick) {
-                                app.projects[i].screens.threads.load_task(tid.clone());
+                                if app.projects[i].screens.threads.composer_mode
+                                    == ComposerMode::Chat
+                                {
+                                    app.projects[i]
+                                        .screens
+                                        .threads
+                                        .open_from_task(&task_click, locale);
+                                } else {
+                                    app.projects[i]
+                                        .screens
+                                        .threads
+                                        .load_task(task_click.id.clone());
+                                }
                                 cx.notify();
                             }
                         }))
@@ -1518,6 +1863,80 @@ fn render_chat_launcher_composer(
         send_button = send_button.tooltip(tip);
     }
 
+    let linked_task_obj = app.projects[index]
+        .screens
+        .threads
+        .selected_task
+        .as_ref()
+        .and_then(|id| {
+            app.projects[index]
+                .screens
+                .threads
+                .cached_tasks
+                .as_deref()
+                .unwrap_or(&[])
+                .iter()
+                .find(|t| &t.id == id)
+                .cloned()
+        });
+    let linked_banner = linked_task_obj.map(|task| {
+        let r_unlink = root.clone();
+        let dot_tone = match task.status {
+            TaskStatus::Open => Tone::Neutral,
+            TaskStatus::InProgress => Tone::Info,
+            TaskStatus::Blocked => Tone::Danger,
+            TaskStatus::Done => Tone::Success,
+        };
+        h_flex()
+            .w_full()
+            .px(px(14.0))
+            .py(px(8.0))
+            .bg(s.elevated)
+            .border_b_1()
+            .border_color(s.border)
+            .items_center()
+            .justify_between()
+            .gap(px(8.0))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(theme::status_dot(dot_tone, cx))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(s.muted)
+                            .flex_shrink_0()
+                            .child(locale.text("threads.linked_task").to_owned()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(s.text)
+                            .truncate()
+                            .child(task.title),
+                    ),
+            )
+            .child(
+                Button::new("thread-chat-unlink-task")
+                    .ghost()
+                    .xsmall()
+                    .icon(theme::icon::CLOSE)
+                    .tooltip(locale.text("threads.linked_task.unlink").to_owned())
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        if let Some(i) = app.entry_index(&r_unlink) {
+                            app.projects[i].screens.threads.selected_task = None;
+                            cx.notify();
+                        }
+                    })),
+            )
+    });
+
     let prompt_input = app.projects[index]
         .screens
         .threads
@@ -1527,6 +1946,7 @@ fn render_chat_launcher_composer(
 
     theme::composer_card(cx)
         .overflow_hidden()
+        .when_some(linked_banner, |card, banner| card.child(banner))
         .child(
             div()
                 .w_full()
@@ -2822,45 +3242,7 @@ fn render_thread_item(
         ThreadItemKind::GitJob { .. } => {
             changes::render_job(app, index, thread, item, "stream", cx)
         }
-        ThreadItemKind::RunCard { run_id } => {
-            let r_open = root.clone();
-            let rid = run_id.clone();
-            h_flex()
-                .id(SharedString::from(format!("thread-run-card-{}", item.id)))
-                .w_full()
-                .px(px(14.0))
-                .py(px(10.0))
-                .rounded(px(theme::CARD_RADIUS))
-                .bg(s.surface)
-                .border_1()
-                .border_color(s.border)
-                .hover(|st| st.bg(s.hover))
-                .cursor_pointer()
-                .items_center()
-                .justify_between()
-                .on_click(cx.listener(move |app, _, _, cx| {
-                    app.open_run(r_open.clone(), rid.clone(), cx);
-                }))
-                .child(
-                    h_flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(Icon::new(theme::icon::PLAY).xsmall().text_color(s.accent))
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(s.text)
-                                .child(locale.format("threads.run_card", &[("id", run_id)])),
-                        ),
-                )
-                .child(
-                    Icon::new(theme::icon::CHEVRON_RIGHT)
-                        .xsmall()
-                        .text_color(s.muted),
-                )
-                .into_any_element()
-        }
+        ThreadItemKind::RunCard { run_id } => run_card::render(app, index, &item.id, run_id, cx),
     }
 }
 
@@ -3061,6 +3443,81 @@ fn render_reply_dock(
             menu
         });
 
+    // Workflow launcher dropdown inside the thread's bottom composer.
+    let flows: Vec<(String, String)> = app.projects[index]
+        .screens
+        .threads
+        .cached_flows
+        .as_ref()
+        .map(|(list, _)| {
+            list.iter()
+                .map(|f| (f.id.clone(), f.name.clone()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let linked_task = thread.task_id.as_deref().and_then(|tid| {
+        app.projects[index]
+            .screens
+            .threads
+            .cached_tasks
+            .as_deref()
+            .unwrap_or(&[])
+            .iter()
+            .find(|t| t.id == tid)
+            .cloned()
+    });
+    let linked_done = linked_task.as_ref().is_some_and(|t| !runs::startable(t));
+    let has_runner = app.projects[index].runner.is_some();
+    let run_busy = app.projects[index].run_in_progress();
+    let workflow_blocked_tip: Option<String> = if !has_runner {
+        Some(locale.text("runs.start.unavailable").to_owned())
+    } else if active {
+        Some(locale.text("threads.workflow.thread_busy").to_owned())
+    } else if run_busy {
+        Some(locale.text("runs.start.busy").to_owned())
+    } else if linked_done {
+        Some(locale.text("runs.task.done").to_owned())
+    } else if flows.is_empty() {
+        Some(locale.text("runs.start.no_flows").to_owned())
+    } else {
+        None
+    };
+    let workflow_menu_header = match &linked_task {
+        Some(task) => locale.format("threads.workflow.using_task", &[("title", &task.title)]),
+        None => locale.text("threads.workflow.will_create_task").to_owned(),
+    };
+    let app_for_wf = cx.entity().clone();
+    let root_for_wf = root.clone();
+    let tid_wf = thread.id.clone();
+    let wf_items = flows.clone();
+    let mut wf_btn = Button::new("thread-reply-workflow")
+        .ghost()
+        .xsmall()
+        .icon(theme::icon::WORKFLOW)
+        .label(locale.text("threads.workflow.run_in_thread").to_owned())
+        .dropdown_caret(true)
+        .disabled(workflow_blocked_tip.is_some());
+    if let Some(tip) = workflow_blocked_tip {
+        wf_btn = wf_btn.tooltip(tip);
+    }
+    let workflow_selector = wf_btn.dropdown_menu(move |mut menu, _, _| {
+        menu = menu.label(workflow_menu_header.clone());
+        for (fid, name) in &wf_items {
+            let h = app_for_wf.clone();
+            let r = root_for_wf.clone();
+            let tid = tid_wf.clone();
+            let flow_id = fid.clone();
+            menu = menu.item(
+                PopupMenuItem::new(name.clone()).on_click(move |_, window, cx| {
+                    h.update(cx, |app, cx| {
+                        launch_workflow_in_thread(app, &r, &tid, &flow_id, Some(window), cx);
+                    });
+                }),
+            );
+        }
+        menu
+    });
+
     let r_send = root.clone();
     let r_stop = root.clone();
     let tid_stop = thread.id.clone();
@@ -3135,7 +3592,13 @@ fn render_reply_dock(
                                 .items_center()
                                 .justify_between()
                                 .gap(px(8.0))
-                                .child(perm_selector)
+                                .child(
+                                    h_flex()
+                                        .items_center()
+                                        .gap(px(4.0))
+                                        .child(perm_selector)
+                                        .child(workflow_selector),
+                                )
                                 .child(action_btn),
                         ),
                 ),
@@ -3173,7 +3636,24 @@ fn render_thread_inspector(
     let body = if changes_open {
         changes::render(app, index, thread, items, window, cx)
     } else {
-        render_thread_overview(thread, &app.projects[index].root, locale, cx)
+        let linked_task = thread.task_id.as_deref().and_then(|tid| {
+            app.projects[index]
+                .screens
+                .threads
+                .cached_tasks
+                .as_deref()
+                .unwrap_or(&[])
+                .iter()
+                .find(|t| t.id == tid)
+                .cloned()
+        });
+        render_thread_overview(
+            thread,
+            linked_task.as_ref(),
+            &app.projects[index].root,
+            locale,
+            cx,
+        )
     };
     v_flex()
         .size_full()
@@ -3193,6 +3673,7 @@ fn render_thread_inspector(
 
 fn render_thread_overview(
     thread: &Thread,
+    linked_task: Option<&Task>,
     root: &Path,
     locale: Locale,
     cx: &mut Context<SaioApp>,
@@ -3301,6 +3782,69 @@ fn render_thread_overview(
                     ))
                 }),
         )
+        .when_some(linked_task, |col, task| {
+            let r_task = root.to_path_buf();
+            let tid = task.id.clone();
+            let status_tone = match task.status {
+                TaskStatus::Open => Tone::Neutral,
+                TaskStatus::InProgress => Tone::Info,
+                TaskStatus::Blocked => Tone::Danger,
+                TaskStatus::Done => Tone::Success,
+            };
+            let status_label = locale
+                .text(&format!("tasks.status.{}", task.status.key()))
+                .to_owned();
+            let priority_label = locale
+                .text(&format!("tasks.priority.{}", task.priority.key()))
+                .to_owned();
+            col.child(
+                v_flex()
+                    .w_full()
+                    .p(px(12.0))
+                    .gap(px(8.0))
+                    .rounded(px(theme::WIDGET_RADIUS))
+                    .bg(s.surface)
+                    .border_1()
+                    .border_color(s.border)
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(s.text)
+                                    .child(locale.text("threads.linked_task").to_owned()),
+                            )
+                            .child(
+                                Button::new("inspector-open-linked-task")
+                                    .ghost()
+                                    .xsmall()
+                                    .label(locale.text("threads.linked_task.open").to_owned())
+                                    .on_click(cx.listener(move |app, _, _, cx| {
+                                        app.open_task(r_task.clone(), tid.clone(), cx);
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(s.text)
+                            .child(task.title.clone()),
+                    )
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(theme::badge(status_tone, status_label, cx))
+                            .child(theme::chip(priority_label, cx)),
+                    ),
+            )
+        })
         .child(
             v_flex()
                 .w_full()
@@ -3448,6 +3992,38 @@ mod tests {
                 "Fix login retry".into(),
                 "Keep backoff capped at 30s.\nAdd unit test.".into()
             ))
+        );
+    }
+
+    #[test]
+    fn format_task_prompt_includes_title_description_and_criteria_across_locales() {
+        let task = Task {
+            id: "t-1".into(),
+            title: "Ship Phase 4".into(),
+            description: "Embed live run cards inside threads.".into(),
+            acceptance_criteria: vec!["Approvals sync with Runs".into(), "Questions sync".into()],
+            priority: Priority::High,
+            status: TaskStatus::Open,
+            labels: vec!["harness".into()],
+            created_at: "2026-12-07T08:00:00Z".into(),
+            updated_at: "2026-12-07T08:00:00Z".into(),
+        };
+        for locale in Locale::ALL {
+            let formatted = format_task_prompt(&task, locale);
+            assert!(formatted.starts_with("Ship Phase 4\n\nEmbed live run cards inside threads."));
+            assert!(formatted.contains(locale.text("tasks.form.criteria")));
+            assert!(formatted.contains("- Approvals sync with Runs"));
+            assert!(formatted.contains("- Questions sync"));
+        }
+
+        let minimal = Task {
+            description: "   ".into(),
+            acceptance_criteria: vec![],
+            ..task
+        };
+        assert_eq!(
+            format_task_prompt(&minimal, Locale::English),
+            "Ship Phase 4"
         );
     }
 }

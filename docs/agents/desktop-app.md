@@ -65,13 +65,19 @@ copied. The copy has its own ID and folder and changes independently of its sour
   jump to each thread or run.
 - **Threads & Chat (New thread).** The main workspace view: a centered composer supporting both
   **Chat** mode (choose an agent profile, optional model override, permission mode
-  `Read-only` / `Ask` / `Auto`, and workspace `Worktree` / `Local` with local checkout warning)
+  `Read-only` / `Ask` / `Auto`, and workspace `Worktree` / `Local` with local checkout warning,
+  optionally pre-filled and linked from an existing task with editable title, description and
+  acceptance criteria)
   and **Workflow** mode (type a prompt to create a new task and start a workflow, or pick an
-  existing task and workflow), alongside shortcuts to recent conversations, recent runs and open
+  existing task and workflow, opening a linked thread with an embedded live run card), alongside shortcuts to recent conversations, recent runs and open
   tasks. Opening a thread shows an editable title, centered 780px sanitized plain-text stream
   (operator messages, streaming agent messages, collapsible reasoning, tool calls, file diffs,
-  one-time inline approvals with policy denial reasons, errors, turn usage and budget-limit
-  extension), anchored bottom composer with Send/Stop, and a collapsible right-hand Inspector.
+  one-time inline approvals with policy denial reasons, live embedded workflow run cards synced
+  with Runs for status, approvals, agent questions, cancel and resume, errors, turn usage and budget-limit
+  extension), anchored bottom composer with Send/Stop and a **Run workflow** menu (reusing the
+  thread's linked task or creating one from the draft or thread title), and a collapsible
+  right-hand Inspector showing conversation metadata, any linked task with a jump to Tasks, and
+  budget meters.
   A `Worktree` thread works in its own Git worktree, `.saio/worktrees/<thread>/<thread>` on branch
   `saio/<thread>/<thread>`, made from the project's last commit when the thread starts (or on the
   next message of an older thread). The thread also records the project's checked-out branch as
@@ -105,7 +111,11 @@ copied. The copy has its own ID and folder and changes independently of its sour
 - **Tasks.** A board with Open, In progress, Blocked and Done. Create and edit tasks in a
   slide-in detail/edit drawer with a title, description, acceptance criteria, priority and
   labels. Drag a card to another column with native GPUI drag-and-drop, or open the drawer and
-  change its status, which is the keyboard path. Delete asks for confirmation.
+  change its status, which is the keyboard path. The detail drawer lists linked conversations,
+  offers **Start thread** (opening the New thread Chat composer pre-filled with the task's title,
+  description and acceptance criteria ready to edit before sending) and **Run** (starting the
+  chosen workflow in a linked thread with an embedded live run card synced with Runs). Delete asks
+  for confirmation.
 - **Runs.** Start a workflow on a task and follow it in a centered editorial agent stream
   (step selector strip, inline approvals with plan/report previews before Approve and Reject,
   collapsible thinking and tool-call rows, and an anchored bottom reply dock for agent questions),
@@ -193,15 +203,11 @@ behind `Backend::open_session` (`src/run/session_claude.rs`, `src/run/session_co
 threads, the Changes tab and the Git actions run on the real clients. See
 [ADR-0015](../adr/0015-interactive-sessions.md#verified-client-protocols) for the verified
 builds and the known gaps.
-
-## Planned harness
-
-The following requirements remain:
-
-- **Tasks and inline runs (Phase 4), the next implementation step.** Start Thread from an existing task with the title,
-  description and criteria ready to edit before sending. Choose a workflow from the thread
-  composer or the task menu so the thread uses its linked task (or creates one) and embeds a live
-  run card synced with Runs for status, approvals and agent questions.
+Phase 4 delivered tasks and inline runs: **Start thread** from an existing task pre-fills the
+Chat composer with editable title, description and acceptance criteria while keeping `task_id`
+linked; launching a workflow from an open thread composer, the Workflow launcher, or the task
+drawer atomically attaches a live `RunCard` (`src/ui/run_card.rs`) synced with Runs for status,
+approvals (with plan/report previews), agent questions, cancel and resume.
 
 ### Harness acceptance
 

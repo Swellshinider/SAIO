@@ -23,7 +23,7 @@ validation run in one process.
 ```text
 src/main.rs       arguments, startup errors, GPUI application and window setup
 src/app.rs        shell: title bar, Antigravity-style workspace sidebar, command palette, project-owned screens/runners, close guards
-src/ui/           one module per screen (threads.rs, inbox.rs, runs.rs, tasks.rs, settings.rs, ...), command palette, plus shared widgets
+src/ui/           one module per screen (threads.rs, run_card.rs, changes.rs, inbox.rs, runs.rs, tasks.rs, settings.rs, ...), command palette, plus shared widgets
 src/model.rs      domain types, serialized as the stored JSON
 src/store.rs      SQLite access, validation and version history
 src/flow.rs       workflow definition validation
@@ -216,4 +216,8 @@ thread can commit, discard with confirmation, or merge into its recorded base br
 project checkout, subject to the [Git safety checks](security.md#git-and-gh).
 Push and PR requests persist as `ThreadItemKind::GitJob` items, with separate one-time approvals
 bound to the thread, branch and head. Approved jobs run on their own worker threads, off the
-supervisor and UI threads. Workflow-from-thread run cards remain planned.
+supervisor and UI threads. Launching a workflow from a thread composer, the Workflow launcher or
+a task drawer runs `Runner::start_for_thread`, which atomically validates, creates a task when
+needed, starts the run and attaches a `ThreadItemKind::RunCard` to the thread. `src/ui/run_card.rs`
+renders that card live from the same `Store` and `Runner` used by `src/ui/runs.rs`, keeping status,
+approvals and agent questions synced across both views.

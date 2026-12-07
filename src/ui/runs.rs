@@ -406,7 +406,7 @@ impl Data {
 // ---- What the operator may do ------------------------------------------------
 
 /// The engine acts on a run that is running or waiting. Queued and interrupted ones are not live.
-fn is_live(run: &Run) -> bool {
+pub(crate) fn is_live(run: &Run) -> bool {
     matches!(run.status, RunStatus::Running | RunStatus::AwaitingApproval)
 }
 
@@ -538,6 +538,26 @@ pub fn startable_flows(store: &Store) -> Result<(Vec<WorkflowDefinition>, Unstar
     Ok((ok, no))
 }
 
+/// Picks an enabled agent profile to own a newly created workflow thread: first an enabled agent
+/// referenced by `flow_id`, falling back to any enabled agent in the project.
+pub(crate) fn preferred_thread_profile(store: &Store, flow_id: &str) -> Option<String> {
+    let agents = store.agents().ok()?;
+    let enabled: Vec<&AgentProfile> = agents.iter().filter(|a| a.enabled).collect();
+    if enabled.is_empty() {
+        return None;
+    }
+    if let Ok(Some(flow)) = store.find::<WorkflowDefinition>(crate::store::FLOW, flow_id) {
+        for node in &flow.nodes {
+            if let Some(pid) = node.profile_id.as_deref()
+                && enabled.iter().any(|a| a.id == pid)
+            {
+                return Some(pid.to_owned());
+            }
+        }
+    }
+    enabled.first().map(|a| a.id.clone())
+}
+
 // ---- Words -----------------------------------------------------------------
 
 fn status_key(status: RunStatus) -> &'static str {
@@ -614,7 +634,7 @@ fn event_key(kind: EventKind) -> &'static str {
 
 /// The translation of `<prefix>.<code>`, or the code itself for one this version does not
 /// know, such as a code a newer SAIO wrote to the project.
-fn lookup(locale: Locale, prefix: &str, code: &str) -> String {
+pub(crate) fn lookup(locale: Locale, prefix: &str, code: &str) -> String {
     let key = format!("{prefix}.{code}");
     let text = locale.text(&key);
     if text == key {
@@ -669,7 +689,7 @@ pub(crate) fn format_minute(iso: &str) -> String {
     minute(iso)
 }
 
-fn node_tone(status: NodeStatus) -> Tone {
+pub(crate) fn node_tone(status: NodeStatus) -> Tone {
     match status {
         NodeStatus::Pending | NodeStatus::Skipped => Tone::Neutral,
         NodeStatus::Ready | NodeStatus::Running => Tone::Info,
@@ -989,7 +1009,7 @@ fn bounded_description(text: &str) -> (String, bool) {
 
 /// Clean plain-text header notices for up to `FAILURE_NOTICES` failing/blocked steps, plus an
 /// optional overflow note.
-fn header_failure_notices(locale: Locale, run: &Run) -> (Vec<String>, Option<String>) {
+pub(crate) fn header_failure_notices(locale: Locale, run: &Run) -> (Vec<String>, Option<String>) {
     let failing: Vec<(&NodeState, &String)> = run
         .nodes
         .iter()
@@ -1043,15 +1063,15 @@ fn header_meta_text(locale: Locale, run: &Run) -> String {
     meta.join(" · ")
 }
 
-struct PlanItemView {
-    fold_key: String,
-    title: String,
-    description: String,
-    cut_note: Option<String>,
-    paths_line: Option<String>,
+pub(crate) struct PlanItemView {
+    pub(crate) fold_key: String,
+    pub(crate) title: String,
+    pub(crate) description: String,
+    pub(crate) cut_note: Option<String>,
+    pub(crate) paths_line: Option<String>,
 }
 
-enum ApprovalBlock {
+pub(crate) enum ApprovalBlock {
     Plan {
         heading: String,
         summary: Option<String>,
@@ -1067,12 +1087,12 @@ enum ApprovalBlock {
     MoreReports(String),
 }
 
-struct ApprovalSubjectView {
-    pr_title: Option<String>,
-    step_line: Option<String>,
-    blocks: Vec<ApprovalBlock>,
-    no_output: Option<String>,
-    budget_used: Option<String>,
+pub(crate) struct ApprovalSubjectView {
+    pub(crate) pr_title: Option<String>,
+    pub(crate) step_line: Option<String>,
+    pub(crate) blocks: Vec<ApprovalBlock>,
+    pub(crate) no_output: Option<String>,
+    pub(crate) budget_used: Option<String>,
 }
 
 fn build_plan_block(
@@ -1122,7 +1142,11 @@ fn build_plan_block(
     }
 }
 
-fn build_approval_subject(locale: Locale, run: &Run, approval: &Approval) -> ApprovalSubjectView {
+pub(crate) fn build_approval_subject(
+    locale: Locale,
+    run: &Run,
+    approval: &Approval,
+) -> ApprovalSubjectView {
     let mut view = ApprovalSubjectView {
         pr_title: None,
         step_line: None,
@@ -1306,7 +1330,7 @@ fn test_step_finished(node: &NodeState) -> bool {
     )
 }
 
-fn format_raw_report_lines(raw: &str) -> (Vec<String>, bool) {
+pub(crate) fn format_raw_report_lines(raw: &str) -> (Vec<String>, bool) {
     let pretty = serde_json::from_str::<serde_json::Value>(raw)
         .and_then(|v| serde_json::to_string_pretty(&v))
         .unwrap_or_else(|_| raw.to_owned());

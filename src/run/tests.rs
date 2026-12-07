@@ -639,7 +639,7 @@ impl Rig {
                 Error::Validation(code) => code,
                 _ => "other",
             }),
-            Notice::Changed(_) => None,
+            Notice::Changed(_) | Notice::ThreadRunStarted { .. } => None,
         })
     }
 
@@ -4163,5 +4163,150 @@ fn documents_stored_before_questions_still_load() {
     assert_eq!(
         (&node.question, &node.session, node.asked),
         (&None, &None, 0)
+    );
+}
+
+#[test]
+fn prepare_with_atomically_links_or_creates_thread_and_rolls_back_on_failure() {
+    let rig = Rig::new();
+    let store = rig.store();
+    let profile = worker(store);
+    let flow = store
+        .create_flow(FlowInput {
+            name: "Single".into(),
+            description: String::new(),
+            nodes: vec![agent("a", &profile, &[])],
+            rework_edges: vec![],
+            settings: FlowSettings::default(),
+        })
+        .unwrap();
+
+    // 1. Atomic failure (git_missing) creates no stray task, run, or thread.
+    *rig.fake.vcs.repo.lock().unwrap() = Err("git_missing");
+    let err = prepare_with(
+        store,
+        rig.fake.vcs(),
+        RunTaskSource::Create(TaskInput {
+            title: "Must not leak".into(),
+            description: "Should roll back".into(),
+            acceptance_criteria: vec![],
+            priority: Priority::Medium,
+            labels: vec![],
+        }),
+        &flow.id,
+        Some(RunThreadTarget::New {
+            profile_id: profile.clone(),
+            title: None,
+            location: ExecutionLocation::Worktree,
+        }),
+    )
+    .unwrap_err();
+    assert_eq!(err, Error::Validation("git_missing"));
+    assert!(store.tasks().unwrap().is_empty());
+    assert!(store.runs().unwrap().is_empty());
+    assert!(store.recent_threads(10, true).unwrap().threads.is_empty());
+    *rig.fake.vcs.repo.lock().unwrap() = Ok(Repo {
+        head: BASE.into(),
+        dirty: false,
+    });
+
+    // 2. Atomic New thread creation + task creation + RunCard attachment.
+    let (run, created_tid) = prepare_with(
+        store,
+        rig.fake.vcs(),
+        RunTaskSource::Create(TaskInput {
+            title: "Inline task".into(),
+            description: "Created atomically".into(),
+            acceptance_criteria: vec![],
+            priority: Priority::High,
+            labels: vec![],
+        }),
+        &flow.id,
+        Some(RunThreadTarget::New {
+            profile_id: profile.clone(),
+            title: None,
+            location: ExecutionLocation::Worktree,
+        }),
+    )
+    .unwrap();
+    let tid = created_tid.expect("new thread created");
+    let thread = store.thread(&tid).unwrap();
+    assert_eq!(thread.task_id.as_deref(), Some(run.task.id.as_str()));
+    assert_eq!(thread.title, "Inline task");
+    let (items, _) = store.thread_items_lenient(&tid).unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(
+        items[0].kind,
+        ThreadItemKind::RunCard {
+            run_id: run.id.clone()
+        }
+    );
+
+    // Cancel the queued run so another run can be prepared.
+    let mut done_run = store.run(&run.id).unwrap();
+    done_run.status = RunStatus::Cancelled;
+    store.save_run(&done_run).unwrap();
+
+    // 3. Existing thread: rejects active or archived threads without creating stray tasks.
+    let mut unlinked = store
+        .create_thread(ThreadCreate {
+            profile_id: profile.clone(),
+            title: Some("Existing chat".into()),
+            model_override: None,
+            permission_mode: None,
+            location: ExecutionLocation::Worktree,
+            task_id: None,
+        })
+        .unwrap();
+    unlinked.status = ThreadStatus::Running;
+    store.save_thread(&unlinked).unwrap();
+    let tasks_before = store.tasks().unwrap().len();
+    assert_eq!(
+        prepare_with(
+            store,
+            rig.fake.vcs(),
+            RunTaskSource::Create(TaskInput {
+                title: "Blocked while active".into(),
+                description: String::new(),
+                acceptance_criteria: vec![],
+                priority: Priority::Medium,
+                labels: vec![],
+            }),
+            &flow.id,
+            Some(RunThreadTarget::Existing {
+                thread_id: unlinked.id.clone(),
+            }),
+        )
+        .unwrap_err(),
+        Error::Validation("thread_active")
+    );
+    assert_eq!(store.tasks().unwrap().len(), tasks_before);
+
+    // Return thread to Idle and attach a run: links task_id and appends RunCard.
+    unlinked.status = ThreadStatus::Idle;
+    store.save_thread(&unlinked).unwrap();
+    let (run2, attached_tid) = prepare_with(
+        store,
+        rig.fake.vcs(),
+        RunTaskSource::Create(TaskInput {
+            title: "Linked from existing".into(),
+            description: String::new(),
+            acceptance_criteria: vec![],
+            priority: Priority::Medium,
+            labels: vec![],
+        }),
+        &flow.id,
+        Some(RunThreadTarget::Existing {
+            thread_id: unlinked.id.clone(),
+        }),
+    )
+    .unwrap();
+    assert_eq!(attached_tid.as_deref(), Some(unlinked.id.as_str()));
+    let updated = store.thread(&unlinked.id).unwrap();
+    assert_eq!(updated.task_id.as_deref(), Some(run2.task.id.as_str()));
+    let (items, _) = store.thread_items_lenient(&unlinked.id).unwrap();
+    assert_eq!(
+        items.last().map(|i| &i.kind),
+        Some(&ThreadItemKind::RunCard { run_id: run2.id })
     );
 }
