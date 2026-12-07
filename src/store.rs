@@ -877,6 +877,26 @@ impl Store {
         })
     }
 
+    /// Non-archived threads linked to `task_id`, newest updated first.
+    /// Corrupted documents are skipped leniently.
+    pub fn threads_for_task(&self, task_id: &str) -> Result<Vec<Thread>> {
+        let mut statement = self.conn.prepare(
+            "SELECT data FROM docs WHERE kind = ?1 AND CASE WHEN json_valid(data)
+             THEN COALESCE(json_extract(data, '$.archived'), 0) = 0
+              AND json_extract(data, '$.task_id') = ?2
+             ELSE 0 END
+             ORDER BY COALESCE(json_extract(data, '$.updated_at'), '') DESC, rowid DESC",
+        )?;
+        let rows = statement.query_map(params![THREAD, task_id], |row| row.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for row in rows {
+            if let Ok(thread) = serde_json::from_str::<Thread>(&row?) {
+                out.push(thread);
+            }
+        }
+        Ok(out)
+    }
+
     /// Threads currently executing a turn or waiting on an inline approval.
     /// Lenient: unreadable documents are skipped so one damaged record never hides active threads.
     pub fn active_threads(&self) -> Result<Vec<Thread>> {
@@ -2041,5 +2061,49 @@ pub(crate) mod tests {
             store.rename_thread(&th_ro.id, "nope").unwrap_err(),
             Error::Validation("thread_archived")
         );
+    }
+
+    #[test]
+    fn threads_for_task_lists_only_non_archived_linked_threads() {
+        let store = memory();
+        let agent = store.create_agent(agent_input("Worker", "worker")).unwrap();
+        let task_a = store.create_task(task_input("Task A")).unwrap();
+        let task_b = store.create_task(task_input("Task B")).unwrap();
+
+        let th_a1 = store
+            .create_thread(ThreadCreate {
+                profile_id: agent.id.clone(),
+                title: Some("First A".into()),
+                model_override: None,
+                permission_mode: None,
+                location: ExecutionLocation::Worktree,
+                task_id: Some(task_a.id.clone()),
+            })
+            .unwrap();
+        let th_a2 = store
+            .create_thread(ThreadCreate {
+                profile_id: agent.id.clone(),
+                title: Some("Archived A".into()),
+                model_override: None,
+                permission_mode: None,
+                location: ExecutionLocation::Worktree,
+                task_id: Some(task_a.id.clone()),
+            })
+            .unwrap();
+        store.archive_thread(&th_a2.id).unwrap();
+        let _th_b = store
+            .create_thread(ThreadCreate {
+                profile_id: agent.id,
+                title: Some("For B".into()),
+                model_override: None,
+                permission_mode: None,
+                location: ExecutionLocation::Worktree,
+                task_id: Some(task_b.id.clone()),
+            })
+            .unwrap();
+
+        let linked = store.threads_for_task(&task_a.id).unwrap();
+        assert_eq!(linked.len(), 1);
+        assert_eq!(linked[0].id, th_a1.id);
     }
 }

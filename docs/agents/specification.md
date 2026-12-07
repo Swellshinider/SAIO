@@ -42,14 +42,14 @@ activity, changes and usage in the thread, and approves individual effects there
 workflow engine remains the orchestrated mode. Runs started from a thread are also
 available in Runs, with the same approvals and questions in both views.
 
-The [desktop requirements](desktop-app.md#delivered-harness) describe delivered behavior,
-the remaining phases and acceptance checks. [ADR-0015](../adr/0015-interactive-sessions.md) governs
-client verification and live permissions. With the multi-project shell and Phase 1 fake-backed
-threads foundation (domain model, SQLite persistence, crash recovery, policy/mode gate,
-stream redaction, `ThreadSupervisor`, unified Threads/Chat UI, Inbox/Fleet/close-guard
-integration), per-thread Git worktrees, the Changes view and operator Git actions in place,
-delivery continues with real client adapters (after ADR-0015 manual verification), then
-finally workflow-from-thread run cards and task-to-thread integration. Provider login, direct APIs, cloud, scheduled
+The [desktop requirements](desktop-app.md#delivered-harness) describe delivered behavior
+and acceptance checks. [ADR-0015](../adr/0015-interactive-sessions.md) governs
+client verification and live permissions. All four harness phases are delivered: the multi-project
+shell and interactive threads foundation (domain model, SQLite persistence, crash recovery,
+policy/mode gate, stream redaction, `ThreadSupervisor`, unified Threads/Chat UI, Inbox/Fleet/close-guard
+integration), verified native Claude Code and Codex session adapters, per-thread Git worktrees
+with the Changes view and operator Git actions, and task-to-thread prefill with live inline
+workflow run cards synced with Runs. Provider login, direct APIs, cloud, scheduled
 automation, MCP settings, embedded browsing, image attachments and queued messages are
 outside this deliverable.
 

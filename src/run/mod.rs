@@ -449,7 +449,32 @@ pub enum Command {
     Shutdown,
 }
 
+/// Which task a workflow run targets when started through `Runner::start_for_thread`.
+#[derive(Clone, Debug)]
+pub enum RunTaskSource {
+    Existing(String),
+    Create(TaskInput),
+}
+
+/// Optional thread that owns an embedded `ThreadItemKind::RunCard` for a newly started run.
+#[derive(Clone, Debug)]
+pub enum RunThreadTarget {
+    /// Embed the run card into an existing idle, unarchived thread (and link `task_id` if unset).
+    Existing { thread_id: String },
+    /// Create a new thread linked to the run's task and embed the run card atomically.
+    New {
+        profile_id: String,
+        title: Option<String>,
+        location: ExecutionLocation,
+    },
+}
+
 pub enum Notice {
+    /// A run was prepared and attached to a thread (existing or newly created).
+    ThreadRunStarted {
+        run_id: String,
+        thread_id: String,
+    },
     /// The run changed. Read it from the store.
     Changed(String),
     Failed(Error),
@@ -601,6 +626,18 @@ impl Runner {
     /// panics reports `invalid_state`, and one that finishes while the runner is being
     /// dropped leaves its run `interrupted` instead of beginning it.
     pub fn start(&self, task_id: &str, flow_id: &str) -> Result<()> {
+        self.start_for_thread(RunTaskSource::Existing(task_id.to_owned()), flow_id, None)
+    }
+
+    /// Starts a run of `flow_id` on `task`, optionally linking and embedding a
+    /// `ThreadItemKind::RunCard` into an existing or newly created thread inside the same
+    /// atomic `prepare` transaction. A refusal leaves no stray task, thread, or run behind.
+    pub fn start_for_thread(
+        &self,
+        task: RunTaskSource,
+        flow_id: &str,
+        target: Option<RunThreadTarget>,
+    ) -> Result<()> {
         if self.closing.load(Ordering::SeqCst) {
             return Err(Error::Validation("invalid_state"));
         }
@@ -616,25 +653,32 @@ impl Runner {
         let (database, backend) = (self.database.clone(), self.backend.clone());
         let (tx, notices) = (self.tx.clone(), self.notice_tx.clone());
         let closing = self.closing.clone();
-        let (task_id, flow_id) = (task_id.to_owned(), flow_id.to_owned());
+        let flow_id = flow_id.to_owned();
         let worker = std::thread::spawn(move || {
             let _guard = guard;
             let work = std::panic::AssertUnwindSafe(|| {
                 let store = Store::open(&database)?;
-                let run = prepare(&store, backend.vcs(), &task_id, &flow_id)?;
+                let (run, thread_id) = prepare_with(&store, backend.vcs(), task, &flow_id, target)?;
                 if closing.load(Ordering::SeqCst) {
                     // Nobody is left to run it. It is not left queued, which would be active.
                     store.interrupt_runs()?;
                     return Ok(None);
                 }
-                Ok(Some(run))
+                Ok(Some((run, thread_id)))
             });
             let made =
                 std::panic::catch_unwind(work).unwrap_or(Err(Error::Validation("invalid_state")));
             // The notice goes out before the flag clears. It still reaches `notices` through the
             // forwarding thread, so a caller waits for the notice (or the waker), not for the flag.
             match made {
-                Ok(Some(run)) => {
+                Ok(Some((run, Some(thread_id)))) => {
+                    let _ = tx.send(Msg::Command(Command::Begin(run.id.clone())));
+                    let _ = notices.send(Notice::ThreadRunStarted {
+                        run_id: run.id,
+                        thread_id,
+                    });
+                }
+                Ok(Some((run, None))) => {
                     let _ = tx.send(Msg::Command(Command::Begin(run.id.clone())));
                     let _ = notices.send(Notice::Changed(run.id));
                 }
@@ -690,14 +734,34 @@ impl Drop for Runner {
 ///
 /// This blocks on Git: it starts `git` and waits, up to a minute for each
 /// question. Callers must run it off the UI thread.
+#[cfg(test)]
 pub fn prepare(store: &Store, vcs: &dyn Vcs, task_id: &str, flow_id: &str) -> Result<Run> {
+    let (run, _) = prepare_with(
+        store,
+        vcs,
+        RunTaskSource::Existing(task_id.to_owned()),
+        flow_id,
+        None,
+    )?;
+    Ok(run)
+}
+
+/// Checks that `flow_id` can run, optionally creates the task, creates the queued run, and
+/// optionally attaches a `ThreadItemKind::RunCard` to an existing or newly created thread —
+/// all inside one SQLite transaction. Nothing is written if any check fails.
+pub fn prepare_with(
+    store: &Store,
+    vcs: &dyn Vcs,
+    task_source: RunTaskSource,
+    flow_id: &str,
+    thread_target: Option<RunThreadTarget>,
+) -> Result<(Run, Option<String>)> {
     let repo = vcs.inspect().map_err(Error::Validation)?;
     let gh = vcs.gh_available();
     store.atomic(|store| {
         if store.active_run()?.is_some() {
             return Err(Error::Validation("run_active"));
         }
-        let task: Task = store.get(store::TASK, task_id)?;
         let flow = store.flow(flow_id)?;
         let agents = store.agents()?;
         let policy = store.tool_policy()?;
@@ -766,6 +830,26 @@ pub fn prepare(store: &Store, vcs: &dyn Vcs, task_id: &str, flow_id: &str) -> Re
             }
         }
 
+        // Validate any target existing thread before creating a task or run.
+        let existing_thread = match &thread_target {
+            Some(RunThreadTarget::Existing { thread_id }) => {
+                let thread = store.thread(thread_id)?;
+                if thread.archived {
+                    return Err(Error::Validation("thread_archived"));
+                }
+                if thread.status.is_active() {
+                    return Err(Error::Validation("thread_active"));
+                }
+                Some(thread)
+            }
+            _ => None,
+        };
+
+        let task: Task = match task_source {
+            RunTaskSource::Existing(task_id) => store.get(store::TASK, &task_id)?,
+            RunTaskSource::Create(input) => store.create_task(input)?,
+        };
+
         let now = store.now()?;
         let id = store.new_id("run")?;
         let branch = git::run_branch(&task.id, &id).ok_or(Error::Validation("invalid_state"))?;
@@ -787,7 +871,7 @@ pub fn prepare(store: &Store, vcs: &dyn Vcs, task_id: &str, flow_id: &str) -> Re
             budget_approval: None,
             cause: None,
             created_at: now.clone(),
-            updated_at: now,
+            updated_at: now.clone(),
             finished_at: None,
         };
         store.save_run(&run)?;
@@ -798,6 +882,69 @@ pub fn prepare(store: &Store, vcs: &dyn Vcs, task_id: &str, flow_id: &str) -> Re
             let detail = Some("uncommitted_changes");
             store.add_event(&run.id, Actor::System, EventKind::Warning, None, detail)?;
         }
-        Ok(run)
+
+        let attached_thread = match (thread_target, existing_thread) {
+            (Some(RunThreadTarget::Existing { .. }), Some(mut thread)) => {
+                let needs_link = match thread.task_id.as_deref() {
+                    None => true,
+                    Some(tid) => store.find::<Task>(store::TASK, tid)?.is_none(),
+                };
+                if needs_link {
+                    thread.task_id = Some(run.task.id.clone());
+                }
+                thread.updated_at = now.clone();
+                store.save_thread(&thread)?;
+                let seq = store.next_thread_seq(&thread.id)?;
+                let item = ThreadItem {
+                    id: store.new_id("ti")?,
+                    thread_id: thread.id.clone(),
+                    turn: thread.active_turn,
+                    seq,
+                    created_at: now,
+                    kind: ThreadItemKind::RunCard {
+                        run_id: run.id.clone(),
+                    },
+                };
+                store.save_thread_item(&item)?;
+                Some(thread.id)
+            }
+            (
+                Some(RunThreadTarget::New {
+                    profile_id,
+                    title,
+                    location,
+                }),
+                _,
+            ) => {
+                let thread_id = store.new_id("th")?;
+                let thread = store.build_thread(
+                    thread_id,
+                    ThreadCreate {
+                        profile_id,
+                        title: title.or_else(|| Some(run.task.title.clone())),
+                        model_override: None,
+                        permission_mode: None,
+                        location,
+                        task_id: Some(run.task.id.clone()),
+                    },
+                )?;
+                store.save_thread(&thread)?;
+                let item = ThreadItem {
+                    id: store.new_id("ti")?,
+                    thread_id: thread.id.clone(),
+                    turn: 0,
+                    seq: 1,
+                    created_at: now,
+                    kind: ThreadItemKind::RunCard {
+                        run_id: run.id.clone(),
+                    },
+                };
+                store.save_thread_item(&item)?;
+                Some(thread.id)
+            }
+            _ => None,
+        };
+
+        Ok((run, attached_thread))
     })
 }

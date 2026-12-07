@@ -682,7 +682,7 @@ pub struct Dynamic<'a> {
 /// hasher (seeded by the operating system for each thread), mixed with a counter, the clock
 /// and the process, so no two prompts share one and nobody can know it before the prompt
 /// exists. The agent that wrote a plan item cannot guess it.
-pub fn nonce() -> String {
+pub(crate) fn nonce() -> String {
     use std::collections::hash_map::RandomState;
     use std::hash::{BuildHasher, Hasher};
     use std::sync::atomic::AtomicU64;
@@ -725,7 +725,7 @@ fn dash_like(c: char) -> bool {
 /// control characters spaces, the prompt's own code is removed if it somehow appears, and any
 /// run of three or more hyphens (or characters that look like them) shrinks to two, so no line
 /// of the text can read as a marker, which is made of five.
-fn neutralised(text: &str, nonce: &str) -> String {
+pub(crate) fn neutralised(text: &str, nonce: &str) -> String {
     let text = text.replace("\r\n", "\n").replace('\r', "\n");
     let text = if nonce.is_empty() {
         text

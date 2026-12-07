@@ -48,16 +48,18 @@ Paleta de Comandos para navegação rápida, troca de projetos e ações. Para u
 configuração inicial pode copiar opções selecionadas de um projeto que você abriu antes.
 
 Cada projeto tem sua própria visualização de Threads e Chat (um compositor unificado **Nova thread**
-para conversar com um perfil de agente ou iniciar uma execução de fluxo a partir de um prompt ou de
-uma tarefa existente, com conversas recentes e aprovações inline), quadro de Tarefas, stream de
-Execuções com um Inspetor recolhível à direita e Configurações unificadas, enquanto **Caixa de
-entrada** na barra lateral reúne aprovações pendentes, perguntas de agentes e threads e execuções
-recentes de todos os espaços de trabalho abertos. Em Execuções, você pode acompanhar o stream do
-agente, etapas, logs, custo e aprovações, responder a perguntas, cancelar, retomar, tentar de novo
-ou ignorar. As execuções e threads continuam quando você troca de projeto. Se outra janela estiver
-usando um projeto, ele aparece bloqueado e você pode tentar novamente ou removê-lo da lista. Fechar
-um projeto ou uma janela com uma execução ou turno de conversa ativo pede confirmação. Os dados de
-cada projeto ficam em `<project>/.saio/`, que o Git ignora.
+para conversar com um perfil de agente — opcionalmente pré-preenchido e editável a partir de uma
+tarefa existente — ou iniciar uma execução de fluxo a partir de um prompt, do compositor da thread
+ou de uma tarefa, incorporando um cartão de execução ao vivo sincronizado com Execuções para status,
+aprovações e perguntas de agentes), quadro de Tarefas, stream de Execuções com um Inspetor
+recolhível à direita e Configurações unificadas, enquanto **Caixa de entrada** na barra lateral
+reúne aprovações pendentes, perguntas de agentes e threads e execuções recentes de todos os espaços
+de trabalho abertos. Em Execuções, você pode acompanhar o stream do agente, etapas, logs, custo e
+aprovações, responder a perguntas, cancelar, retomar, tentar de novo ou ignorar. As execuções e
+threads continuam quando você troca de projeto. Se outra janela estiver usando um projeto, ele
+aparece bloqueado e você pode tentar novamente ou removê-lo da lista. Fechar um projeto ou uma
+janela com uma execução ou turno de conversa ativo pede confirmação. Os dados de cada projeto ficam
+em `<project>/.saio/`, que o Git ignora.
 
 Em Threads e Chat, a aba **Alterações** do Inspetor mostra os arquivos alterados e seus diffs.
 Threads Worktree oferecem commit, merge na branch base registrada, descarte com confirmação e

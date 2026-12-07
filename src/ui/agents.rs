@@ -516,9 +516,11 @@ fn render_detail(
                         return;
                     };
                     match ws.store.set_agent_enabled(&agent_toggle_id, next_enabled) {
-                        Ok(_) => app
-                            .toasts
-                            .push(app.locale.text("common.saved"), Tone::Success),
+                        Ok(_) => {
+                            app.toasts
+                                .push(app.locale.text("common.saved"), Tone::Success);
+                            app.projects[i].screens.threads.refresh();
+                        }
                         Err(err) => app.toasts.push(error_text(app.locale, &err), Tone::Danger),
                     }
                     cx.notify();
@@ -1085,6 +1087,7 @@ fn render_form(
                                 .push(app.locale.text("common.saved"), Tone::Success);
                             app.projects[i].screens.agents.view = View::Detail(agent.id);
                             app.projects[i].screens.agents.inputs = None;
+                            app.projects[i].screens.threads.refresh();
                         }
                         Err(err) => app.toasts.push(error_text(app.locale, &err), Tone::Danger),
                     }

@@ -12,11 +12,12 @@ use gpui_kit::component::{Disableable, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use super::{Ctx, error_text, runs, widgets};
+use super::{Ctx, error_text, runs, threads, widgets};
 use crate::app::{Mode, ProjectEntry, SaioApp};
 use crate::error::Error;
 use crate::i18n::Locale;
-use crate::model::{Priority, Task, TaskInput, TaskStatus};
+use crate::model::{ExecutionLocation, Priority, Task, TaskInput, TaskStatus, Thread};
+use crate::run::{RunTaskSource, RunThreadTarget};
 use crate::theme::{self, Tone};
 
 const COLUMN_MIN: f32 = 248.0;
@@ -86,8 +87,10 @@ pub struct State {
     run: Option<RunInfo>,
     /// The workflow picked for the Run button.
     flow: Option<String>,
-    /// A run was started from here: the shell shows the Runs screen.
+    /// A run was started from here without a thread: the shell shows the Runs screen.
     pub go_to_runs: bool,
+    /// A run was started from here into a new linked thread: the shell follows it in Threads.
+    pub go_to_threads: bool,
 }
 
 impl State {
@@ -95,6 +98,11 @@ impl State {
     pub fn refresh(&mut self) {
         self.tasks = None;
         self.run = None;
+    }
+
+    pub fn select_task(&mut self, id: String) {
+        open_task(self, id);
+        self.tasks = None;
     }
 
     pub fn open_new(&mut self) {
@@ -123,6 +131,7 @@ impl State {
 struct RunInfo {
     flows: Vec<(String, String)>,
     active: bool,
+    linked_threads: Vec<Thread>,
 }
 
 struct Form {
@@ -227,21 +236,35 @@ fn start_run(state: &mut State, cx: &mut Ctx, task_id: &str, flow_id: &str) -> b
         state.flow = None;
         return true;
     }
+    let target = runs::preferred_thread_profile(&cx.ws.store, flow_id).map(|profile_id| {
+        RunThreadTarget::New {
+            profile_id,
+            title: None,
+            location: ExecutionLocation::Worktree,
+        }
+    });
+    let opens_thread = target.is_some();
     let started = match cx.runner {
-        Some(runner) => runner.start(task_id, flow_id),
+        Some(runner) => {
+            runner.start_for_thread(RunTaskSource::Existing(task_id.to_owned()), flow_id, target)
+        }
         None => Err(Error::Validation("invalid_state")),
     };
     match started {
         Ok(()) => {
             state.selected = None;
-            state.go_to_runs = true;
+            if opens_thread {
+                state.go_to_threads = true;
+            } else {
+                state.go_to_runs = true;
+            }
         }
         Err(error) => cx.fail(&error),
     }
     false
 }
 
-fn run_info(cx: &mut Ctx) -> RunInfo {
+fn run_info(cx: &mut Ctx, task_id: &str) -> RunInfo {
     let flows = cx
         .handle(runs::startable_flows(&cx.ws.store))
         .map(|(flows, _)| flows.into_iter().map(|f| (f.id, f.name)).collect())
@@ -249,7 +272,12 @@ fn run_info(cx: &mut Ctx) -> RunInfo {
     let active = cx
         .handle(cx.ws.store.active_run())
         .is_some_and(|run| run.is_some());
-    RunInfo { flows, active }
+    let linked_threads = cx.ws.store.threads_for_task(task_id).unwrap_or_default();
+    RunInfo {
+        flows,
+        active,
+        linked_threads,
+    }
 }
 
 fn run_blocked(cx: &Ctx, task: &Task, run: &RunInfo) -> Option<&'static str> {
@@ -487,27 +515,32 @@ pub fn render(
         .selected
         .as_ref()
         .and_then(|id| tasks.iter().find(|t| &t.id == id).cloned());
-    if selected_task.is_none() {
-        app.projects[index].screens.tasks.selected = None;
-    } else if app.projects[index].screens.tasks.run.is_none() {
-        let ProjectEntry {
-            root: entry_root,
-            runner,
-            mode: Mode::Project(ws),
-            screens,
-            ..
-        } = &mut app.projects[index]
-        else {
-            return div().into_any_element();
-        };
-        let mut ctx = Ctx {
-            ws,
-            locale: app.locale,
-            toasts: &mut app.toasts,
-            root: entry_root,
-            runner: runner.as_ref(),
-        };
-        screens.tasks.run = Some(run_info(&mut ctx));
+    match &selected_task {
+        None => {
+            app.projects[index].screens.tasks.selected = None;
+        }
+        Some(task) if app.projects[index].screens.tasks.run.is_none() => {
+            let task_id = task.id.clone();
+            let ProjectEntry {
+                root: entry_root,
+                runner,
+                mode: Mode::Project(ws),
+                screens,
+                ..
+            } = &mut app.projects[index]
+            else {
+                return div().into_any_element();
+            };
+            let mut ctx = Ctx {
+                ws,
+                locale: app.locale,
+                toasts: &mut app.toasts,
+                root: entry_root,
+                runner: runner.as_ref(),
+            };
+            screens.tasks.run = Some(run_info(&mut ctx, &task_id));
+        }
+        Some(_) => {}
     }
 
     if app.projects[index].screens.tasks.form.is_some() {
@@ -767,7 +800,7 @@ fn render_detail_drawer(
     let overlay_bg = cx.theme().overlay;
 
     let confirm_delete = app.projects[index].screens.tasks.confirm_delete;
-    let (blocked_reason, flows, picked_index) = {
+    let (blocked_reason, flows, picked_index, linked_threads) = {
         let ProjectEntry {
             root: entry_root,
             runner,
@@ -788,7 +821,7 @@ fn render_detail_drawer(
         };
         let blocked = run_blocked(&ctx, task, run);
         let idx = runs::pick(&screens.tasks.flow, &run.flows);
-        (blocked, run.flows.clone(), idx)
+        (blocked, run.flows.clone(), idx, run.linked_threads.clone())
     };
 
     // Status dropdown.
@@ -887,7 +920,9 @@ fn render_detail_drawer(
     } else {
         let r_ask_del = root.to_path_buf();
         let r_edit = root.to_path_buf();
+        let r_thread = root.to_path_buf();
         let task_for_edit = task.clone();
+        let task_for_thread = task.clone();
         let r_run = root.to_path_buf();
         let tid_run = task.id.clone();
         let picked_flow = flows.get(picked_index).cloned();
@@ -949,7 +984,7 @@ fn render_detail_drawer(
                 let Some(i) = app.entry_index(&r_run) else {
                     return;
                 };
-                let go_to_runs = {
+                let (go_to_runs, go_to_threads) = {
                     let ProjectEntry {
                         root: entry_root,
                         runner,
@@ -971,10 +1006,17 @@ fn render_detail_drawer(
                     if dirty {
                         screens.tasks.tasks = None;
                     }
-                    std::mem::take(&mut screens.tasks.go_to_runs)
+                    (
+                        std::mem::take(&mut screens.tasks.go_to_runs),
+                        std::mem::take(&mut screens.tasks.go_to_threads),
+                    )
                 };
-                if go_to_runs {
+                if go_to_threads {
+                    app.open_threads_following_run(&r_run);
+                    app.schedule_poll_if_needed(cx);
+                } else if go_to_runs {
                     app.open_runs_following(&r_run);
+                    app.schedule_poll_if_needed(cx);
                 }
                 cx.notify();
             }))
@@ -1026,6 +1068,20 @@ fn render_detail_drawer(
                                             app.projects[i].screens.tasks.inputs = None;
                                             cx.notify();
                                         }
+                                    })),
+                            )
+                            .child(
+                                Button::new("task-start-thread")
+                                    .secondary()
+                                    .small()
+                                    .icon(theme::icon::ROBOT)
+                                    .label(locale.text("tasks.detail.start_thread").to_owned())
+                                    .on_click(cx.listener(move |app, _, _, cx| {
+                                        app.open_thread_from_task(
+                                            r_thread.clone(),
+                                            task_for_thread.clone(),
+                                            cx,
+                                        );
                                     })),
                             )
                             .when_some(flow_chooser, |row, chooser| row.child(chooser))
@@ -1167,6 +1223,76 @@ fn render_detail_drawer(
                                     ))
                                     .child(h_flex().flex_wrap().gap(px(6.0)).children(
                                         task.labels.iter().map(|l| theme::chip(l.clone(), cx)),
+                                    )),
+                            )
+                        })
+                        .when(!linked_threads.is_empty(), |col| {
+                            col.child(
+                                v_flex()
+                                    .gap(px(6.0))
+                                    .child(theme::subheading(
+                                        locale.text("tasks.detail.linked_threads").to_owned(),
+                                        cx,
+                                    ))
+                                    .children(linked_threads.iter().enumerate().map(
+                                        |(idx, th)| {
+                                            let r_open = root.to_path_buf();
+                                            let tid = th.id.clone();
+                                            let title = if th.title.is_empty() {
+                                                locale.text("threads.untitled").to_owned()
+                                            } else {
+                                                th.title.clone()
+                                            };
+                                            h_flex()
+                                                .id(("task-linked-thread", idx))
+                                                .w_full()
+                                                .px(px(10.0))
+                                                .py(px(8.0))
+                                                .rounded(px(theme::WIDGET_RADIUS))
+                                                .bg(s.elevated)
+                                                .border_1()
+                                                .border_color(s.border)
+                                                .hover(|st| st.bg(s.hover))
+                                                .cursor_pointer()
+                                                .items_center()
+                                                .justify_between()
+                                                .gap(px(8.0))
+                                                .on_click(cx.listener(move |app, _, _, cx| {
+                                                    app.open_thread(
+                                                        r_open.clone(),
+                                                        tid.clone(),
+                                                        cx,
+                                                    );
+                                                }))
+                                                .child(
+                                                    h_flex()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .items_center()
+                                                        .gap(px(8.0))
+                                                        .child(theme::status_dot(
+                                                            threads::thread_tone(th.status),
+                                                            cx,
+                                                        ))
+                                                        .child(
+                                                            div()
+                                                                .flex_1()
+                                                                .min_w_0()
+                                                                .text_xs()
+                                                                .font_weight(FontWeight::MEDIUM)
+                                                                .text_color(s.text)
+                                                                .truncate()
+                                                                .child(title),
+                                                        ),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(s.muted)
+                                                        .flex_shrink_0()
+                                                        .child(th.profile_name.clone()),
+                                                )
+                                        },
                                     )),
                             )
                         }),
@@ -1482,6 +1608,7 @@ mod tests {
                 .map(|i| (format!("f{i}"), format!("F{i}")))
                 .collect(),
             active,
+            linked_threads: Vec::new(),
         };
         {
             let cx = run_cx(&seed, &mut toasts, None);
@@ -1552,7 +1679,8 @@ mod tests {
             let mut cx = run_cx(&seed, &mut toasts, Some(&runner));
             assert!(!start_run(&mut state, &mut cx, &seed.task, &seed.flow));
         }
-        assert!(state.go_to_runs);
+        assert!(state.go_to_threads);
+        assert!(!state.go_to_runs);
         assert!(state.selected.is_none());
         wait("the run to finish", || {
             store
@@ -1562,6 +1690,13 @@ mod tests {
                 .is_some_and(|r| r.status == RunStatus::Succeeded)
         });
         assert_eq!(fake.launched.lock().unwrap().as_slice(), ["a"]);
+        let linked = store.threads_for_task(&seed.task).unwrap();
+        assert_eq!(linked.len(), 1);
+        let (items, _) = store.thread_items_lenient(&linked[0].id).unwrap();
+        assert!(matches!(
+            items.first().map(|i| &i.kind),
+            Some(crate::model::ThreadItemKind::RunCard { .. })
+        ));
 
         let before = toasts.len();
         let mut state = State::default();
@@ -1569,7 +1704,7 @@ mod tests {
         store.set_task_status(&seed.task, TaskStatus::Open).unwrap();
         assert!(!start_run(&mut state, &mut cx, &seed.task, &seed.flow));
         assert_eq!(cx.toasts.len(), before + 1);
-        assert!(!state.go_to_runs);
+        assert!(!state.go_to_runs && !state.go_to_threads);
     }
 
     #[test]

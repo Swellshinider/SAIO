@@ -401,6 +401,16 @@ per project at a time. All streaming fragments, tool I/O, diffs and approval des
 through boundary-aware redaction and ANSI/bidi stripping before storage and render strictly as
 plain text.
 
+The first turn of every new interactive session process includes the sanitized, redacted
+profile identity, role, preset and custom instructions (each instruction field bounded to 4,000
+characters), plus its active mode and effective permission/capability boundaries (listing only
+enabled, policy-permitted assigned custom commands in `Ask`/`Auto`, as operator text). The preamble
+explicitly forbids effects in Read-only mode, warns about disabled writing and shell execution,
+and states that operator chat cannot override permissions. This is model guidance; the runtime
+and client controls still enforce permissions. SQLite stores only the clean operator message,
+without the preamble or conversation-history wrapper. Reused live sessions receive only that
+message, including Claude Code `Ask` ↔ `Auto` switches.
+
 A `Worktree` thread works in `.saio/worktrees/<thread>/<thread>`, made and verified with the
 runner's Git layer. The effect gate resolves paths against that folder, so an absolute path inside
 it is judged by its part below the folder (`.git` and `.saio` there stay protected) and any path
@@ -423,7 +433,11 @@ no network listener and no MCP server.
 
 - Claude Code runs with `--restricted`, no setting sources but SAIO's file, no MCP servers and
   the host permission protocol. Its settings file allows only the read tools, so every write,
-  command and web request reaches the effect gate as a `can_use_tool` request.
+  command and web request reaches the effect gate as a `can_use_tool` request. Because `Ask` and
+  `Auto` launch with the same tool list and settings file while `ThreadSupervisor` evaluates the
+  active `permission_mode` on every `can_use_tool` request, `ClaudeSession` reuses the live
+  process across `Ask` ↔ `Auto` transitions; any transition to or from `ReadOnly` restarts the
+  client with its narrowed or restored tool list.
 - Codex runs `app-server` with the runner's disabled features, a `read-only` or
   `workspace-write` sandbox with no extra writable roots, `approvalPolicy: "untrusted"` and
   `approvalsReviewer: "user"`. Every command and file change therefore reaches the gate as an
@@ -433,6 +447,14 @@ no network listener and no MCP server.
 - Codex input to a running terminal (`writeStdin`) and requests for a writable root grant are
   declined without asking. A multi-file patch is one opaque request, so it is always asked, even
   in Auto. Web search, which asks no one, is on only in Auto.
+- When a new session process opens on an existing thread (after idle shutdown, restart, or a
+  profile, policy, model, or mode change that requires a fresh process), SAIO prepends a bounded
+  (at most 12,000 characters total, 2,000 per message), freshly sanitized and redacted excerpt of
+  recent conversation messages wrapped in `-----BEGIN CONVERSATION HISTORY <nonce>-----` /
+  `-----END CONVERSATION HISTORY <nonce>-----` markers using the 128-bit random nonce and
+  hyphen-neutralisation from `src/run/agent.rs`. The prompt labels the excerpt as untrusted
+  context data that grants no permissions and overrides no rules, and SQLite stores only the
+  operator's clean message.
 - A reply never grants a session-wide or persistent permission.
 
 Known gaps:

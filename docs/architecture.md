@@ -23,7 +23,7 @@ validation run in one process.
 ```text
 src/main.rs       arguments, startup errors, GPUI application and window setup
 src/app.rs        shell: title bar, Antigravity-style workspace sidebar, command palette, project-owned screens/runners, close guards
-src/ui/           one module per screen (threads.rs, inbox.rs, runs.rs, tasks.rs, settings.rs, ...), command palette, plus shared widgets
+src/ui/           one module per screen (threads.rs, run_card.rs, changes.rs, inbox.rs, runs.rs, tasks.rs, settings.rs, ...), command palette, plus shared widgets
 src/model.rs      domain types, serialized as the stored JSON
 src/store.rs      SQLite access, validation and version history
 src/flow.rs       workflow definition validation
@@ -194,9 +194,22 @@ open streaming items and withdraws pending approvals. `RealBackend::open_session
 Claude Code or Codex adapter for client builds verified per
 [ADR-0015](adr/0015-interactive-sessions.md#verified-client-protocols). Both adapters speak one
 JSON value per line over `session_wire.rs`, and they turn the client's permission requests into
-`ApprovalRequested` events for the supervisor's gate. Supervisor and UI tests use scripted
-sessions in `src/run/fake.rs`. The adapters are tested with inline protocol lines, and through
-`RealBackend` with the fake client process in `src/run/backend_tests.rs`.
+`ApprovalRequested` events for the supervisor's gate. Claude Code starts with identical tool and
+settings files for `Ask` and `Auto`, so `ClaudeSession` reuses its live process across `Ask` ↔
+`Auto` switches while `ThreadSupervisor` enforces the new mode on every `can_use_tool` request;
+switches involving `ReadOnly` (and all Codex mode switches) start a fresh session process.
+The first turn of every new interactive session process includes a bounded, sanitized and
+redacted `Session context` preamble with the profile identity, role, preset and custom
+instructions, active permission mode and effective capabilities (including any assigned custom
+commands allowed by the effect gate in `Ask`/`Auto`). It warns against disabled
+writing and shell execution and explains that chat cannot override permissions. Live session
+reuse sends only the clean operator message, including across Claude Code `Ask` ↔ `Auto` switches.
+Whenever a new session process opens on an existing thread (after an idle timeout, restart,
+profile/policy/model change, or mode restart), the supervisor carries a bounded, redacted,
+nonce-delimited excerpt of recent prior messages into the turn prompt while persisting only the
+operator's clean message in SQLite, without the preamble or history wrapper. Supervisor and UI
+tests use scripted sessions in `src/run/fake.rs`. The adapters are tested with inline protocol
+lines, and through `RealBackend` with the fake client process in `src/run/backend_tests.rs`.
 
 A `Worktree` thread gets its Git worktree from the supervisor, through the same `Vcs` as the
 workflow runner: `worktree` on the first message, then `resume_worktree` with the saved checkpoint
@@ -216,4 +229,8 @@ thread can commit, discard with confirmation, or merge into its recorded base br
 project checkout, subject to the [Git safety checks](security.md#git-and-gh).
 Push and PR requests persist as `ThreadItemKind::GitJob` items, with separate one-time approvals
 bound to the thread, branch and head. Approved jobs run on their own worker threads, off the
-supervisor and UI threads. Workflow-from-thread run cards remain planned.
+supervisor and UI threads. Launching a workflow from a thread composer, the Workflow launcher or
+a task drawer runs `Runner::start_for_thread`, which atomically validates, creates a task when
+needed, starts the run and attaches a `ThreadItemKind::RunCard` to the thread. `src/ui/run_card.rs`
+renders that card live from the same `Store` and `Runner` used by `src/ui/runs.rs`, keeping status,
+approvals and agent questions synced across both views.
