@@ -55,6 +55,10 @@ locked and you can retry or remove it from the list. Closing a project or window
 run or conversation turn asks for confirmation. Project data stays in `<project>/.saio/`, which is
 ignored by Git.
 
+In Threads & Chat, the Inspector's **Changes** tab shows changed files and diffs. Worktree
+threads offer commit, merge into the recorded base branch, discard with confirmation, and push
+and open pull request as two separately approved jobs; Local threads show changes only.
+
 A run starts the client you chose, with the permissions of the agent's profile, and nothing is
 pushed or opened as a pull request without your approval. SAIO itself makes no provider calls, and
 testing a provider only checks that its client is installed. The [workflow runner](docs/agents/runner.md)

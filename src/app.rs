@@ -33,8 +33,8 @@ use gpui_kit::*;
 use crate::error::Error;
 use crate::i18n::Locale;
 use crate::model::{
-    ApprovalAction, ApprovalStatus, InstanceStatus, NodeStatus, RunStatus, TaskStatus,
-    ThreadApprovalStatus, ThreadItemKind, ThreadStatus,
+    ApprovalAction, ApprovalStatus, GitJobAction, GitJobStatus, InstanceStatus, NodeStatus,
+    RunStatus, TaskStatus, ThreadApprovalStatus, ThreadItemKind, ThreadStatus,
 };
 use crate::project::{self, Registry, ThemePreference, Workspace};
 use crate::run::logs;
@@ -455,7 +455,7 @@ impl ProjectEntry {
         self.run_in_progress() || self.thread_in_progress()
     }
 
-    pub(crate) fn refresh_summary(&mut self) {
+    pub(crate) fn refresh_summary(&mut self, locale: Locale) {
         let Mode::Project(ws) = &self.mode else {
             self.live = false;
             self.run_live = false;
@@ -479,20 +479,38 @@ impl ProjectEntry {
 
         let snapshot = ws.store.snapshot(|store| {
             let recent = store.recent_runs(run_limit)?;
-            let recent_threads = store.recent_threads(thread_limit, false)?;
+            let mut recent_threads = store.recent_threads(usize::MAX, false)?;
             let active_threads = store.active_threads().unwrap_or_default();
             let mut thread_approvals = Vec::new();
-            for th in &active_threads {
-                if th.status == ThreadStatus::AwaitingApproval
-                    && let Ok((items, _)) = store.thread_items_lenient(&th.id)
-                {
+            // Only a thread asking for an approval has a transcript worth reading here.
+            let git_waiting = store.threads_with_pending_git_job().unwrap_or_default();
+            for th in &recent_threads.threads {
+                if th.status != ThreadStatus::AwaitingApproval && !git_waiting.contains(&th.id) {
+                    continue;
+                }
+                if let Ok((items, _)) = store.thread_items_lenient(&th.id) {
                     for item in items {
-                        if let ThreadItemKind::Approval {
-                            status: ThreadApprovalStatus::Pending,
-                            description,
-                            ..
-                        } = item.kind
-                        {
+                        let description = match item.kind {
+                            ThreadItemKind::Approval {
+                                status: ThreadApprovalStatus::Pending,
+                                description,
+                                ..
+                            } => Some(description),
+                            ThreadItemKind::GitJob {
+                                status: GitJobStatus::Pending,
+                                action,
+                                branch,
+                                ..
+                            } => Some(locale.format(
+                                match action {
+                                    GitJobAction::Push => "threads.git.confirm_push",
+                                    GitJobAction::PullRequest => "threads.git.confirm_pull_request",
+                                },
+                                &[("branch", &branch)],
+                            )),
+                            _ => None,
+                        };
+                        if let Some(description) = description {
                             thread_approvals.push((
                                 th.id.clone(),
                                 th.title.clone(),
@@ -503,6 +521,7 @@ impl ProjectEntry {
                     }
                 }
             }
+            recent_threads.threads.truncate(thread_limit);
             let open_tasks = store
                 .tasks()
                 .map(|list| {
@@ -772,45 +791,19 @@ impl ProjectEntry {
                 }
             }
         }
-        if let Some(threads) = &self.threads {
-            for notice in threads.notices() {
-                changed = true;
-                match notice {
-                    ThreadNotice::Created(id) => {
-                        self.screens.threads.on_thread_created(id);
-                    }
-                    ThreadNotice::Changed(id) => {
-                        self.screens.threads.changed(&id);
-                    }
-                    ThreadNotice::Archived(id) => {
-                        self.screens.threads.on_thread_archived(&id);
-                    }
-                    ThreadNotice::Failed {
-                        thread_id,
-                        error,
-                        restore_text,
-                    } => {
-                        let text = ui::error_text(locale, &error);
-                        toasts.push(format!("{} · {text}", self.name()), Tone::Danger);
-                        self.screens.threads.problem(error.code());
-                        if let Some(draft) = restore_text {
-                            self.screens
-                                .threads
-                                .restore_failed_draft(thread_id.as_deref(), draft);
-                        } else if thread_id.is_none() {
-                            self.screens.threads.on_start_failed();
-                        }
-                        if let Some(id) = thread_id {
-                            self.screens.threads.changed(&id);
-                        }
-                    }
-                }
-            }
+        let notices = self
+            .threads
+            .as_ref()
+            .map(|threads| threads.notices().collect::<Vec<_>>())
+            .unwrap_or_default();
+        for notice in notices {
+            changed = true;
+            self.thread_notice(notice, locale, toasts);
         }
 
         let admitting = run_admitting || thread_busy;
         if self.admitting != admitting || changed {
-            self.refresh_summary();
+            self.refresh_summary(locale);
         }
         self.admitting = admitting;
         if admitting {
@@ -819,6 +812,50 @@ impl ProjectEntry {
             Some(next_poll.map_or(LIVE_POLL, |p| p.min(LIVE_POLL)))
         } else {
             next_poll
+        }
+    }
+
+    fn thread_notice(&mut self, notice: ThreadNotice, locale: Locale, toasts: &mut Toasts) {
+        match notice {
+            ThreadNotice::Created(id) => {
+                self.screens.threads.on_thread_created(id);
+            }
+            ThreadNotice::Changed(id) => {
+                self.screens.threads.changed(&id);
+            }
+            ThreadNotice::Archived(id) => {
+                self.screens.threads.on_thread_archived(&id);
+            }
+            ThreadNotice::Changes { thread_id, changes } => {
+                self.screens.threads.changes.on_changes(&thread_id, changes);
+            }
+            ThreadNotice::Diff { thread_id, diff } => {
+                self.screens.threads.changes.on_diff(&thread_id, diff);
+            }
+            ThreadNotice::Failed {
+                thread_id,
+                error,
+                restore_text,
+            } => {
+                let text = ui::error_text(locale, &error);
+                toasts.push(format!("{} · {text}", self.name()), Tone::Danger);
+                if let Some(id) = thread_id.as_deref() {
+                    self.screens.threads.changes.failed(id, error.code());
+                }
+                if thread_id.as_deref() == self.screens.threads.shown_thread_id() {
+                    self.screens.threads.problem(error.code());
+                }
+                if let Some(draft) = restore_text {
+                    self.screens
+                        .threads
+                        .restore_failed_draft(thread_id.as_deref(), draft);
+                } else if thread_id.is_none() {
+                    self.screens.threads.on_start_failed();
+                }
+                if let Some(id) = thread_id {
+                    self.screens.threads.changed(&id);
+                }
+            }
         }
     }
 
@@ -1183,7 +1220,7 @@ impl SaioApp {
         entry.setup = ui::setup::State::default();
         entry.wired = false;
         entry.wire(&self.wake);
-        entry.refresh_summary();
+        entry.refresh_summary(self.locale);
     }
 
     /// Opens a folder on a background thread so canonicalization, lock acquisition,
@@ -1679,7 +1716,7 @@ impl SaioApp {
 
     pub(crate) fn refresh_project_summary(&mut self, root: &Path) {
         if let Some(index) = self.entry_index(root) {
-            self.projects[index].refresh_summary();
+            self.projects[index].refresh_summary(self.locale);
         }
     }
 
@@ -2085,6 +2122,7 @@ impl SaioApp {
         self.palette.invalidate_input();
         for entry in &mut self.projects {
             entry.screens.threads.invalidate_inputs();
+            entry.refresh_summary(locale);
             entry.screens.runs.invalidate_inputs();
         }
         self.registry.locale = Some(locale.code().to_owned());
@@ -2977,7 +3015,7 @@ impl SaioApp {
                             .on_click(cx.listener(move |app, _, _, cx| {
                                 if let Some(i) = app.entry_index(&r_older) {
                                     app.projects[i].sidebar_threads_limit += SIDEBAR_RUNS_PAGE;
-                                    app.projects[i].refresh_summary();
+                                    app.projects[i].refresh_summary(app.locale);
                                     cx.notify();
                                 }
                             }))
@@ -3190,7 +3228,7 @@ impl SaioApp {
                                 .on_click(cx.listener(move |app, _, _, cx| {
                                     if let Some(i) = app.entry_index(&r_older) {
                                         app.projects[i].sidebar_runs_limit += SIDEBAR_RUNS_PAGE;
-                                        app.projects[i].refresh_summary();
+                                        app.projects[i].refresh_summary(app.locale);
                                         cx.notify();
                                     }
                                 }))
@@ -4500,6 +4538,80 @@ mod tests {
             reopened.store.runs().unwrap()[0].status,
             RunStatus::Interrupted
         );
+    }
+
+    #[gpui_kit::test]
+    fn thread_changes_notices_route_and_idle_git_jobs_need_attention(cx: &mut TestAppContext) {
+        init_test_app(cx);
+        let fake = Scripted::shared();
+        let seed = seeded("changes-routing", flow_nodes);
+        let thread = seed
+            .ws
+            .store
+            .create_thread(ThreadCreate {
+                profile_id: seed.profile.clone(),
+                title: Some("Git approval".into()),
+                model_override: None,
+                permission_mode: None,
+                location: ExecutionLocation::Worktree,
+                task_id: None,
+            })
+            .unwrap();
+        seed.ws
+            .store
+            .save_thread_item(&ThreadItem {
+                id: "pending-git".into(),
+                thread_id: thread.id.clone(),
+                turn: 0,
+                seq: 1,
+                created_at: thread.created_at.clone(),
+                kind: ThreadItemKind::GitJob {
+                    request_id: "git-1".into(),
+                    action: GitJobAction::Push,
+                    branch: "saio/thread/thread".into(),
+                    head: "head-1".into(),
+                    status: GitJobStatus::Pending,
+                    decided_at: None,
+                    detail: None,
+                },
+            })
+            .unwrap();
+        let root = seed.dir.0.clone();
+        let app = cx.new(|cx| {
+            SaioApp::new_for_test(
+                root,
+                Some(seed.ws),
+                Locale::English,
+                Registry::default(),
+                factory(&fake),
+                cx,
+            )
+        });
+        app.update(cx, |app, _| {
+            let entry = &mut app.projects[0];
+            entry.screens.threads.select_thread(thread.id.clone());
+            // The badge includes idle threads outside the sidebar preview, too.
+            entry.sidebar_threads_limit = 0;
+            entry.refresh_summary(Locale::English);
+            assert_eq!(entry.thread_attention, 1);
+            assert_eq!(entry.attention_count, 1);
+            assert!(entry.sidebar_threads.is_empty());
+            assert!(matches!(&entry.attention_items[0].kind, AttentionKind::ThreadApproval { thread_id, preview }
+                if thread_id == &thread.id && preview.contains("Push")));
+            let changes = crate::run::Changes {
+                files: vec![crate::run::ChangedFile { path: "src/plain.rs".into(), kind: FileChangeKind::Modified, additions: 2, deletions: 1 }], truncated: true,
+            };
+            entry.thread_notice(ThreadNotice::Changes { thread_id: thread.id.clone(), changes: changes.clone() }, Locale::English, &mut app.toasts);
+            assert_eq!(entry.screens.threads.changes.cached_for_test(&thread.id), Some(&changes));
+            let diff = crate::run::FileDiff { path: "src/plain.rs".into(), text: "@@ -1 +1 @@\n-old\n+<plain text>".into(), truncated: true };
+            entry.thread_notice(ThreadNotice::Diff { thread_id: thread.id.clone(), diff: diff.clone() }, Locale::English, &mut app.toasts);
+            assert_eq!(entry.screens.threads.changes.diff_for_test(&thread.id, &diff.path), Some(&diff));
+            entry.thread_notice(ThreadNotice::Failed { thread_id: Some(thread.id.clone()), error: Error::Validation("merge_base_dirty"), restore_text: None }, Locale::English, &mut app.toasts);
+            assert_eq!(entry.screens.threads.changes.feedback_for_test(&thread.id), Some("error.merge_base_dirty"));
+            assert_eq!(app.toasts.len(), 1);
+            assert_eq!(app.fleet_summary().1, 1);
+            assert_eq!(ui::inbox::collect_attention(app).len(), 1);
+        });
     }
 
     #[gpui_kit::test]

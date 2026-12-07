@@ -87,6 +87,22 @@ the controls. Record sanitized request and response shapes, exit outcomes, versi
 observed usage and any unsupported combinations. The [recovery probe](../development.md#verify-session-recovery-by-hand)
 has separate requirements for resume after process exit.
 
+## Worktrees and operator Git jobs
+
+The thread worktree and Changes implementation uses the runner's `Vcs` boundary. A Worktree
+thread records its base commit and `base_branch`, the project's checked-out branch when its
+worktree is first made. Older threads and a detached HEAD may lack `base_branch`; Merge then
+refuses rather than guessing a target. Changes compares with the recorded base commit; Local
+threads compare with `HEAD` and have no Git actions.
+
+Operator commit and discard validate the owned worktree. Merge is an explicit operator action
+into the recorded base branch in the project checkout, allowed only on that branch with a clean
+tree and no merge/rebase in progress; a conflict is aborted without changing the checkout.
+Push and PR creation are separate persisted `GitJob` items, each approved once for its thread,
+branch and head and run on a worker off the supervisor and UI threads. These operator jobs do
+not grant an agent turn permission to push or change the live permission decision above.
+See the [security rules](../security.md#git-and-gh).
+
 ## Consequences
 
 The wire format alone cannot certify a permission mode. The UI disables unsupported

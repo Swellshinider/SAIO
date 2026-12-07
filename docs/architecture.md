@@ -196,10 +196,18 @@ A `Worktree` thread gets its Git worktree from the supervisor, through the same 
 workflow runner: `worktree` on the first message, then `resume_worktree` with the saved checkpoint
 on every later one (which verifies the tree and rebuilds it from its branch if the folder is
 gone), and never `worktree` again, because that replaces a tree holding the agent's work. The
-branch, base commit and checkpoint are saved on the `Thread` before a session can use them, the
-session and the effect gate use the worktree as their working directory, and a failed start
-removes the tree and its branch again. Backends that cannot open sessions (`sessions_supported`)
+branch, base commit, `base_branch` (the project's checked-out branch when the tree is first made)
+and checkpoint are saved on the `Thread` before a session can use them. `base_branch` defaults
+to `None` for older threads and is absent for a detached HEAD; it is validated with
+`is_safe_branch` before use. The session and the effect gate use the worktree as their working
+directory, and a failed start removes the tree and its branch again. Backends that cannot open
+sessions (`sessions_supported`)
 are asked first, so nothing is made on disk for them. Archiving commits the tree to its branch,
 removes the folder and keeps the branch. The supervisor runs Git on its own thread, so a slow
-checkout delays the project's other threads. Workflow-from-thread run cards, the changes view and
-worktree actions follow in subsequent slices.
+checkout delays the project's other threads. The Inspector reads changes through `Vcs` against
+the recorded base commit, or `HEAD` for a read-only Local view. An idle, unarchived Worktree
+thread can commit, discard with confirmation, or merge into its recorded base branch in the
+project checkout, subject to the [Git safety checks](security.md#git-and-gh).
+Push and PR requests persist as `ThreadItemKind::GitJob` items, with separate one-time approvals
+bound to the thread, branch and head. Approved jobs run on their own worker threads, off the
+supervisor and UI threads. Workflow-from-thread run cards remain planned.

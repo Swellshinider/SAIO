@@ -2,6 +2,7 @@
 //! (`i18n/<locale>/<area>.json`) and its state. The shell in `app.rs` hosts them.
 
 pub mod agents;
+pub mod changes;
 pub mod command_palette;
 pub mod inbox;
 pub mod policies;

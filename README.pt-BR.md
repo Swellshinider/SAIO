@@ -59,6 +59,11 @@ usando um projeto, ele aparece bloqueado e você pode tentar novamente ou remov�
 um projeto ou uma janela com uma execução ou turno de conversa ativo pede confirmação. Os dados de
 cada projeto ficam em `<project>/.saio/`, que o Git ignora.
 
+Em Threads e Chat, a aba **Alterações** do Inspetor mostra os arquivos alterados e seus diffs.
+Threads Worktree oferecem commit, merge na branch base registrada, descarte com confirmação e
+push e abertura de pull request como duas ações aprovadas separadamente; threads Local apenas
+mostram as alterações.
+
 Uma execução inicia o cliente que você escolheu, com as permissões do perfil do agente, e nada é
 enviado por push nem aberto como pull request sem a sua aprovação. O próprio SAIO não faz chamadas
 a provedores, e testar um provedor apenas verifica se o cliente dele está instalado. O

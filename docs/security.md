@@ -1,8 +1,8 @@
 # Security and permission model
 
 SAIO is a native desktop app that runs workflows on the native Claude Code and Codex
-clients. The requirements below describe what the app guarantees today. The Runs screen
-starts the runner's Git layer and client adapters ([Git and gh](#git-and-gh),
+clients. The requirements below describe what the app guarantees today. Runs and Threads & Chat
+use the runner's Git layer and client adapters ([Git and gh](#git-and-gh),
 [Agent clients and test commands](#agent-clients-and-test-commands)), and the tests cover
 them with a fake client. One local
 operator controls each instance. See the [local architecture decision](adr/0007-local-solo-projects.md)
@@ -38,25 +38,55 @@ starts is listed here before it ships.
 
 The project folder and its Git configuration are untrusted: a copied repository can carry
 hooks, a file system monitor, filters, merge drivers, remote programs and settings that
-run programs. The runner starts these processes, from worker threads and never inside a
-database transaction (starting a run, `prepare`, asks Git on its caller's thread, for up
-to a minute per question, so a screen must call it off its UI thread):
+run programs. The runner starts these processes only through `src/run/git.rs`, from worker
+threads and never inside a database transaction (starting a run, `prepare`, asks Git on its
+caller's thread, for up to a minute per question, so a screen must call it off its UI thread):
 
 | Process | When | Arguments | Constraints |
 | --- | --- | --- | --- |
-| `git rev-parse`, `git status --porcelain` | Starting a run | Fixed | Project folder. Reads only. Times out after a minute. |
+| `git rev-parse`, `git status --porcelain` | Starting a run, reading thread changes or checking a merge target | Fixed | Project folder or registered thread worktree. Reads only. Times out after a minute. |
+| `git diff --no-ext-diff --no-textconv`, also with `--numstat` | Refreshing Changes or loading a file diff | Checked base commit (Worktree) or `HEAD` (Local), and a checked path after `--` for a file | Read only in the registered thread worktree or project checkout. Output is capped, sanitized and redacted plain text. |
+| `git diff --no-index --no-ext-diff --no-textconv -- /dev/null <path>`, `git ls-files --others --exclude-standard -z` | Refreshing Changes or loading the diff of an untracked file | A checked path (no link, directory, `.git`, `.saio`, `\` or `:`); at most 32 files are counted per refresh | Read only in the registered thread worktree or project checkout. Output is capped, sanitized and redacted plain text. |
+| `git symbolic-ref`, `git cat-file -t`, `git merge-base --is-ancestor`, `git rev-parse --verify` and `--absolute-git-dir`, `git diff HEAD <tree>` | Reading the project's branch, a thread's changes and branch tip, and checking a merge target | Names that passed the name check, then `--` where Git allows it | Read only. |
+| `git merge-tree --write-tree --no-messages HEAD <ref>` | Preview of an operator Merge, before the checkout is touched | A full `refs/heads/...` name | Writes the merge result as objects in the repository's object store only, never to the checkout. A conflict stops the Merge. |
 | `git config --show-scope --includes --list --name-only` | Before a command that could reach what the repository defines | Fixed | Reads the repository's configuration (its file, what it includes, the worktree's), runs nothing. |
-| `git worktree add`, `list`, `prune` | Making and removing a worktree | Branch and folder names that passed the name check, then `--` | Only under `.saio/worktrees/<run>/`. One at a time. |
+| `git worktree add`, `list`, `prune` | Making and removing a worktree | Branch and folder names that passed the name check, then `--` | Only under `.saio/worktrees/<run>/` or `.saio/worktrees/<thread>/`. One at a time. |
 | `git add -A`, `diff-index`, `commit --no-verify --no-gpg-sign -m <text>` | After a writer finishes | The text is one argument | Only inside a worktree SAIO made and has checked. The author is the profile and `<id>@saio.invalid`. |
-| `git reset --hard`, `git clean -ffdxq` | After a read-only role finishes | Fixed | Only inside a worktree SAIO made and has checked. |
+| `git add -A`, `diff-index`, `commit --no-verify --no-gpg-sign --file -` | Operator Commit in a Worktree thread | Editable multi-line message on standard input | Only in the registered worktree after identity checks. No shell, editor, hooks or signing. No commit when nothing changed. |
+| `git reset --hard`, `git clean -ffdxq` | After a read-only role finishes, or confirmed thread Discard | Fixed | Only inside a worktree SAIO made and has checked. Never the project checkout. |
 | `git merge --no-ff --no-verify --no-verify-signatures --no-gpg-sign` | Integration, and the tree of a test pipeline | A full `refs/heads/...` name | Only inside a worktree SAIO made and has checked. A conflict is aborted. |
+| `git merge --no-ff --no-verify --no-verify-signatures --no-gpg-sign`, `git merge --abort` | Operator Merge of a thread into its recorded base branch | Checked thread branch; fixed abort arguments | Project checkout only when on `base_branch`, clean and not mid-merge or rebase. A conflict aborts and leaves the checkout exactly as it was. |
 | `git branch -d -- <branch>` | A thread's worktree was made and its start failed | A branch name that passed the name check, then `--` | Never `-D`: a branch with unmerged work stays. Run after the tree is removed. |
-| `git remote get-url [--push] -- origin` | Source control | Fixed | Reads the repository's configuration. |
-| `git ls-remote --exit-code --heads --upload-pack=git-upload-pack -- <url> refs/heads/<branch>` | Source control, reconciliation, before any approval | The run branch | Read only. Network. |
-| `git push --no-verify --no-signed --receive-pack=git-receive-pack -- <url> <ref>:<ref>` | After the push approval | The run branch | Never forced. Network. |
+| `git remote get-url [--push] -- origin` | Source control or a thread Git job | Fixed | Reads the repository's configuration. |
+| `git ls-remote --exit-code --heads --upload-pack=git-upload-pack -- <url> refs/heads/<branch>` | Source control, reconciliation or a thread Git job | The run or thread branch | Read only. Network. |
+| `git push --no-verify --no-signed --receive-pack=git-receive-pack -- <url> <ref>:<ref>` | After that action's push approval | The approved run or thread branch | Never forced. Network. |
 | `git config --system\|--global --includes --get-regexp` and `--get-all` | Before a network call | `credential.*helper` and `core.sshCommand` | Reads the operator's own files, never the repository's. |
-| `gh pr list --head <branch> --state open --json number` | Source control, reconciliation, before any approval | The run branch | Read only. Network. |
-| `gh pr create --head <branch> --title=<title> --body-file -` | After the pull request approval | The title is one `--title=` argument and the body goes on standard input | Network. |
+| `gh pr list --head <branch> --state open --json number` | Source control, reconciliation or a thread PR job | The run or thread branch | Read only. Network. |
+| `gh pr create --head <branch> --title=<title> --body-file -` | After that action's pull request approval | The title is one `--title=` argument and the body goes on standard input | Network. Separate approval from push. |
+
+Thread Git actions require an idle, unarchived Worktree thread. Local threads expose only
+read-only Changes against `HEAD`. Commit and discard operate only on a registered thread
+worktree after the existing tree/identity checks. Discard requires confirmation. Merge is the
+explicit exception that writes to the project checkout: it requires the recorded `base_branch`
+to be known and validated with `is_safe_branch`, the checkout to be on that branch and clean,
+and no merge or rebase in progress. Otherwise it refuses with `base_branch_unknown`,
+`merge_base_dirty` or `merge_base_moved`; a conflict is aborted with the checkout unchanged.
+
+An operator requests Push and Open pull request separately. Each creates a persisted `GitJob`
+for one action, bound to its thread, branch and the head SHA at request time. Only approval of
+that pending request permits its job; a denied, withdrawn, stale or replayed request grants
+nothing, and a changed head requires a new request (`git_approval_stale`). An approval is
+consumed once, never reused for the other action. The approved job checks whether the remote
+already has that head or the PR already exists before acting, so retries do not duplicate the
+effect. Push is never forced. Push and `gh` run on their own workers, off the supervisor and
+UI threads. These are operator jobs, separate from the agent-turn effect gate: `git_push_denied`
+still denies an agent's push before any prompt, in every permission mode.
+
+Changes paths and diff text are untrusted. Git output is bounded by `OUTPUT_LIMIT`, then
+sanitized with the agent file-diff helpers (`sanitize_multiline`/`strip_unsafe`) and redacted;
+the Inspector renders plain text only and marks truncation. Diff commands are in the Git
+layer's `CHECKED` list and always use `--no-ext-diff --no-textconv`. External diff and textconv
+programs never run, including ones named by repository configuration or attributes.
 
 Every one of them:
 
@@ -77,9 +107,12 @@ Every one of them:
   environment would reach everything that `git` runs. The operator signs in with
   `gh auth login`, which keeps the sign-in in `gh`'s own configuration. `GIT_TERMINAL_PROMPT=0`,
   an empty `GIT_ASKPASS` and `GH_PROMPT_DISABLED=1` mean no credential prompt. Standard
-  input is null, except for the body of `gh pr create`. Standard error is dropped and
-  standard output is read to a limit (where an answer depends on all of it, output beyond the limit is a failure, never a guess), and
-  none of it is stored: events carry codes and numbers only.
+  input is null, except for a thread commit message or the body of `gh pr create`. Standard
+  error is dropped and standard output is read to a limit (where an answer depends on all of
+  it, output beyond the limit is a failure, never a guess), and
+  raw process output is never stored: events carry codes and numbers only, Git job details
+  contain short sanitized codes or PR/branch notes, and Changes exposes only bounded,
+  sanitized and redacted text.
 - **Runs with a timeout** and, on Windows, kills the process tree.
 - **Has the code-running settings overridden**, for every command that could reach them:
   - `core.hooksPath` points at an empty folder SAIO owns (if anything is found in it, or it
@@ -115,13 +148,14 @@ Every one of them:
     repository's own configuration names is not used, so a push to such a remote fails
     with `push_failed`.
   - `gh` gets the same settings through `GIT_CONFIG_COUNT` for the `git` it starts.
-- **Gets only checked names.** Run, node and task ids, and branches, are lowercase letters,
-  digits, `.`, `_` and `-`, not starting with `-` or `.`, with no `..`, no `.lock` ending
+- **Gets only checked names.** Run, node and task ids, and generated branch components, are
+  lowercase letters, digits, `.`, `_` and `-`, not starting with `-` or `.`, with no `..`, no `.lock` ending
   and at most 64 characters (a node's worktree name `<node>-<n>` as well), are passed after
   `--` where Git accepts it, and a worktree path is made only under
-  `.saio/worktrees/<run>/`, refusing a link at any step on the way.
-- **Works only on a worktree it made.** SAIO notes the Git folder, the `.git` file and the
-  branch of every worktree it makes. Before it commits, discards or merges there it checks
+  `.saio/worktrees/<run>/` or `.saio/worktrees/<thread>/`, refusing a link at any step on the way.
+  A thread's recorded base branch is checked with `is_safe_branch` before any use.
+- **Checks owned worktrees before changing them.** SAIO notes the Git folder, the `.git` file
+  and the branch of every worktree it makes. Before it commits, discards or merges there it checks
   that they are unchanged, and it names the Git folder to Git (`GIT_DIR`), so a `.git`
   file an agent rewrote to point at the project's own repository, or a checkout of
   another branch, is refused with `worktree_failed` and moves nothing.
@@ -358,8 +392,9 @@ the lock is released. On open, `Store::interrupt_threads` reconciles any active 
 
 `src/run/session.rs` enforces the fail-closed effect gate (`evaluate_effect`) in every mode:
 `.saio/` and `.git/` metadata writes/deletes, `ToolPolicy::denied_paths`,
-`ToolPolicy::denied_commands`, `git push`, unauthorized network hosts, and capabilities outside
-the profile are immediately denied (`PolicyDenied`) before any approval prompt is shown.
+`ToolPolicy::denied_commands`, `git push` (`git_push_denied`), unauthorized network hosts, and
+capabilities outside the profile are immediately denied (`PolicyDenied`) before any approval
+prompt is shown.
 In `Ask`, one-time approval replies are bound to the live `(session_epoch, turn, request_id)`;
 stale or replayed replies are rejected with `approval_stale`. At most one `Local` turn may run
 per project at a time. All streaming fragments, tool I/O, diffs and approval descriptions pass

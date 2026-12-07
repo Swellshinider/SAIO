@@ -1560,6 +1560,8 @@ pub struct Thread {
     pub worktree_branch: Option<String>,
     #[serde(default)]
     pub base_commit: Option<String>,
+    #[serde(default)]
+    pub base_branch: Option<String>,
     /// How Git registered the worktree (its `.git` file), so a later turn can verify and reuse it.
     #[serde(default)]
     pub worktree_checkpoint: Option<String>,
@@ -1672,9 +1674,38 @@ impl ThreadApprovalStatus {
     }
 }
 
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum GitJobAction {
+    Push,
+    PullRequest,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum GitJobStatus {
+    Pending,
+    Approved,
+    Denied,
+    Done,
+    Failed,
+    Withdrawn,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ThreadItemKind {
+    GitJob {
+        request_id: String,
+        action: GitJobAction,
+        branch: String,
+        head: String,
+        status: GitJobStatus,
+        #[serde(default)]
+        decided_at: Option<Iso8601>,
+        #[serde(default)]
+        detail: Option<String>,
+    },
     OperatorMessage {
         text: String,
     },
