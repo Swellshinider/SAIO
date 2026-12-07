@@ -198,12 +198,17 @@ JSON value per line over `session_wire.rs`, and they turn the client's permissio
 settings files for `Ask` and `Auto`, so `ClaudeSession` reuses its live process across `Ask` ↔
 `Auto` switches while `ThreadSupervisor` enforces the new mode on every `can_use_tool` request;
 switches involving `ReadOnly` (and all Codex mode switches) start a fresh session process.
+The first turn of every new interactive session process includes a bounded, sanitized and
+redacted `Session context` preamble with the profile identity, role, preset and custom
+instructions, active permission mode and effective capabilities. It warns against disabled
+writing and shell execution and explains that chat cannot override permissions. Live session
+reuse sends only the clean operator message, including across Claude Code `Ask` ↔ `Auto` switches.
 Whenever a new session process opens on an existing thread (after an idle timeout, restart,
 profile/policy/model change, or mode restart), the supervisor carries a bounded, redacted,
 nonce-delimited excerpt of recent prior messages into the turn prompt while persisting only the
-operator's clean message in SQLite. Supervisor and UI tests use scripted
-sessions in `src/run/fake.rs`. The adapters are tested with inline protocol lines, and through
-`RealBackend` with the fake client process in `src/run/backend_tests.rs`.
+operator's clean message in SQLite, without the preamble or history wrapper. Supervisor and UI
+tests use scripted sessions in `src/run/fake.rs`. The adapters are tested with inline protocol
+lines, and through `RealBackend` with the fake client process in `src/run/backend_tests.rs`.
 
 A `Worktree` thread gets its Git worktree from the supervisor, through the same `Vcs` as the
 workflow runner: `worktree` on the first message, then `resume_worktree` with the saved checkpoint

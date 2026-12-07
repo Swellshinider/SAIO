@@ -401,6 +401,15 @@ per project at a time. All streaming fragments, tool I/O, diffs and approval des
 through boundary-aware redaction and ANSI/bidi stripping before storage and render strictly as
 plain text.
 
+The first turn of every new interactive session process includes the sanitized, redacted
+profile identity, role, preset and custom instructions (each instruction field bounded to 4,000
+characters), plus its active mode and effective permission/capability boundaries. The preamble
+explicitly forbids effects in Read-only mode, warns about disabled writing and shell execution,
+and states that operator chat cannot override permissions. This is model guidance; the runtime
+and client controls still enforce permissions. SQLite stores only the clean operator message,
+without the preamble or conversation-history wrapper. Reused live sessions receive only that
+message, including Claude Code `Ask` ↔ `Auto` switches.
+
 A `Worktree` thread works in `.saio/worktrees/<thread>/<thread>`, made and verified with the
 runner's Git layer. The effect gate resolves paths against that folder, so an absolute path inside
 it is judged by its part below the folder (`.git` and `.saio` there stay protected) and any path

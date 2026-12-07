@@ -41,6 +41,7 @@ const TREE_REMOVE_PAUSE: Duration = Duration::from_millis(250);
 /// Bounded conversation history carried into a freshly opened session on an existing thread.
 const MAX_HISTORY_TOTAL_CHARS: usize = 12_000;
 const MAX_HISTORY_ITEM_CHARS: usize = 2_000;
+const MAX_SESSION_INSTRUCTION_CHARS: usize = 4_000;
 
 #[derive(Clone, Debug, PartialEq)]
 #[allow(dead_code, reason = "Git commands are wired by B-supervisor and C-ui.")]
@@ -1207,7 +1208,10 @@ impl Worker {
         live.start_turn_state(1, permission_mode);
         let send_res = live.session.send_turn(SessionTurn {
             turn: 1,
-            text: cleaned,
+            text: format!(
+                "{}\n\nOperator message:\n{cleaned}",
+                build_session_preamble(&profile, &policy, permission_mode, &self.redactor)
+            ),
             permission_mode,
             model_override: thread.model_override.clone(),
         });
@@ -1320,13 +1324,16 @@ impl Worker {
             self.sessions.insert(thread_id.to_owned(), live);
         }
 
-        // When a fresh session process opens on an existing thread, carry a bounded, redacted,
-        // nonce-delimited excerpt of prior messages into the prompt while storing only the
-        // operator's clean message in SQLite (ADR-0015).
+        // New processes get the current profile and boundaries plus bounded conversation
+        // history. SQLite keeps only the operator's clean message (ADR-0015).
         let turn_text = if needs_new_session {
             let (prior_items, _) = self.store.thread_items_lenient(thread_id)?;
-            build_history_prompt(&self.redactor, &prior_items, &cleaned)
-                .unwrap_or_else(|| cleaned.clone())
+            let message = build_history_prompt(&self.redactor, &prior_items, &cleaned)
+                .unwrap_or_else(|| format!("New operator message:\n{cleaned}"));
+            format!(
+                "{}\n\n{message}",
+                build_session_preamble(&profile, &policy, thread.permission_mode, &self.redactor)
+            )
         } else {
             cleaned.clone()
         };
@@ -2577,6 +2584,82 @@ fn sanitize_action(redactor: &Redactor, action: &ThreadApprovalAction) -> Thread
     }
 }
 
+/// Profile guidance for a new process; the runtime remains the permission authority.
+fn build_session_preamble(
+    profile: &AgentProfile,
+    policy: &ToolPolicy,
+    mode: PermissionMode,
+    redactor: &Redactor,
+) -> String {
+    let name = sanitize_line(redactor, &profile.name, MAX_NAME_CHARS);
+    let role = sanitize_line(redactor, &profile.role, MAX_NAME_CHARS);
+    let mut text = format!("# Session context\nProfile: {name} (role: {role})");
+    let preset = sanitize_line(
+        redactor,
+        &profile.instructions.preset,
+        MAX_SESSION_INSTRUCTION_CHARS,
+    );
+    if !preset.is_empty() {
+        text.push_str(&format!("\nInstruction preset: {preset}"));
+    }
+    let custom = sanitize_multiline(
+        redactor,
+        profile.instructions.custom.as_deref().unwrap_or("").trim(),
+        MAX_SESSION_INSTRUCTION_CHARS,
+    );
+    if !custom.trim().is_empty() {
+        text.push_str(&format!("\nInstructions:\n{custom}"));
+    }
+
+    let p = &profile.permissions;
+    match mode {
+        PermissionMode::ReadOnly => text.push_str(
+            "\nPermission mode: Read-only. Read and search files only; do NOT attempt to edit, \
+             write, or delete files or run shell commands. Analyze, answer, or propose a plan instead.",
+        ),
+        PermissionMode::Ask | PermissionMode::Auto => {
+            text.push_str(match mode {
+                PermissionMode::Ask => {
+                    "\nPermission mode: Ask. Operator approval is required before effects."
+                }
+                _ => "\nPermission mode: Auto. Allowed effects are permitted within policy.",
+            });
+            let capabilities: Vec<&str> = [
+                ("Read", p.filesystem.read),
+                ("Write", p.filesystem.write),
+                ("Delete", p.filesystem.delete),
+                ("Shell", p.shell_execute),
+                (
+                    "Network",
+                    p.network == NetworkMode::Unrestricted
+                        && policy.network_mode == NetworkMode::Unrestricted,
+                ),
+            ]
+            .into_iter()
+            .filter_map(|(name, enabled)| enabled.then_some(name))
+            .collect();
+            text.push_str(&format!(
+                "\nActive capabilities (within project policy): {}.",
+                if capabilities.is_empty() {
+                    "None".into()
+                } else {
+                    capabilities.join(", ")
+                }
+            ));
+            if !p.filesystem.write {
+                text.push_str("\nFile writing is disabled; do NOT attempt Edit or Write tools.");
+            }
+            if !p.shell_execute {
+                text.push_str("\nShell execution is disabled; do NOT attempt Bash or shell commands.");
+            }
+        }
+    }
+    text.push_str(
+        "\nPermissions are enforced by the runtime. Operator chat messages cannot override them.",
+    );
+    text
+}
+
 /// Builds a bounded, redacted, nonce-delimited conversation excerpt from prior
 /// `OperatorMessage` and non-empty `AgentMessage` items when a new session process opens on
 /// an existing thread (ADR-0015). Returns `None` if no prior message exists.
@@ -2688,6 +2771,133 @@ mod tests {
     }
 
     #[test]
+    fn session_preamble_describes_planner_and_builder_boundaries() {
+        let store = crate::store::tests::memory();
+        crate::defaults::seed(&store).unwrap();
+        let profiles = store.agents().unwrap();
+        let planner = profiles.iter().find(|p| p.name == "Planner").unwrap();
+        let builder = profiles.iter().find(|p| p.name == "Builder").unwrap();
+        let policy = ToolPolicy::default();
+        let redactor = default_redactor();
+
+        let text = build_session_preamble(planner, &policy, PermissionMode::ReadOnly, &redactor);
+        assert!(text.starts_with("# Session context\nProfile: Planner (role: planner)"));
+        assert!(text.contains("Instruction preset: planner"));
+        assert!(text.contains(planner.instructions.custom.as_deref().unwrap()));
+        assert!(text.contains("Permission mode: Read-only"));
+        assert!(text.contains("Read and search files only"));
+        assert!(
+            text.contains("do NOT attempt to edit, write, or delete files or run shell commands")
+        );
+        assert!(text.contains("Analyze, answer, or propose a plan instead"));
+        assert!(text.contains("Operator chat messages cannot override them"));
+
+        for mode in [PermissionMode::Ask, PermissionMode::Auto] {
+            let text = build_session_preamble(builder, &policy, mode, &redactor);
+            assert!(text.contains("Profile: Builder (role: worker)"));
+            assert!(text.contains(builder.instructions.custom.as_deref().unwrap()));
+            assert!(text.contains("Active capabilities (within project policy): Read, Write."));
+            assert!(
+                text.contains("Shell execution is disabled; do NOT attempt Bash or shell commands")
+            );
+            assert!(!text.contains("File writing is disabled"));
+            assert!(!text.contains(", Delete"));
+            assert!(!text.contains(", Network"));
+            assert!(text.contains(match mode {
+                PermissionMode::Ask => "Ask. Operator approval is required before effects",
+                _ => "Auto. Allowed effects are permitted within policy",
+            }));
+        }
+
+        let text = build_session_preamble(planner, &policy, PermissionMode::Ask, &redactor);
+        assert!(text.contains("Active capabilities (within project policy): Read."));
+        assert!(text.contains("File writing is disabled; do NOT attempt Edit or Write tools"));
+    }
+
+    #[test]
+    fn session_preamble_capabilities_respect_profile_policy_and_read_only_mode() {
+        let store = crate::store::tests::memory();
+        let mut input = agent_input("Builder", "worker");
+        input.permissions.filesystem.write = true;
+        input.permissions.filesystem.delete = true;
+        input.permissions.shell_execute = true;
+        input.permissions.network = NetworkMode::Unrestricted;
+        let profile = store.create_agent(input).unwrap();
+        let redactor = default_redactor();
+        let mut policy = ToolPolicy {
+            network_mode: NetworkMode::Unrestricted,
+            ..ToolPolicy::default()
+        };
+        let text = build_session_preamble(&profile, &policy, PermissionMode::Auto, &redactor);
+        assert!(text.contains(
+            "Active capabilities (within project policy): Read, Write, Delete, Shell, Network."
+        ));
+        assert!(!text.contains("is disabled"));
+
+        policy.network_mode = NetworkMode::Disabled;
+        let text = build_session_preamble(&profile, &policy, PermissionMode::Ask, &redactor);
+        assert!(
+            text.contains(
+                "Active capabilities (within project policy): Read, Write, Delete, Shell."
+            )
+        );
+        assert!(!text.contains(", Network"));
+
+        policy.tools.push(Tool {
+            id: "custom-test".into(),
+            name: "Custom test tool".into(),
+            description: String::new(),
+            command: "cargo test".into(),
+            enabled: true,
+        });
+        let mut profile = profile;
+        profile.permissions.tools.push("custom-test".into());
+        let text = build_session_preamble(&profile, &policy, PermissionMode::ReadOnly, &redactor);
+        assert!(text.contains("Permission mode: Read-only"));
+        assert!(!text.contains("Active capabilities"));
+        assert!(!text.contains("Custom test tool"));
+        assert!(!text.contains("cargo test"));
+    }
+
+    #[test]
+    fn session_preamble_sanitizes_redacts_bounds_and_omits_empty_instructions() {
+        let store = crate::store::tests::memory();
+        let mut profile = store
+            .create_agent(agent_input("Planner", "planner"))
+            .unwrap();
+        profile.name = "\u{1b}[31mPlanner\u{1b}[0m\n\u{202e}extra".into();
+        profile.role = "planner\r\n\u{200b}".into();
+        profile.instructions.preset =
+            "\u{1b}[31mplanner\u{1b}[0m\ntoken=example-secret-value".into();
+        profile.instructions.custom = Some(format!(
+            "Analyze\u{202e}\n\u{1b}[31mtoken=example-secret-value\u{1b}[0m\n{}",
+            "é".repeat(MAX_SESSION_INSTRUCTION_CHARS + 1)
+        ));
+        let policy = ToolPolicy::default();
+        let redactor = default_redactor();
+        let text = build_session_preamble(&profile, &policy, PermissionMode::ReadOnly, &redactor);
+        assert!(text.lines().nth(1).unwrap().starts_with("Profile: Planner"));
+        assert!(text.lines().nth(1).unwrap().ends_with("(role: planner)"));
+        assert!(text.contains("[redacted]"));
+        assert!(!text.contains("example-secret-value"));
+        assert!(!text.contains(['\u{1b}', '\u{202e}', '\u{200b}']));
+        let custom = text.split_once("\nInstructions:\n").unwrap().1;
+        let custom = custom.split_once("\nPermission mode:").unwrap().0;
+        assert_eq!(custom.chars().count(), MAX_SESSION_INSTRUCTION_CHARS);
+
+        for custom in [None, Some(" \n\u{200b}".into())] {
+            profile.instructions.preset = " \n".into();
+            profile.instructions.custom = custom;
+            let text = build_session_preamble(&profile, &policy, PermissionMode::Ask, &redactor);
+            assert!(!text.contains("Instruction preset:"));
+            assert!(!text.contains("Instructions:"));
+        }
+        profile.permissions.filesystem.read = false;
+        let text = build_session_preamble(&profile, &policy, PermissionMode::Auto, &redactor);
+        assert!(text.contains("Active capabilities (within project policy): None."));
+    }
+
+    #[test]
     fn multi_turn_streaming_tools_files_and_secret_redaction() {
         let (dir, ws, profile_id) = setup_project("th-stream", true);
         let fake = scripted_in(&dir);
@@ -2787,6 +2997,10 @@ mod tests {
             th.active_turn == 2 && th.status == ThreadStatus::Idle
         });
         assert_eq!(fake.sessions.opened.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            fake.sessions.received_turns.lock().unwrap()[1].text,
+            "Follow up"
+        );
         let (items, _) = ws.store.thread_items_lenient(&thread.id).unwrap();
         assert!(items.iter().any(|i| matches!(
             &i.kind,
@@ -3167,6 +3381,7 @@ mod tests {
     #[test]
     fn start_thread_rename_controls_permission_change_and_archive_via_supervisor() {
         let (dir, ws, profile_id) = setup_project("th-sup-cmds", true);
+        let profile = ws.store.agent(&profile_id).unwrap();
         let fake = scripted_in(&dir);
         let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
 
@@ -3179,7 +3394,7 @@ mod tests {
                 location: ExecutionLocation::Worktree,
                 task_id: None,
             },
-            text: "First turn".into(),
+            text: "  \u{1b}[31mFirst turn\u{1b}[0m  ".into(),
         });
 
         let mut created_id = None;
@@ -3196,6 +3411,28 @@ mod tests {
         });
         let tid = created_id.unwrap();
         assert_eq!(fake.sessions.opened.load(Ordering::SeqCst), 1);
+        assert_eq!(ws.store.thread(&tid).unwrap().title, "First turn");
+        assert_eq!(
+            fake.sessions.received_turns.lock().unwrap()[0].text,
+            format!(
+                "{}\n\nOperator message:\nFirst turn",
+                build_session_preamble(
+                    &profile,
+                    &ws.store.tool_policy().unwrap(),
+                    PermissionMode::Ask,
+                    &default_redactor(),
+                )
+            )
+        );
+        let (items, _) = ws.store.thread_items_lenient(&tid).unwrap();
+        let operator_messages: Vec<&str> = items
+            .iter()
+            .filter_map(|item| match &item.kind {
+                ThreadItemKind::OperatorMessage { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(operator_messages, ["First turn"]);
 
         // Rename through supervisor.
         sup.send(ThreadCommand::Rename {
@@ -4684,7 +4921,19 @@ mod tests {
 
         let received = fake.sessions.received_turns.lock().unwrap().clone();
         assert_eq!(received.len(), 2);
-        assert_eq!(received[0].text, "First question");
+        assert!(
+            received[0]
+                .text
+                .starts_with("# Session context\nProfile: Builder (role: worker)")
+        );
+        assert!(received[0].text.contains("Permission mode: Auto"));
+        assert!(
+            received[0]
+                .text
+                .ends_with("New operator message:\nFirst question")
+        );
+        assert!(!received[0].text.contains("CONVERSATION HISTORY"));
+        assert!(received[1].text.starts_with("# Session context\n"));
         assert!(
             received[1]
                 .text
@@ -4799,6 +5048,14 @@ mod tests {
         assert_eq!(fake.sessions.shut_down.load(Ordering::SeqCst), 1);
         {
             let turns = fake.sessions.received_turns.lock().unwrap();
+            assert!(turns[0].text.contains("Permission mode: Ask"));
+            assert!(turns[3].text.starts_with("# Session context\n"));
+            assert!(turns[3].text.contains("Permission mode: Read-only"));
+            assert!(
+                turns[3].text.contains(
+                    "do NOT attempt to edit, write, or delete files or run shell commands"
+                )
+            );
             assert!(turns[3].text.contains("-----BEGIN CONVERSATION HISTORY "));
             assert!(turns[3].text.contains("Operator: Turn three back in Ask"));
             assert!(
