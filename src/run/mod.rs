@@ -13,6 +13,7 @@ pub mod backend;
 pub mod dynamic;
 mod engine;
 pub mod git;
+pub mod guide;
 pub mod logs;
 pub mod process;
 pub(crate) mod recovery_profile;

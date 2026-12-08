@@ -174,5 +174,8 @@
   "error.client_missing": "O cliente não foi encontrado no PATH. Instale-o e verifique o provedor de novo.",
   "error.client_unsafe": "Um argumento ou o caminho do cliente não pôde ser passado com segurança, então o cliente não foi iniciado.",
   "error.client_mismatch": "O cliente não iniciou com as ferramentas e os controles que o SAIO pediu, então a sessão foi encerrada.",
-  "error.turn_failed": "O cliente informou que o turno falhou."
+  "error.turn_failed": "O cliente informou que o turno falhou.",
+  "error.flow_not_guided": "Este fluxo não pode guiar uma conversa. Ele precisa de uma única cadeia de etapas de agente e aprovação, começando por uma etapa de agente e sem ciclos de retrabalho.",
+  "error.guide_active": "Esta conversa já segue um fluxo. Conclua ou cancele-o primeiro.",
+  "error.guide_state": "O fluxo guiado não está em um estado que permita isso. Atualize e tente de novo."
 }

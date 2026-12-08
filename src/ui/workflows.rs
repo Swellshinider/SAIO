@@ -92,6 +92,7 @@ impl FlowForm {
                     } else {
                         vec![]
                     },
+                    brief: node.config.brief.clone(),
                 };
                 if node.kind != NodeKind::Agent {
                     node.profile_id = None;

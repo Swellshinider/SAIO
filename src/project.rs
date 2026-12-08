@@ -528,7 +528,7 @@ pub(crate) mod tests {
         };
         let seeded = create(&b.0, with_defaults("Fresh", None)).unwrap();
         assert_eq!(seeded.store.agents().unwrap().len(), 3);
-        assert_eq!(seeded.store.flows().unwrap().len(), 1);
+        assert_eq!(seeded.store.flows().unwrap().len(), 2);
 
         let _source = source_project(&a);
         let copy = |sections| CopyRequest {
