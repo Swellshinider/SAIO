@@ -50,8 +50,9 @@ que abriste antes.
 
 Cada proyecto tiene su propia vista de Hilos y Chat (un compositor unificado **Nuevo hilo** para
 conversar con un perfil de agente — opcionalmente prellenado y editable a partir de una tarea
-existente — o iniciar una ejecución de flujo a partir de un prompt, del compositor del hilo o de una
-tarea, integrando una tarjeta de ejecución en vivo sincronizada con Ejecuciones para estado,
+existente, con mensajes de seguimiento en cola mientras se ejecuta un turno — o iniciar una
+ejecución de flujo a partir de un prompt, del compositor del hilo o de una tarea, integrando una
+tarjeta de ejecución en vivo sincronizada con Ejecuciones para estado,
 aprobaciones y preguntas de agentes), tablero de Tareas, stream de Ejecuciones con un Inspector
 plegable a la derecha y Configuración unificada, mientras que **Bandeja de entrada** en la barra
 lateral reúne aprobaciones pendientes, preguntas de agentes e hilos y ejecuciones recientes de todos

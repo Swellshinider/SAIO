@@ -57,6 +57,9 @@ pub struct State {
     /// Inline title editing state for the active thread header.
     editing_title: bool,
     title_draft: String,
+    /// Inline editor state for a queued follow-up message `(thread_id, message_id)`.
+    editing_queue: Option<(String, String)>,
+    queue_edit_draft: String,
     confirm_archive: bool,
     /// Dismissible error key from the thread supervisor or runner.
     problem: Option<String>,
@@ -89,6 +92,7 @@ pub struct State {
     prompt_input: Option<(Entity<TextareaState>, Subscription)>,
     reply_input: Option<(Entity<TextareaState>, Subscription)>,
     title_input: Option<(Entity<InputState>, Subscription)>,
+    queue_edit_input: Option<(Entity<TextareaState>, Subscription)>,
     split: Option<Entity<ResizableState>>,
     scroll: ScrollHandle,
     last_item_count: usize,
@@ -111,6 +115,8 @@ impl Default for State {
             pending_start: false,
             editing_title: false,
             title_draft: String::new(),
+            editing_queue: None,
+            queue_edit_draft: String::new(),
             confirm_archive: false,
             problem: None,
             folds: HashMap::new(),
@@ -131,6 +137,7 @@ impl Default for State {
             prompt_input: None,
             reply_input: None,
             title_input: None,
+            queue_edit_input: None,
             split: None,
             scroll: ScrollHandle::new(),
             last_item_count: 0,
@@ -157,6 +164,9 @@ impl State {
         self.composer_mode = ComposerMode::Chat;
         self.selected_task = None;
         self.editing_title = false;
+        self.editing_queue = None;
+        self.queue_edit_draft.clear();
+        self.queue_edit_input = None;
         self.confirm_archive = false;
         self.confirm_cancel_run = None;
         self.problem = None;
@@ -190,12 +200,15 @@ impl State {
             self.changes.clear_view();
             self.selected = Some(thread_id);
             self.editing_title = false;
+            self.editing_queue = None;
+            self.queue_edit_draft.clear();
             self.confirm_archive = false;
             self.confirm_cancel_run = None;
             self.problem = None;
             self.last_item_count = 0;
             self.reply_input = None;
             self.title_input = None;
+            self.queue_edit_input = None;
             self.run_answer_inputs.clear();
         }
         self.cached_thread = None;
@@ -256,6 +269,23 @@ impl State {
                 .is_some_and(|(run, _)| runs::can_cancel(run))
         {
             self.confirm_cancel_run = None;
+        }
+    }
+
+    /// Closes an open inline queued-message editor once that message has been dispatched or removed.
+    pub(crate) fn reconcile_queue_edit(&mut self) {
+        let Some((edit_tid, edit_mid)) = self.editing_queue.as_ref() else {
+            return;
+        };
+        let still_present = self.cached_thread.as_ref().is_some_and(|(thread, _, _)| {
+            thread.id == *edit_tid
+                && !thread.archived
+                && thread.queued_messages.iter().any(|m| m.id == *edit_mid)
+        });
+        if !still_present {
+            self.editing_queue = None;
+            self.queue_edit_draft.clear();
+            self.queue_edit_input = None;
         }
     }
 
@@ -343,11 +373,17 @@ impl State {
         self.prompt_input = None;
         self.reply_input = None;
         self.title_input = None;
+        self.queue_edit_input = None;
         self.run_answer_inputs.clear();
     }
 
     pub fn dismiss_overlay(&mut self) -> bool {
         if self.changes.dismiss_overlay() || self.confirm_cancel_run.take().is_some() {
+            true
+        } else if self.editing_queue.is_some() {
+            self.editing_queue = None;
+            self.queue_edit_draft.clear();
+            self.queue_edit_input = None;
             true
         } else if self.editing_title {
             self.editing_title = false;
@@ -374,6 +410,18 @@ impl State {
     #[cfg(test)]
     pub(crate) fn cached_run_for_test(&self, run_id: &str) -> Option<(&Run, &[Approval])> {
         self.cached_runs.get(run_id).map(|(r, a)| (r, a.as_slice()))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn start_queue_edit_for_test(
+        &mut self,
+        thread_id: impl Into<String>,
+        message_id: impl Into<String>,
+        text: impl Into<String>,
+    ) {
+        self.editing_queue = Some((thread_id.into(), message_id.into()));
+        self.queue_edit_draft = text.into();
+        self.queue_edit_input = None;
     }
 
     #[cfg(test)]
@@ -633,12 +681,14 @@ pub(crate) fn ensure_data(app: &mut SaioApp, index: usize) {
             state.cached_runs = runs_map;
             state.cached_active_run = active_run;
             state.reconcile_cancel_confirm();
+            state.reconcile_queue_edit();
         } else {
             state.selected = None;
             state.cached_thread = None;
             state.cached_runs.clear();
             state.cached_active_run = None;
             state.reconcile_cancel_confirm();
+            state.reconcile_queue_edit();
         }
     }
     state.stale = false;
@@ -748,6 +798,44 @@ fn ensure_title_input(
         },
     );
     app.projects[index].screens.threads.title_input = Some((entity, sub));
+}
+
+fn ensure_queue_edit_input(
+    app: &mut SaioApp,
+    index: usize,
+    window: &mut Window,
+    cx: &mut Context<SaioApp>,
+) {
+    if app.projects[index].screens.threads.editing_queue.is_none() {
+        app.projects[index].screens.threads.queue_edit_input = None;
+        return;
+    }
+    if app.projects[index]
+        .screens
+        .threads
+        .queue_edit_input
+        .is_some()
+    {
+        return;
+    }
+    let root = app.projects[index].root.clone();
+    let placeholder = app.locale.text("threads.queue.edit_placeholder").to_owned();
+    let initial = app.projects[index].screens.threads.queue_edit_draft.clone();
+    let entity = cx.new(|cx| {
+        TextareaState::new(window, cx)
+            .rows(2)
+            .placeholder(placeholder)
+            .default_value(initial)
+    });
+    let sub = cx.subscribe(&entity, move |app, input, ev: &InputEvent, cx| {
+        if matches!(ev, InputEvent::Change)
+            && let Some(i) = app.entry_index(&root)
+        {
+            app.projects[i].screens.threads.queue_edit_draft = input.read(cx).value().to_string();
+            cx.notify();
+        }
+    });
+    app.projects[index].screens.threads.queue_edit_input = Some((entity, sub));
 }
 
 fn ensure_split(app: &mut SaioApp, index: usize, cx: &mut Context<SaioApp>) {
@@ -947,6 +1035,103 @@ pub(crate) fn send_reply(
     app.schedule_poll_if_needed(cx);
     cx.notify();
     true
+}
+
+/// Queues a follow-up message on the currently selected thread.
+pub(crate) fn queue_reply(
+    app: &mut SaioApp,
+    root: &Path,
+    auto_send_if_idle: bool,
+    window: Option<&mut Window>,
+    cx: &mut Context<SaioApp>,
+) -> bool {
+    let Some(index) = app.entry_index(root) else {
+        return false;
+    };
+    let Some(thread_id) = app.projects[index].screens.threads.selected.clone() else {
+        return false;
+    };
+    let text = app.projects[index]
+        .screens
+        .threads
+        .current_reply_draft()
+        .trim()
+        .to_owned();
+    if text.is_empty() {
+        app.toasts
+            .push(app.locale.text("error.empty_message"), Tone::Warning);
+        cx.notify();
+        return false;
+    }
+    let Some(supervisor) = &app.projects[index].threads else {
+        app.toasts
+            .push(app.locale.text("threads.unavailable"), Tone::Danger);
+        cx.notify();
+        return false;
+    };
+    supervisor.send(ThreadCommand::QueueMessage {
+        thread_id: thread_id.clone(),
+        text,
+        auto_send_if_idle,
+    });
+    app.projects[index]
+        .screens
+        .threads
+        .reply_drafts
+        .remove(&thread_id);
+    if let (Some(window), Some(input)) = (
+        window,
+        app.projects[index]
+            .screens
+            .threads
+            .reply_input
+            .as_ref()
+            .map(|(e, _)| e.clone()),
+    ) {
+        input.update(cx, |state, cx| state.set_value("", window, cx));
+    }
+    app.projects[index].screens.threads.problem = None;
+    app.schedule_poll_if_needed(cx);
+    cx.notify();
+    true
+}
+
+fn commit_queue_edit(app: &mut SaioApp, root: &Path, cx: &mut Context<SaioApp>) {
+    let Some(index) = app.entry_index(root) else {
+        return;
+    };
+    let Some((thread_id, message_id)) = app.projects[index].screens.threads.editing_queue.clone()
+    else {
+        return;
+    };
+    let text = app.projects[index]
+        .screens
+        .threads
+        .queue_edit_draft
+        .trim()
+        .to_owned();
+    if text.is_empty() {
+        app.toasts
+            .push(app.locale.text("error.empty_message"), Tone::Warning);
+        cx.notify();
+        return;
+    }
+    let Some(supervisor) = &app.projects[index].threads else {
+        app.toasts
+            .push(app.locale.text("threads.unavailable"), Tone::Danger);
+        cx.notify();
+        return;
+    };
+    supervisor.send(ThreadCommand::UpdateQueuedMessage {
+        thread_id,
+        message_id,
+        text,
+    });
+    app.projects[index].screens.threads.editing_queue = None;
+    app.projects[index].screens.threads.queue_edit_draft.clear();
+    app.projects[index].screens.threads.queue_edit_input = None;
+    app.schedule_poll_if_needed(cx);
+    cx.notify();
 }
 
 /// Launches a workflow run from the unified New Thread launcher (Workflow mode): atomically
@@ -1302,6 +1487,7 @@ pub fn render(
     if app.projects[index].screens.threads.selected.is_some() {
         ensure_reply_input(app, index, window, cx);
         ensure_title_input(app, index, window, cx);
+        ensure_queue_edit_input(app, index, window, cx);
         ensure_split(app, index, cx);
         run_card::sync_question_inputs(app, index, window, cx);
         render_thread_view(app, index, window, cx)
@@ -3663,25 +3849,81 @@ fn render_reply_dock(
     });
 
     let r_send = root.clone();
+    let r_queue = root.clone();
     let r_stop = root.clone();
     let tid_stop = thread.id.clone();
 
+    let queue_full = thread.queued_messages.len() >= MAX_QUEUED_MESSAGES;
+    let has_queued = !thread.queued_messages.is_empty();
+    let queue_disabled = draft_empty || queue_full || app.projects[index].threads.is_none();
+    let full_tip = queue_full.then(|| {
+        let max_str = MAX_QUEUED_MESSAGES.to_string();
+        locale.format("threads.queue.full_tip", &[("max", max_str.as_str())])
+    });
+
     let action_btn: AnyElement = if active {
-        Button::new("thread-stop")
-            .danger()
+        let mut queue_btn = Button::new("thread-queue-reply")
+            .primary()
             .small()
-            .label(locale.text("threads.stop").to_owned())
-            .on_click(cx.listener(move |app, _, _, cx| {
-                if let Some(i) = app.entry_index(&r_stop)
-                    && let Some(sup) = &app.projects[i].threads
-                {
-                    sup.send(ThreadCommand::Stop {
-                        thread_id: tid_stop.clone(),
-                    });
-                    app.schedule_poll_if_needed(cx);
-                    cx.notify();
-                }
-            }))
+            .icon(theme::icon::ARROW_UP)
+            .label(locale.text("threads.queue.add").to_owned())
+            .disabled(queue_disabled)
+            .on_click(cx.listener(move |app, _, window, cx| {
+                queue_reply(app, &r_queue, true, Some(window), cx);
+            }));
+        if let Some(tip) = full_tip {
+            queue_btn = queue_btn.tooltip(tip);
+        }
+        h_flex()
+            .items_center()
+            .gap(px(8.0))
+            .child(queue_btn)
+            .child(
+                Button::new("thread-stop")
+                    .danger()
+                    .small()
+                    .label(locale.text("threads.stop").to_owned())
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        if let Some(i) = app.entry_index(&r_stop)
+                            && let Some(sup) = &app.projects[i].threads
+                        {
+                            sup.send(ThreadCommand::Stop {
+                                thread_id: tid_stop.clone(),
+                            });
+                            app.schedule_poll_if_needed(cx);
+                            cx.notify();
+                        }
+                    })),
+            )
+            .into_any_element()
+    } else if has_queued {
+        let mut queue_btn = Button::new("thread-queue-reply")
+            .ghost()
+            .small()
+            .icon(theme::icon::PLUS)
+            .label(locale.text("threads.queue.add").to_owned())
+            .disabled(queue_disabled)
+            .on_click(cx.listener(move |app, _, window, cx| {
+                queue_reply(app, &r_queue, false, Some(window), cx);
+            }));
+        if let Some(tip) = full_tip {
+            queue_btn = queue_btn.tooltip(tip);
+        }
+        h_flex()
+            .items_center()
+            .gap(px(6.0))
+            .child(queue_btn)
+            .child(
+                Button::new("thread-send-reply")
+                    .primary()
+                    .small()
+                    .icon(theme::icon::ARROW_UP)
+                    .label(locale.text("threads.send").to_owned())
+                    .disabled(send_disabled)
+                    .on_click(cx.listener(move |app, _, window, cx| {
+                        send_reply(app, &r_send, Some(window), cx);
+                    })),
+            )
             .into_any_element()
     } else {
         Button::new("thread-send-reply")
@@ -3696,6 +3938,9 @@ fn render_reply_dock(
             .into_any_element()
     };
 
+    let queue_panel = (!thread.queued_messages.is_empty())
+        .then(|| render_queued_messages_panel(app, index, thread, cx));
+
     div()
         .w_full()
         .px(px(28.0))
@@ -3708,6 +3953,7 @@ fn render_reply_dock(
                 .w_full()
                 .max_w(px(theme::STREAM_MAX_WIDTH))
                 .mx_auto()
+                .when_some(queue_panel, |el, panel| el.child(panel))
                 .child(
                     theme::composer_card(cx)
                         .overflow_hidden()
@@ -3748,6 +3994,293 @@ fn render_reply_dock(
                 ),
         )
         .into_any_element()
+}
+
+fn queued_preview(text: &str) -> String {
+    const MAX_PREVIEW_CHARS: usize = 200;
+    let collapsed = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut chars = collapsed.chars();
+    let head: String = chars.by_ref().take(MAX_PREVIEW_CHARS).collect();
+    if chars.next().is_some() {
+        format!("{head}…")
+    } else {
+        head
+    }
+}
+
+fn render_queued_messages_panel(
+    app: &SaioApp,
+    index: usize,
+    thread: &Thread,
+    cx: &mut Context<SaioApp>,
+) -> AnyElement {
+    let s = theme::surfaces(cx);
+    let locale = app.locale;
+    let root = app.projects[index].root.clone();
+    let active = thread.status.is_active();
+    let budget_blocked = thread.status == ThreadStatus::BudgetExceeded;
+    let has_sup = app.projects[index].threads.is_some();
+
+    let count_str = thread.queued_messages.len().to_string();
+    let header_title = locale.format("threads.queue.title", &[("count", count_str.as_str())]);
+    let status_hint = if active {
+        locale.text("threads.queue.auto_hint")
+    } else if budget_blocked {
+        locale.text("threads.queue.paused_budget")
+    } else {
+        locale.text("threads.queue.paused_hint")
+    };
+
+    let editing_id = app.projects[index]
+        .screens
+        .threads
+        .editing_queue
+        .as_ref()
+        .filter(|(tid, _)| tid == &thread.id)
+        .map(|(_, mid)| mid.clone());
+    let queue_edit_input = app.projects[index]
+        .screens
+        .threads
+        .queue_edit_input
+        .as_ref()
+        .map(|(e, _)| e.clone());
+    let edit_draft_empty = app.projects[index]
+        .screens
+        .threads
+        .queue_edit_draft
+        .trim()
+        .is_empty();
+
+    let r_clear = root.clone();
+    let tid_clear = thread.id.clone();
+    let clear_btn = Button::new("thread-queue-clear")
+        .ghost()
+        .xsmall()
+        .label(locale.text("threads.queue.clear").to_owned())
+        .disabled(!has_sup)
+        .on_click(cx.listener(move |app, _, _, cx| {
+            if let Some(i) = app.entry_index(&r_clear)
+                && let Some(sup) = &app.projects[i].threads
+            {
+                sup.send(ThreadCommand::ClearQueue {
+                    thread_id: tid_clear.clone(),
+                });
+                app.projects[i].screens.threads.editing_queue = None;
+                app.projects[i].screens.threads.queue_edit_draft.clear();
+                app.projects[i].screens.threads.queue_edit_input = None;
+                app.schedule_poll_if_needed(cx);
+                cx.notify();
+            }
+        }));
+
+    let r_next = root.clone();
+    let tid_next = thread.id.clone();
+    let send_next_btn = (!active).then(|| {
+        Button::new("thread-queue-send-next")
+            .primary()
+            .xsmall()
+            .icon(theme::icon::PLAY)
+            .label(locale.text("threads.queue.send_next").to_owned())
+            .disabled(budget_blocked || !has_sup)
+            .on_click(cx.listener(move |app, _, _, cx| {
+                if let Some(i) = app.entry_index(&r_next)
+                    && let Some(sup) = &app.projects[i].threads
+                {
+                    sup.send(ThreadCommand::SendNextQueued {
+                        thread_id: tid_next.clone(),
+                    });
+                    app.schedule_poll_if_needed(cx);
+                    cx.notify();
+                }
+            }))
+    });
+
+    let mut panel = v_flex()
+        .w_full()
+        .mb(px(10.0))
+        .rounded(px(theme::CARD_RADIUS))
+        .border_1()
+        .border_color(s.border)
+        .bg(s.surface)
+        .overflow_hidden()
+        .child(
+            h_flex()
+                .w_full()
+                .px(px(12.0))
+                .py(px(8.0))
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .min_w_0()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(s.text)
+                                .child(header_title),
+                        )
+                        .child(if budget_blocked {
+                            theme::badge(Tone::Warning, status_hint.to_owned(), cx)
+                                .into_any_element()
+                        } else {
+                            div()
+                                .text_xs()
+                                .text_color(s.muted)
+                                .child(status_hint.to_owned())
+                                .into_any_element()
+                        }),
+                )
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(clear_btn)
+                        .when_some(send_next_btn, |el, btn| el.child(btn)),
+                ),
+        );
+
+    for (idx, qm) in thread.queued_messages.iter().enumerate() {
+        let is_editing = editing_id.as_deref() == Some(qm.id.as_str());
+        if is_editing {
+            let r_cancel = root.clone();
+            let r_save = root.clone();
+            let row = v_flex()
+                .w_full()
+                .px(px(12.0))
+                .py(px(8.0))
+                .gap(px(8.0))
+                .border_t_1()
+                .border_color(s.border)
+                .child(
+                    div()
+                        .w_full()
+                        .rounded(px(theme::WIDGET_RADIUS))
+                        .border_1()
+                        .border_color(s.border)
+                        .bg(s.canvas)
+                        .px(px(8.0))
+                        .py(px(4.0))
+                        .when_some(queue_edit_input.clone(), |el, input| {
+                            el.child(
+                                Textarea::new(&input)
+                                    .appearance(false)
+                                    .bordered(false)
+                                    .h(px(64.0)),
+                            )
+                        }),
+                )
+                .child(
+                    h_flex()
+                        .w_full()
+                        .justify_end()
+                        .gap(px(6.0))
+                        .child(
+                            Button::new(("thread-queue-edit-cancel", idx))
+                                .ghost()
+                                .xsmall()
+                                .label(locale.text("common.cancel").to_owned())
+                                .on_click(cx.listener(move |app, _, _, cx| {
+                                    if let Some(i) = app.entry_index(&r_cancel) {
+                                        app.projects[i].screens.threads.editing_queue = None;
+                                        app.projects[i].screens.threads.queue_edit_draft.clear();
+                                        app.projects[i].screens.threads.queue_edit_input = None;
+                                        cx.notify();
+                                    }
+                                })),
+                        )
+                        .child(
+                            Button::new(("thread-queue-edit-save", idx))
+                                .primary()
+                                .xsmall()
+                                .label(locale.text("common.save").to_owned())
+                                .disabled(edit_draft_empty || !has_sup)
+                                .on_click(cx.listener(move |app, _, _, cx| {
+                                    commit_queue_edit(app, &r_save, cx);
+                                })),
+                        ),
+                );
+            panel = panel.child(row);
+        } else {
+            let r_edit = root.clone();
+            let tid_edit = thread.id.clone();
+            let mid_edit = qm.id.clone();
+            let text_edit = qm.text.clone();
+            let r_remove = root.clone();
+            let tid_remove = thread.id.clone();
+            let mid_remove = qm.id.clone();
+            let row = h_flex()
+                .w_full()
+                .px(px(12.0))
+                .py(px(7.0))
+                .gap(px(8.0))
+                .border_t_1()
+                .border_color(s.border)
+                .items_center()
+                .child(theme::chip(format!("{}", idx + 1), cx))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_sm()
+                        .text_color(s.text)
+                        .child(queued_preview(&qm.text)),
+                )
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap(px(4.0))
+                        .child(
+                            Button::new(("thread-queue-edit", idx))
+                                .ghost()
+                                .xsmall()
+                                .label(locale.text("common.edit").to_owned())
+                                .disabled(!has_sup)
+                                .on_click(cx.listener(move |app, _, _, cx| {
+                                    if let Some(i) = app.entry_index(&r_edit) {
+                                        app.projects[i].screens.threads.editing_queue =
+                                            Some((tid_edit.clone(), mid_edit.clone()));
+                                        app.projects[i].screens.threads.queue_edit_draft =
+                                            text_edit.clone();
+                                        app.projects[i].screens.threads.queue_edit_input = None;
+                                        cx.notify();
+                                    }
+                                })),
+                        )
+                        .child(
+                            Button::new(("thread-queue-remove", idx))
+                                .ghost()
+                                .xsmall()
+                                .icon(theme::icon::CLOSE)
+                                .tooltip(locale.text("common.remove").to_owned())
+                                .disabled(!has_sup)
+                                .on_click(cx.listener(move |app, _, _, cx| {
+                                    if let Some(i) = app.entry_index(&r_remove)
+                                        && let Some(sup) = &app.projects[i].threads
+                                    {
+                                        sup.send(ThreadCommand::RemoveQueuedMessage {
+                                            thread_id: tid_remove.clone(),
+                                            message_id: mid_remove.clone(),
+                                        });
+                                        app.schedule_poll_if_needed(cx);
+                                        cx.notify();
+                                    }
+                                })),
+                        ),
+                );
+            panel = panel.child(row);
+        }
+    }
+
+    panel.into_any_element()
 }
 
 // ---- Collapsible Thread Inspector ------------------------------------------
@@ -4408,5 +4941,65 @@ mod tests {
         state.confirm_cancel_run = Some("run-missing".into());
         state.reconcile_cancel_confirm();
         assert_eq!(state.confirm_cancel_run, None);
+    }
+
+    #[test]
+    fn queued_preview_collapses_newlines_and_truncates_cleanly() {
+        assert_eq!(
+            queued_preview("  Line one\n\n   Line two  \nLine three"),
+            "Line one Line two Line three"
+        );
+        let long = "a".repeat(250);
+        let preview = queued_preview(&long);
+        assert!(preview.ends_with('…'));
+        assert_eq!(preview.chars().count(), 201);
+    }
+
+    #[test]
+    fn queue_edit_reconciles_on_dispatch_and_dismisses_on_escape() {
+        let store = crate::store::tests::memory();
+        crate::defaults::seed(&store).unwrap();
+        let agent = store.agents().unwrap().into_iter().next().unwrap();
+        let mut thread = store
+            .create_thread(ThreadCreate {
+                profile_id: agent.id,
+                title: Some("Queue UI".into()),
+                model_override: None,
+                permission_mode: None,
+                location: ExecutionLocation::Worktree,
+                task_id: None,
+            })
+            .unwrap();
+        thread.queued_messages.push(QueuedMessage {
+            id: "qm-1".into(),
+            text: "Follow-up".into(),
+            created_at: store.now().unwrap(),
+        });
+
+        let mut state = State {
+            cached_thread: Some((thread.clone(), vec![], 0)),
+            ..State::default()
+        };
+        state.start_queue_edit_for_test(thread.id.clone(), "qm-1", "Edited text");
+
+        // Still present: reconcile preserves the open inline editor.
+        state.reconcile_queue_edit();
+        assert_eq!(
+            state.editing_queue,
+            Some((thread.id.clone(), "qm-1".to_owned()))
+        );
+
+        // Escape dismisses the inline editor cleanly.
+        assert!(state.dismiss_overlay());
+        assert_eq!(state.editing_queue, None);
+        assert!(state.queue_edit_draft.is_empty());
+
+        // Re-open editor, then simulate background auto-dispatch popping `qm-1`.
+        state.start_queue_edit_for_test(thread.id.clone(), "qm-1", "Stale edit");
+        thread.queued_messages.clear();
+        state.cached_thread = Some((thread, vec![], 0));
+        state.reconcile_queue_edit();
+        assert_eq!(state.editing_queue, None);
+        assert!(state.queue_edit_draft.is_empty());
     }
 }

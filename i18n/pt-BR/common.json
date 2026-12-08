@@ -165,6 +165,7 @@
   "error.thread_archived": "Esta conversa está arquivada e não pode ser alterada.",
   "error.thread_budget_exceeded": "Esta conversa atingiu o limite de orçamento. Aumente o limite para enviar outra mensagem.",
   "error.empty_message": "Escreva uma mensagem antes de enviar.",
+  "error.queue_full": "Esta conversa já tem o número máximo de mensagens na fila.",
   "error.session_unsupported": "Sessões interativas de cliente nativo ainda não estão habilitadas para este cliente enquanto aguardam verificação do protocolo (ADR-0015).",
   "error.approval_stale": "Essa solicitação de aprovação não está mais ativa.",
   "error.policy_denied": "Essa ação é bloqueada pelo perfil do agente ou pela política de ferramentas do projeto.",

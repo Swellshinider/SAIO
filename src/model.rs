@@ -1524,6 +1524,17 @@ pub struct ThreadSessionRef {
     pub resumable: bool,
 }
 
+/// Maximum follow-up messages queued on a single thread.
+pub const MAX_QUEUED_MESSAGES: usize = 10;
+
+/// A follow-up operator message waiting to run on a thread in FIFO order.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct QueuedMessage {
+    pub id: String,
+    pub text: String,
+    pub created_at: Iso8601,
+}
+
 /// One multi-turn interactive conversation inside a project.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Thread {
@@ -1565,6 +1576,8 @@ pub struct Thread {
     /// How Git registered the worktree (its `.git` file), so a later turn can verify and reuse it.
     #[serde(default)]
     pub worktree_checkpoint: Option<String>,
+    #[serde(default)]
+    pub queued_messages: Vec<QueuedMessage>,
     #[serde(default)]
     pub archived: bool,
     pub created_at: Iso8601,

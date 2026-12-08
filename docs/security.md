@@ -397,9 +397,11 @@ capabilities outside the profile are immediately denied (`PolicyDenied`) before 
 prompt is shown.
 In `Ask`, one-time approval replies are bound to the live `(session_epoch, turn, request_id)`;
 stale or replayed replies are rejected with `approval_stale`. At most one `Local` turn may run
-per project at a time. All streaming fragments, tool I/O, diffs and approval descriptions pass
+per project at a time. All streaming fragments, tool I/O, diffs, approval descriptions and queued follow-up messages pass
 through boundary-aware redaction and ANSI/bidi stripping before storage and render strictly as
-plain text.
+plain text. Queued messages are bounded to `MAX_QUEUED_MESSAGES` (10) per thread, pop atomically
+only when a turn is admitted, and never auto-dispatch after Stop, turn failure, budget exhaustion
+or crash/restart recovery (`Store::interrupt_threads`).
 
 The first turn of every new interactive session process includes the sanitized, redacted
 profile identity, role, preset and custom instructions (each instruction field bounded to 4,000

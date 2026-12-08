@@ -48,10 +48,11 @@ client verification and live permissions. All four harness phases are delivered:
 shell and interactive threads foundation (domain model, SQLite persistence, crash recovery,
 policy/mode gate, stream redaction, `ThreadSupervisor`, unified Threads/Chat UI, Inbox/Fleet/close-guard
 integration), verified native Claude Code and Codex session adapters, per-thread Git worktrees
-with the Changes view and operator Git actions, and task-to-thread prefill with live inline
-workflow run cards synced with Runs. Provider login, direct APIs, cloud, scheduled
-automation, MCP settings, embedded browsing, image attachments and queued messages are
-outside this deliverable.
+with the Changes view and operator Git actions, task-to-thread prefill with live inline
+workflow run cards synced with Runs, and persisted FIFO queued follow-up messages (editable,
+removable, auto-dispatched on clean turn completion, and paused on Stop, failure, budget limits or
+restart). Provider login, direct APIs, cloud, scheduled automation, MCP settings, embedded browsing
+and image attachments are outside this deliverable.
 
 ## Feature specifications
 

@@ -820,6 +820,7 @@ impl Store {
             base_commit: None,
             base_branch: None,
             worktree_checkpoint: None,
+            queued_messages: Vec::new(),
             archived: false,
             created_at: now.clone(),
             updated_at: now,
@@ -992,6 +993,7 @@ impl Store {
             thread.archived = true;
             thread.status = ThreadStatus::Archived;
             thread.session = None;
+            thread.queued_messages.clear();
             thread.updated_at = self.now()?;
             self.save_thread(&thread)?;
         }
@@ -2105,5 +2107,56 @@ pub(crate) mod tests {
         let linked = store.threads_for_task(&task_a.id).unwrap();
         assert_eq!(linked.len(), 1);
         assert_eq!(linked[0].id, th_a1.id);
+    }
+
+    #[test]
+    fn queued_messages_backward_compat_preserved_on_interrupt_and_cleared_on_archive() {
+        let store = memory();
+        let agent = store.create_agent(agent_input("Worker", "worker")).unwrap();
+        let mut th = store
+            .create_thread(ThreadCreate {
+                profile_id: agent.id,
+                title: Some("Queued thread".into()),
+                model_override: None,
+                permission_mode: None,
+                location: ExecutionLocation::Worktree,
+                task_id: None,
+            })
+            .unwrap();
+        assert!(th.queued_messages.is_empty());
+
+        // Legacy JSON without `queued_messages` deserializes with an empty queue.
+        let mut legacy = serde_json::to_value(&th).unwrap();
+        legacy.as_object_mut().unwrap().remove("queued_messages");
+        let decoded: Thread = serde_json::from_value(legacy).unwrap();
+        assert!(decoded.queued_messages.is_empty());
+
+        // Active thread with queued messages preserves them on crash/startup recovery.
+        th.status = ThreadStatus::Running;
+        th.queued_messages = vec![
+            QueuedMessage {
+                id: "qm-1".into(),
+                text: "First queued".into(),
+                created_at: store.now().unwrap(),
+            },
+            QueuedMessage {
+                id: "qm-2".into(),
+                text: "Second queued".into(),
+                created_at: store.now().unwrap(),
+            },
+        ];
+        store.save_thread(&th).unwrap();
+        let interrupted = store.interrupt_threads().unwrap();
+        assert_eq!(interrupted, vec![th.id.clone()]);
+        let after_interrupt = store.thread(&th.id).unwrap();
+        assert_eq!(after_interrupt.status, ThreadStatus::Interrupted);
+        assert_eq!(after_interrupt.queued_messages.len(), 2);
+        assert_eq!(after_interrupt.queued_messages[0].text, "First queued");
+        assert_eq!(after_interrupt.queued_messages[1].text, "Second queued");
+
+        // Archiving clears any leftover queued messages.
+        let archived = store.archive_thread(&th.id).unwrap();
+        assert!(archived.archived);
+        assert!(archived.queued_messages.is_empty());
     }
 }

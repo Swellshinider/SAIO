@@ -188,7 +188,14 @@ at most one active `Local` turn per project, evaluates profile/policy/mode gates
 approvals on shutdown before releasing `.saio/lock`.
 
 `Thread` and ordered `ThreadItem` documents live in the existing SQLite `docs(kind, id, data)`
-table (`thread` and `thread_item`), keeping full schema compatibility. When a project opens
+table (`thread` and `thread_item`), keeping full schema compatibility. Each `Thread` also holds a
+bounded FIFO list of persisted `queued_messages` (up to `MAX_QUEUED_MESSAGES = 10`), sanitized and
+redacted before storage. When a turn finishes cleanly as `Idle` with no active Git job,
+`ThreadSupervisor` atomically pops the front queued message inside the same SQLite transaction that
+writes the new `OperatorMessage` and marks the thread `Running`; any pre-check failure leaves the
+queued item intact at the front. Stop, turn failures, budget exhaustion, session closes and
+`Store::interrupt_threads` pause the queue without losing messages or auto-dispatching on reopen,
+while archiving clears any remaining queue. When a project opens
 under its exclusive lock, `Store::interrupt_threads` marks active turns `interrupted`, closes
 open streaming items and withdraws pending approvals. `RealBackend::open_session` starts the
 Claude Code or Codex adapter for client builds verified per

@@ -6244,4 +6244,181 @@ mod tests {
             );
         });
     }
+
+    #[gpui_kit::test]
+    fn queued_messages_render_across_states_locales_themes_and_respect_close_guard(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::model::{ExecutionLocation, PermissionMode, ThreadStatus};
+        use crate::run::fake::ScriptedTurn;
+        use crate::run::thread::ThreadCommand;
+
+        init_test_app(cx);
+        let fake = Scripted::shared();
+        let seed = seeded("queued-ui", flow_nodes);
+        let root = project::canonical(&seed.dir.0).unwrap();
+
+        fake.sessions.hold_turn.store(true, Ordering::SeqCst);
+        fake.sessions.push(ScriptedTurn::Hold {
+            confirm_interrupt: true,
+            initial_delta: Some("Thinking…".into()),
+        });
+
+        let (window, visual_cx) = cx.add_window_view(|window, cx| {
+            theme::apply(ThemePreference::Dark, Some(window), cx);
+            let app = cx.new(|cx| {
+                SaioApp::new_for_test(
+                    root.clone(),
+                    Some(seed.ws),
+                    Locale::English,
+                    Registry::default(),
+                    factory(&fake),
+                    cx,
+                )
+            });
+            gpui_kit::component::Root::new(app, window, cx)
+        });
+        let app = window.read_with(visual_cx, |root, _| {
+            root.view().clone().downcast::<SaioApp>().unwrap()
+        });
+
+        // Start a held turn on a Worktree thread.
+        visual_cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                app.projects[0]
+                    .screens
+                    .threads
+                    .set_permission_mode_for_test(PermissionMode::Ask);
+                app.projects[0]
+                    .screens
+                    .threads
+                    .set_location_for_test(ExecutionLocation::Worktree);
+                app.projects[0]
+                    .screens
+                    .threads
+                    .set_prompt_for_test("Start working");
+                assert!(ui::threads::send_new_thread(app, &root, Some(window), cx));
+            });
+        });
+
+        pump_until(&app, visual_cx, "thread turn is running", |app| {
+            app.projects[0]
+                .sidebar_threads
+                .first()
+                .is_some_and(|t| t.status == ThreadStatus::Running)
+        });
+        let thread_id = app.read_with(visual_cx, |app, _| {
+            app.projects[0].sidebar_threads[0].id.clone()
+        });
+
+        // Queue two follow-up messages while active and verify close guard is engaged.
+        visual_cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                app.projects[0]
+                    .screens
+                    .threads
+                    .select_thread(thread_id.clone());
+                app.projects[0]
+                    .screens
+                    .threads
+                    .set_reply_draft_for_test("Queued follow-up one");
+                assert!(ui::threads::queue_reply(app, &root, true, Some(window), cx));
+                app.projects[0]
+                    .screens
+                    .threads
+                    .set_reply_draft_for_test("Queued follow-up two");
+                assert!(ui::threads::queue_reply(app, &root, true, Some(window), cx));
+            });
+        });
+        pump_until(&app, visual_cx, "2 queued messages persisted", |app| {
+            let Mode::Project(ws) = &app.projects[0].mode else {
+                return false;
+            };
+            ws.store
+                .thread(&thread_id)
+                .is_ok_and(|th| th.queued_messages.len() == 2)
+        });
+        app.read_with(visual_cx, |app, _| {
+            assert!(app.projects[0].thread_in_progress());
+        });
+
+        // Render active queue + inline edit across all locales and both themes.
+        let first_qid = app.read_with(visual_cx, |app, _| {
+            let Mode::Project(ws) = &app.projects[0].mode else {
+                unreachable!()
+            };
+            ws.store.thread(&thread_id).unwrap().queued_messages[0]
+                .id
+                .clone()
+        });
+        for pref in [ThemePreference::Dark, ThemePreference::Light] {
+            for locale in Locale::ALL {
+                visual_cx.update(|window, cx| {
+                    theme::apply(pref, Some(window), cx);
+                    app.update(cx, |app, cx| {
+                        app.locale = locale;
+                        app.projects[0].screens.threads.invalidate_inputs();
+                        app.projects[0].screens.threads.start_queue_edit_for_test(
+                            thread_id.clone(),
+                            first_qid.clone(),
+                            "Edited inline",
+                        );
+                        cx.notify();
+                    });
+                });
+                visual_cx.run_until_parked();
+                visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+            }
+        }
+
+        // Stop the turn: queue pauses (2 items preserved), and close guard MUST NOT fire.
+        visual_cx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                app.projects[0]
+                    .threads
+                    .as_ref()
+                    .unwrap()
+                    .send(ThreadCommand::Stop {
+                        thread_id: thread_id.clone(),
+                    });
+                app.schedule_poll_if_needed(cx);
+            });
+        });
+        pump_until(
+            &app,
+            visual_cx,
+            "thread interrupted with paused queue",
+            |app| {
+                let Mode::Project(ws) = &app.projects[0].mode else {
+                    return false;
+                };
+                ws.store.thread(&thread_id).is_ok_and(|th| {
+                    th.status == ThreadStatus::Interrupted && th.queued_messages.len() == 2
+                }) && !app.projects[0].thread_in_progress()
+            },
+        );
+
+        // Render paused queue state (both normal and BudgetExceeded) cleanly.
+        visual_cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                app.projects[0].screens.threads.dismiss_overlay();
+                app.projects[0].screens.threads.changed(&thread_id);
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+        });
+        visual_cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                if let Mode::Project(ws) = &app.projects[0].mode {
+                    let mut th = ws.store.thread(&thread_id).unwrap();
+                    th.status = ThreadStatus::BudgetExceeded;
+                    th.budget.exhausted = Some(crate::model::BudgetDimension::Turns);
+                    ws.store.save_thread(&th).unwrap();
+                }
+                app.projects[0].screens.threads.changed(&thread_id);
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+        });
+    }
 }
