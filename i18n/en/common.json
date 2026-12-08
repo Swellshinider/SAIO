@@ -126,6 +126,7 @@
   "error.run_active": "Another run is still active in this project. Finish or cancel it first.",
   "error.invalid_state": "That action is not available for the run in its current state.",
   "error.provider_not_runnable": "An agent uses a provider that cannot run yet. Only native clients, such as Claude Code and Codex, run.",
+  "error.app_db_unavailable": "SAIO could not find a place for its app settings, so providers are unavailable.",
   "error.provider_disabled": "An agent's provider is disabled. Enable it under Providers.",
   "error.provider_not_checked": "An agent's provider has not passed its test. Press Test under Providers.",
   "error.node_not_runnable": "A step of the workflow cannot run as it is set up: a name or model that is not plain text, a reviewer without a review report, or a dynamic step that is missing what it reads.",

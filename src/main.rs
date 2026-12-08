@@ -95,7 +95,8 @@ fn main() {
                         locale,
                         registry,
                         backend,
-                        project::app_db_path(),
+                        // An empty path never opens, so providers stay unavailable.
+                        project::app_db_path().unwrap_or_default(),
                         cx,
                     )
                 });

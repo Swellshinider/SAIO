@@ -145,7 +145,7 @@ pub fn seed(store: &Store) -> Result<()> {
     }
     store.create_flow(FlowInput {
         name: "Guided: plan, approve, build, review".into(),
-        description: "One conversation follows these stages in order: the agent plans, you                       approve the plan, the same agent builds it, and then reviews it."
+        description: "One conversation follows these stages in order: the agent plans, you approve the plan, the same agent builds it, and then reviews it."
             .into(),
         nodes: guided,
         rework_edges: vec![],
