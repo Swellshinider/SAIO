@@ -156,7 +156,7 @@ missing source shows an error and creates nothing. Tasks and credentials are nev
   slide-in detail/edit drawer with a title, description, acceptance criteria, priority and
   labels. Drag a card to another column with native GPUI drag-and-drop, or open the drawer and
   change its status, which is the keyboard path. The detail drawer lists linked conversations,
-  offers **Start thread** (opening the New conversation composer in Chat mode pre-filled with the task's title,
+  offers **Start conversation** (opening the New conversation composer in Chat mode pre-filled with the task's title,
   description and acceptance criteria ready to edit before sending) and **Run** (starting the
   chosen workflow in a linked thread with an embedded live run card synced with Runs). Delete asks
   for confirmation.
@@ -264,7 +264,7 @@ behind `Backend::open_session` (`src/run/session_claude.rs`, `src/run/session_co
 threads, the Changes tab and the Git actions run on the real clients. See
 [ADR-0015](../adr/0015-interactive-sessions.md#verified-client-protocols) for the verified
 builds and the known gaps.
-Phase 4 delivered tasks and inline runs: **Start thread** from an existing task pre-fills the
+Phase 4 delivered tasks and inline runs: **Start conversation** from an existing task pre-fills the
 Chat composer with editable title, description and acceptance criteria while keeping `task_id`
 linked; launching a workflow from an open thread composer, the Workflow launcher, or the task
 drawer atomically attaches a live `RunCard` (`src/ui/run_card.rs`) synced with Runs for status,
