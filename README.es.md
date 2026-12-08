@@ -1,11 +1,11 @@
 <h1 align="center">Super AI Orchestrator (SAIO)</h1>
 
 SAIO es una herramienta local de flujos de trabajo con IA para desarrolladores
-que trabajan por su cuenta. Abre varios proyectos en una ventana nativa, gestiona
-sus tareas y configura agentes, flujos de trabajo, proveedores y límites. Ejecuta
-un flujo de trabajo sobre una tarea con el cliente de Claude Code o de Codex que
-ya usas. Cada agente trabaja en su propio worktree de Git, y una ejecución termina
-en una rama local.
+que trabajan por su cuenta. Abre carpetas de proyecto en una ventana nativa, conversa
+con un agente, gestiona sus tareas y configura agentes, flujos de trabajo y límites.
+Ejecuta un flujo de trabajo sobre una tarea, o lleva una conversación a través de uno, con
+el cliente de Claude Code o de Codex que ya usas. Cada agente de una ejecución trabaja en
+su propio worktree de Git, y una ejecución termina en una rama local.
 
 <p align="center">
   <a href="README.md">English</a> | <a href="README.pt-BR.md">Português (Brasil)</a> | <b>Español</b>
@@ -35,9 +35,10 @@ Consulta la [guía de desarrollo local](docs/development.md) para ejecutarlo sin
 ### Desinstalación
 
 Ejecuta `cargo uninstall saio`. Los datos de un proyecto están en su carpeta `.saio/`. Elimina
-esa carpeta para borrarlos. SAIO también guarda un pequeño archivo por usuario con tus proyectos
-recientes, el idioma, el tema y el diseño de la barra lateral, además de la lista de proyectos
-abiertos y la selección.
+esa carpeta para borrarlos. SAIO también guarda pequeños archivos por usuario con tus proyectos
+recientes, el idioma, el tema y el diseño de la barra lateral, la lista de proyectos abiertos y la
+selección, además de la base de datos de la app `saio.db` con tus proveedores habilitados, en el
+directorio de configuración de la plataforma (o en `SAIO_CONFIG_DIR`).
 
 ## Uso
 
@@ -48,25 +49,39 @@ abrir la Paleta de comandos y acceder rápido a la navegación, al cambio de pro
 acciones. Para un proyecto nuevo, la configuración puede copiar ajustes elegidos de un proyecto
 que abriste antes.
 
-Cada proyecto tiene su propia vista de Hilos y Chat (un compositor unificado **Nuevo hilo** para
-conversar con un perfil de agente — opcionalmente prellenado y editable a partir de una tarea
-existente, con mensajes de seguimiento en cola mientras se ejecuta un turno — o iniciar una
-ejecución de flujo a partir de un prompt, del compositor del hilo o de una tarea, integrando una
-tarjeta de ejecución en vivo sincronizada con Ejecuciones para estado,
-aprobaciones y preguntas de agentes), tablero de Tareas, stream de Ejecuciones con un Inspector
-plegable a la derecha y Configuración unificada, mientras que **Bandeja de entrada** en la barra
-lateral reúne aprobaciones pendientes, preguntas de agentes e hilos y ejecuciones recientes de todos
-los espacios de trabajo abiertos. En Ejecuciones puedes seguir el stream del agente, pasos,
-registros, costo y aprobaciones, responder preguntas, cancelar, reanudar, reintentar u omitir. Las
-ejecuciones y los hilos continúan cuando cambias de proyecto. Si otra ventana está usando un
-proyecto, aparece bloqueado y puedes volver a intentar o quitarlo de la lista. Cerrar un proyecto o
-una ventana con una ejecución o un turno de conversación activo pide confirmación. Los datos del
-proyecto se guardan en `<project>/.saio/`, que Git ignora.
+La barra lateral prioriza el chat. Cada proyecto lista sus conversaciones, y un menú `⋯` en la
+fila del proyecto (o la Paleta de comandos) abre el tablero de Tareas, el stream de Ejecuciones con
+un Inspector plegable a la derecha y la configuración del proyecto (Agentes, Flujos de trabajo y
+Límites y herramientas). Un compositor unificado **Nueva conversación** conversa con un perfil de
+agente — opcionalmente prellenado y editable a partir de una tarea existente, con mensajes de
+seguimiento en cola mientras se ejecuta un turno — o inicia una ejecución de flujo a partir de un
+prompt, del compositor de la conversación o de una tarea, integrando una tarjeta de ejecución en
+vivo sincronizada con Ejecuciones para estado, aprobaciones y preguntas de agentes. El turno
+siguiente a una ejecución ve un resumen acotado y redactado de sus resultados. La **Bandeja de
+entrada** reúne aprobaciones pendientes, preguntas de agentes y conversaciones y ejecuciones
+recientes de todos los espacios de trabajo abiertos. En Ejecuciones puedes seguir el stream del
+agente, pasos, registros, costo y aprobaciones, responder preguntas, cancelar, reanudar,
+reintentar u omitir.
 
-En Hilos y Chat, la pestaña **Cambios** del Inspector muestra los archivos modificados y sus diffs.
-Los hilos Worktree ofrecen commit, merge en la rama base registrada, descarte con confirmación y
-push y apertura de pull request como dos acciones aprobadas por separado; los hilos Local solo
-muestran los cambios.
+Una conversación también puede seguir un flujo guiado, como el predeterminado "Guiado: planificar,
+aprobar, construir, revisar". Sus pasos son solo pasos de agente y de aprobación en una única
+cadena. El mismo agente del chat ejecuta cada etapa como un turno y la muestra como una tarjeta de
+etapa, tú apruebas en los puntos de control y puedes pausar o cancelar y volver a una conversación
+normal. No se crea ninguna tarea, ejecución ni rama adicional.
+
+**Configuración** en el pie de la barra lateral abre la Configuración de la app, que es global:
+Apariencia (tema e idioma) y Proveedores. Habilita un proveedor una vez y funciona en todos los
+proyectos.
+
+Las ejecuciones y las conversaciones continúan cuando cambias de proyecto. Si otra ventana está
+usando un proyecto, aparece bloqueado y puedes volver a intentar o quitarlo de la lista. Cerrar un
+proyecto o una ventana con una ejecución o un turno de conversación activo pide confirmación. Los
+datos del proyecto se guardan en `<project>/.saio/`, que Git ignora.
+
+En una conversación, la pestaña **Cambios** del Inspector muestra los archivos modificados y sus
+diffs. Las conversaciones Worktree ofrecen commit, merge en la rama base registrada, descarte con
+confirmación y push y apertura de pull request como dos acciones aprobadas por separado; las
+conversaciones Local solo muestran los cambios.
 
 Una ejecución inicia el cliente que elegiste, con los permisos del perfil del agente, y nada se
 envía con push ni se abre como pull request sin tu aprobación. SAIO en sí no hace llamadas a
