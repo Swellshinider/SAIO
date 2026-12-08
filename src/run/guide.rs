@@ -3,11 +3,6 @@
 //! pure: it only decides what the stages are and what comes after a finished one. The thread
 //! supervisor owns the state changes and the turns.
 
-#![allow(
-    dead_code,
-    reason = "wired into the thread supervisor and the UI by later workstreams"
-)]
-
 use super::session::{default_redactor, sanitize_multiline};
 use super::thread::MAX_SESSION_INSTRUCTION_CHARS;
 use crate::model::*;
