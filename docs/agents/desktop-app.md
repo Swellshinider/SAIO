@@ -26,19 +26,21 @@ real and local.
   The sidebar is chat-first. It opens with global **New conversation** and **Inbox** navigation
   at the top, followed by expandable **Workspaces** where each project lists its recent
   **Conversations** (with live status and approval badges, expanding via **See all** /
-  **Show older**). The English text says "conversation" for what the code calls a thread. Tasks and
-  Runs are not in the tree: a `⋯` menu on the project row and the command palette open them
-  (and the project's settings). A pinned footer has **Settings** (the global [App
-  Settings](#app-settings)) and **Add project**. The project settings hold Agents, Workflows and
-  Limits and tools.
+  **Show older**). The English text says "conversation" for what the code calls a thread. A `+` on
+  the project row starts a new conversation. Tasks and Runs are not in the tree: the `⋯` menu on
+  the project row (tooltip **Project options**, items **Tasks**, **Runs** and **Project
+  settings**) and the command palette open them. A pinned footer has **Settings** (the global
+  [App Settings](#app-settings)) and **Add project**. The project settings hold Agents,
+  Workflows and Limits and tools.
   Selecting a different project leaves its runs, threads and screen state in place.
   Closing a project removes it from the saved list and keeps it in the recent list for setup.
 - The sidebar folds to a narrow icon rail (`56` points) with the toggle in the title bar or
   `Ctrl+B` / `Cmd+B` (labels become tooltips), or drag its handle to resize it between 200 and
   420 points. Whether it is folded and how wide it is — along with the Runs right-hand inspector
   panel state (`Ctrl+\` / `Cmd+\`) — are kept per user, with the recent projects, theme and
-  language. The rail has Inbox, a project switcher, project views and pinned Settings (App
-  Settings).
+  language. The rail has Inbox, a project switcher, the open project's New conversation, Tasks
+  and Runs, and a pinned **Settings** button that opens App Settings. The rail has no
+  project-settings button: use the `⋯` menu or the command palette.
 - Screens share one visual language (`src/theme.rs`, built on GPUI + `gpui-component` and Lucide
   SVG icons): calm charcoal/alabaster neutral surfaces in custom SAIO Dark and SAIO Light themes,
   neutral pill selections, quiet hairline borders, one soft cobalt accent, centered reading
@@ -66,14 +68,15 @@ missing source shows an error and creates nothing. Tasks and credentials are nev
   questions, recoverable interrupted sessions, and recent threads and runs across all open
   workspaces, with category filters (`All`, `Needs attention`, `Active`, `Recent`) and direct
   jump to each thread or run.
-- **Threads & Chat (New thread).** The main workspace view, called conversations in the English
-  text: a centered composer supporting both
-  **Chat** mode (choose an agent profile, optional model override, permission mode
+- **Conversations (New conversation).** The main workspace view, which the code calls Threads &
+  Chat: a centered composer with three modes, **Chat**, **Workflow** and **Guided**. **Chat** mode (choose an agent profile, optional model override, permission mode
   `Read-only` / `Ask` / `Auto`, and workspace `Worktree` / `Local` with local checkout warning,
   optionally pre-filled and linked from an existing task with editable title, description and
   acceptance criteria)
-  and **Workflow** mode (type a prompt to create a new task and start a workflow, or pick an
-  existing task and workflow, opening a linked thread with an embedded live run card), alongside shortcuts to recent conversations, recent runs and open
+  **Workflow** mode (type a prompt to create a new task and start a workflow, or pick an
+  existing task and workflow, opening a linked thread with an embedded live run card),
+  **Guided** mode (pick a guided workflow and an optional first message, opening a conversation
+  that follows it), alongside shortcuts to recent conversations, recent runs and open
   tasks. Opening a thread shows an editable title, centered 780px sanitized plain-text stream
   (operator messages, streaming agent messages, collapsible reasoning, tool calls, file diffs,
   one-time inline approvals with policy denial reasons, live embedded workflow run cards synced
@@ -116,30 +119,44 @@ missing source shows an error and creates nothing. Tasks and credentials are nev
   native `claude` and `codex` clients. A client build that has not been verified is refused with
   `session_unverified`, and the thread then makes no worktree.
   - **Guided conversations.** A conversation can follow a workflow whose nodes are only Agent and
-    HumanApproval nodes in one linear chain: the first node is not a gate and there is no rework
-    edge. Any other workflow is refused with `flow_not_guided`, and a second guide on a
-    conversation with one active is refused with `guide_active` (`guide_state` is the refusal for
-    an action the guide's state does not allow). The same chat agent runs each stage as a turn in
-    its native session. The stage text is the node's `brief`, or, when the brief is empty, the
-    node profile's role and instructions, sent as text only: the conversation's own profile,
-    permission mode and budget stay in charge. Each stage and gate appears inline as a stage card
-    ("Stage i/n", the title and the status). After a clean turn the next stage is sent. A gate
-    waits for **Approve**, and the operator can keep chatting meanwhile. Stop, interrupt, a budget
-    limit, a failure or an app restart pauses the guide with **Continue** and **Cancel**. If
-    queued messages exist after a stage, the guide advances and pauses, so the queue runs. Cancel
-    returns the conversation to a normal chat. Guided mode creates no task, run, per-stage
-    worktree or per-stage branch: it works in the conversation's own location (Worktree or
-    Local).
+    HumanApproval nodes in one linear chain: the first node is an Agent, not a gate, and there is
+    no rework edge. Start one with the **Guided** chip of the New conversation composer (a
+    workflow picker and an optional first message), or with **Follow workflow** in the reply dock
+    of an open conversation, which uses the drafted reply as an optional first message. The
+    dock menu is disabled during a turn or when no workflow qualifies, and hidden while a guide is
+    running, waiting or paused. Any other workflow is refused with `flow_not_guided`, and a
+    second guide on a conversation with an active one is refused with `guide_active`
+    (`guide_state` is the refusal for an action the guide's state does not allow). A guide is
+    stored on the conversation (`Thread.guide`) as a snapshot of its stages with the current
+    stage and a status (Running, Waiting, Paused, Done or Cancelled), and the thread supervisor
+    runs it, not the runner. The same chat agent runs each stage as a turn in its native
+    session. The stage text is the node's `brief`, or, when the brief is empty, the node
+    profile's role and instructions, sent as text only after the optional first message, under a
+    "Stage i/n: Title" header. The conversation's own profile, permission mode and budget stay in
+    charge, and only the operator's own text is stored as a message. Each stage and gate appears
+    inline as a stage card ("Stage i/n · Title" and a status chip). After a clean turn the next
+    stage is sent. A gate waits for **Approve** on its card, and the operator can keep chatting
+    meanwhile; if the next stage cannot be sent, the guide stays waiting. Stop, interrupt, a
+    budget limit or a failure pauses a running guide, and so does reopening the project. The
+    paused card offers **Continue** and **Cancel**. **Cancel** is refused (`guide_state`, and
+    disabled on the card) while a turn is active, and returns the conversation to a normal chat.
+    If queued messages exist after a clean stage, the guide advances and pauses so the queue
+    runs, unless that was the last stage, which ends the guide as Done. After Done or Cancelled
+    a conversation can start another guide. Guided mode creates no task, run, per-stage worktree
+    or per-stage branch: it works in the conversation's own location (Worktree or Local).
   - **Run results in chat.** When a conversation hosts a multi-agent run card, the next chat turn
-    carries a bounded, redacted block of that run's results (flow and status, the plan summary and
-    up to 10 items, the worker summaries and up to 20 changed paths, and the review verdict and up
-    to 10 findings), at most 3 runs, 3,000 characters per run and 6,000 in all. It is wrapped as
-    untrusted data. An active run adds one status line. The run itself works as before.
+    carries a bounded, redacted block of that run's results (flow and status, the failure cause,
+    the plan summary and up to 10 items, the worker summaries and up to 20 changed paths, the
+    review verdict and up to 10 findings, and other reports as one short line). It covers runs
+    that finished since the last turn began, or all finished runs when the session is newly
+    opened, newest first, at most 3 runs, 3,000 characters per run and 6,000 in all. It is
+    wrapped as untrusted data and put before the operator's message, which is stored without it.
+    Each run still going adds one status line. The run itself works as before.
 - **Tasks.** A board with Open, In progress, Blocked and Done. Create and edit tasks in a
   slide-in detail/edit drawer with a title, description, acceptance criteria, priority and
   labels. Drag a card to another column with native GPUI drag-and-drop, or open the drawer and
   change its status, which is the keyboard path. The detail drawer lists linked conversations,
-  offers **Start thread** (opening the New thread Chat composer pre-filled with the task's title,
+  offers **Start thread** (opening the New conversation composer in Chat mode pre-filled with the task's title,
   description and acceptance criteria ready to edit before sending) and **Run** (starting the
   chosen workflow in a linked thread with an embedded live run card synced with Runs). Delete asks
   for confirmation.
@@ -195,12 +212,14 @@ does not depend on the selected project.
 - **Appearance.** The theme (`System` / `Light` / `Dark`) and the language (`English`,
   `Português (Brasil)`, `Español`), both persisted per user. They moved here from the title bar.
 - **Providers.** Enable the providers once for every project. The enabled flag and the client
-  check result and version are stored in the app database `<config_dir>/saio.db`. Switching a
+  check result and version are stored in the app database `<config_dir>/saio.db` (the same
+  `Store` type as a project database, opened by `project::app_db_path()`). Switching a
   native client on runs the Test, which checks that the client answers `--version`. API
   providers are never contacted and stay "not checked". Provider records in an older project
   database are ignored, so each provider is enabled again once. The recovery profiles
-  (per user, see [Recovery](runner.md#recovery)) are set up here too. SAIO never reads or
-  stores provider credentials.
+  (per user, see [Recovery](runner.md#recovery)) are set up here too. A project that holds the
+  recovery home, or sits inside it, is only detected when a run starts, and it then gets no
+  recovery profile. SAIO never reads or stores provider credentials.
 
 ## Acceptance criteria
 
@@ -281,11 +300,14 @@ context ([ADR-0018](../adr/0018-chat-first-guided-workflows.md)).
   language are set in App Settings and are not in the title bar.
 - The sidebar lists conversations per project. Tasks and Runs open from the project's `⋯` menu
   and the command palette.
-- A conversation follows only a linear Agent and HumanApproval workflow (`flow_not_guided`
-  otherwise). Stages run as turns of the same chat agent under its own profile, mode and budget, a
-  gate waits for Approve, and Stop, failure, a budget limit or a restart pauses the guide until
-  Continue or Cancel. No task, run, worktree or branch is made per stage.
+- A conversation follows only a linear Agent and HumanApproval workflow that starts with an
+  Agent (`flow_not_guided` otherwise). Stages run as turns of the same chat agent under its own
+  profile, mode and budget, a gate waits for Approve, and Stop, failure, a budget limit or a
+  restart pauses a running guide until Continue or Cancel. Cancel is refused while a turn is
+  active, a last stage that ends cleanly with queued messages ends the guide as Done, and a
+  new guide can start after Done or Cancelled. No task, run, worktree or branch is made per stage.
 - The turn after a hosted run carries its bounded, redacted results as untrusted data, within the
-  caps above, and a run in progress adds one status line.
+  caps above, only for runs finished since the last turn (or the newest ones in a new session),
+  and each run in progress adds one status line. The stored message stays the operator's own.
 - Automated checks use fake clients, never real `claude`, `codex`, `gh` or the network. All
   labels, states and errors are present in English, Brazilian Portuguese and Spanish.

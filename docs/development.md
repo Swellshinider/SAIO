@@ -54,19 +54,26 @@ you signed in with, so it uses your subscription. Use a scratch repository:
    commit, and the project folder must be its top level). Set `SAIO_CONFIG_DIR` to a scratch
    folder so SAIO leaves your recent projects list alone, then `cargo run -- <scratch repo>`
    and create the project.
-2. Open App Settings from **Settings** in the sidebar footer, go to Providers and enable the
+2. Open App Settings from **Settings** (sidebar footer or rail), go to Providers and enable the
    client's provider. It applies to every project. Switching it on runs the Test
    at once (press Test to repeat it). A run is refused with `provider_disabled` while the
    provider is off and with `provider_not_checked` until the client was found.
-3. Under the project's settings, Agents, make a profile that uses it (for example a worker that may read
-   and write), and under Workflows a workflow with that agent. Add a task.
-4. Open Runs (from the project's `⋯` menu or the command palette, or Run in the task editor),
-   pick the task and the workflow and start.
+3. Under Project settings (the `⋯` menu on the project row, or the command palette), Agents,
+   make a profile that uses it (for example a worker that may read and write), and under
+   Workflows a workflow with that agent. Add a task.
+4. Open Runs (from the project's `⋯` menu, the rail or the command palette, or Run in the task
+   editor), pick the task and the workflow and start.
 
-To try a guided conversation, have a conversation follow a workflow whose steps are only
-Agent and approval nodes in one chain (the seeded "Guided: plan, approve, build, review"
-qualifies). Each stage runs as a turn of that conversation, so it calls the client and uses
-your subscription like any other turn.
+To try a guided conversation, in a project made with the default agents and workflows (which
+include "Guided: plan, approve, build, review") and after step 2, choose **New conversation**
+and pick **Guided** in the Chat / Workflow / Guided switch. Choose the agent profile as for
+Chat, choose a workflow (any chain of Agent and approval steps that starts with an agent
+qualifies) and send, with or without a first message. In a conversation that is already open,
+use **Follow workflow** in the reply dock instead. The plan stage runs and the guide waits at
+"Approve plan": press **Approve** on its card to run the build and review stages, or **Cancel**
+to go back to a normal chat. Each stage runs as a turn of that conversation, so it calls the
+client and uses your subscription like any other turn. The seeded agents use Claude Code, so
+enable that provider first.
 
 The default tool policy is strict on purpose (network off, paths such as `/etc/**`,
 `~/.ssh/**` and `**/.env` and commands such as `sudo *` denied). SAIO refuses to start a run

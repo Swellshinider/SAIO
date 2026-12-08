@@ -466,20 +466,25 @@ no network listener and no MCP server.
 
 - **Stage text comes from workflow configuration.** A guided stage is sent as an ordinary operator
   turn. Its text is the node's `brief`, or the node profile's role and instructions when the brief
-  is empty, which the operator wrote. It is text only. The conversation's own profile, permission
-  mode, budget and workspace stay in charge, and the node's profile adds no permission, tool or
-  approval. The effect gate, one-time approvals and budget apply to a stage exactly as to any
+  is empty. Only the seeded guided workflow sets a `brief`, since the workflow editor does not
+  edit it. It is text only, sanitized, redacted and capped like other text a session is given. The
+  conversation's own profile, permission mode, budget and workspace stay in charge, and the node's
+  profile adds no permission, tool or approval. The effect gate, one-time approvals and budget apply to a stage exactly as to any
   other turn. A gate stage waits for the operator's Approve. Only guide-eligible workflows start
   (`flow_not_guided`), and a second guide is refused (`guide_active`).
 - **Run results in chat context are untrusted data.** When a conversation hosts a multi-agent
   run, the next chat turn gets a block built from the run's stored reports: the flow and status,
   the plan summary and up to 10 items, the worker summaries and up to 20 changed paths, and the
-  review verdict and up to 10 findings. The block is bounded to 3 runs, 3,000 characters per run
-  and 6,000 in all, is sanitized and redacted like other stored agent text, and sits between
-  BEGIN and END lines carrying a code made for that turn, with the same hyphen neutralisation as
-  other prompts. It is labelled as data that grants no permission and overrides no rule. An
-  active run adds one status line. A model may still follow words inside it, which is bounded
-  only by the conversation's permissions. SQLite stores only the operator's clean message.
+  review verdict and up to 10 findings, plus the failure cause and other reports as one short
+  line. It covers runs finished since the last turn began (all finished runs in a newly opened
+  session), newest first. The body is bounded to 3 runs, 3,000 characters per run and 6,000 in
+  all. Each field is sanitized and redacted like other stored agent text, then neutralised: the
+  prompt's code is removed and any run of three or more hyphens shrinks, as in other prompts. The
+  body sits between BEGIN RUN RESULTS and END RUN RESULTS lines carrying a code made for that
+  turn, and the preface labels it as data that grants no permission and overrides no rule. Each
+  run still going adds one status line outside the block, made of the workflow name and node ids
+  on one line. A model may still follow words inside the block, which is bounded only by the
+  conversation's permissions. SQLite stores only the operator's clean message.
 
 Known gaps:
 

@@ -26,7 +26,7 @@ validation run in one process.
 ```text
 src/main.rs       arguments, startup errors, GPUI application and window setup
 src/app.rs        shell: title bar, chat-first workspace sidebar, command palette, App Settings, project-owned screens/runners, the app-level store, close guards
-src/ui/           one module per screen (threads.rs, run_card.rs, changes.rs, inbox.rs, runs.rs, tasks.rs, settings.rs, ...), command palette, plus shared widgets
+src/ui/           one module per screen (threads.rs, run_card.rs, changes.rs, inbox.rs, runs.rs, tasks.rs, settings.rs, app_settings.rs, ...), command palette, plus shared widgets
 src/model.rs      domain types, serialized as the stored JSON
 src/store.rs      SQLite access, validation and version history, for a project database and for the app database
 src/flow.rs       workflow definition validation
@@ -36,6 +36,8 @@ src/run/session_wire.rs  one JSON line each way over a long-lived client process
 src/run/session_claude.rs  Claude Code stream-json session adapter
 src/run/session_codex.rs   Codex app-server session adapter
 src/run/thread.rs  per-project ThreadSupervisor: turn admission, live approvals, budget, idle timeout, shutdown
+src/run/guide.rs   guided conversations: which workflows qualify, the stage prompts, what follows a stage
+src/run/run_context.rs  the bounded, redacted run results block for a chat turn
 src/run/git.rs    the real Git and gh layer: worktrees, commits, merges, push, pull request
 src/run/backend.rs the real backend: Claude Code and Codex clients, test commands, Git
 src/run/agent.rs   what each client can enforce, its command line, prompt and event stream
@@ -44,8 +46,8 @@ src/run/dynamic.rs the dynamic nodes: what a fan-out and a decision read, and ho
 src/run/logs.rs    reads the end of a run's redacted logs back, bounded and without following links
 src/run/process.rs finding and starting programs: PATH search, timeout, stop, process tree
 src/run/redact.rs  takes secret-looking values out of logs and reports
-src/project.rs    .saio/ directory, lock, copy-from, recent projects
-src/defaults.rs   the default agents and workflow a new project starts with
+src/project.rs    .saio/ directory, lock, copy-from, recent projects, the app database path
+src/defaults.rs   the default agents and workflows (including the guided one) a new project starts with
 src/providers.rs  provider catalog and the client check
 src/i18n.rs       catalogs; the text lives in i18n/<language>/<area>.json
 src/theme.rs      palette, styles and shared widgets
@@ -91,9 +93,13 @@ The same directory holds the app database, `<config_dir>/saio.db`, opened with t
 the provider configuration: the enabled flag and the client check result and version. The
 config directory is `SAIO_CONFIG_DIR`, else `%APPDATA%\SAIO` on Windows,
 `~/Library/Application Support/SAIO` on macOS and `$XDG_CONFIG_HOME/saio` elsewhere. The
-recovery profiles are per user as well. Provider records an older project database still holds
-are ignored, so the operator enables a provider again once. Provider credentials are in neither
-database ([ADR-0017](adr/0017-app-wide-providers.md)).
+recovery profiles are per user as well, and their overlap guard (a project may not hold the
+profile home or sit inside it) is enforced only at run time. Provider records an older project
+database still holds are ignored, and a new project database gets none, so the operator enables
+a provider again once. If the app database cannot be opened, SAIO shows the error and the
+providers stay unavailable. Provider credentials are in neither database
+([ADR-0017](adr/0017-app-wide-providers.md)). The app opens it with `Store::open_app` at
+`project::app_db_path()`, and passes that path to each project's runner and thread supervisor.
 
 ## Workflow definitions and the engine
 
@@ -259,20 +265,32 @@ approvals and agent questions synced across both views.
 ### Guided conversations and run results
 
 A conversation can follow a workflow whose nodes are only Agent and HumanApproval nodes in one
-linear chain, with a first node that is not a gate and no rework edge. The conversation persists the
-guide's position and state. The same chat session runs each stage as a turn, so the supervisor
-sends a stage as an ordinary operator turn under the conversation's own profile, permission
-mode, budget and location (Worktree or Local). The stage text is the node's `brief`, or the node
-profile's role and instructions when the brief is empty, and only as text. Guided mode makes no
-Task, Run, worktree or branch per stage. Stage and gate state is shown inline as stage cards.
-After a clean turn the supervisor sends the next stage, a gate waits for Approve, and Stop, a
-failure, a budget limit or a restart pauses the guide until the operator continues or cancels.
-When queued messages exist after a stage, the guide advances and pauses so the queue runs.
+linear chain, with an Agent as the first node and no rework edge (`guide::guided_stages`). The
+conversation stores the guide as `Thread.guide`: a snapshot of the stages, the current index and
+a `GuideStatus` (Running, Waiting, Paused, Done or Cancelled), with a `ThreadItemKind::GuideStage`
+card in the transcript for the current stage. The `ThreadSupervisor` worker runs it, not the
+runner engine. The same chat session runs each stage as a turn, so the supervisor sends a stage
+as an ordinary operator turn under the conversation's own profile, permission mode, budget and
+location (Worktree or Local). The stage text is the node's `brief`, or the node profile's role
+and instructions when the brief is empty, and only as text, after the operator's optional message
+and under a "Stage i/n: Title" header. Only the operator's message is stored. Guided mode makes
+no Task, Run, worktree or branch per stage. Stage and gate state is shown inline as stage cards.
+After a clean turn the supervisor sends the next stage, a gate waits for Approve (a failed send
+leaves it waiting), and Stop, a failure, a budget limit or reopening the project pauses a running
+guide until the operator continues or cancels. Cancel is refused while a turn is active. When
+queued messages exist after a stage, the guide advances and pauses so the queue runs, or ends as
+Done if that was the last stage. A new guide can start once the last one is Done or Cancelled.
 `flow_not_guided`, `guide_active` and `guide_state` are the refusals
 ([ADR-0018](adr/0018-chat-first-guided-workflows.md)).
 
+The seeded "Guided: plan, approve, build, review" workflow (`src/defaults.rs`) has the nodes
+`plan`, `approve_plan`, `build` and `review`, in that order.
+
 When a conversation hosts a multi-agent run (a `RunCard`), the next turn's prompt gets a bounded,
-redacted block of results read from the run in the `Store`, built like the session context: up to
-3 runs, 3,000 characters per run and 6,000 in all. An active run adds one status line. The block
-is delimited by a code made for that turn and is never stored in the conversation. The run
+redacted block of results read from the run in the `Store` (`src/run/run_context.rs`, called by
+`build_run_context` in `src/run/thread.rs`), built like the session context: finished runs that
+ended since the last turn began, or every finished run when the native session is newly opened,
+newest first, up to 3 runs, 3,000 characters per run and 6,000 in all (the body, not the
+preface). Each run still going adds one status line. The block is delimited by a code made for
+that turn, goes ahead of the rest of the prompt and is never stored in the conversation. The run
 engine does not change.

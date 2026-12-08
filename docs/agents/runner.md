@@ -711,7 +711,9 @@ details are codes.
 
 - **Setup.** In App Settings → Providers, prepare and opt in to a dedicated recovery
   profile. Sign in through the selected native client using the profile path shown.
-  The profile is local to the user and shared by their SAIO projects. The runner uses
+  The profile is local to the user and shared by their SAIO projects. A project that holds the
+  profile folder, or sits inside it, gets no recovery profile; that is checked when a run
+  starts, not in App Settings. The runner uses
   native persistence only for client, version, OS and architecture combinations verified
   against [the recovery probe](../development.md#verify-session-recovery-by-hand).
   The allowlist starts empty pending those measurements.
@@ -799,9 +801,12 @@ enabled under Providers in App Settings (switching it on runs its test) and the 
 found the client before a run can start. That setting is app-wide, so a new project needs
 nothing more.
 
-The guided workflow is a single chain of Agent and human approval nodes (plan, approve,
-build, review) with no fan-out, no rework edge and an Agent as its first node. It is meant for
-guided conversations.
+The guided workflow is a single chain of Agent and human approval nodes (`plan` (Planner),
+`approve_plan`, `build` (Builder), `review` (Reviewer)) with no fan-out, no rework edge and an
+Agent as its first node. It is meant for guided conversations. Each agent node carries a
+`brief`, a short instruction the conversation sends as the stage text, and the approval node has
+none. A `brief` is part of the node's configuration; the workflow editor keeps it when saving
+but does not edit it.
 
 ## Screens
 
@@ -830,8 +835,9 @@ was sent.
 
 ### The Runs screen
 
-Opened from the `⋯` menu on the project's row in the sidebar or from the command palette. The page header carries the Start run button, the history is a
-resizable list on the left, and the selected run fills the rest.
+Opened from the `⋯` menu (**Project options**, **Runs**) on the project's row in the sidebar,
+from the rail, or from the command palette. The page header carries the Start run button, the
+history is a resizable list on the left, and the selected run fills the rest.
 
 - **Start a run.** The Start run button opens a dialog. Pick a task (any that is not done) and a workflow, and start. Only
   workflows that can start are listed: no validation errors, and every dynamic step wired so
@@ -963,35 +969,49 @@ for every failure code the run module can emit, so a new code cannot ship withou
 
 A conversation (thread) can follow a workflow instead of a run on the engine
 ([ADR-0018](../adr/0018-chat-first-guided-workflows.md)). Only a workflow whose nodes are all
-Agent or HumanApproval nodes in one linear chain qualifies: the first node is not a gate and
-there is no rework edge. Anything else is refused with `flow_not_guided`, and a conversation with
-an active guide refuses another with `guide_active`. `guide_state` refuses an action the guide's
-state does not allow.
+Agent or HumanApproval nodes in one linear chain qualifies: the first node is an Agent, not a
+gate, and there is no rework edge. Anything else is refused with `flow_not_guided`, and a
+conversation with an active guide (Running, Waiting or Paused) refuses another with
+`guide_active`. `guide_state` refuses an action the guide's state does not allow.
 
-- The `ThreadSupervisor` runs every stage as a turn in the conversation's own native session, as
-  the same chat agent. It does not use the runner's engine, so there is no run, task, report
-  schema, per-stage worktree or per-stage branch. The conversation's own location (Worktree or
-  Local), profile, permission mode and budget apply to every stage.
+- The guide is stored on the conversation as `Thread.guide`: the flow, a snapshot of its stages
+  (node id, title, gate flag and prompt), the current index, a status (Running, Waiting, Paused,
+  Done or Cancelled), the turn that runs the current stage and its transcript card. The
+  `ThreadSupervisor` runs it (`src/run/thread.rs`; the rules are in `src/run/guide.rs`). It does
+  not use the runner's engine, so there is no run, task, report schema, per-stage worktree or
+  per-stage branch. The conversation's own location (Worktree or Local), profile, permission
+  mode and budget apply to every stage.
 - The stage text is the node's `brief`, or the node profile's role and instructions when the
-  brief is empty. It is text only: the node's profile grants no permission.
+  brief is empty, under a "Stage i/n: Title" header, sanitized, redacted and capped at 4,000
+  characters. It follows the operator's optional first message and is not stored. It is text
+  only: the node's profile grants no permission. A gate's text is never sent.
 - Stages and gates are shown inline as stage cards ("Stage i/n", title, status). After a clean
   turn the next stage is sent. A gate waits for the operator's Approve, and the operator can keep
-  chatting while it waits.
-- Stop, an interrupt, a budget limit, a failure or an app restart pauses the guide. The operator
-  chooses Continue or Cancel. Cancel returns the conversation to a normal chat.
-- If queued messages exist after a stage, the guide advances and pauses, so the queued messages
-  run first.
+  chatting while it waits. An Approve that fails to send leaves the guide waiting.
+- Stop, an interrupt, a budget limit or a failure pauses a running guide, and so does reopening
+  the project (a Running guide becomes Paused). The operator chooses Continue or Cancel. A guide
+  waiting at a gate keeps waiting. Cancel is refused with `guide_state` while a turn is active,
+  and returns the conversation to a normal chat.
+- If queued messages exist after a clean stage, the guide advances to the next stage and pauses,
+  so the queued messages run first. After the last stage the guide is Done, whatever is queued.
+- A conversation with a Done or Cancelled guide can start a new one. Starting may carry no text,
+  and then the stage text is the whole message.
 
 ## Run results in chat
 
 When a conversation hosts a multi-agent run (a run card), the next chat turn gets a bounded,
-redacted block of that run's results, so the chat agent can discuss them. For each of at most 3
-runs it holds the flow and status, the plan summary and up to 10 items, the worker summaries and
-up to 20 changed paths, and the review verdict and up to 10 findings. A run holds at most 3,000
-characters and the whole block at most 6,000. An active run adds one status line. The block is
-wrapped as untrusted data with a code made for that turn
-([security model](../security.md#guided-conversations-and-run-results)). The run engine, its
-reports and its storage do not change.
+redacted block of results, so the chat agent can discuss them (`src/run/run_context.rs`, built
+by `build_run_context` in `src/run/thread.rs`). It covers finished runs that ended since the
+conversation's last turn began, or all finished runs when the native session is newly opened,
+newest first. For each of at most 3 runs it holds the flow and status, the failure cause, the plan
+summary and up to 10 items, the worker summaries and up to 20 changed paths, the review verdict
+and up to 10 findings, and any other report as one short line. A run holds at most 3,000
+characters and the whole body at most 6,000, not counting the preface; a run that no longer
+fits is left out with a note. Each run still going adds one status line. The block is wrapped
+as untrusted data with a code made for that turn
+([security model](../security.md#guided-conversations-and-run-results)), goes before the
+operator's message and is never stored. The run engine, its reports and its storage do not
+change.
 
 ## Errors
 

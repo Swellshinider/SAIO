@@ -60,8 +60,8 @@ with the Changes view and operator Git actions, task-to-thread prefill with live
 workflow run cards synced with Runs, and persisted FIFO queued follow-up messages (editable,
 removable, auto-dispatched on clean turn completion, and paused on Stop, failure, budget limits or
 restart). The chat-first shell, app-wide providers with App Settings, guided conversations and
-run results in chat context followed. Provider login, direct APIs, cloud, scheduled automation, MCP settings, embedded browsing
-and image attachments are outside this deliverable.
+run results in chat context followed. Provider login, direct APIs, cloud, scheduled automation,
+MCP settings, embedded browsing and image attachments are outside this deliverable.
 
 ## Feature specifications
 
