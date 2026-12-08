@@ -3580,6 +3580,8 @@ fn render_thread_item(
             changes::render_job(app, index, thread, item, "stream", cx)
         }
         ThreadItemKind::RunCard { run_id } => run_card::render(app, index, &item.id, run_id, cx),
+        // Guided stage markers are rendered by the guided-thread UI workstream.
+        ThreadItemKind::GuideStage { .. } => div().into_any_element(),
     }
 }
 

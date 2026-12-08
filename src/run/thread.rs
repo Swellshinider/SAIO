@@ -41,7 +41,7 @@ const TREE_REMOVE_PAUSE: Duration = Duration::from_millis(250);
 /// Bounded conversation history carried into a freshly opened session on an existing thread.
 const MAX_HISTORY_TOTAL_CHARS: usize = 12_000;
 const MAX_HISTORY_ITEM_CHARS: usize = 2_000;
-const MAX_SESSION_INSTRUCTION_CHARS: usize = 4_000;
+pub(crate) const MAX_SESSION_INSTRUCTION_CHARS: usize = 4_000;
 
 #[derive(Clone, Debug, PartialEq)]
 #[allow(dead_code, reason = "Git commands are wired by B-supervisor and C-ui.")]

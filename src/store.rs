@@ -821,6 +821,7 @@ impl Store {
             base_branch: None,
             worktree_checkpoint: None,
             queued_messages: Vec::new(),
+            guide: None,
             archived: false,
             created_at: now.clone(),
             updated_at: now,

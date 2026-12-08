@@ -488,6 +488,9 @@ pub struct NodeConfig {
     pub expiry_hours: Option<u32>,
     pub commands: Vec<String>,
     pub options: Vec<String>,
+    /// Stage instructions a guided thread hands its chat agent (see `run::guide`).
+    #[serde(default)]
+    pub brief: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -1535,6 +1538,44 @@ pub struct QueuedMessage {
     pub created_at: Iso8601,
 }
 
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum GuideStatus {
+    Running,
+    Waiting,
+    Paused,
+    Done,
+    Cancelled,
+}
+
+/// One stage of a guided thread, snapshotted from a flow node.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct GuideStage {
+    pub node_id: String,
+    pub title: String,
+    /// A human approval: the thread waits for the operator instead of the agent.
+    pub gate: bool,
+    pub prompt: String,
+}
+
+/// A thread's progress through a workflow's stages. It snapshots the stages like a run
+/// snapshots its flow, so editing the flow later does not change a thread in progress.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct ThreadGuide {
+    pub flow_id: String,
+    pub flow_name: String,
+    pub stages: Vec<GuideStage>,
+    /// Index into `stages` of the stage in progress (or next to run).
+    pub current: usize,
+    pub status: GuideStatus,
+    /// The turn that runs `current`, once dispatched.
+    #[serde(default)]
+    pub stage_turn: Option<u32>,
+    /// The transcript item showing `current`, once added.
+    #[serde(default)]
+    pub item_id: Option<String>,
+}
+
 /// One multi-turn interactive conversation inside a project.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Thread {
@@ -1578,6 +1619,9 @@ pub struct Thread {
     pub worktree_checkpoint: Option<String>,
     #[serde(default)]
     pub queued_messages: Vec<QueuedMessage>,
+    /// Set when the thread follows a workflow's stages (guided mode).
+    #[serde(default)]
+    pub guide: Option<ThreadGuide>,
     #[serde(default)]
     pub archived: bool,
     pub created_at: Iso8601,
@@ -1771,6 +1815,14 @@ pub enum ThreadItemKind {
     /// Embedded workflow run card (populated when workflow-from-thread integration lands).
     RunCard {
         run_id: String,
+    },
+    /// A guided thread's stage marker (a gate when `gate` is set).
+    GuideStage {
+        index: usize,
+        total: usize,
+        title: String,
+        gate: bool,
+        status: GuideStatus,
     },
 }
 

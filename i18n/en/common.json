@@ -174,5 +174,8 @@
   "error.client_missing": "The client was not found on the PATH. Install it and check the provider again.",
   "error.client_unsafe": "An argument or the path of the client could not be passed safely, so the client was not started.",
   "error.client_mismatch": "The client did not start with the tools and controls SAIO asked for, so the session was closed.",
-  "error.turn_failed": "The client reported that the turn failed."
+  "error.turn_failed": "The client reported that the turn failed.",
+  "error.flow_not_guided": "This workflow cannot guide a conversation. It needs one straight chain of agent and approval steps, starting with an agent step and with no rework loops.",
+  "error.guide_active": "This conversation is already following a workflow. Finish or cancel it first.",
+  "error.guide_state": "The guided workflow is not in a state that allows this. Refresh and try again."
 }
