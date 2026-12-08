@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 
 use super::agent;
 use super::redact::Redactor;
+use super::run_context::{format_active_run, format_run_results};
 use super::session::{
     ApprovalReply, EffectDecision, InteractiveSession, MAX_DIFF_CHARS, MAX_MESSAGE_CHARS,
     MAX_NAME_CHARS, MAX_OPERATOR_MESSAGE_CHARS, MAX_REASONING_CHARS, MAX_SUMMARY_CHARS,
@@ -1582,9 +1583,17 @@ impl Worker {
         }
 
         // New processes get the current profile and boundaries plus bounded conversation
-        // history. SQLite keeps only the operator's clean message (ADR-0015).
+        // history. SQLite keeps only the operator's clean message (ADR-0015). Results of the
+        // workflow runs this thread hosts ride along the same way, ahead of everything else.
+        let (prior_items, _) = self.store.thread_items_lenient(thread_id)?;
+        let run_context = build_run_context(
+            &self.store,
+            &self.redactor,
+            &thread,
+            &prior_items,
+            needs_new_session,
+        )?;
         let turn_text = if needs_new_session {
-            let (prior_items, _) = self.store.thread_items_lenient(thread_id)?;
             let message = build_history_prompt(&self.redactor, &prior_items, &cleaned)
                 .unwrap_or_else(|| format!("New operator message:\n{cleaned}"));
             format!(
@@ -1593,6 +1602,10 @@ impl Worker {
             )
         } else {
             cleaned.clone()
+        };
+        let turn_text = match run_context {
+            Some(context) => format!("{context}\n\n{turn_text}"),
+            None => turn_text,
         };
 
         let (next_turn, permission_mode, model_override) = self.store.atomic(|store| {
@@ -3030,6 +3043,59 @@ fn append_assigned_tools(text: &mut String, tools: &[&Tool], redactor: &Redactor
             text.push_str(&format!("\n- {name}: `{command}` ({note})"));
         }
     }
+}
+
+/// What the workflow runs hosted by this thread (its `RunCard` items) tell the chat agent: the
+/// results of runs finished since the thread's last turn (the newest ones when the native
+/// session is `fresh`, since it has seen none), then one status line per run still going.
+/// `None` when nothing applies.
+fn build_run_context(
+    store: &Store,
+    redactor: &Redactor,
+    thread: &Thread,
+    items: &[ThreadItem],
+    fresh: bool,
+) -> Result<Option<String>> {
+    let mut ids: Vec<&str> = Vec::new();
+    for item in items {
+        if let ThreadItemKind::RunCard { run_id } = &item.kind
+            && !ids.contains(&run_id.as_str())
+        {
+            ids.push(run_id);
+        }
+    }
+    let mut finished = Vec::new();
+    let mut active = Vec::new();
+    for id in ids {
+        // A run that is gone must not block the chat.
+        let Ok(run) = store.run(id) else { continue };
+        if matches!(
+            run.status,
+            RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled
+        ) {
+            // ISO timestamps compare as text. A run that ended in the same second as the last
+            // turn is repeated once; that is accepted.
+            let new = fresh
+                || thread
+                    .last_turn_at
+                    .as_ref()
+                    .is_none_or(|last| run.finished_at.as_ref() >= Some(last));
+            if new {
+                finished.push(run);
+            }
+        } else {
+            active.push(format_active_run(&run));
+        }
+    }
+    finished.sort_by(|a, b| b.finished_at.cmp(&a.finished_at));
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(block) = format_run_results(redactor, &finished, &agent::nonce()) {
+        parts.push(block);
+    }
+    if !active.is_empty() {
+        parts.push(active.join("\n"));
+    }
+    Ok((!parts.is_empty()).then(|| parts.join("\n\n")))
 }
 
 /// Builds a bounded, redacted, nonce-delimited conversation excerpt from prior
@@ -5608,6 +5674,166 @@ mod tests {
         assert_eq!(
             op_msgs,
             vec!["First question", "Second question after idle"]
+        );
+    }
+
+    /// A run hosted by the thread: prepared on a fresh task and flow, set to `status` and
+    /// `finished_at`, and attached as a `RunCard`.
+    fn host_run(
+        ws: &project::Workspace,
+        thread_id: &str,
+        status: RunStatus,
+        finished_at: Option<&str>,
+    ) -> Run {
+        let store = &ws.store;
+        let task = store
+            .create_task(crate::store::tests::task_input("Do it"))
+            .unwrap();
+        // The chat profile may write; a run's agents must be enforceable, so use a plain one.
+        let reader = match store
+            .agents()
+            .unwrap()
+            .into_iter()
+            .find(|p| p.name == "Reader")
+        {
+            Some(profile) => profile,
+            None => store.create_agent(agent_input("Reader", "worker")).unwrap(),
+        };
+        let mut node = FlowNode::new("a", NodeKind::Agent);
+        node.profile_id = Some(reader.id);
+        let flow = store
+            .create_flow(FlowInput {
+                name: "Hosted flow".into(),
+                description: String::new(),
+                nodes: vec![node],
+                rework_edges: vec![],
+                settings: FlowSettings::default(),
+            })
+            .unwrap();
+        let mut run = crate::run::prepare(
+            store,
+            &crate::run::fake::ScriptedGit::default(),
+            &task.id,
+            &flow.id,
+        )
+        .unwrap();
+        run.status = status;
+        run.finished_at = finished_at.map(str::to_owned);
+        store.save_run(&run).unwrap();
+        store
+            .save_thread_item(&ThreadItem {
+                id: store.new_id("ti").unwrap(),
+                thread_id: thread_id.to_owned(),
+                turn: 0,
+                seq: store.next_thread_seq(thread_id).unwrap(),
+                created_at: store.now().unwrap(),
+                kind: ThreadItemKind::RunCard {
+                    run_id: run.id.clone(),
+                },
+            })
+            .unwrap();
+        run
+    }
+
+    fn run_context_rig(
+        label: &str,
+    ) -> (
+        Scratch,
+        project::Workspace,
+        Arc<Scripted>,
+        ThreadSupervisor,
+        Thread,
+    ) {
+        let (dir, ws, profile_id) = setup_project(label, true);
+        let fake = scripted_in(&dir);
+        let sup = ThreadSupervisor::spawn(
+            &project::db_path(&dir.0),
+            &dir.app_db(),
+            &dir.0,
+            fake.clone(),
+        )
+        .unwrap();
+        let thread = worktree_thread(&ws, profile_id);
+        (dir, ws, fake, sup, thread)
+    }
+
+    #[test]
+    fn finished_run_results_reach_the_next_turn_once_and_stay_out_of_storage() {
+        let (_dir, ws, fake, sup, thread) = run_context_rig("th-run-context");
+        // Finished long ago: a fresh session has seen none of it, so turn 1 carries it.
+        host_run(
+            &ws,
+            &thread.id,
+            RunStatus::Succeeded,
+            Some("2000-01-01T00:00:00Z"),
+        );
+        send_and_settle(&sup, &ws, &thread.id, "What did it do?", 1);
+        // Nothing new since: the live session already has it.
+        send_and_settle(&sup, &ws, &thread.id, "And now?", 2);
+        // A run that ends after the last turn is new.
+        host_run(
+            &ws,
+            &thread.id,
+            RunStatus::Failed,
+            Some("2999-01-01T00:00:00Z"),
+        );
+        send_and_settle(&sup, &ws, &thread.id, "What about this one?", 3);
+
+        let received = fake.sessions.received_turns.lock().unwrap().clone();
+        assert_eq!(received.len(), 3);
+        assert_eq!(fake.sessions.opened.load(Ordering::SeqCst), 1);
+        assert!(received[0].text.contains("-----BEGIN RUN RESULTS "));
+        assert!(
+            received[0]
+                .text
+                .contains("Workflow \"Hosted flow\": succeeded")
+        );
+        assert!(
+            received[0]
+                .text
+                .ends_with("New operator message:\nWhat did it do?")
+        );
+        assert_eq!(received[1].text, "And now?");
+        assert!(received[2].text.contains("-----END RUN RESULTS "));
+        assert!(
+            received[2]
+                .text
+                .contains("Workflow \"Hosted flow\": failed")
+        );
+        assert!(!received[2].text.contains(": succeeded"));
+        assert!(received[2].text.ends_with("\n\nWhat about this one?"));
+
+        let (items, _) = ws.store.thread_items_lenient(&thread.id).unwrap();
+        let stored: Vec<&str> = items
+            .iter()
+            .filter_map(|i| match &i.kind {
+                ThreadItemKind::OperatorMessage { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            stored,
+            vec!["What did it do?", "And now?", "What about this one?"]
+        );
+    }
+
+    #[test]
+    fn an_active_run_adds_its_status_line_and_no_results_block() {
+        let (_dir, ws, fake, sup, thread) = run_context_rig("th-run-context-active");
+        host_run(&ws, &thread.id, RunStatus::Running, None);
+        send_and_settle(&sup, &ws, &thread.id, "How is it going?", 1);
+
+        let received = fake.sessions.received_turns.lock().unwrap().clone();
+        assert!(
+            received[0]
+                .text
+                .starts_with("Workflow run \"Hosted flow\" is ")
+        );
+        assert!(!received[0].text.contains("RUN RESULTS"));
+        assert!(
+            received[0]
+                .text
+                .ends_with("New operator message:\nHow is it going?")
         );
     }
 

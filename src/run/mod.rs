@@ -19,10 +19,6 @@ pub mod process;
 pub(crate) mod recovery_profile;
 mod redact;
 pub mod report;
-#[allow(
-    dead_code,
-    reason = "wired in send_message_inner by the chat-context workstream"
-)]
 mod run_context;
 pub mod session;
 mod session_claude;
