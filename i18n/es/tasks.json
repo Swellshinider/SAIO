@@ -17,7 +17,7 @@
   "tasks.detail.no_description": "Sin descripción.",
   "tasks.detail.created": "Creada",
   "tasks.detail.updated": "Actualizada",
-  "tasks.detail.start_thread": "Iniciar hilo",
+  "tasks.detail.start_thread": "Iniciar conversación",
   "tasks.detail.linked_threads": "Conversaciones vinculadas",
   "tasks.delete_confirm": "¿Eliminar \"{title}\"? Esto no se puede deshacer.",
   "tasks.form.new_title": "Nueva tarea",

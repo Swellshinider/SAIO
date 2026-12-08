@@ -17,7 +17,7 @@
   "tasks.detail.no_description": "Sem descrição.",
   "tasks.detail.created": "Criada em",
   "tasks.detail.updated": "Atualizada em",
-  "tasks.detail.start_thread": "Iniciar thread",
+  "tasks.detail.start_thread": "Iniciar conversa",
   "tasks.detail.linked_threads": "Conversas vinculadas",
   "tasks.delete_confirm": "Excluir \"{title}\"? Isso não pode ser desfeito.",
   "tasks.form.new_title": "Nova tarefa",
