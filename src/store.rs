@@ -67,6 +67,19 @@ impl Store {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         let store = Self { conn };
         store.migrate()?;
+        Ok(store)
+    }
+
+    /// Opens or creates the app-wide database (provider settings), with its directory.
+    pub fn open_app(path: &Path) -> Result<Self> {
+        // SQLite would open an empty path as a private temporary database.
+        if path.as_os_str().is_empty() {
+            return Err(Error::Validation("app_db_unavailable"));
+        }
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let store = Self::open(path)?;
         store.ensure_providers()?;
         Ok(store)
     }
@@ -104,7 +117,9 @@ impl Store {
         Ok(())
     }
 
-    /// Inserts any catalog provider the project does not have yet, disabled and unchecked.
+    /// Inserts any catalog provider the app database does not have yet, disabled and unchecked.
+    // ponytail: project databases from before providers went app-wide still hold provider rows.
+    // They are inert; purge them on the next project schema bump.
     fn ensure_providers(&self) -> Result<()> {
         for provider in providers::catalog() {
             if self.find::<Provider>(PROVIDER, &provider.id)?.is_none() {
@@ -821,6 +836,7 @@ impl Store {
             base_branch: None,
             worktree_checkpoint: None,
             queued_messages: Vec::new(),
+            guide: None,
             archived: false,
             created_at: now.clone(),
             updated_at: now,
@@ -1107,8 +1123,26 @@ impl Store {
                 store.withdraw_thread_git_jobs(&thread.id)?;
                 let was_active = thread.status.is_active();
                 let stale_session = thread.session.as_ref().is_some_and(|s| !s.resumable);
-                if !was_active && !stale_session {
+                let guide_running = thread
+                    .guide
+                    .as_ref()
+                    .is_some_and(|g| g.status == GuideStatus::Running);
+                if !was_active && !stale_session && !guide_running {
                     continue;
+                }
+                // A stage that was running waits for Continue or Cancel after a restart.
+                if guide_running && let Some(guide) = thread.guide.as_mut() {
+                    guide.status = GuideStatus::Paused;
+                    guide.stage_turn = None;
+                    if let Some(id) = guide.item_id.as_deref()
+                        && let Ok(mut item) = store.get::<ThreadItem>(THREAD_ITEM, id)
+                        && let ThreadItemKind::GuideStage { status, .. } = &mut item.kind
+                    {
+                        *status = GuideStatus::Paused;
+                        store.save_thread_item(&item)?;
+                    }
+                    thread.updated_at = now.clone();
+                    changed.push(thread.id.clone());
                 }
                 if was_active {
                     let (mut items, _) = store.thread_items_lenient(&thread.id)?;
@@ -1143,7 +1177,9 @@ impl Store {
                     }
                     thread.status = ThreadStatus::Interrupted;
                     thread.updated_at = now.clone();
-                    changed.push(thread.id.clone());
+                    if !guide_running {
+                        changed.push(thread.id.clone());
+                    }
                 }
                 if stale_session {
                     thread.session = None;
@@ -1593,6 +1629,29 @@ pub(crate) mod tests {
             Error::Validation("flow_invalid")
         );
         assert_eq!(store.flows().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn only_the_app_database_is_seeded_with_providers() {
+        let dir = crate::project::tests::Scratch::new("app-db");
+        let project = Store::open(&dir.0.join("project.db")).unwrap();
+        assert!(project.providers().unwrap().is_empty());
+
+        let path = dir.0.join("nested").join("saio.db");
+        let app = Store::open_app(&path).unwrap();
+        assert_eq!(app.providers().unwrap().len(), providers::catalog().len());
+        app.set_provider_enabled("codex", true).unwrap();
+        drop(app);
+        let again = Store::open_app(&path).unwrap();
+        assert!(again.provider("codex").unwrap().enabled);
+    }
+
+    #[test]
+    fn an_empty_app_database_path_is_refused() {
+        assert_eq!(
+            Store::open_app(Path::new("")).err(),
+            Some(Error::Validation("app_db_unavailable"))
+        );
     }
 
     #[test]
@@ -2062,6 +2121,82 @@ pub(crate) mod tests {
         assert_eq!(
             store.rename_thread(&th_ro.id, "nope").unwrap_err(),
             Error::Validation("thread_archived")
+        );
+    }
+
+    #[test]
+    fn crash_recovery_pauses_a_running_guide_and_its_stage_card() {
+        let store = memory();
+        let agent = store.create_agent(agent_input("Chat", "worker")).unwrap();
+        let mut thread = store
+            .create_thread(ThreadCreate {
+                profile_id: agent.id,
+                title: None,
+                model_override: None,
+                permission_mode: None,
+                location: ExecutionLocation::Local,
+                task_id: None,
+            })
+            .unwrap();
+        let stage = GuideStage {
+            node_id: "plan".into(),
+            title: "Plan".into(),
+            gate: false,
+            prompt: String::new(),
+        };
+        thread.status = ThreadStatus::Running;
+        thread.active_turn = 1;
+        thread.guide = Some(ThreadGuide {
+            flow_id: "f".into(),
+            flow_name: "F".into(),
+            stages: vec![stage],
+            current: 0,
+            status: GuideStatus::Running,
+            stage_turn: Some(1),
+            item_id: Some("ti-guide".into()),
+        });
+        store.save_thread(&thread).unwrap();
+        store
+            .save_thread_item(&ThreadItem {
+                id: "ti-guide".into(),
+                thread_id: thread.id.clone(),
+                turn: 1,
+                seq: 1,
+                created_at: store.now().unwrap(),
+                kind: ThreadItemKind::GuideStage {
+                    index: 0,
+                    total: 1,
+                    title: "Plan".into(),
+                    gate: false,
+                    status: GuideStatus::Running,
+                },
+            })
+            .unwrap();
+
+        assert_eq!(store.interrupt_threads().unwrap(), vec![thread.id.clone()]);
+        let recovered = store.thread(&thread.id).unwrap();
+        assert_eq!(recovered.status, ThreadStatus::Interrupted);
+        let guide = recovered.guide.unwrap();
+        assert_eq!(guide.status, GuideStatus::Paused);
+        assert_eq!(guide.current, 0);
+        let (items, _) = store.thread_items_lenient(&thread.id).unwrap();
+        assert!(matches!(
+            items[0].kind,
+            ThreadItemKind::GuideStage {
+                status: GuideStatus::Paused,
+                ..
+            }
+        ));
+
+        // A waiting guide is not touched by a restart.
+        let mut waiting = store.thread(&thread.id).unwrap();
+        waiting.status = ThreadStatus::Idle;
+        waiting.guide.as_mut().unwrap().status = GuideStatus::Waiting;
+        store.save_thread(&waiting).unwrap();
+        assert!(store.interrupt_threads().unwrap().is_empty());
+        assert_eq!(
+            store.thread(&thread.id).unwrap().guide.unwrap().status,
+            GuideStatus::Waiting
         );
     }
 

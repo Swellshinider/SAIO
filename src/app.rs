@@ -34,15 +34,16 @@ use crate::error::Error;
 use crate::i18n::Locale;
 use crate::model::{
     ApprovalAction, ApprovalStatus, GitJobAction, GitJobStatus, InstanceStatus, NodeStatus,
-    RunStatus, TaskStatus, ThreadApprovalStatus, ThreadItemKind, ThreadStatus,
+    Provider, RunStatus, TaskStatus, ThreadApprovalStatus, ThreadItemKind, ThreadStatus,
 };
 use crate::project::{self, Registry, ThemePreference, Workspace};
 use crate::run::logs;
 use crate::run::thread::{ThreadNotice, ThreadSupervisor};
 use crate::run::{Backend, Notice, Runner};
+use crate::store::Store;
 use crate::theme::{self, Tone};
 use crate::ui::command_palette::{self, PaletteAction};
-use crate::ui::{self, Ctx, Toasts};
+use crate::ui::{self, Toasts};
 
 actions!(
     saio,
@@ -95,6 +96,7 @@ pub(crate) enum GlobalView {
     #[default]
     Project,
     Inbox,
+    Settings,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -159,7 +161,6 @@ pub(crate) struct AttentionItem {
 pub(crate) enum SettingsTab {
     Agents,
     Workflows,
-    Providers,
     Policies,
 }
 
@@ -236,7 +237,6 @@ pub(crate) struct Screens {
     pub runs: ui::runs::State,
     pub agents: ui::agents::State,
     pub workflows: ui::workflows::State,
-    pub providers: ui::providers::State,
     pub policies: ui::policies::State,
 }
 
@@ -272,7 +272,6 @@ pub(crate) struct ProjectEntry {
     pub sidebar_runs: Vec<SidebarRun>,
     pub sidebar_total_runs: usize,
     pub sidebar_open_tasks: usize,
-    pub sidebar_runs_expanded: bool,
     pub sidebar_runs_limit: usize,
     /// Cached pending approvals, agent questions and recoverable sessions for Inbox.
     pub attention_items: Vec<AttentionItem>,
@@ -343,6 +342,12 @@ pub struct SaioApp {
     pub(crate) global_view: GlobalView,
     pub(crate) inbox: ui::inbox::State,
     pub(crate) backend: BackendFactory,
+    /// The app-wide database that holds the provider settings.
+    pub(crate) app_db: PathBuf,
+    /// `None` when the app database could not be opened.
+    pub(crate) app_store: Option<Store>,
+    /// Provider checks still running. Providers belong to the app, not to a project.
+    pub(crate) providers_ui: ui::providers::State,
     pub(crate) locale: Locale,
     pub(crate) registry: Registry,
     pub(crate) toasts: Toasts,
@@ -398,7 +403,6 @@ impl ProjectEntry {
             sidebar_runs: Vec::new(),
             sidebar_total_runs: 0,
             sidebar_open_tasks: 0,
-            sidebar_runs_expanded: false,
             sidebar_runs_limit: SIDEBAR_RUNS_PAGE,
             attention_items: Vec::new(),
             admitting: false,
@@ -745,7 +749,7 @@ impl ProjectEntry {
         }
     }
 
-    /// Takes what the runner, thread supervisor and provider checks report; returns the shortest poll cadence needed.
+    /// Takes what the runner and thread supervisor report; returns the shortest poll cadence needed.
     fn tick(
         &mut self,
         wake: &Arc<WakeSignal>,
@@ -753,22 +757,7 @@ impl ProjectEntry {
         toasts: &mut Toasts,
     ) -> Option<Duration> {
         self.wire(wake);
-        let mut next_poll: Option<Duration> = None;
-        if let Mode::Project(ws) = &self.mode {
-            let pending = ui::providers::tick(
-                &mut self.screens.providers,
-                &mut Ctx {
-                    ws,
-                    locale,
-                    toasts,
-                    root: &self.root,
-                    runner: self.runner.as_ref(),
-                },
-            );
-            if pending {
-                next_poll = Some(FAST_POLL);
-            }
-        }
+        let next_poll: Option<Duration> = None;
         let mut changed = false;
         let run_admitting = self.runner.as_ref().is_some_and(Runner::admitting);
         let thread_busy = self.threads.as_ref().is_some_and(ThreadSupervisor::busy);
@@ -935,13 +924,14 @@ impl SaioApp {
         locale: Locale,
         registry: Registry,
         backend: BackendFactory,
+        app_db: PathBuf,
         cx: &mut Context<Self>,
     ) -> Self {
         let desired = requested
             .clone()
             .or_else(|| registry.selected_project.clone());
         let roots = requested.map_or_else(|| registry.open_projects.clone(), |root| vec![root]);
-        let mut app = Self::empty(locale, registry, backend, cx);
+        let mut app = Self::empty(locale, registry, backend, app_db, cx);
         for root in roots {
             let root = project::canonical(&root).unwrap_or(root);
             if app.entry(&root).is_none() {
@@ -964,8 +954,17 @@ impl SaioApp {
         locale: Locale,
         registry: Registry,
         backend: BackendFactory,
+        app_db: PathBuf,
         cx: &mut Context<Self>,
     ) -> Self {
+        let mut toasts = Toasts::default();
+        let app_store = match Store::open_app(&app_db) {
+            Ok(store) => Some(store),
+            Err(error) => {
+                toasts.push(ui::error_text(locale, &error), Tone::Danger);
+                None
+            }
+        };
         let wake = WakeSignal::new();
         // In production, worker threads (`Runner::on_notice` and background shutdown) wake
         // GPUI's foreground loop immediately via this task. Under `#[gpui_kit::test]`, GPUI's
@@ -1010,9 +1009,12 @@ impl SaioApp {
             global_view: GlobalView::Project,
             inbox: ui::inbox::State::default(),
             backend,
+            app_db,
+            app_store,
+            providers_ui: ui::providers::State::default(),
             locale,
             registry,
-            toasts: Toasts::default(),
+            toasts,
             title: String::new(),
             quit: Quit::Idle,
             project_close: None,
@@ -1040,9 +1042,10 @@ impl SaioApp {
         locale: Locale,
         registry: Registry,
         backend: BackendFactory,
+        app_db: PathBuf,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut app = Self::empty(locale, registry, backend, cx);
+        let mut app = Self::empty(locale, registry, backend, app_db, cx);
         app.projects.push(ProjectEntry::new(root.clone()));
         if let Some(workspace) = workspace {
             app.open(0, workspace);
@@ -1197,8 +1200,8 @@ impl SaioApp {
         let root = self.projects[index].root.clone();
         let db = project::db_path(&root);
         let backend = (self.backend)(&root);
-        let runner = Runner::spawn(&db, backend.clone());
-        let threads = ThreadSupervisor::spawn(&db, &root, backend);
+        let runner = Runner::spawn(&db, &self.app_db, backend.clone());
+        let threads = ThreadSupervisor::spawn(&db, &self.app_db, &root, backend);
         self.attach_opened(index, workspace, runner, threads);
     }
 
@@ -1333,6 +1336,7 @@ impl SaioApp {
         let cancelled = Arc::new(AtomicBool::new(false));
         let stop = cancelled.clone();
         let backend = self.backend.clone();
+        let app_db = self.app_db.clone();
         let wake = self.wake.clone();
         let wake_fail = self.wake.clone();
         let create_root = root.clone();
@@ -1347,8 +1351,8 @@ impl SaioApp {
                         }
                         let db = project::db_path(&create_root);
                         let b = (backend)(&create_root);
-                        let runner = Runner::spawn(&db, b.clone());
-                        let threads = ThreadSupervisor::spawn(&db, &create_root, b);
+                        let runner = Runner::spawn(&db, &app_db, b.clone());
+                        let threads = ThreadSupervisor::spawn(&db, &app_db, &create_root, b);
                         OpenOutcome::Opened(Box::new(OpenedWorkspace {
                             root: create_root,
                             runner,
@@ -1386,6 +1390,7 @@ impl SaioApp {
         let cancelled = Arc::new(AtomicBool::new(false));
         let stop = cancelled.clone();
         let backend = self.backend.clone();
+        let app_db = self.app_db.clone();
         let wake = self.wake.clone();
         let wake_fail = self.wake.clone();
         if thread::Builder::new()
@@ -1410,8 +1415,8 @@ impl SaioApp {
                                     }
                                     let db = project::db_path(&canon);
                                     let b = (backend)(&canon);
-                                    let runner = Runner::spawn(&db, b.clone());
-                                    let threads = ThreadSupervisor::spawn(&db, &canon, b);
+                                    let runner = Runner::spawn(&db, &app_db, b.clone());
+                                    let threads = ThreadSupervisor::spawn(&db, &app_db, &canon, b);
                                     OpenOutcome::Opened(Box::new(OpenedWorkspace {
                                         root: canon,
                                         runner,
@@ -1736,6 +1741,21 @@ impl SaioApp {
         cx.notify();
     }
 
+    pub(crate) fn open_app_settings(&mut self, cx: &mut Context<Self>) {
+        self.global_view = GlobalView::Settings;
+        cx.notify();
+    }
+
+    /// Selects the project and shows one of its screens (Tasks, Runs or Settings).
+    pub(crate) fn open_project_tab(&mut self, root: PathBuf, tab: Tab, cx: &mut Context<Self>) {
+        self.global_view = GlobalView::Project;
+        self.select(root.clone());
+        if let Some(idx) = self.entry_index(&root) {
+            self.projects[idx].tab = tab;
+        }
+        cx.notify();
+    }
+
     pub(crate) fn open_new_thread(&mut self, root: PathBuf, cx: &mut Context<Self>) {
         self.global_view = GlobalView::Project;
         self.select(root.clone());
@@ -1935,6 +1955,9 @@ impl SaioApp {
             .retain(|entry| !matches!(&entry.mode, Mode::Closing(worker) if worker.is_finished()));
 
         let mut soonest: Option<Duration> = None;
+        if self.poll_providers() {
+            soonest = Some(FAST_POLL);
+        }
         for entry in &mut self.projects {
             if let Some(cadence) = entry.tick(&self.wake, self.locale, &mut self.toasts) {
                 soonest = Some(soonest.map_or(cadence, |cur| cur.min(cadence)));
@@ -1983,13 +2006,47 @@ impl SaioApp {
         cx.notify();
     }
 
+    /// Stores finished provider checks, so a result is kept even when the operator has left
+    /// the screen. Returns `true` while any check is still pending.
+    fn poll_providers(&mut self) -> bool {
+        let Some(store) = &self.app_store else {
+            return false;
+        };
+        let done = self.providers_ui.poll(store);
+        if !done.is_empty() {
+            self.providers_changed();
+        }
+        for result in done {
+            if let Err(error) = result {
+                self.toasts
+                    .push(ui::error_text(self.locale, &error), Tone::Danger);
+            }
+        }
+        self.providers_ui.has_pending()
+    }
+
+    /// The app-wide providers.
+    pub(crate) fn providers(&self) -> crate::error::Result<Vec<Provider>> {
+        self.app_store
+            .as_ref()
+            .ok_or(Error::Validation("invalid_state"))?
+            .providers()
+    }
+
+    /// A provider was toggled or checked: every project reloads what it cached of them.
+    pub(crate) fn providers_changed(&mut self) {
+        for entry in &mut self.projects {
+            entry.screens.threads.providers_changed();
+        }
+    }
+
     pub(crate) fn schedule_poll_if_needed(&mut self, cx: &mut Context<Self>) {
         let cadence = if self.recents_probe.is_some()
+            || self.providers_ui.has_pending()
             || self.projects.iter().any(|e| {
                 e.admitting
                     || e.threads.as_ref().is_some_and(ThreadSupervisor::busy)
                     || matches!(e.mode, Mode::Opening(_) | Mode::Closing(_))
-                    || e.screens.providers.has_pending()
             }) {
             Some(FAST_POLL)
         } else if self.folder_pick.is_some() || self.projects.iter().any(|e| e.live) {
@@ -2262,6 +2319,9 @@ impl SaioApp {
             PaletteAction::OpenInbox => {
                 self.global_view = GlobalView::Inbox;
             }
+            PaletteAction::OpenAppSettings => {
+                self.global_view = GlobalView::Settings;
+            }
             PaletteAction::GoTab(tab, stab) => {
                 self.global_view = GlobalView::Project;
                 if let Some(idx) = self.current_index() {
@@ -2300,8 +2360,8 @@ impl SaioApp {
                 if let Some(idx) = self.current_index() {
                     self.projects[idx].tab = Tab::Settings;
                     self.projects[idx].settings_tab = SettingsTab::Agents;
-                    if let Mode::Project(ws) = &self.projects[idx].mode {
-                        let providers = ws.store.providers().unwrap_or_default();
+                    if matches!(self.projects[idx].mode, Mode::Project(_)) {
+                        let providers = self.providers().unwrap_or_default();
                         self.projects[idx].screens.agents.open_new(&providers);
                     }
                 }
@@ -2345,6 +2405,8 @@ impl SaioApp {
         let mut crumb = Breadcrumb::new().child(BreadcrumbItem::new("SAIO"));
         if self.global_view == GlobalView::Inbox {
             crumb = crumb.child(BreadcrumbItem::new(locale.text("nav.inbox").to_owned()));
+        } else if self.global_view == GlobalView::Settings {
+            crumb = crumb.child(BreadcrumbItem::new(locale.text("nav.settings").to_owned()));
         } else if let Some(entry) = self.current() {
             crumb = crumb.child(BreadcrumbItem::new(entry.name()));
             if matches!(entry.mode, Mode::Project(_)) {
@@ -2360,7 +2422,6 @@ impl SaioApp {
                     (Tab::Runs, _) => locale.text("runs.title"),
                     (Tab::Settings, SettingsTab::Agents) => locale.text("settings.agents"),
                     (Tab::Settings, SettingsTab::Workflows) => locale.text("settings.workflows"),
-                    (Tab::Settings, SettingsTab::Providers) => locale.text("settings.providers"),
                     (Tab::Settings, SettingsTab::Policies) => locale.text("settings.policies"),
                 };
                 crumb = crumb.child(BreadcrumbItem::new(area.to_owned()));
@@ -2377,21 +2438,6 @@ impl SaioApp {
         } else {
             "nav.expand"
         });
-
-        let theme_icon = match self.registry.theme {
-            ThemePreference::System => theme::icon::PALETTE,
-            ThemePreference::Dark => theme::icon::MOON,
-            ThemePreference::Light => theme::icon::SUN,
-        };
-        let theme_tip = format!(
-            "{}: {}",
-            locale.text("header.theme"),
-            locale.text(&format!("header.theme.{}", self.registry.theme.key()))
-        );
-        let current_theme = self.registry.theme;
-        let current_locale = self.locale;
-        let app_for_theme = cx.entity().clone();
-        let app_for_locale = cx.entity().clone();
 
         let shortcut_label = if cfg!(target_os = "macos") {
             "⌘K"
@@ -2475,114 +2521,42 @@ impl SaioApp {
                             )
                             .child(Kbd::label(shortcut_label)),
                     )
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .flex_shrink_0()
-                            .when(running > 0 || attention > 0, |row| {
-                                let tone = if attention > 0 {
-                                    Tone::Warning
-                                } else {
-                                    Tone::Info
-                                };
-                                let label = if attention > 0 {
-                                    locale.format(
-                                        "nav.fleet_attention",
-                                        &[("count", &attention.to_string())],
-                                    )
-                                } else {
-                                    locale.format(
-                                        "nav.fleet_running",
-                                        &[("count", &running.to_string())],
-                                    )
-                                };
-                                row.child(
-                                    div()
-                                        .id("titlebar-fleet-pill")
-                                        .debug_selector(|| "titlebar-fleet-pill".into())
-                                        .occlude()
-                                        .cursor_pointer()
-                                        .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                                            window.prevent_default();
-                                            cx.stop_propagation();
-                                        })
-                                        .on_click(cx.listener(move |app, _, _, cx| {
-                                            if let Some(root) = attention_root.clone() {
-                                                app.open_active_run(root, cx);
-                                            }
-                                        }))
-                                        .child(theme::badge(tone, label, cx)),
+                    .child(h_flex().items_center().gap(px(6.0)).flex_shrink_0().when(
+                        running > 0 || attention > 0,
+                        |row| {
+                            let tone = if attention > 0 {
+                                Tone::Warning
+                            } else {
+                                Tone::Info
+                            };
+                            let label = if attention > 0 {
+                                locale.format(
+                                    "nav.fleet_attention",
+                                    &[("count", &attention.to_string())],
                                 )
-                            })
-                            .child(
-                                div().occlude().child(
-                                    Button::new("titlebar-theme")
-                                        .debug_selector(|| "titlebar-theme".into())
-                                        .ghost()
-                                        .xsmall()
-                                        .icon(theme_icon)
-                                        .tooltip(theme_tip)
-                                        .dropdown_menu(move |mut menu, _window, _cx| {
-                                            for (pref, icon) in [
-                                                (ThemePreference::System, theme::icon::PALETTE),
-                                                (ThemePreference::Dark, theme::icon::MOON),
-                                                (ThemePreference::Light, theme::icon::SUN),
-                                            ] {
-                                                let label = current_locale
-                                                    .text(&format!("header.theme.{}", pref.key()))
-                                                    .to_owned();
-                                                let handle = app_for_theme.clone();
-                                                menu = menu.item(
-                                                    PopupMenuItem::new(label)
-                                                        .icon(icon)
-                                                        .checked(current_theme == pref)
-                                                        .on_click(move |_, window, cx| {
-                                                            handle.update(cx, |app, cx| {
-                                                                app.set_theme(
-                                                                    pref,
-                                                                    Some(window),
-                                                                    cx,
-                                                                );
-                                                                let focus = app.focus_handle();
-                                                                window.focus(&focus, cx);
-                                                            });
-                                                        }),
-                                                );
-                                            }
-                                            menu
-                                        }),
-                                ),
+                            } else {
+                                locale
+                                    .format("nav.fleet_running", &[("count", &running.to_string())])
+                            };
+                            row.child(
+                                div()
+                                    .id("titlebar-fleet-pill")
+                                    .debug_selector(|| "titlebar-fleet-pill".into())
+                                    .occlude()
+                                    .cursor_pointer()
+                                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                                        window.prevent_default();
+                                        cx.stop_propagation();
+                                    })
+                                    .on_click(cx.listener(move |app, _, _, cx| {
+                                        if let Some(root) = attention_root.clone() {
+                                            app.open_active_run(root, cx);
+                                        }
+                                    }))
+                                    .child(theme::badge(tone, label, cx)),
                             )
-                            .child(
-                                div().occlude().child(
-                                    Button::new("titlebar-locale")
-                                        .debug_selector(|| "titlebar-locale".into())
-                                        .ghost()
-                                        .xsmall()
-                                        .icon(theme::icon::GLOBE)
-                                        .tooltip(locale.text("header.language").to_owned())
-                                        .dropdown_menu(move |mut menu, _window, _cx| {
-                                            for loc in Locale::ALL {
-                                                let handle = app_for_locale.clone();
-                                                menu = menu.item(
-                                                    PopupMenuItem::new(loc.label())
-                                                        .checked(current_locale == loc)
-                                                        .on_click(move |_, window, cx| {
-                                                            handle.update(cx, |app, cx| {
-                                                                app.set_locale(loc);
-                                                                let focus = app.focus_handle();
-                                                                window.focus(&focus, cx);
-                                                                cx.notify();
-                                                            });
-                                                        }),
-                                                );
-                                            }
-                                            menu
-                                        }),
-                                ),
-                            ),
-                    ),
+                        },
+                    )),
             )
             .into_any_element()
     }
@@ -2592,6 +2566,8 @@ impl SaioApp {
         let locale = self.locale;
         let selected_root = self.selected.clone();
         let in_inbox = self.global_view == GlobalView::Inbox;
+        let in_global = self.global_view != GlobalView::Project;
+        let app_handle = cx.entity().clone();
         let (fleet_running, fleet_attention) = self.fleet_summary();
 
         let active_open_root = self
@@ -2604,7 +2580,7 @@ impl SaioApp {
             })
             .map(|e| e.root.clone());
 
-        let new_thread_active = !in_inbox
+        let new_thread_active = !in_global
             && self.current().is_some_and(|e| {
                 matches!(e.mode, Mode::Project(_))
                     && e.tab == Tab::Threads
@@ -2743,7 +2719,7 @@ impl SaioApp {
         let mut list = v_flex().w_full().gap(px(8.0));
         for (idx, entry) in self.projects.iter().enumerate() {
             let root = entry.root.clone();
-            let is_selected = !in_inbox && selected_root.as_ref() == Some(&root);
+            let is_selected = !in_global && selected_root.as_ref() == Some(&root);
             let is_project = matches!(entry.mode, Mode::Project(_));
             let is_opening = matches!(entry.mode, Mode::Opening(_));
             let is_closing = matches!(entry.mode, Mode::Closing(_));
@@ -2753,7 +2729,6 @@ impl SaioApp {
             let live = entry.live;
             let attention = entry.attention_count;
             let tab = entry.tab;
-            let open_tasks = entry.sidebar_open_tasks;
             let shown_thread = entry.screens.threads.shown_thread_id().map(str::to_owned);
             let total_threads = entry.sidebar_total_threads;
             let threads_expanded = entry.sidebar_threads_expanded;
@@ -2769,26 +2744,26 @@ impl SaioApp {
                 .cloned()
                 .collect();
             let loaded_threads = entry.sidebar_threads.len();
-            let shown_run = entry.screens.runs.shown_run_id().map(str::to_owned);
-            let total_runs = entry.sidebar_total_runs;
-            let runs_expanded = entry.sidebar_runs_expanded;
-            let visible_count = if runs_expanded {
-                entry.sidebar_runs.len()
-            } else {
-                entry.sidebar_runs.len().min(SIDEBAR_RUNS_PREVIEW)
-            };
-            let visible_runs: Vec<SidebarRun> = entry
-                .sidebar_runs
-                .iter()
-                .take(visible_count)
-                .cloned()
-                .collect();
-            let loaded_runs = entry.sidebar_runs.len();
 
             let root_toggle = root.clone();
             let root_select = root.clone();
             let root_new = root.clone();
             let root_close = root.clone();
+            let root_menu = root.clone();
+            let menu_handle = app_handle.clone();
+            let menu_labels = [
+                (
+                    Tab::Tasks,
+                    theme::icon::CHECK_CIRCLE,
+                    locale.text("nav.tasks"),
+                ),
+                (Tab::Runs, theme::icon::PLAY, locale.text("runs.title")),
+                (
+                    Tab::Settings,
+                    theme::icon::SETTINGS,
+                    locale.text("nav.project_settings"),
+                ),
+            ];
 
             let mut block = v_flex().w_full().gap(px(2.0)).child(
                 h_flex()
@@ -2905,6 +2880,38 @@ impl SaioApp {
                                         })),
                                 )
                             })
+                            .when(is_project, |row| {
+                                row.child(
+                                    Button::new(("project-menu", idx))
+                                        .debug_selector(|| format!("project-menu-{idx}"))
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(theme::icon::MORE)
+                                        .tooltip(locale.text("nav.project_menu").to_owned())
+                                        .dropdown_menu(move |mut menu, _, _| {
+                                            for (tab, icon, label) in &menu_labels {
+                                                let (handle, root, tab) =
+                                                    (menu_handle.clone(), root_menu.clone(), *tab);
+                                                menu = menu.item(
+                                                    PopupMenuItem::new(label.to_owned())
+                                                        .icon(icon.clone())
+                                                        .on_click(move |_, window, cx| {
+                                                            handle.update(cx, |app, cx| {
+                                                                app.open_project_tab(
+                                                                    root.clone(),
+                                                                    tab,
+                                                                    cx,
+                                                                );
+                                                                let focus = app.focus_handle();
+                                                                window.focus(&focus, cx);
+                                                            });
+                                                        }),
+                                                );
+                                            }
+                                            menu
+                                        }),
+                                )
+                            })
                             .child(
                                 Button::new(("project-close", idx))
                                     .ghost()
@@ -2933,9 +2940,6 @@ impl SaioApp {
             }
 
             if expanded && is_project {
-                let tasks_active = is_selected && tab == Tab::Tasks;
-                let root_tasks = root.clone();
-
                 let mut tree = v_flex()
                     .w_full()
                     .ml(px(14.0))
@@ -3076,232 +3080,14 @@ impl SaioApp {
                     );
                 }
 
-                tree = tree.child(
-                    h_flex()
-                        .id(("project-tasks", idx))
-                        .w_full()
-                        .h(px(28.0))
-                        .px(px(8.0))
-                        .rounded(px(6.0))
-                        .items_center()
-                        .justify_between()
-                        .gap(px(8.0))
-                        .cursor_pointer()
-                        .bg(if tasks_active {
-                            s.active_row
-                        } else {
-                            hsla(0.0, 0.0, 0.0, 0.0)
-                        })
-                        .hover(|st| st.bg(if tasks_active { s.active_row } else { s.hover }))
-                        .on_click(cx.listener(move |app, _, _, cx| {
-                            app.global_view = GlobalView::Project;
-                            if let Some(i) = app.entry_index(&root_tasks) {
-                                app.projects[i].tab = Tab::Tasks;
-                            }
-                            app.select(root_tasks.clone());
-                            cx.notify();
-                        }))
-                        .child(
-                            h_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .items_center()
-                                .gap(px(8.0))
-                                .child(
-                                    Icon::new(theme::icon::CHECK_CIRCLE)
-                                        .xsmall()
-                                        .text_color(if tasks_active { s.text } else { s.muted }),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .text_xs()
-                                        .font_weight(if tasks_active {
-                                            FontWeight::MEDIUM
-                                        } else {
-                                            FontWeight::NORMAL
-                                        })
-                                        .text_color(if tasks_active { s.text } else { s.secondary })
-                                        .truncate()
-                                        .child(locale.text("nav.tasks").to_owned()),
-                                ),
-                        )
-                        .when(open_tasks > 0, |row| {
-                            row.child(
-                                div()
-                                    .text_xs()
-                                    .text_color(s.muted)
-                                    .child(open_tasks.to_string()),
-                            )
-                        }),
-                );
-
-                if visible_runs.is_empty() {
-                    let root_first = root.clone();
-                    tree = tree.child(
-                        h_flex()
-                            .id(("project-first-run", idx))
-                            .w_full()
-                            .h(px(28.0))
-                            .px(px(8.0))
-                            .rounded(px(6.0))
-                            .items_center()
-                            .gap(px(8.0))
-                            .cursor_pointer()
-                            .hover(|st| st.bg(s.hover))
-                            .on_click(cx.listener(move |app, _, _, cx| {
-                                app.open_new_workflow(root_first.clone(), cx);
-                            }))
-                            .child(Icon::new(theme::icon::PLAY).xsmall().text_color(s.muted))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(s.muted)
-                                    .truncate()
-                                    .child(locale.text("nav.start_first_run").to_owned()),
-                            ),
-                    );
-                } else {
-                    for (r_idx, run) in visible_runs.into_iter().enumerate() {
-                        let run_active = is_selected
-                            && tab == Tab::Runs
-                            && shown_run.as_deref() == Some(run.id.as_str());
-                        let tone = ui::runs::run_tone(run.status);
-                        let indicator: AnyElement = if run.status == RunStatus::Running {
-                            Spinner::new().xsmall().into_any_element()
-                        } else {
-                            theme::status_dot(tone, cx).into_any_element()
-                        };
-                        let r_open = root.clone();
-                        let rid = run.id.clone();
-
-                        tree = tree.child(
-                            h_flex()
-                                .id(SharedString::from(format!("sidebar-run-{idx}-{r_idx}")))
-                                .w_full()
-                                .h(px(28.0))
-                                .px(px(8.0))
-                                .rounded(px(6.0))
-                                .items_center()
-                                .justify_between()
-                                .gap(px(8.0))
-                                .cursor_pointer()
-                                .bg(if run_active {
-                                    s.active_row
-                                } else {
-                                    hsla(0.0, 0.0, 0.0, 0.0)
-                                })
-                                .hover(|st| st.bg(if run_active { s.active_row } else { s.hover }))
-                                .on_click(cx.listener(move |app, _, _, cx| {
-                                    app.open_run(r_open.clone(), rid.clone(), cx);
-                                }))
-                                .child(
-                                    h_flex()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .items_center()
-                                        .gap(px(8.0))
-                                        .child(indicator)
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .text_xs()
-                                                .font_weight(if run_active {
-                                                    FontWeight::MEDIUM
-                                                } else {
-                                                    FontWeight::NORMAL
-                                                })
-                                                .text_color(if run_active {
-                                                    s.text
-                                                } else {
-                                                    s.secondary
-                                                })
-                                                .truncate()
-                                                .child(run.task_title),
-                                        ),
-                                )
-                                .when(run.attention_count > 0, |row| {
-                                    row.child(theme::tone_chip(
-                                        Tone::Warning,
-                                        run.attention_count.to_string(),
-                                        cx,
-                                    ))
-                                }),
-                        );
-                    }
-
-                    if total_runs > SIDEBAR_RUNS_PREVIEW {
-                        let r_more = root.clone();
-                        let toggle_label = if runs_expanded {
-                            locale.text("nav.show_less").to_owned()
-                        } else {
-                            locale.format("nav.see_all", &[("count", &total_runs.to_string())])
-                        };
-                        tree = tree.child(
-                            div()
-                                .id(("sidebar-runs-toggle", idx))
-                                .w_full()
-                                .h(px(26.0))
-                                .px(px(8.0))
-                                .rounded(px(6.0))
-                                .flex()
-                                .items_center()
-                                .cursor_pointer()
-                                .hover(|st| st.bg(s.hover))
-                                .text_xs()
-                                .text_color(s.muted)
-                                .on_click(cx.listener(move |app, _, _, cx| {
-                                    if let Some(i) = app.entry_index(&r_more) {
-                                        app.projects[i].sidebar_runs_expanded =
-                                            !app.projects[i].sidebar_runs_expanded;
-                                        cx.notify();
-                                    }
-                                }))
-                                .child(toggle_label),
-                        );
-                    }
-
-                    if runs_expanded && total_runs > loaded_runs {
-                        let r_older = root.clone();
-                        tree = tree.child(
-                            div()
-                                .id(("sidebar-runs-older", idx))
-                                .w_full()
-                                .h(px(26.0))
-                                .px(px(8.0))
-                                .rounded(px(6.0))
-                                .flex()
-                                .items_center()
-                                .cursor_pointer()
-                                .hover(|st| st.bg(s.hover))
-                                .text_xs()
-                                .text_color(s.muted)
-                                .on_click(cx.listener(move |app, _, _, cx| {
-                                    if let Some(i) = app.entry_index(&r_older) {
-                                        app.projects[i].sidebar_runs_limit += SIDEBAR_RUNS_PAGE;
-                                        app.projects[i].refresh_summary(app.locale);
-                                        cx.notify();
-                                    }
-                                }))
-                                .child(locale.text("nav.show_older").to_owned()),
-                        );
-                    }
-                }
-
                 block = block.child(tree);
             }
 
             list = list.child(block);
         }
 
-        // 3. Pinned bottom footer: Project Settings + Add Project.
-        let settings_active = !in_inbox
-            && self
-                .current()
-                .is_some_and(|e| matches!(e.mode, Mode::Project(_)) && e.tab == Tab::Settings);
-        let settings_root = active_open_root.clone();
+        // 3. Pinned bottom footer: App Settings + Add Project.
+        let settings_active = self.global_view == GlobalView::Settings;
 
         let footer = v_flex()
             .w_full()
@@ -3309,58 +3095,51 @@ impl SaioApp {
             .border_color(s.border)
             .p(px(8.0))
             .gap(px(2.0))
-            .when_some(settings_root, |col, root_settings| {
-                col.child(
-                    h_flex()
-                        .id("sidebar-settings")
-                        .w_full()
-                        .h(px(32.0))
-                        .px(px(10.0))
-                        .rounded(px(theme::WIDGET_RADIUS))
-                        .items_center()
-                        .gap(px(8.0))
-                        .cursor_pointer()
-                        .bg(if settings_active {
+            .child(
+                h_flex()
+                    .id("sidebar-settings")
+                    .w_full()
+                    .h(px(32.0))
+                    .px(px(10.0))
+                    .rounded(px(theme::WIDGET_RADIUS))
+                    .items_center()
+                    .gap(px(8.0))
+                    .cursor_pointer()
+                    .bg(if settings_active {
+                        s.active_row
+                    } else {
+                        hsla(0.0, 0.0, 0.0, 0.0)
+                    })
+                    .hover(|st| {
+                        st.bg(if settings_active {
                             s.active_row
                         } else {
-                            hsla(0.0, 0.0, 0.0, 0.0)
+                            s.hover
                         })
-                        .hover(|st| {
-                            st.bg(if settings_active {
-                                s.active_row
+                    })
+                    .on_click(cx.listener(|app, _, _, cx| {
+                        app.open_app_settings(cx);
+                    }))
+                    .child(
+                        Icon::new(theme::icon::SETTINGS)
+                            .xsmall()
+                            .text_color(if settings_active { s.text } else { s.muted }),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_sm()
+                            .font_weight(if settings_active {
+                                FontWeight::MEDIUM
                             } else {
-                                s.hover
+                                FontWeight::NORMAL
                             })
-                        })
-                        .on_click(cx.listener(move |app, _, _, cx| {
-                            app.global_view = GlobalView::Project;
-                            if let Some(i) = app.entry_index(&root_settings) {
-                                app.projects[i].tab = Tab::Settings;
-                            }
-                            app.select(root_settings.clone());
-                            cx.notify();
-                        }))
-                        .child(
-                            Icon::new(theme::icon::SETTINGS)
-                                .xsmall()
-                                .text_color(if settings_active { s.text } else { s.muted }),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_sm()
-                                .font_weight(if settings_active {
-                                    FontWeight::MEDIUM
-                                } else {
-                                    FontWeight::NORMAL
-                                })
-                                .text_color(if settings_active { s.text } else { s.secondary })
-                                .truncate()
-                                .child(locale.text("nav.project_settings").to_owned()),
-                        ),
-                )
-            })
+                            .text_color(if settings_active { s.text } else { s.secondary })
+                            .truncate()
+                            .child(locale.text("nav.settings").to_owned()),
+                    ),
+            )
             .child(
                 h_flex()
                     .id("sidebar-add-project")
@@ -3422,6 +3201,7 @@ impl SaioApp {
         let s = theme::surfaces(cx);
         let locale = self.locale;
         let in_inbox = self.global_view == GlobalView::Inbox;
+        let in_global = self.global_view != GlobalView::Project;
         let (fleet_running, fleet_attention) = self.fleet_summary();
         let current = self.current();
         let current_name = current.map(ProjectEntry::name);
@@ -3587,7 +3367,7 @@ impl SaioApp {
                     run_attention,
                 ),
             ] {
-                let selected = !in_inbox && tab == item_tab;
+                let selected = !in_global && tab == item_tab;
                 let mut tip = locale.text(key).to_owned();
                 if item_attention > 0 {
                     tip = format!("{tip}: {}", locale.text("runs.status.awaiting_approval"));
@@ -3631,25 +3411,20 @@ impl SaioApp {
                     },
                 ));
             }
-
-            let settings_selected = !in_inbox && tab == Tab::Settings;
-            let root_settings = root;
-            rail = rail.child(div().flex_1()).child(
-                Button::new("rail-settings")
-                    .ghost()
-                    .icon(theme::icon::SETTINGS)
-                    .tooltip(locale.text("nav.project_settings").to_owned())
-                    .selected(settings_selected)
-                    .when(settings_selected, |b| b.bg(s.active_row).text_color(s.text))
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        app.global_view = GlobalView::Project;
-                        if let Some(i) = app.entry_index(&root_settings) {
-                            app.projects[i].tab = Tab::Settings;
-                            cx.notify();
-                        }
-                    })),
-            );
         }
+
+        let settings_selected = self.global_view == GlobalView::Settings;
+        rail = rail.child(div().flex_1()).child(
+            Button::new("rail-settings")
+                .ghost()
+                .icon(theme::icon::SETTINGS)
+                .tooltip(locale.text("nav.settings").to_owned())
+                .selected(settings_selected)
+                .when(settings_selected, |b| b.bg(s.active_row).text_color(s.text))
+                .on_click(cx.listener(|app, _, _, cx| {
+                    app.open_app_settings(cx);
+                })),
+        );
 
         rail.into_any_element()
     }
@@ -3776,6 +3551,9 @@ impl SaioApp {
     fn render_body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if self.global_view == GlobalView::Inbox {
             return ui::inbox::render(self, cx);
+        }
+        if self.global_view == GlobalView::Settings {
+            return ui::app_settings::render(self, cx);
         }
         let Some(index) = self.current_index() else {
             return self.render_welcome(cx);
@@ -4254,6 +4032,7 @@ mod tests {
     use crate::project::{self, CreateRequest, tests::Scratch};
     use crate::run::Command;
     use crate::run::fake::{Scripted, Seed, seeded, wait};
+    use crate::ui::Ctx;
     use crate::ui::runs::testkit::{flow_nodes, seed_runs};
     use core::prelude::v1::test;
     use gpui_kit::TestAppContext;
@@ -4296,7 +4075,15 @@ mod tests {
         let root = dir.0.clone();
         let f = factory(fake);
         let app = cx.new(|cx| {
-            SaioApp::new_for_test(root, Some(ws), Locale::English, Registry::default(), f, cx)
+            SaioApp::new_for_test(
+                root.clone(),
+                Some(ws),
+                Locale::English,
+                Registry::default(),
+                f,
+                crate::run::fake::ready_app_db_at(&root),
+                cx,
+            )
         });
         (dir, app, task, flow)
     }
@@ -4366,6 +4153,7 @@ mod tests {
                 Locale::Spanish,
                 Registry::load_from(&file).saving_to(file.clone()),
                 factory(&fake),
+                config.app_db(),
                 cx,
             )
         });
@@ -4381,15 +4169,31 @@ mod tests {
         assert_eq!(saved.open_projects, [a.clone(), b.clone()]);
         assert_eq!(saved.selected_project.as_ref(), Some(&a));
 
-        let restored =
-            cx.new(|cx| SaioApp::launch(None, Locale::Spanish, saved.clone(), factory(&fake), cx));
+        let restored = cx.new(|cx| {
+            SaioApp::launch(
+                None,
+                Locale::Spanish,
+                saved.clone(),
+                factory(&fake),
+                config.app_db(),
+                cx,
+            )
+        });
         restored.read_with(cx, |app, _| {
             assert_eq!(app.selected, Some(a));
             assert_eq!(app.projects.len(), 2);
         });
 
-        let explicit = cx
-            .new(|cx| SaioApp::launch(Some(b.clone()), Locale::Spanish, saved, factory(&fake), cx));
+        let explicit = cx.new(|cx| {
+            SaioApp::launch(
+                Some(b.clone()),
+                Locale::Spanish,
+                saved,
+                factory(&fake),
+                config.app_db(),
+                cx,
+            )
+        });
         explicit.read_with(cx, |app, _| {
             assert_eq!(app.selected, Some(b));
             assert_eq!(app.projects.len(), 1);
@@ -4408,6 +4212,7 @@ mod tests {
                 Locale::English,
                 Registry::default(),
                 factory(&fake),
+                seed.app_db.clone(),
                 cx,
             )
         });
@@ -4479,6 +4284,7 @@ mod tests {
                 Locale::PortugueseBrazil,
                 Registry::default(),
                 factory(&fake),
+                crate::run::fake::ready_app_db_at(&root),
                 cx,
             )
         });
@@ -4632,11 +4438,12 @@ mod tests {
         let root = seed.dir.0.clone();
         let app = cx.new(|cx| {
             SaioApp::new_for_test(
-                root,
+                root.clone(),
                 Some(seed.ws),
                 Locale::English,
                 Registry::default(),
                 factory(&fake),
+                crate::run::fake::ready_app_db_at(&root),
                 cx,
             )
         });
@@ -4679,11 +4486,12 @@ mod tests {
         let (window, visual_cx) = cx.add_window_view(|window, cx| {
             let app = cx.new(|cx| {
                 SaioApp::new_for_test(
-                    root,
+                    root.clone(),
                     Some(seed.ws),
                     Locale::English,
                     Registry::default(),
                     f,
+                    crate::run::fake::ready_app_db_at(&root),
                     cx,
                 )
             });
@@ -4702,7 +4510,6 @@ mod tests {
                     (Tab::Runs, SettingsTab::Agents),
                     (Tab::Settings, SettingsTab::Agents),
                     (Tab::Settings, SettingsTab::Workflows),
-                    (Tab::Settings, SettingsTab::Providers),
                     (Tab::Settings, SettingsTab::Policies),
                 ] {
                     for open in [true, false] {
@@ -4748,6 +4555,7 @@ mod tests {
                     Locale::English,
                     Registry::default(),
                     factory(&fake),
+                    seed.app_db.clone(),
                     cx,
                 )
             });
@@ -4780,11 +4588,12 @@ mod tests {
         let (window, visual_cx) = cx.add_window_view(|window, cx| {
             let app = cx.new(|cx| {
                 SaioApp::new_for_test(
-                    root,
+                    root.clone(),
                     Some(seed.ws),
                     Locale::English,
                     Registry::default(),
                     f,
+                    crate::run::fake::ready_app_db_at(&root),
                     cx,
                 )
             });
@@ -4922,11 +4731,12 @@ mod tests {
         let (window, visual_cx) = cx.add_window_view(|window, cx| {
             let app = cx.new(|cx| {
                 SaioApp::new_for_test(
-                    root,
+                    root.clone(),
                     Some(seed.ws),
                     Locale::English,
                     Registry::default(),
                     f,
+                    crate::run::fake::ready_app_db_at(&root),
                     cx,
                 )
             });
@@ -4972,32 +4782,32 @@ mod tests {
         click_with_drift(visual_cx, search_at);
         assert!(app.read_with(visual_cx, |app, _| app.palette.open));
 
-        // Dismiss the palette and verify occluded theme/locale dropdowns open and restore root focus.
+        // Dismiss the palette. Theme and language live in App Settings, not in the title bar.
         visual_cx.simulate_keystrokes("escape");
         visual_cx.run_until_parked();
         visual_cx.update(|window, cx| window.draw(cx).clear(cx));
         assert!(!app.read_with(visual_cx, |app, _| app.palette.open));
+        assert!(visual_cx.debug_bounds("titlebar-theme").is_none());
+        assert!(visual_cx.debug_bounds("titlebar-locale").is_none());
 
-        let theme_at = visual_cx
-            .debug_bounds("titlebar-theme")
-            .expect("theme button is rendered")
-            .center();
+        visual_cx.update(|_, cx| app.update(cx, |app, cx| app.open_app_settings(cx)));
+        visual_cx.run_until_parked();
+        visual_cx.update(|window, cx| window.draw(cx).clear(cx));
         assert_eq!(
             app.read_with(visual_cx, |app, _| app.registry.theme),
             ThemePreference::System
         );
-        click_with_drift(visual_cx, theme_at);
-        visual_cx.simulate_keystrokes("down");
-        visual_cx.simulate_keystrokes("down");
-        visual_cx.simulate_keystrokes("enter");
-        visual_cx.run_until_parked();
-        visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+        let dark_at = visual_cx
+            .debug_bounds("app-theme-dark")
+            .expect("theme control is rendered in App Settings")
+            .center();
+        click_with_drift(visual_cx, dark_at);
         assert_eq!(
             app.read_with(visual_cx, |app, _| app.registry.theme),
             ThemePreference::Dark
         );
 
-        // No manual refocus: Ctrl+B / Cmd+B must work immediately after closing the theme menu.
+        // No manual refocus: Ctrl+B / Cmd+B must work immediately after using a settings control.
         #[cfg(target_os = "macos")]
         let (palette_shortcut, sidebar_shortcut) = ("cmd-k", "cmd-b");
         #[cfg(not(target_os = "macos"))]
@@ -5007,17 +4817,12 @@ mod tests {
         visual_cx.run_until_parked();
         assert_eq!(app.read_with(visual_cx, |app, _| app.sidebar_open), !before);
 
-        // TitleBar locale dropdown must switch locale, invalidate palette input, and restore focus.
+        // The language control switches locale and invalidates the palette input.
         let locale_at = visual_cx
-            .debug_bounds("titlebar-locale")
-            .expect("locale button is rendered")
+            .debug_bounds("app-locale-pt-BR")
+            .expect("language control is rendered in App Settings")
             .center();
         click_with_drift(visual_cx, locale_at);
-        visual_cx.simulate_keystrokes("down");
-        visual_cx.simulate_keystrokes("down");
-        visual_cx.simulate_keystrokes("enter");
-        visual_cx.run_until_parked();
-        visual_cx.update(|window, cx| window.draw(cx).clear(cx));
         assert_eq!(
             app.read_with(visual_cx, |app, _| app.locale),
             Locale::PortugueseBrazil
@@ -5053,6 +4858,96 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn app_settings_render_and_project_menu_opens_tasks_runs_and_settings(cx: &mut TestAppContext) {
+        init_test_app(cx);
+        let fake = Scripted::shared();
+        let seed = seeded("app-settings", flow_nodes);
+        let root = seed.dir.0.clone();
+        let f = factory(&fake);
+        let (window, visual_cx) = cx.add_window_view(|window, cx| {
+            let app = cx.new(|cx| {
+                SaioApp::new_for_test(
+                    root.clone(),
+                    Some(seed.ws),
+                    Locale::English,
+                    Registry::default(),
+                    f,
+                    crate::run::fake::ready_app_db_at(&root),
+                    cx,
+                )
+            });
+            let focus = app.read(cx).focus_handle();
+            window.focus(&focus, cx);
+            gpui_kit::component::Root::new(app, window, cx)
+        });
+        let app = window.read_with(visual_cx, |root, _| {
+            root.view().clone().downcast::<SaioApp>().unwrap()
+        });
+        let draw = |vcx: &mut VisualTestContext| {
+            vcx.run_until_parked();
+            vcx.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        let click = |vcx: &mut VisualTestContext, name: &'static str| {
+            let at = vcx
+                .debug_bounds(name)
+                .unwrap_or_else(|| panic!("{name} is rendered"))
+                .center();
+            vcx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+            vcx.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+            draw(vcx);
+        };
+
+        // The global Settings view renders in every locale and theme without a project screen.
+        for pref in [ThemePreference::Light, ThemePreference::Dark] {
+            for locale in Locale::ALL {
+                visual_cx.update(|window, cx| {
+                    app.update(cx, |app, cx| {
+                        app.set_theme(pref, Some(window), cx);
+                        app.locale = locale;
+                        app.open_app_settings(cx);
+                    });
+                });
+                draw(visual_cx);
+                assert_eq!(
+                    app.read_with(visual_cx, |app, _| app.global_view),
+                    GlobalView::Settings
+                );
+                assert!(visual_cx.debug_bounds("app-theme-dark").is_some());
+                assert!(visual_cx.debug_bounds("app-locale-es").is_some());
+            }
+        }
+        visual_cx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                app.locale = Locale::English;
+                cx.notify();
+            })
+        });
+
+        // The `⋯` menu on the project row selects the project and opens its screens.
+        visual_cx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                app.projects[0].expanded = true;
+                app.open_inbox(cx);
+            })
+        });
+        draw(visual_cx);
+        for (presses, tab) in [(2, Tab::Runs), (1, Tab::Tasks), (3, Tab::Settings)] {
+            click(visual_cx, "project-menu-0");
+            for _ in 0..presses {
+                visual_cx.simulate_keystrokes("down");
+            }
+            visual_cx.simulate_keystrokes("enter");
+            draw(visual_cx);
+            app.read_with(visual_cx, |app, _| {
+                assert_eq!(app.global_view, GlobalView::Project);
+                assert_eq!(app.projects[0].tab, tab);
+            });
+            visual_cx.update(|_, cx| app.update(cx, |app, cx| app.open_app_settings(cx)));
+            draw(visual_cx);
+        }
+    }
+
+    #[gpui_kit::test]
     fn command_palette_builds_items_and_dispatches_actions(cx: &mut TestAppContext) {
         init_test_app(cx);
         let fake = Scripted::shared();
@@ -5062,11 +4957,12 @@ mod tests {
         let (window, visual_cx) = cx.add_window_view(|window, cx| {
             let app = cx.new(|cx| {
                 SaioApp::new_for_test(
-                    root,
+                    root.clone(),
                     Some(seed.ws),
                     Locale::English,
                     Registry::default(),
                     f,
+                    crate::run::fake::ready_app_db_at(&root),
                     cx,
                 )
             });
@@ -5084,6 +4980,11 @@ mod tests {
                 assert!(
                     items
                         .iter()
+                        .any(|i| i.action == PaletteAction::OpenAppSettings)
+                );
+                assert!(
+                    items
+                        .iter()
                         .any(|i| i.action == PaletteAction::SetTheme(ThemePreference::Light))
                 );
                 assert!(
@@ -5091,6 +4992,9 @@ mod tests {
                         .iter()
                         .any(|i| i.action == PaletteAction::SetLocale(Locale::Spanish))
                 );
+
+                app.execute_palette_action(PaletteAction::OpenAppSettings, window, cx);
+                assert_eq!(app.global_view, GlobalView::Settings);
 
                 let was_open = app.sidebar_open;
                 app.execute_palette_action(PaletteAction::ToggleSidebar, window, cx);
@@ -5178,6 +5082,7 @@ mod tests {
                 Locale::English,
                 Registry::default(),
                 factory(&fake),
+                crate::run::fake::ready_app_db_at(&root_a),
                 cx,
             );
             app.projects.push(ProjectEntry::new(root_b.clone()));
@@ -5321,8 +5226,15 @@ mod tests {
         let fresh = Scratch::new("async-fresh");
         let fresh_root = project::canonical(&fresh.0).unwrap();
 
-        let app =
-            cx.new(|cx| SaioApp::empty(Locale::English, Registry::default(), factory(&fake), cx));
+        let app = cx.new(|cx| {
+            SaioApp::empty(
+                Locale::English,
+                Registry::default(),
+                factory(&fake),
+                seed.app_db.clone(),
+                cx,
+            )
+        });
 
         // 1. Folder picker delivery from Inbox switches to Project and opens a new folder into Setup.
         app.update(cx, |app, cx| {
@@ -5412,8 +5324,8 @@ mod tests {
             let ws = project::open(&closing_root).unwrap();
             let b = (app.backend)(&closing_root);
             let db = project::db_path(&closing_root);
-            let runner = Runner::spawn(&db, b.clone());
-            let threads = ThreadSupervisor::spawn(&db, &closing_root, b);
+            let runner = Runner::spawn(&db, &app.app_db, b.clone());
+            let threads = ThreadSupervisor::spawn(&db, &app.app_db, &closing_root, b);
             tx.send(OpenOutcome::Opened(Box::new(OpenedWorkspace {
                 root: closing_root.clone(),
                 workspace: Box::new(ws),
@@ -5442,8 +5354,15 @@ mod tests {
 
         // 1. Folder pick delivered during Quit::Stopping is ignored and does not block exit.
         let fresh = Scratch::new("quit-pick-guard");
-        let app =
-            cx.new(|cx| SaioApp::empty(Locale::English, Registry::default(), factory(&fake), cx));
+        let app = cx.new(|cx| {
+            SaioApp::empty(
+                Locale::English,
+                Registry::default(),
+                factory(&fake),
+                fresh.app_db(),
+                cx,
+            )
+        });
         app.update(cx, |app, cx| {
             let (tx, rx) = mpsc::channel();
             app.picking_folder = true;
@@ -5466,6 +5385,7 @@ mod tests {
                 Locale::English,
                 Registry::default(),
                 factory(&fake),
+                crate::run::fake::ready_app_db_at(&closing_root),
                 cx,
             )
         });
@@ -5504,6 +5424,7 @@ mod tests {
                 Locale::English,
                 Registry::default(),
                 factory(&fake),
+                crate::run::fake::ready_app_db_at(&root_a),
                 cx,
             );
             // Existing Unavailable entry for root_b alongside an Opening entry for root_b.
@@ -5523,8 +5444,8 @@ mod tests {
             let ws_b = project::open(&root_b).unwrap();
             let b = (app.backend)(&root_b);
             let db_b = project::db_path(&root_b);
-            let runner_b = Runner::spawn(&db_b, b.clone());
-            let threads_b = ThreadSupervisor::spawn(&db_b, &root_b, b);
+            let runner_b = Runner::spawn(&db_b, &app.app_db, b.clone());
+            let threads_b = ThreadSupervisor::spawn(&db_b, &app.app_db, &root_b, b);
             tx.send(OpenOutcome::Opened(Box::new(OpenedWorkspace {
                 root: root_b.clone(),
                 runner: runner_b,
@@ -5573,6 +5494,7 @@ mod tests {
                 Locale::English,
                 Registry::default(),
                 factory(&fake),
+                crate::run::fake::ready_app_db_at(&root_r),
                 cx,
             )
         });
@@ -5666,11 +5588,12 @@ mod tests {
         let (window, visual_cx) = cx.add_window_view(|window, cx| {
             let app = cx.new(|cx| {
                 SaioApp::new_for_test(
-                    root,
+                    root.clone(),
                     Some(seed.ws),
                     Locale::English,
                     Registry::default(),
                     f,
+                    crate::run::fake::ready_app_db_at(&root),
                     cx,
                 )
             });
@@ -5769,6 +5692,7 @@ mod tests {
                     Locale::English,
                     Registry::default(),
                     factory(&fake),
+                    crate::run::fake::ready_app_db_at(&root_a),
                     cx,
                 );
                 app.projects.push(ProjectEntry::new(root_b.clone()));
@@ -6031,6 +5955,7 @@ mod tests {
                     Locale::English,
                     Registry::default(),
                     factory(&fake),
+                    crate::run::fake::ready_app_db_at(&root),
                     cx,
                 )
             });
@@ -6275,6 +6200,7 @@ mod tests {
                     Locale::English,
                     Registry::default(),
                     factory(&fake),
+                    crate::run::fake::ready_app_db_at(&root),
                     cx,
                 )
             });

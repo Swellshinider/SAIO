@@ -5,7 +5,10 @@ native desktop app written in Rust using GPUI and `gpui-component` (`gpui-kit`).
 [ADR-0008](adr/0008-native-rust-desktop-app.md) records the native desktop direction,
 [ADR-0016](adr/0016-gpui-desktop-ui.md) the GPUI UI toolkit,
 [ADR-0007](adr/0007-local-solo-projects.md) the local direction and
-[ADR-0014](adr/0014-multi-project-harness.md) the multi-project shell. The workflow runner
+[ADR-0014](adr/0014-multi-project-harness.md) the multi-project shell,
+[ADR-0017](adr/0017-app-wide-providers.md) app-wide providers and
+[ADR-0018](adr/0018-chat-first-guided-workflows.md) the chat-first shell and guided
+conversations. The workflow runner
 is wired into the Runs screen and runs on the native clients.
 
 ## Process model
@@ -22,10 +25,10 @@ validation run in one process.
 
 ```text
 src/main.rs       arguments, startup errors, GPUI application and window setup
-src/app.rs        shell: title bar, Antigravity-style workspace sidebar, command palette, project-owned screens/runners, close guards
-src/ui/           one module per screen (threads.rs, run_card.rs, changes.rs, inbox.rs, runs.rs, tasks.rs, settings.rs, ...), command palette, plus shared widgets
+src/app.rs        shell: title bar, chat-first workspace sidebar, command palette, App Settings, project-owned screens/runners, the app-level store, close guards
+src/ui/           one module per screen (threads.rs, run_card.rs, changes.rs, inbox.rs, runs.rs, tasks.rs, settings.rs, app_settings.rs, ...), command palette, plus shared widgets
 src/model.rs      domain types, serialized as the stored JSON
-src/store.rs      SQLite access, validation and version history
+src/store.rs      SQLite access, validation and version history, for a project database and for the app database
 src/flow.rs       workflow definition validation
 src/run/          the runner: scheduler thread, thread supervisor, backend boundary, run start checks
 src/run/session.rs interactive session trait, fail-closed policy/permission gate, stream redaction
@@ -33,6 +36,8 @@ src/run/session_wire.rs  one JSON line each way over a long-lived client process
 src/run/session_claude.rs  Claude Code stream-json session adapter
 src/run/session_codex.rs   Codex app-server session adapter
 src/run/thread.rs  per-project ThreadSupervisor: turn admission, live approvals, budget, idle timeout, shutdown
+src/run/guide.rs   guided conversations: which workflows qualify, the stage prompts, what follows a stage
+src/run/run_context.rs  the bounded, redacted run results block for a chat turn
 src/run/git.rs    the real Git and gh layer: worktrees, commits, merges, push, pull request
 src/run/backend.rs the real backend: Claude Code and Codex clients, test commands, Git
 src/run/agent.rs   what each client can enforce, its command line, prompt and event stream
@@ -41,8 +46,8 @@ src/run/dynamic.rs the dynamic nodes: what a fan-out and a decision read, and ho
 src/run/logs.rs    reads the end of a run's redacted logs back, bounded and without following links
 src/run/process.rs finding and starting programs: PATH search, timeout, stop, process tree
 src/run/redact.rs  takes secret-looking values out of logs and reports
-src/project.rs    .saio/ directory, lock, copy-from, recent projects
-src/defaults.rs   the default agents and workflow a new project starts with
+src/project.rs    .saio/ directory, lock, copy-from, recent projects, the app database path
+src/defaults.rs   the default agents and workflows (including the guided one) a new project starts with
 src/providers.rs  provider catalog and the client check
 src/i18n.rs       catalogs; the text lives in i18n/<language>/<area>.json
 src/theme.rs      palette, styles and shared widgets
@@ -55,15 +60,15 @@ UI translates, so no stored or logged value carries user-facing prose.
 ## Projects and configuration
 
 Each project has its own identity and folder, with settings for agents, workflow
-definitions, enabled providers, budget and tool policy. Workflow definitions refer to
-agents in the same project.
+definitions, budget and tool policy. Workflow definitions refer to agents in the same
+project. Providers are not project settings: they are [app-wide](#providers).
 
 When creating a project the operator may choose another project as a source and pick
 which settings to copy. A workflow definition depends on its agents, so copying
 definitions also requires copying agents. Settings are copied by value and keep their
 IDs, which stay valid because the new project starts empty. Versions start over. The new
-project has its own ID and folder. Tasks, credentials, credential references and provider
-check results are never copied. The source is read in one consistent snapshot, so a
+project has its own ID and folder. Tasks, credentials and credential references are never
+copied, and there is no Providers section to copy. The source is read in one consistent snapshot, so a
 workflow never arrives without its agents. Creation is all or nothing: a refused request
 writes nothing, and a failure removes only what that attempt created.
 
@@ -82,6 +87,19 @@ Per-user state lives outside any project, in the platform config directory (or
 preference (`system`, `light` or `dark`), the sidebar layout (folded or open, and its width) and
 the Runs inspector layout (collapsed or open, and its width), plus the window's open projects and
 selection. Losing it never blocks the app.
+
+The same directory holds the app database, `<config_dir>/saio.db`, opened with the same
+`Store` type and the same WAL mode and schema version rules as a project database. It holds
+the provider configuration: the enabled flag and the client check result and version. The
+config directory is `SAIO_CONFIG_DIR`, else `%APPDATA%\SAIO` on Windows,
+`~/Library/Application Support/SAIO` on macOS and `$XDG_CONFIG_HOME/saio` elsewhere. The
+recovery profiles are per user as well, and their overlap guard (a project may not hold the
+profile home or sit inside it) is enforced only at run time. Provider records an older project
+database still holds are ignored, and a new project database gets none, so the operator enables
+a provider again once. If the app database cannot be opened, SAIO shows the error and the
+providers stay unavailable. Provider credentials are in neither database
+([ADR-0017](adr/0017-app-wide-providers.md)). The app opens it with `Store::open_app` at
+`project::app_db_path()`, and passes that path to each project's runner and thread supervisor.
 
 ## Workflow definitions and the engine
 
@@ -157,7 +175,9 @@ with a fake client, a small program compiled by the test run, never a provider.
 ## Providers
 
 The catalog lists Claude Code and Codex as native clients and Anthropic and OpenAI as API
-providers. A project enables the ones it uses. Testing a native client runs
+providers. The operator enables the ones they use once, in App Settings, for every project, and the
+choice is stored in the app database. A run or a thread reads it from there. Testing a native
+client runs
 `<client> --version` from a neutral folder, so files in the project are never run, and
 stops it, with what it started, at a timeout. It proves the client is installed and nothing about
 sign-in or quota. API providers are never contacted, so they stay "not checked".
@@ -241,3 +261,36 @@ a task drawer runs `Runner::start_for_thread`, which atomically validates, creat
 needed, starts the run and attaches a `ThreadItemKind::RunCard` to the thread. `src/ui/run_card.rs`
 renders that card live from the same `Store` and `Runner` used by `src/ui/runs.rs`, keeping status,
 approvals and agent questions synced across both views.
+
+### Guided conversations and run results
+
+A conversation can follow a workflow whose nodes are only Agent and HumanApproval nodes in one
+linear chain, with an Agent as the first node and no rework edge (`guide::guided_stages`). The
+conversation stores the guide as `Thread.guide`: a snapshot of the stages, the current index and
+a `GuideStatus` (Running, Waiting, Paused, Done or Cancelled), with a `ThreadItemKind::GuideStage`
+card in the transcript for the current stage. The `ThreadSupervisor` worker runs it, not the
+runner engine. The same chat session runs each stage as a turn, so the supervisor sends a stage
+as an ordinary operator turn under the conversation's own profile, permission mode, budget and
+location (Worktree or Local). The stage text is the node's `brief`, or the node profile's role
+and instructions when the brief is empty, and only as text, after the operator's optional message
+and under a "Stage i/n: Title" header. Only the operator's message is stored. Guided mode makes
+no Task, Run, worktree or branch per stage. Stage and gate state is shown inline as stage cards.
+After a clean turn the supervisor sends the next stage, a gate waits for Approve (a failed send
+leaves it waiting), and Stop, a failure, a budget limit or reopening the project pauses a running
+guide until the operator continues or cancels. Cancel is refused while a turn is active. When
+queued messages exist after a stage, the guide advances and pauses so the queue runs, or ends as
+Done if that was the last stage. A new guide can start once the last one is Done or Cancelled.
+`flow_not_guided`, `guide_active` and `guide_state` are the refusals
+([ADR-0018](adr/0018-chat-first-guided-workflows.md)).
+
+The seeded "Guided: plan, approve, build, review" workflow (`src/defaults.rs`) has the nodes
+`plan`, `approve_plan`, `build` and `review`, in that order.
+
+When a conversation hosts a multi-agent run (a `RunCard`), the next turn's prompt gets a bounded,
+redacted block of results read from the run in the `Store` (`src/run/run_context.rs`, called by
+`build_run_context` in `src/run/thread.rs`), built like the session context: finished runs that
+ended since the last turn began, or every finished run when the native session is newly opened,
+newest first, up to 3 runs, 3,000 characters per run and 6,000 in all (the body, not the
+preface). Each run still going adds one status line. The block is delimited by a code made for
+that turn, goes ahead of the rest of the prompt and is never stored in the conversation. The run
+engine does not change.

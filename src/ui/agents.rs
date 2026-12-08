@@ -299,11 +299,11 @@ fn render_list(
     let locale = app.locale;
     let s = theme::surfaces(cx);
     let root = app.projects[index].root.clone();
+    let providers_res = app.providers();
     let Mode::Project(ws) = &app.projects[index].mode else {
         return div().into_any_element();
     };
     let agents_res = ws.store.agents();
-    let providers_res = ws.store.providers();
     let providers_for_new = providers_res.as_ref().ok().cloned().unwrap_or_default();
 
     let r_new = root.clone();
@@ -466,7 +466,7 @@ fn render_detail(
         }
     };
 
-    let providers = ws.store.providers().unwrap_or_default();
+    let providers = app.providers().unwrap_or_default();
     let tools = ws.store.tool_policy().map(|p| p.tools).unwrap_or_default();
 
     let subtitle = format!(
@@ -1005,14 +1005,12 @@ fn render_form(
     let s = theme::surfaces(cx);
     let root = app.projects[index].root.clone();
 
-    let (providers, tools) = {
+    let providers = app.providers().unwrap_or_default();
+    let tools = {
         let Mode::Project(ws) = &app.projects[index].mode else {
             return div().into_any_element();
         };
-        (
-            ws.store.providers().unwrap_or_default(),
-            ws.store.tool_policy().map(|p| p.tools).unwrap_or_default(),
-        )
+        ws.store.tool_policy().map(|p| p.tools).unwrap_or_default()
     };
     widgets::prune_missing_tools(
         &tools,

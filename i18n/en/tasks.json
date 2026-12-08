@@ -17,7 +17,7 @@
   "tasks.detail.no_description": "No description.",
   "tasks.detail.created": "Created",
   "tasks.detail.updated": "Updated",
-  "tasks.detail.start_thread": "Start thread",
+  "tasks.detail.start_thread": "Start conversation",
   "tasks.detail.linked_threads": "Linked conversations",
   "tasks.delete_confirm": "Delete \"{title}\"? This cannot be undone.",
   "tasks.form.new_title": "New task",

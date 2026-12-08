@@ -1,6 +1,6 @@
 # 0014. Multi-project agent harness
 
-- Status: Accepted, multi-project shell implemented
+- Status: Accepted, multi-project shell implemented; navigation amended by [0018](0018-chat-first-guided-workflows.md)
 - Date: 2026-11-30
 
 ## Context

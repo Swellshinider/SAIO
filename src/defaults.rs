@@ -122,6 +122,35 @@ pub fn seed(store: &Store) -> Result<()> {
         }],
         settings: FlowSettings::default(),
     })?;
+
+    // A straight chain, so a chat thread can follow it stage by stage (`run::guide`).
+    let mut guided = vec![
+        node("plan", NodeKind::Agent, Some(&planner.id), &[]),
+        node("approve_plan", NodeKind::HumanApproval, None, &["plan"]),
+        node(
+            "build",
+            NodeKind::Agent,
+            Some(&builder.id),
+            &["approve_plan"],
+        ),
+        node("review", NodeKind::Agent, Some(&reviewer.id), &["build"]),
+    ];
+    for (n, brief) in guided.iter_mut().zip([
+        "Read the task and the code it touches, then write a short plan: what to change, in which files, and how to check it. Do not change any files in this stage.",
+        "",
+        "Carry out the approved plan and nothing else. Keep the change small, follow the conventions of the repository and run the project's checks. Do not commit.",
+        "Review the change against the task and the plan. Report only real defects or missing requirements, one finding per problem, with the path it concerns. Do not change any files in this stage.",
+    ]) {
+        n.config.brief = brief.into();
+    }
+    store.create_flow(FlowInput {
+        name: "Guided: plan, approve, build, review".into(),
+        description: "One conversation follows these stages in order: the agent plans, you approve the plan, the same agent builds it, and then reviews it."
+            .into(),
+        nodes: guided,
+        rework_edges: vec![],
+        settings: FlowSettings::default(),
+    })?;
     Ok(())
 }
 
@@ -170,12 +199,13 @@ mod tests {
         let store = memory();
         seed(&store).unwrap();
         let (agents, flows) = (store.agents().unwrap(), store.flows().unwrap());
-        assert_eq!((agents.len(), flows.len()), (3, 1));
+        assert_eq!((agents.len(), flows.len()), (3, 2));
 
-        let flow = &flows[0];
-        let issues = flow::validate(&FlowInput::from_definition(flow), &agents);
-        assert!(issues.is_empty(), "{issues:?}");
-        dynamic::check(&flow.nodes, &agents).unwrap();
+        for flow in &flows {
+            let issues = flow::validate(&FlowInput::from_definition(flow), &agents);
+            assert!(issues.is_empty(), "{issues:?}");
+            dynamic::check(&flow.nodes, &agents).unwrap();
+        }
         for agent in &agents {
             assert!(agent.enabled);
             assert_eq!(

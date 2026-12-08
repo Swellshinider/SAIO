@@ -1,6 +1,6 @@
 # 0015. Native interactive sessions and live permissions
 
-- Status: Accepted
+- Status: Accepted, amended by [0018](0018-chat-first-guided-workflows.md)
 - Date: 2026-11-30, adapters verified 2026-12-07
 
 ## Context

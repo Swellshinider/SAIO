@@ -16,7 +16,9 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use super::agent;
+use super::guide::{self, Step};
 use super::redact::Redactor;
+use super::run_context::{format_active_run, format_run_results};
 use super::session::{
     ApprovalReply, EffectDecision, InteractiveSession, MAX_DIFF_CHARS, MAX_MESSAGE_CHARS,
     MAX_NAME_CHARS, MAX_OPERATOR_MESSAGE_CHARS, MAX_REASONING_CHARS, MAX_SUMMARY_CHARS,
@@ -41,7 +43,20 @@ const TREE_REMOVE_PAUSE: Duration = Duration::from_millis(250);
 /// Bounded conversation history carried into a freshly opened session on an existing thread.
 const MAX_HISTORY_TOTAL_CHARS: usize = 12_000;
 const MAX_HISTORY_ITEM_CHARS: usize = 2_000;
-const MAX_SESSION_INSTRUCTION_CHARS: usize = 4_000;
+pub(crate) const MAX_SESSION_INSTRUCTION_CHARS: usize = 4_000;
+
+/// What the operator does to a guided conversation.
+#[derive(Clone, Debug, PartialEq)]
+pub enum GuideAction {
+    /// Follow the guided workflow `flow_id`; `text` is an optional first message.
+    Start { flow_id: String, text: String },
+    /// Pass the gate the guide waits at.
+    Approve,
+    /// Run the stage a paused guide stopped at.
+    Continue,
+    /// Leave the guide; the conversation stays a normal chat.
+    Cancel,
+}
 
 #[derive(Clone, Debug, PartialEq)]
 #[allow(dead_code, reason = "Git commands are wired by B-supervisor and C-ui.")]
@@ -51,6 +66,18 @@ pub enum ThreadCommand {
     StartThread {
         input: ThreadCreate,
         text: String,
+    },
+    /// Like `StartThread`, and the conversation follows the guided workflow `flow_id`. `text` may
+    /// be empty: the first stage prompt is then the whole message.
+    StartGuided {
+        input: ThreadCreate,
+        flow_id: String,
+        text: String,
+    },
+    /// Starts, advances or ends the guide of an existing conversation.
+    Guide {
+        thread_id: String,
+        action: GuideAction,
     },
     SendMessage {
         thread_id: String,
@@ -200,6 +227,8 @@ fn admits(command: &ThreadCommand) -> bool {
     matches!(
         command,
         ThreadCommand::StartThread { .. }
+            | ThreadCommand::StartGuided { .. }
+            | ThreadCommand::Guide { .. }
             | ThreadCommand::SendMessage { .. }
             | ThreadCommand::QueueMessage {
                 auto_send_if_idle: true,
@@ -337,9 +366,15 @@ pub struct ThreadSupervisor {
 }
 
 impl ThreadSupervisor {
-    pub fn spawn(database: &Path, root: &Path, backend: Arc<dyn Backend>) -> Result<Self> {
+    pub fn spawn(
+        database: &Path,
+        app_db: &Path,
+        root: &Path,
+        backend: Arc<dyn Backend>,
+    ) -> Result<Self> {
         Self::spawn_with_timeouts(
             database,
+            app_db,
             root,
             backend,
             DEFAULT_IDLE_TIMEOUT,
@@ -349,12 +384,16 @@ impl ThreadSupervisor {
 
     pub fn spawn_with_timeouts(
         database: &Path,
+        app_db: &Path,
         root: &Path,
         backend: Arc<dyn Backend>,
         idle_timeout: Duration,
         interrupt_grace: Duration,
     ) -> Result<Self> {
         let store = Store::open(database)?;
+        // Without the app database no provider can be checked, so a start is refused while stop,
+        // archive and the Git actions keep working.
+        let app_store = Store::open_app(app_db).ok();
         let (tx, rx) = mpsc::channel();
         let (notice_tx, engine_notices) = mpsc::channel();
         let (out_tx, notices) = mpsc::channel();
@@ -377,6 +416,7 @@ impl ThreadSupervisor {
         let stop_requested: Arc<Mutex<HashSet<String>>> = Arc::default();
         let worker = Worker {
             store,
+            app_store,
             root: root.to_path_buf(),
             backend,
             tx: tx.clone(),
@@ -453,6 +493,8 @@ impl Drop for ThreadSupervisor {
 
 struct Worker {
     store: Store,
+    /// The app-wide database. Only its provider settings are read. `None` when it cannot open.
+    app_store: Option<Store>,
     root: PathBuf,
     backend: Arc<dyn Backend>,
     tx: Sender<Msg>,
@@ -584,8 +626,29 @@ impl Worker {
     fn handle_command(&mut self, cmd: ThreadCommand) {
         match cmd {
             ThreadCommand::StartThread { input, text } => {
-                if let Err(err) = self.start_thread(input, &text) {
+                if let Err(err) = self.start_thread(input, &text, None) {
                     self.emit_failed(None, err, Some(text));
+                }
+            }
+            ThreadCommand::StartGuided {
+                input,
+                flow_id,
+                text,
+            } => {
+                let started = self
+                    .new_guide(&flow_id)
+                    .and_then(|guide| self.start_thread(input, &text, Some(guide)));
+                if let Err(err) = started {
+                    self.emit_failed(None, err, Some(text));
+                }
+            }
+            ThreadCommand::Guide { thread_id, action } => {
+                let restore = match &action {
+                    GuideAction::Start { text, .. } => Some(text.clone()),
+                    _ => None,
+                };
+                if let Err(err) = self.guide_action(&thread_id, action) {
+                    self.emit_failed(Some(&thread_id), err, restore);
                 }
             }
             ThreadCommand::SendMessage { thread_id, text } => {
@@ -1023,16 +1086,14 @@ impl Worker {
         if !profile.enabled {
             return Err(Error::Validation("agent_disabled"));
         }
-        let provider = self
-            .store
-            .find::<Provider>(crate::store::PROVIDER, &profile.model_policy.provider)?
-            .filter(|p| p.kind == ProviderKind::NativeClient && providers::command(&p.id).is_some())
+        let app_store = self
+            .app_store
+            .as_ref()
             .ok_or(Error::Validation("provider_not_runnable"))?;
-        if !provider.enabled {
-            return Err(Error::Validation("provider_disabled"));
-        }
-        if provider.status != ProviderStatus::Available {
-            return Err(Error::Validation("provider_not_checked"));
+        if let Some(code) =
+            providers::not_ready(&app_store.providers()?, &profile.model_policy.provider)
+        {
+            return Err(Error::Validation(code));
         }
         if let Some(model) = model_override
             && !agent::safe_model(model)
@@ -1212,12 +1273,18 @@ impl Worker {
         Err(Error::Validation("worktree_busy"))
     }
 
-    fn start_thread(&mut self, input: ThreadCreate, raw_text: &str) -> Result<()> {
+    fn start_thread(
+        &mut self,
+        input: ThreadCreate,
+        raw_text: &str,
+        guide: Option<ThreadGuide>,
+    ) -> Result<()> {
         let cleaned =
             sanitize_multiline(&self.redactor, raw_text.trim(), MAX_OPERATOR_MESSAGE_CHARS);
-        if cleaned.trim().is_empty() {
+        if cleaned.trim().is_empty() && guide.is_none() {
             return Err(Error::Validation("empty_message"));
         }
+        let message = stage_message(&cleaned, guide.as_ref());
         if input.location == ExecutionLocation::Local && self.store.has_active_local_thread(None)? {
             return Err(Error::Validation("local_turn_active"));
         }
@@ -1267,7 +1334,12 @@ impl Worker {
         };
 
         if thread.title.is_empty() {
-            thread.title = derive_title_from_message(&cleaned);
+            thread.title = derive_title_from_message(
+                &guide
+                    .as_ref()
+                    .filter(|_| cleaned.is_empty())
+                    .map_or(cleaned.clone(), |g| g.flow_name.clone()),
+            );
             thread.title_is_default = false;
         }
         let now = thread.updated_at.clone();
@@ -1275,19 +1347,39 @@ impl Worker {
         thread.active_turn = 1;
         thread.usage.turns = 1;
         thread.last_turn_at = Some(now.clone());
-        let item = ThreadItem {
-            id: self.store.new_id("ti")?,
-            thread_id: thread_id.clone(),
-            turn: 1,
-            seq: 1,
-            created_at: now,
-            kind: ThreadItemKind::OperatorMessage {
-                text: cleaned.clone(),
-            },
-        };
+        let mut items = Vec::new();
+        if !cleaned.is_empty() {
+            items.push(ThreadItem {
+                id: self.store.new_id("ti")?,
+                thread_id: thread_id.clone(),
+                turn: 1,
+                seq: 1,
+                created_at: now.clone(),
+                kind: ThreadItemKind::OperatorMessage {
+                    text: cleaned.clone(),
+                },
+            });
+        }
+        if let Some(mut guide) = guide {
+            let card = ThreadItem {
+                id: self.store.new_id("ti")?,
+                thread_id: thread_id.clone(),
+                turn: 1,
+                seq: items.len() as u64 + 1,
+                created_at: now,
+                kind: stage_kind(&guide, GuideStatus::Running),
+            };
+            guide.status = GuideStatus::Running;
+            guide.stage_turn = Some(1);
+            guide.item_id = Some(card.id.clone());
+            thread.guide = Some(guide);
+            items.push(card);
+        }
         if let Err(err) = self.store.atomic(|store| {
             store.save_thread(&thread)?;
-            store.save_thread_item(&item)?;
+            for item in &items {
+                store.save_thread_item(item)?;
+            }
             Ok(())
         }) {
             live.deny_pending_and_shutdown("storage_error");
@@ -1299,7 +1391,7 @@ impl Worker {
         let send_res = live.session.send_turn(SessionTurn {
             turn: 1,
             text: format!(
-                "{}\n\nOperator message:\n{cleaned}",
+                "{}\n\nOperator message:\n{message}",
                 build_session_preamble(&profile, &policy, permission_mode, &self.redactor)
             ),
             permission_mode,
@@ -1326,7 +1418,7 @@ impl Worker {
     }
 
     fn send_message(&mut self, thread_id: &str, raw_text: &str) -> Result<()> {
-        self.send_message_inner(thread_id, raw_text, None)
+        self.send_message_inner(thread_id, raw_text, None, None)
     }
 
     fn queue_message(
@@ -1367,7 +1459,7 @@ impl Worker {
             && thread.budget.exhausted.is_none()
             && !self.paused_queues.contains(thread_id)
         {
-            return self.send_message_inner(thread_id, raw_text, None);
+            return self.send_message_inner(thread_id, raw_text, None, None);
         }
 
         self.store.atomic(|store| {
@@ -1472,7 +1564,7 @@ impl Worker {
         let Some(front) = thread.queued_messages.first().cloned() else {
             return Err(Error::Validation("not_found"));
         };
-        self.send_message_inner(thread_id, &front.text, Some(&front.id))
+        self.send_message_inner(thread_id, &front.text, Some(&front.id), None)
     }
 
     fn send_message_inner(
@@ -1480,12 +1572,14 @@ impl Worker {
         thread_id: &str,
         raw_text: &str,
         pop_queued_id: Option<&str>,
+        stage: Option<ThreadGuide>,
     ) -> Result<()> {
         let cleaned =
             sanitize_multiline(&self.redactor, raw_text.trim(), MAX_OPERATOR_MESSAGE_CHARS);
-        if cleaned.trim().is_empty() {
+        if cleaned.trim().is_empty() && stage.is_none() {
             return Err(Error::Validation("empty_message"));
         }
+        let message = stage_message(&cleaned, stage.as_ref());
 
         let mut thread = self.store.thread(thread_id)?;
         if thread.archived {
@@ -1577,17 +1671,36 @@ impl Worker {
         }
 
         // New processes get the current profile and boundaries plus bounded conversation
-        // history. SQLite keeps only the operator's clean message (ADR-0015).
+        // history. SQLite keeps only the operator's clean message (ADR-0015). Results of the
+        // workflow runs this thread hosts ride along the same way, just before the message.
+        let (prior_items, _) = self.store.thread_items_lenient(thread_id)?;
+        let run_context = build_run_context(
+            &self.store,
+            &self.redactor,
+            &thread,
+            &prior_items,
+            needs_new_session,
+        )?;
         let turn_text = if needs_new_session {
-            let (prior_items, _) = self.store.thread_items_lenient(thread_id)?;
-            let message = build_history_prompt(&self.redactor, &prior_items, &cleaned)
-                .unwrap_or_else(|| format!("New operator message:\n{cleaned}"));
+            let message = build_history_prompt(
+                &self.redactor,
+                &prior_items,
+                run_context.as_deref(),
+                &message,
+            )
+            .unwrap_or_else(|| match &run_context {
+                Some(context) => format!("{context}\n\nNew operator message:\n{message}"),
+                None => format!("New operator message:\n{message}"),
+            });
             format!(
                 "{}\n\n{message}",
                 build_session_preamble(&profile, &policy, thread.permission_mode, &self.redactor)
             )
         } else {
-            cleaned.clone()
+            match run_context {
+                Some(context) => format!("{context}\n\n{message}"),
+                None => message.clone(),
+            }
         };
 
         let (next_turn, permission_mode, model_override) = self.store.atomic(|store| {
@@ -1610,7 +1723,7 @@ impl Worker {
             }
             let next_turn = thread.active_turn.saturating_add(1);
             let now = store.now()?;
-            if thread.title_is_default || thread.title.trim().is_empty() {
+            if (thread.title_is_default || thread.title.trim().is_empty()) && !cleaned.is_empty() {
                 let derived = derive_title_from_message(&cleaned);
                 if !derived.is_empty() {
                     thread.title = derived;
@@ -1632,19 +1745,60 @@ impl Worker {
                 thread.queued_messages.remove(pos);
             }
 
-            let seq = store.next_thread_seq(thread_id)?;
-            let item = ThreadItem {
-                id: store.new_id("ti")?,
-                thread_id: thread_id.to_owned(),
-                turn: next_turn,
-                seq,
-                created_at: now,
-                kind: ThreadItemKind::OperatorMessage {
-                    text: cleaned.clone(),
-                },
-            };
+            if !cleaned.is_empty() {
+                let seq = store.next_thread_seq(thread_id)?;
+                store.save_thread_item(&ThreadItem {
+                    id: store.new_id("ti")?,
+                    thread_id: thread_id.to_owned(),
+                    turn: next_turn,
+                    seq,
+                    created_at: now.clone(),
+                    kind: ThreadItemKind::OperatorMessage {
+                        text: cleaned.clone(),
+                    },
+                })?;
+            }
+            if let Some(mut guide) = stage.clone() {
+                // A paused stage card of this very stage runs again; any other card is finished.
+                let old = guide
+                    .item_id
+                    .as_deref()
+                    .and_then(|id| store.get::<ThreadItem>(crate::store::THREAD_ITEM, id).ok());
+                let mut card = match old {
+                    Some(mut item)
+                        if matches!(
+                            &item.kind,
+                            ThreadItemKind::GuideStage { index, status: GuideStatus::Paused, .. }
+                                if *index == guide.current
+                        ) =>
+                    {
+                        // It lists after the messages that came while it was paused.
+                        item.turn = next_turn;
+                        item.seq = store.next_thread_seq(thread_id)?;
+                        item
+                    }
+                    old => {
+                        if let Some(old) = old {
+                            set_guide_item(store, &old.id, GuideStatus::Done)?;
+                        }
+                        ThreadItem {
+                            id: store.new_id("ti")?,
+                            thread_id: thread_id.to_owned(),
+                            turn: next_turn,
+                            seq: store.next_thread_seq(thread_id)?,
+                            created_at: now,
+                            kind: stage_kind(&guide, GuideStatus::Running),
+                        }
+                    }
+                };
+                card.kind = stage_kind(&guide, GuideStatus::Running);
+                store.save_thread_item(&card)?;
+                guide.status = GuideStatus::Running;
+                guide.stage_turn = Some(next_turn);
+                guide.item_id = Some(card.id);
+                thread.guide = Some(guide);
+            }
             store.save_thread(&thread)?;
-            store.save_thread_item(&item)?;
             Ok((next_turn, thread.permission_mode, thread.model_override))
         })?;
         self.paused_queues.remove(thread_id);
@@ -1673,6 +1827,124 @@ impl Worker {
 
         self.emit_changed(thread_id);
         Ok(())
+    }
+
+    /// A new guide on the stages of the flow `flow_id`, or `flow_not_guided`.
+    fn new_guide(&self, flow_id: &str) -> Result<ThreadGuide> {
+        let flow = self
+            .store
+            .flows()?
+            .into_iter()
+            .find(|f| f.id == flow_id)
+            .ok_or(Error::Validation("not_found"))?;
+        let stages =
+            guide::guided_stages(&flow, &self.store.agents()?).map_err(Error::Validation)?;
+        Ok(ThreadGuide {
+            flow_id: flow.id,
+            flow_name: flow.name,
+            stages,
+            current: 0,
+            status: GuideStatus::Running,
+            stage_turn: None,
+            item_id: None,
+        })
+    }
+
+    fn guide_action(&mut self, thread_id: &str, action: GuideAction) -> Result<()> {
+        let thread = self.store.thread(thread_id)?;
+        if thread.archived {
+            return Err(Error::Validation("thread_archived"));
+        }
+        let state = thread.guide.as_ref().map(|g| g.status);
+        let active = thread.status.is_active()
+            || self
+                .sessions
+                .get(thread_id)
+                .is_some_and(|s| s.active_turn.is_some());
+        match action {
+            GuideAction::Start { flow_id, text } => {
+                if matches!(
+                    state,
+                    Some(GuideStatus::Running | GuideStatus::Waiting | GuideStatus::Paused)
+                ) {
+                    return Err(Error::Validation("guide_active"));
+                }
+                let guide = self.new_guide(&flow_id)?;
+                self.send_message_inner(thread_id, &text, None, Some(guide))
+            }
+            GuideAction::Approve => {
+                let Some(guide) = thread.guide.filter(|_| state == Some(GuideStatus::Waiting))
+                else {
+                    return Err(Error::Validation("guide_state"));
+                };
+                // The guide stays waiting only if the start is refused before it is committed.
+                // A failed send after that pauses it at the next stage; Continue runs it.
+                self.apply_step(thread_id, guide.clone(), guide::next(&guide, true, true))
+            }
+            GuideAction::Continue => {
+                let Some(mut guide) = thread.guide.filter(|_| state == Some(GuideStatus::Paused))
+                else {
+                    return Err(Error::Validation("guide_state"));
+                };
+                if guide.stages[guide.current].gate {
+                    self.park_guide(thread_id, guide.current, GuideStatus::Waiting)?;
+                    self.emit_changed(thread_id);
+                    return Ok(());
+                }
+                guide.status = GuideStatus::Running;
+                self.send_message_inner(thread_id, "", None, Some(guide))
+            }
+            GuideAction::Cancel => {
+                // The operator stops a running stage first, which pauses the guide.
+                if active
+                    || !matches!(
+                        state,
+                        Some(GuideStatus::Running | GuideStatus::Waiting | GuideStatus::Paused)
+                    )
+                {
+                    return Err(Error::Validation("guide_state"));
+                }
+                self.end_guide(thread_id, GuideStatus::Cancelled)?;
+                self.emit_changed(thread_id);
+                Ok(())
+            }
+        }
+    }
+
+    /// Does what `guide::next` decided once a gate is approved.
+    fn apply_step(&mut self, thread_id: &str, guide: ThreadGuide, step: Step) -> Result<()> {
+        match step {
+            Step::Dispatch(i) => {
+                let mut next = guide;
+                next.current = i;
+                next.status = GuideStatus::Running;
+                self.send_message_inner(thread_id, "", None, Some(next))
+            }
+            step => self
+                .store
+                .atomic(|store| write_step(store, thread_id, &guide, step)),
+        }
+        .inspect(|()| self.emit_changed(thread_id))
+    }
+
+    /// A running guide waits at its stage (a failed, stopped or interrupted turn).
+    fn pause_guide(&self, thread_id: &str) {
+        if let Ok(thread) = self.store.thread(thread_id)
+            && let Some(guide) = thread.guide.filter(|g| g.status == GuideStatus::Running)
+        {
+            let _ = self.park_guide(thread_id, guide.current, GuideStatus::Paused);
+        }
+    }
+
+    fn park_guide(&self, thread_id: &str, index: usize, status: GuideStatus) -> Result<()> {
+        self.store
+            .atomic(|store| park_guide_in(store, thread_id, index, status))
+    }
+
+    /// Ends the guide as `Done` or `Cancelled`; the conversation goes on as a normal chat.
+    fn end_guide(&self, thread_id: &str, status: GuideStatus) -> Result<()> {
+        self.store
+            .atomic(|store| end_guide_in(store, thread_id, status))
     }
 
     fn stop_turn(&mut self, thread_id: &str) -> Result<()> {
@@ -2450,18 +2722,52 @@ impl Worker {
                 },
             })
         });
-        let _ = self.store.atomic(|store| {
+        // What follows the stage is decided before the save and written with it, so the turn and
+        // the guide never disagree on disk. The next stage starts only after the commit.
+        let guide_step = thread
+            .guide
+            .clone()
+            .filter(|g| g.status == GuideStatus::Running && g.stage_turn == Some(turn))
+            .map(|g| {
+                let done = !interrupted && !stop_requested;
+                // Over budget after a finished stage: move on, but do not run the next one.
+                let queue_empty = thread.queued_messages.is_empty() && budget_stop.is_none();
+                (done, guide::next(&g, done, queue_empty), g)
+            });
+        let saved = self.store.atomic(|store| {
             store.save_thread(&thread)?;
             if let Some(item) = &summary_item {
                 store.save_thread_item(item)?;
             }
+            match &guide_step {
+                // Stopped or interrupted: wait at the same stage.
+                Some((false, _, g)) => {
+                    park_guide_in(store, thread_id, g.current, GuideStatus::Paused)?
+                }
+                Some((true, step, g)) => write_step(store, thread_id, g, *step)?,
+                None => {}
+            }
             Ok(())
         });
         self.emit_changed(thread_id);
+        if let Err(err) = saved {
+            self.emit_failed(Some(thread_id), err, None);
+            return;
+        }
         if interrupted || stop_requested {
             self.paused_queues.insert(thread_id.to_owned());
         } else {
             self.paused_queues.remove(thread_id);
+        }
+        if let Some((true, Step::Dispatch(_), _)) = guide_step {
+            // Parked Paused at the next stage by the commit above; run it like Continue does.
+            let next = self.store.thread(thread_id).ok().and_then(|t| t.guide);
+            if let Some(mut next) = next.filter(|g| g.status == GuideStatus::Paused) {
+                next.status = GuideStatus::Running;
+                if let Err(err) = self.send_message_inner(thread_id, "", None, Some(next)) {
+                    self.emit_failed(Some(thread_id), err, None);
+                }
+            }
         }
         if !interrupted
             && !stop_requested
@@ -2545,6 +2851,7 @@ impl Worker {
             Ok(())
         });
         self.paused_queues.insert(thread_id.to_owned());
+        self.pause_guide(thread_id);
         self.emit_changed(thread_id);
     }
 
@@ -2572,6 +2879,7 @@ impl Worker {
             }
             let _ = self.store.save_thread(&thread);
         }
+        self.pause_guide(thread_id);
         self.emit_changed(thread_id);
     }
 
@@ -2629,6 +2937,7 @@ impl Worker {
             thread.status = ThreadStatus::Interrupted;
             thread.updated_at = now;
             let _ = self.store.save_thread(&thread);
+            self.pause_guide(thread_id);
             self.emit_changed(thread_id);
         }
     }
@@ -3027,21 +3336,77 @@ fn append_assigned_tools(text: &mut String, tools: &[&Tool], redactor: &Redactor
     }
 }
 
+/// What the workflow runs hosted by this thread (its `RunCard` items) tell the chat agent: the
+/// results of runs finished since the thread's last turn (the newest ones when the native
+/// session is `fresh`, since it has seen none), then one status line per run still going.
+/// `None` when nothing applies.
+fn build_run_context(
+    store: &Store,
+    redactor: &Redactor,
+    thread: &Thread,
+    items: &[ThreadItem],
+    fresh: bool,
+) -> Result<Option<String>> {
+    let mut ids: Vec<&str> = Vec::new();
+    for item in items {
+        if let ThreadItemKind::RunCard { run_id } = &item.kind
+            && !ids.contains(&run_id.as_str())
+        {
+            ids.push(run_id);
+        }
+    }
+    let mut finished = Vec::new();
+    let mut active = Vec::new();
+    for id in ids {
+        // A run that is gone must not block the chat.
+        let Ok(run) = store.run(id) else { continue };
+        if matches!(
+            run.status,
+            RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled
+        ) {
+            // ISO timestamps compare as text. A run that ended in the same second as the last
+            // turn is repeated once; that is accepted.
+            let new = fresh
+                || thread
+                    .last_turn_at
+                    .as_ref()
+                    .is_none_or(|last| run.finished_at.as_ref() >= Some(last));
+            if new {
+                finished.push(run);
+            }
+        } else {
+            active.push(format_active_run(&run));
+        }
+    }
+    finished.sort_by(|a, b| b.finished_at.cmp(&a.finished_at));
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(block) = format_run_results(redactor, &finished, &agent::nonce()) {
+        parts.push(block);
+    }
+    if !active.is_empty() {
+        parts.push(active.join("\n"));
+    }
+    Ok((!parts.is_empty()).then(|| parts.join("\n\n")))
+}
+
 /// Builds a bounded, redacted, nonce-delimited conversation excerpt from prior
 /// `OperatorMessage` and non-empty `AgentMessage` items when a new session process opens on
 /// an existing thread (ADR-0015). Returns `None` if no prior message exists.
 fn build_history_prompt(
     redactor: &Redactor,
     items: &[ThreadItem],
+    run_context: Option<&str>,
     new_message: &str,
 ) -> Option<String> {
     let code = agent::nonce();
-    format_history_prompt(redactor, items, new_message, &code)
+    format_history_prompt(redactor, items, run_context, new_message, &code)
 }
 
+/// `run_context` sits between the history and the new message.
 fn format_history_prompt(
     redactor: &Redactor,
     items: &[ThreadItem],
+    run_context: Option<&str>,
     new_message: &str,
     code: &str,
 ) -> Option<String> {
@@ -3080,6 +3445,7 @@ fn format_history_prompt(
         body.push_str("(earlier messages omitted)\n\n");
     }
     body.push_str(&selected.join("\n\n"));
+    let run_context = run_context.map_or_else(String::new, |context| format!("{context}\n\n"));
 
     Some(format!(
         "A new session process was opened to continue this conversation. \
@@ -3089,9 +3455,132 @@ fn format_history_prompt(
          -----BEGIN CONVERSATION HISTORY {code}-----\n\
          {body}\n\
          -----END CONVERSATION HISTORY {code}-----\n\n\
-         New operator message:\n\
+         {run_context}New operator message:\n\
          {new_message}"
     ))
+}
+
+/// The operator's text and, for a guided stage, the stage prompt, as the agent gets them.
+fn stage_message(cleaned: &str, stage: Option<&ThreadGuide>) -> String {
+    let Some(guide) = stage else {
+        return cleaned.to_owned();
+    };
+    let prompt = guide::stage_prompt(
+        &guide.stages[guide.current],
+        guide.current,
+        guide.stages.len(),
+    );
+    if cleaned.is_empty() {
+        prompt
+    } else {
+        format!("{cleaned}\n\n{prompt}")
+    }
+}
+
+/// The transcript card of the guide's current stage.
+/// Makes stage `index` the current one with `status` (Waiting or Paused), finishing the card of
+/// an earlier stage and adding one for this stage unless it already has one. Runs inside the
+/// caller's transaction.
+fn park_guide_in(store: &Store, thread_id: &str, index: usize, status: GuideStatus) -> Result<()> {
+    let mut thread = store.thread(thread_id)?;
+    let Some(mut guide) = thread.guide.take() else {
+        return Ok(());
+    };
+    let old = guide
+        .item_id
+        .as_deref()
+        .and_then(|id| store.get::<ThreadItem>(crate::store::THREAD_ITEM, id).ok());
+    guide.current = index;
+    guide.status = status;
+    guide.stage_turn = None;
+    let mut card = match old {
+        Some(mut item)
+            if matches!(
+                &item.kind,
+                ThreadItemKind::GuideStage { index: i, .. } if *i == index
+            ) =>
+        {
+            // A reused card lists after the messages that came since.
+            item.turn = thread.active_turn;
+            item.seq = store.next_thread_seq(thread_id)?;
+            item
+        }
+        old => {
+            if let Some(old) = old {
+                set_guide_item(store, &old.id, GuideStatus::Done)?;
+            }
+            ThreadItem {
+                id: store.new_id("ti")?,
+                thread_id: thread_id.to_owned(),
+                turn: thread.active_turn,
+                seq: store.next_thread_seq(thread_id)?,
+                created_at: store.now()?,
+                kind: stage_kind(&guide, status),
+            }
+        }
+    };
+    card.kind = stage_kind(&guide, status);
+    store.save_thread_item(&card)?;
+    guide.item_id = Some(card.id);
+    thread.guide = Some(guide);
+    thread.updated_at = store.now()?;
+    store.save_thread(&thread)
+}
+
+/// `park_guide_in`'s counterpart for `Done` or `Cancelled`, inside the caller's transaction.
+fn end_guide_in(store: &Store, thread_id: &str, status: GuideStatus) -> Result<()> {
+    let mut thread = store.thread(thread_id)?;
+    let Some(guide) = thread.guide.as_mut() else {
+        return Ok(());
+    };
+    guide.status = status;
+    guide.stage_turn = None;
+    if let Some(id) = guide.item_id.as_deref() {
+        set_guide_item(store, id, status)?;
+    }
+    thread.updated_at = store.now()?;
+    store.save_thread(&thread)
+}
+
+/// Writes what `guide::next` decided for a finished stage or gate, inside the caller's
+/// transaction. A `Dispatch` only parks the guide Paused at that stage: the caller starts it
+/// once the transaction has committed.
+fn write_step(store: &Store, thread_id: &str, guide: &ThreadGuide, step: Step) -> Result<()> {
+    match step {
+        Step::Dispatch(i) => park_guide_in(store, thread_id, i, GuideStatus::Paused),
+        Step::Gate(i) => park_guide_in(store, thread_id, i, GuideStatus::Waiting),
+        Step::Done => end_guide_in(store, thread_id, GuideStatus::Done),
+        // The stage ended cleanly with queued messages waiting (or the budget ran out): move on,
+        // then let them run.
+        Step::Pause if guide.current + 1 < guide.stages.len() => {
+            park_guide_in(store, thread_id, guide.current + 1, GuideStatus::Paused)
+        }
+        Step::Pause => end_guide_in(store, thread_id, GuideStatus::Done),
+    }
+}
+
+fn stage_kind(guide: &ThreadGuide, status: GuideStatus) -> ThreadItemKind {
+    let stage = &guide.stages[guide.current];
+    ThreadItemKind::GuideStage {
+        index: guide.current,
+        total: guide.stages.len(),
+        title: stage.title.clone(),
+        gate: stage.gate,
+        status,
+    }
+}
+
+/// Sets the status of a stage card unless it is already finished.
+fn set_guide_item(store: &Store, id: &str, status: GuideStatus) -> Result<()> {
+    if let Ok(mut item) = store.get::<ThreadItem>(crate::store::THREAD_ITEM, id)
+        && let ThreadItemKind::GuideStage { status: old, .. } = &mut item.kind
+        && !matches!(old, GuideStatus::Done | GuideStatus::Cancelled)
+        && *old != status
+    {
+        *old = status;
+        store.save_thread_item(&item)?;
+    }
+    Ok(())
 }
 
 fn derive_title_from_message(message: &str) -> String {
@@ -3125,10 +3614,7 @@ mod tests {
     fn setup_project(label: &str, writable: bool) -> (Scratch, project::Workspace, String) {
         let dir = Scratch::new(label);
         let ws = project::create(&dir.0, project::tests::plain("Demo")).unwrap();
-        ws.store.set_provider_enabled("claude-code", true).unwrap();
-        ws.store
-            .record_check("claude-code", ProviderStatus::Available, Some("2.1".into()))
-            .unwrap();
+        crate::run::fake::ready_app_db(&dir);
         let mut input = agent_input("Builder", "worker");
         input.permissions.filesystem.write = writable;
         input.permissions.filesystem.delete = writable;
@@ -3410,7 +3896,13 @@ mod tests {
             })
             .unwrap();
 
-        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+        let sup = ThreadSupervisor::spawn(
+            &project::db_path(&dir.0),
+            &dir.app_db(),
+            &dir.0,
+            fake.clone(),
+        )
+        .unwrap();
         sup.send(ThreadCommand::SendMessage {
             thread_id: thread.id.clone(),
             text: "Inspect the crate and update lib.rs".into(),
@@ -3481,7 +3973,8 @@ mod tests {
         let fake = scripted_in(&dir);
         *fake.sessions.open_error.lock().unwrap() = Some("session_unsupported");
 
-        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake).unwrap();
+        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.app_db(), &dir.0, fake)
+            .unwrap();
         sup.send(ThreadCommand::StartThread {
             input: ThreadCreate {
                 profile_id,
@@ -3566,7 +4059,13 @@ mod tests {
                 task_id: None,
             })
             .unwrap();
-        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+        let sup = ThreadSupervisor::spawn(
+            &project::db_path(&dir.0),
+            &dir.app_db(),
+            &dir.0,
+            fake.clone(),
+        )
+        .unwrap();
 
         sup.send(ThreadCommand::SendMessage {
             thread_id: thread.id.clone(),
@@ -3656,7 +4155,13 @@ mod tests {
                 task_id: None,
             })
             .unwrap();
-        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+        let sup = ThreadSupervisor::spawn(
+            &project::db_path(&dir.0),
+            &dir.app_db(),
+            &dir.0,
+            fake.clone(),
+        )
+        .unwrap();
 
         sup.send(ThreadCommand::SendMessage {
             thread_id: thread.id.clone(),
@@ -3738,6 +4243,7 @@ mod tests {
 
         let sup = ThreadSupervisor::spawn_with_timeouts(
             &project::db_path(&dir.0),
+            &dir.app_db(),
             &dir.0,
             fake.clone(),
             Duration::from_millis(150),
@@ -3849,7 +4355,13 @@ mod tests {
         let (dir, ws, profile_id) = setup_project("th-sup-cmds", true);
         let profile = ws.store.agent(&profile_id).unwrap();
         let fake = scripted_in(&dir);
-        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+        let sup = ThreadSupervisor::spawn(
+            &project::db_path(&dir.0),
+            &dir.app_db(),
+            &dir.0,
+            fake.clone(),
+        )
+        .unwrap();
 
         sup.send(ThreadCommand::StartThread {
             input: ThreadCreate {
@@ -3966,7 +4478,8 @@ mod tests {
                 task_id: None,
             })
             .unwrap();
-        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake).unwrap();
+        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.app_db(), &dir.0, fake)
+            .unwrap();
         sup.send(ThreadCommand::SendMessage {
             thread_id: thread.id.clone(),
             text: "Trigger crash".into(),
@@ -4040,7 +4553,8 @@ mod tests {
                 task_id: None,
             })
             .unwrap();
-        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake).unwrap();
+        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.app_db(), &dir.0, fake)
+            .unwrap();
         sup.send(ThreadCommand::SendMessage {
             thread_id: thread.id.clone(),
             text: "Use 600 tokens".into(),
@@ -4192,8 +4706,13 @@ mod tests {
                 .store
                 .create_thread(create_input(profile, location))
                 .unwrap();
-            let sup =
-                ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+            let sup = ThreadSupervisor::spawn(
+                &project::db_path(&dir.0),
+                &dir.app_db(),
+                &dir.0,
+                fake.clone(),
+            )
+            .unwrap();
             send_and_settle(&sup, &ws, &th.id, "Hello", 1);
             let expected = Changes {
                 files: vec![super::super::ChangedFile {
@@ -4281,7 +4800,13 @@ mod tests {
         let (dir, ws, profile) = setup_project("th-commit", true);
         let fake = scripted_in(&dir);
         let th = worktree_thread(&ws, profile);
-        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+        let sup = ThreadSupervisor::spawn(
+            &project::db_path(&dir.0),
+            &dir.app_db(),
+            &dir.0,
+            fake.clone(),
+        )
+        .unwrap();
         send_and_settle(&sup, &ws, &th.id, "Hello", 1);
         sup.notices().for_each(drop);
         for (message, made) in [
@@ -4334,7 +4859,13 @@ mod tests {
         let (dir, ws, profile) = setup_project("th-merge-discard", true);
         let fake = scripted_in(&dir);
         let th = worktree_thread(&ws, profile);
-        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+        let sup = ThreadSupervisor::spawn(
+            &project::db_path(&dir.0),
+            &dir.app_db(),
+            &dir.0,
+            fake.clone(),
+        )
+        .unwrap();
         send_and_settle(&sup, &ws, &th.id, "Hello", 1);
         sup.notices().for_each(drop);
         for outcome in [
@@ -4445,7 +4976,13 @@ mod tests {
             .create_thread(create_input(profile.clone(), ExecutionLocation::Local))
             .unwrap();
         let mut th = worktree_thread(&ws, profile);
-        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+        let sup = ThreadSupervisor::spawn(
+            &project::db_path(&dir.0),
+            &dir.app_db(),
+            &dir.0,
+            fake.clone(),
+        )
+        .unwrap();
         for command in mutating_git_commands(&local.id) {
             sup.send(command);
             failure_code(&sup, "git_action_local_unsupported");
@@ -4499,7 +5036,13 @@ mod tests {
         let mut th = worktree_thread(&ws, profile);
         th.base_branch = Some("main".into());
         ws.store.save_thread(&th).unwrap();
-        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+        let sup = ThreadSupervisor::spawn(
+            &project::db_path(&dir.0),
+            &dir.app_db(),
+            &dir.0,
+            fake.clone(),
+        )
+        .unwrap();
         sup.send(ThreadCommand::Merge {
             thread_id: th.id.clone(),
         });
@@ -4512,7 +5055,13 @@ mod tests {
         let (dir, ws, profile) = setup_project("th-git-approval", true);
         let fake = scripted_in(&dir);
         let th = worktree_thread(&ws, profile);
-        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+        let sup = ThreadSupervisor::spawn(
+            &project::db_path(&dir.0),
+            &dir.app_db(),
+            &dir.0,
+            fake.clone(),
+        )
+        .unwrap();
         send_and_settle(&sup, &ws, &th.id, "Hello", 1);
         let branch = ws.store.thread(&th.id).unwrap().worktree_branch.unwrap();
         let request = request_git(&sup, &ws, &th.id, GitJobAction::Push);
@@ -4650,7 +5199,13 @@ mod tests {
         let (dir, ws, profile) = setup_project("th-git-worker", true);
         let fake = scripted_in(&dir);
         let th = worktree_thread(&ws, profile);
-        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+        let sup = ThreadSupervisor::spawn(
+            &project::db_path(&dir.0),
+            &dir.app_db(),
+            &dir.0,
+            fake.clone(),
+        )
+        .unwrap();
         send_and_settle(&sup, &ws, &th.id, "Hello", 1);
         let request = request_git(&sup, &ws, &th.id, GitJobAction::Push);
         fake.git.hold_remote.store(true, Ordering::SeqCst);
@@ -4721,7 +5276,13 @@ mod tests {
         let (dir, ws, profile) = setup_project("th-git-errors", true);
         let fake = scripted_in(&dir);
         let th = worktree_thread(&ws, profile);
-        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+        let sup = ThreadSupervisor::spawn(
+            &project::db_path(&dir.0),
+            &dir.app_db(),
+            &dir.0,
+            fake.clone(),
+        )
+        .unwrap();
         send_and_settle(&sup, &ws, &th.id, "Hello", 1);
         for (action, code, panics) in [
             (GitJobAction::Push, "remote_failed", false),
@@ -4759,7 +5320,13 @@ mod tests {
             .store
             .create_thread(create_input(profile, ExecutionLocation::Local))
             .unwrap();
-        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+        let sup = ThreadSupervisor::spawn(
+            &project::db_path(&dir.0),
+            &dir.app_db(),
+            &dir.0,
+            fake.clone(),
+        )
+        .unwrap();
         send_and_settle(&sup, &ws, &th.id, "Hello", 1);
         fake.sessions.hold_turn.store(true, Ordering::SeqCst);
         fake.sessions.push(ScriptedTurn::Hold {
@@ -4808,7 +5375,13 @@ mod tests {
         let fake = scripted_in(&dir);
         let th = worktree_thread(&ws, profile.clone());
         let other = worktree_thread(&ws, profile);
-        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+        let sup = ThreadSupervisor::spawn(
+            &project::db_path(&dir.0),
+            &dir.app_db(),
+            &dir.0,
+            fake.clone(),
+        )
+        .unwrap();
         send_and_settle(&sup, &ws, &th.id, "Hello", 1);
         send_and_settle(&sup, &ws, &other.id, "Other", 1);
         let request = request_git(&sup, &ws, &th.id, GitJobAction::Push);
@@ -4857,7 +5430,13 @@ mod tests {
     fn worktree_is_made_once_verified_every_turn_and_rebuilt_when_its_folder_is_gone() {
         let (dir, ws, profile_id) = setup_project("th-tree-reuse", true);
         let fake = scripted_in(&dir);
-        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+        let sup = ThreadSupervisor::spawn(
+            &project::db_path(&dir.0),
+            &dir.app_db(),
+            &dir.0,
+            fake.clone(),
+        )
+        .unwrap();
 
         sup.send(ThreadCommand::StartThread {
             input: create_input(profile_id, ExecutionLocation::Worktree),
@@ -4907,7 +5486,13 @@ mod tests {
         let fake = scripted_in(&dir);
         let thread = worktree_thread(&ws, profile_id);
         assert_eq!(thread.worktree_branch, None);
-        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+        let sup = ThreadSupervisor::spawn(
+            &project::db_path(&dir.0),
+            &dir.app_db(),
+            &dir.0,
+            fake.clone(),
+        )
+        .unwrap();
 
         send_and_settle(&sup, &ws, &thread.id, "Hello", 1);
         let th = ws.store.thread(&thread.id).unwrap();
@@ -4923,7 +5508,13 @@ mod tests {
         thread.worktree_branch = Some(format!("saio/{0}/{0}", thread.id));
         thread.base_commit = Some(crate::run::fake::BASE.into());
         ws.store.save_thread(&thread).unwrap();
-        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+        let sup = ThreadSupervisor::spawn(
+            &project::db_path(&dir.0),
+            &dir.app_db(),
+            &dir.0,
+            fake.clone(),
+        )
+        .unwrap();
 
         sup.send(ThreadCommand::SendMessage {
             thread_id: thread.id.clone(),
@@ -4939,7 +5530,13 @@ mod tests {
         let (dir, ws, profile_id) = setup_project("th-tree-undo", true);
         let fake = scripted_in(&dir);
         *fake.sessions.open_error.lock().unwrap() = Some("client_mismatch");
-        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+        let sup = ThreadSupervisor::spawn(
+            &project::db_path(&dir.0),
+            &dir.app_db(),
+            &dir.0,
+            fake.clone(),
+        )
+        .unwrap();
 
         sup.send(ThreadCommand::StartThread {
             input: create_input(profile_id, ExecutionLocation::Worktree),
@@ -4965,7 +5562,13 @@ mod tests {
         let (dir, ws, profile_id) = setup_project("th-tree-fail", true);
         let fake = scripted_in(&dir);
         *fake.git.worktree_error.lock().unwrap() = Some("worktree_failed");
-        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+        let sup = ThreadSupervisor::spawn(
+            &project::db_path(&dir.0),
+            &dir.app_db(),
+            &dir.0,
+            fake.clone(),
+        )
+        .unwrap();
 
         sup.send(ThreadCommand::StartThread {
             input: create_input(profile_id, ExecutionLocation::Worktree),
@@ -4994,7 +5597,13 @@ mod tests {
         let fake = scripted_in(&dir);
         fake.sessions.unsupported.store(true, Ordering::SeqCst);
         let thread = worktree_thread(&ws, profile_id.clone());
-        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+        let sup = ThreadSupervisor::spawn(
+            &project::db_path(&dir.0),
+            &dir.app_db(),
+            &dir.0,
+            fake.clone(),
+        )
+        .unwrap();
 
         sup.send(ThreadCommand::StartThread {
             input: create_input(profile_id, ExecutionLocation::Worktree),
@@ -5016,7 +5625,13 @@ mod tests {
         let fake = scripted_in(&dir);
         let input = create_input(profile_id, ExecutionLocation::Local);
         let thread = ws.store.create_thread(input).unwrap();
-        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+        let sup = ThreadSupervisor::spawn(
+            &project::db_path(&dir.0),
+            &dir.app_db(),
+            &dir.0,
+            fake.clone(),
+        )
+        .unwrap();
 
         send_and_settle(&sup, &ws, &thread.id, "Hello", 1);
         assert!(fake.git.calls().is_empty());
@@ -5044,7 +5659,13 @@ mod tests {
                 usage: ThreadUsage::default(),
             });
         }
-        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+        let sup = ThreadSupervisor::spawn(
+            &project::db_path(&dir.0),
+            &dir.app_db(),
+            &dir.0,
+            fake.clone(),
+        )
+        .unwrap();
 
         sup.send(ThreadCommand::SendMessage {
             thread_id: thread.id.clone(),
@@ -5080,7 +5701,13 @@ mod tests {
         let (dir, ws, profile_id) = setup_project("th-tree-archive", true);
         let fake = scripted_in(&dir);
         let thread = worktree_thread(&ws, profile_id);
-        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+        let sup = ThreadSupervisor::spawn(
+            &project::db_path(&dir.0),
+            &dir.app_db(),
+            &dir.0,
+            fake.clone(),
+        )
+        .unwrap();
         send_and_settle(&sup, &ws, &thread.id, "Hello", 1);
         let tree = tree_dir(&dir.0, &thread.id);
         assert!(tree.exists());
@@ -5107,7 +5734,13 @@ mod tests {
         let (dir, ws, profile_id) = setup_project("th-tree-archive-fail", true);
         let fake = scripted_in(&dir);
         let thread = worktree_thread(&ws, profile_id);
-        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+        let sup = ThreadSupervisor::spawn(
+            &project::db_path(&dir.0),
+            &dir.app_db(),
+            &dir.0,
+            fake.clone(),
+        )
+        .unwrap();
         send_and_settle(&sup, &ws, &thread.id, "Hello", 1);
         *fake.git.commit_error.lock().unwrap() = Some("commit_failed");
 
@@ -5130,7 +5763,13 @@ mod tests {
         let (dir, ws, profile_id) = setup_project("th-tree-archive-gone", true);
         let fake = scripted_in(&dir);
         let thread = worktree_thread(&ws, profile_id);
-        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+        let sup = ThreadSupervisor::spawn(
+            &project::db_path(&dir.0),
+            &dir.app_db(),
+            &dir.0,
+            fake.clone(),
+        )
+        .unwrap();
         send_and_settle(&sup, &ws, &thread.id, "Hello", 1);
         std::fs::remove_dir_all(tree_dir(&dir.0, &thread.id)).unwrap();
         let before = fake.git.calls();
@@ -5147,7 +5786,13 @@ mod tests {
         let (dir, ws, profile_id) = setup_project("th-tree-busy", true);
         let fake = scripted_in(&dir);
         let thread = worktree_thread(&ws, profile_id);
-        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+        let sup = ThreadSupervisor::spawn(
+            &project::db_path(&dir.0),
+            &dir.app_db(),
+            &dir.0,
+            fake.clone(),
+        )
+        .unwrap();
         send_and_settle(&sup, &ws, &thread.id, "Hello", 1);
         fake.git.remove_busy.store(true, Ordering::SeqCst);
 
@@ -5174,7 +5819,13 @@ mod tests {
         let (dir, ws, profile_id) = setup_project("th-tree-unverified", true);
         let fake = scripted_in(&dir);
         let thread = worktree_thread(&ws, profile_id);
-        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+        let sup = ThreadSupervisor::spawn(
+            &project::db_path(&dir.0),
+            &dir.app_db(),
+            &dir.0,
+            fake.clone(),
+        )
+        .unwrap();
         send_and_settle(&sup, &ws, &thread.id, "Hello", 1);
         *fake.git.resume_error.lock().unwrap() = Some("worktree_failed");
 
@@ -5198,7 +5849,13 @@ mod tests {
         thread.base_commit = Some(crate::run::fake::BASE.into());
         ws.store.save_thread(&thread).unwrap();
         std::fs::create_dir_all(tree_dir(&dir.0, &thread.id)).unwrap();
-        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+        let sup = ThreadSupervisor::spawn(
+            &project::db_path(&dir.0),
+            &dir.app_db(),
+            &dir.0,
+            fake.clone(),
+        )
+        .unwrap();
 
         sup.send(ThreadCommand::Archive {
             thread_id: thread.id.clone(),
@@ -5215,7 +5872,13 @@ mod tests {
         let fake = scripted_in(&dir);
         *fake.git.worktree_error.lock().unwrap() = Some("worktree_failed");
         let thread = worktree_thread(&ws, profile_id);
-        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+        let sup = ThreadSupervisor::spawn(
+            &project::db_path(&dir.0),
+            &dir.app_db(),
+            &dir.0,
+            fake.clone(),
+        )
+        .unwrap();
 
         sup.send(ThreadCommand::SendMessage {
             thread_id: thread.id.clone(),
@@ -5279,6 +5942,7 @@ mod tests {
                         }
                     ),
                 ],
+                None,
                 "Hello",
                 "deadbeef1234",
             )
@@ -5310,8 +5974,9 @@ mod tests {
                 },
             ),
         ];
-        let prompt = format_history_prompt(&redactor, &items, "Continue please", "deadbeef1234")
-            .expect("history prompt");
+        let prompt =
+            format_history_prompt(&redactor, &items, None, "Continue please", "deadbeef1234")
+                .expect("history prompt");
         assert!(prompt.contains("-----BEGIN CONVERSATION HISTORY deadbeef1234-----"));
         assert!(prompt.contains("-----END CONVERSATION HISTORY deadbeef1234-----"));
         assert!(prompt.ends_with("New operator message:\nContinue please"));
@@ -5339,8 +6004,8 @@ mod tests {
                 },
             ));
         }
-        let bounded =
-            format_history_prompt(&redactor, &many, "Latest", "cafebabe").expect("bounded history");
+        let bounded = format_history_prompt(&redactor, &many, None, "Latest", "cafebabe")
+            .expect("bounded history");
         assert!(bounded.contains("(earlier messages omitted)"));
         assert!(bounded.contains("MSG-12:"));
         assert!(bounded.contains("MSG-11:"));
@@ -5356,6 +6021,7 @@ mod tests {
         let fake = scripted_in(&dir);
         let sup = ThreadSupervisor::spawn_with_timeouts(
             &project::db_path(&dir.0),
+            &dir.app_db(),
             &dir.0,
             fake.clone(),
             Duration::from_millis(80),
@@ -5431,6 +6097,168 @@ mod tests {
         );
     }
 
+    /// A run hosted by the thread: prepared on a fresh task and flow, set to `status` and
+    /// `finished_at`, and attached as a `RunCard`.
+    fn host_run(
+        ws: &project::Workspace,
+        thread_id: &str,
+        status: RunStatus,
+        finished_at: Option<&str>,
+    ) -> Run {
+        let store = &ws.store;
+        let task = store
+            .create_task(crate::store::tests::task_input("Do it"))
+            .unwrap();
+        // The chat profile may write; a run's agents must be enforceable, so use a plain one.
+        let reader = match store
+            .agents()
+            .unwrap()
+            .into_iter()
+            .find(|p| p.name == "Reader")
+        {
+            Some(profile) => profile,
+            None => store.create_agent(agent_input("Reader", "worker")).unwrap(),
+        };
+        let mut node = FlowNode::new("a", NodeKind::Agent);
+        node.profile_id = Some(reader.id);
+        let flow = store
+            .create_flow(FlowInput {
+                name: "Hosted flow".into(),
+                description: String::new(),
+                nodes: vec![node],
+                rework_edges: vec![],
+                settings: FlowSettings::default(),
+            })
+            .unwrap();
+        let mut run = crate::run::prepare(
+            store,
+            &crate::run::fake::ScriptedGit::default(),
+            &task.id,
+            &flow.id,
+        )
+        .unwrap();
+        run.status = status;
+        run.finished_at = finished_at.map(str::to_owned);
+        store.save_run(&run).unwrap();
+        store
+            .save_thread_item(&ThreadItem {
+                id: store.new_id("ti").unwrap(),
+                thread_id: thread_id.to_owned(),
+                turn: 0,
+                seq: store.next_thread_seq(thread_id).unwrap(),
+                created_at: store.now().unwrap(),
+                kind: ThreadItemKind::RunCard {
+                    run_id: run.id.clone(),
+                },
+            })
+            .unwrap();
+        run
+    }
+
+    fn run_context_rig(
+        label: &str,
+    ) -> (
+        Scratch,
+        project::Workspace,
+        Arc<Scripted>,
+        ThreadSupervisor,
+        Thread,
+    ) {
+        let (dir, ws, profile_id) = setup_project(label, true);
+        let fake = scripted_in(&dir);
+        let sup = ThreadSupervisor::spawn(
+            &project::db_path(&dir.0),
+            &dir.app_db(),
+            &dir.0,
+            fake.clone(),
+        )
+        .unwrap();
+        let thread = worktree_thread(&ws, profile_id);
+        (dir, ws, fake, sup, thread)
+    }
+
+    #[test]
+    fn finished_run_results_reach_the_next_turn_once_and_stay_out_of_storage() {
+        let (_dir, ws, fake, sup, thread) = run_context_rig("th-run-context");
+        // Finished long ago: a fresh session has seen none of it, so turn 1 carries it.
+        host_run(
+            &ws,
+            &thread.id,
+            RunStatus::Succeeded,
+            Some("2000-01-01T00:00:00Z"),
+        );
+        send_and_settle(&sup, &ws, &thread.id, "What did it do?", 1);
+        // Nothing new since: the live session already has it.
+        send_and_settle(&sup, &ws, &thread.id, "And now?", 2);
+        // A run that ends after the last turn is new.
+        host_run(
+            &ws,
+            &thread.id,
+            RunStatus::Failed,
+            Some("2999-01-01T00:00:00Z"),
+        );
+        send_and_settle(&sup, &ws, &thread.id, "What about this one?", 3);
+
+        let received = fake.sessions.received_turns.lock().unwrap().clone();
+        assert_eq!(received.len(), 3);
+        assert_eq!(fake.sessions.opened.load(Ordering::SeqCst), 1);
+        assert!(received[0].text.starts_with("# Session context"));
+        assert!(received[0].text.contains("-----BEGIN RUN RESULTS "));
+        assert!(
+            received[0]
+                .text
+                .contains("Workflow \"Hosted flow\": succeeded")
+        );
+        assert!(
+            received[0]
+                .text
+                .ends_with("New operator message:\nWhat did it do?")
+        );
+        assert_eq!(received[1].text, "And now?");
+        assert!(received[2].text.contains("-----END RUN RESULTS "));
+        assert!(
+            received[2]
+                .text
+                .contains("Workflow \"Hosted flow\": failed")
+        );
+        assert!(!received[2].text.contains(": succeeded"));
+        assert!(received[2].text.ends_with("\n\nWhat about this one?"));
+
+        let (items, _) = ws.store.thread_items_lenient(&thread.id).unwrap();
+        let stored: Vec<&str> = items
+            .iter()
+            .filter_map(|i| match &i.kind {
+                ThreadItemKind::OperatorMessage { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            stored,
+            vec!["What did it do?", "And now?", "What about this one?"]
+        );
+    }
+
+    #[test]
+    fn an_active_run_adds_its_status_line_and_no_results_block() {
+        let (_dir, ws, fake, sup, thread) = run_context_rig("th-run-context-active");
+        host_run(&ws, &thread.id, RunStatus::Running, None);
+        send_and_settle(&sup, &ws, &thread.id, "How is it going?", 1);
+
+        let received = fake.sessions.received_turns.lock().unwrap().clone();
+        assert!(received[0].text.starts_with("# Session context"));
+        assert!(
+            received[0]
+                .text
+                .contains("\n\nWorkflow run \"Hosted flow\" is ")
+        );
+        assert!(!received[0].text.contains("RUN RESULTS"));
+        assert!(
+            received[0]
+                .text
+                .ends_with("New operator message:\nHow is it going?")
+        );
+    }
+
     #[test]
     fn ask_auto_mode_switch_reuses_live_session_while_read_only_restarts() {
         let (dir, ws, profile_id) = setup_project("th-mode-switch-reuse", true);
@@ -5438,7 +6266,13 @@ mod tests {
         fake.sessions
             .supports_ask_auto_switch
             .store(true, Ordering::SeqCst);
-        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+        let sup = ThreadSupervisor::spawn(
+            &project::db_path(&dir.0),
+            &dir.app_db(),
+            &dir.0,
+            fake.clone(),
+        )
+        .unwrap();
 
         let mut thread = worktree_thread(&ws, profile_id);
         thread.permission_mode = PermissionMode::Ask;
@@ -5536,7 +6370,13 @@ mod tests {
     fn queued_messages_auto_dispatch_in_fifo_order_with_edit_remove_redaction_and_limit() {
         let (dir, ws, profile_id) = setup_project("queued-fifo", true);
         let fake = scripted_in(&dir);
-        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+        let sup = ThreadSupervisor::spawn(
+            &project::db_path(&dir.0),
+            &dir.app_db(),
+            &dir.0,
+            fake.clone(),
+        )
+        .unwrap();
         let thread = ws
             .store
             .create_thread(ThreadCreate {
@@ -5689,7 +6529,13 @@ mod tests {
     fn queued_messages_pause_on_stop_failure_budget_and_preserve_item_on_failed_dispatch() {
         let (dir, ws, profile_id) = setup_project("queued-pause", true);
         let fake = scripted_in(&dir);
-        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+        let sup = ThreadSupervisor::spawn(
+            &project::db_path(&dir.0),
+            &dir.app_db(),
+            &dir.0,
+            fake.clone(),
+        )
+        .unwrap();
         let mut thread = ws
             .store
             .create_thread(ThreadCreate {
@@ -5900,7 +6746,13 @@ mod tests {
     fn stop_racing_turn_completed_pauses_queue_and_edge_cases_hold() {
         let (dir, ws, profile_id) = setup_project("queued-stop-race", true);
         let fake = scripted_in(&dir);
-        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+        let sup = ThreadSupervisor::spawn(
+            &project::db_path(&dir.0),
+            &dir.app_db(),
+            &dir.0,
+            fake.clone(),
+        )
+        .unwrap();
         let thread = ws
             .store
             .create_thread(ThreadCreate {
@@ -6099,5 +6951,551 @@ mod tests {
         assert_eq!(after_shutdown.active_turn, 1);
         assert_eq!(after_shutdown.queued_messages.len(), 1);
         assert_eq!(after_shutdown.queued_messages[0].text, "Survive shutdown");
+    }
+
+    // ---- Guided conversations -------------------------------------------------------------
+
+    /// A project with the seeded agents and flows; the thread runs on the seeded Builder.
+    fn guide_project(label: &str) -> (Scratch, project::Workspace, String, String) {
+        let dir = Scratch::new(label);
+        let ws = project::create(&dir.0, project::tests::plain("Demo")).unwrap();
+        crate::run::fake::ready_app_db(&dir);
+        crate::defaults::seed(&ws.store).unwrap();
+        let builder = ws
+            .store
+            .agents()
+            .unwrap()
+            .into_iter()
+            .find(|a| a.name == "Builder")
+            .unwrap();
+        let guided = ws
+            .store
+            .flows()
+            .unwrap()
+            .into_iter()
+            .find(|f| f.name.starts_with("Guided:"))
+            .unwrap();
+        (dir, ws, builder.id, guided.id)
+    }
+
+    fn guide_thread(ws: &project::Workspace, profile_id: &str) -> Thread {
+        ws.store
+            .create_thread(ThreadCreate {
+                profile_id: profile_id.into(),
+                title: Some("Guided".into()),
+                model_override: None,
+                permission_mode: Some(PermissionMode::Ask),
+                location: ExecutionLocation::Local,
+                task_id: None,
+            })
+            .unwrap()
+    }
+
+    fn guide_of(ws: &project::Workspace, thread_id: &str) -> ThreadGuide {
+        ws.store.thread(thread_id).unwrap().guide.unwrap()
+    }
+
+    /// `(index, status)` of every stage card, in transcript order.
+    fn stage_cards(ws: &project::Workspace, thread_id: &str) -> Vec<(usize, GuideStatus)> {
+        let (mut items, _) = ws.store.thread_items_lenient(thread_id).unwrap();
+        items.sort_by_key(|i| i.seq);
+        items
+            .into_iter()
+            .filter_map(|i| match i.kind {
+                ThreadItemKind::GuideStage { index, status, .. } => Some((index, status)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn guide_cmd(thread_id: &str, action: GuideAction) -> ThreadCommand {
+        ThreadCommand::Guide {
+            thread_id: thread_id.into(),
+            action,
+        }
+    }
+
+    fn start_guide(thread_id: &str, flow_id: &str, text: &str) -> ThreadCommand {
+        guide_cmd(
+            thread_id,
+            GuideAction::Start {
+                flow_id: flow_id.into(),
+                text: text.into(),
+            },
+        )
+    }
+
+    fn spawn_guide_sup(dir: &Scratch, fake: &Arc<Scripted>) -> ThreadSupervisor {
+        ThreadSupervisor::spawn(
+            &project::db_path(&dir.0),
+            &dir.app_db(),
+            &dir.0,
+            fake.clone(),
+        )
+        .unwrap()
+    }
+
+    fn settled(ws: &project::Workspace, id: &str, status: GuideStatus) -> bool {
+        let th = ws.store.thread(id).unwrap();
+        th.status == ThreadStatus::Idle && th.guide.is_some_and(|g| g.status == status)
+    }
+
+    #[test]
+    fn guided_conversation_runs_plan_gate_build_review_with_clean_stored_messages() {
+        let (dir, ws, profile_id, flow_id) = guide_project("guide-happy");
+        let fake = scripted_in(&dir);
+        let sup = spawn_guide_sup(&dir, &fake);
+        let thread = guide_thread(&ws, &profile_id);
+
+        sup.send(start_guide(&thread.id, &flow_id, "Add dark mode"));
+        wait("plan ends at the gate", || {
+            settled(&ws, &thread.id, GuideStatus::Waiting)
+        });
+        let guide = guide_of(&ws, &thread.id);
+        assert_eq!((guide.current, guide.stages.len()), (1, 4));
+        assert!(guide.stages[1].gate);
+        assert_eq!(
+            stage_cards(&ws, &thread.id),
+            vec![(0, GuideStatus::Done), (1, GuideStatus::Waiting)]
+        );
+        {
+            let turns = fake.sessions.received_turns.lock().unwrap();
+            assert_eq!(turns.len(), 1);
+            assert!(turns[0].text.contains("Add dark mode"));
+            assert!(turns[0].text.contains("Stage 1/4: Plan"));
+        }
+
+        // Chatting while the gate waits does not move the guide.
+        sup.send(ThreadCommand::SendMessage {
+            thread_id: thread.id.clone(),
+            text: "One more thing".into(),
+        });
+        wait("side chat ends", || {
+            let th = ws.store.thread(&thread.id).unwrap();
+            th.active_turn == 2 && th.status == ThreadStatus::Idle
+        });
+        assert_eq!(guide_of(&ws, &thread.id).current, 1);
+        assert_eq!(guide_of(&ws, &thread.id).status, GuideStatus::Waiting);
+
+        sup.send(guide_cmd(&thread.id, GuideAction::Approve));
+        wait("review ends the guide", || {
+            settled(&ws, &thread.id, GuideStatus::Done)
+        });
+        assert_eq!(ws.store.thread(&thread.id).unwrap().active_turn, 4);
+        assert_eq!(
+            stage_cards(&ws, &thread.id),
+            vec![
+                (0, GuideStatus::Done),
+                (1, GuideStatus::Done),
+                (2, GuideStatus::Done),
+                (3, GuideStatus::Done)
+            ]
+        );
+        let turns = fake.sessions.received_turns.lock().unwrap();
+        assert_eq!(turns.len(), 4);
+        assert_eq!(turns[1].text, "One more thing");
+        assert!(turns[2].text.starts_with("Stage 3/4: Build"));
+        assert!(turns[3].text.starts_with("Stage 4/4: Review"));
+        let (items, _) = ws.store.thread_items_lenient(&thread.id).unwrap();
+        let operator: Vec<_> = items
+            .iter()
+            .filter_map(|i| match &i.kind {
+                ThreadItemKind::OperatorMessage { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(operator, vec!["Add dark mode", "One more thing"]);
+    }
+
+    #[test]
+    fn start_guided_creates_a_guided_thread_and_an_empty_text_uses_only_the_stage_prompt() {
+        let (dir, ws, profile_id, flow_id) = guide_project("guide-start");
+        let fake = scripted_in(&dir);
+        let sup = spawn_guide_sup(&dir, &fake);
+        sup.send(ThreadCommand::StartGuided {
+            input: ThreadCreate {
+                profile_id,
+                title: None,
+                model_override: None,
+                permission_mode: Some(PermissionMode::Ask),
+                location: ExecutionLocation::Local,
+                task_id: None,
+            },
+            flow_id,
+            text: String::new(),
+        });
+        wait("guided thread reaches the gate", || {
+            ws.store
+                .recent_threads(10, true)
+                .unwrap()
+                .threads
+                .first()
+                .is_some_and(|t| settled(&ws, &t.id, GuideStatus::Waiting))
+        });
+        let id = ws.store.recent_threads(10, true).unwrap().threads[0]
+            .id
+            .clone();
+        assert_eq!(
+            ws.store.thread(&id).unwrap().title,
+            "Guided: plan, approve, build, review"
+        );
+        let (items, _) = ws.store.thread_items_lenient(&id).unwrap();
+        assert!(
+            !items
+                .iter()
+                .any(|i| matches!(i.kind, ThreadItemKind::OperatorMessage { .. }))
+        );
+        let turns = fake.sessions.received_turns.lock().unwrap();
+        assert!(turns[0].text.contains("Stage 1/4: Plan"));
+    }
+
+    #[test]
+    fn guide_refusals_flow_not_guided_guide_active_and_guide_state() {
+        let (dir, ws, profile_id, flow_id) = guide_project("guide-refusals");
+        let fake = scripted_in(&dir);
+        let sup = spawn_guide_sup(&dir, &fake);
+        let thread = guide_thread(&ws, &profile_id);
+        let plain = ws
+            .store
+            .flows()
+            .unwrap()
+            .into_iter()
+            .find(|f| !f.name.starts_with("Guided:"))
+            .unwrap();
+
+        sup.send(start_guide(&thread.id, &plain.id, "x"));
+        failure_code(&sup, "flow_not_guided");
+        assert!(ws.store.thread(&thread.id).unwrap().guide.is_none());
+
+        // No guide yet: nothing to approve, continue or cancel.
+        for action in [
+            GuideAction::Approve,
+            GuideAction::Continue,
+            GuideAction::Cancel,
+        ] {
+            sup.send(guide_cmd(&thread.id, action));
+            failure_code(&sup, "guide_state");
+        }
+
+        sup.send(start_guide(&thread.id, &flow_id, "go"));
+        wait("waiting at the gate", || {
+            settled(&ws, &thread.id, GuideStatus::Waiting)
+        });
+        sup.send(start_guide(&thread.id, &flow_id, "again"));
+        failure_code(&sup, "guide_active");
+        sup.send(guide_cmd(&thread.id, GuideAction::Continue));
+        failure_code(&sup, "guide_state");
+        assert_eq!(ws.store.thread(&thread.id).unwrap().active_turn, 1);
+    }
+
+    #[test]
+    fn an_interrupted_stage_pauses_the_guide_and_continue_runs_it_again() {
+        let (dir, ws, profile_id, flow_id) = guide_project("guide-pause");
+        let fake = scripted_in(&dir);
+        let sup = spawn_guide_sup(&dir, &fake);
+        let thread = guide_thread(&ws, &profile_id);
+
+        fake.sessions.hold_turn.store(true, Ordering::SeqCst);
+        fake.sessions.push(ScriptedTurn::Hold {
+            confirm_interrupt: true,
+            initial_delta: Some("Working...".into()),
+        });
+        sup.send(start_guide(&thread.id, &flow_id, "Plan it"));
+        wait("stage 1 running", || {
+            ws.store.thread(&thread.id).unwrap().status == ThreadStatus::Running
+        });
+        assert_eq!(guide_of(&ws, &thread.id).status, GuideStatus::Running);
+        // Cancel waits for the turn to stop.
+        sup.send(guide_cmd(&thread.id, GuideAction::Cancel));
+        failure_code(&sup, "guide_state");
+        sup.send(ThreadCommand::Stop {
+            thread_id: thread.id.clone(),
+        });
+        wait("guide paused", || {
+            let th = ws.store.thread(&thread.id).unwrap();
+            th.status == ThreadStatus::Interrupted
+                && th.guide.is_some_and(|g| g.status == GuideStatus::Paused)
+        });
+        assert_eq!(guide_of(&ws, &thread.id).current, 0);
+        assert_eq!(stage_cards(&ws, &thread.id), vec![(0, GuideStatus::Paused)]);
+
+        fake.sessions.hold_turn.store(false, Ordering::SeqCst);
+        sup.send(guide_cmd(&thread.id, GuideAction::Continue));
+        wait("stage 1 runs again and reaches the gate", || {
+            settled(&ws, &thread.id, GuideStatus::Waiting)
+        });
+        // The paused card ran again instead of a second card being added.
+        assert_eq!(
+            stage_cards(&ws, &thread.id),
+            vec![(0, GuideStatus::Done), (1, GuideStatus::Waiting)]
+        );
+        let turns = fake.sessions.received_turns.lock().unwrap();
+        assert!(turns.last().unwrap().text.contains("Stage 1/4: Plan"));
+    }
+
+    #[test]
+    fn a_failed_stage_pauses_the_guide() {
+        let (dir, ws, profile_id, flow_id) = guide_project("guide-fail");
+        let fake = scripted_in(&dir);
+        let sup = spawn_guide_sup(&dir, &fake);
+        let thread = guide_thread(&ws, &profile_id);
+        fake.sessions.push(ScriptedTurn::Fail {
+            code: "turn_failed",
+            detail: None,
+            usage: None,
+        });
+        sup.send(start_guide(&thread.id, &flow_id, ""));
+        wait("guide paused by the failure", || {
+            settled(&ws, &thread.id, GuideStatus::Paused)
+        });
+        assert_eq!(stage_cards(&ws, &thread.id), vec![(0, GuideStatus::Paused)]);
+    }
+
+    #[test]
+    fn a_queued_message_after_a_stage_advances_the_guide_and_pauses_it_so_the_queue_runs() {
+        let (dir, ws, profile_id, flow_id) = guide_project("guide-queue");
+        let fake = scripted_in(&dir);
+        let sup = spawn_guide_sup(&dir, &fake);
+        let thread = guide_thread(&ws, &profile_id);
+
+        fake.sessions.hold_turn.store(true, Ordering::SeqCst);
+        fake.sessions.push(ScriptedTurn::Hold {
+            confirm_interrupt: true,
+            initial_delta: None,
+        });
+        sup.send(start_guide(&thread.id, &flow_id, "Plan it"));
+        wait("stage 1 running", || {
+            ws.store.thread(&thread.id).unwrap().status == ThreadStatus::Running
+        });
+        sup.send(ThreadCommand::QueueMessage {
+            thread_id: thread.id.clone(),
+            text: "Also check the docs".into(),
+            auto_send_if_idle: true,
+        });
+        wait("message queued", || {
+            ws.store.thread(&thread.id).unwrap().queued_messages.len() == 1
+        });
+        fake.sessions.hold_turn.store(false, Ordering::SeqCst);
+        wait("queue ran and the guide waits paused", || {
+            let th = ws.store.thread(&thread.id).unwrap();
+            th.active_turn == 2
+                && th.status == ThreadStatus::Idle
+                && th.queued_messages.is_empty()
+                && th.guide.is_some_and(|g| g.status == GuideStatus::Paused)
+        });
+        // The finished stage is done, the next one (the gate) is where Continue picks up.
+        assert_eq!(guide_of(&ws, &thread.id).current, 1);
+        assert_eq!(
+            stage_cards(&ws, &thread.id),
+            vec![(0, GuideStatus::Done), (1, GuideStatus::Paused)]
+        );
+        assert_eq!(
+            fake.sessions.received_turns.lock().unwrap()[1].text,
+            "Also check the docs"
+        );
+
+        // Continue at a gate waits for Approve instead of sending anything.
+        sup.send(guide_cmd(&thread.id, GuideAction::Continue));
+        wait("gate waits", || {
+            settled(&ws, &thread.id, GuideStatus::Waiting)
+        });
+        assert_eq!(fake.sessions.received_turns.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn cancel_ends_the_guide_and_the_conversation_stays_a_normal_chat() {
+        let (dir, ws, profile_id, flow_id) = guide_project("guide-cancel");
+        let fake = scripted_in(&dir);
+        let sup = spawn_guide_sup(&dir, &fake);
+        let thread = guide_thread(&ws, &profile_id);
+        sup.send(start_guide(&thread.id, &flow_id, "go"));
+        wait("waiting at the gate", || {
+            settled(&ws, &thread.id, GuideStatus::Waiting)
+        });
+        sup.send(guide_cmd(&thread.id, GuideAction::Cancel));
+        wait("cancelled", || {
+            settled(&ws, &thread.id, GuideStatus::Cancelled)
+        });
+        assert_eq!(
+            stage_cards(&ws, &thread.id),
+            vec![(0, GuideStatus::Done), (1, GuideStatus::Cancelled)]
+        );
+        sup.send(guide_cmd(&thread.id, GuideAction::Approve));
+        failure_code(&sup, "guide_state");
+        sup.send(ThreadCommand::SendMessage {
+            thread_id: thread.id.clone(),
+            text: "Just chat".into(),
+        });
+        wait("plain chat turn", || {
+            let th = ws.store.thread(&thread.id).unwrap();
+            th.active_turn == 2 && th.status == ThreadStatus::Idle
+        });
+        assert_eq!(guide_of(&ws, &thread.id).status, GuideStatus::Cancelled);
+        // A cancelled guide can be replaced by a new one.
+        sup.send(start_guide(&thread.id, &flow_id, "again"));
+        wait("new guide waits at its gate", || {
+            settled(&ws, &thread.id, GuideStatus::Waiting)
+        });
+        assert_eq!(ws.store.thread(&thread.id).unwrap().active_turn, 3);
+    }
+
+    #[test]
+    fn a_budget_stop_after_a_finished_stage_parks_the_guide_at_the_next_stage() {
+        let (dir, ws, profile_id, flow_id) = guide_project("guide-budget");
+        let fake = scripted_in(&dir);
+        let sup = spawn_guide_sup(&dir, &fake);
+        let mut thread = guide_thread(&ws, &profile_id);
+        thread.budget.max_turns = 1;
+        ws.store.save_thread(&thread).unwrap();
+
+        sup.send(start_guide(&thread.id, &flow_id, "Plan it"));
+        wait("budget stop after the plan", || {
+            let th = ws.store.thread(&thread.id).unwrap();
+            th.status == ThreadStatus::BudgetExceeded
+                && th.guide.is_some_and(|g| g.status == GuideStatus::Paused)
+        });
+        // The finished stage is not run again: the guide waits at the next one.
+        assert_eq!(guide_of(&ws, &thread.id).current, 1);
+        assert_eq!(
+            stage_cards(&ws, &thread.id),
+            vec![(0, GuideStatus::Done), (1, GuideStatus::Paused)]
+        );
+        assert_eq!(fake.sessions.received_turns.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_failed_send_after_approve_pauses_at_the_next_stage_and_continue_runs_it() {
+        let (dir, ws, profile_id, flow_id) = guide_project("guide-approve-send-fail");
+        let fake = scripted_in(&dir);
+        let sup = spawn_guide_sup(&dir, &fake);
+        let thread = guide_thread(&ws, &profile_id);
+        sup.send(start_guide(&thread.id, &flow_id, ""));
+        wait("waiting at the gate", || {
+            settled(&ws, &thread.id, GuideStatus::Waiting)
+        });
+
+        *fake.sessions.send_error.lock().unwrap() = Some("turn_failed");
+        sup.send(guide_cmd(&thread.id, GuideAction::Approve));
+        failure_code(&sup, "turn_failed");
+        wait("paused at the build stage", || {
+            settled(&ws, &thread.id, GuideStatus::Paused)
+        });
+        assert_eq!(guide_of(&ws, &thread.id).current, 2);
+        assert_eq!(
+            stage_cards(&ws, &thread.id),
+            vec![
+                (0, GuideStatus::Done),
+                (1, GuideStatus::Done),
+                (2, GuideStatus::Paused)
+            ]
+        );
+
+        sup.send(guide_cmd(&thread.id, GuideAction::Continue));
+        wait("the guide runs to its end", || {
+            settled(&ws, &thread.id, GuideStatus::Done)
+        });
+        let turns = fake.sessions.received_turns.lock().unwrap();
+        assert!(turns.iter().any(|t| t.text.contains("Stage 3/4: Build")));
+        assert!(turns.last().unwrap().text.contains("Stage 4/4: Review"));
+    }
+
+    #[test]
+    fn a_continued_stage_card_lists_after_the_messages_sent_while_it_was_paused() {
+        let (dir, ws, profile_id, flow_id) = guide_project("guide-card-seq");
+        let fake = scripted_in(&dir);
+        let sup = spawn_guide_sup(&dir, &fake);
+        let thread = guide_thread(&ws, &profile_id);
+        fake.sessions.push(ScriptedTurn::Fail {
+            code: "turn_failed",
+            detail: None,
+            usage: None,
+        });
+        sup.send(start_guide(&thread.id, &flow_id, ""));
+        wait("paused by the failure", || {
+            settled(&ws, &thread.id, GuideStatus::Paused)
+        });
+        sup.send(ThreadCommand::SendMessage {
+            thread_id: thread.id.clone(),
+            text: "chat while paused".into(),
+        });
+        wait("side chat ends", || {
+            let th = ws.store.thread(&thread.id).unwrap();
+            th.active_turn == 2 && th.status == ThreadStatus::Idle
+        });
+        sup.send(guide_cmd(&thread.id, GuideAction::Continue));
+        wait("plan reruns and waits at the gate", || {
+            settled(&ws, &thread.id, GuideStatus::Waiting)
+        });
+
+        let (mut items, _) = ws.store.thread_items_lenient(&thread.id).unwrap();
+        items.sort_by_key(|i| i.seq);
+        let at = |find: &dyn Fn(&ThreadItemKind) -> bool| {
+            items.iter().position(|i| find(&i.kind)).unwrap()
+        };
+        let chat = at(
+            &|k| matches!(k, ThreadItemKind::OperatorMessage { text } if text == "chat while paused"),
+        );
+        let card = at(&|k| matches!(k, ThreadItemKind::GuideStage { index: 0, .. }));
+        assert!(card > chat);
+    }
+
+    #[test]
+    fn a_turn_end_that_cannot_be_saved_does_not_advance_the_guide() {
+        let (dir, ws, profile_id, flow_id) = guide_project("guide-atomic");
+        let fake = scripted_in(&dir);
+        let sup = spawn_guide_sup(&dir, &fake);
+        let thread = guide_thread(&ws, &profile_id);
+        // The turn summary is part of the turn-end save, so refusing it fails that save.
+        rusqlite::Connection::open(project::db_path(&dir.0))
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER no_summary BEFORE INSERT ON docs \
+                 WHEN NEW.kind = 'thread_item' AND NEW.data LIKE '%\"type\":\"turn_summary\"%' \
+                 BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+            )
+            .unwrap();
+
+        sup.send(start_guide(&thread.id, &flow_id, "Plan it"));
+        wait("the turn-end save fails", || {
+            sup.notices()
+                .any(|n| matches!(n, ThreadNotice::Failed { .. }))
+        });
+        // Nothing moved on: the guide is still on its stage and no further turn was sent.
+        let guide = guide_of(&ws, &thread.id);
+        assert_eq!((guide.current, guide.status), (0, GuideStatus::Running));
+        assert_eq!(
+            stage_cards(&ws, &thread.id),
+            vec![(0, GuideStatus::Running)]
+        );
+        assert_eq!(fake.sessions.received_turns.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn without_an_app_database_a_start_is_refused_and_the_other_commands_still_work() {
+        let (dir, ws, profile_id) = setup_project("th-no-app-db", true);
+        let fake = scripted_in(&dir);
+        // The parent of the app database is a file, so it cannot be created.
+        let blocker = dir.0.join("blocker");
+        std::fs::write(&blocker, "").unwrap();
+        let sup = ThreadSupervisor::spawn(
+            &project::db_path(&dir.0),
+            &blocker.join("saio.db"),
+            &dir.0,
+            fake.clone(),
+        )
+        .unwrap();
+        let thread = guide_thread(&ws, &profile_id);
+
+        sup.send(ThreadCommand::SendMessage {
+            thread_id: thread.id.clone(),
+            text: "Hello".into(),
+        });
+        failure_code(&sup, "provider_not_runnable");
+        assert_eq!(fake.sessions.opened.load(Ordering::SeqCst), 0);
+
+        sup.send(ThreadCommand::Archive {
+            thread_id: thread.id.clone(),
+        });
+        wait("archived", || ws.store.thread(&thread.id).unwrap().archived);
     }
 }

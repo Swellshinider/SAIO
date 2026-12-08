@@ -1,5 +1,5 @@
 //! Unified project Settings workspace: a calm top sub-navigation strip hosting Agents,
-//! Workflows, Providers, and Limits and tools so the main sidebar stays uncluttered.
+//! Workflows, and Limits and tools so the main sidebar stays uncluttered.
 
 use gpui_kit::component::{Icon, Sizable, h_flex, v_flex};
 use gpui_kit::*;
@@ -8,17 +8,12 @@ use crate::app::{SaioApp, SettingsTab};
 use crate::theme;
 use crate::ui;
 
-const TABS: [(SettingsTab, &str, gpui_kit::component::IconName); 4] = [
+const TABS: [(SettingsTab, &str, gpui_kit::component::IconName); 3] = [
     (SettingsTab::Agents, "settings.agents", theme::icon::ROBOT),
     (
         SettingsTab::Workflows,
         "settings.workflows",
         theme::icon::WORKFLOW,
-    ),
-    (
-        SettingsTab::Providers,
-        "settings.providers",
-        theme::icon::PROVIDER,
     ),
     (
         SettingsTab::Policies,
@@ -40,7 +35,6 @@ pub fn render(
     let body = match active {
         SettingsTab::Agents => ui::agents::render(app, index, window, cx),
         SettingsTab::Workflows => ui::workflows::render(app, index, window, cx),
-        SettingsTab::Providers => ui::providers::render(app, index, window, cx),
         SettingsTab::Policies => ui::policies::render(app, index, window, cx),
     };
 
@@ -117,7 +111,10 @@ pub fn render(
                         .text_xs()
                         .text_color(s.muted)
                         .truncate()
-                        .child(project_name),
+                        .child(format!(
+                            "{} · {project_name}",
+                            locale.text("nav.project_settings")
+                        )),
                 ),
         )
         .child(div().flex_1().min_h_0().w_full().child(body))

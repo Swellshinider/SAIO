@@ -953,11 +953,12 @@ mod tests {
         let (window, visual_cx) = cx.add_window_view(|window, cx| {
             let app = cx.new(|cx| {
                 SaioApp::new_for_test(
-                    root,
+                    root.clone(),
                     Some(seed.ws),
                     Locale::English,
                     Registry::default(),
                     Arc::new(move |_| fake.clone()),
+                    crate::run::fake::ready_app_db_at(&root),
                     cx,
                 )
             });

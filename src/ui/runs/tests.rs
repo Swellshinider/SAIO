@@ -348,11 +348,12 @@ fn every_status_renders_in_every_language_and_both_themes(cx: &mut TestAppContex
     let (window, visual_cx) = cx.add_window_view(|window, cx| {
         let app = cx.new(|cx| {
             SaioApp::new_for_test(
-                root,
+                root.clone(),
                 Some(s.ws),
                 Locale::English,
                 Registry::default(),
                 fake_factory(&fake),
+                crate::run::fake::ready_app_db_at(&root),
                 cx,
             )
         });
@@ -402,11 +403,12 @@ fn an_empty_project_shows_the_empty_state(cx: &mut TestAppContext) {
     let (window, visual_cx) = cx.add_window_view(|window, cx| {
         let app = cx.new(|cx| {
             SaioApp::new_for_test(
-                root,
+                root.clone(),
                 Some(ws),
                 Locale::English,
                 Registry::default(),
                 fake_factory(&fake),
+                crate::run::fake::ready_app_db_at(&root),
                 cx,
             )
         });
@@ -546,7 +548,8 @@ fn the_log_of_a_step_is_read_from_the_run_folder() {
 fn the_start_form_picks_the_first_task_and_workflow() {
     let fake = Scripted::shared();
     let s = seeded("runs-form", one_agent);
-    let runner = crate::run::Runner::spawn(&crate::project::db_path(&s.dir.0), fake).unwrap();
+    let runner =
+        crate::run::Runner::spawn(&crate::project::db_path(&s.dir.0), &s.app_db, fake).unwrap();
     let mut toasts = Toasts::default();
     let mut state = State::default();
     let mut cx = Ctx {
@@ -690,7 +693,8 @@ fn a_start_is_checked_again_at_the_click_and_refused_clearly() {
     let store = &s.ws.store;
     let fake = Scripted::shared();
     let runner =
-        crate::run::Runner::spawn(&crate::project::db_path(&s.dir.0), fake.clone()).unwrap();
+        crate::run::Runner::spawn(&crate::project::db_path(&s.dir.0), &s.app_db, fake.clone())
+            .unwrap();
     let mut state = State::default();
     let mut toasts = Toasts::default();
     let mut cx = Ctx {
@@ -1600,11 +1604,12 @@ fn switching_runs_prunes_answer_and_extend_inputs(cx: &mut TestAppContext) {
     let (window, visual_cx) = cx.add_window_view(|window, cx| {
         let app = cx.new(|cx| {
             SaioApp::new_for_test(
-                root,
+                root.clone(),
                 Some(s.ws),
                 Locale::English,
                 Registry::default(),
                 fake_factory(&fake),
+                crate::run::fake::ready_app_db_at(&root),
                 cx,
             )
         });

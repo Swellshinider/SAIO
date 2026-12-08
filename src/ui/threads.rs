@@ -25,7 +25,8 @@ use crate::app::{INSPECTOR_RANGE, Mode, ProjectEntry, SaioApp, SettingsTab, Tab}
 use crate::i18n::Locale;
 use crate::model::{Priority, Task, *};
 use crate::providers;
-use crate::run::thread::ThreadCommand;
+use crate::run::guide::guided_stages;
+use crate::run::thread::{GuideAction, ThreadCommand};
 use crate::run::{RunTaskSource, RunThreadTarget, Runner};
 use crate::theme::{self, Tone};
 
@@ -34,6 +35,8 @@ pub enum ComposerMode {
     #[default]
     Chat,
     Workflow,
+    /// A chat that follows a guided workflow's stages.
+    Guided,
 }
 
 pub struct State {
@@ -50,6 +53,8 @@ pub struct State {
     /// `None` creates a new task from `prompt`; `Some(id)` runs an existing task (Workflow mode).
     selected_task: Option<String>,
     selected_flow: Option<String>,
+    /// The guided workflow picked in Guided mode.
+    selected_guide: Option<String>,
     /// Per-thread draft text in the active thread's bottom reply dock.
     reply_drafts: HashMap<String, String>,
     /// Prevents duplicate `StartThread` dispatches while the worker is opening the session.
@@ -72,6 +77,8 @@ pub struct State {
     cached_providers: Option<Vec<Provider>>,
     cached_tasks: Option<Vec<Task>>,
     cached_flows: Option<(Vec<WorkflowDefinition>, usize)>,
+    /// `(id, name)` of the workflows a conversation can follow (`guided_stages` accepts them).
+    cached_guided: Option<Vec<(String, String)>>,
     cached_thread: Option<(Thread, Vec<ThreadItem>, usize)>,
     /// Live `(Run, Vec<Approval>)` snapshots for every `RunCard` item in `cached_thread`.
     pub(crate) cached_runs: HashMap<String, (Run, Vec<Approval>)>,
@@ -111,6 +118,7 @@ impl Default for State {
             location: ExecutionLocation::Worktree,
             selected_task: None,
             selected_flow: None,
+            selected_guide: None,
             reply_drafts: HashMap::new(),
             pending_start: false,
             editing_title: false,
@@ -126,6 +134,7 @@ impl Default for State {
             cached_providers: None,
             cached_tasks: None,
             cached_flows: None,
+            cached_guided: None,
             cached_thread: None,
             cached_runs: HashMap::new(),
             cached_active_run: None,
@@ -146,6 +155,11 @@ impl Default for State {
 }
 
 impl State {
+    /// A provider changed: the next frame reloads them.
+    pub fn providers_changed(&mut self) {
+        self.cached_providers = None;
+    }
+
     pub fn refresh(&mut self) {
         self.stale = true;
         self.cached_agents = None;
@@ -153,6 +167,7 @@ impl State {
         self.cached_providers = None;
         self.cached_tasks = None;
         self.cached_flows = None;
+        self.cached_guided = None;
         self.cached_thread = None;
         self.cached_runs.clear();
         self.cached_active_run = None;
@@ -600,6 +615,7 @@ pub(crate) fn ensure_data(app: &mut SaioApp, index: usize) {
     let needs_providers = state.cached_providers.is_none();
     let needs_tasks = state.cached_tasks.is_none();
     let needs_flows = state.cached_flows.is_none();
+    let needs_guided = state.cached_guided.is_none();
     let selected = state.selected.clone();
     let needs_thread = selected.is_some() && (state.stale || state.cached_thread.is_none());
 
@@ -608,23 +624,34 @@ pub(crate) fn ensure_data(app: &mut SaioApp, index: usize) {
         && !needs_providers
         && !needs_tasks
         && !needs_flows
+        && !needs_guided
         && !needs_thread
     {
         return;
     }
 
+    let providers = needs_providers.then(|| app.providers().unwrap_or_default());
     let fetched = {
         let Mode::Project(ws) = &app.projects[index].mode else {
             return;
         };
         let agents = needs_agents.then(|| ws.store.agents().unwrap_or_default());
         let policy = needs_policy.then(|| ws.store.tool_policy().unwrap_or_default());
-        let providers = needs_providers.then(|| ws.store.providers().unwrap_or_default());
         let tasks = needs_tasks.then(|| ws.store.tasks().unwrap_or_default());
         let flows = needs_flows.then(|| {
             runs::startable_flows(&ws.store)
                 .map(|(ok, hidden)| (ok, hidden.len()))
                 .unwrap_or_default()
+        });
+        let guided = needs_guided.then(|| {
+            let agents = ws.store.agents().unwrap_or_default();
+            ws.store
+                .flows()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|f| guided_stages(f, &agents).is_ok())
+                .map(|f| (f.id, f.name))
+                .collect::<Vec<_>>()
         });
         let thread = if needs_thread {
             selected.as_deref().and_then(|id| {
@@ -651,7 +678,7 @@ pub(crate) fn ensure_data(app: &mut SaioApp, index: usize) {
         } else {
             None
         };
-        (agents, policy, providers, tasks, flows, thread)
+        (agents, policy, providers, tasks, flows, thread, guided)
     };
 
     let state = &mut app.projects[index].screens.threads;
@@ -669,6 +696,9 @@ pub(crate) fn ensure_data(app: &mut SaioApp, index: usize) {
     }
     if let Some(flows) = fetched.4 {
         state.cached_flows = Some(flows);
+    }
+    if let Some(guided) = fetched.6 {
+        state.cached_guided = Some(guided);
     }
     if needs_thread {
         if let Some((thread, items, skipped, runs_map, active_run)) = fetched.5 {
@@ -707,6 +737,7 @@ fn ensure_prompt_input(
     let placeholder_key = match app.projects[index].screens.threads.composer_mode {
         ComposerMode::Chat => "threads.composer.placeholder",
         ComposerMode::Workflow => "threads.workflow.placeholder",
+        ComposerMode::Guided => "threads.guide.placeholder",
     };
     let placeholder = app.locale.text(placeholder_key).to_owned();
     let initial = app.projects[index].screens.threads.prompt.clone();
@@ -865,22 +896,8 @@ fn profile_block_reason(
     providers_list: &[Provider],
     locale: Locale,
 ) -> Option<String> {
-    let provider = providers_list
-        .iter()
-        .find(|p| p.id == profile.model_policy.provider);
-    let Some(p) = provider else {
-        return Some(locale.text("error.provider_not_runnable").to_owned());
-    };
-    if p.kind != ProviderKind::NativeClient || providers::command(&p.id).is_none() {
-        return Some(locale.text("error.provider_not_runnable").to_owned());
-    }
-    if !p.enabled {
-        return Some(locale.text("error.provider_disabled").to_owned());
-    }
-    if p.status != ProviderStatus::Available {
-        return Some(locale.text("error.provider_not_checked").to_owned());
-    }
-    None
+    providers::not_ready(providers_list, &profile.model_policy.provider)
+        .map(|code| locale.text(&format!("error.{code}")).to_owned())
 }
 
 /// Dispatches a new thread creation + first turn to the project's `ThreadSupervisor`.
@@ -902,12 +919,27 @@ pub(crate) fn send_new_thread(
     ensure_data(app, index);
 
     let prompt = app.projects[index].screens.threads.prompt.trim().to_owned();
-    if prompt.is_empty() {
+    let guided = app.projects[index].screens.threads.composer_mode == ComposerMode::Guided;
+    if prompt.is_empty() && !guided {
         app.toasts
             .push(app.locale.text("error.empty_message"), Tone::Warning);
         cx.notify();
         return false;
     }
+    let guide_flow = if guided {
+        let state = &app.projects[index].screens.threads;
+        let options = state.cached_guided.clone().unwrap_or_default();
+        let picked = options.get(runs::pick(&state.selected_guide, &options));
+        let Some((flow_id, _)) = picked else {
+            app.toasts
+                .push(app.locale.text("threads.guide.no_flows"), Tone::Warning);
+            cx.notify();
+            return false;
+        };
+        Some(flow_id.clone())
+    } else {
+        None
+    };
 
     let Some(profile) = resolved_profile(&app.projects[index].screens.threads) else {
         app.toasts
@@ -960,16 +992,24 @@ pub(crate) fn send_new_thread(
         });
 
     if let Some(supervisor) = &app.projects[index].threads {
-        supervisor.send(ThreadCommand::StartThread {
-            input: ThreadCreate {
-                profile_id: profile.id,
-                title: None,
-                model_override,
-                permission_mode: Some(permission_mode),
-                location,
-                task_id,
+        let input = ThreadCreate {
+            profile_id: profile.id,
+            title: None,
+            model_override,
+            permission_mode: Some(permission_mode),
+            location,
+            task_id,
+        };
+        supervisor.send(match guide_flow {
+            Some(flow_id) => ThreadCommand::StartGuided {
+                input,
+                flow_id,
+                text: prompt,
             },
-            text: prompt,
+            None => ThreadCommand::StartThread {
+                input,
+                text: prompt,
+            },
         });
     }
 
@@ -1035,6 +1075,60 @@ pub(crate) fn send_reply(
     app.schedule_poll_if_needed(cx);
     cx.notify();
     true
+}
+
+/// Starts following a guided workflow in the open conversation; the draft is an optional message.
+fn start_guide_in_thread(
+    app: &mut SaioApp,
+    root: &Path,
+    flow_id: &str,
+    window: Option<&mut Window>,
+    cx: &mut Context<SaioApp>,
+) {
+    let Some(index) = app.entry_index(root) else {
+        return;
+    };
+    let Some(thread_id) = app.projects[index].screens.threads.selected.clone() else {
+        return;
+    };
+    let text = app.projects[index]
+        .screens
+        .threads
+        .current_reply_draft()
+        .trim()
+        .to_owned();
+    let Some(supervisor) = &app.projects[index].threads else {
+        app.toasts
+            .push(app.locale.text("threads.unavailable"), Tone::Danger);
+        cx.notify();
+        return;
+    };
+    supervisor.send(ThreadCommand::Guide {
+        thread_id: thread_id.clone(),
+        action: GuideAction::Start {
+            flow_id: flow_id.to_owned(),
+            text,
+        },
+    });
+    app.projects[index]
+        .screens
+        .threads
+        .reply_drafts
+        .remove(&thread_id);
+    if let (Some(window), Some(input)) = (
+        window,
+        app.projects[index]
+            .screens
+            .threads
+            .reply_input
+            .as_ref()
+            .map(|(e, _)| e.clone()),
+    ) {
+        input.update(cx, |state, cx| state.set_value("", window, cx));
+    }
+    app.projects[index].screens.threads.problem = None;
+    app.schedule_poll_if_needed(cx);
+    cx.notify();
 }
 
 /// Queues a follow-up message on the currently selected thread.
@@ -1535,6 +1629,11 @@ fn render_new_thread_launcher(
                     "threads.mode.workflow",
                     theme::icon::WORKFLOW,
                 ),
+                (
+                    ComposerMode::Guided,
+                    "threads.mode.guided",
+                    theme::icon::CHECK_CIRCLE,
+                ),
             ]
             .into_iter()
             .map(|(m, key, icon)| {
@@ -1584,12 +1683,14 @@ fn render_new_thread_launcher(
         );
 
     let composer_card = match mode {
-        ComposerMode::Chat => render_chat_launcher_composer(app, index, cx),
+        ComposerMode::Chat | ComposerMode::Guided => {
+            render_chat_launcher_composer(app, index, mode == ComposerMode::Guided, cx)
+        }
         ComposerMode::Workflow => render_workflow_launcher_composer(app, index, cx),
     };
 
-    let local_warning =
-        (mode == ComposerMode::Chat).then(|| match app.projects[index].screens.threads.location {
+    let local_warning = (mode != ComposerMode::Workflow).then(|| {
+        match app.projects[index].screens.threads.location {
             ExecutionLocation::Local => theme::notice(
                 Tone::Warning,
                 locale.text("threads.location.local_warning").to_owned(),
@@ -1600,7 +1701,8 @@ fn render_new_thread_launcher(
                 locale.text("threads.location.worktree_note").to_owned(),
                 cx,
             ),
-        });
+        }
+    });
 
     let recent_threads = app.projects[index].sidebar_threads.clone();
     let recent_runs = app.projects[index].sidebar_runs.clone();
@@ -1768,7 +1870,7 @@ fn render_new_thread_launcher(
                             let locale = app.locale;
                             if let Some(i) = app.entry_index(&r_pick) {
                                 if app.projects[i].screens.threads.composer_mode
-                                    == ComposerMode::Chat
+                                    != ComposerMode::Workflow
                                 {
                                     app.projects[i]
                                         .screens
@@ -1906,6 +2008,7 @@ fn render_new_thread_launcher(
 fn render_chat_launcher_composer(
     app: &mut SaioApp,
     index: usize,
+    guided: bool,
     cx: &mut Context<SaioApp>,
 ) -> AnyElement {
     let s = theme::surfaces(cx);
@@ -1946,6 +2049,20 @@ fn render_chat_launcher_composer(
     let prompt_ready = !app.projects[index].screens.threads.prompt.trim().is_empty();
     let pending_start = app.projects[index].screens.threads.pending_start;
     let has_supervisor = app.projects[index].threads.is_some();
+    let guide_options = app.projects[index]
+        .screens
+        .threads
+        .cached_guided
+        .clone()
+        .unwrap_or_default();
+    let guide_idx = runs::pick(
+        &app.projects[index].screens.threads.selected_guide,
+        &guide_options,
+    );
+    let picked_guide = guide_options.get(guide_idx).cloned();
+    if let Some((id, _)) = &picked_guide {
+        app.projects[index].screens.threads.selected_guide = Some(id.clone());
+    }
 
     let blocked_tip: Option<String> = if !has_supervisor {
         Some(locale.text("threads.unavailable").to_owned())
@@ -1954,7 +2071,9 @@ fn render_chat_launcher_composer(
     } else if let Some(ref p) = picked {
         if let Some(why) = profile_block_reason(p, &providers_list, locale) {
             Some(why)
-        } else if !prompt_ready {
+        } else if guided && picked_guide.is_none() {
+            Some(locale.text("threads.guide.no_flows").to_owned())
+        } else if !prompt_ready && !guided {
             Some(locale.text("error.empty_message").to_owned())
         } else {
             None
@@ -2149,6 +2268,53 @@ fn render_chat_launcher_composer(
             menu
         });
 
+    // Guided mode: which workflow the conversation follows.
+    let guide_selector = guided.then(|| {
+        let app_for_guide = cx.entity().clone();
+        let root_for_guide = root.clone();
+        let current = picked_guide.as_ref().map(|(id, _)| id.clone());
+        let label = picked_guide.as_ref().map_or_else(
+            || locale.text("threads.guide.pick").to_owned(),
+            |(_, n)| n.clone(),
+        );
+        let options = guide_options.clone();
+        Button::new("thread-composer-guide")
+            .debug_selector(|| "thread-composer-guide".into())
+            .ghost()
+            .xsmall()
+            .icon(theme::icon::WORKFLOW)
+            .label(label)
+            .dropdown_caret(true)
+            .dropdown_menu(move |mut menu, _, _| {
+                for (id, name) in &options {
+                    let h = app_for_guide.clone();
+                    let r = root_for_guide.clone();
+                    let pick = id.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(name.clone())
+                            .checked(current.as_deref() == Some(id.as_str()))
+                            .on_click(move |_, _, cx| {
+                                h.update(cx, |app, cx| {
+                                    if let Some(i) = app.entry_index(&r) {
+                                        app.projects[i].screens.threads.selected_guide =
+                                            Some(pick.clone());
+                                        cx.notify();
+                                    }
+                                });
+                            }),
+                    );
+                }
+                menu
+            })
+    });
+    let guide_empty_hint = (guided && guide_options.is_empty()).then(|| {
+        theme::notice(
+            Tone::Info,
+            locale.text("threads.guide.no_flows").to_owned(),
+            cx,
+        )
+    });
+
     let root_send = root.clone();
     let mut send_button = Button::new("thread-composer-send")
         .primary()
@@ -2312,11 +2478,13 @@ fn render_chat_launcher_composer(
                                 .child(agent_selector)
                                 .child(model_selector)
                                 .child(perm_selector)
-                                .child(loc_selector),
+                                .child(loc_selector)
+                                .children(guide_selector),
                         )
                         .child(send_button),
                 ),
         )
+        .when_some(guide_empty_hint, |col, hint| col.child(hint))
         .when_some(shell_disabled_hint, |col, hint| col.child(hint))
         .into_any_element()
 }
@@ -3580,7 +3748,181 @@ fn render_thread_item(
             changes::render_job(app, index, thread, item, "stream", cx)
         }
         ThreadItemKind::RunCard { run_id } => run_card::render(app, index, &item.id, run_id, cx),
+        ThreadItemKind::GuideStage {
+            index: stage,
+            total,
+            title,
+            status,
+            ..
+        } => render_guide_stage(app, index, thread, item, *stage, *total, title, *status, cx),
     }
+}
+
+pub(crate) fn guide_is_active(status: GuideStatus) -> bool {
+    matches!(
+        status,
+        GuideStatus::Running | GuideStatus::Waiting | GuideStatus::Paused
+    )
+}
+
+/// A stage card. Approve (Waiting) and Continue (Paused) show only on the guide's current card,
+/// each with Cancel.
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+fn render_guide_stage(
+    app: &SaioApp,
+    index: usize,
+    thread: &Thread,
+    item: &ThreadItem,
+    stage: usize,
+    total: usize,
+    title: &str,
+    status: GuideStatus,
+    cx: &mut Context<SaioApp>,
+) -> AnyElement {
+    let s = theme::surfaces(cx);
+    let locale = app.locale;
+    let tone = match status {
+        GuideStatus::Running => Tone::Info,
+        GuideStatus::Waiting | GuideStatus::Paused => Tone::Warning,
+        GuideStatus::Done => Tone::Success,
+        GuideStatus::Cancelled => Tone::Neutral,
+    };
+    let tc = theme::tone_colors(tone, cx);
+    let key = match status {
+        GuideStatus::Running => "running",
+        GuideStatus::Waiting => "waiting",
+        GuideStatus::Paused => "paused",
+        GuideStatus::Done => "done",
+        GuideStatus::Cancelled => "cancelled",
+    };
+    let heading = locale.format(
+        "threads.guide.stage",
+        &[
+            ("index", (stage + 1).to_string().as_str()),
+            ("total", total.to_string().as_str()),
+            ("title", title),
+        ],
+    );
+    let current = thread
+        .guide
+        .as_ref()
+        .is_some_and(|g| g.item_id.as_deref() == Some(item.id.as_str()));
+    let hint = match status {
+        GuideStatus::Waiting if current => Some("threads.guide.waiting_hint"),
+        GuideStatus::Paused if current => Some("threads.guide.paused_hint"),
+        _ => None,
+    };
+    let actions = current && matches!(status, GuideStatus::Waiting | GuideStatus::Paused);
+    let busy = thread.status.is_active();
+    let send = |action: GuideAction| {
+        let root = app.projects[index].root.clone();
+        let thread_id = thread.id.clone();
+        cx.listener(move |app, _, _, cx| {
+            if let Some(i) = app.entry_index(&root)
+                && let Some(sup) = &app.projects[i].threads
+            {
+                sup.send(ThreadCommand::Guide {
+                    thread_id: thread_id.clone(),
+                    action: action.clone(),
+                });
+                app.schedule_poll_if_needed(cx);
+                cx.notify();
+            }
+        })
+    };
+    let mut cancel = Button::new(SharedString::from(format!("guide-cancel-{}", item.id)))
+        .debug_selector(|| "guide-cancel".into())
+        .secondary()
+        .small()
+        .label(locale.text("threads.guide.cancel").to_owned())
+        .disabled(busy)
+        .on_click(send(GuideAction::Cancel));
+    let (go_id, go_label, go_action) = if status == GuideStatus::Waiting {
+        (
+            "guide-approve",
+            "threads.guide.approve",
+            GuideAction::Approve,
+        )
+    } else {
+        (
+            "guide-continue",
+            "threads.guide.continue",
+            GuideAction::Continue,
+        )
+    };
+    let mut go = Button::new(SharedString::from(format!("{go_id}-{}", item.id)))
+        .debug_selector(move || go_id.into())
+        .primary()
+        .small()
+        .label(locale.text(go_label).to_owned())
+        .disabled(busy)
+        .on_click(send(go_action));
+    if busy {
+        let tip = locale.text("threads.guide.busy").to_owned();
+        go = go.tooltip(tip.clone());
+        cancel = cancel.tooltip(tip);
+    }
+
+    v_flex()
+        .w_full()
+        .p(px(12.0))
+        .gap(px(8.0))
+        .rounded(px(theme::CARD_RADIUS))
+        .bg(s.surface)
+        .border_1()
+        .border_color(tc.border)
+        .child(
+            h_flex()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .child(
+                    h_flex()
+                        .min_w_0()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(theme::status_dot(tone, cx))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(s.text)
+                                .child(heading),
+                        ),
+                )
+                .child(theme::tone_chip(
+                    tone,
+                    locale
+                        .text(&format!("threads.guide.status.{key}"))
+                        .to_owned(),
+                    cx,
+                )),
+        )
+        .when_some(hint, |col, key| {
+            col.child(
+                div()
+                    .text_xs()
+                    .text_color(s.secondary)
+                    .child(locale.text(key).to_owned()),
+            )
+        })
+        .when(actions, |col| {
+            col.child(
+                h_flex()
+                    .w_full()
+                    .pt(px(6.0))
+                    .border_t_1()
+                    .border_color(s.border)
+                    .justify_end()
+                    .gap(px(8.0))
+                    .child(cancel)
+                    .child(go),
+            )
+        })
+        .into_any_element()
 }
 
 fn approval_reason_text(locale: Locale, code: &str) -> String {
@@ -3880,6 +4222,71 @@ fn render_reply_workflow_selector(
         .into_any_element()
 }
 
+/// The reply dock's "Follow workflow" menu. Hidden while a guide is active.
+#[inline(never)]
+fn render_reply_guide_selector(
+    app: &SaioApp,
+    index: usize,
+    thread: &Thread,
+    cx: &mut Context<SaioApp>,
+) -> Option<AnyElement> {
+    if thread
+        .guide
+        .as_ref()
+        .is_some_and(|g| guide_is_active(g.status))
+    {
+        return None;
+    }
+    let locale = app.locale;
+    let flows = app.projects[index]
+        .screens
+        .threads
+        .cached_guided
+        .clone()
+        .unwrap_or_default();
+    let tip = if thread.status.is_active() {
+        Some(locale.text("threads.guide.busy").to_owned())
+    } else if flows.is_empty() {
+        Some(locale.text("threads.guide.no_flows").to_owned())
+    } else if app.projects[index].threads.is_none() {
+        Some(locale.text("threads.unavailable").to_owned())
+    } else {
+        None
+    };
+    let app_for_guide = cx.entity().clone();
+    let root = app.projects[index].root.clone();
+    let mut button = Button::new("thread-reply-guide")
+        .debug_selector(|| "thread-reply-guide".into())
+        .ghost()
+        .xsmall()
+        .icon(theme::icon::CHECK_CIRCLE)
+        .label(locale.text("threads.guide.follow").to_owned())
+        .dropdown_caret(true)
+        .disabled(tip.is_some());
+    if let Some(tip) = tip {
+        button = button.tooltip(tip);
+    }
+    Some(
+        button
+            .dropdown_menu(move |mut menu, _, _| {
+                for (flow_id, name) in &flows {
+                    let h = app_for_guide.clone();
+                    let r = root.clone();
+                    let id = flow_id.clone();
+                    menu = menu.item(PopupMenuItem::new(name.clone()).on_click(
+                        move |_, window, cx| {
+                            h.update(cx, |app, cx| {
+                                start_guide_in_thread(app, &r, &id, Some(window), cx);
+                            });
+                        },
+                    ));
+                }
+                menu
+            })
+            .into_any_element(),
+    )
+}
+
 #[inline(never)]
 fn render_reply_action_buttons(
     app: &SaioApp,
@@ -3996,6 +4403,7 @@ fn render_reply_composer_card(
         .map(|(e, _)| e.clone());
     let perm_selector = render_reply_perm_selector(app, index, thread, cx);
     let workflow_selector = render_reply_workflow_selector(app, index, thread, cx);
+    let guide_selector = render_reply_guide_selector(app, index, thread, cx);
     let action_btn = render_reply_action_buttons(app, index, thread, cx);
 
     theme::composer_card(cx)
@@ -4030,7 +4438,8 @@ fn render_reply_composer_card(
                         .items_center()
                         .gap(px(4.0))
                         .child(perm_selector)
-                        .child(workflow_selector),
+                        .child(workflow_selector)
+                        .children(guide_selector),
                 )
                 .child(action_btn),
         )
@@ -5101,5 +5510,157 @@ mod tests {
         state.reconcile_queue_edit();
         assert_eq!(state.editing_queue, None);
         assert!(state.queue_edit_draft.is_empty());
+    }
+
+    #[gpui_kit::test]
+    fn guided_launcher_picker_and_stage_cards_render_with_their_buttons(cx: &mut TestAppContext) {
+        use crate::project::{Registry, ThemePreference};
+        use crate::run::fake::{Scripted, one_agent, seeded};
+        use std::sync::Arc;
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(ThemePreference::Dark, cx);
+            crate::app::bind_keys(cx);
+        });
+        let seed = seeded("guide-ui", one_agent);
+        let thread = seed
+            .ws
+            .store
+            .create_thread(ThreadCreate {
+                profile_id: seed.profile.clone(),
+                title: Some("Guided".into()),
+                model_override: None,
+                permission_mode: None,
+                location: ExecutionLocation::Local,
+                task_id: None,
+            })
+            .unwrap();
+        let root = seed.dir.0.clone();
+        let flow_id = seed.flow.clone();
+        let fake = Scripted::shared();
+        let (window, visual_cx) = cx.add_window_view(|window, cx| {
+            let app = cx.new(|cx| {
+                SaioApp::new_for_test(
+                    root.clone(),
+                    Some(seed.ws),
+                    Locale::English,
+                    Registry::default(),
+                    Arc::new(move |_| fake.clone()),
+                    crate::run::fake::ready_app_db_at(&root),
+                    cx,
+                )
+            });
+            window.focus(&app.read(cx).focus_handle(), cx);
+            gpui_kit::component::Root::new(app, window, cx)
+        });
+        let app = window.read_with(visual_cx, |root, _| {
+            root.view().clone().downcast::<SaioApp>().unwrap()
+        });
+        let draw = |vcx: &mut VisualTestContext| {
+            vcx.run_until_parked();
+            vcx.update(|window, cx| window.draw(cx).clear(cx));
+        };
+
+        // The launcher's Guided mode shows the workflow picker for the guided-eligible flows.
+        visual_cx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                let state = &mut app.projects[0].screens.threads;
+                state.open_new();
+                state.composer_mode = ComposerMode::Guided;
+                cx.notify();
+            })
+        });
+        draw(visual_cx);
+        assert!(visual_cx.debug_bounds("thread-composer-guide").is_some());
+        app.read_with(visual_cx, |app, _| {
+            let guided = app.projects[0].screens.threads.cached_guided.clone();
+            assert_eq!(guided.unwrap(), vec![(flow_id.clone(), "Flow".to_owned())]);
+        });
+        visual_cx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                app.projects[0].screens.threads.composer_mode = ComposerMode::Chat;
+                cx.notify();
+            })
+        });
+        draw(visual_cx);
+        assert!(visual_cx.debug_bounds("thread-composer-guide").is_none());
+
+        // A stage card shows the buttons its state allows, on the current card only.
+        let guide = |status| ThreadGuide {
+            flow_id: flow_id.clone(),
+            flow_name: "Flow".into(),
+            stages: vec![GuideStage {
+                node_id: "a".into(),
+                title: "A".into(),
+                gate: true,
+                prompt: String::new(),
+            }],
+            current: 0,
+            status,
+            stage_turn: None,
+            item_id: Some("ti-guide".into()),
+        };
+        let card = |thread: &Thread, id: &str, status| ThreadItem {
+            id: id.into(),
+            thread_id: thread.id.clone(),
+            turn: 1,
+            seq: 1,
+            created_at: thread.created_at.clone(),
+            kind: ThreadItemKind::GuideStage {
+                index: 0,
+                total: 1,
+                title: "A".into(),
+                gate: true,
+                status,
+            },
+        };
+        let show = |vcx: &mut VisualTestContext, status, id: &str| {
+            let mut shown = thread.clone();
+            shown.guide = Some(guide(status));
+            let item = card(&shown, id, status);
+            vcx.update(|_, cx| {
+                app.update(cx, |app, cx| {
+                    app.projects[0]
+                        .screens
+                        .threads
+                        .set_thread_for_test(shown, vec![item]);
+                    cx.notify();
+                })
+            });
+            draw(vcx);
+        };
+        let has =
+            |vcx: &mut VisualTestContext, name: &'static str| vcx.debug_bounds(name).is_some();
+        for locale in Locale::ALL {
+            visual_cx.update(|_, cx| {
+                app.update(cx, |app, _| app.locale = locale);
+            });
+            show(visual_cx, GuideStatus::Waiting, "ti-guide");
+            assert!(has(visual_cx, "guide-approve"));
+            assert!(has(visual_cx, "guide-cancel"));
+            assert!(!has(visual_cx, "guide-continue"));
+            assert!(
+                !has(visual_cx, "thread-reply-guide"),
+                "hidden while a guide is active"
+            );
+            show(visual_cx, GuideStatus::Paused, "ti-guide");
+            assert!(has(visual_cx, "guide-continue"));
+            assert!(has(visual_cx, "guide-cancel"));
+            assert!(!has(visual_cx, "guide-approve"));
+            show(visual_cx, GuideStatus::Running, "ti-guide");
+            assert!(!has(visual_cx, "guide-approve") && !has(visual_cx, "guide-continue"));
+            show(visual_cx, GuideStatus::Waiting, "ti-old");
+            assert!(
+                !has(visual_cx, "guide-approve"),
+                "only the current card acts"
+            );
+            show(visual_cx, GuideStatus::Done, "ti-guide");
+            assert!(!has(visual_cx, "guide-approve") && !has(visual_cx, "guide-cancel"));
+            assert!(
+                has(visual_cx, "thread-reply-guide"),
+                "a finished guide can be followed again"
+            );
+        }
     }
 }

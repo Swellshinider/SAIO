@@ -38,10 +38,11 @@ just that folder. Open more folders with **Add project** in the sidebar. A folde
 `.saio/` starts at setup. To install the binary, run `cargo install --path .`.
 
 Set `SAIO_LOCALE` (`en`, `pt-BR` or `es`) to choose the starting language. The language
-menu in the title bar overrides it. `SAIO_CONFIG_DIR` moves the per-user state, which is the
-recent projects, the open project list and selection, the language, the theme preference and
-the sidebar layout, away from the platform config
-directory. Use it to try SAIO without touching your own list.
+setting in App Settings overrides it. `SAIO_CONFIG_DIR` moves the per-user state, which is the
+recent projects, the open project list and selection, the language, the theme preference, the
+sidebar layout and the app database `saio.db` (the enabled providers and their client check),
+away from the platform config directory. Use it to try SAIO without touching your own list or
+your own provider settings.
 
 ## Try a run by hand
 
@@ -53,12 +54,26 @@ you signed in with, so it uses your subscription. Use a scratch repository:
    commit, and the project folder must be its top level). Set `SAIO_CONFIG_DIR` to a scratch
    folder so SAIO leaves your recent projects list alone, then `cargo run -- <scratch repo>`
    and create the project.
-2. Under Settings, Providers, enable the client's provider. Switching it on runs the Test
+2. Open App Settings from **Settings** (sidebar footer or rail), go to Providers and enable the
+   client's provider. It applies to every project. Switching it on runs the Test
    at once (press Test to repeat it). A run is refused with `provider_disabled` while the
    provider is off and with `provider_not_checked` until the client was found.
-3. Under Settings, Agents, make a profile that uses it (for example a worker that may read
-   and write), and under Workflows a workflow with that agent. Add a task.
-4. Open Runs (or Run in the task editor), pick the task and the workflow and start.
+3. Under Project settings (the `⋯` menu on the project row, or the command palette), Agents,
+   make a profile that uses it (for example a worker that may read and write), and under
+   Workflows a workflow with that agent. Add a task.
+4. Open Runs (from the project's `⋯` menu, the rail or the command palette, or Run in the task
+   editor), pick the task and the workflow and start.
+
+To try a guided conversation, in a project made with the default agents and workflows (which
+include "Guided: plan, approve, build, review") and after step 2, choose **New conversation**
+and pick **Guided** in the Chat / Workflow / Guided switch. Choose the agent profile as for
+Chat, choose a workflow (any chain of Agent and approval steps that starts with an agent
+qualifies) and send, with or without a first message. In a conversation that is already open,
+use **Follow workflow** in the reply dock instead. The plan stage runs and the guide waits at
+"Approve plan": press **Approve** on its card to run the build and review stages, or **Cancel**
+to go back to a normal chat. Each stage runs as a turn of that conversation, so it calls the
+client and uses your subscription like any other turn. The seeded agents use Claude Code, so
+enable that provider first.
 
 The default tool policy is strict on purpose (network off, paths such as `/etc/**`,
 `~/.ssh/**` and `**/.env` and commands such as `sudo *` denied). SAIO refuses to start a run
@@ -152,6 +167,11 @@ key is missing or differs. Errors are machine-readable codes translated as
 form fields.
 
 ## Testing SAIO
+
+Claude Code can report `subtype: "success"` with `is_error: true`. SAIO treats that as a
+failed turn and pauses an active guide. Its error detail uses `errors`, or the `result` text
+when there are no errors, with the usual sanitizing, redaction and length limit. The subtype
+`success` is never used as an error label; without detail, the translated generic error is shown.
 
 Tests use temporary project folders and need no provider credentials or paid calls. The
 UI is exercised headless: tests run screens in every language and both themes without a

@@ -1,11 +1,11 @@
 <h1 align="center">Super AI Orchestrator (SAIO)</h1>
 
 O SAIO é uma ferramenta local de fluxos de trabalho com IA para desenvolvedores
-que trabalham por conta própria. Abra vários projetos em uma janela nativa, gerencie
-suas tarefas e configure agentes, fluxos de trabalho, provedores e limites. Execute
-um fluxo de trabalho em uma tarefa com o cliente do Claude Code ou do Codex que você
-já usa. Cada agente trabalha em seu próprio worktree do Git, e uma execução termina
-em uma branch local.
+que trabalham por conta própria. Abra pastas de projeto em uma janela nativa, converse
+com um agente, gerencie suas tarefas e configure agentes, fluxos de trabalho e limites.
+Execute um fluxo de trabalho em uma tarefa, ou conduza uma conversa por um fluxo, com o
+cliente do Claude Code ou do Codex que você já usa. Cada agente de uma execução trabalha
+em seu próprio worktree do Git, e uma execução termina em uma branch local.
 
 <p align="center">
   <a href="README.md">English</a> | <b>Português (Brasil)</b> | <a href="README.es.md">Español</a>
@@ -35,9 +35,10 @@ Consulte o [guia de desenvolvimento local](docs/development.md) para executá-lo
 ### Desinstalação
 
 Execute `cargo uninstall saio`. Os dados de um projeto ficam na pasta `.saio/` dele. Exclua essa
-pasta para removê-los. O SAIO também mantém um pequeno arquivo por usuário com seus projetos
-recentes, o idioma, o tema e o layout da barra lateral, além da lista de projetos abertos e da
-seleção.
+pasta para removê-los. O SAIO também mantém pequenos arquivos por usuário com seus projetos
+recentes, o idioma, o tema e o layout da barra lateral, a lista de projetos abertos e a seleção,
+além do banco de dados do app `saio.db` com seus provedores habilitados, no diretório de
+configuração da plataforma (ou em `SAIO_CONFIG_DIR`).
 
 ## Uso
 
@@ -47,24 +48,37 @@ seletor nativo e abri-las na mesma janela, ou pressione `Ctrl+K` (`Cmd+K` no mac
 Paleta de Comandos para navegação rápida, troca de projetos e ações. Para um projeto novo, a
 configuração inicial pode copiar opções selecionadas de um projeto que você abriu antes.
 
-Cada projeto tem sua própria visualização de Threads e Chat (um compositor unificado **Nova thread**
-para conversar com um perfil de agente — opcionalmente pré-preenchido e editável a partir de uma
-tarefa existente, com mensagens de continuação na fila enquanto um turno está em execução — ou
-iniciar uma execução de fluxo a partir de um prompt, do compositor da thread ou de uma tarefa,
-incorporando um cartão de execução ao vivo sincronizado com Execuções para status,
-aprovações e perguntas de agentes), quadro de Tarefas, stream de Execuções com um Inspetor
-recolhível à direita e Configurações unificadas, enquanto **Caixa de entrada** na barra lateral
-reúne aprovações pendentes, perguntas de agentes e threads e execuções recentes de todos os espaços
-de trabalho abertos. Em Execuções, você pode acompanhar o stream do agente, etapas, logs, custo e
-aprovações, responder a perguntas, cancelar, retomar, tentar de novo ou ignorar. As execuções e
-threads continuam quando você troca de projeto. Se outra janela estiver usando um projeto, ele
-aparece bloqueado e você pode tentar novamente ou removê-lo da lista. Fechar um projeto ou uma
-janela com uma execução ou turno de conversa ativo pede confirmação. Os dados de cada projeto ficam
-em `<project>/.saio/`, que o Git ignora.
+A barra lateral prioriza o chat. Cada projeto lista suas conversas, e um menu `⋯` na linha do
+projeto (ou a Paleta de Comandos) abre o quadro de Tarefas, o stream de Execuções com um Inspetor
+recolhível à direita e as configurações do projeto (Agentes, Fluxos de trabalho e Limites e
+ferramentas). Um compositor unificado **Nova conversa** conversa com um perfil de agente —
+opcionalmente pré-preenchido e editável a partir de uma tarefa existente, com mensagens de
+continuação na fila enquanto um turno está em execução — ou inicia uma execução de fluxo a partir
+de um prompt, do compositor da conversa ou de uma tarefa, incorporando um cartão de execução ao
+vivo sincronizado com Execuções para status, aprovações e perguntas de agentes. O turno seguinte
+a uma execução enxerga um resumo limitado e redigido dos resultados dela. A **Caixa de entrada**
+reúne aprovações pendentes, perguntas de agentes e conversas e execuções recentes de todos os
+espaços de trabalho abertos. Em Execuções, você pode acompanhar o stream do agente, etapas, logs,
+custo e aprovações, responder a perguntas, cancelar, retomar, tentar de novo ou ignorar.
 
-Em Threads e Chat, a aba **Alterações** do Inspetor mostra os arquivos alterados e seus diffs.
-Threads Worktree oferecem commit, merge na branch base registrada, descarte com confirmação e
-push e abertura de pull request como duas ações aprovadas separadamente; threads Local apenas
+Uma conversa também pode seguir um fluxo guiado, como o padrão "Guiado: planejar, aprovar,
+construir, revisar". Suas etapas são apenas etapas de agente e de aprovação em uma única cadeia. O
+mesmo agente do chat executa cada etapa como um turno e a mostra como um cartão de etapa, você
+aprova nos pontos de controle e pode pausar ou cancelar e voltar a uma conversa normal. Nenhuma
+tarefa, execução ou branch extra é criada.
+
+**Configurações** no rodapé da barra lateral abre as Configurações do app, que são globais:
+Aparência (tema e idioma) e Provedores. Habilite um provedor uma vez e ele funciona em todos os
+projetos.
+
+As execuções e conversas continuam quando você troca de projeto. Se outra janela estiver usando um
+projeto, ele aparece bloqueado e você pode tentar novamente ou removê-lo da lista. Fechar um
+projeto ou uma janela com uma execução ou turno de conversa ativo pede confirmação. Os dados de
+cada projeto ficam em `<project>/.saio/`, que o Git ignora.
+
+Em uma conversa, a aba **Alterações** do Inspetor mostra os arquivos alterados e seus diffs.
+Conversas Worktree oferecem commit, merge na branch base registrada, descarte com confirmação e
+push e abertura de pull request como duas ações aprovadas separadamente; conversas Local apenas
 mostram as alterações.
 
 Uma execução inicia o cliente que você escolheu, com as permissões do perfil do agente, e nada é

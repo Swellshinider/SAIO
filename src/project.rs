@@ -223,11 +223,11 @@ fn build(
 
 /// Copies the chosen sections by value. IDs keep their relationships because
 /// the destination starts empty. Versions start over. Tasks, credentials and
-/// provider check results are never copied.
+/// providers (app-wide) are never copied.
 fn copy_settings(dest: &Store, source: &Store, sections: &[Section], now: &str) -> Result<()> {
     let has = |section| sections.contains(&section);
     // One consistent view, so a workflow never arrives without the agents it names.
-    let (agents, flows, providers, budget, policy) = source.snapshot(|s| {
+    let (agents, flows, budget, policy) = source.snapshot(|s| {
         Ok((
             if has(Section::Agents) {
                 s.agents()?
@@ -236,11 +236,6 @@ fn copy_settings(dest: &Store, source: &Store, sections: &[Section], now: &str) 
             },
             if has(Section::Flows) {
                 s.flows()?
-            } else {
-                vec![]
-            },
-            if has(Section::Providers) {
-                s.providers()?
             } else {
                 vec![]
             },
@@ -281,9 +276,6 @@ fn copy_settings(dest: &Store, source: &Store, sections: &[Section], now: &str) 
             actor: actor.clone(),
         }];
         dest.put(store::FLOW, &flow.id, &flow)?;
-    }
-    for provider in providers.into_iter().filter(|p| p.enabled) {
-        dest.set_provider_enabled(&provider.id, true)?;
     }
     if let Some(budget) = budget {
         dest.save_budget(&budget)?;
@@ -357,6 +349,11 @@ pub struct Registry {
 
 /// `SAIO_CONFIG_DIR`, else the platform's per-user config directory.
 pub fn config_dir() -> Option<PathBuf> {
+    // Per test thread, so parallel tests never share it and none reads the real user state.
+    #[cfg(test)]
+    if let Some(dir) = tests::CONFIG_DIR.with(|dir| dir.borrow().clone()) {
+        return Some(dir);
+    }
     if let Some(dir) = std::env::var_os("SAIO_CONFIG_DIR") {
         return Some(dir.into());
     }
@@ -368,6 +365,12 @@ pub fn config_dir() -> Option<PathBuf> {
             .or_else(|| var("HOME").map(|p| p.join(".config")))
             .map(|p| p.join("saio")),
     }
+}
+
+/// The app-wide database (provider settings), next to the recent-projects list. `None` without
+/// a config directory: there is no safe shared fallback, so providers stay unavailable.
+pub fn app_db_path() -> Option<PathBuf> {
+    config_dir().map(|dir| dir.join("saio.db"))
 }
 
 impl Registry {
@@ -465,11 +468,36 @@ pub(crate) mod tests {
             fs::create_dir_all(&dir).unwrap();
             Self(canonical(&dir).unwrap())
         }
+
+        /// An app database path next to this folder, never inside the project, so tests
+        /// stay off the real config directory. Removed with the folder.
+        pub fn app_db(&self) -> PathBuf {
+            app_db_beside(&self.0)
+        }
+    }
+
+    thread_local! {
+        /// What `config_dir` returns on this test thread, in place of the real one.
+        pub static CONFIG_DIR: std::cell::RefCell<Option<PathBuf>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    /// The app database path next to a test project folder. It also points this thread's
+    /// `config_dir` at that folder, so a test never reads the real per-user state.
+    pub fn app_db_beside(root: &Path) -> PathBuf {
+        let mut name = root.file_name().unwrap().to_owned();
+        name.push("-app");
+        let dir = root.with_file_name(name);
+        CONFIG_DIR.with(|c| *c.borrow_mut() = Some(dir.clone()));
+        dir.join("saio.db")
     }
 
     impl Drop for Scratch {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
+            if let Some(app) = self.app_db().parent() {
+                let _ = fs::remove_dir_all(app);
+            }
         }
     }
 
@@ -510,7 +538,7 @@ pub(crate) mod tests {
             fs::read_to_string(dir.0.join(DIR).join(".gitignore")).unwrap(),
             "*\n"
         );
-        assert_eq!(workspace.store.providers().unwrap().len(), 4);
+        assert!(workspace.store.providers().unwrap().is_empty());
         assert!(workspace.store.agents().unwrap().is_empty());
     }
 
@@ -528,7 +556,7 @@ pub(crate) mod tests {
         };
         let seeded = create(&b.0, with_defaults("Fresh", None)).unwrap();
         assert_eq!(seeded.store.agents().unwrap().len(), 3);
-        assert_eq!(seeded.store.flows().unwrap().len(), 1);
+        assert_eq!(seeded.store.flows().unwrap().len(), 2);
 
         let _source = source_project(&a);
         let copy = |sections| CopyRequest {
@@ -618,10 +646,6 @@ pub(crate) mod tests {
             settings: FlowSettings::default(),
         };
         store.create_flow(flow).unwrap();
-        store.set_provider_enabled("claude-code", true).unwrap();
-        store
-            .record_check("claude-code", ProviderStatus::Available, Some("1.0".into()))
-            .unwrap();
         store
             .save_budget(&Budget {
                 max_cost_per_task: 42.0,
@@ -680,12 +704,6 @@ pub(crate) mod tests {
             NetworkMode::Restricted
         );
 
-        let provider = dest.store.provider("claude-code").unwrap();
-        assert!(provider.enabled);
-        assert_eq!(
-            (provider.status, provider.last_checked_at, provider.version),
-            (ProviderStatus::Configured, None, None)
-        );
         assert!(dest.store.tasks().unwrap().is_empty());
         assert_ne!(dest.info.id, source.info.id);
         assert_eq!(Path::new(&dest.info.path), b.0);
@@ -761,7 +779,6 @@ pub(crate) mod tests {
         assert_eq!(dest.store.budget().unwrap().max_cost_per_task, 42.0);
         assert_eq!(dest.store.tool_policy().unwrap(), ToolPolicy::default());
         assert!(dest.store.agents().unwrap().is_empty());
-        assert!(!dest.store.provider("claude-code").unwrap().enabled);
     }
 
     #[test]
@@ -885,21 +902,16 @@ pub(crate) mod tests {
             Scratch::new("fresh"),
         );
         let _source = source_project(&a);
-        // A provider the destination does not know makes the copy fail after its database exists.
-        let ghost = Provider {
-            id: "ghost".into(),
-            name: "Ghost".into(),
-            kind: ProviderKind::Api,
-            enabled: true,
-            status: ProviderStatus::Configured,
-            last_checked_at: None,
-            version: None,
+        // A budget the destination rejects makes the copy fail after its database exists.
+        let bad = Budget {
+            max_agent_runs: 0,
+            ..Budget::default()
         };
         rusqlite::Connection::open(db_path(&a.0))
             .unwrap()
             .execute(
-                "INSERT INTO docs (kind, id, data) VALUES ('provider', 'ghost', ?1)",
-                [serde_json::to_string(&ghost).unwrap()],
+                "INSERT OR REPLACE INTO docs (kind, id, data) VALUES ('settings', 'budget', ?1)",
+                [serde_json::to_string(&bad).unwrap()],
             )
             .unwrap();
         let request = || CreateRequest {
@@ -907,7 +919,7 @@ pub(crate) mod tests {
             description: String::new(),
             copy: Some(CopyRequest {
                 source: a.0.clone(),
-                sections: vec![Section::Providers],
+                sections: vec![Section::Budget],
             }),
             defaults: false,
         };
@@ -915,13 +927,19 @@ pub(crate) mod tests {
         // A data directory that was already there keeps its files, but no database is left behind.
         fs::create_dir_all(kept.0.join(DIR)).unwrap();
         fs::write(kept.0.join(DIR).join("marker"), "x").unwrap();
-        assert_eq!(create(&kept.0, request()).err(), Some(Error::NotFound));
+        assert_eq!(
+            create(&kept.0, request()).err(),
+            Some(Error::Validation("budget_invalid"))
+        );
         assert!(kept.0.join(DIR).join("marker").is_file());
         assert!(!is_initialized(&kept.0));
         create(&kept.0, plain("Retry")).unwrap();
 
         // One that did not exist is gone again.
-        assert_eq!(create(&fresh.0, request()).err(), Some(Error::NotFound));
+        assert_eq!(
+            create(&fresh.0, request()).err(),
+            Some(Error::Validation("budget_invalid"))
+        );
         assert!(!fresh.0.join(DIR).exists());
     }
 

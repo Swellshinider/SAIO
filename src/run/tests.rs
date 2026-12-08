@@ -552,12 +552,7 @@ struct Rig {
 
 impl Rig {
     fn new() -> Self {
-        let store = memory();
-        store.set_provider_enabled("claude-code", true).unwrap();
-        store
-            .record_check("claude-code", ProviderStatus::Available, Some("1".into()))
-            .unwrap();
-        Self::with_store(store)
+        Self::with_store(memory())
     }
 
     fn with_store(store: Store) -> Self {
@@ -742,7 +737,12 @@ fn a_run_is_refused_when_it_cannot_run_and_nothing_is_created() {
             .unwrap()
             .id
     };
-    let refused = |flow: &str| prepare(store, rig.fake.vcs(), &task.id, flow).unwrap_err();
+    let ready = fake::ready_providers();
+    let refused_with = |list: &[Provider], flow: &str| {
+        let source = RunTaskSource::Existing(task.id.clone());
+        prepare_with(store, rig.fake.vcs(), list, source, flow, None).unwrap_err()
+    };
+    let refused = |flow: &str| refused_with(&ready, flow);
 
     let mut orchestrated = agent("a", &profile, &[]);
     orchestrated.spawn.policy = SpawnPolicy::Orchestrator;
@@ -764,22 +764,26 @@ fn a_run_is_refused_when_it_cannot_run_and_nothing_is_created() {
         Error::Validation("provider_not_runnable")
     );
 
-    store.set_provider_enabled("claude-code", false).unwrap();
+    let with = |enabled, status| {
+        let mut list = ready.clone();
+        let claude = list.iter_mut().find(|p| p.id == "claude-code").unwrap();
+        (claude.enabled, claude.status) = (enabled, status);
+        list
+    };
     assert_eq!(
-        refused(&make(vec![agent("a", &profile, &[])])),
+        refused_with(
+            &with(false, ProviderStatus::Available),
+            &make(vec![agent("a", &profile, &[])])
+        ),
         Error::Validation("provider_disabled")
     );
-    store.set_provider_enabled("claude-code", true).unwrap();
-    store
-        .record_check("claude-code", ProviderStatus::Configured, None)
-        .unwrap();
     assert_eq!(
-        refused(&make(vec![agent("a", &profile, &[])])),
+        refused_with(
+            &with(true, ProviderStatus::Configured),
+            &make(vec![agent("a", &profile, &[])])
+        ),
         Error::Validation("provider_not_checked")
     );
-    store
-        .record_check("claude-code", ProviderStatus::Available, Some("1".into()))
-        .unwrap();
     store.set_agent_enabled(&profile, false).unwrap();
     assert_eq!(
         refused(&make(vec![agent("a", &profile, &[])])),
@@ -859,10 +863,6 @@ fn a_run_is_refused_when_the_client_cannot_enforce_a_permission() {
 
     // Codex has no rules for the default policy's denied paths, so it is refused
     // until the operator takes them out of the policy.
-    store.set_provider_enabled("codex", true).unwrap();
-    store
-        .record_check("codex", ProviderStatus::Available, Some("1".into()))
-        .unwrap();
     let flow = make("codex", &|_| {});
     assert_eq!(prepare_it(&flow).unwrap_err(), not_enforceable);
     let mut policy = store.tool_policy().unwrap();
@@ -1946,14 +1946,6 @@ fn shutting_down_interrupts_the_run_and_stops_the_agents() {
 fn an_interrupted_run_resumes_after_a_restart_without_repeating_finished_nodes() {
     let dir = Scratch::new("run");
     let workspace = project::create(&dir.0, project::tests::plain("Demo")).unwrap();
-    workspace
-        .store
-        .set_provider_enabled("claude-code", true)
-        .unwrap();
-    workspace
-        .store
-        .record_check("claude-code", ProviderStatus::Available, Some("1".into()))
-        .unwrap();
     let db = project::db_path(&dir.0);
 
     // First process: `a` finishes, `b` is still running when the app dies.
@@ -2025,10 +2017,6 @@ fn the_runner_thread_runs_a_workflow_and_stops_on_drop() {
     let dir = Scratch::new("thread");
     let workspace = project::create(&dir.0, project::tests::plain("Demo")).unwrap();
     let store = &workspace.store;
-    store.set_provider_enabled("claude-code", true).unwrap();
-    store
-        .record_check("claude-code", ProviderStatus::Available, Some("1".into()))
-        .unwrap();
     let p = worker(store);
     let task = store.create_task(task_input("T")).unwrap();
     let flow = store
@@ -2043,7 +2031,7 @@ fn the_runner_thread_runs_a_workflow_and_stops_on_drop() {
     let fake = Arc::new(Fake::default());
     let run = prepare(store, fake.vcs(), &task.id, &flow.id).unwrap();
 
-    let runner = Runner::spawn(&project::db_path(&dir.0), fake).unwrap();
+    let runner = Runner::spawn(&project::db_path(&dir.0), &fake::ready_app_db(&dir), fake).unwrap();
     runner.send(Command::Begin(run.id.clone()));
     let deadline = Instant::now() + Duration::from_secs(10);
     while store.run(&run.id).unwrap().status != RunStatus::Succeeded {
@@ -2943,15 +2931,7 @@ fn a_run_on_a_real_repository_integrates_the_workers_and_leaves_the_project_alon
     };
     git(&["init", "-q", "-b", "main"]);
     fs::write(dir.0.join("a.txt"), "base\n").unwrap();
-    let workspace = project::create(&dir.0, project::tests::plain("Demo")).unwrap();
-    workspace
-        .store
-        .set_provider_enabled("claude-code", true)
-        .unwrap();
-    workspace
-        .store
-        .record_check("claude-code", ProviderStatus::Available, Some("1".into()))
-        .unwrap();
+    let _workspace = project::create(&dir.0, project::tests::plain("Demo")).unwrap();
     git(&["add", "-A"]);
     git(&["commit", "-q", "-m", "base"]);
     let head = git(&["rev-parse", "HEAD"]);
@@ -3321,14 +3301,6 @@ fn a_reviewer_that_would_not_give_a_review_report_is_refused_at_start() {
 fn resume_looks_for_another_active_run_inside_its_transaction() {
     let dir = Scratch::new("resume-race");
     let workspace = project::create(&dir.0, project::tests::plain("Demo")).unwrap();
-    workspace
-        .store
-        .set_provider_enabled("claude-code", true)
-        .unwrap();
-    workspace
-        .store
-        .record_check("claude-code", ProviderStatus::Available, Some("1".into()))
-        .unwrap();
     let db = project::db_path(&dir.0);
     let mut rig = Rig::with_store(Store::open(&db).unwrap());
     let p = worker(rig.store());
@@ -4186,6 +4158,7 @@ fn prepare_with_atomically_links_or_creates_thread_and_rolls_back_on_failure() {
     let err = prepare_with(
         store,
         rig.fake.vcs(),
+        &fake::ready_providers(),
         RunTaskSource::Create(TaskInput {
             title: "Must not leak".into(),
             description: "Should roll back".into(),
@@ -4214,6 +4187,7 @@ fn prepare_with_atomically_links_or_creates_thread_and_rolls_back_on_failure() {
     let (run, created_tid) = prepare_with(
         store,
         rig.fake.vcs(),
+        &fake::ready_providers(),
         RunTaskSource::Create(TaskInput {
             title: "Inline task".into(),
             description: "Created atomically".into(),
@@ -4265,6 +4239,7 @@ fn prepare_with_atomically_links_or_creates_thread_and_rolls_back_on_failure() {
         prepare_with(
             store,
             rig.fake.vcs(),
+            &fake::ready_providers(),
             RunTaskSource::Create(TaskInput {
                 title: "Blocked while active".into(),
                 description: String::new(),
@@ -4288,6 +4263,7 @@ fn prepare_with_atomically_links_or_creates_thread_and_rolls_back_on_failure() {
     let (run2, attached_tid) = prepare_with(
         store,
         rig.fake.vcs(),
+        &fake::ready_providers(),
         RunTaskSource::Create(TaskInput {
             title: "Linked from existing".into(),
             description: String::new(),

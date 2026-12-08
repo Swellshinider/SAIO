@@ -54,6 +54,7 @@ pub mod icon {
     pub const REFRESH: IconName = IconName::RefreshCw;
     pub const FIT: IconName = IconName::Maximize;
     pub const BELL: IconName = IconName::Bell;
+    pub const MORE: IconName = IconName::Ellipsis;
 }
 
 /// Corner radii and layout constants, in logical pixels (4px rhythm).

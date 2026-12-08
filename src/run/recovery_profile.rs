@@ -25,34 +25,39 @@ pub(crate) fn supported(provider: &str, version: &str) -> bool {
 pub(super) fn configured(provider: &str, project: &Path) -> bool {
     VERIFIED.iter().any(|&(id, os, arch, _)| {
         id == provider && os == std::env::consts::OS && arch == std::env::consts::ARCH
-    }) && enabled(provider, project)
+    }) && active_home(provider, project).is_some()
 }
 
 pub(crate) fn active(provider: &str, project: &Path, version: &str) -> Option<PathBuf> {
     supported(provider, version)
-        .then(|| owned(provider, project))
+        .then(|| active_home(provider, project))
         .flatten()
-        .filter(|home| marker(&home.join(ENABLED)))
 }
 
-pub(crate) fn owned(provider: &str, project: &Path) -> Option<PathBuf> {
-    let home = location(provider, project)?;
+/// The enabled home, unless it overlaps the project: the client must never run in a project
+/// that contains its own home, or inside one.
+fn active_home(provider: &str, project: &Path) -> Option<PathBuf> {
+    owned(provider).filter(|home| disjoint(home, project) && marker(&home.join(ENABLED)))
+}
+
+pub(crate) fn owned(provider: &str) -> Option<PathBuf> {
+    let home = location(provider)?;
     owned_home(&home).then_some(home)
 }
 
-pub(crate) fn enabled(provider: &str, project: &Path) -> bool {
-    owned(provider, project).is_some_and(|home| marker(&home.join(ENABLED)))
+pub(crate) fn enabled(provider: &str) -> bool {
+    owned(provider).is_some_and(|home| marker(&home.join(ENABLED)))
 }
 
-pub(crate) fn prepare(provider: &str, project: &Path) -> bool {
-    location(provider, project).is_some_and(|home| prepare_home(&home))
+pub(crate) fn prepare(provider: &str) -> bool {
+    location(provider).is_some_and(|home| prepare_home(&home))
 }
 
-pub(crate) fn set_enabled(provider: &str, project: &Path, version: &str, enable: bool) -> bool {
+pub(crate) fn set_enabled(provider: &str, version: &str, enable: bool) -> bool {
     if enable && !supported(provider, version) {
         return false;
     }
-    let Some(home) = owned(provider, project) else {
+    let Some(home) = owned(provider) else {
         return false;
     };
     let path = home.join(ENABLED);
@@ -65,10 +70,7 @@ pub(crate) fn set_enabled(provider: &str, project: &Path, version: &str, enable:
     }
 }
 
-fn location(provider: &str, project: &Path) -> Option<PathBuf> {
-    if !absolute(project) {
-        return None;
-    }
+fn location(provider: &str) -> Option<PathBuf> {
     let base = crate::project::config_dir()?;
     #[cfg(windows)]
     {
@@ -85,17 +87,20 @@ fn location(provider: &str, project: &Path) -> Option<PathBuf> {
             return None;
         }
     }
-    profile_path(&base, provider, project)
+    profile_path(&base, provider)
 }
 
-fn profile_path(base: &Path, provider: &str, project: &Path) -> Option<PathBuf> {
-    if !matches!(provider, "claude-code" | "codex") || !absolute(base) || !absolute(project) {
+fn profile_path(base: &Path, provider: &str) -> Option<PathBuf> {
+    if !matches!(provider, "claude-code" | "codex") || !absolute(base) {
         return None;
     }
-    let home = base.join("provider-homes").join(provider);
-    let root = normal(project);
-    let key = normal(&home);
-    (!key.starts_with(&root) && !root.starts_with(&key)).then_some(home)
+    Some(base.join("provider-homes").join(provider))
+}
+
+/// The project is an absolute path that neither holds the home nor sits inside it.
+pub(super) fn disjoint(home: &Path, project: &Path) -> bool {
+    let (root, key) = (normal(project), normal(home));
+    absolute(project) && !key.starts_with(&root) && !root.starts_with(&key)
 }
 
 fn owned_home(home: &Path) -> bool {
@@ -214,18 +219,21 @@ mod tests {
         let folder = Scratch::new("recovery-profile");
         let project = folder.0.join("repo");
         let base = folder.0.join("config");
-        let home = profile_path(&base, "codex", &project).unwrap();
+        let home = profile_path(&base, "codex").unwrap();
         assert!(prepare_home(&home));
         assert!(owned_home(&home));
         assert!(prepare_home(&home));
         assert!(!marker(&home.join(ENABLED)));
 
-        let existing = profile_path(&base, "claude-code", &project).unwrap();
+        let existing = profile_path(&base, "claude-code").unwrap();
         create_private_dir(&existing).unwrap();
         assert!(!prepare_home(&existing));
         assert!(!existing.join(OWNED).exists());
-        assert!(profile_path(&project, "codex", &project).is_none());
-        assert!(profile_path(&base, "../other", &project).is_none());
+        assert!(disjoint(&home, &project));
+        assert!(!disjoint(&home, &base));
+        assert!(!disjoint(&home, &home.join("inside")));
+        assert!(!disjoint(&home, Path::new("relative")));
+        assert!(profile_path(&base, "../other").is_none());
     }
 
     #[test]
