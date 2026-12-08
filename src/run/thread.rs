@@ -391,7 +391,9 @@ impl ThreadSupervisor {
         interrupt_grace: Duration,
     ) -> Result<Self> {
         let store = Store::open(database)?;
-        let app_store = Store::open_app(app_db)?;
+        // Without the app database no provider can be checked, so a start is refused while stop,
+        // archive and the Git actions keep working.
+        let app_store = Store::open_app(app_db).ok();
         let (tx, rx) = mpsc::channel();
         let (notice_tx, engine_notices) = mpsc::channel();
         let (out_tx, notices) = mpsc::channel();
@@ -491,8 +493,8 @@ impl Drop for ThreadSupervisor {
 
 struct Worker {
     store: Store,
-    /// The app-wide database. Only its provider settings are read.
-    app_store: Store,
+    /// The app-wide database. Only its provider settings are read. `None` when it cannot open.
+    app_store: Option<Store>,
     root: PathBuf,
     backend: Arc<dyn Backend>,
     tx: Sender<Msg>,
@@ -1084,8 +1086,12 @@ impl Worker {
         if !profile.enabled {
             return Err(Error::Validation("agent_disabled"));
         }
+        let app_store = self
+            .app_store
+            .as_ref()
+            .ok_or(Error::Validation("provider_not_runnable"))?;
         if let Some(code) =
-            providers::not_ready(&self.app_store.providers()?, &profile.model_policy.provider)
+            providers::not_ready(&app_store.providers()?, &profile.model_policy.provider)
         {
             return Err(Error::Validation(code));
         }
@@ -1666,7 +1672,7 @@ impl Worker {
 
         // New processes get the current profile and boundaries plus bounded conversation
         // history. SQLite keeps only the operator's clean message (ADR-0015). Results of the
-        // workflow runs this thread hosts ride along the same way, ahead of everything else.
+        // workflow runs this thread hosts ride along the same way, just before the message.
         let (prior_items, _) = self.store.thread_items_lenient(thread_id)?;
         let run_context = build_run_context(
             &self.store,
@@ -1676,18 +1682,25 @@ impl Worker {
             needs_new_session,
         )?;
         let turn_text = if needs_new_session {
-            let message = build_history_prompt(&self.redactor, &prior_items, &message)
-                .unwrap_or_else(|| format!("New operator message:\n{message}"));
+            let message = build_history_prompt(
+                &self.redactor,
+                &prior_items,
+                run_context.as_deref(),
+                &message,
+            )
+            .unwrap_or_else(|| match &run_context {
+                Some(context) => format!("{context}\n\nNew operator message:\n{message}"),
+                None => format!("New operator message:\n{message}"),
+            });
             format!(
                 "{}\n\n{message}",
                 build_session_preamble(&profile, &policy, thread.permission_mode, &self.redactor)
             )
         } else {
-            message.clone()
-        };
-        let turn_text = match run_context {
-            Some(context) => format!("{context}\n\n{turn_text}"),
-            None => turn_text,
+            match run_context {
+                Some(context) => format!("{context}\n\n{message}"),
+                None => message.clone(),
+            }
         };
 
         let (next_turn, permission_mode, model_override) = self.store.atomic(|store| {
@@ -1752,13 +1765,16 @@ impl Worker {
                     .as_deref()
                     .and_then(|id| store.get::<ThreadItem>(crate::store::THREAD_ITEM, id).ok());
                 let mut card = match old {
-                    Some(item)
+                    Some(mut item)
                         if matches!(
                             &item.kind,
                             ThreadItemKind::GuideStage { index, status: GuideStatus::Paused, .. }
                                 if *index == guide.current
                         ) =>
                     {
+                        // It lists after the messages that came while it was paused.
+                        item.turn = next_turn;
+                        item.seq = store.next_thread_seq(thread_id)?;
                         item
                     }
                     old => {
@@ -1861,7 +1877,8 @@ impl Worker {
                 else {
                     return Err(Error::Validation("guide_state"));
                 };
-                // A failed send leaves the guide waiting, so the operator can approve again.
+                // The guide stays waiting only if the start is refused before it is committed.
+                // A failed send after that pauses it at the next stage; Continue runs it.
                 self.apply_step(thread_id, guide.clone(), guide::next(&guide, true, true))
             }
             GuideAction::Continue => {
@@ -1894,7 +1911,7 @@ impl Worker {
         }
     }
 
-    /// Does what `guide::next` decided once a stage (or a gate) is over.
+    /// Does what `guide::next` decided once a gate is approved.
     fn apply_step(&mut self, thread_id: &str, guide: ThreadGuide, step: Step) -> Result<()> {
         match step {
             Step::Dispatch(i) => {
@@ -1903,36 +1920,11 @@ impl Worker {
                 next.status = GuideStatus::Running;
                 self.send_message_inner(thread_id, "", None, Some(next))
             }
-            Step::Gate(i) => self.park_guide(thread_id, i, GuideStatus::Waiting),
-            Step::Done => self.end_guide(thread_id, GuideStatus::Done),
-            // The stage ended cleanly with queued messages waiting: move on, then let them run.
-            Step::Pause if guide.current + 1 < guide.stages.len() => {
-                self.park_guide(thread_id, guide.current + 1, GuideStatus::Paused)
-            }
-            Step::Pause => self.end_guide(thread_id, GuideStatus::Done),
+            step => self
+                .store
+                .atomic(|store| write_step(store, thread_id, &guide, step)),
         }
         .inspect(|()| self.emit_changed(thread_id))
-    }
-
-    /// Called when the turn of the running stage ended.
-    fn advance_guide(&mut self, thread_id: &str, clean: bool, queue_empty: bool) {
-        let Some(guide) = self.store.thread(thread_id).ok().and_then(|t| t.guide) else {
-            return;
-        };
-        let step = guide::next(&guide, clean, queue_empty);
-        let result = if clean {
-            self.apply_step(thread_id, guide, step)
-        } else {
-            // Stopped, interrupted or over budget: wait at the same stage.
-            self.pause_guide(thread_id);
-            Ok(())
-        };
-        if let Err(err) = result {
-            if let Step::Dispatch(i) = step {
-                let _ = self.park_guide(thread_id, i, GuideStatus::Paused);
-            }
-            self.emit_failed(Some(thread_id), err, None);
-        }
     }
 
     /// A running guide waits at its stage (a failed, stopped or interrupted turn).
@@ -1944,68 +1936,15 @@ impl Worker {
         }
     }
 
-    /// Makes stage `index` the current one with `status` (Waiting or Paused), finishing the card
-    /// of an earlier stage and adding one for this stage unless it already has one.
     fn park_guide(&self, thread_id: &str, index: usize, status: GuideStatus) -> Result<()> {
-        self.store.atomic(|store| {
-            let mut thread = store.thread(thread_id)?;
-            let Some(mut guide) = thread.guide.take() else {
-                return Ok(());
-            };
-            let old = guide
-                .item_id
-                .as_deref()
-                .and_then(|id| store.get::<ThreadItem>(crate::store::THREAD_ITEM, id).ok());
-            guide.current = index;
-            guide.status = status;
-            guide.stage_turn = None;
-            let mut card = match old {
-                Some(item)
-                    if matches!(
-                        &item.kind,
-                        ThreadItemKind::GuideStage { index: i, .. } if *i == index
-                    ) =>
-                {
-                    item
-                }
-                old => {
-                    if let Some(old) = old {
-                        set_guide_item(store, &old.id, GuideStatus::Done)?;
-                    }
-                    ThreadItem {
-                        id: store.new_id("ti")?,
-                        thread_id: thread_id.to_owned(),
-                        turn: thread.active_turn,
-                        seq: store.next_thread_seq(thread_id)?,
-                        created_at: store.now()?,
-                        kind: stage_kind(&guide, status),
-                    }
-                }
-            };
-            card.kind = stage_kind(&guide, status);
-            store.save_thread_item(&card)?;
-            guide.item_id = Some(card.id);
-            thread.guide = Some(guide);
-            thread.updated_at = store.now()?;
-            store.save_thread(&thread)
-        })
+        self.store
+            .atomic(|store| park_guide_in(store, thread_id, index, status))
     }
 
     /// Ends the guide as `Done` or `Cancelled`; the conversation goes on as a normal chat.
     fn end_guide(&self, thread_id: &str, status: GuideStatus) -> Result<()> {
-        self.store.atomic(|store| {
-            let mut thread = store.thread(thread_id)?;
-            let Some(guide) = thread.guide.as_mut() else {
-                return Ok(());
-            };
-            guide.status = status;
-            guide.stage_turn = None;
-            if let Some(id) = guide.item_id.as_deref() {
-                set_guide_item(store, id, status)?;
-            }
-            thread.updated_at = store.now()?;
-            store.save_thread(&thread)
-        })
+        self.store
+            .atomic(|store| end_guide_in(store, thread_id, status))
     }
 
     fn stop_turn(&mut self, thread_id: &str) -> Result<()> {
@@ -2783,26 +2722,52 @@ impl Worker {
                 },
             })
         });
-        let _ = self.store.atomic(|store| {
+        // What follows the stage is decided before the save and written with it, so the turn and
+        // the guide never disagree on disk. The next stage starts only after the commit.
+        let guide_step = thread
+            .guide
+            .clone()
+            .filter(|g| g.status == GuideStatus::Running && g.stage_turn == Some(turn))
+            .map(|g| {
+                let done = !interrupted && !stop_requested;
+                // Over budget after a finished stage: move on, but do not run the next one.
+                let queue_empty = thread.queued_messages.is_empty() && budget_stop.is_none();
+                (done, guide::next(&g, done, queue_empty), g)
+            });
+        let saved = self.store.atomic(|store| {
             store.save_thread(&thread)?;
             if let Some(item) = &summary_item {
                 store.save_thread_item(item)?;
             }
+            match &guide_step {
+                // Stopped or interrupted: wait at the same stage.
+                Some((false, _, g)) => {
+                    park_guide_in(store, thread_id, g.current, GuideStatus::Paused)?
+                }
+                Some((true, step, g)) => write_step(store, thread_id, g, *step)?,
+                None => {}
+            }
             Ok(())
         });
         self.emit_changed(thread_id);
+        if let Err(err) = saved {
+            self.emit_failed(Some(thread_id), err, None);
+            return;
+        }
         if interrupted || stop_requested {
             self.paused_queues.insert(thread_id.to_owned());
         } else {
             self.paused_queues.remove(thread_id);
         }
-        if thread
-            .guide
-            .as_ref()
-            .is_some_and(|g| g.status == GuideStatus::Running && g.stage_turn == Some(turn))
-        {
-            let clean = !interrupted && !stop_requested && budget_stop.is_none();
-            self.advance_guide(thread_id, clean, thread.queued_messages.is_empty());
+        if let Some((true, Step::Dispatch(_), _)) = guide_step {
+            // Parked Paused at the next stage by the commit above; run it like Continue does.
+            let next = self.store.thread(thread_id).ok().and_then(|t| t.guide);
+            if let Some(mut next) = next.filter(|g| g.status == GuideStatus::Paused) {
+                next.status = GuideStatus::Running;
+                if let Err(err) = self.send_message_inner(thread_id, "", None, Some(next)) {
+                    self.emit_failed(Some(thread_id), err, None);
+                }
+            }
         }
         if !interrupted
             && !stop_requested
@@ -3430,15 +3395,18 @@ fn build_run_context(
 fn build_history_prompt(
     redactor: &Redactor,
     items: &[ThreadItem],
+    run_context: Option<&str>,
     new_message: &str,
 ) -> Option<String> {
     let code = agent::nonce();
-    format_history_prompt(redactor, items, new_message, &code)
+    format_history_prompt(redactor, items, run_context, new_message, &code)
 }
 
+/// `run_context` sits between the history and the new message.
 fn format_history_prompt(
     redactor: &Redactor,
     items: &[ThreadItem],
+    run_context: Option<&str>,
     new_message: &str,
     code: &str,
 ) -> Option<String> {
@@ -3477,6 +3445,7 @@ fn format_history_prompt(
         body.push_str("(earlier messages omitted)\n\n");
     }
     body.push_str(&selected.join("\n\n"));
+    let run_context = run_context.map_or_else(String::new, |context| format!("{context}\n\n"));
 
     Some(format!(
         "A new session process was opened to continue this conversation. \
@@ -3486,7 +3455,7 @@ fn format_history_prompt(
          -----BEGIN CONVERSATION HISTORY {code}-----\n\
          {body}\n\
          -----END CONVERSATION HISTORY {code}-----\n\n\
-         New operator message:\n\
+         {run_context}New operator message:\n\
          {new_message}"
     ))
 }
@@ -3509,6 +3478,87 @@ fn stage_message(cleaned: &str, stage: Option<&ThreadGuide>) -> String {
 }
 
 /// The transcript card of the guide's current stage.
+/// Makes stage `index` the current one with `status` (Waiting or Paused), finishing the card of
+/// an earlier stage and adding one for this stage unless it already has one. Runs inside the
+/// caller's transaction.
+fn park_guide_in(store: &Store, thread_id: &str, index: usize, status: GuideStatus) -> Result<()> {
+    let mut thread = store.thread(thread_id)?;
+    let Some(mut guide) = thread.guide.take() else {
+        return Ok(());
+    };
+    let old = guide
+        .item_id
+        .as_deref()
+        .and_then(|id| store.get::<ThreadItem>(crate::store::THREAD_ITEM, id).ok());
+    guide.current = index;
+    guide.status = status;
+    guide.stage_turn = None;
+    let mut card = match old {
+        Some(mut item)
+            if matches!(
+                &item.kind,
+                ThreadItemKind::GuideStage { index: i, .. } if *i == index
+            ) =>
+        {
+            // A reused card lists after the messages that came since.
+            item.turn = thread.active_turn;
+            item.seq = store.next_thread_seq(thread_id)?;
+            item
+        }
+        old => {
+            if let Some(old) = old {
+                set_guide_item(store, &old.id, GuideStatus::Done)?;
+            }
+            ThreadItem {
+                id: store.new_id("ti")?,
+                thread_id: thread_id.to_owned(),
+                turn: thread.active_turn,
+                seq: store.next_thread_seq(thread_id)?,
+                created_at: store.now()?,
+                kind: stage_kind(&guide, status),
+            }
+        }
+    };
+    card.kind = stage_kind(&guide, status);
+    store.save_thread_item(&card)?;
+    guide.item_id = Some(card.id);
+    thread.guide = Some(guide);
+    thread.updated_at = store.now()?;
+    store.save_thread(&thread)
+}
+
+/// `park_guide_in`'s counterpart for `Done` or `Cancelled`, inside the caller's transaction.
+fn end_guide_in(store: &Store, thread_id: &str, status: GuideStatus) -> Result<()> {
+    let mut thread = store.thread(thread_id)?;
+    let Some(guide) = thread.guide.as_mut() else {
+        return Ok(());
+    };
+    guide.status = status;
+    guide.stage_turn = None;
+    if let Some(id) = guide.item_id.as_deref() {
+        set_guide_item(store, id, status)?;
+    }
+    thread.updated_at = store.now()?;
+    store.save_thread(&thread)
+}
+
+/// Writes what `guide::next` decided for a finished stage or gate, inside the caller's
+/// transaction. A `Dispatch` only parks the guide Paused at that stage: the caller starts it
+/// once the transaction has committed.
+fn write_step(store: &Store, thread_id: &str, guide: &ThreadGuide, step: Step) -> Result<()> {
+    match step {
+        Step::Dispatch(i) => park_guide_in(store, thread_id, i, GuideStatus::Paused),
+        Step::Gate(i) => park_guide_in(store, thread_id, i, GuideStatus::Waiting),
+        Step::Done => end_guide_in(store, thread_id, GuideStatus::Done),
+        // The stage ended cleanly with queued messages waiting (or the budget ran out): move on,
+        // then let them run.
+        Step::Pause if guide.current + 1 < guide.stages.len() => {
+            park_guide_in(store, thread_id, guide.current + 1, GuideStatus::Paused)
+        }
+        Step::Pause => end_guide_in(store, thread_id, GuideStatus::Done),
+    }
+}
+
 fn stage_kind(guide: &ThreadGuide, status: GuideStatus) -> ThreadItemKind {
     let stage = &guide.stages[guide.current];
     ThreadItemKind::GuideStage {
@@ -5892,6 +5942,7 @@ mod tests {
                         }
                     ),
                 ],
+                None,
                 "Hello",
                 "deadbeef1234",
             )
@@ -5923,8 +5974,9 @@ mod tests {
                 },
             ),
         ];
-        let prompt = format_history_prompt(&redactor, &items, "Continue please", "deadbeef1234")
-            .expect("history prompt");
+        let prompt =
+            format_history_prompt(&redactor, &items, None, "Continue please", "deadbeef1234")
+                .expect("history prompt");
         assert!(prompt.contains("-----BEGIN CONVERSATION HISTORY deadbeef1234-----"));
         assert!(prompt.contains("-----END CONVERSATION HISTORY deadbeef1234-----"));
         assert!(prompt.ends_with("New operator message:\nContinue please"));
@@ -5952,8 +6004,8 @@ mod tests {
                 },
             ));
         }
-        let bounded =
-            format_history_prompt(&redactor, &many, "Latest", "cafebabe").expect("bounded history");
+        let bounded = format_history_prompt(&redactor, &many, None, "Latest", "cafebabe")
+            .expect("bounded history");
         assert!(bounded.contains("(earlier messages omitted)"));
         assert!(bounded.contains("MSG-12:"));
         assert!(bounded.contains("MSG-11:"));
@@ -6150,6 +6202,7 @@ mod tests {
         let received = fake.sessions.received_turns.lock().unwrap().clone();
         assert_eq!(received.len(), 3);
         assert_eq!(fake.sessions.opened.load(Ordering::SeqCst), 1);
+        assert!(received[0].text.starts_with("# Session context"));
         assert!(received[0].text.contains("-----BEGIN RUN RESULTS "));
         assert!(
             received[0]
@@ -6192,10 +6245,11 @@ mod tests {
         send_and_settle(&sup, &ws, &thread.id, "How is it going?", 1);
 
         let received = fake.sessions.received_turns.lock().unwrap().clone();
+        assert!(received[0].text.starts_with("# Session context"));
         assert!(
             received[0]
                 .text
-                .starts_with("Workflow run \"Hosted flow\" is ")
+                .contains("\n\nWorkflow run \"Hosted flow\" is ")
         );
         assert!(!received[0].text.contains("RUN RESULTS"));
         assert!(
@@ -7283,5 +7337,165 @@ mod tests {
             settled(&ws, &thread.id, GuideStatus::Waiting)
         });
         assert_eq!(ws.store.thread(&thread.id).unwrap().active_turn, 3);
+    }
+
+    #[test]
+    fn a_budget_stop_after_a_finished_stage_parks_the_guide_at_the_next_stage() {
+        let (dir, ws, profile_id, flow_id) = guide_project("guide-budget");
+        let fake = scripted_in(&dir);
+        let sup = spawn_guide_sup(&dir, &fake);
+        let mut thread = guide_thread(&ws, &profile_id);
+        thread.budget.max_turns = 1;
+        ws.store.save_thread(&thread).unwrap();
+
+        sup.send(start_guide(&thread.id, &flow_id, "Plan it"));
+        wait("budget stop after the plan", || {
+            let th = ws.store.thread(&thread.id).unwrap();
+            th.status == ThreadStatus::BudgetExceeded
+                && th.guide.is_some_and(|g| g.status == GuideStatus::Paused)
+        });
+        // The finished stage is not run again: the guide waits at the next one.
+        assert_eq!(guide_of(&ws, &thread.id).current, 1);
+        assert_eq!(
+            stage_cards(&ws, &thread.id),
+            vec![(0, GuideStatus::Done), (1, GuideStatus::Paused)]
+        );
+        assert_eq!(fake.sessions.received_turns.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_failed_send_after_approve_pauses_at_the_next_stage_and_continue_runs_it() {
+        let (dir, ws, profile_id, flow_id) = guide_project("guide-approve-send-fail");
+        let fake = scripted_in(&dir);
+        let sup = spawn_guide_sup(&dir, &fake);
+        let thread = guide_thread(&ws, &profile_id);
+        sup.send(start_guide(&thread.id, &flow_id, ""));
+        wait("waiting at the gate", || {
+            settled(&ws, &thread.id, GuideStatus::Waiting)
+        });
+
+        *fake.sessions.send_error.lock().unwrap() = Some("turn_failed");
+        sup.send(guide_cmd(&thread.id, GuideAction::Approve));
+        failure_code(&sup, "turn_failed");
+        wait("paused at the build stage", || {
+            settled(&ws, &thread.id, GuideStatus::Paused)
+        });
+        assert_eq!(guide_of(&ws, &thread.id).current, 2);
+        assert_eq!(
+            stage_cards(&ws, &thread.id),
+            vec![
+                (0, GuideStatus::Done),
+                (1, GuideStatus::Done),
+                (2, GuideStatus::Paused)
+            ]
+        );
+
+        sup.send(guide_cmd(&thread.id, GuideAction::Continue));
+        wait("the guide runs to its end", || {
+            settled(&ws, &thread.id, GuideStatus::Done)
+        });
+        let turns = fake.sessions.received_turns.lock().unwrap();
+        assert!(turns.iter().any(|t| t.text.contains("Stage 3/4: Build")));
+        assert!(turns.last().unwrap().text.contains("Stage 4/4: Review"));
+    }
+
+    #[test]
+    fn a_continued_stage_card_lists_after_the_messages_sent_while_it_was_paused() {
+        let (dir, ws, profile_id, flow_id) = guide_project("guide-card-seq");
+        let fake = scripted_in(&dir);
+        let sup = spawn_guide_sup(&dir, &fake);
+        let thread = guide_thread(&ws, &profile_id);
+        fake.sessions.push(ScriptedTurn::Fail {
+            code: "turn_failed",
+            detail: None,
+            usage: None,
+        });
+        sup.send(start_guide(&thread.id, &flow_id, ""));
+        wait("paused by the failure", || {
+            settled(&ws, &thread.id, GuideStatus::Paused)
+        });
+        sup.send(ThreadCommand::SendMessage {
+            thread_id: thread.id.clone(),
+            text: "chat while paused".into(),
+        });
+        wait("side chat ends", || {
+            let th = ws.store.thread(&thread.id).unwrap();
+            th.active_turn == 2 && th.status == ThreadStatus::Idle
+        });
+        sup.send(guide_cmd(&thread.id, GuideAction::Continue));
+        wait("plan reruns and waits at the gate", || {
+            settled(&ws, &thread.id, GuideStatus::Waiting)
+        });
+
+        let (mut items, _) = ws.store.thread_items_lenient(&thread.id).unwrap();
+        items.sort_by_key(|i| i.seq);
+        let at = |find: &dyn Fn(&ThreadItemKind) -> bool| {
+            items.iter().position(|i| find(&i.kind)).unwrap()
+        };
+        let chat = at(
+            &|k| matches!(k, ThreadItemKind::OperatorMessage { text } if text == "chat while paused"),
+        );
+        let card = at(&|k| matches!(k, ThreadItemKind::GuideStage { index: 0, .. }));
+        assert!(card > chat);
+    }
+
+    #[test]
+    fn a_turn_end_that_cannot_be_saved_does_not_advance_the_guide() {
+        let (dir, ws, profile_id, flow_id) = guide_project("guide-atomic");
+        let fake = scripted_in(&dir);
+        let sup = spawn_guide_sup(&dir, &fake);
+        let thread = guide_thread(&ws, &profile_id);
+        // The turn summary is part of the turn-end save, so refusing it fails that save.
+        rusqlite::Connection::open(project::db_path(&dir.0))
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER no_summary BEFORE INSERT ON docs \
+                 WHEN NEW.kind = 'thread_item' AND NEW.data LIKE '%\"type\":\"turn_summary\"%' \
+                 BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+            )
+            .unwrap();
+
+        sup.send(start_guide(&thread.id, &flow_id, "Plan it"));
+        wait("the turn-end save fails", || {
+            sup.notices()
+                .any(|n| matches!(n, ThreadNotice::Failed { .. }))
+        });
+        // Nothing moved on: the guide is still on its stage and no further turn was sent.
+        let guide = guide_of(&ws, &thread.id);
+        assert_eq!((guide.current, guide.status), (0, GuideStatus::Running));
+        assert_eq!(
+            stage_cards(&ws, &thread.id),
+            vec![(0, GuideStatus::Running)]
+        );
+        assert_eq!(fake.sessions.received_turns.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn without_an_app_database_a_start_is_refused_and_the_other_commands_still_work() {
+        let (dir, ws, profile_id) = setup_project("th-no-app-db", true);
+        let fake = scripted_in(&dir);
+        // The parent of the app database is a file, so it cannot be created.
+        let blocker = dir.0.join("blocker");
+        std::fs::write(&blocker, "").unwrap();
+        let sup = ThreadSupervisor::spawn(
+            &project::db_path(&dir.0),
+            &blocker.join("saio.db"),
+            &dir.0,
+            fake.clone(),
+        )
+        .unwrap();
+        let thread = guide_thread(&ws, &profile_id);
+
+        sup.send(ThreadCommand::SendMessage {
+            thread_id: thread.id.clone(),
+            text: "Hello".into(),
+        });
+        failure_code(&sup, "provider_not_runnable");
+        assert_eq!(fake.sessions.opened.load(Ordering::SeqCst), 0);
+
+        sup.send(ThreadCommand::Archive {
+            thread_id: thread.id.clone(),
+        });
+        wait("archived", || ws.store.thread(&thread.id).unwrap().archived);
     }
 }
