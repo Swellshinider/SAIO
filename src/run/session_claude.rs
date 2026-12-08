@@ -430,10 +430,17 @@ impl State {
                 .flatten()
                 .filter_map(Value::as_str)
                 .collect();
-            let text = if errors.is_empty() {
+            let message = if errors.is_empty() {
+                v["result"].as_str().unwrap_or_default().to_owned()
+            } else {
+                errors.join("; ")
+            };
+            let text = if subtype.is_empty() || subtype == "success" {
+                message
+            } else if message.is_empty() {
                 subtype.to_owned()
             } else {
-                format!("{subtype}: {}", errors.join("; "))
+                format!("{subtype}: {message}")
             };
             let detail = sanitize_line(&default_redactor(), &text, MAX_SUMMARY_CHARS * 2);
             SessionEvent::TurnFailed {
@@ -1131,6 +1138,56 @@ mod tests {
 
         // A result outside a turn is ignored.
         assert!(line(&mut s, r#"{"type":"result","subtype":"success"}"#).is_empty());
+    }
+
+    #[test]
+    fn a_success_subtype_does_not_hide_a_client_error() {
+        for (errors, result, expected) in [
+            (json!([]), json!("Not logged in"), Some("Not logged in")),
+            (
+                json!(["request failed"]),
+                json!("fallback"),
+                Some("request failed"),
+            ),
+            (json!([]), Value::Null, None),
+        ] {
+            let mut s = state();
+            s.turn = Some(1);
+            let got = events(s.on_line(&json!({
+                "type": "result", "subtype": "success", "is_error": true,
+                "errors": errors, "result": result,
+            })));
+            assert!(
+                matches!(&got[..], [SessionEvent::TurnFailed {
+                turn: 1, code: "turn_failed", detail, usage: Some(_),
+            }] if detail.as_deref() == expected),
+                "{got:?}"
+            );
+            assert!(s.turn.is_none());
+        }
+    }
+
+    #[test]
+    fn result_error_details_are_sanitized_redacted_and_bounded() {
+        let mut s = state();
+        s.turn = Some(1);
+        let got = events(s.on_line(&json!({
+            "type": "result", "subtype": "success", "is_error": true,
+            "result": format!("\u{1b}[31mFailure\u{1b}[0m password=qa-canary-value {}", "x".repeat(MAX_SUMMARY_CHARS * 3)),
+        })));
+        let [
+            SessionEvent::TurnFailed {
+                detail: Some(detail),
+                ..
+            },
+        ] = &got[..]
+        else {
+            panic!("{got:?}");
+        };
+        assert!(detail.starts_with("Failure password=[redacted] "));
+        assert!(!detail.contains("qa-canary-value"));
+        assert!(!detail.contains('\u{1b}'));
+        assert_eq!(detail.chars().count(), MAX_SUMMARY_CHARS * 2);
     }
 
     #[test]

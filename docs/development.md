@@ -168,6 +168,11 @@ form fields.
 
 ## Testing SAIO
 
+Claude Code can report `subtype: "success"` with `is_error: true`. SAIO treats that as a
+failed turn and pauses an active guide. Its error detail uses `errors`, or the `result` text
+when there are no errors, with the usual sanitizing, redaction and length limit. The subtype
+`success` is never used as an error label; without detail, the translated generic error is shown.
+
 Tests use temporary project folders and need no provider credentials or paid calls. The
 UI is exercised headless: tests run screens in every language and both themes without a
 window, and drive the app through runs and close guards on fake backends. For a shell
