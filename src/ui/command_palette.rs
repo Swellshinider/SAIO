@@ -20,6 +20,7 @@ use crate::theme::{self, Tone};
 pub enum PaletteAction {
     JumpAttention(PathBuf),
     OpenInbox,
+    OpenAppSettings,
     GoTab(Tab, SettingsTab),
     SelectProject(PathBuf),
     OpenRecent(PathBuf),
@@ -161,6 +162,20 @@ pub fn build_items(app: &SaioApp) -> Vec<PaletteItem> {
         attention: total_attention > 0,
         action: PaletteAction::OpenInbox,
     });
+    items.push(PaletteItem {
+        group: "nav.palette.group.navigation",
+        label: t("nav.settings"),
+        detail: None,
+        keywords: format!(
+            "{} app preferences appearance theme language providers claude codex",
+            t("nav.settings")
+        ),
+        icon: theme::icon::SETTINGS,
+        shortcut: None,
+        active: app.global_view == GlobalView::Settings,
+        attention: false,
+        action: PaletteAction::OpenAppSettings,
+    });
 
     let current_project = app
         .current()
@@ -201,13 +216,6 @@ pub fn build_items(app: &SaioApp) -> Vec<PaletteItem> {
                 "settings.workflows",
                 theme::icon::WORKFLOW,
                 "graph canvas flow",
-            ),
-            (
-                Tab::Settings,
-                SettingsTab::Providers,
-                "settings.providers",
-                theme::icon::PROVIDER,
-                "claude codex",
             ),
             (
                 Tab::Settings,

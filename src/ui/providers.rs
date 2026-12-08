@@ -1,4 +1,4 @@
-//! Settings → Providers: which providers are enabled and whether the native clients answer.
+//! App Settings → Providers: which providers are enabled and whether the native clients answer.
 //! SAIO makes no provider calls. Test runs `<client> --version` and nothing else.
 
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -74,14 +74,10 @@ fn minute(iso: &str) -> String {
     iso.get(..16).unwrap_or(iso).replace('T', " ")
 }
 
-pub fn render(
-    app: &mut SaioApp,
-    _index: usize,
-    _window: &mut Window,
-    cx: &mut Context<SaioApp>,
-) -> AnyElement {
+/// The provider cards and recovery profiles, shown in a section of App Settings.
+pub fn render(app: &mut SaioApp, cx: &mut Context<SaioApp>) -> AnyElement {
     let locale = app.locale;
-    let body: AnyElement = match app.providers() {
+    match app.providers() {
         Ok(list) => {
             let mut stack = v_flex().w_full().gap(px(theme::SECTION_GAP));
             for (idx, provider) in list.iter().enumerate() {
@@ -91,16 +87,7 @@ pub fn render(
             stack.into_any_element()
         }
         Err(e) => theme::notice(Tone::Danger, error_text(locale, &e), cx).into_any_element(),
-    };
-
-    theme::page(
-        locale.text("settings.providers").to_owned(),
-        Some(locale.text("providers.intro").to_owned().into()),
-        None,
-        body,
-        cx,
-    )
-    .into_any_element()
+    }
 }
 
 fn render_card(

@@ -185,7 +185,8 @@ impl State {
         self.stale = true;
     }
 
-    /// The run ID currently highlighted in the sidebar.
+    /// The run ID currently shown by the Runs screen.
+    #[cfg(test)]
     pub fn shown_run_id(&self) -> Option<&str> {
         self.data
             .as_ref()
