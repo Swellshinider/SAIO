@@ -331,6 +331,9 @@ pub struct ThreadSupervisor {
     admitting: Arc<AtomicUsize>,
     active: Arc<AtomicUsize>,
     closing: Arc<AtomicBool>,
+    /// Thread IDs where `Stop` was sent on the UI thread, visible immediately to `finish_turn`
+    /// even if a `TurnCompleted` event was already buffered ahead of `ThreadCommand::Stop`.
+    stop_requested: Arc<Mutex<HashSet<String>>>,
 }
 
 impl ThreadSupervisor {
@@ -371,6 +374,7 @@ impl ThreadSupervisor {
         let admitting = Arc::new(AtomicUsize::new(0));
         let active = Arc::new(AtomicUsize::new(0));
         let closing = Arc::new(AtomicBool::new(false));
+        let stop_requested: Arc<Mutex<HashSet<String>>> = Arc::default();
         let worker = Worker {
             store,
             root: root.to_path_buf(),
@@ -380,7 +384,9 @@ impl ThreadSupervisor {
             redactor: default_redactor(),
             sessions: HashMap::new(),
             git_jobs: HashMap::new(),
-            failed_last_turn: HashSet::new(),
+            paused_queues: HashSet::new(),
+            stop_requested: stop_requested.clone(),
+            stop_consumed_by_finish: HashSet::new(),
             next_epoch: 1,
             idle_timeout,
             interrupt_grace,
@@ -397,6 +403,7 @@ impl ThreadSupervisor {
             admitting,
             active,
             closing,
+            stop_requested,
         })
     }
 
@@ -405,6 +412,12 @@ impl ThreadSupervisor {
     }
 
     pub fn send(&self, command: ThreadCommand) {
+        if let ThreadCommand::Stop { ref thread_id } = command {
+            self.stop_requested
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(thread_id.clone());
+        }
         if admits(&command) {
             self.admitting.fetch_add(1, Ordering::SeqCst);
         }
@@ -447,9 +460,15 @@ struct Worker {
     redactor: Redactor,
     sessions: HashMap<String, LiveSession>,
     git_jobs: HashMap<String, (String, JoinHandle<std::result::Result<(), Failure>>)>,
-    /// Threads whose most recent turn ended in failure (even though status returned to `Idle`).
-    /// Keeps queued messages paused rather than auto-sending on a race.
-    failed_last_turn: HashSet<String>,
+    /// Threads whose queue must stay paused (after a turn failure or a Stop that raced with
+    /// `TurnCompleted`), even when `thread.status` is `Idle`.
+    paused_queues: HashSet<String>,
+    /// Shared with `ThreadSupervisor::send` so `Stop` pauses auto-dispatch even if a
+    /// `TurnCompleted` event is already queued ahead of `ThreadCommand::Stop`.
+    stop_requested: Arc<Mutex<HashSet<String>>>,
+    /// Records that `finish_turn` already honored a racing `Stop` so the trailing
+    /// `ThreadCommand::Stop` returns `Ok(())` cleanly instead of `invalid_state`.
+    stop_consumed_by_finish: HashSet<String>,
     next_epoch: u64,
     idle_timeout: Duration,
     interrupt_grace: Duration,
@@ -486,6 +505,10 @@ impl Worker {
                     epoch,
                     event,
                 }) => {
+                    if closing.load(Ordering::SeqCst) {
+                        self.shutdown_all();
+                        break;
+                    }
                     self.handle_event(&thread_id, epoch, event);
                     self.sync_active_count();
                 }
@@ -1295,6 +1318,13 @@ impl Worker {
         Ok(())
     }
 
+    fn take_stop_requested(&self, thread_id: &str) -> bool {
+        self.stop_requested
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(thread_id)
+    }
+
     fn send_message(&mut self, thread_id: &str, raw_text: &str) -> Result<()> {
         self.send_message_inner(thread_id, raw_text, None)
     }
@@ -1311,7 +1341,7 @@ impl Worker {
             return Err(Error::Validation("empty_message"));
         }
 
-        let mut thread = self.store.thread(thread_id)?;
+        let thread = self.store.thread(thread_id)?;
         if thread.archived {
             return Err(Error::Validation("thread_archived"));
         }
@@ -1321,28 +1351,44 @@ impl Worker {
                 .sessions
                 .get(thread_id)
                 .is_some_and(|s| s.active_turn.is_some());
+        let other_local_active = thread.location == ExecutionLocation::Local
+            && self.store.has_active_local_thread(Some(thread_id))?;
+        let stop_pending = self
+            .stop_requested
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(thread_id);
         if auto_send_if_idle
             && !is_busy
+            && !other_local_active
+            && !stop_pending
             && thread.status == ThreadStatus::Idle
             && thread.queued_messages.is_empty()
             && thread.budget.exhausted.is_none()
-            && !self.failed_last_turn.contains(thread_id)
+            && !self.paused_queues.contains(thread_id)
         {
             return self.send_message_inner(thread_id, raw_text, None);
         }
-        if thread.queued_messages.len() >= MAX_QUEUED_MESSAGES {
-            return Err(Error::Validation("queue_full"));
-        }
 
-        let now = self.store.now()?;
-        let id = self.store.new_id("qm")?;
-        thread.queued_messages.push(QueuedMessage {
-            id,
-            text: cleaned,
-            created_at: now.clone(),
-        });
-        thread.updated_at = now;
-        self.store.save_thread(&thread)?;
+        self.store.atomic(|store| {
+            let mut thread = store.thread(thread_id)?;
+            if thread.archived {
+                return Err(Error::Validation("thread_archived"));
+            }
+            if thread.queued_messages.len() >= MAX_QUEUED_MESSAGES {
+                return Err(Error::Validation("queue_full"));
+            }
+            let now = store.now()?;
+            let id = store.new_id("qm")?;
+            thread.queued_messages.push(QueuedMessage {
+                id,
+                text: cleaned.clone(),
+                created_at: now.clone(),
+            });
+            thread.updated_at = now;
+            store.save_thread(&thread)?;
+            Ok(())
+        })?;
         self.emit_changed(thread_id);
         Ok(())
     }
@@ -1358,49 +1404,61 @@ impl Worker {
         if cleaned.trim().is_empty() {
             return Err(Error::Validation("empty_message"));
         }
-        let mut thread = self.store.thread(thread_id)?;
-        if thread.archived {
-            return Err(Error::Validation("thread_archived"));
-        }
-        let Some(entry) = thread
-            .queued_messages
-            .iter_mut()
-            .find(|m| m.id == message_id)
-        else {
-            return Err(Error::Validation("not_found"));
-        };
-        entry.text = cleaned;
-        thread.updated_at = self.store.now()?;
-        self.store.save_thread(&thread)?;
+        self.store.atomic(|store| {
+            let mut thread = store.thread(thread_id)?;
+            if thread.archived {
+                return Err(Error::Validation("thread_archived"));
+            }
+            let Some(entry) = thread
+                .queued_messages
+                .iter_mut()
+                .find(|m| m.id == message_id)
+            else {
+                return Err(Error::Validation("not_found"));
+            };
+            entry.text = cleaned.clone();
+            thread.updated_at = store.now()?;
+            store.save_thread(&thread)?;
+            Ok(())
+        })?;
         self.emit_changed(thread_id);
         Ok(())
     }
 
     fn remove_queued_message(&mut self, thread_id: &str, message_id: &str) -> Result<()> {
-        let mut thread = self.store.thread(thread_id)?;
-        if thread.archived {
-            return Err(Error::Validation("thread_archived"));
-        }
-        let before = thread.queued_messages.len();
-        thread.queued_messages.retain(|m| m.id != message_id);
-        if thread.queued_messages.len() == before {
-            return Err(Error::Validation("not_found"));
-        }
-        thread.updated_at = self.store.now()?;
-        self.store.save_thread(&thread)?;
+        self.store.atomic(|store| {
+            let mut thread = store.thread(thread_id)?;
+            if thread.archived {
+                return Err(Error::Validation("thread_archived"));
+            }
+            let before = thread.queued_messages.len();
+            thread.queued_messages.retain(|m| m.id != message_id);
+            if thread.queued_messages.len() == before {
+                return Err(Error::Validation("not_found"));
+            }
+            thread.updated_at = store.now()?;
+            store.save_thread(&thread)?;
+            Ok(())
+        })?;
         self.emit_changed(thread_id);
         Ok(())
     }
 
     fn clear_queue(&mut self, thread_id: &str) -> Result<()> {
-        let mut thread = self.store.thread(thread_id)?;
-        if thread.archived {
-            return Err(Error::Validation("thread_archived"));
-        }
-        if !thread.queued_messages.is_empty() {
+        let changed = self.store.atomic(|store| {
+            let mut thread = store.thread(thread_id)?;
+            if thread.archived {
+                return Err(Error::Validation("thread_archived"));
+            }
+            if thread.queued_messages.is_empty() {
+                return Ok(false);
+            }
             thread.queued_messages.clear();
-            thread.updated_at = self.store.now()?;
-            self.store.save_thread(&thread)?;
+            thread.updated_at = store.now()?;
+            store.save_thread(&thread)?;
+            Ok(true)
+        })?;
+        if changed {
             self.emit_changed(thread_id);
         }
         Ok(())
@@ -1532,59 +1590,78 @@ impl Worker {
             cleaned.clone()
         };
 
-        let next_turn = thread.active_turn.saturating_add(1);
-        let now = self.store.now()?;
-        if thread.title_is_default || thread.title.trim().is_empty() {
-            let derived = derive_title_from_message(&cleaned);
-            if !derived.is_empty() {
-                thread.title = derived;
-                thread.title_is_default = false;
+        let (next_turn, permission_mode, model_override) = self.store.atomic(|store| {
+            // Reload inside the transaction so concurrent `Runner::start_for_thread` updates
+            // (`task_id`, `RunCard` seq) are never clobbered by a stale `Thread` snapshot.
+            let mut thread = store.thread(thread_id)?;
+            if thread.archived {
+                return Err(Error::Validation("thread_archived"));
             }
-        }
-        thread.active_turn = next_turn;
-        thread.usage.turns = thread.usage.turns.saturating_add(1);
-        thread.status = ThreadStatus::Running;
-        thread.updated_at = now.clone();
-        thread.last_turn_at = Some(now.clone());
+            if thread.status.is_active() {
+                return Err(Error::Validation("thread_active"));
+            }
+            if thread.location == ExecutionLocation::Local
+                && store.has_active_local_thread(Some(thread_id))?
+            {
+                return Err(Error::Validation("local_turn_active"));
+            }
+            if thread.status == ThreadStatus::BudgetExceeded || thread.budget.exhausted.is_some() {
+                return Err(Error::Validation("thread_budget_exceeded"));
+            }
+            let next_turn = thread.active_turn.saturating_add(1);
+            let now = store.now()?;
+            if thread.title_is_default || thread.title.trim().is_empty() {
+                let derived = derive_title_from_message(&cleaned);
+                if !derived.is_empty() {
+                    thread.title = derived;
+                    thread.title_is_default = false;
+                }
+            }
+            thread.active_turn = next_turn;
+            thread.usage.turns = thread.usage.turns.saturating_add(1);
+            thread.status = ThreadStatus::Running;
+            thread.updated_at = now.clone();
+            thread.last_turn_at = Some(now.clone());
 
-        if let Some(qid) = pop_queued_id {
-            let pos = thread
-                .queued_messages
-                .iter()
-                .position(|m| m.id == qid)
-                .ok_or(Error::Validation("not_found"))?;
-            thread.queued_messages.remove(pos);
-        }
+            if let Some(qid) = pop_queued_id {
+                let pos = thread
+                    .queued_messages
+                    .iter()
+                    .position(|m| m.id == qid)
+                    .ok_or(Error::Validation("not_found"))?;
+                thread.queued_messages.remove(pos);
+            }
 
-        let seq = self.store.next_thread_seq(thread_id)?;
-        let item = ThreadItem {
-            id: self.store.new_id("ti")?,
-            thread_id: thread_id.to_owned(),
-            turn: next_turn,
-            seq,
-            created_at: now,
-            kind: ThreadItemKind::OperatorMessage {
-                text: cleaned.clone(),
-            },
-        };
-        self.store.atomic(|store| {
+            let seq = store.next_thread_seq(thread_id)?;
+            let item = ThreadItem {
+                id: store.new_id("ti")?,
+                thread_id: thread_id.to_owned(),
+                turn: next_turn,
+                seq,
+                created_at: now,
+                kind: ThreadItemKind::OperatorMessage {
+                    text: cleaned.clone(),
+                },
+            };
             store.save_thread(&thread)?;
             store.save_thread_item(&item)?;
-            Ok(())
+            Ok((next_turn, thread.permission_mode, thread.model_override))
         })?;
-        self.failed_last_turn.remove(thread_id);
+        self.paused_queues.remove(thread_id);
+        self.take_stop_requested(thread_id);
+        self.stop_consumed_by_finish.remove(thread_id);
 
         let send_res = {
             let live = self
                 .sessions
                 .get_mut(thread_id)
                 .ok_or(Error::Validation("invalid_state"))?;
-            live.start_turn_state(next_turn, thread.permission_mode);
+            live.start_turn_state(next_turn, permission_mode);
             live.session.send_turn(SessionTurn {
                 turn: next_turn,
                 text: turn_text,
-                permission_mode: thread.permission_mode,
-                model_override: thread.model_override.clone(),
+                permission_mode,
+                model_override,
             })
         };
 
@@ -1599,7 +1676,12 @@ impl Worker {
     }
 
     fn stop_turn(&mut self, thread_id: &str) -> Result<()> {
+        self.take_stop_requested(thread_id);
+        self.paused_queues.insert(thread_id.to_owned());
         let Some(live) = self.sessions.get_mut(thread_id) else {
+            if self.stop_consumed_by_finish.remove(thread_id) {
+                return Ok(());
+            }
             let thread = self.store.thread(thread_id)?;
             if thread.status.is_active() {
                 self.reconcile_interrupted(thread_id, None, None);
@@ -1608,8 +1690,12 @@ impl Worker {
             return Err(Error::Validation("invalid_state"));
         };
         if live.active_turn.is_none() {
+            if self.stop_consumed_by_finish.remove(thread_id) {
+                return Ok(());
+            }
             return Err(Error::Validation("invalid_state"));
         }
+        self.stop_consumed_by_finish.remove(thread_id);
         let interrupt_result = live.session.interrupt();
         if interrupt_result.is_ok() {
             live.interrupt_requested = Some(Instant::now());
@@ -1721,7 +1807,9 @@ impl Worker {
             store.archive_thread(thread_id)?;
             Ok(())
         })?;
-        self.failed_last_turn.remove(thread_id);
+        self.paused_queues.remove(thread_id);
+        self.take_stop_requested(thread_id);
+        self.stop_consumed_by_finish.remove(thread_id);
         self.emit_changed(thread_id);
         self.emit_archived(thread_id);
         Ok(())
@@ -2293,8 +2381,8 @@ impl Worker {
             let tool_ids: Vec<String> = live.tool_items.drain().map(|(_, v)| v).collect();
             let (total_active_secs, remainder_secs) = live.take_uncharged_secs();
             let recorded_so_far = std::mem::take(&mut live.turn_usage_recorded);
+            let interrupt_was_sent = live.interrupt_requested.take().is_some();
             live.active_turn = None;
-            live.interrupt_requested = None;
             live.idle_since = Some(Instant::now());
             live.seen_request_ids.clear();
             (
@@ -2305,6 +2393,7 @@ impl Worker {
                 total_active_secs,
                 remainder_secs,
                 recorded_so_far,
+                interrupt_was_sent,
             )
         };
         let (
@@ -2315,7 +2404,13 @@ impl Worker {
             total_active_secs,
             remainder_secs,
             recorded_so_far,
+            interrupt_was_sent,
         ) = state;
+        let stop_was_queued = self.take_stop_requested(thread_id);
+        if stop_was_queued {
+            self.stop_consumed_by_finish.insert(thread_id.to_owned());
+        }
+        let stop_requested = interrupt_was_sent || stop_was_queued;
         self.close_streaming_item(prev_msg.as_deref());
         self.close_streaming_item(prev_reason.as_deref());
         self.withdraw_pending_items(pending.values().map(|p| p.item_id.as_str()));
@@ -2363,10 +2458,13 @@ impl Worker {
             Ok(())
         });
         self.emit_changed(thread_id);
-        if !interrupted {
-            self.failed_last_turn.remove(thread_id);
+        if interrupted || stop_requested {
+            self.paused_queues.insert(thread_id.to_owned());
+        } else {
+            self.paused_queues.remove(thread_id);
         }
         if !interrupted
+            && !stop_requested
             && thread.status == ThreadStatus::Idle
             && !thread.queued_messages.is_empty()
             && !self.git_jobs.contains_key(thread_id)
@@ -2446,7 +2544,7 @@ impl Worker {
             }
             Ok(())
         });
-        self.failed_last_turn.insert(thread_id.to_owned());
+        self.paused_queues.insert(thread_id.to_owned());
         self.emit_changed(thread_id);
     }
 
@@ -5796,5 +5894,210 @@ mod tests {
             let th = ws.store.thread(&thread.id).unwrap();
             th.active_turn == 5 && th.status == ThreadStatus::Idle && th.queued_messages.is_empty()
         });
+    }
+
+    #[test]
+    fn stop_racing_turn_completed_pauses_queue_and_edge_cases_hold() {
+        let (dir, ws, profile_id) = setup_project("queued-stop-race", true);
+        let fake = scripted_in(&dir);
+        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+        let thread = ws
+            .store
+            .create_thread(ThreadCreate {
+                profile_id: profile_id.clone(),
+                title: Some("Stop race".into()),
+                model_override: None,
+                permission_mode: Some(PermissionMode::Ask),
+                location: ExecutionLocation::Local,
+                task_id: None,
+            })
+            .unwrap();
+
+        // 1. Stop racing with a client that finishes naturally (`TurnCompleted`) MUST NOT
+        // auto-dispatch the queued message, and must also pause a subsequent `auto_send_if_idle`.
+        fake.sessions.push(ScriptedTurn::CompleteOnInterrupt {
+            initial_delta: Some("Finishing right as Stop arrives...".into()),
+        });
+        sup.send(ThreadCommand::SendMessage {
+            thread_id: thread.id.clone(),
+            text: "Turn 1".into(),
+        });
+        wait("turn 1 running", || {
+            ws.store.thread(&thread.id).unwrap().status == ThreadStatus::Running
+        });
+        sup.send(ThreadCommand::QueueMessage {
+            thread_id: thread.id.clone(),
+            text: "Must NOT auto-dispatch after Stop race".into(),
+            auto_send_if_idle: true,
+        });
+        wait("1 queued", || {
+            ws.store.thread(&thread.id).unwrap().queued_messages.len() == 1
+        });
+        sup.send(ThreadCommand::Stop {
+            thread_id: thread.id.clone(),
+        });
+        wait("turn 1 completed cleanly while queue stayed paused", || {
+            let th = ws.store.thread(&thread.id).unwrap();
+            th.status == ThreadStatus::Idle && th.active_turn == 1 && th.queued_messages.len() == 1
+        });
+        // Give the supervisor loop a brief window to prove no turn 2 was started.
+        std::thread::sleep(Duration::from_millis(50));
+        let th_after_race = ws.store.thread(&thread.id).unwrap();
+        assert_eq!(th_after_race.active_turn, 1);
+        assert_eq!(th_after_race.queued_messages.len(), 1);
+        assert_eq!(fake.sessions.received_turns.lock().unwrap().len(), 1);
+
+        // 2. UpdateQueuedMessage redacts secrets, rejects empty, and rejects missing IDs.
+        let qid = th_after_race.queued_messages[0].id.clone();
+        sup.send(ThreadCommand::UpdateQueuedMessage {
+            thread_id: thread.id.clone(),
+            message_id: qid.clone(),
+            text: "Token sk-ant-secret99999999999999999999".into(),
+        });
+        wait("updated message redacted", || {
+            ws.store.thread(&thread.id).unwrap().queued_messages[0]
+                .text
+                .contains(crate::run::redact::REDACTED)
+        });
+        assert!(
+            !ws.store.thread(&thread.id).unwrap().queued_messages[0]
+                .text
+                .contains("sk-ant-secret")
+        );
+        for _ in sup.notices() {}
+        sup.send(ThreadCommand::UpdateQueuedMessage {
+            thread_id: thread.id.clone(),
+            message_id: qid.clone(),
+            text: "   ".into(),
+        });
+        failure_code(&sup, "empty_message");
+        sup.send(ThreadCommand::UpdateQueuedMessage {
+            thread_id: thread.id.clone(),
+            message_id: "qm-missing".into(),
+            text: "Nope".into(),
+        });
+        failure_code(&sup, "not_found");
+
+        // 3. SessionClosed mid-turn pauses any queued messages without auto-dispatch.
+        sup.send(ThreadCommand::QueueMessage {
+            thread_id: thread.id.clone(),
+            text: "Wait behind crash".into(),
+            auto_send_if_idle: false,
+        });
+        wait("2 queued before crash", || {
+            ws.store.thread(&thread.id).unwrap().queued_messages.len() == 2
+        });
+        fake.sessions.push(ScriptedTurn::CrashMidTurn {
+            delta: "Crashing...".into(),
+            request_id: "req-crash".into(),
+            action: ThreadApprovalAction::WriteFile {
+                path: "src/lib.rs".into(),
+            },
+        });
+        sup.send(ThreadCommand::SendNextQueued {
+            thread_id: thread.id.clone(),
+        });
+        wait(
+            "turn 2 failed on crash and remaining queued item stayed paused",
+            || {
+                let th = ws.store.thread(&thread.id).unwrap();
+                th.active_turn == 2
+                    && th.status == ThreadStatus::Idle
+                    && th.queued_messages.len() == 1
+                    && th.queued_messages[0].text == "Wait behind crash"
+            },
+        );
+        assert_eq!(fake.sessions.received_turns.lock().unwrap().len(), 2);
+
+        // 4. Local thread `auto_send_if_idle: true` enqueues gracefully (instead of failing
+        // with `local_turn_active`) when another Local thread holds the checkout.
+        let other_local = ws
+            .store
+            .create_thread(ThreadCreate {
+                profile_id,
+                title: Some("Holding local".into()),
+                model_override: None,
+                permission_mode: Some(PermissionMode::Ask),
+                location: ExecutionLocation::Local,
+                task_id: None,
+            })
+            .unwrap();
+        fake.sessions.hold_turn.store(true, Ordering::SeqCst);
+        fake.sessions.push(ScriptedTurn::Hold {
+            confirm_interrupt: true,
+            initial_delta: None,
+        });
+        sup.send(ThreadCommand::SendMessage {
+            thread_id: other_local.id.clone(),
+            text: "Occupy local".into(),
+        });
+        wait("other local running", || {
+            ws.store.thread(&other_local.id).unwrap().status == ThreadStatus::Running
+        });
+        sup.send(ThreadCommand::ClearQueue {
+            thread_id: thread.id.clone(),
+        });
+        wait("cleared queue on first local", || {
+            ws.store
+                .thread(&thread.id)
+                .unwrap()
+                .queued_messages
+                .is_empty()
+        });
+        // Clear paused state isn't even needed — make a fresh idle Local thread to test fast path.
+        let fresh_local = ws
+            .store
+            .create_thread(ThreadCreate {
+                profile_id: thread.profile_id.clone(),
+                title: Some("Fresh local".into()),
+                model_override: None,
+                permission_mode: Some(PermissionMode::Ask),
+                location: ExecutionLocation::Local,
+                task_id: None,
+            })
+            .unwrap();
+        sup.send(ThreadCommand::QueueMessage {
+            thread_id: fresh_local.id.clone(),
+            text: "Gracefully queued while other local runs".into(),
+            auto_send_if_idle: true,
+        });
+        wait("fresh local queued without local_turn_active error", || {
+            let th = ws.store.thread(&fresh_local.id).unwrap();
+            th.status == ThreadStatus::Idle
+                && th.queued_messages.len() == 1
+                && th.queued_messages[0].text == "Gracefully queued while other local runs"
+        });
+
+        // 5. Archiving via ThreadSupervisor clears leftover queued messages.
+        sup.send(ThreadCommand::Archive {
+            thread_id: fresh_local.id.clone(),
+        });
+        wait("archived and queue cleared", || {
+            let th = ws.store.thread(&fresh_local.id).unwrap();
+            th.archived && th.queued_messages.is_empty()
+        });
+
+        // 6. Shutdown while a turn is active with a queued message never pops the queued message.
+        sup.send(ThreadCommand::QueueMessage {
+            thread_id: other_local.id.clone(),
+            text: "Survive shutdown".into(),
+            auto_send_if_idle: true,
+        });
+        wait("other local has 1 queued", || {
+            ws.store
+                .thread(&other_local.id)
+                .unwrap()
+                .queued_messages
+                .len()
+                == 1
+        });
+        // Release the held turn right as we request shutdown to exercise the Shutdown x TurnCompleted race.
+        fake.sessions.hold_turn.store(false, Ordering::SeqCst);
+        sup.request_shutdown();
+        drop(sup);
+        let after_shutdown = ws.store.thread(&other_local.id).unwrap();
+        assert_eq!(after_shutdown.active_turn, 1);
+        assert_eq!(after_shutdown.queued_messages.len(), 1);
+        assert_eq!(after_shutdown.queued_messages[0].text, "Survive shutdown");
     }
 }

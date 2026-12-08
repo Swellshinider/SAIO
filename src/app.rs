@@ -6034,6 +6034,8 @@ mod tests {
                     cx,
                 )
             });
+            let focus = app.read(cx).focus_handle();
+            window.focus(&focus, cx);
             gpui_kit::component::Root::new(app, window, cx)
         });
         let app = window.read_with(visual_cx, |root, _| {
@@ -6276,6 +6278,8 @@ mod tests {
                     cx,
                 )
             });
+            let focus = app.read(cx).focus_handle();
+            window.focus(&focus, cx);
             gpui_kit::component::Root::new(app, window, cx)
         });
         let app = window.read_with(visual_cx, |root, _| {
@@ -6311,38 +6315,38 @@ mod tests {
             app.projects[0].sidebar_threads[0].id.clone()
         });
 
-        // Queue two follow-up messages while active and verify close guard is engaged.
+        // Queue all MAX_QUEUED_MESSAGES (10) follow-up messages while active to exercise bounded
+        // scrolling, full-queue state, and tight debug stack budgets; verify close guard is engaged.
         visual_cx.update(|window, cx| {
             app.update(cx, |app, cx| {
                 app.projects[0]
                     .screens
                     .threads
                     .select_thread(thread_id.clone());
-                app.projects[0]
-                    .screens
-                    .threads
-                    .set_reply_draft_for_test("Queued follow-up one");
-                assert!(ui::threads::queue_reply(app, &root, true, Some(window), cx));
-                app.projects[0]
-                    .screens
-                    .threads
-                    .set_reply_draft_for_test("Queued follow-up two");
-                assert!(ui::threads::queue_reply(app, &root, true, Some(window), cx));
+                for idx in 1..=crate::model::MAX_QUEUED_MESSAGES {
+                    app.projects[0]
+                        .screens
+                        .threads
+                        .set_reply_draft_for_test(format!(
+                            "Queued follow-up {idx} with_a_long_unbreakable_identifier_token_0123456789abcdef"
+                        ));
+                    assert!(ui::threads::queue_reply(app, &root, true, Some(window), cx));
+                }
             });
         });
-        pump_until(&app, visual_cx, "2 queued messages persisted", |app| {
+        pump_until(&app, visual_cx, "10 queued messages persisted", |app| {
             let Mode::Project(ws) = &app.projects[0].mode else {
                 return false;
             };
             ws.store
                 .thread(&thread_id)
-                .is_ok_and(|th| th.queued_messages.len() == 2)
+                .is_ok_and(|th| th.queued_messages.len() == crate::model::MAX_QUEUED_MESSAGES)
         });
         app.read_with(visual_cx, |app, _| {
             assert!(app.projects[0].thread_in_progress());
         });
 
-        // Render active queue + inline edit across all locales and both themes.
+        // Render active queue (full 10 items) + inline edit across all locales and both themes.
         let first_qid = app.read_with(visual_cx, |app, _| {
             let Mode::Project(ws) = &app.projects[0].mode else {
                 unreachable!()
@@ -6371,7 +6375,16 @@ mod tests {
             }
         }
 
-        // Stop the turn: queue pauses (2 items preserved), and close guard MUST NOT fire.
+        // Real Escape keystroke dismisses the inline queue editor and restores root focus.
+        visual_cx.simulate_keystrokes("escape");
+        visual_cx.run_until_parked();
+        visual_cx.update(|_, cx| {
+            app.update(cx, |app, _| {
+                assert!(!app.projects[0].screens.threads.dismiss_overlay());
+            });
+        });
+
+        // Stop the turn: queue pauses (all 10 items preserved), and close guard MUST NOT fire.
         visual_cx.update(|_, cx| {
             app.update(cx, |app, cx| {
                 app.projects[0]
@@ -6393,7 +6406,8 @@ mod tests {
                     return false;
                 };
                 ws.store.thread(&thread_id).is_ok_and(|th| {
-                    th.status == ThreadStatus::Interrupted && th.queued_messages.len() == 2
+                    th.status == ThreadStatus::Interrupted
+                        && th.queued_messages.len() == crate::model::MAX_QUEUED_MESSAGES
                 }) && !app.projects[0].thread_in_progress()
             },
         );
@@ -6401,7 +6415,6 @@ mod tests {
         // Render paused queue state (both normal and BudgetExceeded) cleanly.
         visual_cx.update(|window, cx| {
             app.update(cx, |app, cx| {
-                app.projects[0].screens.threads.dismiss_overlay();
                 app.projects[0].screens.threads.changed(&thread_id);
                 cx.notify();
             });

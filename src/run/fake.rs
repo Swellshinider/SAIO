@@ -65,6 +65,9 @@ pub enum ScriptedTurn {
         request_id: String,
         action: ThreadApprovalAction,
     },
+    /// Holds the turn open, then emits `TurnCompleted` when `interrupt()` arrives — simulating
+    /// a client finishing the turn naturally right as the operator clicks Stop.
+    CompleteOnInterrupt { initial_delta: Option<String> },
 }
 
 /// Shared control plane for fake interactive sessions on `Scripted`.
@@ -103,6 +106,7 @@ struct FakeInteractiveSession {
     active_turn: Option<u32>,
     pending_approval: Option<(String, String, String, ThreadUsage)>,
     confirm_interrupt: bool,
+    complete_on_interrupt: bool,
     interrupted_tx: Option<mpsc::Sender<()>>,
 }
 
@@ -114,6 +118,7 @@ impl InteractiveSession for FakeInteractiveSession {
             .unwrap()
             .push(turn.clone());
         self.active_turn = Some(turn.turn);
+        self.complete_on_interrupt = false;
         let script = self
             .control
             .turns
@@ -276,6 +281,16 @@ impl InteractiveSession for FakeInteractiveSession {
                 });
                 self.active_turn = None;
             }
+            ScriptedTurn::CompleteOnInterrupt { initial_delta } => {
+                self.confirm_interrupt = true;
+                self.complete_on_interrupt = true;
+                if let Some(delta) = initial_delta {
+                    let _ = self.events.send(SessionEvent::TextDelta {
+                        turn: turn.turn,
+                        text: delta,
+                    });
+                }
+            }
         }
         Ok(())
     }
@@ -313,15 +328,28 @@ impl InteractiveSession for FakeInteractiveSession {
             return Err("invalid_state");
         }
         if let Some(turn) = self.active_turn.take() {
-            let _ = self.events.send(SessionEvent::TurnInterrupted {
-                turn,
-                usage: Some(ThreadUsage {
-                    total_tokens: 5,
-                    cost_usd: None,
-                    runtime_seconds: 1,
-                    ..ThreadUsage::default()
-                }),
-            });
+            let event = if self.complete_on_interrupt {
+                self.complete_on_interrupt = false;
+                SessionEvent::TurnCompleted {
+                    turn,
+                    usage: Some(ThreadUsage {
+                        total_tokens: 12,
+                        cost_usd: Some(0.01),
+                        ..ThreadUsage::default()
+                    }),
+                }
+            } else {
+                SessionEvent::TurnInterrupted {
+                    turn,
+                    usage: Some(ThreadUsage {
+                        total_tokens: 5,
+                        cost_usd: None,
+                        runtime_seconds: 1,
+                        ..ThreadUsage::default()
+                    }),
+                }
+            };
+            let _ = self.events.send(event);
         }
         Ok(())
     }
@@ -725,6 +753,7 @@ impl Backend for Scripted {
             active_turn: None,
             pending_approval: None,
             confirm_interrupt: true,
+            complete_on_interrupt: false,
             interrupted_tx: None,
         }))
     }
