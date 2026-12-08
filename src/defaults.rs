@@ -136,10 +136,10 @@ pub fn seed(store: &Store) -> Result<()> {
         node("review", NodeKind::Agent, Some(&reviewer.id), &["build"]),
     ];
     for (n, brief) in guided.iter_mut().zip([
-        "Read the task and the code it touches, then write a short plan: what to change, in which          files, and how to check it. Do not change any files in this stage.",
+        "Read the task and the code it touches, then write a short plan: what to change, in which files, and how to check it. Do not change any files in this stage.",
         "",
-        "Carry out the approved plan and nothing else. Keep the change small, follow the          conventions of the repository and run the project's checks. Do not commit.",
-        "Review the change against the task and the plan. Report only real defects or missing          requirements, one finding per problem, with the path it concerns. Do not change any          files in this stage.",
+        "Carry out the approved plan and nothing else. Keep the change small, follow the conventions of the repository and run the project's checks. Do not commit.",
+        "Review the change against the task and the plan. Report only real defects or missing requirements, one finding per problem, with the path it concerns. Do not change any files in this stage.",
     ]) {
         n.config.brief = brief.into();
     }
