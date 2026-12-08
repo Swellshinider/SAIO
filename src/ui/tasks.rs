@@ -1600,7 +1600,8 @@ mod tests {
     fn the_run_button_says_why_it_is_off() {
         let seed = seeded("tasks-blocked", one_agent);
         let fake = Scripted::shared();
-        let runner = Runner::spawn(&project::db_path(&seed.dir.0), fake.clone()).unwrap();
+        let runner =
+            Runner::spawn(&project::db_path(&seed.dir.0), &seed.app_db, fake.clone()).unwrap();
         let mut toasts = Toasts::default();
         let mut task = seed.ws.store.tasks().unwrap().remove(0);
         let info = |flows: usize, active: bool| RunInfo {
@@ -1659,7 +1660,8 @@ mod tests {
         let seed = seeded("tasks-start", one_agent);
         let store = &seed.ws.store;
         let fake = Scripted::shared();
-        let runner = Runner::spawn(&project::db_path(&seed.dir.0), fake.clone()).unwrap();
+        let runner =
+            Runner::spawn(&project::db_path(&seed.dir.0), &seed.app_db, fake.clone()).unwrap();
         let mut state = State::default();
         let mut toasts = Toasts::default();
         state.selected = Some(seed.task.clone());

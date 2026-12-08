@@ -10,7 +10,6 @@
   "setup.excluded": "Las tareas, las credenciales y los resultados de las comprobaciones nunca se copian.",
   "setup.section.agents": "Perfiles de agentes",
   "setup.section.flows": "Flujos de trabajo (necesitan los perfiles de agentes)",
-  "setup.section.providers": "Proveedores habilitados",
   "setup.section.budget": "Límites de presupuesto",
   "setup.section.tool_policy": "Política de herramientas",
   "setup.project": "Proyecto",

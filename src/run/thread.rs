@@ -337,9 +337,15 @@ pub struct ThreadSupervisor {
 }
 
 impl ThreadSupervisor {
-    pub fn spawn(database: &Path, root: &Path, backend: Arc<dyn Backend>) -> Result<Self> {
+    pub fn spawn(
+        database: &Path,
+        app_db: &Path,
+        root: &Path,
+        backend: Arc<dyn Backend>,
+    ) -> Result<Self> {
         Self::spawn_with_timeouts(
             database,
+            app_db,
             root,
             backend,
             DEFAULT_IDLE_TIMEOUT,
@@ -349,12 +355,14 @@ impl ThreadSupervisor {
 
     pub fn spawn_with_timeouts(
         database: &Path,
+        app_db: &Path,
         root: &Path,
         backend: Arc<dyn Backend>,
         idle_timeout: Duration,
         interrupt_grace: Duration,
     ) -> Result<Self> {
         let store = Store::open(database)?;
+        let app_store = Store::open_app(app_db)?;
         let (tx, rx) = mpsc::channel();
         let (notice_tx, engine_notices) = mpsc::channel();
         let (out_tx, notices) = mpsc::channel();
@@ -377,6 +385,7 @@ impl ThreadSupervisor {
         let stop_requested: Arc<Mutex<HashSet<String>>> = Arc::default();
         let worker = Worker {
             store,
+            app_store,
             root: root.to_path_buf(),
             backend,
             tx: tx.clone(),
@@ -453,6 +462,8 @@ impl Drop for ThreadSupervisor {
 
 struct Worker {
     store: Store,
+    /// The app-wide database. Only its provider settings are read.
+    app_store: Store,
     root: PathBuf,
     backend: Arc<dyn Backend>,
     tx: Sender<Msg>,
@@ -1023,16 +1034,10 @@ impl Worker {
         if !profile.enabled {
             return Err(Error::Validation("agent_disabled"));
         }
-        let provider = self
-            .store
-            .find::<Provider>(crate::store::PROVIDER, &profile.model_policy.provider)?
-            .filter(|p| p.kind == ProviderKind::NativeClient && providers::command(&p.id).is_some())
-            .ok_or(Error::Validation("provider_not_runnable"))?;
-        if !provider.enabled {
-            return Err(Error::Validation("provider_disabled"));
-        }
-        if provider.status != ProviderStatus::Available {
-            return Err(Error::Validation("provider_not_checked"));
+        if let Some(code) =
+            providers::not_ready(&self.app_store.providers()?, &profile.model_policy.provider)
+        {
+            return Err(Error::Validation(code));
         }
         if let Some(model) = model_override
             && !agent::safe_model(model)
@@ -3125,10 +3130,7 @@ mod tests {
     fn setup_project(label: &str, writable: bool) -> (Scratch, project::Workspace, String) {
         let dir = Scratch::new(label);
         let ws = project::create(&dir.0, project::tests::plain("Demo")).unwrap();
-        ws.store.set_provider_enabled("claude-code", true).unwrap();
-        ws.store
-            .record_check("claude-code", ProviderStatus::Available, Some("2.1".into()))
-            .unwrap();
+        crate::run::fake::ready_app_db(&dir);
         let mut input = agent_input("Builder", "worker");
         input.permissions.filesystem.write = writable;
         input.permissions.filesystem.delete = writable;
@@ -3410,7 +3412,13 @@ mod tests {
             })
             .unwrap();
 
-        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+        let sup = ThreadSupervisor::spawn(
+            &project::db_path(&dir.0),
+            &dir.app_db(),
+            &dir.0,
+            fake.clone(),
+        )
+        .unwrap();
         sup.send(ThreadCommand::SendMessage {
             thread_id: thread.id.clone(),
             text: "Inspect the crate and update lib.rs".into(),
@@ -3481,7 +3489,8 @@ mod tests {
         let fake = scripted_in(&dir);
         *fake.sessions.open_error.lock().unwrap() = Some("session_unsupported");
 
-        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake).unwrap();
+        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.app_db(), &dir.0, fake)
+            .unwrap();
         sup.send(ThreadCommand::StartThread {
             input: ThreadCreate {
                 profile_id,
@@ -3566,7 +3575,13 @@ mod tests {
                 task_id: None,
             })
             .unwrap();
-        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+        let sup = ThreadSupervisor::spawn(
+            &project::db_path(&dir.0),
+            &dir.app_db(),
+            &dir.0,
+            fake.clone(),
+        )
+        .unwrap();
 
         sup.send(ThreadCommand::SendMessage {
             thread_id: thread.id.clone(),
@@ -3656,7 +3671,13 @@ mod tests {
                 task_id: None,
             })
             .unwrap();
-        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+        let sup = ThreadSupervisor::spawn(
+            &project::db_path(&dir.0),
+            &dir.app_db(),
+            &dir.0,
+            fake.clone(),
+        )
+        .unwrap();
 
         sup.send(ThreadCommand::SendMessage {
             thread_id: thread.id.clone(),
@@ -3738,6 +3759,7 @@ mod tests {
 
         let sup = ThreadSupervisor::spawn_with_timeouts(
             &project::db_path(&dir.0),
+            &dir.app_db(),
             &dir.0,
             fake.clone(),
             Duration::from_millis(150),
@@ -3849,7 +3871,13 @@ mod tests {
         let (dir, ws, profile_id) = setup_project("th-sup-cmds", true);
         let profile = ws.store.agent(&profile_id).unwrap();
         let fake = scripted_in(&dir);
-        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+        let sup = ThreadSupervisor::spawn(
+            &project::db_path(&dir.0),
+            &dir.app_db(),
+            &dir.0,
+            fake.clone(),
+        )
+        .unwrap();
 
         sup.send(ThreadCommand::StartThread {
             input: ThreadCreate {
@@ -3966,7 +3994,8 @@ mod tests {
                 task_id: None,
             })
             .unwrap();
-        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake).unwrap();
+        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.app_db(), &dir.0, fake)
+            .unwrap();
         sup.send(ThreadCommand::SendMessage {
             thread_id: thread.id.clone(),
             text: "Trigger crash".into(),
@@ -4040,7 +4069,8 @@ mod tests {
                 task_id: None,
             })
             .unwrap();
-        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake).unwrap();
+        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.app_db(), &dir.0, fake)
+            .unwrap();
         sup.send(ThreadCommand::SendMessage {
             thread_id: thread.id.clone(),
             text: "Use 600 tokens".into(),
@@ -4192,8 +4222,13 @@ mod tests {
                 .store
                 .create_thread(create_input(profile, location))
                 .unwrap();
-            let sup =
-                ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+            let sup = ThreadSupervisor::spawn(
+                &project::db_path(&dir.0),
+                &dir.app_db(),
+                &dir.0,
+                fake.clone(),
+            )
+            .unwrap();
             send_and_settle(&sup, &ws, &th.id, "Hello", 1);
             let expected = Changes {
                 files: vec![super::super::ChangedFile {
@@ -4281,7 +4316,13 @@ mod tests {
         let (dir, ws, profile) = setup_project("th-commit", true);
         let fake = scripted_in(&dir);
         let th = worktree_thread(&ws, profile);
-        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+        let sup = ThreadSupervisor::spawn(
+            &project::db_path(&dir.0),
+            &dir.app_db(),
+            &dir.0,
+            fake.clone(),
+        )
+        .unwrap();
         send_and_settle(&sup, &ws, &th.id, "Hello", 1);
         sup.notices().for_each(drop);
         for (message, made) in [
@@ -4334,7 +4375,13 @@ mod tests {
         let (dir, ws, profile) = setup_project("th-merge-discard", true);
         let fake = scripted_in(&dir);
         let th = worktree_thread(&ws, profile);
-        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+        let sup = ThreadSupervisor::spawn(
+            &project::db_path(&dir.0),
+            &dir.app_db(),
+            &dir.0,
+            fake.clone(),
+        )
+        .unwrap();
         send_and_settle(&sup, &ws, &th.id, "Hello", 1);
         sup.notices().for_each(drop);
         for outcome in [
@@ -4445,7 +4492,13 @@ mod tests {
             .create_thread(create_input(profile.clone(), ExecutionLocation::Local))
             .unwrap();
         let mut th = worktree_thread(&ws, profile);
-        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+        let sup = ThreadSupervisor::spawn(
+            &project::db_path(&dir.0),
+            &dir.app_db(),
+            &dir.0,
+            fake.clone(),
+        )
+        .unwrap();
         for command in mutating_git_commands(&local.id) {
             sup.send(command);
             failure_code(&sup, "git_action_local_unsupported");
@@ -4499,7 +4552,13 @@ mod tests {
         let mut th = worktree_thread(&ws, profile);
         th.base_branch = Some("main".into());
         ws.store.save_thread(&th).unwrap();
-        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+        let sup = ThreadSupervisor::spawn(
+            &project::db_path(&dir.0),
+            &dir.app_db(),
+            &dir.0,
+            fake.clone(),
+        )
+        .unwrap();
         sup.send(ThreadCommand::Merge {
             thread_id: th.id.clone(),
         });
@@ -4512,7 +4571,13 @@ mod tests {
         let (dir, ws, profile) = setup_project("th-git-approval", true);
         let fake = scripted_in(&dir);
         let th = worktree_thread(&ws, profile);
-        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+        let sup = ThreadSupervisor::spawn(
+            &project::db_path(&dir.0),
+            &dir.app_db(),
+            &dir.0,
+            fake.clone(),
+        )
+        .unwrap();
         send_and_settle(&sup, &ws, &th.id, "Hello", 1);
         let branch = ws.store.thread(&th.id).unwrap().worktree_branch.unwrap();
         let request = request_git(&sup, &ws, &th.id, GitJobAction::Push);
@@ -4650,7 +4715,13 @@ mod tests {
         let (dir, ws, profile) = setup_project("th-git-worker", true);
         let fake = scripted_in(&dir);
         let th = worktree_thread(&ws, profile);
-        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+        let sup = ThreadSupervisor::spawn(
+            &project::db_path(&dir.0),
+            &dir.app_db(),
+            &dir.0,
+            fake.clone(),
+        )
+        .unwrap();
         send_and_settle(&sup, &ws, &th.id, "Hello", 1);
         let request = request_git(&sup, &ws, &th.id, GitJobAction::Push);
         fake.git.hold_remote.store(true, Ordering::SeqCst);
@@ -4721,7 +4792,13 @@ mod tests {
         let (dir, ws, profile) = setup_project("th-git-errors", true);
         let fake = scripted_in(&dir);
         let th = worktree_thread(&ws, profile);
-        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+        let sup = ThreadSupervisor::spawn(
+            &project::db_path(&dir.0),
+            &dir.app_db(),
+            &dir.0,
+            fake.clone(),
+        )
+        .unwrap();
         send_and_settle(&sup, &ws, &th.id, "Hello", 1);
         for (action, code, panics) in [
             (GitJobAction::Push, "remote_failed", false),
@@ -4759,7 +4836,13 @@ mod tests {
             .store
             .create_thread(create_input(profile, ExecutionLocation::Local))
             .unwrap();
-        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+        let sup = ThreadSupervisor::spawn(
+            &project::db_path(&dir.0),
+            &dir.app_db(),
+            &dir.0,
+            fake.clone(),
+        )
+        .unwrap();
         send_and_settle(&sup, &ws, &th.id, "Hello", 1);
         fake.sessions.hold_turn.store(true, Ordering::SeqCst);
         fake.sessions.push(ScriptedTurn::Hold {
@@ -4808,7 +4891,13 @@ mod tests {
         let fake = scripted_in(&dir);
         let th = worktree_thread(&ws, profile.clone());
         let other = worktree_thread(&ws, profile);
-        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+        let sup = ThreadSupervisor::spawn(
+            &project::db_path(&dir.0),
+            &dir.app_db(),
+            &dir.0,
+            fake.clone(),
+        )
+        .unwrap();
         send_and_settle(&sup, &ws, &th.id, "Hello", 1);
         send_and_settle(&sup, &ws, &other.id, "Other", 1);
         let request = request_git(&sup, &ws, &th.id, GitJobAction::Push);
@@ -4857,7 +4946,13 @@ mod tests {
     fn worktree_is_made_once_verified_every_turn_and_rebuilt_when_its_folder_is_gone() {
         let (dir, ws, profile_id) = setup_project("th-tree-reuse", true);
         let fake = scripted_in(&dir);
-        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+        let sup = ThreadSupervisor::spawn(
+            &project::db_path(&dir.0),
+            &dir.app_db(),
+            &dir.0,
+            fake.clone(),
+        )
+        .unwrap();
 
         sup.send(ThreadCommand::StartThread {
             input: create_input(profile_id, ExecutionLocation::Worktree),
@@ -4907,7 +5002,13 @@ mod tests {
         let fake = scripted_in(&dir);
         let thread = worktree_thread(&ws, profile_id);
         assert_eq!(thread.worktree_branch, None);
-        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+        let sup = ThreadSupervisor::spawn(
+            &project::db_path(&dir.0),
+            &dir.app_db(),
+            &dir.0,
+            fake.clone(),
+        )
+        .unwrap();
 
         send_and_settle(&sup, &ws, &thread.id, "Hello", 1);
         let th = ws.store.thread(&thread.id).unwrap();
@@ -4923,7 +5024,13 @@ mod tests {
         thread.worktree_branch = Some(format!("saio/{0}/{0}", thread.id));
         thread.base_commit = Some(crate::run::fake::BASE.into());
         ws.store.save_thread(&thread).unwrap();
-        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+        let sup = ThreadSupervisor::spawn(
+            &project::db_path(&dir.0),
+            &dir.app_db(),
+            &dir.0,
+            fake.clone(),
+        )
+        .unwrap();
 
         sup.send(ThreadCommand::SendMessage {
             thread_id: thread.id.clone(),
@@ -4939,7 +5046,13 @@ mod tests {
         let (dir, ws, profile_id) = setup_project("th-tree-undo", true);
         let fake = scripted_in(&dir);
         *fake.sessions.open_error.lock().unwrap() = Some("client_mismatch");
-        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+        let sup = ThreadSupervisor::spawn(
+            &project::db_path(&dir.0),
+            &dir.app_db(),
+            &dir.0,
+            fake.clone(),
+        )
+        .unwrap();
 
         sup.send(ThreadCommand::StartThread {
             input: create_input(profile_id, ExecutionLocation::Worktree),
@@ -4965,7 +5078,13 @@ mod tests {
         let (dir, ws, profile_id) = setup_project("th-tree-fail", true);
         let fake = scripted_in(&dir);
         *fake.git.worktree_error.lock().unwrap() = Some("worktree_failed");
-        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+        let sup = ThreadSupervisor::spawn(
+            &project::db_path(&dir.0),
+            &dir.app_db(),
+            &dir.0,
+            fake.clone(),
+        )
+        .unwrap();
 
         sup.send(ThreadCommand::StartThread {
             input: create_input(profile_id, ExecutionLocation::Worktree),
@@ -4994,7 +5113,13 @@ mod tests {
         let fake = scripted_in(&dir);
         fake.sessions.unsupported.store(true, Ordering::SeqCst);
         let thread = worktree_thread(&ws, profile_id.clone());
-        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+        let sup = ThreadSupervisor::spawn(
+            &project::db_path(&dir.0),
+            &dir.app_db(),
+            &dir.0,
+            fake.clone(),
+        )
+        .unwrap();
 
         sup.send(ThreadCommand::StartThread {
             input: create_input(profile_id, ExecutionLocation::Worktree),
@@ -5016,7 +5141,13 @@ mod tests {
         let fake = scripted_in(&dir);
         let input = create_input(profile_id, ExecutionLocation::Local);
         let thread = ws.store.create_thread(input).unwrap();
-        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+        let sup = ThreadSupervisor::spawn(
+            &project::db_path(&dir.0),
+            &dir.app_db(),
+            &dir.0,
+            fake.clone(),
+        )
+        .unwrap();
 
         send_and_settle(&sup, &ws, &thread.id, "Hello", 1);
         assert!(fake.git.calls().is_empty());
@@ -5044,7 +5175,13 @@ mod tests {
                 usage: ThreadUsage::default(),
             });
         }
-        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+        let sup = ThreadSupervisor::spawn(
+            &project::db_path(&dir.0),
+            &dir.app_db(),
+            &dir.0,
+            fake.clone(),
+        )
+        .unwrap();
 
         sup.send(ThreadCommand::SendMessage {
             thread_id: thread.id.clone(),
@@ -5080,7 +5217,13 @@ mod tests {
         let (dir, ws, profile_id) = setup_project("th-tree-archive", true);
         let fake = scripted_in(&dir);
         let thread = worktree_thread(&ws, profile_id);
-        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+        let sup = ThreadSupervisor::spawn(
+            &project::db_path(&dir.0),
+            &dir.app_db(),
+            &dir.0,
+            fake.clone(),
+        )
+        .unwrap();
         send_and_settle(&sup, &ws, &thread.id, "Hello", 1);
         let tree = tree_dir(&dir.0, &thread.id);
         assert!(tree.exists());
@@ -5107,7 +5250,13 @@ mod tests {
         let (dir, ws, profile_id) = setup_project("th-tree-archive-fail", true);
         let fake = scripted_in(&dir);
         let thread = worktree_thread(&ws, profile_id);
-        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+        let sup = ThreadSupervisor::spawn(
+            &project::db_path(&dir.0),
+            &dir.app_db(),
+            &dir.0,
+            fake.clone(),
+        )
+        .unwrap();
         send_and_settle(&sup, &ws, &thread.id, "Hello", 1);
         *fake.git.commit_error.lock().unwrap() = Some("commit_failed");
 
@@ -5130,7 +5279,13 @@ mod tests {
         let (dir, ws, profile_id) = setup_project("th-tree-archive-gone", true);
         let fake = scripted_in(&dir);
         let thread = worktree_thread(&ws, profile_id);
-        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+        let sup = ThreadSupervisor::spawn(
+            &project::db_path(&dir.0),
+            &dir.app_db(),
+            &dir.0,
+            fake.clone(),
+        )
+        .unwrap();
         send_and_settle(&sup, &ws, &thread.id, "Hello", 1);
         std::fs::remove_dir_all(tree_dir(&dir.0, &thread.id)).unwrap();
         let before = fake.git.calls();
@@ -5147,7 +5302,13 @@ mod tests {
         let (dir, ws, profile_id) = setup_project("th-tree-busy", true);
         let fake = scripted_in(&dir);
         let thread = worktree_thread(&ws, profile_id);
-        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+        let sup = ThreadSupervisor::spawn(
+            &project::db_path(&dir.0),
+            &dir.app_db(),
+            &dir.0,
+            fake.clone(),
+        )
+        .unwrap();
         send_and_settle(&sup, &ws, &thread.id, "Hello", 1);
         fake.git.remove_busy.store(true, Ordering::SeqCst);
 
@@ -5174,7 +5335,13 @@ mod tests {
         let (dir, ws, profile_id) = setup_project("th-tree-unverified", true);
         let fake = scripted_in(&dir);
         let thread = worktree_thread(&ws, profile_id);
-        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+        let sup = ThreadSupervisor::spawn(
+            &project::db_path(&dir.0),
+            &dir.app_db(),
+            &dir.0,
+            fake.clone(),
+        )
+        .unwrap();
         send_and_settle(&sup, &ws, &thread.id, "Hello", 1);
         *fake.git.resume_error.lock().unwrap() = Some("worktree_failed");
 
@@ -5198,7 +5365,13 @@ mod tests {
         thread.base_commit = Some(crate::run::fake::BASE.into());
         ws.store.save_thread(&thread).unwrap();
         std::fs::create_dir_all(tree_dir(&dir.0, &thread.id)).unwrap();
-        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+        let sup = ThreadSupervisor::spawn(
+            &project::db_path(&dir.0),
+            &dir.app_db(),
+            &dir.0,
+            fake.clone(),
+        )
+        .unwrap();
 
         sup.send(ThreadCommand::Archive {
             thread_id: thread.id.clone(),
@@ -5215,7 +5388,13 @@ mod tests {
         let fake = scripted_in(&dir);
         *fake.git.worktree_error.lock().unwrap() = Some("worktree_failed");
         let thread = worktree_thread(&ws, profile_id);
-        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+        let sup = ThreadSupervisor::spawn(
+            &project::db_path(&dir.0),
+            &dir.app_db(),
+            &dir.0,
+            fake.clone(),
+        )
+        .unwrap();
 
         sup.send(ThreadCommand::SendMessage {
             thread_id: thread.id.clone(),
@@ -5356,6 +5535,7 @@ mod tests {
         let fake = scripted_in(&dir);
         let sup = ThreadSupervisor::spawn_with_timeouts(
             &project::db_path(&dir.0),
+            &dir.app_db(),
             &dir.0,
             fake.clone(),
             Duration::from_millis(80),
@@ -5438,7 +5618,13 @@ mod tests {
         fake.sessions
             .supports_ask_auto_switch
             .store(true, Ordering::SeqCst);
-        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+        let sup = ThreadSupervisor::spawn(
+            &project::db_path(&dir.0),
+            &dir.app_db(),
+            &dir.0,
+            fake.clone(),
+        )
+        .unwrap();
 
         let mut thread = worktree_thread(&ws, profile_id);
         thread.permission_mode = PermissionMode::Ask;
@@ -5536,7 +5722,13 @@ mod tests {
     fn queued_messages_auto_dispatch_in_fifo_order_with_edit_remove_redaction_and_limit() {
         let (dir, ws, profile_id) = setup_project("queued-fifo", true);
         let fake = scripted_in(&dir);
-        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+        let sup = ThreadSupervisor::spawn(
+            &project::db_path(&dir.0),
+            &dir.app_db(),
+            &dir.0,
+            fake.clone(),
+        )
+        .unwrap();
         let thread = ws
             .store
             .create_thread(ThreadCreate {
@@ -5689,7 +5881,13 @@ mod tests {
     fn queued_messages_pause_on_stop_failure_budget_and_preserve_item_on_failed_dispatch() {
         let (dir, ws, profile_id) = setup_project("queued-pause", true);
         let fake = scripted_in(&dir);
-        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+        let sup = ThreadSupervisor::spawn(
+            &project::db_path(&dir.0),
+            &dir.app_db(),
+            &dir.0,
+            fake.clone(),
+        )
+        .unwrap();
         let mut thread = ws
             .store
             .create_thread(ThreadCreate {
@@ -5900,7 +6098,13 @@ mod tests {
     fn stop_racing_turn_completed_pauses_queue_and_edge_cases_hold() {
         let (dir, ws, profile_id) = setup_project("queued-stop-race", true);
         let fake = scripted_in(&dir);
-        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.0, fake.clone()).unwrap();
+        let sup = ThreadSupervisor::spawn(
+            &project::db_path(&dir.0),
+            &dir.app_db(),
+            &dir.0,
+            fake.clone(),
+        )
+        .unwrap();
         let thread = ws
             .store
             .create_thread(ThreadCreate {

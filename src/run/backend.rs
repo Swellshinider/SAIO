@@ -159,7 +159,8 @@ impl RealBackend {
         if let Some(home) = &self.recovery_home {
             return Some(home.clone());
         }
-        recovery_profile::owned(provider, &self.root)
+        recovery_profile::owned(provider)
+            .filter(|home| recovery_profile::disjoint(home, &self.root))
     }
 
     fn active_home(&self, job: &AgentJob, program: &Program) -> Option<PathBuf> {

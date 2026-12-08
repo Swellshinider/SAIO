@@ -89,8 +89,16 @@ fn main() {
             options.window_min_size = Some(size(px(800.0), px(520.0)));
 
             let opened = cx.open_window(options, move |window, cx| {
-                let app_view =
-                    cx.new(|cx| app::SaioApp::launch(requested, locale, registry, backend, cx));
+                let app_view = cx.new(|cx| {
+                    app::SaioApp::launch(
+                        requested,
+                        locale,
+                        registry,
+                        backend,
+                        project::app_db_path(),
+                        cx,
+                    )
+                });
                 let title = app_view.read(cx).window_title();
                 window.set_window_title(&title);
                 let focus = app_view.read(cx).focus_handle();

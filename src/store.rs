@@ -67,6 +67,15 @@ impl Store {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         let store = Self { conn };
         store.migrate()?;
+        Ok(store)
+    }
+
+    /// Opens or creates the app-wide database (provider settings), with its directory.
+    pub fn open_app(path: &Path) -> Result<Self> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let store = Self::open(path)?;
         store.ensure_providers()?;
         Ok(store)
     }
@@ -104,7 +113,9 @@ impl Store {
         Ok(())
     }
 
-    /// Inserts any catalog provider the project does not have yet, disabled and unchecked.
+    /// Inserts any catalog provider the app database does not have yet, disabled and unchecked.
+    // ponytail: project databases from before providers went app-wide still hold provider rows.
+    // They are inert; purge them on the next project schema bump.
     fn ensure_providers(&self) -> Result<()> {
         for provider in providers::catalog() {
             if self.find::<Provider>(PROVIDER, &provider.id)?.is_none() {
@@ -1593,6 +1604,21 @@ pub(crate) mod tests {
             Error::Validation("flow_invalid")
         );
         assert_eq!(store.flows().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn only_the_app_database_is_seeded_with_providers() {
+        let dir = crate::project::tests::Scratch::new("app-db");
+        let project = Store::open(&dir.0.join("project.db")).unwrap();
+        assert!(project.providers().unwrap().is_empty());
+
+        let path = dir.0.join("nested").join("saio.db");
+        let app = Store::open_app(&path).unwrap();
+        assert_eq!(app.providers().unwrap().len(), providers::catalog().len());
+        app.set_provider_enabled("codex", true).unwrap();
+        drop(app);
+        let again = Store::open_app(&path).unwrap();
+        assert!(again.provider("codex").unwrap().enabled);
     }
 
     #[test]

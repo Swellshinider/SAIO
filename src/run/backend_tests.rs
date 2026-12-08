@@ -1467,10 +1467,6 @@ fn a_run_with_the_real_backend_and_a_fake_client_reworks_until_the_review_approv
     fs::write(dir.0.join("a.txt"), "base\n").unwrap();
     let workspace = crate::project::create(&dir.0, crate::project::tests::plain("Demo")).unwrap();
     let store = &workspace.store;
-    store.set_provider_enabled("claude-code", true).unwrap();
-    store
-        .record_check("claude-code", ProviderStatus::Available, Some("1".into()))
-        .unwrap();
     git(&["add", "-A"]);
     git(&["commit", "-q", "-m", "base"]);
     let head = git(&["rev-parse", "HEAD"]);
@@ -1545,7 +1541,12 @@ fn a_run_with_the_real_backend_and_a_fake_client_reworks_until_the_review_approv
     );
     let run = prepare(store, backend.vcs(), &task.id, &flow.id).unwrap();
     let id = run.id.clone();
-    let runner = Runner::spawn(&crate::project::db_path(&dir.0), backend.clone()).unwrap();
+    let runner = Runner::spawn(
+        &crate::project::db_path(&dir.0),
+        &crate::run::fake::ready_app_db(&dir),
+        backend.clone(),
+    )
+    .unwrap();
     runner.send(RunCommand::Begin(id.clone()));
     let reader = Store::open(&crate::project::db_path(&dir.0)).unwrap();
     // Slow when the machine is busy, so it waits long, and says where it was if it gives up.
@@ -1638,10 +1639,6 @@ fn a_planned_run_fans_out_to_one_worker_per_item_and_integrates_them() {
     fs::write(dir.0.join("a.txt"), "base\n").unwrap();
     let workspace = crate::project::create(&dir.0, crate::project::tests::plain("Demo")).unwrap();
     let store = &workspace.store;
-    store.set_provider_enabled("claude-code", true).unwrap();
-    store
-        .record_check("claude-code", ProviderStatus::Available, Some("1".into()))
-        .unwrap();
     git(&["add", "-A"]);
     git(&["commit", "-q", "-m", "base"]);
     let head = git(&["rev-parse", "HEAD"]);
@@ -1724,7 +1721,12 @@ fn a_planned_run_fans_out_to_one_worker_per_item_and_integrates_them() {
     );
     let run = prepare(store, backend.vcs(), &task.id, &flow.id).unwrap();
     let id = run.id.clone();
-    let runner = Runner::spawn(&crate::project::db_path(&dir.0), backend.clone()).unwrap();
+    let runner = Runner::spawn(
+        &crate::project::db_path(&dir.0),
+        &crate::run::fake::ready_app_db(&dir),
+        backend.clone(),
+    )
+    .unwrap();
     runner.send(RunCommand::Begin(id.clone()));
     let reader = Store::open(&crate::project::db_path(&dir.0)).unwrap();
     let deadline = Instant::now() + Duration::from_secs(180);

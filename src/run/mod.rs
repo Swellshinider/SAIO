@@ -534,6 +534,8 @@ pub struct Runner {
     waker: Arc<Mutex<Option<Waker>>>,
     thread: Option<JoinHandle<()>>,
     database: PathBuf,
+    /// The app-wide database that holds the provider settings.
+    app_db: PathBuf,
     backend: Arc<dyn Backend>,
     /// A `start` is still preparing its run.
     starting: Arc<AtomicBool>,
@@ -569,7 +571,7 @@ impl Drop for PendingResume {
 }
 
 impl Runner {
-    pub fn spawn(database: &Path, backend: Arc<dyn Backend>) -> Result<Self> {
+    pub fn spawn(database: &Path, app_db: &Path, backend: Arc<dyn Backend>) -> Result<Self> {
         let store = Store::open(database)?;
         let (tx, rx) = mpsc::channel();
         let (notice_tx, engine_notices) = mpsc::channel();
@@ -598,6 +600,7 @@ impl Runner {
             waker,
             thread: Some(thread),
             database: database.to_path_buf(),
+            app_db: app_db.to_path_buf(),
             backend,
             starting: Arc::default(),
             preparing: RefCell::default(),
@@ -650,7 +653,8 @@ impl Runner {
             return Err(Error::Validation("run_active"));
         }
         let guard = Starting(self.starting.clone());
-        let (database, backend) = (self.database.clone(), self.backend.clone());
+        let (database, app_db) = (self.database.clone(), self.app_db.clone());
+        let backend = self.backend.clone();
         let (tx, notices) = (self.tx.clone(), self.notice_tx.clone());
         let closing = self.closing.clone();
         let flow_id = flow_id.to_owned();
@@ -658,7 +662,15 @@ impl Runner {
             let _guard = guard;
             let work = std::panic::AssertUnwindSafe(|| {
                 let store = Store::open(&database)?;
-                let (run, thread_id) = prepare_with(&store, backend.vcs(), task, &flow_id, target)?;
+                let provider_list = Store::open_app(&app_db)?.providers()?;
+                let (run, thread_id) = prepare_with(
+                    &store,
+                    backend.vcs(),
+                    &provider_list,
+                    task,
+                    &flow_id,
+                    target,
+                )?;
                 if closing.load(Ordering::SeqCst) {
                     // Nobody is left to run it. It is not left queued, which would be active.
                     store.interrupt_runs()?;
@@ -739,6 +751,7 @@ pub fn prepare(store: &Store, vcs: &dyn Vcs, task_id: &str, flow_id: &str) -> Re
     let (run, _) = prepare_with(
         store,
         vcs,
+        &fake::ready_providers(),
         RunTaskSource::Existing(task_id.to_owned()),
         flow_id,
         None,
@@ -752,6 +765,7 @@ pub fn prepare(store: &Store, vcs: &dyn Vcs, task_id: &str, flow_id: &str) -> Re
 pub fn prepare_with(
     store: &Store,
     vcs: &dyn Vcs,
+    provider_list: &[Provider],
     task_source: RunTaskSource,
     flow_id: &str,
     thread_target: Option<RunThreadTarget>,
@@ -809,20 +823,12 @@ pub fn prepare_with(
             if !profile.enabled {
                 return Err(Error::Validation("agent_disabled"));
             }
-            let provider = store
-                .find::<Provider>(store::PROVIDER, &profile.model_policy.provider)?
-                .filter(|p| {
-                    p.kind == ProviderKind::NativeClient && providers::command(&p.id).is_some()
-                })
-                .ok_or(Error::Validation("provider_not_runnable"))?;
-            if !provider.enabled {
-                return Err(Error::Validation("provider_disabled"));
-            }
-            if provider.status != ProviderStatus::Available {
-                return Err(Error::Validation("provider_not_checked"));
+            if let Some(code) = providers::not_ready(provider_list, &profile.model_policy.provider)
+            {
+                return Err(Error::Validation(code));
             }
             // What the client cannot enforce is refused now, never dropped later.
-            let client = agent::Client::for_provider(&provider.id)
+            let client = agent::Client::for_provider(&profile.model_policy.provider)
                 .ok_or(Error::Validation("provider_not_runnable"))?;
             agent::runnable(client, profile, &policy).map_err(Error::Validation)?;
             if !profiles.iter().any(|p| p.id == profile.id) {

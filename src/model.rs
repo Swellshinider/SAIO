@@ -22,16 +22,14 @@ pub struct Project {
 pub enum Section {
     Agents,
     Flows,
-    Providers,
     Budget,
     ToolPolicy,
 }
 
 impl Section {
-    pub const ALL: [Section; 5] = [
+    pub const ALL: [Section; 4] = [
         Section::Agents,
         Section::Flows,
-        Section::Providers,
         Section::Budget,
         Section::ToolPolicy,
     ];
@@ -41,7 +39,6 @@ impl Section {
         match self {
             Self::Agents => "agents",
             Self::Flows => "flows",
-            Self::Providers => "providers",
             Self::Budget => "budget",
             Self::ToolPolicy => "tool_policy",
         }
