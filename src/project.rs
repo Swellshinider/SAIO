@@ -349,6 +349,11 @@ pub struct Registry {
 
 /// `SAIO_CONFIG_DIR`, else the platform's per-user config directory.
 pub fn config_dir() -> Option<PathBuf> {
+    // Per test thread, so parallel tests never share it and none reads the real user state.
+    #[cfg(test)]
+    if let Some(dir) = tests::CONFIG_DIR.with(|dir| dir.borrow().clone()) {
+        return Some(dir);
+    }
     if let Some(dir) = std::env::var_os("SAIO_CONFIG_DIR") {
         return Some(dir.into());
     }
@@ -362,11 +367,10 @@ pub fn config_dir() -> Option<PathBuf> {
     }
 }
 
-/// The app-wide database (provider settings), next to the recent-projects list.
-pub fn app_db_path() -> PathBuf {
-    config_dir()
-        .unwrap_or_else(|| std::env::temp_dir().join("saio"))
-        .join("saio.db")
+/// The app-wide database (provider settings), next to the recent-projects list. `None` without
+/// a config directory: there is no safe shared fallback, so providers stay unavailable.
+pub fn app_db_path() -> Option<PathBuf> {
+    config_dir().map(|dir| dir.join("saio.db"))
 }
 
 impl Registry {
@@ -472,11 +476,20 @@ pub(crate) mod tests {
         }
     }
 
-    /// The app database path next to a test project folder.
+    thread_local! {
+        /// What `config_dir` returns on this test thread, in place of the real one.
+        pub static CONFIG_DIR: std::cell::RefCell<Option<PathBuf>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    /// The app database path next to a test project folder. It also points this thread's
+    /// `config_dir` at that folder, so a test never reads the real per-user state.
     pub fn app_db_beside(root: &Path) -> PathBuf {
         let mut name = root.file_name().unwrap().to_owned();
         name.push("-app");
-        root.with_file_name(name).join("saio.db")
+        let dir = root.with_file_name(name);
+        CONFIG_DIR.with(|c| *c.borrow_mut() = Some(dir.clone()));
+        dir.join("saio.db")
     }
 
     impl Drop for Scratch {

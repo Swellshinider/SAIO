@@ -77,6 +77,8 @@ pub enum ScriptedTurn {
 pub struct ScriptedSessions {
     /// If set, `open_session` returns `Err(code)`.
     pub open_error: Mutex<Option<Failure>>,
+    /// If set, the next `send_turn` returns `Err(code)` once, before the turn is recorded.
+    pub send_error: Mutex<Option<Failure>>,
     /// Queued turn scripts consumed in FIFO order; defaults to a simple echo reply when empty.
     pub turns: Mutex<VecDeque<ScriptedTurn>>,
     /// Observed approval replies sent by the supervisor.
@@ -114,6 +116,9 @@ struct FakeInteractiveSession {
 
 impl InteractiveSession for FakeInteractiveSession {
     fn send_turn(&mut self, turn: SessionTurn) -> Result<(), Failure> {
+        if let Some(code) = self.control.send_error.lock().unwrap().take() {
+            return Err(code);
+        }
         self.control
             .received_turns
             .lock()

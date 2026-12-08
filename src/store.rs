@@ -72,6 +72,10 @@ impl Store {
 
     /// Opens or creates the app-wide database (provider settings), with its directory.
     pub fn open_app(path: &Path) -> Result<Self> {
+        // SQLite would open an empty path as a private temporary database.
+        if path.as_os_str().is_empty() {
+            return Err(Error::Validation("app_db_unavailable"));
+        }
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -1640,6 +1644,14 @@ pub(crate) mod tests {
         drop(app);
         let again = Store::open_app(&path).unwrap();
         assert!(again.provider("codex").unwrap().enabled);
+    }
+
+    #[test]
+    fn an_empty_app_database_path_is_refused() {
+        assert_eq!(
+            Store::open_app(Path::new("")).err(),
+            Some(Error::Validation("app_db_unavailable"))
+        );
     }
 
     #[test]
