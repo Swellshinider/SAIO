@@ -12,7 +12,8 @@ window. The multi-project shell already brings workflows and project settings to
 A native Rust desktop app. `saio` restores the last project list and selection, and
 `saio <path>` opens just the named project. The app stores each project's data in
 `.saio/`, and lets the developer manage tasks, agent profiles, workflow definitions,
-providers, budget and tool policy (with custom command tools assigned to agents), and run a workflow on a task with Claude Code or Codex,
+budget and tool policy (with custom command tools assigned to agents) per project, enable
+providers once for the whole app, and run a workflow on a task with Claude Code or Codex,
 including workflows with dynamic nodes (a fan-out over a plan, a decision, and per-item,
 orchestrated and conditional agents). The
 [desktop app specification](desktop-app.md) defines behavior and acceptance criteria.
@@ -24,23 +25,30 @@ orchestrated and conditional agents). The
 - The UI is native GPUI + GPUI Component (`gpui-kit`). There is no browser, WebView or
   local server ([ADR-0008](../adr/0008-native-rust-desktop-app.md),
   [ADR-0016](../adr/0016-gpui-desktop-ui.md)).
-- Project configuration starts from defaults or from settings copied from another
-  project. Each copy changes independently.
+- Project configuration (agents, workflows, budget and tool policy) starts from defaults or
+  from settings copied from another project. Each copy changes independently.
+- Providers are app-wide: enabled once in App Settings, stored in the per-user app
+  database, and never copied ([ADR-0017](../adr/0017-app-wide-providers.md)).
 - Agents run in the app process, each in its own Git worktree under the client's own
   sandbox. A run ends on a local branch, and pushing needs an approval
   ([ADR-0009](../adr/0009-workflow-runner.md)).
 - Provider sign-in and external task sources belong to future work.
 
 See the [architecture](../architecture.md), [security model](../security.md) and
-[local solo projects decision](../adr/0007-local-solo-projects.md).
+[local solo projects decision](../adr/0007-local-solo-projects.md), whose per-project
+providers were superseded by [ADR-0017](../adr/0017-app-wide-providers.md).
 
 ## Harness deliverable
 
 The main view becomes a multi-turn conversation with a native agent. A project can have
-several threads, with or without tasks. The operator follows streaming messages, tool
-activity, changes and usage in the thread, and approves individual effects there. The
-workflow engine remains the orchestrated mode. Runs started from a thread are also
-available in Runs, with the same approvals and questions in both views.
+several threads (shown as conversations), with or without tasks. The operator follows
+streaming messages, tool activity, changes and usage in the thread, and approves individual
+effects there. The workflow engine is the orchestrated mode, and guided conversations are the
+second one: a conversation follows a linear workflow of agent and approval stages, which the
+same chat agent runs one turn at a time
+([ADR-0018](../adr/0018-chat-first-guided-workflows.md)). Runs started from a thread are also
+available in Runs, with the same approvals and questions in both views, and the next chat turn
+sees a bounded, redacted summary of their results.
 
 The [desktop requirements](desktop-app.md#delivered-harness) describe delivered behavior
 and acceptance checks. [ADR-0015](../adr/0015-interactive-sessions.md) governs
@@ -51,7 +59,8 @@ integration), verified native Claude Code and Codex session adapters, per-thread
 with the Changes view and operator Git actions, task-to-thread prefill with live inline
 workflow run cards synced with Runs, and persisted FIFO queued follow-up messages (editable,
 removable, auto-dispatched on clean turn completion, and paused on Stop, failure, budget limits or
-restart). Provider login, direct APIs, cloud, scheduled automation, MCP settings, embedded browsing
+restart). The chat-first shell, app-wide providers with App Settings, guided conversations and
+run results in chat context followed. Provider login, direct APIs, cloud, scheduled automation, MCP settings, embedded browsing
 and image attachments are outside this deliverable.
 
 ## Feature specifications

@@ -1,6 +1,6 @@
 # 0007. Local solo projects
 
-- Status: Accepted
+- Status: Accepted, per-project providers superseded by [0017](0017-app-wide-providers.md)
 - Date: 2026-11-25
 
 ## Context

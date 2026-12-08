@@ -5,7 +5,10 @@ native desktop app written in Rust using GPUI and `gpui-component` (`gpui-kit`).
 [ADR-0008](adr/0008-native-rust-desktop-app.md) records the native desktop direction,
 [ADR-0016](adr/0016-gpui-desktop-ui.md) the GPUI UI toolkit,
 [ADR-0007](adr/0007-local-solo-projects.md) the local direction and
-[ADR-0014](adr/0014-multi-project-harness.md) the multi-project shell. The workflow runner
+[ADR-0014](adr/0014-multi-project-harness.md) the multi-project shell,
+[ADR-0017](adr/0017-app-wide-providers.md) app-wide providers and
+[ADR-0018](adr/0018-chat-first-guided-workflows.md) the chat-first shell and guided
+conversations. The workflow runner
 is wired into the Runs screen and runs on the native clients.
 
 ## Process model
@@ -22,10 +25,10 @@ validation run in one process.
 
 ```text
 src/main.rs       arguments, startup errors, GPUI application and window setup
-src/app.rs        shell: title bar, Antigravity-style workspace sidebar, command palette, project-owned screens/runners, close guards
+src/app.rs        shell: title bar, chat-first workspace sidebar, command palette, App Settings, project-owned screens/runners, the app-level store, close guards
 src/ui/           one module per screen (threads.rs, run_card.rs, changes.rs, inbox.rs, runs.rs, tasks.rs, settings.rs, ...), command palette, plus shared widgets
 src/model.rs      domain types, serialized as the stored JSON
-src/store.rs      SQLite access, validation and version history
+src/store.rs      SQLite access, validation and version history, for a project database and for the app database
 src/flow.rs       workflow definition validation
 src/run/          the runner: scheduler thread, thread supervisor, backend boundary, run start checks
 src/run/session.rs interactive session trait, fail-closed policy/permission gate, stream redaction
@@ -55,15 +58,15 @@ UI translates, so no stored or logged value carries user-facing prose.
 ## Projects and configuration
 
 Each project has its own identity and folder, with settings for agents, workflow
-definitions, enabled providers, budget and tool policy. Workflow definitions refer to
-agents in the same project.
+definitions, budget and tool policy. Workflow definitions refer to agents in the same
+project. Providers are not project settings: they are [app-wide](#providers).
 
 When creating a project the operator may choose another project as a source and pick
 which settings to copy. A workflow definition depends on its agents, so copying
 definitions also requires copying agents. Settings are copied by value and keep their
 IDs, which stay valid because the new project starts empty. Versions start over. The new
-project has its own ID and folder. Tasks, credentials, credential references and provider
-check results are never copied. The source is read in one consistent snapshot, so a
+project has its own ID and folder. Tasks, credentials and credential references are never
+copied, and there is no Providers section to copy. The source is read in one consistent snapshot, so a
 workflow never arrives without its agents. Creation is all or nothing: a refused request
 writes nothing, and a failure removes only what that attempt created.
 
@@ -82,6 +85,15 @@ Per-user state lives outside any project, in the platform config directory (or
 preference (`system`, `light` or `dark`), the sidebar layout (folded or open, and its width) and
 the Runs inspector layout (collapsed or open, and its width), plus the window's open projects and
 selection. Losing it never blocks the app.
+
+The same directory holds the app database, `<config_dir>/saio.db`, opened with the same
+`Store` type and the same WAL mode and schema version rules as a project database. It holds
+the provider configuration: the enabled flag and the client check result and version. The
+config directory is `SAIO_CONFIG_DIR`, else `%APPDATA%\SAIO` on Windows,
+`~/Library/Application Support/SAIO` on macOS and `$XDG_CONFIG_HOME/saio` elsewhere. The
+recovery profiles are per user as well. Provider records an older project database still holds
+are ignored, so the operator enables a provider again once. Provider credentials are in neither
+database ([ADR-0017](adr/0017-app-wide-providers.md)).
 
 ## Workflow definitions and the engine
 
@@ -157,7 +169,9 @@ with a fake client, a small program compiled by the test run, never a provider.
 ## Providers
 
 The catalog lists Claude Code and Codex as native clients and Anthropic and OpenAI as API
-providers. A project enables the ones it uses. Testing a native client runs
+providers. The operator enables the ones they use once, in App Settings, for every project, and the
+choice is stored in the app database. A run or a thread reads it from there. Testing a native
+client runs
 `<client> --version` from a neutral folder, so files in the project are never run, and
 stops it, with what it started, at a timeout. It proves the client is installed and nothing about
 sign-in or quota. API providers are never contacted, so they stay "not checked".
@@ -241,3 +255,24 @@ a task drawer runs `Runner::start_for_thread`, which atomically validates, creat
 needed, starts the run and attaches a `ThreadItemKind::RunCard` to the thread. `src/ui/run_card.rs`
 renders that card live from the same `Store` and `Runner` used by `src/ui/runs.rs`, keeping status,
 approvals and agent questions synced across both views.
+
+### Guided conversations and run results
+
+A conversation can follow a workflow whose nodes are only Agent and HumanApproval nodes in one
+linear chain, with a first node that is not a gate and no rework edge. The conversation persists the
+guide's position and state. The same chat session runs each stage as a turn, so the supervisor
+sends a stage as an ordinary operator turn under the conversation's own profile, permission
+mode, budget and location (Worktree or Local). The stage text is the node's `brief`, or the node
+profile's role and instructions when the brief is empty, and only as text. Guided mode makes no
+Task, Run, worktree or branch per stage. Stage and gate state is shown inline as stage cards.
+After a clean turn the supervisor sends the next stage, a gate waits for Approve, and Stop, a
+failure, a budget limit or a restart pauses the guide until the operator continues or cancels.
+When queued messages exist after a stage, the guide advances and pauses so the queue runs.
+`flow_not_guided`, `guide_active` and `guide_state` are the refusals
+([ADR-0018](adr/0018-chat-first-guided-workflows.md)).
+
+When a conversation hosts a multi-agent run (a `RunCard`), the next turn's prompt gets a bounded,
+redacted block of results read from the run in the `Store`, built like the session context: up to
+3 runs, 3,000 characters per run and 6,000 in all. An active run adds one status line. The block
+is delimited by a code made for that turn and is never stored in the conversation. The run
+engine does not change.

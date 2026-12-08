@@ -1,9 +1,10 @@
 <h1 align="center">Super AI Orchestrator (SAIO)</h1>
 
 SAIO is a local AI workflow tool for solo developers. Open project folders in a native
-window, keep their tasks, configure their agents, workflows, providers and limits, and run a
-workflow on a task with the Claude Code or Codex client you already use. Each agent works in
-its own Git worktree, and a run ends on a local branch.
+window, chat with an agent, keep their tasks, configure their agents, workflows and limits, and
+run a workflow on a task or walk a conversation through one, with the Claude Code or Codex
+client you already use. Each agent in a run works in its own Git worktree, and a run ends on a
+local branch.
 
 <p align="center">
   <b>English</b> | <a href="README.pt-BR.md">Português (Brasil)</a> | <a href="README.es.md">Español</a>
@@ -33,8 +34,9 @@ See the [local development guide](docs/development.md) to run it without install
 ### Uninstallation
 
 Run `cargo uninstall saio`. A project's data lives in its `.saio/` folder. Delete that folder to
-remove it. SAIO also keeps a small per-user file with your recent projects, language, theme and
-sidebar layout, plus the open project list and selection.
+remove it. SAIO also keeps small per-user files with your recent projects, language, theme and
+sidebar layout, the open project list and selection, and the app database `saio.db` with your
+enabled providers, in the platform config directory (or `SAIO_CONFIG_DIR`).
 
 ## Usage
 
@@ -44,22 +46,33 @@ and open them in the same window, or press `Ctrl+K` (`Cmd+K` on macOS) to open t
 for quick navigation, project switching and actions.
 For a new project, the setup can copy selected settings from a project you opened before.
 
-Each project has its own Threads & Chat view (a unified **New thread** composer to chat with an
-agent profile — optionally pre-filled and editable from an existing task, with queued follow-up
-messages while a turn runs — or launch a workflow run
-from a prompt, thread composer or task, embedding a live run card synced with Runs for status,
-approvals and agent questions), Tasks board, Runs stream with a collapsible right-hand Inspector, and
-unified Settings, while **Inbox** in the sidebar gathers pending approvals, agent questions, and
-recent threads and runs across all open workspaces. In Runs you can follow the agent stream,
-steps, logs, cost and approvals, answer questions, cancel, resume, retry or skip.
-Runs and threads continue when you switch projects. If another window holds a project, it appears
+The sidebar is chat first. Each project lists its conversations, and a `⋯` menu on the project
+row (or the command palette) opens its Tasks board, its Runs stream with a collapsible right-hand
+Inspector, and its settings (Agents, Workflows, Limits and tools). A unified **New conversation**
+composer chats with an agent profile — optionally pre-filled and editable from an existing task,
+with queued follow-up messages while a turn runs — or launches a workflow run from a prompt,
+conversation composer or task, embedding a live run card synced with Runs for status, approvals
+and agent questions. The next turn after a run sees a bounded, redacted summary of its results.
+**Inbox** gathers pending approvals, agent questions, and recent conversations and runs across
+all open workspaces. In Runs you can follow the agent stream, steps, logs, cost and approvals,
+answer questions, cancel, resume, retry or skip.
+
+A conversation can also follow a guided workflow, such as the default "Guided: plan, approve,
+build, review". Its steps are only agent and approval stages in one chain. The same chat agent
+runs each stage as a turn and shows it as a stage card, you approve at the gates, and you can pause
+or cancel and go back to a normal chat. No task, run or extra branch is made.
+
+**Settings** in the sidebar footer opens App Settings, which are global: Appearance (theme and
+language) and Providers. Enable a provider once and it works in every project.
+
+Runs and conversations continue when you switch projects. If another window holds a project, it appears
 locked and you can retry or remove it from the list. Closing a project or window with an active
 run or conversation turn asks for confirmation. Project data stays in `<project>/.saio/`, which is
 ignored by Git.
 
-In Threads & Chat, the Inspector's **Changes** tab shows changed files and diffs. Worktree
-threads offer commit, merge into the recorded base branch, discard with confirmation, and push
-and open pull request as two separately approved jobs; Local threads show changes only.
+In a conversation, the Inspector's **Changes** tab shows changed files and diffs. Worktree
+conversations offer commit, merge into the recorded base branch, discard with confirmation, and
+push and open pull request as two separately approved jobs; Local conversations show changes only.
 
 A run starts the client you chose, with the permissions of the agent's profile, and nothing is
 pushed or opened as a pull request without your approval. SAIO itself makes no provider calls, and

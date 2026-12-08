@@ -15,26 +15,30 @@ real and local.
 - Each project open in another process appears locked. Its entry offers retry and can be
   removed from the sidebar. The lock stays held until the project's workers finish.
 - The custom integrated title bar shows the sidebar toggle, context breadcrumb, global Command
-  Palette trigger (`Ctrl+K` / `Cmd+K`), live Fleet Status badge when runs are active or waiting
-  for attention, theme switcher (`System` / `Light` / `Dark`, persisted per user), and language
-  menu (`English`, `Português (Brasil)`, `Español`). The window title follows the selected open
+  Palette trigger (`Ctrl+K` / `Cmd+K`) and live Fleet Status badge when runs are active or
+  waiting for attention. Theme and language are no longer in the title bar: they are under
+  Appearance in [App Settings](#app-settings). The window title follows the selected open
   project.
 - Use **Add project** (in the sidebar footer, welcome screen, or Command Palette) to open a folder
   through the native OS folder dialog without blocking the UI thread; opening, retrying, and
   creating projects run in the background with a non-blocking progress indicator, and recent
   project existence checks are cached off the UI thread.
-  The sidebar opens with global **New thread** and **Inbox** navigation at the top, followed by
-  expandable **Workspaces** where each project lists recent **Threads** (with live status and
-  approval badges), **Tasks** (with open count) and its recent **Runs** with live status
-  indicators (expanding via **See all** / **Show older**), plus a pinned footer with unified
-  **Project settings** (Agents, Workflows, Providers, Limits and tools) and **Add project**.
+  The sidebar is chat-first. It opens with global **New conversation** and **Inbox** navigation
+  at the top, followed by expandable **Workspaces** where each project lists its recent
+  **Conversations** (with live status and approval badges, expanding via **See all** /
+  **Show older**). The English text says "conversation" for what the code calls a thread. Tasks and
+  Runs are not in the tree: a `⋯` menu on the project row and the command palette open them
+  (and the project's settings). A pinned footer has **Settings** (the global [App
+  Settings](#app-settings)) and **Add project**. The project settings hold Agents, Workflows and
+  Limits and tools.
   Selecting a different project leaves its runs, threads and screen state in place.
   Closing a project removes it from the saved list and keeps it in the recent list for setup.
 - The sidebar folds to a narrow icon rail (`56` points) with the toggle in the title bar or
   `Ctrl+B` / `Cmd+B` (labels become tooltips), or drag its handle to resize it between 200 and
   420 points. Whether it is folded and how wide it is — along with the Runs right-hand inspector
   panel state (`Ctrl+\` / `Cmd+\`) — are kept per user, with the recent projects, theme and
-  language. The rail has Inbox, a project switcher, project views and pinned Settings.
+  language. The rail has Inbox, a project switcher, project views and pinned Settings (App
+  Settings).
 - Screens share one visual language (`src/theme.rs`, built on GPUI + `gpui-component` and Lucide
   SVG icons): calm charcoal/alabaster neutral surfaces in custom SAIO Dark and SAIO Light themes,
   neutral pill selections, quiet hairline borders, one soft cobalt accent, centered reading
@@ -45,17 +49,16 @@ real and local.
 
 1. Enter the project name (the folder name by default) and an optional description.
 2. Optionally choose another project, from those opened on this machine, and the
-   settings to copy: agents, workflows, providers, budget and tool policy. Workflows
-   require agents.
+   settings to copy: agents, workflows, budget and tool policy. Workflows require agents.
+   Providers are app-wide, so there is nothing to copy for them.
 3. Create the project. It opens at once.
 
 Unselected settings start with defaults. A project that does not copy agents also starts
-with three default agents (Planner, Builder, Reviewer, all on Claude Code) and the workflow
-"Plan, build, review" that uses them, described in the [runner](runner.md#default-workflow).
-They are ordinary records that can be edited or disabled, and they exist only in projects
-created after this was added. An invalid combination or a missing source shows
-an error and creates nothing. Tasks, credentials and provider check results are never
-copied. The copy has its own ID and folder and changes independently of its source.
+with three default agents (Planner, Builder, Reviewer, all on Claude Code) and two workflows,
+"Plan, build, review" and "Guided: plan, approve, build, review", that use them, described in the
+[runner](runner.md#default-workflow). They are ordinary records that can be edited or disabled,
+and they exist only in projects created after this was added. An invalid combination or a
+missing source shows an error and creates nothing. Tasks and credentials are never copied. The copy has its own ID and folder and changes independently of its source.
 
 ## Workspace
 
@@ -63,7 +66,8 @@ copied. The copy has its own ID and folder and changes independently of its sour
   questions, recoverable interrupted sessions, and recent threads and runs across all open
   workspaces, with category filters (`All`, `Needs attention`, `Active`, `Recent`) and direct
   jump to each thread or run.
-- **Threads & Chat (New thread).** The main workspace view: a centered composer supporting both
+- **Threads & Chat (New thread).** The main workspace view, called conversations in the English
+  text: a centered composer supporting both
   **Chat** mode (choose an agent profile, optional model override, permission mode
   `Read-only` / `Ask` / `Auto`, and workspace `Worktree` / `Local` with local checkout warning,
   optionally pre-filled and linked from an existing task with editable title, description and
@@ -111,6 +115,26 @@ copied. The copy has its own ID and folder and changes independently of its sour
   need from the folder, deletes it and tries again, and the branch is kept. Threads run on the
   native `claude` and `codex` clients. A client build that has not been verified is refused with
   `session_unverified`, and the thread then makes no worktree.
+  - **Guided conversations.** A conversation can follow a workflow whose nodes are only Agent and
+    HumanApproval nodes in one linear chain: the first node is not a gate and there is no rework
+    edge. Any other workflow is refused with `flow_not_guided`, and a second guide on a
+    conversation with one active is refused with `guide_active` (`guide_state` is the refusal for
+    an action the guide's state does not allow). The same chat agent runs each stage as a turn in
+    its native session. The stage text is the node's `brief`, or, when the brief is empty, the
+    node profile's role and instructions, sent as text only: the conversation's own profile,
+    permission mode and budget stay in charge. Each stage and gate appears inline as a stage card
+    ("Stage i/n", the title and the status). After a clean turn the next stage is sent. A gate
+    waits for **Approve**, and the operator can keep chatting meanwhile. Stop, interrupt, a budget
+    limit, a failure or an app restart pauses the guide with **Continue** and **Cancel**. If
+    queued messages exist after a stage, the guide advances and pauses, so the queue runs. Cancel
+    returns the conversation to a normal chat. Guided mode creates no task, run, per-stage
+    worktree or per-stage branch: it works in the conversation's own location (Worktree or
+    Local).
+  - **Run results in chat.** When a conversation hosts a multi-agent run card, the next chat turn
+    carries a bounded, redacted block of that run's results (flow and status, the plan summary and
+    up to 10 items, the worker summaries and up to 20 changed paths, and the review verdict and up
+    to 10 findings), at most 3 runs, 3,000 characters per run and 6,000 in all. It is wrapped as
+    untrusted data. An active run adds one status line. The run itself works as before.
 - **Tasks.** A board with Open, In progress, Blocked and Done. Create and edit tasks in a
   slide-in detail/edit drawer with a title, description, acceptance criteria, priority and
   labels. Drag a card to another column with native GPUI drag-and-drop, or open the drawer and
@@ -154,8 +178,6 @@ copied. The copy has its own ID and folder and changes independently of its sour
   edits. Errors block saving, warnings do not. The card positions are saved with the
   workflow without a new version, and a workflow saved before they existed is laid out
   automatically. Copy as Mermaid puts the flow on the clipboard as a flowchart.
-- **Providers.** Enable the providers the project uses. Test checks that a native client
-  answers `--version`. API providers are never contacted.
 - **Limits and tools.** The budget and the tool policy (network mode, allowed hosts,
   denied paths and commands, escalation) and the project's custom tools. A tool has a name,
   a description, one plain command and an enabled switch. Add a blank tool or one of the
@@ -165,13 +187,28 @@ copied. The copy has its own ID and folder and changes independently of its sour
   permissions, and the agent's detail lists its tools. A tool an agent still lists cannot be
   deleted.
 
+## App Settings
+
+A global screen, opened from **Settings** in the sidebar footer and from the command palette. It
+does not depend on the selected project.
+
+- **Appearance.** The theme (`System` / `Light` / `Dark`) and the language (`English`,
+  `Português (Brasil)`, `Español`), both persisted per user. They moved here from the title bar.
+- **Providers.** Enable the providers once for every project. The enabled flag and the client
+  check result and version are stored in the app database `<config_dir>/saio.db`. Switching a
+  native client on runs the Test, which checks that the client answers `--version`. API
+  providers are never contacted and stay "not checked". Provider records in an older project
+  database are ignored, so each provider is enabled again once. The recovery profiles
+  (per user, see [Recovery](runner.md#recovery)) are set up here too. SAIO never reads or
+  stores provider credentials.
+
 ## Acceptance criteria
 
 - Opening a project restores its tasks and settings exactly as left, after a restart.
 - Projects can run workflows concurrently in one window. A second process on a held
   project shows it as locked and can retry after the holder closes it.
 - Creating a project by copying keeps agent references in the copied workflows, skips
-  tasks and check results, and leaves source and copy independent.
+  tasks, and leaves source and copy independent.
 - A save that changes nothing creates no version.
 - A workflow with a cycle, an unbounded rework edge or an unknown agent cannot be saved.
 - Moving a node creates no version.
@@ -213,6 +250,10 @@ Chat composer with editable title, description and acceptance criteria while kee
 linked; launching a workflow from an open thread composer, the Workflow launcher, or the task
 drawer atomically attaches a live `RunCard` (`src/ui/run_card.rs`) synced with Runs for status,
 approvals (with plan/report previews), agent questions, cancel and resume.
+The chat-first update then moved Tasks and Runs out of the sidebar tree and added the global
+[App Settings](#app-settings) with app-wide providers
+([ADR-0017](../adr/0017-app-wide-providers.md)), guided conversations and run results in chat
+context ([ADR-0018](../adr/0018-chat-first-guided-workflows.md)).
 
 ### Harness acceptance
 
@@ -235,5 +276,16 @@ approvals (with plan/report previews), agent questions, cancel and resume.
   forced, and neither job blocks the supervisor or UI thread.
 - The same run appears in the thread and in Runs. Approvals and answers in either view
   update that run and appear in both views.
+- Enabling a provider once in App Settings makes it available in every project, and an old
+  per-project provider record changes nothing. Copy-from has no Providers section. Theme and
+  language are set in App Settings and are not in the title bar.
+- The sidebar lists conversations per project. Tasks and Runs open from the project's `⋯` menu
+  and the command palette.
+- A conversation follows only a linear Agent and HumanApproval workflow (`flow_not_guided`
+  otherwise). Stages run as turns of the same chat agent under its own profile, mode and budget, a
+  gate waits for Approve, and Stop, failure, a budget limit or a restart pauses the guide until
+  Continue or Cancel. No task, run, worktree or branch is made per stage.
+- The turn after a hosted run carries its bounded, redacted results as untrusted data, within the
+  caps above, and a run in progress adds one status line.
 - Automated checks use fake clients, never real `claude`, `codex`, `gh` or the network. All
   labels, states and errors are present in English, Brazilian Portuguese and Spanish.
