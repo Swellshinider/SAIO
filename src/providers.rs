@@ -106,6 +106,23 @@ pub fn command(provider_id: &str) -> Option<&'static str> {
         .and_then(|e| e.command)
 }
 
+/// Why `id` cannot run an agent right now, as an error code: not a native client SAIO can
+/// run, disabled, or not checked as available. `None` when it is ready.
+pub fn not_ready(list: &[Provider], id: &str) -> Option<&'static str> {
+    let Some(p) = list.iter().find(|p| p.id == id) else {
+        return Some("provider_not_runnable");
+    };
+    if p.kind != ProviderKind::NativeClient || command(&p.id).is_none() {
+        Some("provider_not_runnable")
+    } else if !p.enabled {
+        Some("provider_disabled")
+    } else if p.status != ProviderStatus::Available {
+        Some("provider_not_checked")
+    } else {
+        None
+    }
+}
+
 pub fn models_for(provider_id: &str) -> Vec<&'static Model> {
     MODELS
         .iter()
@@ -257,6 +274,25 @@ mod tests {
         );
         assert_eq!(models_for("claude-code").len(), 3);
         assert!(models_for("openai").is_empty());
+    }
+
+    #[test]
+    fn not_ready_names_the_first_missing_step() {
+        let mut list = catalog();
+        let code = |list: &[Provider], id| not_ready(list, id);
+        assert_eq!(code(&list, "nope"), Some("provider_not_runnable"));
+        assert_eq!(code(&list, "anthropic"), Some("provider_not_runnable"));
+        // An API provider is refused before it is checked for being enabled.
+        list[2].enabled = true;
+        list[2].status = ProviderStatus::Available;
+        assert_eq!(code(&list, "anthropic"), Some("provider_not_runnable"));
+        assert_eq!(code(&list, "codex"), Some("provider_disabled"));
+        list[1].enabled = true;
+        assert_eq!(code(&list, "codex"), Some("provider_not_checked"));
+        list[1].status = ProviderStatus::Unavailable;
+        assert_eq!(code(&list, "codex"), Some("provider_not_checked"));
+        list[1].status = ProviderStatus::Available;
+        assert_eq!(code(&list, "codex"), None);
     }
 
     #[test]

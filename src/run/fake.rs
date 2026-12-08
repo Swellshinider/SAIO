@@ -16,6 +16,8 @@ use super::{
 };
 use crate::model::*;
 use crate::project::{self, Workspace, tests::Scratch};
+use crate::providers;
+use crate::store::Store;
 use crate::store::tests::{agent_input, task_input};
 
 pub const BASE: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -759,9 +761,43 @@ impl Backend for Scripted {
     }
 }
 
+/// Both native clients enabled and checked, as the app database holds them after a check.
+pub fn ready_providers() -> Vec<Provider> {
+    providers::catalog()
+        .into_iter()
+        .map(|mut p| {
+            if p.kind == ProviderKind::NativeClient {
+                p.enabled = true;
+                p.status = ProviderStatus::Available;
+                p.version = Some("1".into());
+            }
+            p
+        })
+        .collect()
+}
+
+/// An app database for `dir`'s tests, outside the real config directory, with both native
+/// clients ready.
+pub fn ready_app_db(dir: &Scratch) -> PathBuf {
+    ready_app_db_at(&dir.0)
+}
+
+/// `ready_app_db` for a test project folder that is not at hand as a `Scratch`.
+pub fn ready_app_db_at(root: &Path) -> PathBuf {
+    let path = project::tests::app_db_beside(root);
+    let store = Store::open_app(&path).unwrap();
+    for p in ready_providers() {
+        store.set_provider_enabled(&p.id, p.enabled).unwrap();
+        store.record_check(&p.id, p.status, p.version).unwrap();
+    }
+    path
+}
+
 /// A project with an enabled client, a task, and a flow of the given nodes.
 pub struct Seed {
     pub dir: Scratch,
+    /// The app database, with the native clients ready.
+    pub app_db: PathBuf,
     pub ws: Workspace,
     pub task: String,
     pub flow: String,
@@ -771,10 +807,7 @@ pub struct Seed {
 pub fn seeded(label: &str, nodes: impl FnOnce(&str) -> Vec<FlowNode>) -> Seed {
     let dir = Scratch::new(label);
     let ws = project::create(&dir.0, project::tests::plain("Demo")).unwrap();
-    ws.store.set_provider_enabled("claude-code", true).unwrap();
-    ws.store
-        .record_check("claude-code", ProviderStatus::Available, Some("1".into()))
-        .unwrap();
+    let app_db = ready_app_db(&dir);
     let mut input = agent_input("Worker", "worker");
     input.limits.max_instances = 2;
     let profile = ws.store.create_agent(input).unwrap().id;
@@ -791,6 +824,7 @@ pub fn seeded(label: &str, nodes: impl FnOnce(&str) -> Vec<FlowNode>) -> Seed {
         .unwrap();
     Seed {
         dir,
+        app_db,
         ws,
         task: task.id,
         flow: flow.id,
@@ -865,9 +899,13 @@ mod tests {
                     task_id: None,
                 })
                 .unwrap();
-            let supervisor =
-                ThreadSupervisor::spawn(&project::db_path(&seed.dir.0), &seed.dir.0, fake.clone())
-                    .unwrap();
+            let supervisor = ThreadSupervisor::spawn(
+                &project::db_path(&seed.dir.0),
+                &seed.app_db,
+                &seed.dir.0,
+                fake.clone(),
+            )
+            .unwrap();
             for turn in 1..=2 {
                 supervisor.send(ThreadCommand::SendMessage {
                     thread_id: thread.id.clone(),
@@ -935,7 +973,8 @@ mod tests {
         let seed = seeded("start-async", one_agent);
         let fake = Scripted::shared();
         fake.git.hold.store(true, Ordering::SeqCst);
-        let runner = Runner::spawn(&project::db_path(&seed.dir.0), fake.clone()).unwrap();
+        let runner =
+            Runner::spawn(&project::db_path(&seed.dir.0), &seed.app_db, fake.clone()).unwrap();
         let store = &seed.ws.store;
 
         // Git is held, and the call still returns at once.
@@ -968,7 +1007,7 @@ mod tests {
         let seed = seeded("start-refused", one_agent);
         let fake = Scripted::shared();
         *fake.git.repo.lock().unwrap() = Err("not_a_git_repo");
-        let runner = Runner::spawn(&project::db_path(&seed.dir.0), fake).unwrap();
+        let runner = Runner::spawn(&project::db_path(&seed.dir.0), &seed.app_db, fake).unwrap();
         runner.start(&seed.task, &seed.flow).unwrap();
         assert_eq!(failure(&runner), "not_a_git_repo");
         wait("the start to end", || !runner.starting());
@@ -1016,7 +1055,8 @@ mod runner_tests {
         let seed = seeded("start-panic", one_agent);
         let fake = Scripted::shared();
         fake.git.panic_inspect.store(true, Ordering::SeqCst);
-        let runner = Runner::spawn(&project::db_path(&seed.dir.0), fake.clone()).unwrap();
+        let runner =
+            Runner::spawn(&project::db_path(&seed.dir.0), &seed.app_db, fake.clone()).unwrap();
         runner.start(&seed.task, &seed.flow).unwrap();
         assert_eq!(failure(&runner), "invalid_state");
         wait("the start to end", || !runner.starting());
@@ -1040,7 +1080,8 @@ mod runner_tests {
         let seed = seeded("start-closing", one_agent);
         let fake = Scripted::shared();
         fake.git.hold.store(true, Ordering::SeqCst);
-        let runner = Runner::spawn(&project::db_path(&seed.dir.0), fake.clone()).unwrap();
+        let runner =
+            Runner::spawn(&project::db_path(&seed.dir.0), &seed.app_db, fake.clone()).unwrap();
         runner.start(&seed.task, &seed.flow).unwrap();
         wait("git was asked", || fake.git.entered.load(Ordering::SeqCst));
         close_while_held(runner, &fake.git.hold);
@@ -1063,7 +1104,8 @@ mod runner_tests {
         let store = &seed.ws.store;
         let run = crate::run::prepare(store, &fake.git, &seed.task, &seed.flow).unwrap();
         store.interrupt_runs().unwrap();
-        let runner = Runner::spawn(&project::db_path(&seed.dir.0), fake.clone()).unwrap();
+        let runner =
+            Runner::spawn(&project::db_path(&seed.dir.0), &seed.app_db, fake.clone()).unwrap();
 
         store.begin().unwrap();
         runner.send(Command::Resume(run.id.clone()));
@@ -1138,7 +1180,8 @@ mod runner_tests {
         store.save_run(&done).unwrap();
 
         fake.git.hold_remove.store(true, Ordering::SeqCst);
-        let runner = Runner::spawn(&project::db_path(&seed.dir.0), fake.clone()).unwrap();
+        let runner =
+            Runner::spawn(&project::db_path(&seed.dir.0), &seed.app_db, fake.clone()).unwrap();
         close_while_held(runner, &fake.git.hold_remove);
         // Only the interrupted run is swept: a finished run's leftovers are not a recovery.
         assert_eq!(*fake.git.removed.lock().unwrap(), vec![left.id.clone()]);
@@ -1149,7 +1192,7 @@ mod runner_tests {
         let seed = seeded("waker", one_agent);
         let fake = Scripted::shared();
         *fake.git.repo.lock().unwrap() = Err("not_a_git_repo");
-        let runner = Runner::spawn(&project::db_path(&seed.dir.0), fake).unwrap();
+        let runner = Runner::spawn(&project::db_path(&seed.dir.0), &seed.app_db, fake).unwrap();
         let count = Arc::new(AtomicUsize::new(0));
         let seen = count.clone();
         runner.on_notice(Arc::new(move || {

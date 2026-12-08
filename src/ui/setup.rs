@@ -420,11 +420,11 @@ mod tests {
         let mut state = named("Demo");
         state.source = Some(PathBuf::from("/other"));
         assert_eq!(state.issue(), None);
-        state.sections = [false, true, false, false, false];
+        state.sections = [false, true, false, false];
         assert_eq!(state.issue(), Some("agents_required"));
-        state.sections = [true, true, false, false, false];
+        state.sections = [true, true, false, false];
         assert_eq!(state.issue(), None);
-        state.sections = [false; 5];
+        state.sections = [false; 4];
         assert_eq!(state.issue(), Some("sections_required"));
         // Without a source nothing is copied, so the sections do not matter.
         state.source = None;
@@ -442,11 +442,11 @@ mod tests {
         );
         assert!(plain.copy.is_none());
 
-        state.sections = [true, false, true, false, false];
+        state.sections = [true, false, true, false];
         state.source = Some(PathBuf::from("/other"));
         let copy = state.request().copy.unwrap();
         assert_eq!(copy.source, Path::new("/other"));
-        assert_eq!(copy.sections, vec![Section::Agents, Section::Providers]);
+        assert_eq!(copy.sections, vec![Section::Agents, Section::Budget]);
     }
 
     #[test]
@@ -487,6 +487,7 @@ mod tests {
                     Locale::English,
                     registry.clone(),
                     factory,
+                    crate::run::fake::ready_app_db_at(&target_root),
                     cx,
                 )
             });

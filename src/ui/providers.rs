@@ -10,9 +10,9 @@ use gpui_kit::component::{Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use super::{Ctx, error_text, widgets};
-use crate::app::{Mode, ProjectEntry, SaioApp};
-use crate::error::Result;
+use super::{error_text, widgets};
+use crate::app::SaioApp;
+use crate::error::{Error, Result};
 use crate::model::{Provider, ProviderKind, ProviderStatus};
 use crate::providers::{self, CheckResult};
 use crate::run::recovery_profile;
@@ -27,7 +27,7 @@ pub struct State {
 
 impl State {
     /// Stores every finished check. A check whose thread died is dropped.
-    fn poll(&mut self, store: &Store) -> Vec<Result<Provider>> {
+    pub(crate) fn poll(&mut self, store: &Store) -> Vec<Result<Provider>> {
         let mut done = Vec::new();
         self.pending
             .retain(|(_, receiver)| match receiver.try_recv() {
@@ -74,37 +74,19 @@ fn minute(iso: &str) -> String {
     iso.get(..16).unwrap_or(iso).replace('T', " ")
 }
 
-/// Stores finished checks. The shell calls it on every tick, so a result is kept even when
-/// the operator has left this screen. Returns `true` while any check is still pending.
-pub fn tick(state: &mut State, cx: &mut Ctx) -> bool {
-    for result in state.poll(&cx.ws.store) {
-        cx.handle(result);
-    }
-    state.has_pending()
-}
-
 pub fn render(
     app: &mut SaioApp,
-    index: usize,
+    _index: usize,
     _window: &mut Window,
     cx: &mut Context<SaioApp>,
 ) -> AnyElement {
     let locale = app.locale;
-    let root = app.projects[index].root.clone();
-    let Mode::Project(ws) = &app.projects[index].mode else {
-        return div().into_any_element();
-    };
-    let providers_res = ws.store.providers();
-
-    let body: AnyElement = match providers_res {
+    let body: AnyElement = match app.providers() {
         Ok(list) => {
             let mut stack = v_flex().w_full().gap(px(theme::SECTION_GAP));
             for (idx, provider) in list.iter().enumerate() {
-                let checking = app.projects[index]
-                    .screens
-                    .providers
-                    .is_checking(&provider.id);
-                stack = stack.child(render_card(idx, provider, checking, &root, locale, cx));
+                let checking = app.providers_ui.is_checking(&provider.id);
+                stack = stack.child(render_card(idx, provider, checking, locale, cx));
             }
             stack.into_any_element()
         }
@@ -125,7 +107,6 @@ fn render_card(
     idx: usize,
     provider: &Provider,
     checking: bool,
-    root: &std::path::Path,
     locale: crate::i18n::Locale,
     cx: &mut Context<SaioApp>,
 ) -> Div {
@@ -134,7 +115,6 @@ fn render_card(
     let kind = provider.kind;
     let enabled = provider.enabled;
     let status = provider.status;
-    let root_toggle = root.to_path_buf();
     let id_toggle = id.clone();
 
     let header = h_flex()
@@ -167,31 +147,23 @@ fn render_card(
             enabled,
             false,
             cx.listener(move |app, next: &bool, _, cx| {
-                let Some(i) = app.entry_index(&root_toggle) else {
-                    return;
+                let saved = match &app.app_store {
+                    Some(store) => store.set_provider_enabled(&id_toggle, *next),
+                    None => Err(Error::Validation("invalid_state")),
                 };
-                let ProjectEntry {
-                    mode: Mode::Project(ws),
-                    screens,
-                    ..
-                } = &mut app.projects[i]
-                else {
-                    return;
-                };
-                let saved = ws.store.set_provider_enabled(&id_toggle, *next);
                 if saved.is_ok()
                     && *next
                     && kind == ProviderKind::NativeClient
-                    && !screens.providers.is_checking(&id_toggle)
+                    && !app.providers_ui.is_checking(&id_toggle)
                 {
-                    screens
-                        .providers
+                    app.providers_ui
                         .pending
                         .push((id_toggle.clone(), providers::spawn_check(&id_toggle)));
                 }
                 if let Err(err) = saved {
                     app.toasts.push(error_text(app.locale, &err), Tone::Danger);
                 }
+                app.providers_changed();
                 app.notify_wake();
                 cx.notify();
             }),
@@ -251,7 +223,6 @@ fn render_card(
             )),
     );
 
-    let root_test = root.to_path_buf();
     let id_test = id.clone();
 
     let controls: Div = if kind == ProviderKind::NativeClient {
@@ -274,12 +245,8 @@ fn render_card(
                 .icon(theme::icon::REFRESH)
                 .label(locale.text("providers.test").to_owned())
                 .on_click(cx.listener(move |app, _, _, cx| {
-                    if let Some(i) = app.entry_index(&root_test)
-                        && !app.projects[i].screens.providers.is_checking(&id_test)
-                    {
-                        app.projects[i]
-                            .screens
-                            .providers
+                    if !app.providers_ui.is_checking(&id_test) {
+                        app.providers_ui
                             .pending
                             .push((id_test.clone(), providers::spawn_check(&id_test)));
                         app.notify_wake();
@@ -289,7 +256,7 @@ fn render_card(
                 .into_any_element()
         };
 
-        let recovery_block = render_recovery(idx, provider, root, locale, cx);
+        let recovery_block = render_recovery(idx, provider, locale, cx);
         v_flex()
             .w_full()
             .gap(px(10.0))
@@ -340,7 +307,6 @@ fn render_card(
 fn render_recovery(
     idx: usize,
     provider: &Provider,
-    root: &std::path::Path,
     locale: crate::i18n::Locale,
     cx: &mut Context<SaioApp>,
 ) -> Div {
@@ -358,7 +324,7 @@ fn render_recovery(
         .border_color(s.border)
         .gap(px(8.0));
 
-    if let Some(home) = recovery_profile::owned(&id, root) {
+    if let Some(home) = recovery_profile::owned(&id) {
         box_col = box_col.child(
             div()
                 .text_xs()
@@ -367,8 +333,9 @@ fn render_recovery(
         );
         if let Some(command) = recovery_profile::login_command(&id, &home) {
             let cmd_copy = command.clone();
-            let enabled = recovery_profile::enabled(&id, root);
-            let root_sw = root.to_path_buf();
+            let enabled = recovery_profile::enabled(&id);
+            // Whether a project's folder overlaps the home is checked when a run uses it.
+            let recovery_ready = supported && enabled;
             let id_sw = id.clone();
             let ver_sw = version.clone();
 
@@ -417,8 +384,7 @@ fn render_recovery(
                             enabled,
                             !(supported || enabled),
                             cx.listener(move |app, next: &bool, _, cx| {
-                                if !recovery_profile::set_enabled(&id_sw, &root_sw, &ver_sw, *next)
-                                {
+                                if !recovery_profile::set_enabled(&id_sw, &ver_sw, *next) {
                                     app.toasts.push(
                                         app.locale.text("providers.recovery.failed"),
                                         Tone::Danger,
@@ -427,16 +393,13 @@ fn render_recovery(
                                 cx.notify();
                             }),
                         ))
-                        .when(
-                            recovery_profile::active(&id, root, &version).is_some(),
-                            |row| {
-                                row.child(theme::badge(
-                                    Tone::Success,
-                                    locale.text("providers.recovery.ready").to_owned(),
-                                    cx,
-                                ))
-                            },
-                        ),
+                        .when(recovery_ready, |row| {
+                            row.child(theme::badge(
+                                Tone::Success,
+                                locale.text("providers.recovery.ready").to_owned(),
+                                cx,
+                            ))
+                        }),
                 );
         } else {
             box_col = box_col.child(theme::notice(
@@ -446,7 +409,6 @@ fn render_recovery(
             ));
         }
     } else {
-        let root_prep = root.to_path_buf();
         let id_prep = id.clone();
         box_col = box_col.child(
             Button::new(("provider-recovery-prepare", idx))
@@ -454,7 +416,7 @@ fn render_recovery(
                 .small()
                 .label(locale.text("providers.recovery.prepare").to_owned())
                 .on_click(cx.listener(move |app, _, _, cx| {
-                    if !recovery_profile::prepare(&id_prep, &root_prep) {
+                    if !recovery_profile::prepare(&id_prep) {
                         app.toasts
                             .push(app.locale.text("providers.recovery.failed"), Tone::Danger);
                     }
@@ -478,7 +440,7 @@ fn render_recovery(
 mod tests {
     use super::*;
     use crate::i18n::Locale;
-    use crate::project::{self, CreateRequest, tests::Scratch};
+    use crate::project::tests::Scratch;
     use core::prelude::v1::test;
     use std::sync::mpsc;
 
@@ -508,24 +470,10 @@ mod tests {
         assert_eq!(minute("short"), "short");
     }
 
-    fn workspace(label: &str) -> (Scratch, project::Workspace) {
-        let dir = Scratch::new(label);
-        let ws = project::create(
-            &dir.0,
-            CreateRequest {
-                name: "Demo".into(),
-                description: String::new(),
-                copy: None,
-                defaults: false,
-            },
-        )
-        .unwrap();
-        (dir, ws)
-    }
-
     #[test]
     fn poll_records_finished_checks_and_keeps_waiting_ones() {
-        let (_dir, ws) = workspace("providers-poll");
+        let dir = Scratch::new("providers-poll");
+        let store = Store::open_app(&dir.app_db()).unwrap();
         let (done_tx, done_rx) = mpsc::channel();
         let (_wait_tx, wait_rx) = mpsc::channel();
         let (dead_tx, dead_rx) = mpsc::channel::<CheckResult>();
@@ -545,16 +493,16 @@ mod tests {
             ],
         };
 
-        let results = state.poll(&ws.store);
+        let results = state.poll(&store);
         assert_eq!(results.len(), 1);
         assert!(state.is_checking("claude-code"));
         assert!(!state.is_checking("codex") && !state.is_checking("openai"));
-        let codex = ws.store.provider("codex").unwrap();
+        let codex = store.provider("codex").unwrap();
         assert_eq!(codex.status, ProviderStatus::Available);
         assert_eq!(codex.version.as_deref(), Some("codex 1.0"));
         assert!(codex.last_checked_at.is_some());
         assert_eq!(
-            ws.store.provider("claude-code").unwrap().status,
+            store.provider("claude-code").unwrap().status,
             ProviderStatus::Configured
         );
     }

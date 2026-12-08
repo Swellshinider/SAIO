@@ -34,15 +34,16 @@ use crate::error::Error;
 use crate::i18n::Locale;
 use crate::model::{
     ApprovalAction, ApprovalStatus, GitJobAction, GitJobStatus, InstanceStatus, NodeStatus,
-    RunStatus, TaskStatus, ThreadApprovalStatus, ThreadItemKind, ThreadStatus,
+    Provider, RunStatus, TaskStatus, ThreadApprovalStatus, ThreadItemKind, ThreadStatus,
 };
 use crate::project::{self, Registry, ThemePreference, Workspace};
 use crate::run::logs;
 use crate::run::thread::{ThreadNotice, ThreadSupervisor};
 use crate::run::{Backend, Notice, Runner};
+use crate::store::Store;
 use crate::theme::{self, Tone};
 use crate::ui::command_palette::{self, PaletteAction};
-use crate::ui::{self, Ctx, Toasts};
+use crate::ui::{self, Toasts};
 
 actions!(
     saio,
@@ -236,7 +237,6 @@ pub(crate) struct Screens {
     pub runs: ui::runs::State,
     pub agents: ui::agents::State,
     pub workflows: ui::workflows::State,
-    pub providers: ui::providers::State,
     pub policies: ui::policies::State,
 }
 
@@ -343,6 +343,12 @@ pub struct SaioApp {
     pub(crate) global_view: GlobalView,
     pub(crate) inbox: ui::inbox::State,
     pub(crate) backend: BackendFactory,
+    /// The app-wide database that holds the provider settings.
+    pub(crate) app_db: PathBuf,
+    /// `None` when the app database could not be opened.
+    pub(crate) app_store: Option<Store>,
+    /// Provider checks still running. Providers belong to the app, not to a project.
+    pub(crate) providers_ui: ui::providers::State,
     pub(crate) locale: Locale,
     pub(crate) registry: Registry,
     pub(crate) toasts: Toasts,
@@ -745,7 +751,7 @@ impl ProjectEntry {
         }
     }
 
-    /// Takes what the runner, thread supervisor and provider checks report; returns the shortest poll cadence needed.
+    /// Takes what the runner and thread supervisor report; returns the shortest poll cadence needed.
     fn tick(
         &mut self,
         wake: &Arc<WakeSignal>,
@@ -753,22 +759,7 @@ impl ProjectEntry {
         toasts: &mut Toasts,
     ) -> Option<Duration> {
         self.wire(wake);
-        let mut next_poll: Option<Duration> = None;
-        if let Mode::Project(ws) = &self.mode {
-            let pending = ui::providers::tick(
-                &mut self.screens.providers,
-                &mut Ctx {
-                    ws,
-                    locale,
-                    toasts,
-                    root: &self.root,
-                    runner: self.runner.as_ref(),
-                },
-            );
-            if pending {
-                next_poll = Some(FAST_POLL);
-            }
-        }
+        let next_poll: Option<Duration> = None;
         let mut changed = false;
         let run_admitting = self.runner.as_ref().is_some_and(Runner::admitting);
         let thread_busy = self.threads.as_ref().is_some_and(ThreadSupervisor::busy);
@@ -935,13 +926,14 @@ impl SaioApp {
         locale: Locale,
         registry: Registry,
         backend: BackendFactory,
+        app_db: PathBuf,
         cx: &mut Context<Self>,
     ) -> Self {
         let desired = requested
             .clone()
             .or_else(|| registry.selected_project.clone());
         let roots = requested.map_or_else(|| registry.open_projects.clone(), |root| vec![root]);
-        let mut app = Self::empty(locale, registry, backend, cx);
+        let mut app = Self::empty(locale, registry, backend, app_db, cx);
         for root in roots {
             let root = project::canonical(&root).unwrap_or(root);
             if app.entry(&root).is_none() {
@@ -964,8 +956,17 @@ impl SaioApp {
         locale: Locale,
         registry: Registry,
         backend: BackendFactory,
+        app_db: PathBuf,
         cx: &mut Context<Self>,
     ) -> Self {
+        let mut toasts = Toasts::default();
+        let app_store = match Store::open_app(&app_db) {
+            Ok(store) => Some(store),
+            Err(error) => {
+                toasts.push(ui::error_text(locale, &error), Tone::Danger);
+                None
+            }
+        };
         let wake = WakeSignal::new();
         // In production, worker threads (`Runner::on_notice` and background shutdown) wake
         // GPUI's foreground loop immediately via this task. Under `#[gpui_kit::test]`, GPUI's
@@ -1010,9 +1011,12 @@ impl SaioApp {
             global_view: GlobalView::Project,
             inbox: ui::inbox::State::default(),
             backend,
+            app_db,
+            app_store,
+            providers_ui: ui::providers::State::default(),
             locale,
             registry,
-            toasts: Toasts::default(),
+            toasts,
             title: String::new(),
             quit: Quit::Idle,
             project_close: None,
@@ -1040,9 +1044,10 @@ impl SaioApp {
         locale: Locale,
         registry: Registry,
         backend: BackendFactory,
+        app_db: PathBuf,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut app = Self::empty(locale, registry, backend, cx);
+        let mut app = Self::empty(locale, registry, backend, app_db, cx);
         app.projects.push(ProjectEntry::new(root.clone()));
         if let Some(workspace) = workspace {
             app.open(0, workspace);
@@ -1197,8 +1202,8 @@ impl SaioApp {
         let root = self.projects[index].root.clone();
         let db = project::db_path(&root);
         let backend = (self.backend)(&root);
-        let runner = Runner::spawn(&db, backend.clone());
-        let threads = ThreadSupervisor::spawn(&db, &root, backend);
+        let runner = Runner::spawn(&db, &self.app_db, backend.clone());
+        let threads = ThreadSupervisor::spawn(&db, &self.app_db, &root, backend);
         self.attach_opened(index, workspace, runner, threads);
     }
 
@@ -1333,6 +1338,7 @@ impl SaioApp {
         let cancelled = Arc::new(AtomicBool::new(false));
         let stop = cancelled.clone();
         let backend = self.backend.clone();
+        let app_db = self.app_db.clone();
         let wake = self.wake.clone();
         let wake_fail = self.wake.clone();
         let create_root = root.clone();
@@ -1347,8 +1353,8 @@ impl SaioApp {
                         }
                         let db = project::db_path(&create_root);
                         let b = (backend)(&create_root);
-                        let runner = Runner::spawn(&db, b.clone());
-                        let threads = ThreadSupervisor::spawn(&db, &create_root, b);
+                        let runner = Runner::spawn(&db, &app_db, b.clone());
+                        let threads = ThreadSupervisor::spawn(&db, &app_db, &create_root, b);
                         OpenOutcome::Opened(Box::new(OpenedWorkspace {
                             root: create_root,
                             runner,
@@ -1386,6 +1392,7 @@ impl SaioApp {
         let cancelled = Arc::new(AtomicBool::new(false));
         let stop = cancelled.clone();
         let backend = self.backend.clone();
+        let app_db = self.app_db.clone();
         let wake = self.wake.clone();
         let wake_fail = self.wake.clone();
         if thread::Builder::new()
@@ -1410,8 +1417,8 @@ impl SaioApp {
                                     }
                                     let db = project::db_path(&canon);
                                     let b = (backend)(&canon);
-                                    let runner = Runner::spawn(&db, b.clone());
-                                    let threads = ThreadSupervisor::spawn(&db, &canon, b);
+                                    let runner = Runner::spawn(&db, &app_db, b.clone());
+                                    let threads = ThreadSupervisor::spawn(&db, &app_db, &canon, b);
                                     OpenOutcome::Opened(Box::new(OpenedWorkspace {
                                         root: canon,
                                         runner,
@@ -1935,6 +1942,9 @@ impl SaioApp {
             .retain(|entry| !matches!(&entry.mode, Mode::Closing(worker) if worker.is_finished()));
 
         let mut soonest: Option<Duration> = None;
+        if self.poll_providers() {
+            soonest = Some(FAST_POLL);
+        }
         for entry in &mut self.projects {
             if let Some(cadence) = entry.tick(&self.wake, self.locale, &mut self.toasts) {
                 soonest = Some(soonest.map_or(cadence, |cur| cur.min(cadence)));
@@ -1983,13 +1993,47 @@ impl SaioApp {
         cx.notify();
     }
 
+    /// Stores finished provider checks, so a result is kept even when the operator has left
+    /// the screen. Returns `true` while any check is still pending.
+    fn poll_providers(&mut self) -> bool {
+        let Some(store) = &self.app_store else {
+            return false;
+        };
+        let done = self.providers_ui.poll(store);
+        if !done.is_empty() {
+            self.providers_changed();
+        }
+        for result in done {
+            if let Err(error) = result {
+                self.toasts
+                    .push(ui::error_text(self.locale, &error), Tone::Danger);
+            }
+        }
+        self.providers_ui.has_pending()
+    }
+
+    /// The app-wide providers.
+    pub(crate) fn providers(&self) -> crate::error::Result<Vec<Provider>> {
+        self.app_store
+            .as_ref()
+            .ok_or(Error::Validation("invalid_state"))?
+            .providers()
+    }
+
+    /// A provider was toggled or checked: every project reloads what it cached of them.
+    pub(crate) fn providers_changed(&mut self) {
+        for entry in &mut self.projects {
+            entry.screens.threads.providers_changed();
+        }
+    }
+
     pub(crate) fn schedule_poll_if_needed(&mut self, cx: &mut Context<Self>) {
         let cadence = if self.recents_probe.is_some()
+            || self.providers_ui.has_pending()
             || self.projects.iter().any(|e| {
                 e.admitting
                     || e.threads.as_ref().is_some_and(ThreadSupervisor::busy)
                     || matches!(e.mode, Mode::Opening(_) | Mode::Closing(_))
-                    || e.screens.providers.has_pending()
             }) {
             Some(FAST_POLL)
         } else if self.folder_pick.is_some() || self.projects.iter().any(|e| e.live) {
@@ -2300,8 +2344,8 @@ impl SaioApp {
                 if let Some(idx) = self.current_index() {
                     self.projects[idx].tab = Tab::Settings;
                     self.projects[idx].settings_tab = SettingsTab::Agents;
-                    if let Mode::Project(ws) = &self.projects[idx].mode {
-                        let providers = ws.store.providers().unwrap_or_default();
+                    if matches!(self.projects[idx].mode, Mode::Project(_)) {
+                        let providers = self.providers().unwrap_or_default();
                         self.projects[idx].screens.agents.open_new(&providers);
                     }
                 }
@@ -4254,6 +4298,7 @@ mod tests {
     use crate::project::{self, CreateRequest, tests::Scratch};
     use crate::run::Command;
     use crate::run::fake::{Scripted, Seed, seeded, wait};
+    use crate::ui::Ctx;
     use crate::ui::runs::testkit::{flow_nodes, seed_runs};
     use core::prelude::v1::test;
     use gpui_kit::TestAppContext;
@@ -4296,7 +4341,15 @@ mod tests {
         let root = dir.0.clone();
         let f = factory(fake);
         let app = cx.new(|cx| {
-            SaioApp::new_for_test(root, Some(ws), Locale::English, Registry::default(), f, cx)
+            SaioApp::new_for_test(
+                root.clone(),
+                Some(ws),
+                Locale::English,
+                Registry::default(),
+                f,
+                crate::run::fake::ready_app_db_at(&root),
+                cx,
+            )
         });
         (dir, app, task, flow)
     }
@@ -4366,6 +4419,7 @@ mod tests {
                 Locale::Spanish,
                 Registry::load_from(&file).saving_to(file.clone()),
                 factory(&fake),
+                config.app_db(),
                 cx,
             )
         });
@@ -4381,15 +4435,31 @@ mod tests {
         assert_eq!(saved.open_projects, [a.clone(), b.clone()]);
         assert_eq!(saved.selected_project.as_ref(), Some(&a));
 
-        let restored =
-            cx.new(|cx| SaioApp::launch(None, Locale::Spanish, saved.clone(), factory(&fake), cx));
+        let restored = cx.new(|cx| {
+            SaioApp::launch(
+                None,
+                Locale::Spanish,
+                saved.clone(),
+                factory(&fake),
+                config.app_db(),
+                cx,
+            )
+        });
         restored.read_with(cx, |app, _| {
             assert_eq!(app.selected, Some(a));
             assert_eq!(app.projects.len(), 2);
         });
 
-        let explicit = cx
-            .new(|cx| SaioApp::launch(Some(b.clone()), Locale::Spanish, saved, factory(&fake), cx));
+        let explicit = cx.new(|cx| {
+            SaioApp::launch(
+                Some(b.clone()),
+                Locale::Spanish,
+                saved,
+                factory(&fake),
+                config.app_db(),
+                cx,
+            )
+        });
         explicit.read_with(cx, |app, _| {
             assert_eq!(app.selected, Some(b));
             assert_eq!(app.projects.len(), 1);
@@ -4408,6 +4478,7 @@ mod tests {
                 Locale::English,
                 Registry::default(),
                 factory(&fake),
+                seed.app_db.clone(),
                 cx,
             )
         });
@@ -4479,6 +4550,7 @@ mod tests {
                 Locale::PortugueseBrazil,
                 Registry::default(),
                 factory(&fake),
+                crate::run::fake::ready_app_db_at(&root),
                 cx,
             )
         });
@@ -4632,11 +4704,12 @@ mod tests {
         let root = seed.dir.0.clone();
         let app = cx.new(|cx| {
             SaioApp::new_for_test(
-                root,
+                root.clone(),
                 Some(seed.ws),
                 Locale::English,
                 Registry::default(),
                 factory(&fake),
+                crate::run::fake::ready_app_db_at(&root),
                 cx,
             )
         });
@@ -4679,11 +4752,12 @@ mod tests {
         let (window, visual_cx) = cx.add_window_view(|window, cx| {
             let app = cx.new(|cx| {
                 SaioApp::new_for_test(
-                    root,
+                    root.clone(),
                     Some(seed.ws),
                     Locale::English,
                     Registry::default(),
                     f,
+                    crate::run::fake::ready_app_db_at(&root),
                     cx,
                 )
             });
@@ -4748,6 +4822,7 @@ mod tests {
                     Locale::English,
                     Registry::default(),
                     factory(&fake),
+                    seed.app_db.clone(),
                     cx,
                 )
             });
@@ -4780,11 +4855,12 @@ mod tests {
         let (window, visual_cx) = cx.add_window_view(|window, cx| {
             let app = cx.new(|cx| {
                 SaioApp::new_for_test(
-                    root,
+                    root.clone(),
                     Some(seed.ws),
                     Locale::English,
                     Registry::default(),
                     f,
+                    crate::run::fake::ready_app_db_at(&root),
                     cx,
                 )
             });
@@ -4922,11 +4998,12 @@ mod tests {
         let (window, visual_cx) = cx.add_window_view(|window, cx| {
             let app = cx.new(|cx| {
                 SaioApp::new_for_test(
-                    root,
+                    root.clone(),
                     Some(seed.ws),
                     Locale::English,
                     Registry::default(),
                     f,
+                    crate::run::fake::ready_app_db_at(&root),
                     cx,
                 )
             });
@@ -5062,11 +5139,12 @@ mod tests {
         let (window, visual_cx) = cx.add_window_view(|window, cx| {
             let app = cx.new(|cx| {
                 SaioApp::new_for_test(
-                    root,
+                    root.clone(),
                     Some(seed.ws),
                     Locale::English,
                     Registry::default(),
                     f,
+                    crate::run::fake::ready_app_db_at(&root),
                     cx,
                 )
             });
@@ -5178,6 +5256,7 @@ mod tests {
                 Locale::English,
                 Registry::default(),
                 factory(&fake),
+                crate::run::fake::ready_app_db_at(&root_a),
                 cx,
             );
             app.projects.push(ProjectEntry::new(root_b.clone()));
@@ -5321,8 +5400,15 @@ mod tests {
         let fresh = Scratch::new("async-fresh");
         let fresh_root = project::canonical(&fresh.0).unwrap();
 
-        let app =
-            cx.new(|cx| SaioApp::empty(Locale::English, Registry::default(), factory(&fake), cx));
+        let app = cx.new(|cx| {
+            SaioApp::empty(
+                Locale::English,
+                Registry::default(),
+                factory(&fake),
+                seed.app_db.clone(),
+                cx,
+            )
+        });
 
         // 1. Folder picker delivery from Inbox switches to Project and opens a new folder into Setup.
         app.update(cx, |app, cx| {
@@ -5412,8 +5498,8 @@ mod tests {
             let ws = project::open(&closing_root).unwrap();
             let b = (app.backend)(&closing_root);
             let db = project::db_path(&closing_root);
-            let runner = Runner::spawn(&db, b.clone());
-            let threads = ThreadSupervisor::spawn(&db, &closing_root, b);
+            let runner = Runner::spawn(&db, &app.app_db, b.clone());
+            let threads = ThreadSupervisor::spawn(&db, &app.app_db, &closing_root, b);
             tx.send(OpenOutcome::Opened(Box::new(OpenedWorkspace {
                 root: closing_root.clone(),
                 workspace: Box::new(ws),
@@ -5442,8 +5528,15 @@ mod tests {
 
         // 1. Folder pick delivered during Quit::Stopping is ignored and does not block exit.
         let fresh = Scratch::new("quit-pick-guard");
-        let app =
-            cx.new(|cx| SaioApp::empty(Locale::English, Registry::default(), factory(&fake), cx));
+        let app = cx.new(|cx| {
+            SaioApp::empty(
+                Locale::English,
+                Registry::default(),
+                factory(&fake),
+                fresh.app_db(),
+                cx,
+            )
+        });
         app.update(cx, |app, cx| {
             let (tx, rx) = mpsc::channel();
             app.picking_folder = true;
@@ -5466,6 +5559,7 @@ mod tests {
                 Locale::English,
                 Registry::default(),
                 factory(&fake),
+                crate::run::fake::ready_app_db_at(&closing_root),
                 cx,
             )
         });
@@ -5504,6 +5598,7 @@ mod tests {
                 Locale::English,
                 Registry::default(),
                 factory(&fake),
+                crate::run::fake::ready_app_db_at(&root_a),
                 cx,
             );
             // Existing Unavailable entry for root_b alongside an Opening entry for root_b.
@@ -5523,8 +5618,8 @@ mod tests {
             let ws_b = project::open(&root_b).unwrap();
             let b = (app.backend)(&root_b);
             let db_b = project::db_path(&root_b);
-            let runner_b = Runner::spawn(&db_b, b.clone());
-            let threads_b = ThreadSupervisor::spawn(&db_b, &root_b, b);
+            let runner_b = Runner::spawn(&db_b, &app.app_db, b.clone());
+            let threads_b = ThreadSupervisor::spawn(&db_b, &app.app_db, &root_b, b);
             tx.send(OpenOutcome::Opened(Box::new(OpenedWorkspace {
                 root: root_b.clone(),
                 runner: runner_b,
@@ -5573,6 +5668,7 @@ mod tests {
                 Locale::English,
                 Registry::default(),
                 factory(&fake),
+                crate::run::fake::ready_app_db_at(&root_r),
                 cx,
             )
         });
@@ -5666,11 +5762,12 @@ mod tests {
         let (window, visual_cx) = cx.add_window_view(|window, cx| {
             let app = cx.new(|cx| {
                 SaioApp::new_for_test(
-                    root,
+                    root.clone(),
                     Some(seed.ws),
                     Locale::English,
                     Registry::default(),
                     f,
+                    crate::run::fake::ready_app_db_at(&root),
                     cx,
                 )
             });
@@ -5769,6 +5866,7 @@ mod tests {
                     Locale::English,
                     Registry::default(),
                     factory(&fake),
+                    crate::run::fake::ready_app_db_at(&root_a),
                     cx,
                 );
                 app.projects.push(ProjectEntry::new(root_b.clone()));
@@ -6031,6 +6129,7 @@ mod tests {
                     Locale::English,
                     Registry::default(),
                     factory(&fake),
+                    crate::run::fake::ready_app_db_at(&root),
                     cx,
                 )
             });
@@ -6275,6 +6374,7 @@ mod tests {
                     Locale::English,
                     Registry::default(),
                     factory(&fake),
+                    crate::run::fake::ready_app_db_at(&root),
                     cx,
                 )
             });

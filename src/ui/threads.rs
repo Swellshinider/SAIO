@@ -146,6 +146,11 @@ impl Default for State {
 }
 
 impl State {
+    /// A provider changed: the next frame reloads them.
+    pub fn providers_changed(&mut self) {
+        self.cached_providers = None;
+    }
+
     pub fn refresh(&mut self) {
         self.stale = true;
         self.cached_agents = None;
@@ -613,13 +618,13 @@ pub(crate) fn ensure_data(app: &mut SaioApp, index: usize) {
         return;
     }
 
+    let providers = needs_providers.then(|| app.providers().unwrap_or_default());
     let fetched = {
         let Mode::Project(ws) = &app.projects[index].mode else {
             return;
         };
         let agents = needs_agents.then(|| ws.store.agents().unwrap_or_default());
         let policy = needs_policy.then(|| ws.store.tool_policy().unwrap_or_default());
-        let providers = needs_providers.then(|| ws.store.providers().unwrap_or_default());
         let tasks = needs_tasks.then(|| ws.store.tasks().unwrap_or_default());
         let flows = needs_flows.then(|| {
             runs::startable_flows(&ws.store)
@@ -865,22 +870,8 @@ fn profile_block_reason(
     providers_list: &[Provider],
     locale: Locale,
 ) -> Option<String> {
-    let provider = providers_list
-        .iter()
-        .find(|p| p.id == profile.model_policy.provider);
-    let Some(p) = provider else {
-        return Some(locale.text("error.provider_not_runnable").to_owned());
-    };
-    if p.kind != ProviderKind::NativeClient || providers::command(&p.id).is_none() {
-        return Some(locale.text("error.provider_not_runnable").to_owned());
-    }
-    if !p.enabled {
-        return Some(locale.text("error.provider_disabled").to_owned());
-    }
-    if p.status != ProviderStatus::Available {
-        return Some(locale.text("error.provider_not_checked").to_owned());
-    }
-    None
+    providers::not_ready(providers_list, &profile.model_policy.provider)
+        .map(|code| locale.text(&format!("error.{code}")).to_owned())
 }
 
 /// Dispatches a new thread creation + first turn to the project's `ThreadSupervisor`.
