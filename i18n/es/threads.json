@@ -153,5 +153,22 @@
   "threads.git.status.denied": "Denegada",
   "threads.git.status.done": "Completada",
   "threads.git.status.failed": "Fallida",
-  "threads.git.status.withdrawn": "Retirada"
+  "threads.git.status.withdrawn": "Retirada",
+  "threads.mode.guided": "Guiado",
+  "threads.guide.placeholder": "Añade contexto para la conversación guiada (opcional)…",
+  "threads.guide.pick": "Elige un flujo",
+  "threads.guide.no_flows": "No hay ningún flujo guiado disponible. Un flujo guiado es una sola cadena de pasos de agente y de aprobación.",
+  "threads.guide.follow": "Seguir flujo",
+  "threads.guide.stage": "Etapa {index}/{total} · {title}",
+  "threads.guide.status.running": "En ejecución",
+  "threads.guide.status.waiting": "Esperando aprobación",
+  "threads.guide.status.paused": "En pausa",
+  "threads.guide.status.done": "Terminada",
+  "threads.guide.status.cancelled": "Cancelada",
+  "threads.guide.approve": "Aprobar",
+  "threads.guide.continue": "Continuar",
+  "threads.guide.cancel": "Cancelar",
+  "threads.guide.waiting_hint": "Aprueba para continuar. Mientras tanto puedes seguir chateando en esta conversación.",
+  "threads.guide.paused_hint": "Continúa para ejecutar esta etapa, o cancela para mantener una conversación normal.",
+  "threads.guide.busy": "Espera a que termine el turno actual, o deténlo primero."
 }
