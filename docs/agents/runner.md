@@ -33,8 +33,9 @@ checks:
 - The workflow has no validation errors (`flow::validate`).
 - Every agent node refers to an enabled profile whose provider is a native client. An
   `anthropic` or `openai` API provider is refused with `provider_not_runnable`.
-- Every provider the workflow uses is enabled in the project and its client was found on the
-  PATH by a provider test.
+- Every provider the workflow uses is enabled app-wide (in App Settings, stored in the app
+  database, [ADR-0017](../adr/0017-app-wide-providers.md)) and its client was found on the
+  PATH by a provider test. A project's own database no longer holds this.
 - Every agent's model name is plain text (letters, digits and `. _ - :`, at most 64
   characters, not starting with `-`), or the run is refused with `node_not_runnable`, because it is passed to the
   client on its command line.
@@ -708,7 +709,7 @@ details are codes.
 
 ## Recovery
 
-- **Setup.** In Settings → Providers, prepare and opt in to a dedicated recovery
+- **Setup.** In App Settings → Providers, prepare and opt in to a dedicated recovery
   profile. Sign in through the selected native client using the profile path shown.
   The profile is local to the user and shared by their SAIO projects. The runner uses
   native persistence only for client, version, OS and architecture combinations verified
@@ -782,8 +783,10 @@ existing links rule. A link at either is refused.
 
 A new project that does not copy agents starts with the agents Planner (`planner`, read-only,
 `PlanReport.v1`), Builder (`worker`, may write but not delete, `WorkerReport.v1`, up to 4
-instances) and Reviewer (`reviewer`, read-only, `ReviewReport.v1`), and the workflow
-"Plan, build, review", made in `src/defaults.rs`:
+instances) and Reviewer (`reviewer`, read-only, `ReviewReport.v1`), and two workflows made in
+`src/defaults.rs`: "Plan, build, review", which runs on the engine, and
+"Guided: plan, approve, build, review", for [guided conversations](#guided-conversations).
+"Plan, build, review" is:
 
 `plan` (Planner) -> `approve_plan` (human approval) -> `fanout` -> `build` (Builder,
 `per_plan_item`, 1 to 4 instances) -> `integrate` -> `review` (Reviewer), with a rework edge
@@ -792,8 +795,13 @@ commands belong to the project and a pull request needs `gh`: the run ends on it
 branch. A plan of more than 4 items blocks the fan-out with `too_many_items`, and Retry plans
 again. A test checks that the defaults pass the workflow validation, the dynamic wiring rules
 and what Claude Code can enforce under the default tool policy. Claude Code must still be
-enabled on the Providers screen (switching it on runs its test) and the test must have found
-the client before a run can start.
+enabled under Providers in App Settings (switching it on runs its test) and the test must have
+found the client before a run can start. That setting is app-wide, so a new project needs
+nothing more.
+
+The guided workflow is a single chain of Agent and human approval nodes (plan, approve,
+build, review) with no fan-out, no rework edge and an Agent as its first node. It is meant for
+guided conversations.
 
 ## Screens
 
@@ -822,7 +830,7 @@ was sent.
 
 ### The Runs screen
 
-A sidebar item, after Tasks. The page header carries the Start run button, the history is a
+Opened from the `⋯` menu on the project's row in the sidebar or from the command palette. The page header carries the Start run button, the history is a
 resizable list on the left, and the selected run fills the rest.
 
 - **Start a run.** The Start run button opens a dialog. Pick a task (any that is not done) and a workflow, and start. Only
@@ -951,12 +959,47 @@ the window closes. With no run active it closes at once.
 Every string exists in the three catalogs (the `runs` area), and a test checks the source
 for every failure code the run module can emit, so a new code cannot ship without a label.
 
+## Guided conversations
+
+A conversation (thread) can follow a workflow instead of a run on the engine
+([ADR-0018](../adr/0018-chat-first-guided-workflows.md)). Only a workflow whose nodes are all
+Agent or HumanApproval nodes in one linear chain qualifies: the first node is not a gate and
+there is no rework edge. Anything else is refused with `flow_not_guided`, and a conversation with
+an active guide refuses another with `guide_active`. `guide_state` refuses an action the guide's
+state does not allow.
+
+- The `ThreadSupervisor` runs every stage as a turn in the conversation's own native session, as
+  the same chat agent. It does not use the runner's engine, so there is no run, task, report
+  schema, per-stage worktree or per-stage branch. The conversation's own location (Worktree or
+  Local), profile, permission mode and budget apply to every stage.
+- The stage text is the node's `brief`, or the node profile's role and instructions when the
+  brief is empty. It is text only: the node's profile grants no permission.
+- Stages and gates are shown inline as stage cards ("Stage i/n", title, status). After a clean
+  turn the next stage is sent. A gate waits for the operator's Approve, and the operator can keep
+  chatting while it waits.
+- Stop, an interrupt, a budget limit, a failure or an app restart pauses the guide. The operator
+  chooses Continue or Cancel. Cancel returns the conversation to a normal chat.
+- If queued messages exist after a stage, the guide advances and pauses, so the queued messages
+  run first.
+
+## Run results in chat
+
+When a conversation hosts a multi-agent run (a run card), the next chat turn gets a bounded,
+redacted block of that run's results, so the chat agent can discuss them. For each of at most 3
+runs it holds the flow and status, the plan summary and up to 10 items, the worker summaries and
+up to 20 changed paths, and the review verdict and up to 10 findings. A run holds at most 3,000
+characters and the whole block at most 6,000. An active run adds one status line. The block is
+wrapped as untrusted data with a code made for that turn
+([security model](../security.md#guided-conversations-and-run-results)). The run engine, its
+reports and its storage do not change.
+
 ## Errors
 
 Machine-readable codes, translated as `error.<code>`: `provider_not_runnable`,
 `permission_not_enforceable`, `tool_denied`, `tool_runs_written_code`, `tool_git_forbidden`, `tool_command_invalid`, `node_not_runnable`, `not_a_git_repo`, `git_missing`,
 `gh_missing`, `run_active`, `provider_disabled`, `provider_not_checked`, `agent_disabled`, `invalid_state`,
-`merge_conflict`, `approval_decided` and `approval_expired`.
+`merge_conflict`, `approval_decided` and `approval_expired`. Guided conversations add
+`flow_not_guided`, `guide_active` and `guide_state`.
 
 Node failures and blocks carry codes too, such as `timeout`, `cancelled`, `invalid_report`,
 `client_failed`, `client_missing`, `client_unsafe`, `limit_exceeded`, `log_failed`,

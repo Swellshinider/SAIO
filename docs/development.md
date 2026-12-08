@@ -38,10 +38,11 @@ just that folder. Open more folders with **Add project** in the sidebar. A folde
 `.saio/` starts at setup. To install the binary, run `cargo install --path .`.
 
 Set `SAIO_LOCALE` (`en`, `pt-BR` or `es`) to choose the starting language. The language
-menu in the title bar overrides it. `SAIO_CONFIG_DIR` moves the per-user state, which is the
-recent projects, the open project list and selection, the language, the theme preference and
-the sidebar layout, away from the platform config
-directory. Use it to try SAIO without touching your own list.
+setting in App Settings overrides it. `SAIO_CONFIG_DIR` moves the per-user state, which is the
+recent projects, the open project list and selection, the language, the theme preference, the
+sidebar layout and the app database `saio.db` (the enabled providers and their client check),
+away from the platform config directory. Use it to try SAIO without touching your own list or
+your own provider settings.
 
 ## Try a run by hand
 
@@ -53,12 +54,19 @@ you signed in with, so it uses your subscription. Use a scratch repository:
    commit, and the project folder must be its top level). Set `SAIO_CONFIG_DIR` to a scratch
    folder so SAIO leaves your recent projects list alone, then `cargo run -- <scratch repo>`
    and create the project.
-2. Under Settings, Providers, enable the client's provider. Switching it on runs the Test
+2. Open App Settings from **Settings** in the sidebar footer, go to Providers and enable the
+   client's provider. It applies to every project. Switching it on runs the Test
    at once (press Test to repeat it). A run is refused with `provider_disabled` while the
    provider is off and with `provider_not_checked` until the client was found.
-3. Under Settings, Agents, make a profile that uses it (for example a worker that may read
+3. Under the project's settings, Agents, make a profile that uses it (for example a worker that may read
    and write), and under Workflows a workflow with that agent. Add a task.
-4. Open Runs (or Run in the task editor), pick the task and the workflow and start.
+4. Open Runs (from the project's `⋯` menu or the command palette, or Run in the task editor),
+   pick the task and the workflow and start.
+
+To try a guided conversation, have a conversation follow a workflow whose steps are only
+Agent and approval nodes in one chain (the seeded "Guided: plan, approve, build, review"
+qualifies). Each stage runs as a turn of that conversation, so it calls the client and uses
+your subscription like any other turn.
 
 The default tool policy is strict on purpose (network off, paths such as `/etc/**`,
 `~/.ssh/**` and `**/.env` and commands such as `sudo *` denied). SAIO refuses to start a run
