@@ -153,5 +153,22 @@
   "threads.git.status.denied": "Denied",
   "threads.git.status.done": "Done",
   "threads.git.status.failed": "Failed",
-  "threads.git.status.withdrawn": "Withdrawn"
+  "threads.git.status.withdrawn": "Withdrawn",
+  "threads.mode.guided": "Guided",
+  "threads.guide.placeholder": "Add context for the guided conversation (optional)…",
+  "threads.guide.pick": "Choose a workflow",
+  "threads.guide.no_flows": "No guided workflow is available. A guided workflow is one chain of agent and approval steps.",
+  "threads.guide.follow": "Follow workflow",
+  "threads.guide.stage": "Stage {index}/{total} · {title}",
+  "threads.guide.status.running": "Running",
+  "threads.guide.status.waiting": "Waiting for approval",
+  "threads.guide.status.paused": "Paused",
+  "threads.guide.status.done": "Done",
+  "threads.guide.status.cancelled": "Cancelled",
+  "threads.guide.approve": "Approve",
+  "threads.guide.continue": "Continue",
+  "threads.guide.cancel": "Cancel",
+  "threads.guide.waiting_hint": "Approve to go on. You can keep chatting in this conversation meanwhile.",
+  "threads.guide.paused_hint": "Continue to run this stage, or cancel to keep a normal conversation.",
+  "threads.guide.busy": "Wait for the current turn to finish, or stop it first."
 }
