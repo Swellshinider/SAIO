@@ -165,6 +165,7 @@
   "error.thread_archived": "This conversation is archived and cannot be changed.",
   "error.thread_budget_exceeded": "This conversation reached its budget limit. Extend the limit to send another message.",
   "error.empty_message": "Write a message before sending.",
+  "error.queue_full": "This conversation already has the maximum number of queued messages.",
   "error.session_unsupported": "Interactive native client sessions are not enabled for this client yet pending protocol verification (ADR-0015).",
   "error.approval_stale": "That approval request is no longer active.",
   "error.policy_denied": "That action is blocked by the agent profile or project tool policy.",

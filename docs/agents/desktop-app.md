@@ -74,7 +74,10 @@ copied. The copy has its own ID and folder and changes independently of its sour
   (operator messages, streaming agent messages, collapsible reasoning, tool calls, file diffs,
   one-time inline approvals with policy denial reasons, live embedded workflow run cards synced
   with Runs for status, approvals, agent questions, cancel and resume, errors, turn usage and budget-limit
-  extension), anchored bottom composer with Send/Stop and a **Run workflow** menu (reusing the
+  extension), an anchored bottom composer with Send/Queue/Stop, a persisted FIFO queued-messages
+  panel above the composer (up to 10 sanitized plain-text follow-up messages with inline Edit,
+  Remove, Clear and manual Send next, auto-dispatching after a clean turn and pausing on Stop,
+  failure, budget exhaustion or restart) and a **Run workflow** menu (reusing the
   thread's linked task or creating one from the draft or thread title), and a collapsible
   right-hand Inspector showing conversation metadata, any linked task with a jump to Tasks, and
   budget meters.
@@ -185,7 +188,9 @@ copied. The copy has its own ID and folder and changes independently of its sour
 - The thread Inspector shows changes and diffs with the correct comparison base and enforces
   the Worktree actions and Local read-only boundary in [Harness acceptance](#harness-acceptance).
 - Closing a project or window asks first while a thread commit, merge, discard, Git request or
-  approved Git job is admitted, as it does for a conversation turn.
+  approved Git job is admitted, as it does for a conversation turn. Paused queued messages on an
+  idle thread are persisted in SQLite and do not trigger close confirmation or auto-dispatch on
+  reopen.
 
 ## Not in this slice
 

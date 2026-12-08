@@ -49,8 +49,9 @@ configuração inicial pode copiar opções selecionadas de um projeto que você
 
 Cada projeto tem sua própria visualização de Threads e Chat (um compositor unificado **Nova thread**
 para conversar com um perfil de agente — opcionalmente pré-preenchido e editável a partir de uma
-tarefa existente — ou iniciar uma execução de fluxo a partir de um prompt, do compositor da thread
-ou de uma tarefa, incorporando um cartão de execução ao vivo sincronizado com Execuções para status,
+tarefa existente, com mensagens de continuação na fila enquanto um turno está em execução — ou
+iniciar uma execução de fluxo a partir de um prompt, do compositor da thread ou de uma tarefa,
+incorporando um cartão de execução ao vivo sincronizado com Execuções para status,
 aprovações e perguntas de agentes), quadro de Tarefas, stream de Execuções com um Inspetor
 recolhível à direita e Configurações unificadas, enquanto **Caixa de entrada** na barra lateral
 reúne aprovações pendentes, perguntas de agentes e threads e execuções recentes de todos os espaços
