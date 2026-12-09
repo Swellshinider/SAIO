@@ -39,6 +39,7 @@ pub mod icon {
     pub const POLICY: IconName = IconName::Settings2;
     pub const FOLDER: IconName = IconName::Folder;
     pub const FOLDER_OPEN: IconName = IconName::FolderOpen;
+    pub const FILE: IconName = IconName::File;
     pub const SIDEBAR_CLOSE: IconName = IconName::PanelLeftClose;
     pub const SIDEBAR_OPEN: IconName = IconName::PanelLeftOpen;
     pub const INSPECTOR_CLOSE: IconName = IconName::PanelRightClose;

@@ -173,5 +173,16 @@
   "threads.guide.cancel": "Cancelar",
   "threads.guide.waiting_hint": "Aprueba para continuar. Mientras tanto puedes seguir chateando en esta conversación.",
   "threads.guide.paused_hint": "Continúa para ejecutar esta etapa, o cancela para mantener una conversación normal.",
-  "threads.guide.busy": "Espera a que termine el turno actual, o deténlo primero."
+  "threads.guide.busy": "Espera a que termine el turno actual, o deténlo primero.",
+  "threads.composer.char_count": "{used} / {max}",
+  "threads.files.attach": "Adjuntar",
+  "threads.files.attach_tip": "Adjuntar archivos del proyecto (@)",
+  "threads.files.limit_tip": "Límite de archivos alcanzado ({max})",
+  "threads.files.remove": "Quitar archivo",
+  "threads.files.picker_title": "Adjuntar archivo del proyecto",
+  "threads.files.search_placeholder": "Filtrar archivos del proyecto…",
+  "threads.files.loading": "Cargando archivos del proyecto…",
+  "threads.files.empty": "No se encontraron archivos.",
+  "threads.files.list_cut": "Mostrando los primeros archivos del espacio de trabajo. Escribe para filtrar o acotar.",
+  "threads.files.truncated": "truncado"
 }

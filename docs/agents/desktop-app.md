@@ -85,7 +85,10 @@ missing source shows an error and creates nothing. Tasks and credentials are nev
   plain-text tool calls, file diffs,
   one-time inline approvals with policy denial reasons, live embedded workflow run cards synced
   with Runs for status, approvals, agent questions, cancel and resume, errors, turn usage and budget-limit
-  extension), an anchored bottom composer with Send/Queue/Stop, a persisted FIFO queued-messages
+  extension), an anchored bottom composer with Send/Queue/Stop, `Ctrl+Enter` (`Cmd+Enter` on macOS)
+  submission, `@file` workspace file attachments (inline `@` autocomplete or the **Attach** toolbar
+  button, up to 8 bounded, redacted UTF-8 files per turn shown as removable chips in the composer
+  and read-only chips on messages and queued follow-ups), a persisted FIFO queued-messages
   panel above the composer (up to 10 sanitized plain-text follow-up messages with inline Edit,
   Remove, Clear and manual Send next, auto-dispatching after a clean turn and pausing on Stop,
   failure, budget exhaustion or restart) and a **Run workflow** menu (reusing the

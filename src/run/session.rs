@@ -335,7 +335,107 @@ fn check_file_path(
     Ok(())
 }
 
-fn normal_workdir_slash(workdir: &Path) -> String {
+/// Validates a workspace-relative path for reading an operator-attached file (`@file`).
+///
+/// Enforces fail-closed confinement inside `workdir`: rejects absolute paths, UNC/drive prefixes,
+/// parent traversal (`..`), protected `.git`/`.saio` segments, `ToolPolicy::denied_paths`,
+/// paths outside `allowed_paths`, directories, and any symlink component (intermediate or leaf).
+/// Returns `(display_relative_path, resolved_filesystem_path)`.
+pub(crate) fn check_read_attachment_path(
+    raw: &str,
+    workdir: &Path,
+    policy: &ToolPolicy,
+    allowed_paths: &[String],
+) -> Result<(String, PathBuf), &'static str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') || trimmed.chars().any(char::is_control) {
+        return Err("outside_workspace");
+    }
+
+    let slashed = trimmed.replace('\\', "/");
+    if slashed.starts_with("//") {
+        let collapsed = clean_abs_unix(&slashed);
+        if is_denied_path_clean(&collapsed, &policy.denied_paths) {
+            return Err("denied_path");
+        }
+        return Err("outside_workspace");
+    }
+    let bytes = slashed.as_bytes();
+    let has_drive = bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
+    if has_drive || slashed.starts_with('/') {
+        let abs_clean = clean_absolute_lexical(&slashed);
+        if is_denied_path_clean(&abs_clean, &policy.denied_paths) {
+            return Err("denied_path");
+        }
+        if has_protected_segment(&abs_clean) {
+            return Err("protected_path");
+        }
+        return Err("outside_workspace");
+    }
+    if has_parent_traversal(&slashed) {
+        return Err("outside_workspace");
+    }
+
+    let mut display_segs: Vec<&str> = Vec::new();
+    for raw_seg in slashed.split('/') {
+        if raw_seg.is_empty() || raw_seg == "." {
+            continue;
+        }
+        if raw_seg.contains(':') {
+            return Err("outside_workspace");
+        }
+        let cleaned = clean_segment(raw_seg);
+        if cleaned.is_empty() || cleaned == "." || cleaned == ".." || cleaned != raw_seg {
+            return Err("outside_workspace");
+        }
+        display_segs.push(raw_seg);
+    }
+    if display_segs.is_empty() {
+        return Err("outside_workspace");
+    }
+    let display_rel = display_segs.join("/");
+    let check_rel = clean_relative_lexical(&display_rel).ok_or("outside_workspace")?;
+
+    if has_protected_segment(&check_rel) {
+        return Err("protected_path");
+    }
+    if is_denied_path_clean(&check_rel, &policy.denied_paths) {
+        return Err("denied_path");
+    }
+    let full_abs = format!(
+        "{}/{}",
+        clean_absolute_lexical(&normal_workdir_slash(workdir)).trim_end_matches('/'),
+        check_rel
+    );
+    if is_denied_path_clean(&full_abs, &policy.denied_paths) {
+        return Err("denied_path");
+    }
+    if !is_allowed_path(&check_rel, allowed_paths) {
+        return Err("path_not_allowed");
+    }
+
+    // Walk every component without following symlinks and verify the leaf is a regular file.
+    let mut current = workdir.to_path_buf();
+    let last_idx = display_segs.len() - 1;
+    for (idx, seg) in display_segs.iter().enumerate() {
+        current.push(seg);
+        let meta = fs::symlink_metadata(&current).map_err(|_| "attachment_not_found")?;
+        if is_link_meta(&meta) {
+            return Err("unsafe_path");
+        }
+        if idx < last_idx {
+            if !meta.is_dir() {
+                return Err("attachment_not_found");
+            }
+        } else if !meta.is_file() {
+            return Err("unsafe_path");
+        }
+    }
+
+    Ok((display_rel, current))
+}
+
+pub(crate) fn normal_workdir_slash(workdir: &Path) -> String {
     let resolved = normal(workdir);
     resolved.to_string_lossy().replace('\\', "/")
 }
@@ -399,7 +499,7 @@ fn clean_abs_unix(slashed: &str) -> String {
     format!("/{}", stack.join("/"))
 }
 
-fn clean_absolute_lexical(slashed: &str) -> String {
+pub(crate) fn clean_absolute_lexical(slashed: &str) -> String {
     let bytes = slashed.as_bytes();
     if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
         let drive = (bytes[0] as char).to_ascii_lowercase();
@@ -445,14 +545,14 @@ fn strip_workdir_prefix(abs_clean: &str, work_clean: &str) -> Option<String> {
     Some(rest)
 }
 
-fn has_protected_segment(clean_path: &str) -> bool {
+pub(crate) fn has_protected_segment(clean_path: &str) -> bool {
     clean_path.split('/').any(|seg| {
         let s = clean_segment(seg);
         s.eq_ignore_ascii_case(".saio") || s.eq_ignore_ascii_case(".git")
     })
 }
 
-fn is_link_meta(meta: &fs::Metadata) -> bool {
+pub(crate) fn is_link_meta(meta: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -525,7 +625,7 @@ fn normalize_pattern(raw: &str) -> String {
     }
 }
 
-fn is_denied_path_clean(clean_path: &str, denied: &[String]) -> bool {
+pub(crate) fn is_denied_path_clean(clean_path: &str, denied: &[String]) -> bool {
     let p = if cfg!(windows) {
         clean_path.to_ascii_lowercase()
     } else {
@@ -537,7 +637,7 @@ fn is_denied_path_clean(clean_path: &str, denied: &[String]) -> bool {
     })
 }
 
-fn is_allowed_path(rel_clean: &str, allowed: &[String]) -> bool {
+pub(crate) fn is_allowed_path(rel_clean: &str, allowed: &[String]) -> bool {
     let entries: Vec<String> = allowed
         .iter()
         .map(|e| normalize_pattern(e))

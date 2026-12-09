@@ -181,5 +181,13 @@
   "error.turn_failed": "O cliente informou que o turno falhou.",
   "error.flow_not_guided": "Este fluxo não pode guiar uma conversa. Ele precisa de uma única cadeia de etapas de agente e aprovação, começando por uma etapa de agente e sem ciclos de retrabalho.",
   "error.guide_active": "Esta conversa já segue um fluxo. Conclua ou cancele-o primeiro.",
-  "error.guide_state": "O fluxo guiado não está em um estado que permita isso. Atualize e tente de novo."
+  "error.guide_state": "O fluxo guiado não está em um estado que permita isso. Atualize e tente de novo.",
+  "error.file_read_denied": "Este perfil de agente não pode ler arquivos, então arquivos anexados não podem ser enviados.",
+  "error.too_many_attachments": "Você pode anexar no máximo 8 arquivos em uma única mensagem.",
+  "error.attachment_not_found": "Um arquivo anexado não foi encontrado no espaço de trabalho desta conversa. No modo Worktree, arquivos não commitados não são incluídos.",
+  "error.attachment_binary": "Arquivos binários ou que não são UTF-8 não podem ser anexados como contexto de texto.",
+  "error.denied_path": "Um arquivo anexado corresponde aos caminhos negados do projeto.",
+  "error.protected_path": "Caminhos protegidos do projeto (.git e .saio) não podem ser anexados.",
+  "error.outside_workspace": "Um caminho anexado aponta para fora do espaço de trabalho.",
+  "error.path_not_allowed": "Um arquivo anexado está fora dos caminhos permitidos para este perfil de agente."
 }

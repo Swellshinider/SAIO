@@ -181,5 +181,13 @@
   "error.turn_failed": "The client reported that the turn failed.",
   "error.flow_not_guided": "This workflow cannot guide a conversation. It needs one straight chain of agent and approval steps, starting with an agent step and with no rework loops.",
   "error.guide_active": "This conversation is already following a workflow. Finish or cancel it first.",
-  "error.guide_state": "The guided workflow is not in a state that allows this. Refresh and try again."
+  "error.guide_state": "The guided workflow is not in a state that allows this. Refresh and try again.",
+  "error.file_read_denied": "This agent profile cannot read files, so attached files cannot be sent.",
+  "error.too_many_attachments": "You can attach at most 8 files to a single message.",
+  "error.attachment_not_found": "An attached file could not be found in this conversation's workspace. In Worktree mode, uncommitted files are not included.",
+  "error.attachment_binary": "Binary or non-UTF-8 files cannot be attached as text context.",
+  "error.denied_path": "An attached file matches the project's denied paths.",
+  "error.protected_path": "Protected project paths (.git and .saio) cannot be attached.",
+  "error.outside_workspace": "An attached path resolves outside the workspace.",
+  "error.path_not_allowed": "An attached file is outside this agent profile's allowed paths."
 }

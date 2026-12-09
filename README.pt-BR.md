@@ -52,7 +52,8 @@ A barra lateral prioriza o chat. Cada projeto lista suas conversas, e um menu `�
 projeto (ou a Paleta de Comandos) abre o quadro de Tarefas, o stream de Execuções com um Inspetor
 recolhível à direita e as configurações do projeto (Agentes, Fluxos de trabalho e Limites e
 ferramentas). Um compositor unificado **Nova conversa** conversa com um perfil de agente —
-opcionalmente pré-preenchido e editável a partir de uma tarefa existente, com mensagens de
+opcionalmente pré-preenchido e editável a partir de uma tarefa existente, com anexos `@file` de
+contexto de arquivos do projeto, envio com `Ctrl+Enter` (`Cmd+Enter` no macOS) e mensagens de
 continuação na fila enquanto um turno está em execução — ou inicia uma execução de fluxo a partir
 de um prompt, do compositor da conversa ou de uma tarefa, incorporando um cartão de execução ao
 vivo sincronizado com Execuções para status, aprovações e perguntas de agentes. O turno seguinte

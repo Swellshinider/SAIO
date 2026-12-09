@@ -915,6 +915,7 @@ mod tests {
                 supervisor.send(ThreadCommand::SendMessage {
                     thread_id: thread.id.clone(),
                     text: "Hello".into(),
+                    attachments: Vec::new(),
                 });
                 wait("thread turn settles", || {
                     let saved = seed.ws.store.thread(&thread.id).unwrap();
