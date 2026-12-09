@@ -3561,12 +3561,22 @@ fn write_step(store: &Store, thread_id: &str, guide: &ThreadGuide, step: Step) -
 
 fn stage_kind(guide: &ThreadGuide, status: GuideStatus) -> ThreadItemKind {
     let stage = &guide.stages[guide.current];
+    let brief = if stage.gate {
+        sanitize_multiline(
+            &default_redactor(),
+            stage.prompt.trim(),
+            MAX_SESSION_INSTRUCTION_CHARS,
+        )
+    } else {
+        String::new()
+    };
     ThreadItemKind::GuideStage {
         index: guide.current,
         total: guide.stages.len(),
         title: stage.title.clone(),
         gate: stage.gate,
         status,
+        brief,
     }
 }
 
@@ -7497,5 +7507,43 @@ mod tests {
             thread_id: thread.id.clone(),
         });
         wait("archived", || ws.store.thread(&thread.id).unwrap().archived);
+    }
+
+    #[test]
+    fn stage_kind_snapshots_sanitized_gate_brief_only_for_gates() {
+        let mut guide = ThreadGuide {
+            flow_id: "wf-1".into(),
+            flow_name: "Guided".into(),
+            stages: vec![
+                GuideStage {
+                    node_id: "plan".into(),
+                    title: "Plan".into(),
+                    gate: false,
+                    prompt: "Write a plan.".into(),
+                },
+                GuideStage {
+                    node_id: "approve".into(),
+                    title: "Approve".into(),
+                    gate: true,
+                    prompt: "  Verify \u{1b}[31mtests\u{1b}[0m before approving.  ".into(),
+                },
+            ],
+            current: 0,
+            status: GuideStatus::Running,
+            stage_turn: None,
+            item_id: None,
+        };
+        let ThreadItemKind::GuideStage { brief, .. } = stage_kind(&guide, GuideStatus::Running)
+        else {
+            panic!("expected GuideStage");
+        };
+        assert!(brief.is_empty(), "agent stages keep brief empty on card");
+
+        guide.current = 1;
+        let ThreadItemKind::GuideStage { brief, .. } = stage_kind(&guide, GuideStatus::Waiting)
+        else {
+            panic!("expected GuideStage");
+        };
+        assert_eq!(brief, "Verify tests before approving.");
     }
 }

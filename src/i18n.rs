@@ -192,6 +192,10 @@ mod tests {
             let key = format!("flow.issue.{}", code.key());
             assert_ne!(Locale::English.text(&key), key, "missing {key}");
         }
+        for reason in crate::run::guide::GuideEligibility::ALL {
+            let key = format!("workflows.guided.reason.{}", reason.key());
+            assert_ne!(Locale::English.text(&key), key, "missing {key}");
+        }
     }
 
     fn rust_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {

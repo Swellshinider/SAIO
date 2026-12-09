@@ -1605,6 +1605,7 @@ mod tests {
                     expiry: 0,
                     commands: String::new(),
                     options: String::new(),
+                    brief: String::new(),
                 })
                 .collect(),
             edges,

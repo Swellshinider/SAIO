@@ -26,7 +26,7 @@ validation run in one process.
 ```text
 src/main.rs       arguments, startup errors, GPUI application and window setup
 src/app.rs        shell: title bar, chat-first workspace sidebar, command palette, App Settings, project-owned screens/runners, the app-level store, close guards
-src/ui/           one module per screen (threads.rs, run_card.rs, changes.rs, inbox.rs, runs.rs, tasks.rs, settings.rs, app_settings.rs, ...), command palette, plus shared widgets
+src/ui/           one module per screen (threads.rs, run_card.rs, changes.rs, inbox.rs, runs.rs, tasks.rs, settings.rs, app_settings.rs, ...), markdown.rs (safe Markdown renderer for agent text), command palette, plus shared widgets
 src/model.rs      domain types, serialized as the stored JSON
 src/store.rs      SQLite access, validation and version history, for a project database and for the app database
 src/flow.rs       workflow definition validation
@@ -265,16 +265,19 @@ approvals and agent questions synced across both views.
 ### Guided conversations and run results
 
 A conversation can follow a workflow whose nodes are only Agent and HumanApproval nodes in one
-linear chain, with an Agent as the first node and no rework edge (`guide::guided_stages`). The
+linear chain, with an Agent as the first node and no rework edge (`guide::guided_stages` and
+`guide::check_guided_input` for live editor eligibility diagnostics). The
 conversation stores the guide as `Thread.guide`: a snapshot of the stages, the current index and
 a `GuideStatus` (Running, Waiting, Paused, Done or Cancelled), with a `ThreadItemKind::GuideStage`
 card in the transcript for the current stage. The `ThreadSupervisor` worker runs it, not the
 runner engine. The same chat session runs each stage as a turn, so the supervisor sends a stage
 as an ordinary operator turn under the conversation's own profile, permission mode, budget and
-location (Worktree or Local). The stage text is the node's `brief`, or the node profile's role
-and instructions when the brief is empty, and only as text, after the operator's optional message
+location (Worktree or Local). The stage text is the node's editable `brief` (configured per Agent
+or HumanApproval step in the Workflows editor), or the node profile's role and instructions when
+the brief is empty, and only as text, after the operator's optional message
 and under a "Stage i/n: Title" header. Only the operator's message is stored. Guided mode makes
-no Task, Run, worktree or branch per stage. Stage and gate state is shown inline as stage cards.
+no Task, Run, worktree or branch per stage. Stage and gate state is shown inline as stage cards
+(including any optional gate brief) and summarized in the conversation Inspector.
 After a clean turn the supervisor sends the next stage, a gate waits for Approve (a failed send
 leaves it waiting), and Stop, a failure, a budget limit or reopening the project pauses a running
 guide until the operator continues or cancels. Cancel is refused while a turn is active. When

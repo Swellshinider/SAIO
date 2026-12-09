@@ -25,7 +25,7 @@ use gpui_kit::component::{Disableable, Icon, ResizableState, Selectable, Sizable
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use super::{Ctx, widgets};
+use super::{Ctx, markdown, widgets};
 use crate::app::{INSPECTOR_RANGE, Mode, ProjectEntry, SaioApp};
 use crate::error::{Error, Result};
 use crate::flow;
@@ -4087,9 +4087,14 @@ fn render_chat_entry(
     match entry {
         Entry::Text(text) => div()
             .w_full()
-            .text_sm()
-            .text_color(s.text)
-            .child(text.clone())
+            .min_w_0()
+            .child(markdown::render(
+                &format!("run-text-{fold_key}"),
+                text,
+                false,
+                locale,
+                cx,
+            ))
             .into_any_element(),
         Entry::Thinking(text) => {
             let key = if live {
@@ -4143,9 +4148,13 @@ fn render_chat_entry(
                             .pl(px(14.0))
                             .border_l_2()
                             .border_color(s.border)
-                            .text_xs()
-                            .text_color(s.muted)
-                            .child(text.clone()),
+                            .child(markdown::render(
+                                &format!("run-think-{fold_key}"),
+                                text,
+                                true,
+                                locale,
+                                cx,
+                            )),
                     )
                 })
                 .into_any_element()

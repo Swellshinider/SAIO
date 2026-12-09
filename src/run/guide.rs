@@ -7,28 +7,64 @@ use super::session::{default_redactor, sanitize_multiline};
 use super::thread::MAX_SESSION_INSTRUCTION_CHARS;
 use crate::model::*;
 
-/// The stages of `flow`, in order, or `flow_not_guided` when the flow is not a guided one.
-///
-/// A guided flow has at least one node, only `Agent` and `HumanApproval` nodes, one straight
-/// chain (the first node depends on nothing, every other node on exactly the one before it),
-/// an agent as the first node, and no rework edges. The stage prompt is the node's `brief`, or
-/// else its agent's role and custom instructions, as plain text.
-pub fn guided_stages(
-    flow: &WorkflowDefinition,
+/// Why a workflow does not qualify to guide a conversation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GuideEligibility {
+    Empty,
+    HasReworkEdges,
+    UnsupportedNodeKind,
+    NotLinearChain,
+    StartsWithGate,
+    MissingAgentProfile,
+}
+
+impl GuideEligibility {
+    #[cfg(test)]
+    pub const ALL: [Self; 6] = [
+        Self::Empty,
+        Self::HasReworkEdges,
+        Self::UnsupportedNodeKind,
+        Self::NotLinearChain,
+        Self::StartsWithGate,
+        Self::MissingAgentProfile,
+    ];
+
+    /// Catalog key suffix under `workflows.guided.reason.<key>`.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Empty => "empty",
+            Self::HasReworkEdges => "rework_edges",
+            Self::UnsupportedNodeKind => "node_kind",
+            Self::NotLinearChain => "not_linear",
+            Self::StartsWithGate => "starts_with_gate",
+            Self::MissingAgentProfile => "missing_profile",
+        }
+    }
+}
+
+/// Checks whether a workflow's nodes and rework edges form a guided workflow, returning either
+/// its ordered stages or the specific reason it is orchestrated-only.
+pub fn check_guided_input(
+    nodes: &[FlowNode],
+    rework_edges: &[ReworkEdge],
     agents: &[AgentProfile],
-) -> Result<Vec<GuideStage>, &'static str> {
-    const NO: &str = "flow_not_guided";
-    let nodes = &flow.nodes;
+) -> Result<Vec<GuideStage>, GuideEligibility> {
+    if nodes.is_empty() {
+        return Err(GuideEligibility::Empty);
+    }
+    if !rework_edges.is_empty() {
+        return Err(GuideEligibility::HasReworkEdges);
+    }
     let is_node = |n: &FlowNode| matches!(n.kind, NodeKind::Agent | NodeKind::HumanApproval);
-    if nodes.is_empty() || !flow.rework_edges.is_empty() || !nodes.iter().all(is_node) {
-        return Err(NO);
+    if !nodes.iter().all(is_node) {
+        return Err(GuideEligibility::UnsupportedNodeKind);
     }
     let mut roots = nodes.iter().filter(|n| n.depends_on.is_empty());
     let (Some(mut current), None) = (roots.next(), roots.next()) else {
-        return Err(NO);
+        return Err(GuideEligibility::NotLinearChain);
     };
     if current.kind != NodeKind::Agent {
-        return Err(NO);
+        return Err(GuideEligibility::StartsWithGate);
     }
     let mut chain = vec![current];
     // Bounded by the node count, so a repeated id cannot loop forever.
@@ -37,7 +73,7 @@ pub fn guided_stages(
             .iter()
             .filter(|n| n.depends_on.len() == 1 && n.depends_on[0] == current.id);
         let (Some(n), None) = (next.next(), next.next()) else {
-            return Err(NO);
+            return Err(GuideEligibility::NotLinearChain);
         };
         chain.push(n);
         current = n;
@@ -47,7 +83,7 @@ pub fn guided_stages(
         .iter()
         .any(|n| !chain.iter().any(|c| std::ptr::eq(*c, n)))
     {
-        return Err(NO);
+        return Err(GuideEligibility::NotLinearChain);
     }
     chain
         .into_iter()
@@ -62,7 +98,7 @@ pub fn guided_stages(
                 let profile = agents
                     .iter()
                     .find(|a| Some(&a.id) == n.profile_id.as_ref())
-                    .ok_or(NO)?;
+                    .ok_or(GuideEligibility::MissingAgentProfile)?;
                 let custom = profile.instructions.custom.as_deref().unwrap_or("").trim();
                 format!("Role: {}\n{custom}", profile.role)
                     .trim()
@@ -76,6 +112,19 @@ pub fn guided_stages(
             })
         })
         .collect()
+}
+
+/// The stages of `flow`, in order, or `flow_not_guided` when the flow is not a guided one.
+///
+/// A guided flow has at least one node, only `Agent` and `HumanApproval` nodes, one straight
+/// chain (the first node depends on nothing, every other node on exactly the one before it),
+/// an agent as the first node, and no rework edges. The stage prompt is the node's `brief`, or
+/// else its agent's role and custom instructions, as plain text.
+pub fn guided_stages(
+    flow: &WorkflowDefinition,
+    agents: &[AgentProfile],
+) -> Result<Vec<GuideStage>, &'static str> {
+    check_guided_input(&flow.nodes, &flow.rework_edges, agents).map_err(|_| "flow_not_guided")
 }
 
 /// "approve_plan" as "Approve plan".
@@ -349,5 +398,64 @@ mod tests {
         assert!(got.iter().all(|s| s.gate || !s.prompt.is_empty()));
         // The first flow has a fan-out and a rework edge, so it is not guided.
         assert_eq!(guided_stages(&flows[0], &agents), Err("flow_not_guided"));
+        assert_eq!(
+            check_guided_input(&flows[0].nodes, &flows[0].rework_edges, &agents),
+            Err(GuideEligibility::HasReworkEdges)
+        );
+    }
+
+    #[test]
+    fn check_guided_input_reports_each_specific_ineligibility_reason() {
+        let agents = [agent("a", "worker", Some("Be brief."))];
+        assert_eq!(
+            check_guided_input(&[], &[], &agents),
+            Err(GuideEligibility::Empty)
+        );
+        assert_eq!(
+            check_guided_input(
+                &[
+                    node("a", NodeKind::Agent, &[]),
+                    node("b", NodeKind::Agent, &["a"])
+                ],
+                &[ReworkEdge {
+                    from: "b".into(),
+                    to: "a".into(),
+                    max_loops: 1,
+                }],
+                &agents,
+            ),
+            Err(GuideEligibility::HasReworkEdges)
+        );
+        assert_eq!(
+            check_guided_input(
+                &[
+                    node("a", NodeKind::Agent, &[]),
+                    node("t", NodeKind::TestPipeline, &["a"]),
+                ],
+                &[],
+                &agents,
+            ),
+            Err(GuideEligibility::UnsupportedNodeKind)
+        );
+        assert_eq!(
+            check_guided_input(&[node("g", NodeKind::HumanApproval, &[])], &[], &agents),
+            Err(GuideEligibility::StartsWithGate)
+        );
+        assert_eq!(
+            check_guided_input(
+                &[
+                    node("a", NodeKind::Agent, &[]),
+                    node("b", NodeKind::Agent, &["a"]),
+                    node("c", NodeKind::Agent, &["a"]),
+                ],
+                &[],
+                &agents,
+            ),
+            Err(GuideEligibility::NotLinearChain)
+        );
+        assert_eq!(
+            check_guided_input(&[node("a", NodeKind::Agent, &[])], &[], &[]),
+            Err(GuideEligibility::MissingAgentProfile)
+        );
     }
 }

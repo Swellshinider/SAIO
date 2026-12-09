@@ -26,6 +26,7 @@ use crate::model::{
     AgentProfile, FailureAction, FlowInput, FlowMode, FlowNode, FlowSettings, NodeConfig, NodeKind,
     READ_ONLY_ROLES, ReworkEdge, SpawnPolicy, WorkflowDefinition, clamp_position,
 };
+use crate::run::guide;
 use crate::theme::{self, Tone};
 
 const PANEL_WIDTH: f32 = 380.0;
@@ -40,6 +41,7 @@ pub(super) struct NodeForm {
     pub(super) expiry: u32,
     pub(super) commands: String,
     pub(super) options: String,
+    pub(super) brief: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -64,6 +66,7 @@ impl FlowForm {
                     expiry: node.config.expiry_hours.unwrap_or(0),
                     commands: widgets::join(&node.config.commands),
                     options: widgets::join(&node.config.options),
+                    brief: node.config.brief.clone(),
                     node: node.clone(),
                 })
                 .collect(),
@@ -92,7 +95,11 @@ impl FlowForm {
                     } else {
                         vec![]
                     },
-                    brief: node.config.brief.clone(),
+                    brief: if matches!(node.kind, NodeKind::Agent | NodeKind::HumanApproval) {
+                        form.brief.trim().to_owned()
+                    } else {
+                        String::new()
+                    },
                 };
                 if node.kind != NodeKind::Agent {
                     node.profile_id = None;
@@ -234,6 +241,7 @@ impl FlowForm {
             expiry: 0,
             commands: String::new(),
             options: String::new(),
+            brief: String::new(),
         });
         id
     }
@@ -272,6 +280,7 @@ pub(super) struct StepInputs {
     expiry: Entity<InputState>,
     commands: Entity<TextareaState>,
     options: Entity<TextareaState>,
+    brief: Entity<TextareaState>,
     _subs: Vec<Subscription>,
 }
 
@@ -326,6 +335,64 @@ impl Editing {
             name: String::new(),
             description: String::new(),
             nodes: vec![],
+            rework_edges: vec![],
+            settings: FlowSettings::default(),
+        };
+        Self::new(FlowForm::from_input(&input), None, None)
+    }
+
+    fn guided_template(agents: &[AgentProfile], loc: Locale) -> Self {
+        let pick_role = |role: &str| {
+            agents
+                .iter()
+                .find(|a| a.enabled && a.role == role)
+                .or_else(|| agents.iter().find(|a| a.enabled))
+                .map(|a| a.id.clone())
+        };
+        let step =
+            |id: &str, kind: NodeKind, profile: Option<String>, dep: Option<&str>, brief: &str| {
+                let mut n = FlowNode::new(id, kind);
+                n.profile_id = profile;
+                if let Some(d) = dep {
+                    n.depends_on.push(d.to_owned());
+                }
+                n.config.brief = brief.to_owned();
+                n
+            };
+        let nodes = vec![
+            step(
+                "plan",
+                NodeKind::Agent,
+                pick_role("planner"),
+                None,
+                "Read the task and the code it touches, then write a short plan: what to change, in which files, and how to check it. Do not change any files in this stage.",
+            ),
+            step(
+                "approve_plan",
+                NodeKind::HumanApproval,
+                None,
+                Some("plan"),
+                "",
+            ),
+            step(
+                "build",
+                NodeKind::Agent,
+                pick_role("worker"),
+                Some("approve_plan"),
+                "Carry out the approved plan and nothing else. Keep the change small, follow the conventions of the repository and run the project's checks. Do not commit.",
+            ),
+            step(
+                "review",
+                NodeKind::Agent,
+                pick_role("reviewer"),
+                Some("build"),
+                "Review the change against the task and the plan. Report only real defects or missing requirements, one finding per problem, with the path it concerns. Do not change any files in this stage.",
+            ),
+        ];
+        let input = FlowInput {
+            name: loc.text("workflows.guided.template_name").to_owned(),
+            description: loc.text("workflows.guided.template_description").to_owned(),
+            nodes,
             rework_edges: vec![],
             settings: FlowSettings::default(),
         };
@@ -782,6 +849,12 @@ fn ensure_step_inputs(
     let expiry = cx.new(|cx| InputState::new(window, cx).default_value(nf.expiry.to_string()));
     let commands = cx.new(|cx| TextareaState::new(window, cx).default_value(nf.commands.clone()));
     let options = cx.new(|cx| TextareaState::new(window, cx).default_value(nf.options.clone()));
+    let brief_placeholder = app.locale.text("workflows.brief_placeholder").to_owned();
+    let brief = cx.new(|cx| {
+        TextareaState::new(window, cx)
+            .placeholder(brief_placeholder)
+            .default_value(nf.brief.clone())
+    });
 
     let mut subs = Vec::new();
     // Step ID: validate live on Change, commit rename on Blur / PressEnter (guarded by entity identity).
@@ -982,7 +1055,7 @@ fn ensure_step_inputs(
         ));
     }
     {
-        let r = root;
+        let r = root.to_path_buf();
         subs.push(
             cx.subscribe_in(&options, window, move |app, inp, ev: &InputEvent, _, cx| {
                 if matches!(ev, InputEvent::Change)
@@ -996,6 +1069,26 @@ fn ensure_step_inputs(
                     && let Some(nf) = ed.form.nodes.iter_mut().find(|n| n.node.id == cur)
                 {
                     nf.options = inp.read(cx).value().to_string();
+                    cx.notify();
+                }
+            }),
+        );
+    }
+    {
+        let r = root;
+        subs.push(
+            cx.subscribe_in(&brief, window, move |app, inp, ev: &InputEvent, _, cx| {
+                if matches!(ev, InputEvent::Change)
+                    && let Some(i) = app.entry_index(&r)
+                    && let Some(ed) = app.projects[i].screens.workflows.editing.as_mut()
+                    && let Some(cur) = ed
+                        .step_inputs
+                        .as_ref()
+                        .filter(|si| si.brief == *inp)
+                        .map(|si| si.node_id.clone())
+                    && let Some(nf) = ed.form.nodes.iter_mut().find(|n| n.node.id == cur)
+                {
+                    nf.brief = inp.read(cx).value().to_string();
                     cx.notify();
                 }
             }),
@@ -1015,6 +1108,7 @@ fn ensure_step_inputs(
             expiry,
             commands,
             options,
+            brief,
             _subs: subs,
         });
     }
@@ -1056,18 +1150,43 @@ fn render_list(
         )
     };
 
+    let r_guided = root.to_path_buf();
     let r_new = root.to_path_buf();
-    let new_btn = Button::new("workflows-new")
-        .primary()
-        .small()
-        .icon(theme::icon::PLUS)
-        .label(loc.text("workflows.new").to_owned())
-        .on_click(cx.listener(move |app, _, _, cx| {
-            if let Some(i) = app.entry_index(&r_new) {
-                app.projects[i].screens.workflows.open_new();
-                cx.notify();
-            }
-        }))
+    let header_actions = h_flex()
+        .items_center()
+        .gap(px(8.0))
+        .child(
+            Button::new("workflows-new-guided")
+                .secondary()
+                .small()
+                .icon(theme::icon::WORKFLOW)
+                .label(loc.text("workflows.new_guided").to_owned())
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    if let Some(i) = app.entry_index(&r_guided) {
+                        let loc = app.locale;
+                        let agents = match &app.projects[i].mode {
+                            Mode::Project(ws) => ws.store.agents().unwrap_or_default(),
+                            _ => Vec::new(),
+                        };
+                        app.projects[i].screens.workflows.editing =
+                            Some(Editing::guided_template(&agents, loc));
+                        cx.notify();
+                    }
+                })),
+        )
+        .child(
+            Button::new("workflows-new")
+                .primary()
+                .small()
+                .icon(theme::icon::PLUS)
+                .label(loc.text("workflows.new").to_owned())
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    if let Some(i) = app.entry_index(&r_new) {
+                        app.projects[i].screens.workflows.open_new();
+                        cx.notify();
+                    }
+                })),
+        )
         .into_any_element();
 
     let body: AnyElement = match flows_res {
@@ -1091,6 +1210,8 @@ fn render_list(
             for chunk in flows.chunks(cols) {
                 let mut row = h_flex().w_full().items_stretch().gap(px(14.0));
                 for flow in chunk {
+                    let is_guided =
+                        agents_ok.is_some_and(|agents| guide::guided_stages(flow, agents).is_ok());
                     let badge = agents_ok.map(|agents| {
                         let issues = flow::validate(&FlowInput::from_definition(flow), agents);
                         let (tone, key) = status_of(&issues);
@@ -1173,7 +1294,20 @@ fn render_list(
                                                     .child(flow.name.clone()),
                                             ),
                                     )
-                                    .when_some(badge, |r, b| r.child(b)),
+                                    .child(
+                                        h_flex()
+                                            .items_center()
+                                            .gap(px(6.0))
+                                            .flex_shrink_0()
+                                            .when(is_guided, |r| {
+                                                r.child(theme::tone_chip(
+                                                    Tone::Info,
+                                                    loc.text("workflows.guided.badge").to_owned(),
+                                                    cx,
+                                                ))
+                                            })
+                                            .when_some(badge, |r, b| r.child(b)),
+                                    ),
                             )
                             .when(!flow.description.is_empty(), |card| {
                                 card.child(
@@ -1254,7 +1388,7 @@ fn render_list(
     theme::page(
         loc.text("workflows.title").to_owned(),
         None,
-        Some(new_btn),
+        Some(header_actions),
         body,
         cx,
     )
@@ -1644,7 +1778,7 @@ fn render_inspector(
 
     let content: AnyElement = match selected_pos {
         Some(pos) => render_step_inspector(app, ed, pos, root, issues, agents, cx),
-        None => render_flow_inspector(app, ed, root, issues, cx),
+        None => render_flow_inspector(app, ed, root, issues, agents, cx),
     };
 
     v_flex()
@@ -1661,6 +1795,7 @@ fn render_flow_inspector(
     ed: &Editing,
     root: &Path,
     issues: &[FlowIssue],
+    agents: &[AgentProfile],
     cx: &mut Context<SaioApp>,
 ) -> AnyElement {
     let loc = app.locale;
@@ -1720,6 +1855,112 @@ fn render_flow_inspector(
             })
             .into_any_element()
     };
+
+    // 1b. Guided conversations eligibility & stage preview.
+    let live_input = ed.form.to_input();
+    let guided_el: AnyElement =
+        match guide::check_guided_input(&live_input.nodes, &live_input.rework_edges, agents) {
+            Ok(stages) => {
+                let mut body = v_flex().w_full().gap(px(6.0)).child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .child(theme::badge(
+                            Tone::Info,
+                            loc.text("workflows.guided.ready").to_owned(),
+                            cx,
+                        )),
+                );
+                body = body.child(
+                    div()
+                        .text_xs()
+                        .text_color(s.muted)
+                        .child(loc.text("workflows.guided.stages_hint").to_owned()),
+                );
+                for (si, stage) in stages.iter().enumerate() {
+                    let has_brief = ed
+                        .form
+                        .nodes
+                        .iter()
+                        .find(|n| n.node.id == stage.node_id)
+                        .is_some_and(|n| !n.brief.trim().is_empty());
+                    let meta_key = if stage.gate {
+                        "workflows.guided.stage_gate"
+                    } else if has_brief {
+                        "workflows.guided.stage_custom"
+                    } else {
+                        "workflows.guided.stage_profile"
+                    };
+                    let nid = stage.node_id.clone();
+                    let r_go = root.to_path_buf();
+                    body = body.child(
+                        h_flex()
+                            .id(("wf-guided-stage", si))
+                            .w_full()
+                            .px(px(8.0))
+                            .py(px(5.0))
+                            .rounded(px(6.0))
+                            .bg(s.elevated)
+                            .items_center()
+                            .justify_between()
+                            .gap(px(6.0))
+                            .cursor_pointer()
+                            .hover(|st| st.bg(s.hover))
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                if let Some(i) = app.entry_index(&r_go)
+                                    && let Some(ed) =
+                                        app.projects[i].screens.workflows.editing.as_mut()
+                                {
+                                    ed.selected = Some(nid.clone());
+                                    ed.focus = Some(nid.clone());
+                                    ed.canvas.edge = None;
+                                    ed.step_inputs = None;
+                                    cx.notify();
+                                }
+                            }))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_xs()
+                                    .text_color(s.text)
+                                    .truncate()
+                                    .child(format!("{}. {}", si + 1, stage.title)),
+                            )
+                            .child(theme::chip(loc.text(meta_key).to_owned(), cx)),
+                    );
+                }
+                theme::section(
+                    loc.text("workflows.guided.title").to_owned(),
+                    None,
+                    body,
+                    cx,
+                )
+                .into_any_element()
+            }
+            Err(reason) => theme::section(
+                loc.text("workflows.guided.title").to_owned(),
+                None,
+                v_flex()
+                    .w_full()
+                    .gap(px(6.0))
+                    .child(theme::badge(
+                        Tone::Neutral,
+                        loc.text("workflows.guided.orchestrated_only").to_owned(),
+                        cx,
+                    ))
+                    .child(
+                        div().text_xs().text_color(s.muted).child(
+                            loc.text(&format!("workflows.guided.reason.{}", reason.key()))
+                                .to_owned(),
+                        ),
+                    ),
+                cx,
+            )
+            .into_any_element(),
+        };
 
     // 2. Keyboard-accessible steps list.
     let steps_list = (!ed.form.nodes.is_empty()).then(|| {
@@ -2113,6 +2354,7 @@ fn render_flow_inspector(
         .w_full()
         .gap(px(12.0))
         .child(validation_el)
+        .child(guided_el)
         .when_some(steps_list, |col, el| col.child(el))
         .when_some(general_and_settings, |col, el| col.child(el))
         .child(theme::section(
@@ -2638,6 +2880,22 @@ fn render_step_inspector(
                 }),
             ))
         })
+        .when(
+            matches!(node.kind, NodeKind::Agent | NodeKind::HumanApproval),
+            |col| {
+                let hint_key = if node.kind == NodeKind::HumanApproval {
+                    "workflows.brief_gate_hint"
+                } else {
+                    "workflows.brief_agent_hint"
+                };
+                col.child(widgets::field(
+                    loc.text("workflows.brief").to_owned(),
+                    Some(loc.text(hint_key).to_owned().into()),
+                    Textarea::new(&si.brief).h(px(96.0)),
+                    cx,
+                ))
+            },
+        )
         .when(node.kind == NodeKind::TestPipeline, |col| {
             col.child(widgets::field(
                 loc.text("workflows.commands").to_owned(),
@@ -2869,5 +3127,73 @@ mod tests {
         assert!(state.dismiss_overlay());
         assert!(!state.editing.as_ref().unwrap().confirm_leave);
         assert!(!state.dismiss_overlay());
+    }
+
+    #[test]
+    fn editing_stage_brief_persists_bumps_version_and_reverts() {
+        let dir = Scratch::new("wf-brief");
+        let ws = project::create(&dir.0, plain("Demo")).unwrap();
+        let agent = ws
+            .store
+            .create_agent(agent_input("Planner", "planner"))
+            .unwrap();
+        let flow = ws
+            .store
+            .create_flow(flow_input("Guided", &agent.id))
+            .unwrap();
+        assert_eq!(flow.version, 1);
+
+        let mut ed = Editing::from_definition(&flow);
+        assert!(!ed.dirty());
+        ed.form.nodes[0].brief = "  Focus on tests only.  ".into();
+        assert!(ed.dirty());
+
+        // Revert restores the original blank brief.
+        revert_edits(&mut ed);
+        assert!(!ed.dirty());
+        assert!(ed.form.nodes[0].brief.is_empty());
+
+        // Editing and saving trims the brief and creates version 2.
+        ed.form.nodes[0].brief = "  Focus on tests only.  ".into();
+        let mut toasts = Toasts::default();
+        let mut cx = Ctx {
+            ws: &ws,
+            locale: Locale::English,
+            toasts: &mut toasts,
+            root: &dir.0,
+            runner: None,
+        };
+        save_edits(&mut ed, &mut cx);
+        let saved = ws.store.flow(&flow.id).unwrap();
+        assert_eq!(saved.version, 2);
+        assert_eq!(saved.nodes[0].config.brief, "Focus on tests only.");
+        assert!(!ed.dirty());
+    }
+
+    #[test]
+    fn guided_template_is_valid_and_guided_ready() {
+        let dir = Scratch::new("wf-guided-tpl");
+        let ws = project::create(&dir.0, plain("Demo")).unwrap();
+        let planner = ws
+            .store
+            .create_agent(agent_input("Planner", "planner"))
+            .unwrap();
+        let mut worker_in = agent_input("Builder", "worker");
+        worker_in.permissions.filesystem.write = true;
+        let worker = ws.store.create_agent(worker_in).unwrap();
+        let reviewer = ws
+            .store
+            .create_agent(agent_input("Reviewer", "reviewer"))
+            .unwrap();
+        let agents = vec![planner, worker, reviewer];
+
+        let ed = Editing::guided_template(&agents, Locale::English);
+        let input = ed.form.to_input();
+        assert!(ed.id.is_none());
+        let issues = flow::validate(&input, &agents);
+        assert!(!flow::has_errors(&issues), "{issues:?}");
+        let stages = guide::check_guided_input(&input.nodes, &input.rework_edges, &agents).unwrap();
+        let ids: Vec<&str> = stages.iter().map(|s| s.node_id.as_str()).collect();
+        assert_eq!(ids, ["plan", "approve_plan", "build", "review"]);
     }
 }

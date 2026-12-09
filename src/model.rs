@@ -1820,6 +1820,9 @@ pub enum ThreadItemKind {
         title: String,
         gate: bool,
         status: GuideStatus,
+        /// Optional gate review note snapshotted when the card was created.
+        #[serde(default)]
+        brief: String,
     },
 }
 

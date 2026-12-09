@@ -515,6 +515,13 @@ impl Store {
     fn checked_flow(&self, mut input: FlowInput) -> Result<FlowInput> {
         input.name = input.name.trim().to_owned();
         input.description = input.description.trim().to_owned();
+        for node in &mut input.nodes {
+            node.config.brief = if matches!(node.kind, NodeKind::Agent | NodeKind::HumanApproval) {
+                node.config.brief.trim().to_owned()
+            } else {
+                String::new()
+            };
+        }
         if input.name.is_empty() {
             return Err(Error::Validation("name_required"));
         }
@@ -2169,6 +2176,7 @@ pub(crate) mod tests {
                     title: "Plan".into(),
                     gate: false,
                     status: GuideStatus::Running,
+                    brief: String::new(),
                 },
             })
             .unwrap();
