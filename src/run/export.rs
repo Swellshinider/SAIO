@@ -329,6 +329,7 @@ mod tests {
             model_override: None,
             location: ExecutionLocation::Worktree,
             permission_mode: PermissionMode::Ask,
+            skill_overrides: Default::default(),
             task_id: None,
             status: ThreadStatus::Idle,
             active_turn: 0,

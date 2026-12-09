@@ -902,6 +902,7 @@ mod tests {
                     permission_mode: Some(PermissionMode::ReadOnly),
                     location: ExecutionLocation::Worktree,
                     task_id: None,
+                    skill_overrides: Default::default(),
                 })
                 .unwrap();
             let supervisor = ThreadSupervisor::spawn(

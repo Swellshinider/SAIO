@@ -666,11 +666,17 @@ impl Runner {
             let _guard = guard;
             let work = std::panic::AssertUnwindSafe(|| {
                 let store = Store::open(&database)?;
-                let provider_list = Store::open_app(&app_db)?.providers()?;
-                let (run, thread_id) = prepare_with(
+                let app_store = Store::open_app(&app_db)?;
+                let provider_list = app_store.providers()?;
+                let global_skills = app_store
+                    .skills_lenient()
+                    .map(|(list, _)| list)
+                    .unwrap_or_default();
+                let (run, thread_id) = prepare_with_skills(
                     &store,
                     backend.vcs(),
                     &provider_list,
+                    &global_skills,
                     task,
                     &flow_id,
                     target,
@@ -766,10 +772,31 @@ pub fn prepare(store: &Store, vcs: &dyn Vcs, task_id: &str, flow_id: &str) -> Re
 /// Checks that `flow_id` can run, optionally creates the task, creates the queued run, and
 /// optionally attaches a `ThreadItemKind::RunCard` to an existing or newly created thread —
 /// all inside one SQLite transaction. Nothing is written if any check fails.
+#[cfg(test)]
 pub fn prepare_with(
     store: &Store,
     vcs: &dyn Vcs,
     provider_list: &[Provider],
+    task_source: RunTaskSource,
+    flow_id: &str,
+    thread_target: Option<RunThreadTarget>,
+) -> Result<(Run, Option<String>)> {
+    prepare_with_skills(
+        store,
+        vcs,
+        provider_list,
+        &[],
+        task_source,
+        flow_id,
+        thread_target,
+    )
+}
+
+pub fn prepare_with_skills(
+    store: &Store,
+    vcs: &dyn Vcs,
+    provider_list: &[Provider],
+    global_skills: &[Skill],
     task_source: RunTaskSource,
     flow_id: &str,
     thread_target: Option<RunThreadTarget>,
@@ -863,6 +890,7 @@ pub fn prepare_with(
         let now = store.now()?;
         let id = store.new_id("run")?;
         let branch = git::run_branch(&task.id, &id).ok_or(Error::Validation("invalid_state"))?;
+        let skills = crate::skills::snapshot_for_run(global_skills, &profiles);
         let run = Run {
             id,
             branch,
@@ -873,6 +901,7 @@ pub fn prepare_with(
             rework_notes: Vec::new(),
             flow,
             profiles,
+            skills,
             budget: store.budget()?,
             tool_policy: policy,
             status: RunStatus::Queued,
@@ -936,6 +965,7 @@ pub fn prepare_with(
                         permission_mode: None,
                         location,
                         task_id: Some(run.task.id.clone()),
+                        skill_overrides: ThreadSkillOverrides::default(),
                     },
                 )?;
                 store.save_thread(&thread)?;

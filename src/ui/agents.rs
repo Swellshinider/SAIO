@@ -77,6 +77,8 @@ struct Form {
     paths: String,
     limits: AgentLimits,
     schema: String,
+    skill_ids: Vec<String>,
+    excluded_skill_ids: Vec<String>,
 }
 
 impl Default for Form {
@@ -106,6 +108,8 @@ impl Form {
             paths: widgets::join(&input.permissions.filesystem.allowed_paths),
             limits: input.limits.clone(),
             schema: input.output_schema.clone(),
+            skill_ids: input.skill_ids.clone(),
+            excluded_skill_ids: input.excluded_skill_ids.clone(),
         }
     }
 
@@ -141,6 +145,24 @@ impl Form {
             permissions,
             limits: self.limits.clone(),
             output_schema: self.schema.clone(),
+            skill_ids: self.skill_ids.clone(),
+            excluded_skill_ids: self.excluded_skill_ids.clone(),
+        }
+    }
+
+    fn set_inherited_skill(&mut self, skill_id: &str, keep_active: bool) {
+        self.excluded_skill_ids.retain(|id| id != skill_id);
+        if !keep_active {
+            self.skill_ids.retain(|id| id != skill_id);
+            self.excluded_skill_ids.push(skill_id.to_owned());
+        }
+    }
+
+    fn set_assigned_skill(&mut self, skill_id: &str, assigned: bool) {
+        self.skill_ids.retain(|id| id != skill_id);
+        if assigned {
+            self.excluded_skill_ids.retain(|id| id != skill_id);
+            self.skill_ids.push(skill_id.to_owned());
         }
     }
 }
@@ -170,6 +192,8 @@ fn blank_input(providers: &[Provider]) -> AgentInput {
         permissions: AgentPermissions::read_only(),
         limits: AgentLimits::default(),
         output_schema: String::new(),
+        skill_ids: Vec::new(),
+        excluded_skill_ids: Vec::new(),
     }
 }
 
@@ -746,6 +770,143 @@ fn render_detail(
         cx,
     );
 
+    let all_skills = app.skills().unwrap_or_default();
+    let skill_budget = app.skill_budget();
+    let overhead = crate::skills::profile_prompt_overhead(&agent, &all_skills, None);
+    let target = skill_budget.target_tokens_per_agent.max(1);
+    let bar_denom = (target.max(overhead.skills_tokens) as f32).max(1.0);
+    let skill_segments: Vec<(f32, Hsla)> = overhead
+        .resolved
+        .items
+        .iter()
+        .enumerate()
+        .map(|(i, item)| {
+            (
+                item.estimated_tokens as f32 / bar_denom,
+                theme::segment_color(i, cx),
+            )
+        })
+        .collect();
+    let skill_tone = crate::skills::budget_tone(overhead.skills_tokens, &skill_budget);
+
+    let skills_card = theme::section(
+        locale.text("agents.skills").to_owned(),
+        Some(
+            locale
+                .format(
+                    "agents.skills_overhead",
+                    &[
+                        (
+                            "base",
+                            &crate::skills::format_tokens(overhead.instructions_tokens),
+                        ),
+                        (
+                            "skills",
+                            &crate::skills::format_tokens(overhead.skills_tokens),
+                        ),
+                        (
+                            "total",
+                            &crate::skills::format_tokens(overhead.total_tokens),
+                        ),
+                    ],
+                )
+                .into(),
+        ),
+        v_flex()
+            .w_full()
+            .gap(px(10.0))
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(theme::badge(
+                        skill_tone,
+                        format!(
+                            "{} / {} tok",
+                            crate::skills::format_tokens(overhead.skills_tokens),
+                            crate::skills::format_tokens(target)
+                        ),
+                        cx,
+                    ))
+                    .child(
+                        Button::new("agent-detail-manage-skills")
+                            .ghost()
+                            .xsmall()
+                            .icon(theme::icon::SKILLS)
+                            .label(locale.text("agents.skills_manage").to_owned())
+                            .on_click(cx.listener(|app, _, _, cx| {
+                                app.open_skills(cx);
+                            })),
+                    ),
+            )
+            .child(theme::token_bar(
+                &skill_segments,
+                7.0,
+                overhead.skills_tokens > target,
+                cx,
+            ))
+            .when(overhead.resolved.items.is_empty(), |col| {
+                col.child(
+                    div()
+                        .text_xs()
+                        .text_color(s.muted)
+                        .child(locale.text("agents.skills_none_active").to_owned()),
+                )
+            })
+            .when(!overhead.resolved.items.is_empty(), |col| {
+                col.child(v_flex().w_full().gap(px(4.0)).children(
+                    overhead.resolved.items.iter().enumerate().map(|(i, sk)| {
+                        h_flex()
+                            .w_full()
+                            .px(px(8.0))
+                            .py(px(5.0))
+                            .rounded(px(6.0))
+                            .bg(s.elevated)
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.0))
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .size(px(7.0))
+                                            .rounded_full()
+                                            .bg(theme::segment_color(i, cx))
+                                            .flex_shrink_0(),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(s.text)
+                                            .truncate()
+                                            .child(sk.name.clone()),
+                                    )
+                                    .child(theme::chip(
+                                        locale
+                                            .text(&format!("skills.source.{}", sk.source.key()))
+                                            .to_owned(),
+                                        cx,
+                                    )),
+                            )
+                            .child(theme::mono_chip(
+                                format!(
+                                    "{} tok",
+                                    crate::skills::format_tokens(sk.estimated_tokens)
+                                ),
+                                cx,
+                            ))
+                    }),
+                ))
+            }),
+        cx,
+    );
+
     let schema_card = theme::section(
         locale.text("agents.output_schema").to_owned(),
         None,
@@ -843,6 +1004,7 @@ fn render_detail(
                 .child(limits_card),
         ))
         .child(instructions_card)
+        .child(skills_card)
         .child(two_columns(wide, schema_card, versions_card));
 
     theme::page(
@@ -1557,6 +1719,212 @@ fn render_form(
         cx,
     );
 
+    let all_skills = app.skills().unwrap_or_default();
+    let skill_budget = app.skill_budget();
+    let draft_input = app.projects[index].screens.agents.form.to_input();
+    let draft_profile = crate::model::AgentProfile {
+        id: "draft".into(),
+        name: draft_input.name.clone(),
+        description: draft_input.description.clone(),
+        role: draft_input.role.clone(),
+        version: 1,
+        enabled: true,
+        model_policy: draft_input.model_policy.clone(),
+        instructions: draft_input.instructions.clone(),
+        permissions: draft_input.permissions.clone(),
+        limits: draft_input.limits.clone(),
+        output_schema: draft_input.output_schema.clone(),
+        skill_ids: draft_input.skill_ids.clone(),
+        excluded_skill_ids: draft_input.excluded_skill_ids.clone(),
+        updated_at: String::new(),
+        versions: Vec::new(),
+    };
+    let draft_overhead = crate::skills::profile_prompt_overhead(&draft_profile, &all_skills, None);
+    let target = skill_budget.target_tokens_per_agent.max(1);
+    let bar_denom = (target.max(draft_overhead.skills_tokens) as f32).max(1.0);
+    let form_segments: Vec<(f32, Hsla)> = draft_overhead
+        .resolved
+        .items
+        .iter()
+        .enumerate()
+        .map(|(i, sk)| {
+            (
+                sk.estimated_tokens as f32 / bar_denom,
+                theme::segment_color(i, cx),
+            )
+        })
+        .collect();
+    let form_skill_tone = crate::skills::budget_tone(draft_overhead.skills_tokens, &skill_budget);
+
+    let enabled_skills: Vec<crate::model::Skill> =
+        all_skills.into_iter().filter(|sk| sk.enabled).collect();
+    let inherited_skills: Vec<crate::model::Skill> = enabled_skills
+        .iter()
+        .filter(|sk| {
+            crate::skills::activation_matches_role(&sk.activation, &draft_profile.role).is_some()
+        })
+        .cloned()
+        .collect();
+    let assignable_skills: Vec<crate::model::Skill> = enabled_skills
+        .iter()
+        .filter(|sk| {
+            crate::skills::activation_matches_role(&sk.activation, &draft_profile.role).is_none()
+        })
+        .cloned()
+        .collect();
+
+    let skills_section = theme::section(
+        locale.text("agents.skills").to_owned(),
+        Some(
+            locale
+                .format(
+                    "agents.skills_overhead",
+                    &[
+                        (
+                            "base",
+                            &crate::skills::format_tokens(draft_overhead.instructions_tokens),
+                        ),
+                        (
+                            "skills",
+                            &crate::skills::format_tokens(draft_overhead.skills_tokens),
+                        ),
+                        (
+                            "total",
+                            &crate::skills::format_tokens(draft_overhead.total_tokens),
+                        ),
+                    ],
+                )
+                .into(),
+        ),
+        v_flex()
+            .w_full()
+            .gap(px(12.0))
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(theme::badge(
+                        form_skill_tone,
+                        format!(
+                            "{} / {} tok",
+                            crate::skills::format_tokens(draft_overhead.skills_tokens),
+                            crate::skills::format_tokens(target)
+                        ),
+                        cx,
+                    ))
+                    .child(
+                        Button::new("agent-form-manage-skills")
+                            .ghost()
+                            .xsmall()
+                            .icon(theme::icon::SKILLS)
+                            .label(locale.text("agents.skills_manage").to_owned())
+                            .on_click(cx.listener(|app, _, _, cx| {
+                                app.open_skills(cx);
+                            })),
+                    ),
+            )
+            .child(theme::token_bar(
+                &form_segments,
+                7.0,
+                draft_overhead.skills_tokens > target,
+                cx,
+            ))
+            .when(enabled_skills.is_empty(), |col| {
+                col.child(
+                    div()
+                        .text_xs()
+                        .text_color(s.muted)
+                        .child(locale.text("agents.skills_none_library").to_owned()),
+                )
+            })
+            .when(!inherited_skills.is_empty(), |col| {
+                col.child(
+                    v_flex()
+                        .w_full()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(s.secondary)
+                                .child(locale.text("agents.skills_inherited").to_owned()),
+                        )
+                        .children(inherited_skills.into_iter().enumerate().map(|(idx, sk)| {
+                            let is_excluded = draft_profile
+                                .excluded_skill_ids
+                                .iter()
+                                .any(|id| id == &sk.id);
+                            let stats = crate::skills::stats_for_skill(&sk);
+                            let sid = sk.id.clone();
+                            let r = root.clone();
+                            let label = format!(
+                                "{} ({} tok)",
+                                sk.name,
+                                crate::skills::format_tokens(stats.total_tokens)
+                            );
+                            widgets::checkbox(
+                                ("agent-skill-inherited", idx),
+                                label,
+                                !is_excluded,
+                                cx.listener(move |app, checked: &bool, _, cx| {
+                                    if let Some(i) = app.entry_index(&r) {
+                                        app.projects[i]
+                                            .screens
+                                            .agents
+                                            .form
+                                            .set_inherited_skill(&sid, *checked);
+                                        cx.notify();
+                                    }
+                                }),
+                            )
+                        })),
+                )
+            })
+            .when(!assignable_skills.is_empty(), |col| {
+                col.child(
+                    v_flex()
+                        .w_full()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(s.secondary)
+                                .child(locale.text("agents.skills_assigned").to_owned()),
+                        )
+                        .children(assignable_skills.into_iter().enumerate().map(|(idx, sk)| {
+                            let is_assigned = draft_profile.skill_ids.iter().any(|id| id == &sk.id);
+                            let stats = crate::skills::stats_for_skill(&sk);
+                            let sid = sk.id.clone();
+                            let r = root.clone();
+                            let label = format!(
+                                "{} ({} tok)",
+                                sk.name,
+                                crate::skills::format_tokens(stats.total_tokens)
+                            );
+                            widgets::checkbox(
+                                ("agent-skill-assigned", idx),
+                                label,
+                                is_assigned,
+                                cx.listener(move |app, checked: &bool, _, cx| {
+                                    if let Some(i) = app.entry_index(&r) {
+                                        app.projects[i]
+                                            .screens
+                                            .agents
+                                            .form
+                                            .set_assigned_skill(&sid, *checked);
+                                        cx.notify();
+                                    }
+                                }),
+                            )
+                        })),
+                )
+            }),
+        cx,
+    );
+
     let schema_section = theme::section(
         locale.text("agents.output_schema").to_owned(),
         None,
@@ -1592,6 +1960,7 @@ fn render_form(
                 .child(limits_section),
         ))
         .child(instructions_section)
+        .child(skills_section)
         .child(schema_section);
 
     theme::page(title, subtitle, Some(actions), body, cx).into_any_element()
@@ -1622,6 +1991,25 @@ mod tests {
         let mut input = sample();
         input.permissions.tools = vec!["tests-1".into(), "lint-2".into()];
         assert_eq!(Form::from_input(&input).to_input(), input);
+    }
+
+    #[test]
+    fn assigning_skill_clears_stale_exclusion_after_role_change() {
+        let dir = Scratch::new("agent-skill-excl");
+        let ws = project::create(&dir.0, plain("Proj")).unwrap();
+        let mut form = Form::from_input(&sample());
+        // Exclude a role-matched skill, then switch role and explicitly assign it.
+        form.set_inherited_skill("sk-review", false);
+        assert_eq!(form.excluded_skill_ids, vec!["sk-review"]);
+
+        form.role = 0; // switch role away from reviewer
+        form.set_assigned_skill("sk-review", true);
+        assert_eq!(form.skill_ids, vec!["sk-review"]);
+        assert!(form.excluded_skill_ids.is_empty());
+
+        let saved = ws.store.create_agent(form.to_input()).unwrap();
+        assert_eq!(saved.skill_ids, vec!["sk-review"]);
+        assert!(saved.excluded_skill_ids.is_empty());
     }
 
     #[test]

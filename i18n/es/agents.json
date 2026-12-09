@@ -75,5 +75,12 @@
   "agents.change.disabled": "Desactivado",
   "agents.tools": "Herramientas",
   "agents.tools_none": "Aún no hay herramientas. Créalas en Límites y herramientas.",
-  "agents.tool_disabled": "desactivada"
+  "agents.tool_disabled": "desactivada",
+  "agents.skills": "Habilidades globales",
+  "agents.skills_overhead": "Instrucciones base {base} + habilidades {skills} = {total} tok",
+  "agents.skills_manage": "Gestionar habilidades",
+  "agents.skills_none_active": "No hay habilidades globales activas para este perfil.",
+  "agents.skills_none_library": "Aún no hay habilidades globales activadas. Créalas o impórtalas desde Habilidades en la barra lateral.",
+  "agents.skills_inherited": "Heredadas (Global / Por rol) — desmarca para excluir",
+  "agents.skills_assigned": "Habilidades asignadas"
 }

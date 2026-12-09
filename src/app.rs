@@ -35,7 +35,8 @@ use crate::error::Error;
 use crate::i18n::Locale;
 use crate::model::{
     ApprovalAction, ApprovalStatus, GitJobAction, GitJobStatus, InstanceStatus, NodeStatus,
-    Provider, RunStatus, TaskStatus, ThreadApprovalStatus, ThreadItemKind, ThreadStatus,
+    Provider, RunStatus, Skill, SkillBudgetConfig, TaskStatus, ThreadApprovalStatus,
+    ThreadItemKind, ThreadStatus,
 };
 use crate::project::{self, Registry, ThemePreference, Workspace};
 use crate::run::logs;
@@ -121,8 +122,18 @@ pub(crate) enum GlobalView {
     #[default]
     Project,
     Inbox,
+    Skills,
     Settings,
     ReleaseNotes,
+}
+
+#[allow(dead_code)]
+enum SkillFileJob {
+    Import(mpsc::Receiver<Option<PathBuf>>),
+    Export {
+        rx: mpsc::Receiver<Option<PathBuf>>,
+        content: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -433,6 +444,7 @@ pub struct SaioApp {
     pub(crate) selected: Option<PathBuf>,
     pub(crate) global_view: GlobalView,
     pub(crate) inbox: ui::inbox::State,
+    pub(crate) skills_ui: ui::skills::State,
     pub(crate) backend: BackendFactory,
     /// The app-wide database that holds the provider settings.
     pub(crate) app_db: PathBuf,
@@ -479,6 +491,7 @@ pub struct SaioApp {
     /// Native folder picker state (guards duplicate dialogs; Windows delivers paths before COM teardown).
     picking_folder: bool,
     folder_pick: Option<mpsc::Receiver<Option<PathBuf>>>,
+    skill_file_job: Option<SkillFileJob>,
     pending_activate: bool,
     /// Set by `Stopping -> Leaving` so the next `render` closes the active GPUI window.
     pending_window_close: bool,
@@ -1212,6 +1225,7 @@ impl SaioApp {
             selected: None,
             global_view: GlobalView::Project,
             inbox: ui::inbox::State::default(),
+            skills_ui: ui::skills::State::default(),
             backend,
             app_db,
             app_store,
@@ -1239,6 +1253,7 @@ impl SaioApp {
             recents_probe: None,
             picking_folder: false,
             folder_pick: None,
+            skill_file_job: None,
             pending_activate: false,
             pending_window_close: false,
             #[cfg(test)]
@@ -1750,6 +1765,35 @@ impl SaioApp {
     }
 
     fn poll_folder_pick(&mut self, cx: &mut Context<Self>) {
+        if let Some(job) = &self.skill_file_job {
+            let outcome = match job {
+                SkillFileJob::Import(rx) => match rx.try_recv() {
+                    Ok(picked) => Some(Ok(picked)),
+                    Err(TryRecvError::Empty) => None,
+                    Err(TryRecvError::Disconnected) => Some(Err(())),
+                },
+                SkillFileJob::Export { rx, .. } => match rx.try_recv() {
+                    Ok(picked) => Some(Ok(picked)),
+                    Err(TryRecvError::Empty) => None,
+                    Err(TryRecvError::Disconnected) => Some(Err(())),
+                },
+            };
+            if let Some(outcome) = outcome {
+                let job = self.skill_file_job.take();
+                if self.quit == Quit::Idle
+                    && let Ok(Some(path)) = outcome
+                {
+                    self.pending_activate = true;
+                    match job {
+                        Some(SkillFileJob::Import(_)) => self.finish_import_skill_file(&path, cx),
+                        Some(SkillFileJob::Export { content, .. }) => {
+                            self.finish_export_skill_file(&path, &content, cx);
+                        }
+                        None => {}
+                    }
+                }
+            }
+        }
         let Some(rx) = &self.folder_pick else {
             return;
         };
@@ -1976,6 +2020,11 @@ impl SaioApp {
 
     pub(crate) fn open_inbox(&mut self, cx: &mut Context<Self>) {
         self.global_view = GlobalView::Inbox;
+        cx.notify();
+    }
+
+    pub(crate) fn open_skills(&mut self, cx: &mut Context<Self>) {
+        self.global_view = GlobalView::Skills;
         cx.notify();
     }
 
@@ -2219,7 +2268,7 @@ impl SaioApp {
                 .any(|entry| matches!(entry.mode, Mode::Opening(_) | Mode::Closing(_)))
         {
             soonest = Some(soonest.map_or(FAST_POLL, |cur| cur.min(FAST_POLL)));
-        } else if self.folder_pick.is_some() {
+        } else if self.folder_pick.is_some() || self.skill_file_job.is_some() {
             soonest = Some(soonest.map_or(LIVE_POLL, |cur| cur.min(LIVE_POLL)));
         }
 
@@ -2381,6 +2430,139 @@ impl SaioApp {
             .providers()
     }
 
+    /// The app-wide global agent skills.
+    pub(crate) fn skills(&self) -> crate::error::Result<Vec<Skill>> {
+        self.app_store
+            .as_ref()
+            .ok_or(Error::Validation("app_db_unavailable"))?
+            .skills_lenient()
+            .map(|(list, _)| list)
+    }
+
+    /// The soft token budget configuration for global skill visualization.
+    pub(crate) fn skill_budget(&self) -> SkillBudgetConfig {
+        self.app_store
+            .as_ref()
+            .and_then(|store| store.skill_budget().ok())
+            .unwrap_or_default()
+    }
+
+    /// Opens a native file dialog to import a `SKILL.md` file into the Skills import screen.
+    pub(crate) fn prompt_import_skill_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.close_guard_active() || self.skill_file_job.is_some() {
+            return;
+        }
+        let prompt = self.locale.text("skills.import_choose_file").to_owned();
+        #[cfg(all(target_os = "windows", not(test)))]
+        {
+            let _ = window;
+            if let Some(rx) = pick_file_windows(prompt, self.wake.clone()) {
+                self.skill_file_job = Some(SkillFileJob::Import(rx));
+                self.schedule_poll_if_needed(cx);
+            }
+            cx.notify();
+        }
+        #[cfg(any(not(target_os = "windows"), test))]
+        {
+            let receiver = cx.prompt_for_paths(PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: false,
+                prompt: Some(prompt.into()),
+            });
+            cx.spawn_in(window, async move |weak, cx| {
+                let picked = receiver
+                    .await
+                    .ok()
+                    .and_then(|res| res.ok())
+                    .flatten()
+                    .and_then(|paths| paths.into_iter().next());
+                let _ = weak.update(cx, |app, cx| {
+                    if app.quit == Quit::Idle
+                        && let Some(path) = picked
+                    {
+                        app.finish_import_skill_file(&path, cx);
+                    }
+                });
+            })
+            .detach();
+        }
+    }
+
+    fn finish_import_skill_file(&mut self, path: &Path, cx: &mut Context<Self>) {
+        match crate::skills::load_skill_file(path) {
+            Ok(_) => {
+                if let Ok(raw) = std::fs::read_to_string(path) {
+                    let fname = path.file_stem().and_then(|s| s.to_str()).map(str::to_owned);
+                    self.skills_ui.set_imported_file(fname, raw);
+                    self.global_view = GlobalView::Skills;
+                }
+            }
+            Err(err) => {
+                self.toasts
+                    .push(ui::error_text(self.locale, &err), Tone::Danger);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Opens a native save dialog to export `skill` as a `SKILL.md` file.
+    pub(crate) fn prompt_export_skill_file(
+        &mut self,
+        skill: &Skill,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.close_guard_active() || self.skill_file_job.is_some() {
+            return;
+        }
+        let content = crate::skills::export_skill_markdown(skill);
+        let default_name = format!("{}.md", skill.id);
+        let prompt = self.locale.text("skills.export_md").to_owned();
+        #[cfg(all(target_os = "windows", not(test)))]
+        {
+            let _ = window;
+            if let Some(rx) = save_file_windows(prompt, default_name, self.wake.clone()) {
+                self.skill_file_job = Some(SkillFileJob::Export { rx, content });
+                self.schedule_poll_if_needed(cx);
+            }
+            cx.notify();
+        }
+        #[cfg(any(not(target_os = "windows"), test))]
+        {
+            let start_dir = self
+                .selected
+                .clone()
+                .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+            let receiver = cx.prompt_for_new_path(&start_dir, Some(&default_name));
+            let _ = prompt;
+            cx.spawn_in(window, async move |weak, cx| {
+                let picked = receiver.await.ok().and_then(|res| res.ok()).flatten();
+                let _ = weak.update(cx, |app, cx| {
+                    if app.quit == Quit::Idle
+                        && let Some(path) = picked
+                    {
+                        app.finish_export_skill_file(&path, &content, cx);
+                    }
+                });
+            })
+            .detach();
+        }
+    }
+
+    fn finish_export_skill_file(&mut self, path: &Path, content: &str, cx: &mut Context<Self>) {
+        match std::fs::write(path, content) {
+            Ok(()) => {
+                self.toasts
+                    .push(self.locale.text("skills.exported_md"), Tone::Success);
+            }
+            Err(_) => {
+                self.toasts.push(self.locale.text("error.io"), Tone::Danger);
+            }
+        }
+        cx.notify();
+    }
+
     /// A provider was toggled or checked: every project reloads what it cached of them.
     pub(crate) fn providers_changed(&mut self) {
         for entry in &mut self.projects {
@@ -2398,7 +2580,10 @@ impl SaioApp {
                     || matches!(e.mode, Mode::Opening(_) | Mode::Closing(_))
             }) {
             Some(FAST_POLL)
-        } else if self.folder_pick.is_some() || self.projects.iter().any(|e| e.live) {
+        } else if self.folder_pick.is_some()
+            || self.skill_file_job.is_some()
+            || self.projects.iter().any(|e| e.live)
+        {
             Some(LIVE_POLL)
         } else {
             None
@@ -2888,6 +3073,22 @@ impl SaioApp {
             PaletteAction::OpenInbox => {
                 self.global_view = GlobalView::Inbox;
             }
+            PaletteAction::OpenSkills => {
+                self.global_view = GlobalView::Skills;
+                self.skills_ui.open_list();
+            }
+            PaletteAction::NewSkill => {
+                self.global_view = GlobalView::Skills;
+                self.skills_ui.open_new();
+            }
+            PaletteAction::ImportSkill => {
+                self.global_view = GlobalView::Skills;
+                self.skills_ui.open_import();
+            }
+            PaletteAction::OpenSkill(id) => {
+                self.global_view = GlobalView::Skills;
+                self.skills_ui.open_detail(id);
+            }
             PaletteAction::OpenAppSettings => {
                 self.global_view = GlobalView::Settings;
             }
@@ -2998,6 +3199,8 @@ impl SaioApp {
         let mut crumb = Breadcrumb::new().child(BreadcrumbItem::new("SAIO"));
         if self.global_view == GlobalView::Inbox {
             crumb = crumb.child(BreadcrumbItem::new(locale.text("nav.inbox").to_owned()));
+        } else if self.global_view == GlobalView::Skills {
+            crumb = crumb.child(BreadcrumbItem::new(locale.text("nav.skills").to_owned()));
         } else if self.global_view == GlobalView::Settings {
             crumb = crumb.child(BreadcrumbItem::new(locale.text("nav.settings").to_owned()));
         } else if self.global_view == GlobalView::ReleaseNotes {
@@ -3182,7 +3385,21 @@ impl SaioApp {
         let locale = self.locale;
         let selected_root = self.selected.clone();
         let in_inbox = self.global_view == GlobalView::Inbox;
+        let in_skills = self.global_view == GlobalView::Skills;
         let in_global = self.global_view != GlobalView::Project;
+        let skills_badge = self.skills().ok().and_then(|list| {
+            let enabled: Vec<&Skill> = list.iter().filter(|sk| sk.enabled).collect();
+            if enabled.is_empty() {
+                None
+            } else {
+                let global_tok = crate::skills::resolve_for_role(&list, None).total_tokens;
+                if global_tok > 0 {
+                    Some(format!("{} tok", crate::skills::format_tokens(global_tok)))
+                } else {
+                    Some(enabled.len().to_string())
+                }
+            }
+        });
         let app_handle = cx.entity().clone();
         let (fleet_running, fleet_attention) = self.fleet_summary();
         let scope = self.sidebar_scope;
@@ -3535,6 +3752,56 @@ impl SaioApp {
                     })
                     .when(fleet_attention == 0 && fleet_running > 0, |row| {
                         row.child(theme::status_dot(Tone::Success, cx))
+                    }),
+            )
+            .child(
+                h_flex()
+                    .id("sidebar-skills")
+                    .w_full()
+                    .h(px(32.0))
+                    .px(px(10.0))
+                    .rounded(px(theme::WIDGET_RADIUS))
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .cursor_pointer()
+                    .bg(if in_skills {
+                        s.active_row
+                    } else {
+                        hsla(0.0, 0.0, 0.0, 0.0)
+                    })
+                    .hover(|st| st.bg(if in_skills { s.active_row } else { s.hover }))
+                    .on_click(cx.listener(|app, _, _, cx| {
+                        app.open_skills(cx);
+                    }))
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(
+                                Icon::new(theme::icon::SKILLS)
+                                    .xsmall()
+                                    .text_color(if in_skills { s.text } else { s.secondary }),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_sm()
+                                    .font_weight(if in_skills {
+                                        FontWeight::MEDIUM
+                                    } else {
+                                        FontWeight::NORMAL
+                                    })
+                                    .text_color(if in_skills { s.text } else { s.secondary })
+                                    .truncate()
+                                    .child(locale.text("nav.skills").to_owned()),
+                            ),
+                    )
+                    .when_some(skills_badge, |row, label| {
+                        row.child(theme::mono_chip(label, cx))
                     }),
             );
 
@@ -4388,6 +4655,7 @@ impl SaioApp {
         let s = theme::surfaces(cx);
         let locale = self.locale;
         let in_inbox = self.global_view == GlobalView::Inbox;
+        let in_skills = self.global_view == GlobalView::Skills;
         let in_global = self.global_view != GlobalView::Project;
         let (fleet_running, fleet_attention) = self.fleet_summary();
         let current = self.current();
@@ -4486,6 +4754,17 @@ impl SaioApp {
             .items_center()
             .gap(px(4.0))
             .child(inbox_btn)
+            .child(
+                Button::new("rail-skills")
+                    .ghost()
+                    .icon(theme::icon::SKILLS)
+                    .tooltip(locale.text("nav.skills").to_owned())
+                    .selected(in_skills)
+                    .when(in_skills, |b| b.bg(s.active_row).text_color(s.text))
+                    .on_click(cx.listener(|app, _, _, cx| {
+                        app.open_skills(cx);
+                    })),
+            )
             .child(
                 Button::new("rail-search")
                     .ghost()
@@ -4747,6 +5026,9 @@ impl SaioApp {
     fn render_body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if self.global_view == GlobalView::Inbox {
             return ui::inbox::render(self, window, cx);
+        }
+        if self.global_view == GlobalView::Skills {
+            return ui::skills::render(self, window, cx);
         }
         if self.global_view == GlobalView::Settings {
             return ui::app_settings::render(self, cx);
@@ -5570,6 +5852,158 @@ fn pick_folder_windows(
         .map(|_| rx)
 }
 
+#[cfg(all(target_os = "windows", not(test)))]
+fn pick_file_windows(
+    prompt: String,
+    wake: Arc<WakeSignal>,
+) -> Option<mpsc::Receiver<Option<PathBuf>>> {
+    use windows::Win32::Foundation::ERROR_CANCELLED;
+    use windows::Win32::System::Com::{
+        CLSCTX_ALL, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoCreateInstance,
+        CoInitializeEx, CoTaskMemFree, CoUninitialize,
+    };
+    use windows::Win32::UI::Shell::{
+        FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR, FOS_PATHMUSTEXIST, FileOpenDialog,
+        IFileOpenDialog, SIGDN_FILESYSPATH,
+    };
+    use windows::core::{HRESULT, HSTRING};
+
+    let (tx, rx) = mpsc::channel();
+    thread::Builder::new()
+        .name("saio-file-open-dialog".into())
+        .spawn(move || {
+            let com_ok = unsafe {
+                CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE).is_ok()
+            };
+            if !com_ok {
+                let _ = tx.send(None);
+                wake.notify();
+                return;
+            }
+            let dialog: Option<IFileOpenDialog> =
+                unsafe { CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL).ok() };
+            let Some(dialog) = dialog else {
+                let _ = tx.send(None);
+                wake.notify();
+                unsafe { CoUninitialize() };
+                return;
+            };
+            let (picked, item_guard) = unsafe {
+                let options =
+                    FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR;
+                if dialog.SetOptions(options).is_ok() {
+                    let _ = dialog.SetTitle(&HSTRING::from(prompt.as_str()));
+                    match dialog.Show(None) {
+                        Ok(()) => match dialog.GetResult() {
+                            Ok(item) => {
+                                let path =
+                                    item.GetDisplayName(SIGDN_FILESYSPATH)
+                                        .ok()
+                                        .and_then(|pwstr| {
+                                            let text = pwstr.to_string().ok();
+                                            CoTaskMemFree(Some(pwstr.0 as _));
+                                            text.map(PathBuf::from)
+                                        });
+                                (path, Some(item))
+                            }
+                            Err(_) => (None, None),
+                        },
+                        Err(err) if err.code() == HRESULT::from_win32(ERROR_CANCELLED.0) => {
+                            (None, None)
+                        }
+                        Err(_) => (None, None),
+                    }
+                } else {
+                    (None, None)
+                }
+            };
+            let _ = tx.send(picked);
+            wake.notify();
+            drop(item_guard);
+            drop(dialog);
+            unsafe { CoUninitialize() };
+        })
+        .ok()
+        .map(|_| rx)
+}
+
+#[cfg(all(target_os = "windows", not(test)))]
+fn save_file_windows(
+    prompt: String,
+    default_name: String,
+    wake: Arc<WakeSignal>,
+) -> Option<mpsc::Receiver<Option<PathBuf>>> {
+    use windows::Win32::Foundation::ERROR_CANCELLED;
+    use windows::Win32::System::Com::{
+        CLSCTX_ALL, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoCreateInstance,
+        CoInitializeEx, CoTaskMemFree, CoUninitialize,
+    };
+    use windows::Win32::UI::Shell::{
+        FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR, FOS_OVERWRITEPROMPT, FileSaveDialog, IFileSaveDialog,
+        SIGDN_FILESYSPATH,
+    };
+    use windows::core::{HRESULT, HSTRING};
+
+    let (tx, rx) = mpsc::channel();
+    thread::Builder::new()
+        .name("saio-file-save-dialog".into())
+        .spawn(move || {
+            let com_ok = unsafe {
+                CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE).is_ok()
+            };
+            if !com_ok {
+                let _ = tx.send(None);
+                wake.notify();
+                return;
+            }
+            let dialog: Option<IFileSaveDialog> =
+                unsafe { CoCreateInstance(&FileSaveDialog, None, CLSCTX_ALL).ok() };
+            let Some(dialog) = dialog else {
+                let _ = tx.send(None);
+                wake.notify();
+                unsafe { CoUninitialize() };
+                return;
+            };
+            let (picked, item_guard) = unsafe {
+                let options = FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR | FOS_OVERWRITEPROMPT;
+                if dialog.SetOptions(options).is_ok() {
+                    let _ = dialog.SetTitle(&HSTRING::from(prompt.as_str()));
+                    let _ = dialog.SetFileName(&HSTRING::from(default_name.as_str()));
+                    let _ = dialog.SetDefaultExtension(&HSTRING::from("md"));
+                    match dialog.Show(None) {
+                        Ok(()) => match dialog.GetResult() {
+                            Ok(item) => {
+                                let path =
+                                    item.GetDisplayName(SIGDN_FILESYSPATH)
+                                        .ok()
+                                        .and_then(|pwstr| {
+                                            let text = pwstr.to_string().ok();
+                                            CoTaskMemFree(Some(pwstr.0 as _));
+                                            text.map(PathBuf::from)
+                                        });
+                                (path, Some(item))
+                            }
+                            Err(_) => (None, None),
+                        },
+                        Err(err) if err.code() == HRESULT::from_win32(ERROR_CANCELLED.0) => {
+                            (None, None)
+                        }
+                        Err(_) => (None, None),
+                    }
+                } else {
+                    (None, None)
+                }
+            };
+            let _ = tx.send(picked);
+            wake.notify();
+            drop(item_guard);
+            drop(dialog);
+            unsafe { CoUninitialize() };
+        })
+        .ok()
+        .map(|_| rx)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5963,6 +6397,7 @@ mod tests {
                 permission_mode: None,
                 location: ExecutionLocation::Worktree,
                 task_id: None,
+                skill_overrides: Default::default(),
             })
             .unwrap();
         seed.ws
@@ -7948,6 +8383,7 @@ mod tests {
                 permission_mode: None,
                 location: crate::model::ExecutionLocation::Local,
                 task_id: Some(task_a.id.clone()),
+                skill_overrides: Default::default(),
             })
             .unwrap();
         seed_a
@@ -7975,6 +8411,7 @@ mod tests {
                 permission_mode: None,
                 location: crate::model::ExecutionLocation::Local,
                 task_id: None,
+                skill_overrides: Default::default(),
             })
             .unwrap();
         seed_a.ws.store.archive_thread(&th_a_archived.id).unwrap();
@@ -7989,6 +8426,7 @@ mod tests {
                 permission_mode: None,
                 location: crate::model::ExecutionLocation::Local,
                 task_id: None,
+                skill_overrides: Default::default(),
             })
             .unwrap();
 

@@ -676,6 +676,8 @@ pub struct Dynamic<'a> {
     pub tools: Vec<&'a Tool>,
     /// The agent may end with a question for the operator instead of its report.
     pub asking: bool,
+    /// Global skills resolved from the run's immutable snapshot for this profile.
+    pub skills: crate::skills::ResolvedSkills,
 }
 
 /// A code for the markers of one prompt: 128 bits from the standard library's randomly keyed
@@ -791,6 +793,13 @@ pub fn prompt(
         let custom = cut(custom.trim(), MAX_TASK_TEXT);
         if !custom.is_empty() {
             out.push_str(&format!("\n{custom}\n"));
+        }
+    }
+    if !dynamic.skills.items.is_empty() {
+        let code = dynamic.nonce.map_or_else(nonce, str::to_owned);
+        let redactor = crate::run::session::default_redactor();
+        if let Some(block) = crate::skills::format_skills_block(&dynamic.skills, &redactor, &code) {
+            out.push_str(&format!("\n{block}\n"));
         }
     }
     if let Some((place, of, item)) = dynamic.item {

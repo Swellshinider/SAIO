@@ -56,6 +56,7 @@ pub mod icon {
     pub const FIT: IconName = IconName::Maximize;
     pub const BELL: IconName = IconName::Bell;
     pub const MORE: IconName = IconName::Ellipsis;
+    pub const SKILLS: IconName = IconName::File;
 }
 
 /// Corner radii and layout constants, in logical pixels (4px rhythm).
@@ -516,6 +517,54 @@ pub fn badge(tone: Tone, text: impl Into<SharedString>, cx: &App) -> Div {
                 .text_color(colors.fg)
                 .child(text.into()),
         )
+}
+
+/// Calm, distinct categorical colors for stacked token breakdown bars in Dark and Light modes.
+pub fn segment_color(index: usize, cx: &App) -> Hsla {
+    const DARK: [u32; 6] = [
+        0x6D9BFF, // cobalt
+        0x34D399, // emerald
+        0xF5B041, // amber
+        0xA78BFA, // soft violet
+        0x38BDF8, // sky
+        0xFB7185, // rose
+    ];
+    const LIGHT: [u32; 6] = [
+        0x2E5BE5, // cobalt
+        0x157347, // emerald
+        0xC27803, // amber
+        0x6D4AFF, // violet
+        0x0284C7, // sky
+        0xD6336C, // rose
+    ];
+    let palette = if cx.theme().is_dark() { &DARK } else { &LIGHT };
+    hex_color(palette[index % palette.len()])
+}
+
+/// Stacked horizontal token bar where each `(fraction_0_to_1, color)` slice renders proportionally.
+pub fn token_bar(segments: &[(f32, Hsla)], height: f32, overflow: bool, cx: &App) -> Div {
+    let s = theme_surfaces_local(cx);
+    let danger = tone_colors(Tone::Danger, cx);
+    let mut track = h_flex()
+        .w_full()
+        .h(px(height))
+        .rounded_full()
+        .overflow_hidden()
+        .bg(s.elevated)
+        .border_1()
+        .border_color(if overflow { danger.border } else { s.border });
+    for &(frac, color) in segments {
+        let clamped = frac.clamp(0.0, 1.0);
+        if clamped <= 0.001 {
+            continue;
+        }
+        track = track.child(div().h_full().w(relative(clamped)).bg(color));
+    }
+    track
+}
+
+fn theme_surfaces_local(cx: &App) -> SurfacePalette {
+    surfaces(cx)
 }
 
 /// An inline tonal callout for validation issues, warnings and status hints.

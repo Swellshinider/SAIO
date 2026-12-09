@@ -241,6 +241,8 @@ mod tests {
             permissions: AgentPermissions::read_only(),
             limits: AgentLimits::default(),
             output_schema: schema.into(),
+            skill_ids: vec![],
+            excluded_skill_ids: vec![],
             updated_at: String::new(),
             versions: vec![],
         }
@@ -287,6 +289,7 @@ mod tests {
                 layout: Default::default(),
             },
             profiles,
+            skills: vec![],
             budget: Budget::default(),
             tool_policy: ToolPolicy::default(),
             status,

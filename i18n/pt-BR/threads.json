@@ -201,5 +201,10 @@
   "threads.export.tool": "Ferramenta",
   "threads.export.attachments": "Arquivos anexados",
   "threads.export.truncated": "Transcrição truncada para manter a exportação limitada.",
-  "threads.export.error": "Erro"
+  "threads.export.error": "Erro",
+  "threads.skills.button_empty": "Habilidades",
+  "threads.skills.button_count": "Habilidades · {count} ({tokens} tok)",
+  "threads.skills.none_available": "Nenhuma habilidade global ativada ainda.",
+  "threads.skills.reset": "Restaurar padrões do perfil",
+  "threads.inspector.skills": "Habilidades ativas"
 }

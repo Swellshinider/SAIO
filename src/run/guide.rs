@@ -211,6 +211,8 @@ mod tests {
             permissions: AgentPermissions::read_only(),
             limits: AgentLimits::default(),
             output_schema: String::new(),
+            skill_ids: vec![],
+            excluded_skill_ids: vec![],
             updated_at: String::new(),
             versions: vec![],
         }

@@ -1280,6 +1280,8 @@ mod tests {
             },
             limits: AgentLimits::default(),
             output_schema: String::new(),
+            skill_ids: vec![],
+            excluded_skill_ids: vec![],
             updated_at: "2026-01-01T00:00:00Z".into(),
             versions: vec![],
         }

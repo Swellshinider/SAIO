@@ -22,6 +22,10 @@ use crate::ui::threads;
 pub enum PaletteAction {
     JumpAttention(PathBuf),
     OpenInbox,
+    OpenSkills,
+    NewSkill,
+    ImportSkill,
+    OpenSkill(String),
     OpenAppSettings,
     GoTab(Tab, SettingsTab),
     OpenThread(PathBuf, String),
@@ -181,6 +185,69 @@ pub fn build_items(app: &SaioApp) -> Vec<PaletteItem> {
         pre_matched: false,
         action: PaletteAction::OpenInbox,
     });
+    items.push(PaletteItem {
+        group: "nav.palette.group.navigation",
+        label: t("nav.skills"),
+        detail: None,
+        keywords: format!(
+            "{} skills global prompts tokens instructions",
+            t("nav.skills")
+        ),
+        icon: theme::icon::SKILLS,
+        shortcut: None,
+        active: app.global_view == GlobalView::Skills,
+        attention: false,
+        pre_matched: false,
+        action: PaletteAction::OpenSkills,
+    });
+    items.push(PaletteItem {
+        group: "nav.palette.group.actions",
+        label: t("skills.new"),
+        detail: Some(t("nav.skills")),
+        keywords: format!("{} {} skill create new", t("skills.new"), t("nav.skills")),
+        icon: theme::icon::PLUS,
+        shortcut: None,
+        active: false,
+        attention: false,
+        pre_matched: false,
+        action: PaletteAction::NewSkill,
+    });
+    items.push(PaletteItem {
+        group: "nav.palette.group.actions",
+        label: t("skills.import"),
+        detail: Some(t("nav.skills")),
+        keywords: format!("{} skill markdown import md", t("skills.import")),
+        icon: theme::icon::FOLDER_OPEN,
+        shortcut: None,
+        active: false,
+        attention: false,
+        pre_matched: false,
+        action: PaletteAction::ImportSkill,
+    });
+    if let Ok(skill_list) = app.skills() {
+        for sk in skill_list {
+            let stats = crate::skills::stats_for_skill(&sk);
+            let tok = format!("{} tok", crate::skills::format_tokens(stats.total_tokens));
+            items.push(PaletteItem {
+                group: "nav.palette.group.skills",
+                label: sk.name.clone(),
+                detail: Some(tok),
+                keywords: format!(
+                    "skill {} {} {} {}",
+                    sk.name,
+                    sk.description,
+                    sk.category,
+                    sk.tags.join(" ")
+                ),
+                icon: theme::icon::SKILLS,
+                shortcut: None,
+                active: false,
+                attention: false,
+                pre_matched: false,
+                action: PaletteAction::OpenSkill(sk.id),
+            });
+        }
+    }
     items.push(PaletteItem {
         group: "nav.palette.group.navigation",
         label: t("nav.settings"),
