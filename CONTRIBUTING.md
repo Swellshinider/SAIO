@@ -47,10 +47,15 @@ three together, and keep the language switch after the description in each.
 Do not add a production dependency unless it is needed, and explain why in the PR.
 Keep `Cargo.lock` committed and change it only with the dependency.
 
-## Architecture decisions
+## Documentation
 
-A decision with long-term impact needs an ADR in [`docs/adr/`](docs/adr/README.md).
-Use the template there and add it to the index.
+Documentation describes the current state only. Follow
+[docs/documentation.md](docs/documentation.md).
+
+A decision with long-term impact is written, in its current state, into the doc that owns
+its area: [architecture](docs/architecture.md), [security](docs/security.md), the
+[agent specifications](docs/agents/specification.md) or [releasing](docs/releasing.md).
+The reasoning for the change goes in the pull request description.
 
 ## Security
 

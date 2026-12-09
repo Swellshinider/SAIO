@@ -1,0 +1,483 @@
+use super::*;
+
+impl SaioApp {
+    /// Processes runner notices, provider checks, background project opens/closes,
+    /// folder picker results, recent probes, and close-guard transitions.
+    /// Runs even when the window is minimized or hidden.
+    pub fn tick(&mut self, cx: &mut Context<Self>) {
+        self.poll_folder_pick(cx);
+        self.poll_recents_probe();
+        self.poll_opening_projects();
+        self.projects
+            .retain(|entry| !matches!(&entry.mode, Mode::Closing(worker) if worker.is_finished()));
+
+        let mut soonest: Option<Duration> = None;
+        if self.poll_updates() {
+            soonest = Some(FAST_POLL);
+        }
+        if self.poll_providers() {
+            soonest = Some(FAST_POLL);
+        }
+        let mut any_changed = false;
+        for entry in &mut self.projects {
+            let (cadence, refreshed) = entry.tick(&self.wake, self.locale, &mut self.toasts);
+            if let Some(cadence) = cadence {
+                soonest = Some(soonest.map_or(cadence, |cur| cur.min(cadence)));
+            }
+            if refreshed {
+                any_changed = true;
+            }
+        }
+        if any_changed {
+            self.bump_search_revision();
+        }
+        if self.recents_probe.is_some()
+            || self
+                .projects
+                .iter()
+                .any(|entry| matches!(entry.mode, Mode::Opening(_) | Mode::Closing(_)))
+        {
+            soonest = Some(soonest.map_or(FAST_POLL, |cur| cur.min(FAST_POLL)));
+        } else if self.folder_pick.is_some() || self.skill_file_job.is_some() {
+            soonest = Some(soonest.map_or(LIVE_POLL, |cur| cur.min(LIVE_POLL)));
+        }
+
+        // Check if active work ended while the close guard was asking.
+        match self.quit {
+            Quit::Asking if !self.work_in_progress() => {
+                self.leave();
+                soonest = Some(FAST_POLL);
+            }
+            Quit::Stopping if self.projects.is_empty() => {
+                let leaving = self.finalize_leaving();
+                #[cfg(not(test))]
+                if leaving {
+                    cx.quit();
+                }
+                #[cfg(test)]
+                let _ = leaving;
+            }
+            _ => {}
+        }
+
+        if let Some(root) = self.project_close.clone()
+            && self
+                .entry(&root)
+                .is_some_and(|entry| !entry.work_in_progress())
+        {
+            self.close_project(root);
+            soonest = Some(FAST_POLL);
+        }
+
+        self.schedule_poll(soonest, cx);
+        cx.notify();
+    }
+
+    fn poll_updates(&mut self) -> bool {
+        for UpdateEvent::State(next) in self.updater.drain() {
+            if let Some(release) = next.release() {
+                self.cached_release_notes = Some(release.clone());
+            }
+            if let UpdateState::Failed { code, .. } = &next
+                && self.update_state.shows_titlebar_button()
+            {
+                self.toasts
+                    .push(self.locale.text(&format!("error.{code}")), Tone::Danger);
+            }
+            self.update_state = next;
+        }
+        self.update_state.is_busy()
+    }
+
+    pub(crate) fn check_for_updates(&mut self, cx: &mut Context<Self>) {
+        if self.update_state.is_busy() {
+            return;
+        }
+        self.update_state = UpdateState::Checking;
+        self.updater.check();
+        self.schedule_poll_if_needed(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn download_update(&mut self, release: ReleaseInfo, cx: &mut Context<Self>) {
+        if self.update_state.is_busy() {
+            return;
+        }
+        self.update_state = UpdateState::Downloading {
+            release: release.clone(),
+            downloaded: 0,
+            total: None,
+        };
+        self.updater.download(release);
+        self.schedule_poll_if_needed(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn open_release_notes(&mut self, cx: &mut Context<Self>) {
+        self.dismiss_update_popover();
+        self.global_view = GlobalView::ReleaseNotes;
+        cx.notify();
+    }
+
+    pub(crate) fn dismiss_update_popover(&mut self) {
+        self.update_button_hovered = false;
+        self.update_card_hovered = false;
+        self.update_popover_pinned = false;
+    }
+
+    pub(crate) fn set_check_updates_on_startup(&mut self, enabled: bool) {
+        self.registry.check_updates_on_startup = enabled;
+        self.registry.save();
+    }
+
+    pub(crate) fn set_show_release_notes_after_update(&mut self, enabled: bool) {
+        self.registry.show_release_notes_after_update = enabled;
+        self.registry.save();
+    }
+
+    pub(crate) fn request_restart_to_update(&mut self, cx: &mut Context<Self>) {
+        let Some(staged) = self.update_state.staged().cloned() else {
+            return;
+        };
+        if matches!(staged.apply_mode, ApplyMode::ManualInstall { .. }) {
+            self.open_release_notes(cx);
+            return;
+        }
+        self.dismiss_update_popover();
+        self.pending_update_apply = Some(staged);
+        if self.request_window_close(cx) {
+            #[cfg(not(test))]
+            cx.quit();
+        }
+    }
+
+    /// Finalizes `Quit::Leaving`, applying any staged update once all project locks are released.
+    fn finalize_leaving(&mut self) -> bool {
+        if let Some(staged) = self.pending_update_apply.take()
+            && let Err(err) = self.updater.apply_staged(&staged)
+        {
+            self.quit = Quit::Idle;
+            self.pending_window_close = false;
+            self.toasts.push(
+                self.locale.text(&format!("error.{}", err.code)),
+                Tone::Danger,
+            );
+            return false;
+        }
+        self.quit = Quit::Leaving;
+        self.pending_window_close = true;
+        #[cfg(test)]
+        {
+            self.window_close_issued = true;
+        }
+        true
+    }
+
+    /// Stores finished provider checks, so a result is kept even when the operator has left
+    /// the screen. Returns `true` while any check is still pending.
+    fn poll_providers(&mut self) -> bool {
+        let Some(store) = &self.app_store else {
+            return false;
+        };
+        let done = self.providers_ui.poll(store);
+        if !done.is_empty() {
+            self.providers_changed();
+        }
+        for result in done {
+            if let Err(error) = result {
+                self.toasts
+                    .push(ui::error_text(self.locale, &error), Tone::Danger);
+            }
+        }
+        self.providers_ui.has_pending()
+    }
+
+    /// The app-wide providers.
+    pub(crate) fn providers(&self) -> crate::error::Result<Vec<Provider>> {
+        self.app_store
+            .as_ref()
+            .ok_or(Error::Validation("invalid_state"))?
+            .providers()
+    }
+
+    /// The app-wide global agent skills.
+    pub(crate) fn skills(&self) -> crate::error::Result<Vec<Skill>> {
+        self.app_store
+            .as_ref()
+            .ok_or(Error::Validation("app_db_unavailable"))?
+            .skills_lenient()
+            .map(|(list, _)| list)
+    }
+
+    /// The soft token budget configuration for global skill visualization.
+    pub(crate) fn skill_budget(&self) -> SkillBudgetConfig {
+        self.app_store
+            .as_ref()
+            .and_then(|store| store.skill_budget().ok())
+            .unwrap_or_default()
+    }
+
+    /// Opens a native file dialog to import a `SKILL.md` file into the Skills import screen.
+    pub(crate) fn prompt_import_skill_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.close_guard_active() || self.skill_file_job.is_some() {
+            return;
+        }
+        let prompt = self.locale.text("skills.import_choose_file").to_owned();
+        #[cfg(all(target_os = "windows", not(test)))]
+        {
+            let _ = window;
+            if let Some(rx) = pick_file_windows(prompt, self.wake.clone()) {
+                self.skill_file_job = Some(SkillFileJob::Import(rx));
+                self.schedule_poll_if_needed(cx);
+            }
+            cx.notify();
+        }
+        #[cfg(any(not(target_os = "windows"), test))]
+        {
+            let receiver = cx.prompt_for_paths(PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: false,
+                prompt: Some(prompt.into()),
+            });
+            cx.spawn_in(window, async move |weak, cx| {
+                let picked = receiver
+                    .await
+                    .ok()
+                    .and_then(|res| res.ok())
+                    .flatten()
+                    .and_then(|paths| paths.into_iter().next());
+                let _ = weak.update(cx, |app, cx| {
+                    if app.quit == Quit::Idle
+                        && let Some(path) = picked
+                    {
+                        app.finish_import_skill_file(&path, cx);
+                    }
+                });
+            })
+            .detach();
+        }
+    }
+
+    pub(super) fn finish_import_skill_file(&mut self, path: &Path, cx: &mut Context<Self>) {
+        match crate::skills::load_skill_file(path) {
+            Ok(_) => {
+                if let Ok(raw) = std::fs::read_to_string(path) {
+                    let fname = path.file_stem().and_then(|s| s.to_str()).map(str::to_owned);
+                    self.skills_ui.set_imported_file(fname, raw);
+                    self.global_view = GlobalView::Skills;
+                }
+            }
+            Err(err) => {
+                self.toasts
+                    .push(ui::error_text(self.locale, &err), Tone::Danger);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Opens a native save dialog to export `skill` as a `SKILL.md` file.
+    pub(crate) fn prompt_export_skill_file(
+        &mut self,
+        skill: &Skill,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.close_guard_active() || self.skill_file_job.is_some() {
+            return;
+        }
+        let content = crate::skills::export_skill_markdown(skill);
+        let default_name = format!("{}.md", skill.id);
+        let prompt = self.locale.text("skills.export_md").to_owned();
+        #[cfg(all(target_os = "windows", not(test)))]
+        {
+            let _ = window;
+            if let Some(rx) = save_file_windows(prompt, default_name, self.wake.clone()) {
+                self.skill_file_job = Some(SkillFileJob::Export { rx, content });
+                self.schedule_poll_if_needed(cx);
+            }
+            cx.notify();
+        }
+        #[cfg(any(not(target_os = "windows"), test))]
+        {
+            let start_dir = self
+                .selected
+                .clone()
+                .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+            let receiver = cx.prompt_for_new_path(&start_dir, Some(&default_name));
+            let _ = prompt;
+            cx.spawn_in(window, async move |weak, cx| {
+                let picked = receiver.await.ok().and_then(|res| res.ok()).flatten();
+                let _ = weak.update(cx, |app, cx| {
+                    if app.quit == Quit::Idle
+                        && let Some(path) = picked
+                    {
+                        app.finish_export_skill_file(&path, &content, cx);
+                    }
+                });
+            })
+            .detach();
+        }
+    }
+
+    pub(super) fn finish_export_skill_file(
+        &mut self,
+        path: &Path,
+        content: &str,
+        cx: &mut Context<Self>,
+    ) {
+        match std::fs::write(path, content) {
+            Ok(()) => {
+                self.toasts
+                    .push(self.locale.text("skills.exported_md"), Tone::Success);
+            }
+            Err(_) => {
+                self.toasts.push(self.locale.text("error.io"), Tone::Danger);
+            }
+        }
+        cx.notify();
+    }
+
+    /// A provider was toggled or checked: every project reloads what it cached of them.
+    pub(crate) fn providers_changed(&mut self) {
+        for entry in &mut self.projects {
+            entry.screens.threads.providers_changed();
+        }
+    }
+
+    pub(crate) fn schedule_poll_if_needed(&mut self, cx: &mut Context<Self>) {
+        let cadence = if self.recents_probe.is_some()
+            || self.update_state.is_busy()
+            || self.providers_ui.has_pending()
+            || self.projects.iter().any(|e| {
+                e.admitting
+                    || e.threads.as_ref().is_some_and(ThreadSupervisor::busy)
+                    || matches!(e.mode, Mode::Opening(_) | Mode::Closing(_))
+            }) {
+            Some(FAST_POLL)
+        } else if self.folder_pick.is_some()
+            || self.skill_file_job.is_some()
+            || self.projects.iter().any(|e| e.live)
+        {
+            Some(LIVE_POLL)
+        } else {
+            None
+        };
+        self.schedule_poll(cadence, cx);
+    }
+
+    fn schedule_poll(&mut self, cadence: Option<Duration>, cx: &mut Context<Self>) {
+        let Some(delay) = cadence else {
+            self.poll_task = None;
+            return;
+        };
+        let bg = cx.background_executor().clone();
+        self.poll_task = Some(cx.spawn(async move |weak, cx| {
+            bg.timer(delay).await;
+            let _ = weak.update(cx, |app, cx| app.tick(cx));
+        }));
+    }
+
+    /// Invoked by `Window::on_window_should_close`. Returns `true` only when safe to close.
+    pub fn handle_window_close_request(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.request_window_close(cx) {
+            self.pending_window_close = false;
+            window.remove_window();
+            cx.quit();
+            return true;
+        }
+        window.focus(&self.focus_handle, cx);
+        false
+    }
+
+    /// Test-friendly / windowless close request handler (mirrors minimized/hidden window passes).
+    pub(crate) fn request_window_close(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.quit == Quit::Leaving {
+            return true;
+        }
+        if self.quit == Quit::Idle {
+            self.project_close = None;
+            self.palette.close();
+            if self.work_in_progress() {
+                self.quit = Quit::Asking;
+            } else {
+                self.leave();
+            }
+        }
+        self.tick(cx);
+        self.quit == Quit::Leaving
+    }
+
+    pub(crate) fn answer(&mut self, answer: Answer, cx: &mut Context<Self>) {
+        if let Some(root) = self.project_close.take() {
+            if answer == Answer::Stop {
+                self.close_project(root);
+            }
+            self.tick(cx);
+            return;
+        }
+        match answer {
+            Answer::Stay => {
+                self.quit = Quit::Idle;
+                self.pending_update_apply = None;
+            }
+            Answer::Stop => self.leave(),
+        }
+        self.tick(cx);
+    }
+
+    pub(crate) fn leave(&mut self) {
+        self.save_session();
+        self.quit = Quit::Stopping;
+        for entry in &mut self.projects {
+            entry.stop(&self.wake);
+        }
+        self.projects
+            .retain(|entry| matches!(entry.mode, Mode::Closing(_)));
+        if self.projects.is_empty() {
+            self.finalize_leaving();
+        }
+    }
+
+    pub(crate) fn request_project_close(&mut self, root: PathBuf, cx: &mut Context<Self>) {
+        if self
+            .entry(&root)
+            .is_some_and(ProjectEntry::work_in_progress)
+        {
+            self.project_close = Some(root);
+        } else {
+            self.close_project(root);
+        }
+        self.tick(cx);
+    }
+
+    pub(crate) fn close_project(&mut self, root: PathBuf) {
+        self.project_close = None;
+        self.bump_search_revision();
+        if let Some(index) = self.entry_index(&root) {
+            match self.projects[index].mode {
+                Mode::Project(_) | Mode::Opening(_) => self.projects[index].stop(&self.wake),
+                Mode::Closing(_) => return,
+                _ => {
+                    self.projects.remove(index);
+                }
+            }
+        }
+        if self.selected.as_ref() == Some(&root) {
+            self.selected = None;
+            if let Some(entry) = self
+                .projects
+                .iter()
+                .find(|entry| !matches!(entry.mode, Mode::Closing(_)))
+            {
+                self.select(entry.root.clone());
+                return;
+            }
+        }
+        self.save_session();
+    }
+}

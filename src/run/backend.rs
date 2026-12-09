@@ -365,7 +365,7 @@ fn shim_path_safe(path: &Path) -> bool {
 }
 
 /// Client builds whose interactive protocol and permission prompts were checked by hand
-/// (ADR-0015), as provider and version prefix. Others are refused before a thread starts.
+/// (`docs/security.md#verified-clients`), as provider and version prefix. Others are refused before a thread starts.
 /// ponytail: a major.minor prefix, because the clients update often; the startup checks
 /// of each adapter are the guard against a build that changed its protocol.
 const SESSION_VERIFIED: &[(&str, &str)] = &[("claude-code", "2.1."), ("codex", "0.172.")];
@@ -931,5 +931,4 @@ fn parse_command(text: &str, dirs: &[PathBuf]) -> Result<Parsed, Failure> {
 }
 
 #[cfg(test)]
-#[path = "backend_tests.rs"]
 mod tests;

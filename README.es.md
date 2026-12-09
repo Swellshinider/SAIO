@@ -28,7 +28,7 @@ Descarga un paquete precompilado desde [GitHub Releases](https://github.com/Swel
 - **macOS (Apple Silicon)**: abre `SAIO-<version>-aarch64.dmg` y arrastra **SAIO** a Aplicaciones, o extrae el binario de CLI portátil de `saio-<version>-aarch64-apple-darwin.tar.gz`.
 - **Linux (x64)**: instala `saio_<version>_amd64.deb` (`sudo apt install ./saio_<version>_amd64.deb`), o extrae `saio-<version>-x86_64-unknown-linux-gnu.tar.gz`.
 
-Cada versión incluye `SHA256SUMS.txt` y atestaciones de procedencia de compilación SLSA de GitHub (`gh attestation verify <file> -R Swellshinider/SAIO`). Los binarios de lanzamiento no están firmados por ahora, por lo que Windows SmartScreen o macOS Gatekeeper pueden pedir confirmación en el primer inicio.
+Cada versión incluye `SHA256SUMS.txt` y atestaciones de procedencia de compilación SLSA de GitHub (`gh attestation verify <file> -R Swellshinider/SAIO`). Los binarios de lanzamiento no están firmados, por lo que Windows SmartScreen o macOS Gatekeeper pueden pedir confirmación en el primer inicio.
 
 SAIO está en **Alpha**: las versiones siguen SemVer, con versiones preliminares `alpha`, `beta` y `rc` antes de cada versión estable. El actualizador de la app se mantiene en el canal que instalaste: una compilación estable solo ofrece versiones estables, y una compilación preliminar también ofrece versiones preliminares más recientes de la misma etapa o de una más estable. Consulta [docs/releasing.md](docs/releasing.md).
 
@@ -122,7 +122,7 @@ proveedores, y probar un proveedor solo comprueba que su cliente esté instalado
 [ejecutor de workflows](docs/agents/runner.md) y el [modelo de seguridad](docs/security.md) dan los
 detalles, y la [guía de desarrollo](docs/development.md#try-a-run-by-hand) muestra cómo probar una
 ejecución.
-[Decisiones de arquitectura](docs/adr/0014-multi-project-harness.md) · [Interfaz de escritorio en GPUI](docs/adr/0016-gpui-desktop-ui.md)
+[Shell multiproyecto](docs/architecture.md#process-model) · [Interfaz de escritorio en GPUI](docs/architecture.md#stack-and-ui)
 
 ## Desarrollo
 
@@ -142,7 +142,7 @@ Los documentos enlazados a continuación están disponibles en inglés.
 - [Arquitectura](docs/architecture.md)
 - [Seguridad y permisos](docs/security.md)
 - [Desarrollo local](docs/development.md)
-- [Decisiones de arquitectura](docs/adr/README.md)
+- [Cómo escribir la documentación](docs/documentation.md)
 - [Especificaciones para agentes](docs/agents/specification.md)
 - [Ejecutor de workflows](docs/agents/runner.md)
 

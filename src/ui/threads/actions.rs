@@ -1,0 +1,761 @@
+//! Send, reply, queue, guide, and workflow-launch actions for threads.
+
+use super::inputs::{ensure_data, profile_block_reason, resolved_profile};
+use super::*;
+
+/// Dispatches a new thread creation + first turn to the project's `ThreadSupervisor`.
+///
+/// The worker opens the interactive session before persisting the thread row so an
+/// unsupported backend or startup failure never leaves an empty orphan thread behind.
+pub(crate) fn send_new_thread(
+    app: &mut SaioApp,
+    root: &Path,
+    _window: Option<&mut Window>,
+    cx: &mut Context<SaioApp>,
+) -> bool {
+    let Some(index) = app.entry_index(root) else {
+        return false;
+    };
+    if app.projects[index].screens.threads.pending_start {
+        return false;
+    }
+    ensure_data(app, index);
+
+    let prompt = app.projects[index].screens.threads.prompt.trim().to_owned();
+    let guided = app.projects[index].screens.threads.composer_mode == ComposerMode::Guided;
+    if prompt.is_empty() && !guided {
+        app.toasts
+            .push(app.locale.text("error.empty_message"), Tone::Warning);
+        cx.notify();
+        return false;
+    }
+    let guide_flow = if guided {
+        let state = &app.projects[index].screens.threads;
+        let options = state.cached_guided.clone().unwrap_or_default();
+        let picked = options.get(runs::pick(&state.selected_guide, &options));
+        let Some((flow_id, _)) = picked else {
+            app.toasts
+                .push(app.locale.text("threads.guide.no_flows"), Tone::Warning);
+            cx.notify();
+            return false;
+        };
+        Some(flow_id.clone())
+    } else {
+        None
+    };
+
+    let Some(profile) = resolved_profile(&app.projects[index].screens.threads) else {
+        app.toasts
+            .push(app.locale.text("threads.composer.no_agents"), Tone::Danger);
+        cx.notify();
+        return false;
+    };
+    if let Some(reason) = profile_block_reason(
+        &profile,
+        app.projects[index]
+            .screens
+            .threads
+            .cached_providers
+            .as_deref()
+            .unwrap_or(&[]),
+        app.locale,
+    ) {
+        app.toasts.push(reason, Tone::Danger);
+        cx.notify();
+        return false;
+    }
+    if app.projects[index].threads.is_none() {
+        app.toasts
+            .push(app.locale.text("threads.unavailable"), Tone::Danger);
+        cx.notify();
+        return false;
+    }
+
+    let model_override = app.projects[index].screens.threads.model_override.clone();
+    let permission_mode = app.projects[index]
+        .screens
+        .threads
+        .permission_mode
+        .unwrap_or_else(|| PermissionMode::default_for(&profile));
+    let location = app.projects[index].screens.threads.location;
+    let task_id = app.projects[index]
+        .screens
+        .threads
+        .selected_task
+        .clone()
+        .filter(|id| {
+            app.projects[index]
+                .screens
+                .threads
+                .cached_tasks
+                .as_deref()
+                .unwrap_or(&[])
+                .iter()
+                .any(|t| &t.id == id)
+        });
+
+    let attachments = app.projects[index]
+        .screens
+        .threads
+        .prompt_attachments
+        .clone();
+    let skill_overrides = app.projects[index]
+        .screens
+        .threads
+        .draft_skill_overrides
+        .clone();
+    if let Some(supervisor) = &app.projects[index].threads {
+        let input = ThreadCreate {
+            profile_id: profile.id,
+            title: None,
+            model_override,
+            permission_mode: Some(permission_mode),
+            location,
+            task_id,
+            skill_overrides,
+        };
+        supervisor.send(match guide_flow {
+            Some(flow_id) => ThreadCommand::StartGuided {
+                input,
+                flow_id,
+                text: prompt,
+                attachments,
+            },
+            None => ThreadCommand::StartThread {
+                input,
+                text: prompt,
+                attachments,
+            },
+        });
+    }
+
+    app.projects[index]
+        .screens
+        .threads
+        .prompt_attachments
+        .clear();
+    app.projects[index]
+        .screens
+        .threads
+        .file_picker
+        .close(None, false);
+    app.projects[index].screens.threads.pending_start = true;
+    app.projects[index].screens.threads.problem = None;
+    app.schedule_poll_if_needed(cx);
+    cx.notify();
+    true
+}
+
+/// Sends a follow-up message in the currently selected thread.
+pub(crate) fn send_reply(
+    app: &mut SaioApp,
+    root: &Path,
+    window: Option<&mut Window>,
+    cx: &mut Context<SaioApp>,
+) -> bool {
+    let Some(index) = app.entry_index(root) else {
+        return false;
+    };
+    let Some(thread_id) = app.projects[index].screens.threads.selected.clone() else {
+        return false;
+    };
+    let text = app.projects[index]
+        .screens
+        .threads
+        .current_reply_draft()
+        .trim()
+        .to_owned();
+    if text.is_empty() {
+        app.toasts
+            .push(app.locale.text("error.empty_message"), Tone::Warning);
+        cx.notify();
+        return false;
+    }
+    let attachments = app.projects[index]
+        .screens
+        .threads
+        .reply_attachments
+        .remove(&thread_id)
+        .unwrap_or_default();
+    let Some(supervisor) = &app.projects[index].threads else {
+        if !attachments.is_empty() {
+            app.projects[index]
+                .screens
+                .threads
+                .reply_attachments
+                .insert(thread_id, attachments);
+        }
+        app.toasts
+            .push(app.locale.text("threads.unavailable"), Tone::Danger);
+        cx.notify();
+        return false;
+    };
+    supervisor.send(ThreadCommand::SendMessage {
+        thread_id: thread_id.clone(),
+        text,
+        attachments,
+    });
+    app.projects[index]
+        .screens
+        .threads
+        .reply_drafts
+        .remove(&thread_id);
+    app.projects[index]
+        .screens
+        .threads
+        .file_picker
+        .close(Some(thread_id), false);
+    if let (Some(window), Some(input)) = (
+        window,
+        app.projects[index]
+            .screens
+            .threads
+            .reply_input
+            .as_ref()
+            .map(|(e, _)| e.clone()),
+    ) {
+        input.update(cx, |state, cx| state.set_value("", window, cx));
+    }
+    app.projects[index].screens.threads.problem = None;
+    app.schedule_poll_if_needed(cx);
+    cx.notify();
+    true
+}
+
+/// Starts following a guided workflow in the open conversation; the draft is an optional message.
+pub(super) fn start_guide_in_thread(
+    app: &mut SaioApp,
+    root: &Path,
+    flow_id: &str,
+    window: Option<&mut Window>,
+    cx: &mut Context<SaioApp>,
+) {
+    let Some(index) = app.entry_index(root) else {
+        return;
+    };
+    let Some(thread_id) = app.projects[index].screens.threads.selected.clone() else {
+        return;
+    };
+    let text = app.projects[index]
+        .screens
+        .threads
+        .current_reply_draft()
+        .trim()
+        .to_owned();
+    let attachments = app.projects[index]
+        .screens
+        .threads
+        .reply_attachments
+        .remove(&thread_id)
+        .unwrap_or_default();
+    let Some(supervisor) = &app.projects[index].threads else {
+        if !attachments.is_empty() {
+            app.projects[index]
+                .screens
+                .threads
+                .reply_attachments
+                .insert(thread_id, attachments);
+        }
+        app.toasts
+            .push(app.locale.text("threads.unavailable"), Tone::Danger);
+        cx.notify();
+        return;
+    };
+    supervisor.send(ThreadCommand::Guide {
+        thread_id: thread_id.clone(),
+        action: GuideAction::Start {
+            flow_id: flow_id.to_owned(),
+            text,
+            attachments,
+        },
+    });
+    app.projects[index]
+        .screens
+        .threads
+        .reply_drafts
+        .remove(&thread_id);
+    app.projects[index]
+        .screens
+        .threads
+        .file_picker
+        .close(Some(thread_id), false);
+    if let (Some(window), Some(input)) = (
+        window,
+        app.projects[index]
+            .screens
+            .threads
+            .reply_input
+            .as_ref()
+            .map(|(e, _)| e.clone()),
+    ) {
+        input.update(cx, |state, cx| state.set_value("", window, cx));
+    }
+    app.projects[index].screens.threads.problem = None;
+    app.schedule_poll_if_needed(cx);
+    cx.notify();
+}
+
+/// Queues a follow-up message on the currently selected thread.
+pub(crate) fn queue_reply(
+    app: &mut SaioApp,
+    root: &Path,
+    auto_send_if_idle: bool,
+    window: Option<&mut Window>,
+    cx: &mut Context<SaioApp>,
+) -> bool {
+    let Some(index) = app.entry_index(root) else {
+        return false;
+    };
+    let Some(thread_id) = app.projects[index].screens.threads.selected.clone() else {
+        return false;
+    };
+    let text = app.projects[index]
+        .screens
+        .threads
+        .current_reply_draft()
+        .trim()
+        .to_owned();
+    if text.is_empty() {
+        app.toasts
+            .push(app.locale.text("error.empty_message"), Tone::Warning);
+        cx.notify();
+        return false;
+    }
+    let attachments = app.projects[index]
+        .screens
+        .threads
+        .reply_attachments
+        .remove(&thread_id)
+        .unwrap_or_default();
+    let Some(supervisor) = &app.projects[index].threads else {
+        if !attachments.is_empty() {
+            app.projects[index]
+                .screens
+                .threads
+                .reply_attachments
+                .insert(thread_id, attachments);
+        }
+        app.toasts
+            .push(app.locale.text("threads.unavailable"), Tone::Danger);
+        cx.notify();
+        return false;
+    };
+    supervisor.send(ThreadCommand::QueueMessage {
+        thread_id: thread_id.clone(),
+        text,
+        attachments,
+        auto_send_if_idle,
+    });
+    app.projects[index]
+        .screens
+        .threads
+        .reply_drafts
+        .remove(&thread_id);
+    app.projects[index]
+        .screens
+        .threads
+        .file_picker
+        .close(Some(thread_id), false);
+    if let (Some(window), Some(input)) = (
+        window,
+        app.projects[index]
+            .screens
+            .threads
+            .reply_input
+            .as_ref()
+            .map(|(e, _)| e.clone()),
+    ) {
+        input.update(cx, |state, cx| state.set_value("", window, cx));
+    }
+    app.projects[index].screens.threads.problem = None;
+    app.schedule_poll_if_needed(cx);
+    cx.notify();
+    true
+}
+
+pub(super) fn commit_queue_edit(
+    app: &mut SaioApp,
+    root: &Path,
+    window: &mut Window,
+    cx: &mut Context<SaioApp>,
+) {
+    let Some(index) = app.entry_index(root) else {
+        return;
+    };
+    let Some((thread_id, message_id)) = app.projects[index].screens.threads.editing_queue.clone()
+    else {
+        return;
+    };
+    let text = app.projects[index]
+        .screens
+        .threads
+        .queue_edit_draft
+        .trim()
+        .to_owned();
+    if text.is_empty() {
+        app.toasts
+            .push(app.locale.text("error.empty_message"), Tone::Warning);
+        cx.notify();
+        return;
+    }
+    let Some(supervisor) = &app.projects[index].threads else {
+        app.toasts
+            .push(app.locale.text("threads.unavailable"), Tone::Danger);
+        cx.notify();
+        return;
+    };
+    supervisor.send(ThreadCommand::UpdateQueuedMessage {
+        thread_id,
+        message_id,
+        text,
+    });
+    app.projects[index].screens.threads.editing_queue = None;
+    app.projects[index].screens.threads.queue_edit_draft.clear();
+    app.projects[index].screens.threads.queue_edit_input = None;
+    let focus = app.focus_handle();
+    window.focus(&focus, cx);
+    app.schedule_poll_if_needed(cx);
+    cx.notify();
+}
+
+/// Launches a workflow run from the unified New Thread launcher (Workflow mode): atomically
+/// creates a task (or uses the selected task), starts the workflow, and creates a linked thread
+/// embedding a live `RunCard` synced with Runs (falling back to Runs only if the project has no
+/// enabled agent profile at all).
+pub(crate) fn launch_from_composer(
+    app: &mut SaioApp,
+    root: &Path,
+    window: Option<&mut Window>,
+    cx: &mut Context<SaioApp>,
+) -> bool {
+    let Some(index) = app.entry_index(root) else {
+        return false;
+    };
+    ensure_data(app, index);
+
+    let flow_id = {
+        let state = &app.projects[index].screens.threads;
+        let flows: Vec<(String, String)> = state
+            .cached_flows
+            .as_ref()
+            .map(|(list, _)| {
+                list.iter()
+                    .map(|f| (f.id.clone(), f.name.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if flows.is_empty() {
+            app.toasts
+                .push(app.locale.text("runs.start.no_flows"), Tone::Danger);
+            cx.notify();
+            return false;
+        }
+        let picked = runs::pick(&state.selected_flow, &flows);
+        flows[picked].0.clone()
+    };
+
+    if app.projects[index].runner.is_none() {
+        app.toasts
+            .push(app.locale.text("runs.start.unavailable"), Tone::Danger);
+        cx.notify();
+        return false;
+    }
+    if app.projects[index].run_in_progress() {
+        app.toasts
+            .push(app.locale.text("runs.start.busy"), Tone::Danger);
+        cx.notify();
+        return false;
+    }
+
+    let selected_task = app.projects[index].screens.threads.selected_task.clone();
+    let prompt_text = app.projects[index].screens.threads.prompt.clone();
+    let location = app.projects[index].screens.threads.location;
+
+    let (task_source, saved_draft) = match selected_task {
+        Some(id) => (RunTaskSource::Existing(id), None),
+        None => {
+            let Some((title, description)) = parse_prompt(&prompt_text) else {
+                app.toasts.push(
+                    app.locale.text("threads.workflow.empty_prompt"),
+                    Tone::Warning,
+                );
+                cx.notify();
+                return false;
+            };
+            (
+                RunTaskSource::Create(TaskInput {
+                    title,
+                    description,
+                    acceptance_criteria: Vec::new(),
+                    priority: Priority::Medium,
+                    labels: Vec::new(),
+                }),
+                Some((None, prompt_text.clone())),
+            )
+        }
+    };
+
+    let (target, start_outcome) = {
+        let ProjectEntry {
+            mode: Mode::Project(ws),
+            runner,
+            ..
+        } = &app.projects[index]
+        else {
+            return false;
+        };
+        let refusal = match &task_source {
+            RunTaskSource::Existing(id) => runs::check_start(&ws.store, id, &flow_id),
+            RunTaskSource::Create(_) => runs::check_flow_start(&ws.store, &flow_id),
+        };
+        if let Some(reason) = refusal {
+            (None, Err(reason.text(app.locale)))
+        } else if let Some(runner) = runner {
+            let target = runs::preferred_thread_profile(&ws.store, &flow_id).map(|profile_id| {
+                RunThreadTarget::New {
+                    profile_id,
+                    title: None,
+                    location,
+                }
+            });
+            let opens_thread = target.is_some();
+            let res = runner
+                .start_for_thread(task_source, &flow_id, target)
+                .map_err(|err| error_text(app.locale, &err));
+            (Some(opens_thread), res)
+        } else {
+            (
+                None,
+                Err(app.locale.text("runs.start.unavailable").to_owned()),
+            )
+        }
+    };
+
+    match start_outcome {
+        Ok(()) => {
+            app.projects[index].screens.threads.prompt.clear();
+            app.projects[index].screens.threads.selected_task = None;
+            app.projects[index].screens.threads.pending_workflow_draft = saved_draft;
+            app.projects[index].screens.threads.problem = None;
+            app.projects[index].screens.threads.refresh();
+            app.projects[index].screens.tasks.refresh();
+            if let (Some(window), Some(input)) = (
+                window,
+                app.projects[index]
+                    .screens
+                    .threads
+                    .prompt_input
+                    .as_ref()
+                    .map(|(e, _)| e.clone()),
+            ) {
+                input.update(cx, |state, cx| state.set_value("", window, cx));
+            }
+            app.refresh_project_summary(root);
+            if target == Some(true) {
+                app.open_threads_following_run(root);
+            } else {
+                app.open_runs_following(root);
+            }
+            app.schedule_poll_if_needed(cx);
+            cx.notify();
+            true
+        }
+        Err(message) => {
+            app.projects[index].screens.threads.refresh();
+            app.projects[index].screens.tasks.refresh();
+            app.refresh_project_summary(root);
+            app.toasts.push(message, Tone::Danger);
+            cx.notify();
+            false
+        }
+    }
+}
+
+/// Launches a workflow run from inside an open thread's bottom composer: reuses the thread's
+/// linked task (or atomically creates one from the reply draft / thread title) and embeds a live
+/// `RunCard` directly into that thread's stream.
+pub(crate) fn launch_workflow_in_thread(
+    app: &mut SaioApp,
+    root: &Path,
+    thread_id: &str,
+    flow_id: &str,
+    window: Option<&mut Window>,
+    cx: &mut Context<SaioApp>,
+) -> bool {
+    let Some(index) = app.entry_index(root) else {
+        return false;
+    };
+    ensure_data(app, index);
+
+    if app.projects[index].runner.is_none() {
+        app.toasts
+            .push(app.locale.text("runs.start.unavailable"), Tone::Danger);
+        cx.notify();
+        return false;
+    }
+    if app.projects[index].run_in_progress() {
+        app.toasts
+            .push(app.locale.text("runs.start.busy"), Tone::Danger);
+        cx.notify();
+        return false;
+    }
+
+    let draft = app.projects[index]
+        .screens
+        .threads
+        .reply_drafts
+        .get(thread_id)
+        .cloned()
+        .unwrap_or_default();
+
+    let (task_source, used_draft, refusal) = {
+        let Mode::Project(ws) = &app.projects[index].mode else {
+            return false;
+        };
+        let thread = match ws.store.thread(thread_id) {
+            Ok(th) => th,
+            Err(err) => {
+                app.toasts.push(error_text(app.locale, &err), Tone::Danger);
+                cx.notify();
+                return false;
+            }
+        };
+        if thread.archived {
+            app.toasts
+                .push(app.locale.text("error.thread_archived"), Tone::Danger);
+            cx.notify();
+            return false;
+        }
+        if thread.status.is_active() {
+            app.toasts
+                .push(app.locale.text("error.thread_active"), Tone::Warning);
+            cx.notify();
+            return false;
+        }
+        let linked = thread.task_id.as_deref().and_then(|tid| {
+            ws.store
+                .find::<Task>(crate::store::TASK, tid)
+                .ok()
+                .flatten()
+        });
+        match linked {
+            Some(task) => {
+                let refusal = runs::check_start(&ws.store, &task.id, flow_id);
+                (RunTaskSource::Existing(task.id), false, refusal)
+            }
+            None => {
+                let parsed = parse_prompt(&draft).or_else(|| {
+                    let title = thread.title.trim();
+                    (!title.is_empty()).then(|| (title.to_owned(), String::new()))
+                });
+                let Some((title, description)) = parsed else {
+                    app.toasts.push(
+                        app.locale.text("threads.workflow.empty_prompt"),
+                        Tone::Warning,
+                    );
+                    cx.notify();
+                    return false;
+                };
+                let used_draft = parse_prompt(&draft).is_some();
+                let refusal = runs::check_flow_start(&ws.store, flow_id);
+                (
+                    RunTaskSource::Create(TaskInput {
+                        title,
+                        description,
+                        acceptance_criteria: Vec::new(),
+                        priority: Priority::Medium,
+                        labels: Vec::new(),
+                    }),
+                    used_draft,
+                    refusal,
+                )
+            }
+        }
+    };
+
+    if let Some(reason) = refusal {
+        app.toasts.push(reason.text(app.locale), Tone::Danger);
+        app.projects[index].screens.threads.refresh();
+        cx.notify();
+        return false;
+    }
+
+    let started = match &app.projects[index].runner {
+        Some(runner) => runner
+            .start_for_thread(
+                task_source,
+                flow_id,
+                Some(RunThreadTarget::Existing {
+                    thread_id: thread_id.to_owned(),
+                }),
+            )
+            .map_err(|err| error_text(app.locale, &err)),
+        None => Err(app.locale.text("runs.start.unavailable").to_owned()),
+    };
+
+    match started {
+        Ok(()) => {
+            if used_draft {
+                app.projects[index]
+                    .screens
+                    .threads
+                    .reply_drafts
+                    .remove(thread_id);
+                app.projects[index].screens.threads.pending_workflow_draft =
+                    Some((Some(thread_id.to_owned()), draft));
+                if let (Some(window), Some(input)) = (
+                    window,
+                    app.projects[index]
+                        .screens
+                        .threads
+                        .reply_input
+                        .as_ref()
+                        .map(|(e, _)| e.clone()),
+                ) {
+                    input.update(cx, |state, cx| state.set_value("", window, cx));
+                }
+            } else {
+                app.projects[index].screens.threads.pending_workflow_draft = None;
+            }
+            app.projects[index].screens.threads.problem = None;
+            app.schedule_poll_if_needed(cx);
+            cx.notify();
+            true
+        }
+        Err(message) => {
+            app.toasts.push(message, Tone::Danger);
+            cx.notify();
+            false
+        }
+    }
+}
+
+pub(super) fn commit_title_edit(app: &mut SaioApp, root: &Path, cx: &mut Context<SaioApp>) {
+    let Some(index) = app.entry_index(root) else {
+        return;
+    };
+    let Some(thread_id) = app.projects[index].screens.threads.selected.clone() else {
+        return;
+    };
+    let draft = app.projects[index].screens.threads.title_draft.clone();
+    if draft.trim().is_empty() {
+        app.toasts
+            .push(app.locale.text("error.title_required"), Tone::Warning);
+        cx.notify();
+        return;
+    }
+    let Some(supervisor) = &app.projects[index].threads else {
+        app.toasts
+            .push(app.locale.text("threads.unavailable"), Tone::Danger);
+        cx.notify();
+        return;
+    };
+    supervisor.send(ThreadCommand::Rename {
+        thread_id,
+        title: draft,
+    });
+    app.projects[index].screens.threads.editing_title = false;
+    app.projects[index].screens.threads.title_input = None;
+    app.schedule_poll_if_needed(cx);
+    cx.notify();
+}

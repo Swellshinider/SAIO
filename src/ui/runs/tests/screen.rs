@@ -1,0 +1,230 @@
+//! Rendering, selection, refresh and the start form.
+
+use super::*;
+
+#[gpui_kit::test]
+fn every_status_renders_in_every_language_and_both_themes(cx: &mut TestAppContext) {
+    init_gpui(cx);
+    let s = seed("runs-render");
+    let fake = Scripted::shared();
+    let root = s.dir.0.clone();
+    let (window, visual_cx) = cx.add_window_view(|window, cx| {
+        let app = cx.new(|cx| {
+            SaioApp::new_for_test(
+                root.clone(),
+                Some(s.ws),
+                Locale::English,
+                Registry::default(),
+                fake_factory(&fake),
+                crate::run::fake::ready_app_db_at(&root),
+                cx,
+            )
+        });
+        gpui_kit::component::Root::new(app, window, cx)
+    });
+    let app = window.read_with(visual_cx, |root, _| {
+        root.view().clone().downcast::<SaioApp>().unwrap()
+    });
+
+    for pref in [ThemePreference::Light, ThemePreference::Dark] {
+        for locale in Locale::ALL {
+            for i in 0..RUN_STATUSES.len() {
+                for tab in Tab::ALL {
+                    visual_cx.update(|window, cx| {
+                        app.update(cx, |app, cx| {
+                            app.set_theme(pref, Some(window), cx);
+                            app.locale = locale;
+                            app.projects[0].tab = AppTab::Runs;
+                            let r = &mut app.projects[0].screens.runs;
+                            r.selected = Some(format!("run-seed{i}"));
+                            r.stale = true;
+                            r.node = None;
+                            r.confirm_cancel = i % 2 == 0;
+                            r.problem = Some("error.run_active".into());
+                            r.start_open = i % 3 == 0;
+                            r.tab = tab;
+                            cx.notify();
+                        });
+                    });
+                    visual_cx.run_until_parked();
+                }
+            }
+        }
+    }
+    app.read_with(visual_cx, |app, _| {
+        assert!(app.toasts.is_empty(), "nothing failed while drawing");
+    });
+}
+
+#[gpui_kit::test]
+fn an_empty_project_shows_the_empty_state(cx: &mut TestAppContext) {
+    init_gpui(cx);
+    let dir = crate::project::tests::Scratch::new("runs-empty");
+    let ws = crate::project::create(&dir.0, crate::project::tests::plain("Demo")).unwrap();
+    let fake = Scripted::shared();
+    let root = dir.0.clone();
+    let (window, visual_cx) = cx.add_window_view(|window, cx| {
+        let app = cx.new(|cx| {
+            SaioApp::new_for_test(
+                root.clone(),
+                Some(ws),
+                Locale::English,
+                Registry::default(),
+                fake_factory(&fake),
+                crate::run::fake::ready_app_db_at(&root),
+                cx,
+            )
+        });
+        gpui_kit::component::Root::new(app, window, cx)
+    });
+    let app = window.read_with(visual_cx, |root, _| {
+        root.view().clone().downcast::<SaioApp>().unwrap()
+    });
+    for locale in Locale::ALL {
+        visual_cx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                app.locale = locale;
+                app.projects[0].tab = AppTab::Runs;
+                app.projects[0].screens.runs.stale = true;
+                cx.notify();
+            });
+        });
+        visual_cx.run_until_parked();
+    }
+    app.read_with(visual_cx, |app, _| {
+        let data = app.projects[0].screens.runs.data.as_ref().unwrap();
+        assert!(data.runs.is_empty() && data.shown.is_none() && data.flows.is_empty());
+        assert!(app.toasts.is_empty());
+    });
+}
+
+#[test]
+fn the_newest_run_opens_first_and_a_pick_is_remembered() {
+    let s = seed("runs-pick");
+    let mut state = State::default();
+    let mut toasts = Toasts::default();
+    let mut cx = ctx_of(&s, &mut toasts);
+    step(&mut state, &mut cx);
+    let data = state.data.as_ref().unwrap();
+    assert_eq!(data.runs.len(), RUN_STATUSES.len());
+    assert_eq!(data.runs[0].id, "run-seed6");
+    assert_eq!(data.shown_id(), Some("run-seed6"));
+    assert_eq!(data.events.len(), EVENT_KINDS.len());
+
+    apply(&mut state, &mut cx, Act::Select("run-seed2".into()));
+    step(&mut state, &mut cx);
+    let data = state.data.as_ref().unwrap();
+    assert_eq!(data.shown_id(), Some("run-seed2"));
+    assert_eq!(data.approvals.len(), APPROVAL_ACTIONS.len());
+    apply(&mut state, &mut cx, Act::Select("run-gone".into()));
+    step(&mut state, &mut cx);
+    assert_eq!(state.data.as_ref().unwrap().shown_id(), Some("run-seed6"));
+}
+
+#[test]
+fn a_change_is_read_at_once_and_the_run_it_started_opens() {
+    let s = seed("runs-changed");
+    let mut state = State::default();
+    let mut toasts = Toasts::default();
+    let mut cx = ctx_of(&s, &mut toasts);
+    for id in ["run-seed0", "run-seed1", "run-seed2"] {
+        let mut run = cx.ws.store.run(id).unwrap();
+        run.status = RunStatus::Succeeded;
+        cx.ws.store.save_run(&run).unwrap();
+    }
+    step(&mut state, &mut cx);
+    let before = state.data.as_ref().unwrap().runs.len();
+
+    let mut run = cx.ws.store.run("run-seed0").unwrap();
+    run.id = "run-new".into();
+    cx.ws.store.save_run(&run).unwrap();
+    step(&mut state, &mut cx);
+    assert_eq!(state.data.as_ref().unwrap().runs.len(), before);
+
+    state.follow_next();
+    state.changed("run-new");
+    step(&mut state, &mut cx);
+    let data = state.data.as_ref().unwrap();
+    assert_eq!(data.runs.len(), before + 1);
+    assert_eq!(data.shown_id(), Some("run-new"));
+    state.changed("run-seed1");
+    assert_eq!(state.selected.as_deref(), Some("run-new"));
+}
+
+#[test]
+fn the_screen_without_a_runner_reports_instead_of_acting() {
+    let s = seed("runs-no-runner");
+    let mut state = State::default();
+    let mut toasts = Toasts::default();
+    {
+        let mut cx = ctx_of(&s, &mut toasts);
+        step(&mut state, &mut cx);
+        apply(
+            &mut state,
+            &mut cx,
+            Act::Send(Command::Cancel("run-seed1".into())),
+        );
+        apply(&mut state, &mut cx, Act::Start);
+        assert!(state.has_problem("invalid_state"));
+        apply(&mut state, &mut cx, Act::Dismiss);
+        assert_eq!(state.problem, None);
+        apply(&mut state, &mut cx, Act::AskCancel);
+        assert!(state.confirm_cancel);
+        apply(&mut state, &mut cx, Act::KeepRun);
+        assert!(!state.confirm_cancel);
+    }
+    assert!(!toasts.is_empty());
+}
+
+#[test]
+fn the_log_of_a_step_is_read_from_the_run_folder() {
+    let s = seed("runs-log");
+    let dir = s.dir.0.join(".saio").join("runs").join("run-seed1");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a-0-0.jsonl"), "{\"n\":1}\n{\"n\":2}\n{\"n\":").unwrap();
+    std::fs::write(dir.join("a-1-0.jsonl"), "second\n").unwrap();
+    let mut state = State {
+        selected: Some("run-seed1".into()),
+        node: Some("a".into()),
+        ..State::default()
+    };
+    let data = load(&s.ws.store, &s.dir.0, &state).unwrap();
+    assert_eq!(data.node.as_deref(), Some("a"));
+    assert_eq!(data.log.files.len(), 2);
+    assert_eq!(data.log.tail.as_ref().unwrap().lines, ["second"]);
+    state.log_file = Some(LogFile {
+        round: 0,
+        instance: 0,
+    });
+    let data = load(&s.ws.store, &s.dir.0, &state).unwrap();
+    assert_eq!(data.log.tail.unwrap().lines, ["{\"n\":1}", "{\"n\":2}"]);
+
+    state.node = Some("join".into());
+    let data = load(&s.ws.store, &s.dir.0, &state).unwrap();
+    assert!(data.log.files.is_empty() && data.log.tail.is_none());
+    state.node = Some("elsewhere".into());
+    let data = load(&s.ws.store, &s.dir.0, &state).unwrap();
+    assert_ne!(data.node.as_deref(), Some("elsewhere"));
+}
+
+#[test]
+fn the_start_form_picks_the_first_task_and_workflow() {
+    let fake = Scripted::shared();
+    let s = seeded("runs-form", one_agent);
+    let runner =
+        crate::run::Runner::spawn(&crate::project::db_path(&s.dir.0), &s.app_db, fake).unwrap();
+    let mut toasts = Toasts::default();
+    let mut state = State::default();
+    let mut cx = Ctx {
+        ws: &s.ws,
+        locale: Locale::English,
+        toasts: &mut toasts,
+        root: &s.dir.0,
+        runner: Some(&runner),
+    };
+    step(&mut state, &mut cx);
+    assert_eq!(state.data.as_ref().unwrap().flows.len(), 1);
+    assert_eq!(state.task.as_deref(), Some(s.task.as_str()));
+    assert_eq!(state.flow.as_deref(), Some(s.flow.as_str()));
+    assert_eq!(pick(&Some("b".into()), &[("a".into(), "A".into())]), 0);
+}

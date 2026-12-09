@@ -22,14 +22,14 @@ real and local.
   waiting for attention, and — when a newer GitHub Release is available, downloading, or ready —
   a compact VS Code-style **Update** pill button whose hover card displays the SAIO emblem,
   current and latest version/SHA, release date, **Release Notes** button, and download/restart
-  action ([ADR-0021](../adr/0021-packaging-distribution-and-auto-update.md)). Theme and language are no longer in the title bar: they are under
-  Appearance in [App Settings](#app-settings). The window title follows the selected open
+  action ([auto-updates](../security.md#auto-updates-and-packaged-releases)). Theme and
+  language are under Appearance in [App Settings](#app-settings). The window title follows the selected open
   project.
 - Use **Add project** (in the sidebar footer, welcome screen, or Command Palette) to open a folder
   through the native OS folder dialog without blocking the UI thread; opening, retrying, and
   creating projects run in the background with a non-blocking progress indicator, and recent
   project existence checks are cached off the UI thread.
-  The sidebar is chat-first ([ADR-0020](../adr/0020-sidebar-recents-and-local-search.md)). It
+  The sidebar is chat-first ([shell and navigation](../architecture.md#shell-and-navigation)). It
   opens with a compact `SAIO` header holding **Filter** and **Search** triggers (`Ctrl+Shift+F` /
   `Cmd+Shift+F`), followed by global **New conversation**, **Add project** and **Inbox** navigation,
   an expandable **Projects** list (only the selected project starts expanded while other projects
@@ -70,14 +70,14 @@ Unselected settings start with defaults. A project that does not copy agents als
 with three default agents (Planner, Builder, Reviewer, all on Claude Code) and two workflows,
 "Plan, build, review" and "Guided: plan, approve, build, review", that use them, described in the
 [runner](runner.md#default-workflow). They are ordinary records that can be edited or disabled,
-and they exist only in projects created after this was added. An invalid combination or a
+and they are made only when a project is created, never added to an existing one. An invalid combination or a
 missing source shows an error and creates nothing. Tasks and credentials are never copied. The copy has its own ID and folder and changes independently of its source.
 
 ## Workspace
 
 - **Skills.** A dedicated global workspace (`GlobalView::Skills`, linked from the sidebar, icon
   rail and Command Palette) managing app-wide reusable instructions (`<config_dir>/saio.db`,
-  [ADR-0023](../adr/0023-global-agent-skills.md)). Features a visual **Token footprint** dashboard
+  see [agent skills](../architecture.md#agent-skills)). Features a visual **Token footprint** dashboard
   with a proportional stacked bar, configurable soft token budget, per-role/agent impact simulator,
   search/filter/sort controls, per-card token weight meters, a split editor with real-time token
   metering and safe Markdown preview, optional starter templates, and portable `SKILL.md`
@@ -108,7 +108,7 @@ missing source shows an error and creates nothing. Tasks and credentials are nev
   (sanitized, redacted Markdown copied to the clipboard), centered 780px sanitized stream
   (operator messages, streaming agent messages and collapsible reasoning formatted with SAIO's safe
   Markdown subset — headings, lists, tables, inline code and fenced code blocks with Copy, and no
-  HTML, images or clickable links per [ADR-0019](../adr/0019-safe-markdown-rendering.md) — plus
+  HTML, images or clickable links, see [safe Markdown](../security.md#safe-markdown) — plus
   plain-text tool calls, file diffs,
   one-time inline approvals with policy denial reasons, live embedded workflow run cards synced
   with Runs for status, approvals, agent questions, cancel and resume, errors, turn usage and budget-limit
@@ -125,8 +125,9 @@ missing source shows an error and creates nothing. Tasks and credentials are nev
   budget meters.
   A `Worktree` thread works in its own Git worktree, `.saio/worktrees/<thread>/<thread>` on branch
   `saio/<thread>/<thread>`, made from the project's last commit when the thread starts (or on the
-  next message of an older thread). The thread also records the project's checked-out branch as
-  `base_branch` when the worktree is first made; older threads and a detached HEAD may have none.
+  next message of a thread that has none). The thread also records the project's checked-out
+  branch as `base_branch` when the worktree is first made; a detached HEAD, or a thread stored
+  without the field, has none, and Merge then refuses with `base_branch_unknown`.
   The Inspector shows its branch, base commit and folder, and the composer says that uncommitted
   changes in the project are not included.
   - **Changes.** The Inspector's Changes tab lists changed files, including untracked files, with
@@ -154,43 +155,26 @@ missing source shows an error and creates nothing. Tasks and credentials are nev
   worktree from its preserved branch and checkpoint on the next message. An agent that changes its worktree's branch or `.git` file makes
   every later message and the archive fail with `worktree_failed`; the operator saves what they
   need from the folder, deletes it and tries again, and the branch is kept. Threads run on the
-  native `claude` and `codex` clients. A client build that has not been verified is refused with
-  `session_unverified`, and the thread then makes no worktree.
-  - **Guided conversations.** A conversation can follow a workflow whose nodes are only Agent and
-    HumanApproval nodes in one linear chain: the first node is an Agent, not a gate, and there is
-    no rework edge. Start one with the **Guided** chip of the New conversation composer (a
-    workflow picker and an optional first message), or with **Follow workflow** in the reply dock
-    of an open conversation, which uses the drafted reply as an optional first message. The
-    dock menu is disabled during a turn or when no workflow qualifies, and hidden while a guide is
-    running, waiting or paused. Any other workflow is refused with `flow_not_guided`, and a
-    second guide on a conversation with an active one is refused with `guide_active`
-    (`guide_state` is the refusal for an action the guide's state does not allow). A guide is
-    stored on the conversation (`Thread.guide`) as a snapshot of its stages with the current
-    stage and a status (Running, Waiting, Paused, Done or Cancelled), and the thread supervisor
-    runs it, not the runner. The same chat agent runs each stage as a turn in its native
-    session. The stage text is the node's `brief`, or, when the brief is empty, the node
-    profile's role and instructions, sent as text only after the optional first message, under a
-    "Stage i/n: Title" header. The conversation's own profile, permission mode and budget stay in
-    charge, and only the operator's own text is stored as a message. Each stage and gate appears
-    inline as a stage card ("Stage i/n · Title", a status chip, and any optional gate brief note),
-    and the conversation Inspector lists all stages with their progress. After a clean turn the next
-    stage is sent. A gate waits for **Approve** on its card, and the operator can keep chatting
-    meanwhile; if the next stage cannot be sent, the guide stays waiting. Stop, interrupt, a
-    budget limit or a failure pauses a running guide, and so does reopening the project. The
-    paused card offers **Continue** and **Cancel**. **Cancel** is refused (`guide_state`, and
-    disabled on the card) while a turn is active, and returns the conversation to a normal chat.
-    If queued messages exist after a clean stage, the guide advances and pauses so the queue
-    runs, unless that was the last stage, which ends the guide as Done. After Done or Cancelled
-    a conversation can start another guide. Guided mode creates no task, run, per-stage worktree
-    or per-stage branch: it works in the conversation's own location (Worktree or Local).
-  - **Run results in chat.** When a conversation hosts a multi-agent run card, the next chat turn
-    carries a bounded, redacted block of that run's results (flow and status, the failure cause,
-    the plan summary and up to 10 items, the worker summaries and up to 20 changed paths, the
-    review verdict and up to 10 findings, and other reports as one short line). It covers runs
-    that finished since the last turn began, or all finished runs when the session is newly
-    opened, newest first, at most 3 runs, 3,000 characters per run and 6,000 in all. It is
-    wrapped as untrusted data and put before the operator's message, which is stored without it.
-    Each run still going adds one status line. The run itself works as before.
+  native `claude` and `codex` clients. A client build that is not among the
+  [verified clients](../security.md#verified-clients) is refused with `session_unverified`, and
+  the thread then makes no worktree.
+  - **Guided conversations.** A conversation can follow a linear workflow of Agent and
+    HumanApproval stages, under the rules in [guided conversations](runner.md#guided-conversations).
+    Start one with the **Guided** chip of the New conversation composer (a workflow picker with
+    a one-line stage preview and an optional first message), or with **Follow workflow** in the
+    reply dock of an open conversation, which uses the drafted reply as an optional first
+    message. The dock menu is disabled during a turn or when no workflow qualifies, and hidden
+    while a guide is running, waiting or paused. Each stage and gate appears inline as a stage
+    card ("Stage i/n · Title", a status chip, and any optional gate brief note), and the
+    conversation Inspector lists all stages with their progress. A gate card offers **Approve**,
+    and the operator can keep chatting meanwhile. A paused card offers **Continue** and
+    **Cancel**; **Cancel** is disabled on the card while a turn is active. Guided mode creates
+    no task, run, per-stage worktree or per-stage branch: it works in the conversation's own
+    location (Worktree or Local).
+  - **Run results in chat.** When a conversation hosts a multi-agent run card, the next chat
+    turn carries a bounded, redacted block of that run's results, wrapped as untrusted data and
+    put before the operator's message, which is stored without it
+    ([run results in chat](../security.md#run-results-in-chat)).
 - **Tasks.** A board with Open, In progress, Blocked and Done. Create and edit tasks in a
   slide-in detail/edit drawer with a title, description, acceptance criteria, priority and
   labels. Drag a card to another column with native GPUI drag-and-drop, or open the drawer and
@@ -236,7 +220,7 @@ missing source shows an error and creates nothing. Tasks and credentials are nev
   position on the canvas does not matter to a run, but the order does, since the earlier of
   several ready steps starts first when the agent limit is reached. Issues update as the operator
   edits. Errors block saving, warnings do not. The card positions are saved with the
-  workflow without a new version, and a workflow saved before they existed is laid out
+  workflow without a new version, and a workflow without saved positions is laid out
   automatically. Copy as Mermaid puts the flow on the clipboard as a flowchart.
 - **Limits and tools.** The budget and the tool policy (network mode, allowed hosts,
   denied paths and commands, escalation) and the project's custom tools. A tool has a name,
@@ -253,11 +237,11 @@ A global screen, opened from **Settings** in the sidebar footer and from the com
 does not depend on the selected project.
 
 - **Appearance.** The theme (`System` / `Light` / `Dark`) and the language (`English`,
-  `Português (Brasil)`, `Español`), both persisted per user. They moved here from the title bar.
+  `Português (Brasil)`, `Español`), both persisted per user.
 - **Updates.** Shows the current SAIO version and short commit SHA with a live status badge,
   per-user checkboxes for **Check for updates on startup** (enabled by default) and **Show release
   notes after an update** (enabled by default), manual **Check for updates**, **Release Notes**,
-  and download/restart actions ([ADR-0021](../adr/0021-packaging-distribution-and-auto-update.md)).
+  and download/restart actions ([auto-updates](../security.md#auto-updates-and-packaged-releases)).
   Opening **Release Notes** (from App Settings, the Update hover card, the Command Palette, or
   automatically once after an upgrade) renders the sanitized release body in SAIO's safe Markdown
   renderer alongside the post-update display checkbox and update actions. Restarting to apply a
@@ -267,8 +251,8 @@ does not depend on the selected project.
   check result and version are stored in the app database `<config_dir>/saio.db` (the same
   `Store` type as a project database, opened by `project::app_db_path()`). Switching a
   native client on runs the Test, which checks that the client answers `--version`. API
-  providers are never contacted and stay "not checked". Provider records in an older project
-  database are ignored, so each provider is enabled again once. The recovery profiles
+  providers are never contacted and stay "not checked". Provider records in a project
+  database are ignored. The recovery profiles
   (per user, see [Recovery](runner.md#recovery)) are set up here too. A project that holds the
   recovery home, or sits inside it, is only detected when a run starts, and it then gets no
   recovery profile. SAIO never reads or stores provider credentials.
@@ -293,41 +277,10 @@ does not depend on the selected project.
   closed window comes back as interrupted and can be resumed or cancelled.
 - Every visible string exists in all three catalogs, and the tests check key and
   placeholder parity.
-- The thread Inspector shows changes and diffs with the correct comparison base and enforces
-  the Worktree actions and Local read-only boundary in [Harness acceptance](#harness-acceptance).
 - Closing a project or window asks first while a thread commit, merge, discard, Git request or
   approved Git job is admitted, as it does for a conversation turn. Paused queued messages on an
   idle thread are persisted in SQLite and do not trigger close confirmation or auto-dispatch on
   reopen.
-
-## Not in this slice
-
-Artifacts, external task sources, and provider sign-in and quota checks.
-
-## Delivered harness
-
-Phase 1 delivered the multi-project Threads & Chat workspace, sidebar recent threads with status
-badges, close confirmation for active turns, multi-turn stream items, inline one-time approvals,
-budget progress bars and limit extension, and the `InteractiveSession` backend trait.
-Phase 3 delivered dedicated thread worktrees with cleanup on archive, the Inspector's Changes
-tab and Worktree Git actions described under [Threads & Chat](#workspace).
-Phase 2 delivered the native client adapters: verified Claude Code and Codex sessions open
-behind `Backend::open_session` (`src/run/session_claude.rs`, `src/run/session_codex.rs`), so
-threads, the Changes tab and the Git actions run on the real clients. See
-[ADR-0015](../adr/0015-interactive-sessions.md#verified-client-protocols) for the verified
-builds and the known gaps.
-Phase 4 delivered tasks and inline runs: **Start conversation** from an existing task pre-fills the
-Chat composer with editable title, description and acceptance criteria while keeping `task_id`
-linked; launching a workflow from an open thread composer, the Workflow launcher, or the task
-drawer atomically attaches a live `RunCard` (`src/ui/run_card.rs`) synced with Runs for status,
-approvals (with plan/report previews), agent questions, cancel and resume.
-The chat-first update then moved Tasks and Runs out of the sidebar tree and added the global
-[App Settings](#app-settings) with app-wide providers
-([ADR-0017](../adr/0017-app-wide-providers.md)), guided conversations and run results in chat
-context ([ADR-0018](../adr/0018-chat-first-guided-workflows.md)).
-
-### Harness acceptance
-
 - Two projects can run turns concurrently in one window. A second window shows the
   existing holder's project as locked. Restart restores projects and thread history and
   marks an active turn as interrupted.
@@ -347,9 +300,9 @@ context ([ADR-0018](../adr/0018-chat-first-guided-workflows.md)).
   forced, and neither job blocks the supervisor or UI thread.
 - The same run appears in the thread and in Runs. Approvals and answers in either view
   update that run and appear in both views.
-- Enabling a provider once in App Settings makes it available in every project, and an old
-  per-project provider record changes nothing. Copy-from has no Providers section. Theme and
-  language are set in App Settings and are not in the title bar.
+- Enabling a provider once in App Settings makes it available in every project, and a provider
+  record in a project database changes nothing. Copy-from has no Providers section. Theme and
+  language are set in App Settings.
 - The sidebar lists conversations per project. Tasks and Runs open from the project's `⋯` menu
   and the command palette.
 - A conversation follows only a linear Agent and HumanApproval workflow that starts with an
@@ -358,8 +311,13 @@ context ([ADR-0018](../adr/0018-chat-first-guided-workflows.md)).
   restart pauses a running guide until Continue or Cancel. Cancel is refused while a turn is
   active, a last stage that ends cleanly with queued messages ends the guide as Done, and a
   new guide can start after Done or Cancelled. No task, run, worktree or branch is made per stage.
-- The turn after a hosted run carries its bounded, redacted results as untrusted data, within the
-  caps above, only for runs finished since the last turn (or the newest ones in a new session),
-  and each run in progress adds one status line. The stored message stays the operator's own.
+- The turn after a hosted run carries its bounded, redacted results as untrusted data, within
+  the [limits](../security.md#run-results-in-chat), only for runs finished since the last turn
+  (or the newest ones in a new session), and each run in progress adds one status line. The
+  stored message stays the operator's own.
 - Automated checks use fake clients, never real `claude`, `codex`, `gh` or the network. All
   labels, states and errors are present in English, Brazilian Portuguese and Spanish.
+
+## Out of scope
+
+Artifacts, external task sources, and provider sign-in and quota checks.

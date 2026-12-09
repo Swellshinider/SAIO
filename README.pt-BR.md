@@ -28,7 +28,7 @@ Baixe um pacote pré-compilado em [GitHub Releases](https://github.com/Swellshin
 - **macOS (Apple Silicon)**: abra `SAIO-<version>-aarch64.dmg` e arraste **SAIO** para Aplicativos, ou extraia o binário de CLI portátil de `saio-<version>-aarch64-apple-darwin.tar.gz`.
 - **Linux (x64)**: instale `saio_<version>_amd64.deb` (`sudo apt install ./saio_<version>_amd64.deb`), ou extraia `saio-<version>-x86_64-unknown-linux-gnu.tar.gz`.
 
-Cada versão inclui `SHA256SUMS.txt` e atestados de proveniência de build SLSA do GitHub (`gh attestation verify <file> -R Swellshinider/SAIO`). Os binários de lançamento atualmente não são assinados, portanto o Windows SmartScreen ou o macOS Gatekeeper podem pedir confirmação na primeira execução.
+Cada versão inclui `SHA256SUMS.txt` e atestados de proveniência de build SLSA do GitHub (`gh attestation verify <file> -R Swellshinider/SAIO`). Os binários de lançamento não são assinados, portanto o Windows SmartScreen ou o macOS Gatekeeper podem pedir confirmação na primeira execução.
 
 O SAIO está em **Alpha**: as versões seguem o SemVer, com pré-lançamentos `alpha`, `beta` e `rc` antes de cada versão estável. O atualizador do app permanece no canal que você instalou: um build estável só oferece versões estáveis, e um build de pré-lançamento também oferece pré-lançamentos mais novos do mesmo estágio ou de um estágio mais estável. Consulte [docs/releasing.md](docs/releasing.md).
 
@@ -119,7 +119,7 @@ a provedores, e testar um provedor apenas verifica se o cliente dele está insta
 [executor de workflows](docs/agents/runner.md) e o [modelo de segurança](docs/security.md) trazem
 os detalhes, e o [guia de desenvolvimento](docs/development.md#try-a-run-by-hand) mostra como
 experimentar uma execução.
-[Decisões de arquitetura](docs/adr/0014-multi-project-harness.md) · [Interface desktop em GPUI](docs/adr/0016-gpui-desktop-ui.md)
+[Shell multiprojeto](docs/architecture.md#process-model) · [Interface desktop em GPUI](docs/architecture.md#stack-and-ui)
 
 ## Desenvolvimento
 
@@ -139,7 +139,7 @@ Os documentos listados abaixo estão em inglês.
 - [Arquitetura](docs/architecture.md)
 - [Segurança e permissões](docs/security.md)
 - [Desenvolvimento local](docs/development.md)
-- [Decisões de arquitetura](docs/adr/README.md)
+- [Como escrever a documentação](docs/documentation.md)
 - [Especificações para agentes](docs/agents/specification.md)
 - [Executor de workflows](docs/agents/runner.md)
 

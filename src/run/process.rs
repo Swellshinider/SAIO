@@ -280,7 +280,7 @@ pub struct LivePipes {
     pub stderr: std::process::ChildStderr,
 }
 
-/// Starts a long-lived program (an interactive client session, ADR-0015).
+/// Starts a long-lived program (an interactive client session).
 pub fn spawn_live(
     program: &Path,
     args: &[OsString],

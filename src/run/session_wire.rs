@@ -1,6 +1,6 @@
 //! The pipe the interactive client adapters (`session_claude`, `session_codex`) speak over:
 //! one JSON value per line each way, on a client process that keeps running between turns
-//! (ADR-0015). Input is written on its own thread, so a client that stops reading never
+//!. Input is written on its own thread, so a client that stops reading never
 //! blocks the supervisor. Output is read on another; errors are drained on a third and only
 //! their tail is kept, for the message when the client ends.
 

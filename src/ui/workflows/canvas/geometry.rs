@@ -1,0 +1,248 @@
+//! Scene geometry and the canvas camera and interaction state.
+
+use super::*;
+
+/// Pure 2D point in logical scene coordinates.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Pt {
+    pub x: f32,
+    pub y: f32,
+}
+
+impl Pt {
+    pub const ZERO: Self = Self { x: 0.0, y: 0.0 };
+
+    pub const fn new(x: f32, y: f32) -> Self {
+        Self { x, y }
+    }
+
+    pub fn add(self, other: Self) -> Self {
+        Self::new(self.x + other.x, self.y + other.y)
+    }
+
+    pub fn sub(self, other: Self) -> Self {
+        Self::new(self.x - other.x, self.y - other.y)
+    }
+
+    pub fn scale(self, k: f32) -> Self {
+        Self::new(self.x * k, self.y * k)
+    }
+
+    pub fn length_sq(self) -> f32 {
+        self.x * self.x + self.y * self.y
+    }
+
+    pub fn distance(self, other: Self) -> f32 {
+        self.sub(other).length_sq().sqrt()
+    }
+
+    pub fn dot(self, other: Self) -> f32 {
+        self.x * other.x + self.y * other.y
+    }
+
+    pub fn normalized(self) -> Self {
+        let len = self.length_sq().sqrt();
+        if len == 0.0 {
+            Self::new(1.0, 0.0)
+        } else {
+            Self::new(self.x / len, self.y / len)
+        }
+    }
+}
+
+/// Pure axis-aligned rectangle in logical scene coordinates.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Rect2 {
+    pub min: Pt,
+    pub max: Pt,
+}
+
+impl Rect2 {
+    pub fn from_min_size(min: Pt, size: Pt) -> Self {
+        Self {
+            min,
+            max: min.add(size),
+        }
+    }
+
+    pub fn width(self) -> f32 {
+        self.max.x - self.min.x
+    }
+
+    pub fn height(self) -> f32 {
+        self.max.y - self.min.y
+    }
+
+    pub fn center(self) -> Pt {
+        Pt::new(
+            (self.min.x + self.max.x) * 0.5,
+            (self.min.y + self.max.y) * 0.5,
+        )
+    }
+
+    pub fn left_center(self) -> Pt {
+        Pt::new(self.min.x, (self.min.y + self.max.y) * 0.5)
+    }
+
+    pub fn right_center(self) -> Pt {
+        Pt::new(self.max.x, (self.min.y + self.max.y) * 0.5)
+    }
+
+    pub fn contains(self, p: Pt) -> bool {
+        p.x >= self.min.x && p.x <= self.max.x && p.y >= self.min.y && p.y <= self.max.y
+    }
+
+    pub fn union(self, other: Self) -> Self {
+        Self {
+            min: Pt::new(self.min.x.min(other.min.x), self.min.y.min(other.min.y)),
+            max: Pt::new(self.max.x.max(other.max.x), self.max.y.max(other.max.y)),
+        }
+    }
+
+    pub fn expand(self, delta: f32) -> Self {
+        Self {
+            min: Pt::new(self.min.x - delta, self.min.y - delta),
+            max: Pt::new(self.max.x + delta, self.max.y + delta),
+        }
+    }
+
+    pub fn expand_xy(self, dx: f32, dy: f32) -> Self {
+        Self {
+            min: Pt::new(self.min.x - dx, self.min.y - dy),
+            max: Pt::new(self.max.x + dx, self.max.y + dy),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn is_finite(self) -> bool {
+        self.min.x.is_finite()
+            && self.min.y.is_finite()
+            && self.max.x.is_finite()
+            && self.max.y.is_finite()
+    }
+}
+
+/// Logical size of a step card.
+pub const CARD: Pt = Pt::new(212.0, 82.0);
+/// Distance between columns and rows in automatic layout.
+pub const COLUMN: f32 = 272.0;
+pub const ROW: f32 = 118.0;
+pub(super) const PORT_RADIUS: f32 = 5.0;
+/// Screen-space snap distance to an input port at 100% zoom.
+pub(super) const SNAP: f32 = 24.0;
+/// Screen-space click distance to select an arrow at 100% zoom.
+pub(super) const EDGE_REACH: f32 = 6.0;
+pub const ZOOM: RangeInclusive<f32> = 0.25..=1.5;
+pub(super) const MARGIN: f32 = 56.0;
+pub(super) const MIN_VIEW: Pt = Pt::new(900.0, 560.0);
+
+#[derive(Clone, Debug)]
+pub(super) enum DragMode {
+    Pan { last_screen: Pt },
+    Node { id: String, offset: Pt },
+    Connect { from: String },
+}
+
+/// Camera and interaction state kept by the canvas between renders.
+pub struct State {
+    /// Scene coordinate mapped to the top-left of the canvas viewport.
+    pub pan: Pt,
+    /// Current camera zoom factor within `ZOOM`.
+    pub zoom: f32,
+    /// When `true`, the next render fits the camera to all cards.
+    pub fit_pending: bool,
+    /// Selected dependency arrow `(from, to)`.
+    pub edge: Option<(String, String)>,
+    /// Step ID an arrow is currently being dragged from.
+    pub connecting: Option<String>,
+    /// Last known pointer position in scene coordinates.
+    pub pointer_scene: Option<Pt>,
+    /// Last measured canvas viewport bounds in window pixels.
+    pub viewport_bounds: Bounds<Pixels>,
+    pub(super) drag: Option<DragMode>,
+    pub(super) focus_handle: Option<FocusHandle>,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            pan: Pt::ZERO,
+            zoom: 1.0,
+            fit_pending: true,
+            edge: None,
+            connecting: None,
+            pointer_scene: None,
+            viewport_bounds: Bounds::default(),
+            drag: None,
+            focus_handle: None,
+        }
+    }
+}
+
+impl State {
+    pub fn copy_camera_from(&mut self, other: &Self) {
+        self.pan = other.pan;
+        self.zoom = other.zoom;
+        self.fit_pending = other.fit_pending;
+    }
+
+    pub fn screen_to_scene(&self, screen: Point<Pixels>) -> Pt {
+        let ox: f32 = self.viewport_bounds.origin.x.into();
+        let oy: f32 = self.viewport_bounds.origin.y.into();
+        let sx: f32 = screen.x.into();
+        let sy: f32 = screen.y.into();
+        Pt::new(
+            self.pan.x + (sx - ox) / self.zoom,
+            self.pan.y + (sy - oy) / self.zoom,
+        )
+    }
+
+    pub fn viewport_center_scene(&self) -> Pt {
+        let w: f32 = self.viewport_bounds.size.width.into();
+        let h: f32 = self.viewport_bounds.size.height.into();
+        if w <= 1.0 || h <= 1.0 {
+            return Pt::new(120.0, 120.0);
+        }
+        Pt::new(
+            self.pan.x + (w * 0.5) / self.zoom,
+            self.pan.y + (h * 0.5) / self.zoom,
+        )
+    }
+
+    pub fn fit_to(&mut self, cards: &[(String, Rect2)]) {
+        let w: f32 = self.viewport_bounds.size.width.into();
+        let h: f32 = self.viewport_bounds.size.height.into();
+        let vw = if w > 40.0 { w } else { 900.0 };
+        let vh = if h > 40.0 { h } else { 560.0 };
+        let target = bounds(cards);
+        let z = (vw / target.width())
+            .min(vh / target.height())
+            .clamp(*ZOOM.start(), *ZOOM.end());
+        self.zoom = z;
+        let center = target.center();
+        self.pan = Pt::new(center.x - (vw * 0.5) / z, center.y - (vh * 0.5) / z);
+        self.fit_pending = false;
+    }
+
+    pub fn center_on(&mut self, scene_center: Pt) {
+        let w: f32 = self.viewport_bounds.size.width.into();
+        let h: f32 = self.viewport_bounds.size.height.into();
+        let vw = if w > 40.0 { w } else { 900.0 };
+        let vh = if h > 40.0 { h } else { 560.0 };
+        self.pan = Pt::new(
+            scene_center.x - (vw * 0.5) / self.zoom,
+            scene_center.y - (vh * 0.5) / self.zoom,
+        );
+    }
+
+    pub fn zoom_at(&mut self, factor: f32, anchor_screen: Point<Pixels>) {
+        let before = self.screen_to_scene(anchor_screen);
+        let next = (self.zoom * factor).clamp(*ZOOM.start(), *ZOOM.end());
+        self.zoom = next;
+        let ox: f32 = self.viewport_bounds.origin.x.into();
+        let oy: f32 = self.viewport_bounds.origin.y.into();
+        let sx: f32 = anchor_screen.x.into();
+        let sy: f32 = anchor_screen.y.into();
+        self.pan = Pt::new(before.x - (sx - ox) / next, before.y - (sy - oy) / next);
+    }
+}

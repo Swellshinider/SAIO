@@ -1,7 +1,7 @@
 //! In-app Patch Notes / Release Notes screen and SAIO brand emblem for the update hover card.
 //!
 //! Release notes fetched from GitHub Releases are untrusted Markdown and always render through
-//! SAIO's safe Markdown renderer (`crate::ui::markdown::render`, ADR-0019).
+//! SAIO's safe Markdown renderer (`crate::ui::markdown::render`).
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{Disableable, Sizable, h_flex, v_flex};

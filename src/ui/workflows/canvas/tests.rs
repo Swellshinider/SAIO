@@ -1,0 +1,199 @@
+use super::*;
+use crate::flow::{IssueCode, Severity};
+use crate::model::{FlowSettings, ReworkEdge};
+use crate::ui::workflows::NodeForm;
+use core::prelude::v1::test;
+
+fn node(id: &str, deps: &[&str]) -> FlowNode {
+    let mut node = FlowNode::new(id, NodeKind::Join);
+    node.depends_on = deps.iter().map(|d| d.to_string()).collect();
+    node
+}
+
+fn form(nodes: &[FlowNode], edges: Vec<ReworkEdge>) -> FlowForm {
+    FlowForm {
+        name: "f".into(),
+        description: String::new(),
+        nodes: nodes
+            .iter()
+            .map(|node| NodeForm {
+                node: node.clone(),
+                expiry: 0,
+                commands: String::new(),
+                options: String::new(),
+                brief: String::new(),
+            })
+            .collect(),
+        edges,
+        settings: FlowSettings::default(),
+        layout: BTreeMap::new(),
+    }
+}
+
+#[test]
+fn auto_layout_puts_a_stage_in_a_column() {
+    let chain = [node("a", &[]), node("b", &["a"]), node("c", &["b"])];
+    let layout = auto_layout(&chain);
+    assert_eq!(layout["a"], [0.0, 0.0]);
+    assert_eq!(layout["b"], [COLUMN, 0.0]);
+    assert_eq!(layout["c"], [2.0 * COLUMN, 0.0]);
+
+    let diamond = [
+        node("plan", &[]),
+        node("build", &["plan"]),
+        node("review", &["plan"]),
+        node("gate", &["build", "review"]),
+    ];
+    let layout = auto_layout(&diamond);
+    assert_eq!(layout["build"], [COLUMN, 0.0]);
+    assert_eq!(layout["review"], [COLUMN, ROW]);
+    assert_eq!(layout["gate"], [2.0 * COLUMN, 0.0]);
+
+    let cycle = [node("a", &["b"]), node("b", &["a"])];
+    assert_eq!(auto_layout(&cycle).len(), 2);
+    assert!(auto_layout(&[]).is_empty());
+}
+
+#[test]
+fn fill_missing_keeps_saved_positions_and_forgets_gone_steps() {
+    let nodes = [node("a", &[]), node("b", &["a"])];
+    let mut layout = BTreeMap::from([
+        ("a".to_owned(), [7.0, 9.0]),
+        ("gone".to_owned(), [1.0, 1.0]),
+    ]);
+    fill_missing(&mut layout, &nodes);
+    assert_eq!(layout["a"], [7.0, 9.0]);
+    assert_eq!(layout["b"], [COLUMN, 0.0]);
+    assert!(!layout.contains_key("gone"));
+    let before = layout.clone();
+    fill_missing(&mut layout, &nodes);
+    assert_eq!(layout, before);
+}
+
+#[test]
+fn dropping_snaps_to_a_nearby_input_port_or_a_card_under_the_pointer() {
+    let card = |x: f32| Rect2::from_min_size(Pt::new(x, 0.0), CARD);
+    let cards = vec![
+        ("a".to_owned(), card(0.0)),
+        ("b".to_owned(), card(300.0)),
+        ("c".to_owned(), card(600.0)),
+    ];
+    let port_b = port_pos(cards[1].1, false);
+    let near = port_b.add(Pt::new(-20.0, 0.0));
+    assert_eq!(drop_target(&cards, "a", near, 1.0), Some("b"));
+    assert_eq!(drop_target(&cards, "a", near, 1.5), None);
+    assert_eq!(
+        drop_target(&cards, "a", port_b.add(Pt::new(-40.0, 0.0)), 0.5),
+        Some("b")
+    );
+    assert_eq!(
+        drop_target(&cards, "a", cards[2].1.center(), 1.0),
+        Some("c")
+    );
+    assert_eq!(drop_target(&cards, "b", cards[1].1.center(), 1.0), None);
+    assert_eq!(drop_target(&cards, "a", Pt::new(250.0, 500.0), 1.0), None);
+}
+
+#[test]
+fn a_click_hits_an_arrow_within_reach_at_any_zoom() {
+    let (from, to) = (Pt::new(0.0, 0.0), Pt::new(200.0, 100.0));
+    let middle = sample(&curve(from, to), 2)[1];
+    assert!(edge_hit(from, to, middle, 1.0));
+    assert!(edge_hit(from, to, middle.add(Pt::new(0.0, 5.0)), 1.0));
+    assert!(!edge_hit(from, to, middle.add(Pt::new(0.0, 12.0)), 1.0));
+    assert!(edge_hit(from, to, middle.add(Pt::new(0.0, 10.0)), 0.5));
+    assert!(!edge_hit(from, to, middle.add(Pt::new(0.0, 40.0)), 0.5));
+    assert!(!edge_hit(from, to, Pt::new(500.0, 500.0), 1.0));
+}
+
+#[test]
+fn cycle_edges_read_the_path_of_the_cycle_issues() {
+    let issue = |code, path: &str| FlowIssue {
+        code,
+        severity: Severity::Error,
+        node_id: None,
+        params: vec![("path", path.to_owned())],
+    };
+    let issues = [
+        issue(IssueCode::Cycle, "a > b > c > a"),
+        issue(IssueCode::NoTerminal, "x > y"),
+    ];
+    let edges = cycle_edges(&issues);
+    let expect: HashSet<(String, String)> = [("b", "a"), ("c", "b"), ("a", "c")]
+        .iter()
+        .map(|(f, t)| (f.to_string(), t.to_string()))
+        .collect();
+    assert_eq!(edges, expect);
+    assert!(cycle_edges(&[]).is_empty());
+}
+
+#[test]
+fn mermaid_lists_steps_dependencies_and_rework_edges() {
+    let mut quoted = node("say \"hi\"", &["plan"]);
+    quoted.kind = NodeKind::Agent;
+    let nodes = [
+        node("plan", &[]),
+        quoted,
+        node("gate", &["plan", "say \"hi\"", "ghost"]),
+    ];
+    let rework = vec![ReworkEdge {
+        from: "gate".into(),
+        to: "plan".into(),
+        max_loops: 3,
+    }];
+    let text = mermaid(&form(&nodes, rework));
+    let expected = "flowchart LR\n\
+        \x20   n0[\"plan \u{b7} join\"]\n\
+        \x20   n1[\"say #quot;hi#quot; \u{b7} agent\"]\n\
+        \x20   n2[\"gate \u{b7} join\"]\n\
+        \x20   n0 --> n1\n\
+        \x20   n0 --> n2\n\
+        \x20   n1 --> n2\n\
+        \x20   n2 -.->|rework \u{d7}3| n0\n";
+    assert_eq!(text, expected);
+}
+
+#[test]
+fn reach_scales_with_the_zoom_at_both_extremes() {
+    let card = |x: f32| Rect2::from_min_size(Pt::new(x, 0.0), CARD);
+    let cards = vec![("a".to_owned(), card(0.0)), ("b".to_owned(), card(1000.0))];
+    let port_b = port_pos(cards[1].1, false);
+    assert_eq!(
+        drop_target(&cards, "a", port_b.add(Pt::new(-90.0, 0.0)), *ZOOM.start()),
+        Some("b")
+    );
+    assert_eq!(
+        drop_target(&cards, "a", port_b.add(Pt::new(-100.0, 0.0)), *ZOOM.start()),
+        None
+    );
+    assert_eq!(
+        drop_target(&cards, "a", port_b.add(Pt::new(-15.0, 0.0)), *ZOOM.end()),
+        Some("b")
+    );
+    assert_eq!(
+        drop_target(&cards, "a", port_b.add(Pt::new(-20.0, 0.0)), *ZOOM.end()),
+        None
+    );
+}
+
+#[test]
+fn positions_that_are_far_or_not_numbers_are_made_safe() {
+    let nodes = [node("a", &[]), node("b", &["a"]), node("c", &["b"])];
+    let mut layout = BTreeMap::from([
+        ("a".to_owned(), [1e38, -1e38]),
+        ("b".to_owned(), [f32::NAN, 0.0]),
+        ("c".to_owned(), [f32::NEG_INFINITY, 5.0]),
+    ]);
+    fill_missing(&mut layout, &nodes);
+    let limit = crate::model::LAYOUT_LIMIT;
+    assert_eq!(layout["a"], [limit, -limit]);
+    assert_eq!(layout["b"], [COLUMN, 0.0]);
+    assert_eq!(layout["c"], [2.0 * COLUMN, 0.0]);
+    let cards = card_rects(&FlowForm {
+        layout,
+        ..form(&nodes, vec![])
+    });
+    let all = bounds(&cards);
+    assert!(all.is_finite() && all.width() > 0.0);
+    assert!(bounds(&[]).is_finite());
+}

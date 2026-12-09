@@ -1,0 +1,567 @@
+use super::*;
+
+#[gpui_kit::test]
+fn every_screen_renders_headless_in_all_locales_and_both_themes(cx: &mut TestAppContext) {
+    init_test_app(cx);
+    let fake = Scripted::shared();
+    let seed = seeded("render-all", flow_nodes);
+    seed_runs(&seed.ws.store, &seed.task, &seed.flow);
+    let root = seed.dir.0.clone();
+    let f = factory(&fake);
+
+    let (window, visual_cx) = cx.add_window_view(|window, cx| {
+        let app = cx.new(|cx| {
+            SaioApp::new_for_test(
+                root.clone(),
+                Some(seed.ws),
+                Locale::English,
+                Registry::default(),
+                f,
+                crate::run::fake::ready_app_db_at(&root),
+                cx,
+            )
+        });
+        gpui_kit::component::Root::new(app, window, cx)
+    });
+
+    let app = window.read_with(visual_cx, |root, _| {
+        root.view().clone().downcast::<SaioApp>().unwrap()
+    });
+
+    for pref in [ThemePreference::Light, ThemePreference::Dark] {
+        for locale in Locale::ALL {
+            for (tab, stab) in [
+                (Tab::Threads, SettingsTab::Agents),
+                (Tab::Tasks, SettingsTab::Agents),
+                (Tab::Runs, SettingsTab::Agents),
+                (Tab::Settings, SettingsTab::Agents),
+                (Tab::Settings, SettingsTab::Workflows),
+                (Tab::Settings, SettingsTab::Policies),
+            ] {
+                for open in [true, false] {
+                    visual_cx.update(|window, cx| {
+                        app.update(cx, |app, cx| {
+                            app.global_view = GlobalView::Project;
+                            app.set_theme(pref, Some(window), cx);
+                            app.locale = locale;
+                            app.sidebar_open = open;
+                            app.inspector_open = open;
+                            app.projects[0].tab = tab;
+                            app.projects[0].settings_tab = stab;
+                            cx.notify();
+                        });
+                    });
+                    visual_cx.run_until_parked();
+                }
+            }
+            // Also render the global Inbox view across all locales, themes, and filter tabs.
+            for filter in ui::inbox::Filter::ALL {
+                visual_cx.update(|window, cx| {
+                    app.update(cx, |app, cx| {
+                        app.set_theme(pref, Some(window), cx);
+                        app.locale = locale;
+                        app.global_view = GlobalView::Inbox;
+                        app.inbox.filter = filter;
+                        cx.notify();
+                    });
+                });
+                visual_cx.run_until_parked();
+            }
+        }
+    }
+    app.read_with(visual_cx, |app, _| {
+        assert!(app.toasts.is_empty());
+    });
+
+    // Also render the welcome state (zero open projects) with sidebar open and collapsed.
+    let (_empty_window, empty_visual_cx) = cx.add_window_view(|window, cx| {
+        let app = cx.new(|cx| {
+            SaioApp::launch(
+                None,
+                Locale::English,
+                Registry::default(),
+                factory(&fake),
+                Arc::new(update::FakeUpdateBackend::idle_up_to_date()),
+                seed.app_db.clone(),
+                cx,
+            )
+        });
+        gpui_kit::component::Root::new(app, window, cx)
+    });
+    let empty_app = _empty_window.read_with(empty_visual_cx, |root, _| {
+        root.view().clone().downcast::<SaioApp>().unwrap()
+    });
+    for pref in [ThemePreference::Light, ThemePreference::Dark] {
+        for open in [true, false] {
+            empty_visual_cx.update(|window, cx| {
+                empty_app.update(cx, |app, cx| {
+                    app.set_theme(pref, Some(window), cx);
+                    app.sidebar_open = open;
+                    cx.notify();
+                });
+            });
+            empty_visual_cx.run_until_parked();
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn command_palette_opens_with_shortcut_navigates_and_reopens_cleanly(cx: &mut TestAppContext) {
+    init_test_app(cx);
+    let fake = Scripted::shared();
+    let seed = seeded("palette-shortcut", flow_nodes);
+    let root = seed.dir.0.clone();
+    let f = factory(&fake);
+    let (window, visual_cx) = cx.add_window_view(|window, cx| {
+        let app = cx.new(|cx| {
+            SaioApp::new_for_test(
+                root.clone(),
+                Some(seed.ws),
+                Locale::English,
+                Registry::default(),
+                f,
+                crate::run::fake::ready_app_db_at(&root),
+                cx,
+            )
+        });
+        let focus = app.read(cx).focus_handle();
+        window.focus(&focus, cx);
+        gpui_kit::component::Root::new(app, window, cx)
+    });
+    let app = window.read_with(visual_cx, |root, _| {
+        root.view().clone().downcast::<SaioApp>().unwrap()
+    });
+    visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    #[cfg(target_os = "macos")]
+    let palette_shortcut = "cmd-k";
+    #[cfg(not(target_os = "macos"))]
+    let palette_shortcut = "ctrl-k";
+
+    // Opening via Ctrl+K / Cmd+K must not re-entrantly borrow `SaioApp`.
+    visual_cx.simulate_keystrokes(palette_shortcut);
+    visual_cx.run_until_parked();
+    visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+    app.read_with(visual_cx, |app, _| {
+        assert!(app.palette.open);
+        assert_eq!(app.palette.selected, 0);
+    });
+
+    // Arrow keys must navigate results even while the palette Input holds focus.
+    visual_cx.simulate_keystrokes("down");
+    visual_cx.run_until_parked();
+    app.read_with(visual_cx, |app, _| {
+        assert_eq!(app.palette.selected, 1);
+    });
+    visual_cx.simulate_keystrokes("up");
+    visual_cx.run_until_parked();
+    app.read_with(visual_cx, |app, _| {
+        assert_eq!(app.palette.selected, 0);
+    });
+
+    // Type a non-empty query, then click a non-interactive spot on the card: focus must stay
+    // usable for Escape and not become orphaned.
+    visual_cx.simulate_keystrokes("t o g g l e");
+    visual_cx.run_until_parked();
+    visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+    app.read_with(visual_cx, |app, _| {
+        assert_eq!(app.palette.query, "toggle");
+    });
+    let card = visual_cx
+        .debug_bounds("command-palette-card")
+        .expect("palette card is rendered");
+    let card_header_edge = point(card.right() - px(12.0), card.top() + px(12.0));
+    visual_cx.simulate_mouse_down(card_header_edge, MouseButton::Left, Modifiers::default());
+    visual_cx.simulate_mouse_up(card_header_edge, MouseButton::Left, Modifiers::default());
+    visual_cx.run_until_parked();
+    assert!(app.read_with(visual_cx, |app, _| app.palette.open));
+
+    // Escape dismisses the palette and restores root focus so shortcuts keep working.
+    visual_cx.simulate_keystrokes("escape");
+    visual_cx.run_until_parked();
+    visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+    app.read_with(visual_cx, |app, _| {
+        assert!(!app.palette.open);
+    });
+
+    // Reopening clears the cached `InputState` query (`set_value` + `focus`), and pressing
+    // Enter runs the matching action exactly once (no double-Enter).
+    visual_cx.simulate_keystrokes(palette_shortcut);
+    visual_cx.run_until_parked();
+    visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+    app.read_with(visual_cx, |app, _| {
+        assert!(app.palette.open);
+        assert!(app.palette.query.is_empty());
+    });
+    let before_sidebar = app.read_with(visual_cx, |app, _| app.sidebar_open);
+    visual_cx.simulate_keystrokes("t o g g l e");
+    visual_cx.run_until_parked();
+    visual_cx.simulate_keystrokes("enter");
+    visual_cx.run_until_parked();
+    visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+    app.read_with(visual_cx, |app, _| {
+        assert!(!app.palette.open);
+        assert_eq!(app.sidebar_open, !before_sidebar);
+    });
+
+    // Clicking the backdrop closes the palette and restores root focus so Ctrl+K reopens.
+    visual_cx.simulate_keystrokes(palette_shortcut);
+    visual_cx.run_until_parked();
+    visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(app.read_with(visual_cx, |app, _| app.palette.open));
+    let backdrop = visual_cx
+        .debug_bounds("command-palette-backdrop")
+        .expect("palette backdrop is rendered");
+    let outside = point(backdrop.left() + px(8.0), backdrop.top() + px(8.0));
+    visual_cx.simulate_mouse_down(outside, MouseButton::Left, Modifiers::default());
+    visual_cx.simulate_mouse_up(outside, MouseButton::Left, Modifiers::default());
+    visual_cx.run_until_parked();
+    visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(!app.read_with(visual_cx, |app, _| app.palette.open));
+
+    // Ctrl+K toggles open and closed again.
+    visual_cx.simulate_keystrokes(palette_shortcut);
+    visual_cx.run_until_parked();
+    visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(app.read_with(visual_cx, |app, _| app.palette.open));
+    visual_cx.simulate_keystrokes(palette_shortcut);
+    visual_cx.run_until_parked();
+    assert!(!app.read_with(visual_cx, |app, _| app.palette.open));
+
+    // While the close guard is active, Ctrl+K must never open the palette behind it, and
+    // Escape must dismiss the close guard.
+    visual_cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.quit = Quit::Asking;
+            app.open_palette(window, cx);
+            cx.notify();
+        });
+    });
+    visual_cx.run_until_parked();
+    visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(!app.read_with(visual_cx, |app, _| app.palette.open));
+    visual_cx.simulate_keystrokes(palette_shortcut);
+    visual_cx.run_until_parked();
+    assert!(!app.read_with(visual_cx, |app, _| app.palette.open));
+    visual_cx.simulate_keystrokes("escape");
+    visual_cx.run_until_parked();
+    assert_eq!(app.read_with(visual_cx, |app, _| app.quit), Quit::Idle);
+}
+
+#[gpui_kit::test]
+fn titlebar_controls_handle_clicks_and_restore_shortcut_focus(cx: &mut TestAppContext) {
+    init_test_app(cx);
+    let fake = Scripted::shared();
+    let seed = seeded("titlebar-clicks", flow_nodes);
+    let root = seed.dir.0.clone();
+    let f = factory(&fake);
+    let (window, visual_cx) = cx.add_window_view(|window, cx| {
+        let app = cx.new(|cx| {
+            SaioApp::new_for_test(
+                root.clone(),
+                Some(seed.ws),
+                Locale::English,
+                Registry::default(),
+                f,
+                crate::run::fake::ready_app_db_at(&root),
+                cx,
+            )
+        });
+        let focus = app.read(cx).focus_handle();
+        window.focus(&focus, cx);
+        gpui_kit::component::Root::new(app, window, cx)
+    });
+    let app = window.read_with(visual_cx, |root, _| {
+        root.view().clone().downcast::<SaioApp>().unwrap()
+    });
+    visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    let click_with_drift = |vcx: &mut VisualTestContext, at: Point<Pixels>| {
+        let drift = point(at.x + px(1.0), at.y);
+        vcx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_move(drift, Some(MouseButton::Left), Modifiers::default());
+        vcx.simulate_mouse_up(drift, MouseButton::Left, Modifiers::default());
+        vcx.run_until_parked();
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+    };
+
+    // Sidebar collapse/expand button in TitleBar must toggle sidebar_open both ways.
+    let toggle_at = visual_cx
+        .debug_bounds("titlebar-sidebar-toggle")
+        .expect("sidebar toggle is rendered")
+        .center();
+    assert!(app.read_with(visual_cx, |app, _| app.sidebar_open));
+    click_with_drift(visual_cx, toggle_at);
+    assert!(!app.read_with(visual_cx, |app, _| app.sidebar_open));
+
+    let toggle_at = visual_cx
+        .debug_bounds("titlebar-sidebar-toggle")
+        .expect("sidebar toggle stays rendered when folded")
+        .center();
+    click_with_drift(visual_cx, toggle_at);
+    assert!(app.read_with(visual_cx, |app, _| app.sidebar_open));
+
+    // TitleBar Command Palette search trigger must open the palette cleanly.
+    let search_at = visual_cx
+        .debug_bounds("titlebar-command-trigger")
+        .expect("command trigger is rendered")
+        .center();
+    click_with_drift(visual_cx, search_at);
+    assert!(app.read_with(visual_cx, |app, _| app.palette.open));
+
+    // Dismiss the palette. Theme and language live in App Settings, not in the title bar.
+    visual_cx.simulate_keystrokes("escape");
+    visual_cx.run_until_parked();
+    visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(!app.read_with(visual_cx, |app, _| app.palette.open));
+    assert!(visual_cx.debug_bounds("titlebar-theme").is_none());
+    assert!(visual_cx.debug_bounds("titlebar-locale").is_none());
+
+    visual_cx.update(|_, cx| app.update(cx, |app, cx| app.open_app_settings(cx)));
+    visual_cx.run_until_parked();
+    visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert_eq!(
+        app.read_with(visual_cx, |app, _| app.registry.theme),
+        ThemePreference::System
+    );
+    let dark_at = visual_cx
+        .debug_bounds("app-theme-dark")
+        .expect("theme control is rendered in App Settings")
+        .center();
+    click_with_drift(visual_cx, dark_at);
+    assert_eq!(
+        app.read_with(visual_cx, |app, _| app.registry.theme),
+        ThemePreference::Dark
+    );
+
+    // No manual refocus: Ctrl+B / Cmd+B must work immediately after using a settings control.
+    #[cfg(target_os = "macos")]
+    let (palette_shortcut, sidebar_shortcut) = ("cmd-k", "cmd-b");
+    #[cfg(not(target_os = "macos"))]
+    let (palette_shortcut, sidebar_shortcut) = ("ctrl-k", "ctrl-b");
+    let before = app.read_with(visual_cx, |app, _| app.sidebar_open);
+    visual_cx.simulate_keystrokes(sidebar_shortcut);
+    visual_cx.run_until_parked();
+    assert_eq!(app.read_with(visual_cx, |app, _| app.sidebar_open), !before);
+
+    // The language control switches locale and invalidates the palette input.
+    let locale_at = visual_cx
+        .debug_bounds("app-locale-pt-BR")
+        .expect("language control is rendered in App Settings")
+        .center();
+    click_with_drift(visual_cx, locale_at);
+    assert_eq!(
+        app.read_with(visual_cx, |app, _| app.locale),
+        Locale::PortugueseBrazil
+    );
+    visual_cx.simulate_keystrokes(palette_shortcut);
+    visual_cx.run_until_parked();
+    visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(app.read_with(visual_cx, |app, _| app.palette.open));
+    visual_cx.simulate_keystrokes("escape");
+    visual_cx.run_until_parked();
+    assert!(!app.read_with(visual_cx, |app, _| app.palette.open));
+
+    // TitleBar fleet status pill must jump directly to Runs when attention is pending.
+    visual_cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.projects[0].tab = Tab::Tasks;
+            app.projects[0].live = true;
+            app.projects[0].attention_count = 1;
+            cx.notify();
+        });
+    });
+    visual_cx.run_until_parked();
+    visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+    let fleet_at = visual_cx
+        .debug_bounds("titlebar-fleet-pill")
+        .expect("fleet pill is rendered when attention > 0")
+        .center();
+    click_with_drift(visual_cx, fleet_at);
+    assert_eq!(
+        app.read_with(visual_cx, |app, _| app.projects[0].tab),
+        Tab::Runs
+    );
+}
+
+#[gpui_kit::test]
+fn app_settings_render_and_project_menu_opens_tasks_runs_and_settings(cx: &mut TestAppContext) {
+    init_test_app(cx);
+    let fake = Scripted::shared();
+    let seed = seeded("app-settings", flow_nodes);
+    let root = seed.dir.0.clone();
+    let f = factory(&fake);
+    let (window, visual_cx) = cx.add_window_view(|window, cx| {
+        let app = cx.new(|cx| {
+            SaioApp::new_for_test(
+                root.clone(),
+                Some(seed.ws),
+                Locale::English,
+                Registry::default(),
+                f,
+                crate::run::fake::ready_app_db_at(&root),
+                cx,
+            )
+        });
+        let focus = app.read(cx).focus_handle();
+        window.focus(&focus, cx);
+        gpui_kit::component::Root::new(app, window, cx)
+    });
+    let app = window.read_with(visual_cx, |root, _| {
+        root.view().clone().downcast::<SaioApp>().unwrap()
+    });
+    let draw = |vcx: &mut VisualTestContext| {
+        vcx.run_until_parked();
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+    };
+    let click = |vcx: &mut VisualTestContext, name: &'static str| {
+        let at = vcx
+            .debug_bounds(name)
+            .unwrap_or_else(|| panic!("{name} is rendered"))
+            .center();
+        vcx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+        draw(vcx);
+    };
+
+    // The global Settings view renders in every locale and theme without a project screen.
+    for pref in [ThemePreference::Light, ThemePreference::Dark] {
+        for locale in Locale::ALL {
+            visual_cx.update(|window, cx| {
+                app.update(cx, |app, cx| {
+                    app.set_theme(pref, Some(window), cx);
+                    app.locale = locale;
+                    app.open_app_settings(cx);
+                });
+            });
+            draw(visual_cx);
+            assert_eq!(
+                app.read_with(visual_cx, |app, _| app.global_view),
+                GlobalView::Settings
+            );
+            assert!(visual_cx.debug_bounds("app-theme-dark").is_some());
+            assert!(visual_cx.debug_bounds("app-locale-es").is_some());
+        }
+    }
+    visual_cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.locale = Locale::English;
+            cx.notify();
+        })
+    });
+
+    // The `⋯` menu on the project row selects the project and opens its screens.
+    visual_cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.projects[0].expanded = true;
+            app.open_inbox(cx);
+        })
+    });
+    draw(visual_cx);
+    for (presses, tab) in [(2, Tab::Runs), (1, Tab::Tasks), (3, Tab::Settings)] {
+        click(visual_cx, "project-menu-0");
+        for _ in 0..presses {
+            visual_cx.simulate_keystrokes("down");
+        }
+        visual_cx.simulate_keystrokes("enter");
+        draw(visual_cx);
+        app.read_with(visual_cx, |app, _| {
+            assert_eq!(app.global_view, GlobalView::Project);
+            assert_eq!(app.projects[0].tab, tab);
+        });
+        visual_cx.update(|_, cx| app.update(cx, |app, cx| app.open_app_settings(cx)));
+        draw(visual_cx);
+    }
+}
+
+#[gpui_kit::test]
+fn command_palette_builds_items_and_dispatches_actions(cx: &mut TestAppContext) {
+    init_test_app(cx);
+    let fake = Scripted::shared();
+    let seed = seeded("palette", flow_nodes);
+    let root = seed.dir.0.clone();
+    let f = factory(&fake);
+    let (window, visual_cx) = cx.add_window_view(|window, cx| {
+        let app = cx.new(|cx| {
+            SaioApp::new_for_test(
+                root.clone(),
+                Some(seed.ws),
+                Locale::English,
+                Registry::default(),
+                f,
+                crate::run::fake::ready_app_db_at(&root),
+                cx,
+            )
+        });
+        gpui_kit::component::Root::new(app, window, cx)
+    });
+    let app = window.read_with(visual_cx, |root, _| {
+        root.view().clone().downcast::<SaioApp>().unwrap()
+    });
+
+    let before_toasts = visual_cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            let items = command_palette::build_items(app);
+            assert!(items.iter().any(|i| i.action == PaletteAction::NewTask));
+            assert!(items.iter().any(|i| i.action == PaletteAction::StartRun));
+            assert!(
+                items
+                    .iter()
+                    .any(|i| i.action == PaletteAction::OpenAppSettings)
+            );
+            assert!(
+                items
+                    .iter()
+                    .any(|i| i.action == PaletteAction::SetTheme(ThemePreference::Light))
+            );
+            assert!(
+                items
+                    .iter()
+                    .any(|i| i.action == PaletteAction::SetLocale(Locale::Spanish))
+            );
+
+            app.execute_palette_action(PaletteAction::OpenAppSettings, window, cx);
+            assert_eq!(app.global_view, GlobalView::Settings);
+
+            let was_open = app.sidebar_open;
+            app.execute_palette_action(PaletteAction::ToggleSidebar, window, cx);
+            assert_eq!(app.sidebar_open, !was_open);
+
+            app.execute_palette_action(PaletteAction::SetTheme(ThemePreference::Light), window, cx);
+            assert_eq!(app.registry.theme, ThemePreference::Light);
+            assert!(!cx.theme().is_dark());
+
+            app.execute_palette_action(PaletteAction::SetLocale(Locale::Spanish), window, cx);
+            assert_eq!(app.locale, Locale::Spanish);
+
+            app.execute_palette_action(PaletteAction::StartRun, window, cx);
+            assert_eq!(app.projects[0].tab, Tab::Runs);
+            assert!(app.projects[0].screens.runs.dismiss_overlay());
+
+            // Confirming while palette is already closed is a strict no-op (prevents double Enter).
+            app.projects[0].tab = Tab::Tasks;
+            assert!(!app.palette.open);
+            app.palette_confirm(window, cx);
+            assert_eq!(app.projects[0].tab, Tab::Tasks);
+
+            // Opening a missing recent project runs asynchronously and surfaces an error toast.
+            let before_toasts = app.toasts.len();
+            app.execute_palette_action(
+                PaletteAction::OpenRecent(PathBuf::from("/nonexistent-saio-path-42")),
+                window,
+                cx,
+            );
+            assert_eq!(app.projects.len(), 2);
+            assert!(matches!(app.projects[1].mode, Mode::Opening(_)));
+            before_toasts
+        })
+    });
+    wait("missing recent project async open to settle", || {
+        visual_cx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                app.tick(cx);
+                app.projects.len() == 1 && app.toasts.len() > before_toasts
+            })
+        })
+    });
+}

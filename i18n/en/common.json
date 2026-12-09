@@ -201,7 +201,7 @@
   "error.thread_budget_exceeded": "This conversation reached its budget limit. Extend the limit to send another message.",
   "error.empty_message": "Write a message before sending.",
   "error.queue_full": "This conversation already has the maximum number of queued messages.",
-  "error.session_unsupported": "Interactive native client sessions are not enabled for this client yet pending protocol verification (ADR-0015).",
+  "error.session_unsupported": "Interactive native client sessions are not enabled for this client build: SAIO opens them only on verified client builds.",
   "error.approval_stale": "That approval request is no longer active.",
   "error.policy_denied": "That action is blocked by the agent profile or project tool policy.",
   "error.session_unverified": "This version of the client has not been verified for conversations. Install a verified version (see the decision record on interactive sessions) or use a workflow.",

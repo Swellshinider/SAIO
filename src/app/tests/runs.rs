@@ -1,0 +1,329 @@
+use super::*;
+
+#[gpui_kit::test]
+fn a_run_goes_through_an_approval_to_success(cx: &mut TestAppContext) {
+    init_test_app(cx);
+    let fake = Scripted::shared();
+    let (_dir, app, task, flow) = app_on("flow", &fake, cx);
+    app.update(cx, |app, _| {
+        app.projects[0].tab = Tab::Runs;
+        app.projects[0]
+            .screens
+            .runs
+            .set_start_choice(task.clone(), flow.clone());
+    });
+    act(&app, ui::runs::Act::Start, cx);
+    pump_until(&app, cx, "the run to wait at its gate", |app| {
+        first_run(app).is_some_and(|r| r.status == RunStatus::AwaitingApproval)
+            && app.projects[0].attention_count == 1
+    });
+    assert_eq!(fake.launched.lock().unwrap().as_slice(), ["a"]);
+
+    let approval_id = app.read_with(cx, |app, _| {
+        let run = first_run(app).unwrap();
+        let Mode::Project(ws) = &app.projects[0].mode else {
+            panic!()
+        };
+        let approval = ws
+            .store
+            .approvals(&run.id)
+            .unwrap()
+            .into_iter()
+            .find(|a| a.status == ApprovalStatus::Pending)
+            .expect("the gate asks");
+        assert!(ui::runs::can_decide(&run, &approval));
+        assert_eq!(app.projects[0].attention_count, 1);
+        approval.id
+    });
+
+    act(&app, ui::runs::Act::Send(Command::Approve(approval_id)), cx);
+    pump_until(&app, cx, "the run to succeed", |app| {
+        first_run(app).is_some_and(|r| r.status == RunStatus::Succeeded)
+    });
+    pump_until(&app, cx, "the app to see the end", |app| {
+        !app.projects[0].live
+    });
+    assert_eq!(fake.launched.lock().unwrap().as_slice(), ["a", "b"]);
+    app.read_with(cx, |app, _| {
+        assert!(app.toasts.is_empty());
+        assert_eq!(app.projects[0].attention_count, 0);
+    });
+}
+
+#[gpui_kit::test]
+fn closing_with_a_run_asks_and_stopping_interrupts_it(cx: &mut TestAppContext) {
+    init_test_app(cx);
+    let fake = Scripted::shared();
+    fake.hold_agent.store(true, Ordering::SeqCst);
+    let (dir, app, task, flow) = app_on("close-active", &fake, cx);
+    app.update(cx, |app, _| {
+        app.projects[0].screens.runs.set_start_choice(task, flow);
+    });
+    act(&app, ui::runs::Act::Start, cx);
+    pump_until(&app, cx, "the run to be running", |app| {
+        first_run(app).is_some_and(|r| r.status == RunStatus::Running)
+    });
+
+    // Close is held back and asks.
+    app.update(cx, |app, cx| {
+        assert!(!app.request_window_close(cx));
+        assert_eq!(app.quit, Quit::Asking);
+        // Staying keeps everything running.
+        app.answer(Answer::Stay, cx);
+        assert_eq!(app.quit, Quit::Idle);
+        assert!(app.projects[0].runner.is_some());
+        // Asking again then stopping interrupts the run off the UI thread.
+        assert!(!app.request_window_close(cx));
+        assert_eq!(app.quit, Quit::Asking);
+        app.answer(Answer::Stop, cx);
+        assert_eq!(app.quit, Quit::Stopping);
+        assert!(app.projects[0].runner.is_none());
+    });
+    pump_until(&app, cx, "the window to be allowed to close", |app| {
+        app.quit == Quit::Leaving
+    });
+    let reopened = project::open(&dir.0).unwrap();
+    assert_eq!(
+        reopened.store.runs().unwrap()[0].status,
+        RunStatus::Interrupted
+    );
+}
+
+#[gpui_kit::test]
+fn sidebar_summary_inbox_aggregation_and_open_run_work_across_projects(cx: &mut TestAppContext) {
+    init_test_app(cx);
+    let fake = Scripted::shared();
+    let seed_a = seeded("inbox-a", flow_nodes);
+    seed_runs(&seed_a.ws.store, &seed_a.task, &seed_a.flow);
+    let seed_b = seeded("inbox-b", flow_nodes);
+    let root_a = project::canonical(&seed_a.dir.0).unwrap();
+    let root_b = project::canonical(&seed_b.dir.0).unwrap();
+
+    let app = cx.new(|cx| {
+        let mut app = SaioApp::new_for_test(
+            root_a.clone(),
+            Some(seed_a.ws),
+            Locale::English,
+            Registry::default(),
+            factory(&fake),
+            crate::run::fake::ready_app_db_at(&root_a),
+            cx,
+        );
+        app.projects.push(ProjectEntry::new(root_b.clone()));
+        app.open(1, seed_b.ws);
+        app
+    });
+
+    app.update(cx, |app, cx| {
+        assert!(!app.projects[0].sidebar_runs.is_empty());
+        assert_eq!(app.projects[0].sidebar_total_runs, 7);
+        assert_eq!(app.projects[0].sidebar_open_tasks, 1);
+        assert!(app.projects[1].sidebar_runs.is_empty());
+        assert_eq!(app.projects[1].sidebar_open_tasks, 1);
+
+        // Global Inbox collects runs across open projects and filters by active status.
+        let all_runs = ui::inbox::collect_runs(app, ui::inbox::Filter::All);
+        assert_eq!(all_runs.len(), 7);
+        let active_runs = ui::inbox::collect_runs(app, ui::inbox::Filter::Active);
+        assert_eq!(active_runs.len(), 3);
+
+        // Clicking Inbox then jumping straight to a run selects both project and run.
+        app.open_inbox(cx);
+        assert_eq!(app.global_view, GlobalView::Inbox);
+
+        app.open_run(root_a.clone(), "run-seed2".into(), cx);
+        assert_eq!(app.global_view, GlobalView::Project);
+        assert_eq!(app.selected.as_ref(), Some(&root_a));
+        assert_eq!(app.projects[0].tab, Tab::Runs);
+        assert_eq!(
+            app.projects[0].screens.runs.shown_run_id(),
+            Some("run-seed2")
+        );
+
+        // Inspector toggle and width bounds persist in Registry.
+        let config = Scratch::new("inspector-config");
+        let file = config.0.join("recent.json");
+        app.registry = Registry::default().saving_to(file.clone());
+        assert!(app.inspector_open);
+        app.set_inspector_open(false);
+        assert!(!app.inspector_open);
+        assert!(Registry::load_from(&file).inspector_collapsed);
+        app.remember_inspector_width(380.0);
+        assert_eq!(Registry::load_from(&file).inspector_width, Some(380.0));
+        app.remember_inspector_width(100.0);
+        assert_eq!(Registry::load_from(&file).inspector_width, Some(380.0));
+    });
+}
+
+#[gpui_kit::test]
+fn home_composer_creates_task_and_starts_run_and_blocks_without_stray_tasks(
+    cx: &mut TestAppContext,
+) {
+    init_test_app(cx);
+    let fake = Scripted::shared();
+    let (dir, app, existing_task, _flow) = app_on("home-composer", &fake, cx);
+    let root = dir.0.clone();
+
+    // Empty prompt is refused without creating a task.
+    app.update(cx, |app, cx| {
+        let started = ui::threads::launch_from_composer(app, &root, None, cx);
+        assert!(!started);
+        let Mode::Project(ws) = &app.projects[0].mode else {
+            panic!()
+        };
+        assert_eq!(ws.store.tasks().unwrap().len(), 1);
+    });
+
+    // Selecting an existing task starts a run into a linked thread without creating a duplicate task.
+    app.update(cx, |app, cx| {
+        app.projects[0]
+            .screens
+            .threads
+            .load_task(existing_task.clone());
+        let started = ui::threads::launch_from_composer(app, &root, None, cx);
+        assert!(started);
+        assert_eq!(app.projects[0].tab, Tab::Threads);
+        let Mode::Project(ws) = &app.projects[0].mode else {
+            panic!()
+        };
+        assert_eq!(ws.store.tasks().unwrap().len(), 1);
+    });
+    pump_until(
+        &app,
+        cx,
+        "the run started from home to pause at gate and open in a thread",
+        |app| {
+            first_run(app).is_some_and(|r| r.status == RunStatus::AwaitingApproval)
+                && app.projects[0].screens.threads.shown_thread_id().is_some()
+        },
+    );
+    app.read_with(cx, |app, _| {
+        let Mode::Project(ws) = &app.projects[0].mode else {
+            panic!()
+        };
+        let tid = app.projects[0]
+            .screens
+            .threads
+            .shown_thread_id()
+            .expect("linked thread selected");
+        let thread = ws.store.thread(tid).unwrap();
+        assert_eq!(thread.task_id.as_deref(), Some(existing_task.as_str()));
+        let (items, _) = ws.store.thread_items_lenient(tid).unwrap();
+        let run = first_run(app).unwrap();
+        assert_eq!(
+            items.first().map(|i| &i.kind),
+            Some(&ThreadItemKind::RunCard { run_id: run.id })
+        );
+    });
+
+    // While a run is active, launching again is refused before creating a stray task or thread.
+    app.update(cx, |app, cx| {
+        let (tasks_before, threads_before) = match &app.projects[0].mode {
+            Mode::Project(ws) => (
+                ws.store.tasks().unwrap().len(),
+                ws.store.recent_threads(10, true).unwrap().total,
+            ),
+            _ => panic!(),
+        };
+        let started = ui::threads::launch_from_composer(app, &root, None, cx);
+        assert!(!started);
+        let (tasks_after, threads_after) = match &app.projects[0].mode {
+            Mode::Project(ws) => (
+                ws.store.tasks().unwrap().len(),
+                ws.store.recent_threads(10, true).unwrap().total,
+            ),
+            _ => panic!(),
+        };
+        assert_eq!(tasks_before, tasks_after);
+        assert_eq!(threads_before, threads_after);
+    });
+}
+
+#[gpui_kit::test]
+fn runs_inspector_tabs_stay_decoupled_and_test_results_render_in_both_panes(
+    cx: &mut TestAppContext,
+) {
+    init_test_app(cx);
+    let fake = Scripted::shared();
+    let seed = seeded("inspector-test-results", |profile| {
+        let mut a = FlowNode::new("a", NodeKind::Agent);
+        a.profile_id = Some(profile.into());
+        let mut t = FlowNode::new("tests", NodeKind::TestPipeline);
+        t.depends_on = vec!["a".into()];
+        t.config.commands = vec!["cargo test".into()];
+        vec![a, t]
+    });
+    let mut run = crate::run::prepare(
+        &seed.ws.store,
+        &crate::run::fake::ScriptedGit::default(),
+        &seed.task,
+        &seed.flow,
+    )
+    .unwrap();
+    run.id = "run-tests-1".into();
+    run.status = RunStatus::Failed;
+    run.nodes[0].status = NodeStatus::Succeeded;
+    run.nodes[1].status = NodeStatus::Failed;
+    let report = crate::run::report::TestReport::new(
+        vec![crate::run::report::CommandResult {
+            command: "cargo test".into(),
+            exit_code: Some(1),
+            passed: false,
+            output: "1 failed".into(),
+        }],
+        0,
+    );
+    run.nodes[1].reports = vec![serde_json::to_string(&report).unwrap()];
+    seed.ws.store.save_run(&run).unwrap();
+
+    let root = seed.dir.0.clone();
+    let f = factory(&fake);
+    let (window, visual_cx) = cx.add_window_view(|window, cx| {
+        let app = cx.new(|cx| {
+            SaioApp::new_for_test(
+                root.clone(),
+                Some(seed.ws),
+                Locale::English,
+                Registry::default(),
+                f,
+                crate::run::fake::ready_app_db_at(&root),
+                cx,
+            )
+        });
+        gpui_kit::component::Root::new(app, window, cx)
+    });
+    let app = window.read_with(visual_cx, |root, _| {
+        root.view().clone().downcast::<SaioApp>().unwrap()
+    });
+
+    // Switch inspector to Log while center stream stays on Agent; both panes render the
+    // TestPipeline results card without colliding ElementIds.
+    visual_cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.inspector_open = true;
+            app.projects[0].tab = Tab::Runs;
+            app.projects[0]
+                .screens
+                .runs
+                .select_run("run-tests-1".into());
+            app.projects[0].screens.runs.set_inspector_tab_for_test(1);
+            assert!(app.projects[0].screens.runs.center_tab_is_agent());
+            assert_eq!(app.projects[0].screens.runs.inspector_tab_index(), 1);
+            app.set_theme(ThemePreference::Dark, Some(window), cx);
+            cx.notify();
+        });
+    });
+    visual_cx.run_until_parked();
+    visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    // Collapsing the inspector preserves center tab == Agent (does not switch center to Log).
+    visual_cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.inspector_open = false;
+            assert!(app.projects[0].screens.runs.center_tab_is_agent());
+            cx.notify();
+        });
+    });
+    visual_cx.run_until_parked();
+    visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+}
