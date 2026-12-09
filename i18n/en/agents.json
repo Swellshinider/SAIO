@@ -75,5 +75,12 @@
   "agents.change.disabled": "Disabled",
   "agents.tools": "Tools",
   "agents.tools_none": "No tools yet. Create them under Limits and tools.",
-  "agents.tool_disabled": "disabled"
+  "agents.tool_disabled": "disabled",
+  "agents.skills": "Global skills",
+  "agents.skills_overhead": "Base instructions {base} + skills {skills} = {total} tok",
+  "agents.skills_manage": "Manage skills",
+  "agents.skills_none_active": "No global skills active for this profile.",
+  "agents.skills_none_library": "No enabled global skills yet. Create or import them from Skills in the sidebar.",
+  "agents.skills_inherited": "Inherited (Global / By role) — uncheck to exclude",
+  "agents.skills_assigned": "Assigned skills"
 }

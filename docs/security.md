@@ -485,6 +485,18 @@ no network listener and no MCP server.
   `-----END ATTACHED FILES <nonce>-----`), and labeled as untrusted context data. Raw file
   contents are never stored in SQLite; only relative paths and truncation flags persist on
   `OperatorMessage`.
+- **Global agent skills are strictly bounded, redacted operator guidance (`src/skills.rs`,
+  [ADR-0023](adr/0023-global-agent-skills.md)).** Because SAIO disables native client skill and
+  settings loaders, app-wide skills stored in `<config_dir>/saio.db` are resolved and injected by
+  SAIO itself into both interactive session preambles (`ThreadSupervisor`) and workflow runs
+  (snapshotted immutably in `Run.skills` at `prepare_with_skills` time). Every skill name,
+  description and body is sanitized (`sanitize_line` / `sanitize_multiline`), passed through
+  `Redactor`, neutralised against delimiter spoofing with a random 128-bit per-invocation nonce
+  (`-----BEGIN AGENT SKILLS <nonce>-----` / `-----END AGENT SKILLS <nonce>-----`), and capped at
+  16 active skills per agent, 16,000 characters per skill, and 32,000 characters total. Skills
+  are labeled as operator guidance and never expand permissions, tools, sandbox, or approval
+  boundaries. Importing `SKILL.md` files from disk rejects symlinks, non-regular files, non-UTF-8
+  content, and files larger than 128 KiB.
 - **Local search snippets and Markdown transcript export are bounded, sanitized and redacted.**
   `Store::search_project` scans bounded SQLite slices (`MAX_SEARCH_ITEM_SCAN = 500`,
   `MAX_SEARCH_RUN_SCAN = 200`, `MAX_SEARCH_QUERY_CHARS = 200`), skips corrupt JSON rows leniently,

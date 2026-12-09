@@ -75,6 +75,15 @@ missing source shows an error and creates nothing. Tasks and credentials are nev
 
 ## Workspace
 
+- **Skills.** A dedicated global workspace (`GlobalView::Skills`, linked from the sidebar, icon
+  rail and Command Palette) managing app-wide reusable instructions (`<config_dir>/saio.db`,
+  [ADR-0023](../adr/0023-global-agent-skills.md)). Features a visual **Token footprint** dashboard
+  with a proportional stacked bar, configurable soft token budget, per-role/agent impact simulator,
+  search/filter/sort controls, per-card token weight meters, a split editor with real-time token
+  metering and safe Markdown preview, optional starter templates, and portable `SKILL.md`
+  import/export. Agent profiles (Settings → Agents) display combined prompt token overhead and let
+  the operator assign or opt out of global skills; conversations expose a quick **Skills** override
+  menu in the composer and list active skills with token weights in the Inspector.
 - **Inbox.** A cross-project feed aggregating pending run and thread approvals, unanswered agent
   questions, recoverable interrupted sessions, and recent or archived threads and runs across all
   open workspaces, with category filters (`All`, `Needs attention`, `Active`, `Recent`, `Archived`),

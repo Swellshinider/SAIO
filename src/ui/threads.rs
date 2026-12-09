@@ -117,6 +117,8 @@ pub struct State {
     selected_flow: Option<String>,
     /// The guided workflow picked in Guided mode.
     selected_guide: Option<String>,
+    /// Per-conversation global skill overrides for a brand-new thread before turn 1.
+    draft_skill_overrides: ThreadSkillOverrides,
     /// Per-thread draft text in the active thread's bottom reply dock.
     reply_drafts: HashMap<String, String>,
     /// Per-thread attached workspace file paths in the active thread's bottom reply dock.
@@ -194,6 +196,7 @@ impl Default for State {
             selected_task: None,
             selected_flow: None,
             selected_guide: None,
+            draft_skill_overrides: ThreadSkillOverrides::default(),
             reply_drafts: HashMap::new(),
             reply_attachments: HashMap::new(),
             file_picker: FilePickerState::default(),
@@ -263,6 +266,7 @@ impl State {
         self.selected = None;
         self.composer_mode = ComposerMode::Chat;
         self.selected_task = None;
+        self.draft_skill_overrides.clear();
         self.editing_title = false;
         self.search_open = false;
         self.search_query.clear();
@@ -1523,6 +1527,11 @@ pub(crate) fn send_new_thread(
         .threads
         .prompt_attachments
         .clone();
+    let skill_overrides = app.projects[index]
+        .screens
+        .threads
+        .draft_skill_overrides
+        .clone();
     if let Some(supervisor) = &app.projects[index].threads {
         let input = ThreadCreate {
             profile_id: profile.id,
@@ -1531,6 +1540,7 @@ pub(crate) fn send_new_thread(
             permission_mode: Some(permission_mode),
             location,
             task_id,
+            skill_overrides,
         };
         supervisor.send(match guide_flow {
             Some(flow_id) => ThreadCommand::StartGuided {
@@ -3064,6 +3074,9 @@ fn render_chat_launcher_composer(
     );
     let attachments_bar = render_composer_attachments(app, index, cx);
     let file_picker_popover = render_file_picker_popover(app, index, cx);
+    let skills_selector = picked
+        .as_ref()
+        .map(|prof| render_new_skills_selector(app, index, prof, cx));
     let char_hint = render_char_limit_hint(prompt_len, locale, cx);
 
     let shell_disabled_hint = should_show_shell_disabled_hint(picked.as_ref(), effective_mode)
@@ -3251,6 +3264,7 @@ fn render_chat_launcher_composer(
                                 .child(model_selector)
                                 .child(perm_selector)
                                 .child(loc_selector)
+                                .children(skills_selector)
                                 .children(guide_selector),
                         )
                         .child(
@@ -6226,6 +6240,7 @@ fn render_reply_composer_card(
     let attachments_bar = render_composer_attachments(app, index, cx);
     let char_hint = render_char_limit_hint(draft_len, locale, cx);
     let perm_selector = render_reply_perm_selector(app, index, thread, cx);
+    let skills_selector = render_reply_skills_selector(app, index, thread, cx);
     let workflow_selector = render_reply_workflow_selector(app, index, thread, cx);
     let guide_selector = render_reply_guide_selector(app, index, thread, cx);
     let action_btn = render_reply_action_buttons(app, index, thread, cx);
@@ -6266,6 +6281,7 @@ fn render_reply_composer_card(
                         .min_w_0()
                         .child(attach_btn)
                         .child(perm_selector)
+                        .children(skills_selector)
                         .child(workflow_selector)
                         .children(guide_selector),
                 )
@@ -6722,11 +6738,15 @@ fn render_thread_inspector(
                 .find(|t| t.id == tid)
                 .cloned()
         });
+        let all_skills = app.skills().unwrap_or_default();
+        let skill_budget = app.skill_budget();
         render_thread_overview(
             thread,
             profile.as_ref(),
             policy.as_ref(),
             linked_task.as_ref(),
+            &all_skills,
+            &skill_budget,
             &app.projects[index].root,
             locale,
             cx,
@@ -6748,11 +6768,250 @@ fn render_thread_inspector(
         .into_any_element()
 }
 
+fn render_new_skills_selector(
+    app: &SaioApp,
+    index: usize,
+    profile: &AgentProfile,
+    cx: &mut Context<SaioApp>,
+) -> AnyElement {
+    let locale = app.locale;
+    let all_skills = app.skills().unwrap_or_default();
+    let enabled_skills: Vec<Skill> = all_skills.into_iter().filter(|sk| sk.enabled).collect();
+    let budget = app.skill_budget();
+    let overrides = app.projects[index]
+        .screens
+        .threads
+        .draft_skill_overrides
+        .clone();
+    let resolved = crate::skills::resolve_skills(&enabled_skills, profile, Some(&overrides));
+    let label = if resolved.items.is_empty() {
+        locale.text("threads.skills.button_empty").to_owned()
+    } else {
+        locale.format(
+            "threads.skills.button_count",
+            &[
+                ("count", &resolved.items.len().to_string()),
+                (
+                    "tokens",
+                    &crate::skills::format_tokens(resolved.total_tokens),
+                ),
+            ],
+        )
+    };
+    let tone = crate::skills::budget_tone(resolved.total_tokens, &budget);
+    let app_handle = cx.entity().clone();
+    let root = app.projects[index].root.clone();
+    let profile_clone = profile.clone();
+
+    Button::new("thread-composer-skills")
+        .debug_selector(|| "thread-composer-skills".into())
+        .ghost()
+        .xsmall()
+        .icon(theme::icon::SKILLS)
+        .label(label)
+        .when(matches!(tone, Tone::Warning | Tone::Danger), |b| {
+            b.text_color(theme::tone_colors(tone, cx).fg)
+        })
+        .dropdown_caret(true)
+        .dropdown_menu(move |mut menu, _, _| {
+            if enabled_skills.is_empty() {
+                menu = menu.label(locale.text("threads.skills.none_available").to_owned());
+            } else {
+                for sk in &enabled_skills {
+                    let inherited =
+                        crate::skills::profile_skill_source(sk, &profile_clone).is_some();
+                    let active_now = resolved.items.iter().any(|r| r.id == sk.id);
+                    let stats = crate::skills::stats_for_skill(sk);
+                    let item_label = format!(
+                        "{} ({} tok)",
+                        sk.name,
+                        crate::skills::format_tokens(stats.total_tokens)
+                    );
+                    let h = app_handle.clone();
+                    let r = root.clone();
+                    let sid = sk.id.clone();
+                    menu = menu.item(PopupMenuItem::new(item_label).checked(active_now).on_click(
+                        move |_, _, cx| {
+                            h.update(cx, |app, cx| {
+                                if let Some(i) = app.entry_index(&r) {
+                                    app.projects[i]
+                                        .screens
+                                        .threads
+                                        .draft_skill_overrides
+                                        .set_active(&sid, inherited, !active_now);
+                                    cx.notify();
+                                }
+                            });
+                        },
+                    ));
+                }
+                if !overrides.is_empty() {
+                    let h = app_handle.clone();
+                    let r = root.clone();
+                    menu = menu.separator().item(
+                        PopupMenuItem::new(locale.text("threads.skills.reset").to_owned())
+                            .on_click(move |_, _, cx| {
+                                h.update(cx, |app, cx| {
+                                    if let Some(i) = app.entry_index(&r) {
+                                        app.projects[i]
+                                            .screens
+                                            .threads
+                                            .draft_skill_overrides
+                                            .clear();
+                                        cx.notify();
+                                    }
+                                });
+                            }),
+                    );
+                }
+            }
+            let h = app_handle.clone();
+            menu.separator().item(
+                PopupMenuItem::new(locale.text("agents.skills_manage").to_owned()).on_click(
+                    move |_, _, cx| {
+                        h.update(cx, |app, cx| app.open_skills(cx));
+                    },
+                ),
+            )
+        })
+        .into_any_element()
+}
+
+fn render_reply_skills_selector(
+    app: &SaioApp,
+    index: usize,
+    thread: &Thread,
+    cx: &mut Context<SaioApp>,
+) -> Option<AnyElement> {
+    let profile = app.projects[index]
+        .screens
+        .threads
+        .cached_agents
+        .as_deref()
+        .unwrap_or(&[])
+        .iter()
+        .find(|a| a.id == thread.profile_id)?
+        .clone();
+    let locale = app.locale;
+    let active = thread.status.is_active();
+    let all_skills = app.skills().unwrap_or_default();
+    let enabled_skills: Vec<Skill> = all_skills.into_iter().filter(|sk| sk.enabled).collect();
+    let budget = app.skill_budget();
+    let resolved =
+        crate::skills::resolve_skills(&enabled_skills, &profile, Some(&thread.skill_overrides));
+    let label = if resolved.items.is_empty() {
+        locale.text("threads.skills.button_empty").to_owned()
+    } else {
+        locale.format(
+            "threads.skills.button_count",
+            &[
+                ("count", &resolved.items.len().to_string()),
+                (
+                    "tokens",
+                    &crate::skills::format_tokens(resolved.total_tokens),
+                ),
+            ],
+        )
+    };
+    let tone = crate::skills::budget_tone(resolved.total_tokens, &budget);
+    let app_handle = cx.entity().clone();
+    let root = app.projects[index].root.clone();
+    let tid = thread.id.clone();
+    let current_overrides = thread.skill_overrides.clone();
+
+    Some(
+        Button::new("thread-reply-skills")
+            .debug_selector(|| "thread-reply-skills".into())
+            .ghost()
+            .xsmall()
+            .icon(theme::icon::SKILLS)
+            .label(label)
+            .when(matches!(tone, Tone::Warning | Tone::Danger), |b| {
+                b.text_color(theme::tone_colors(tone, cx).fg)
+            })
+            .dropdown_caret(true)
+            .disabled(active)
+            .dropdown_menu(move |mut menu, _, _| {
+                if enabled_skills.is_empty() {
+                    menu = menu.label(locale.text("threads.skills.none_available").to_owned());
+                } else {
+                    for sk in &enabled_skills {
+                        let inherited = crate::skills::profile_skill_source(sk, &profile).is_some();
+                        let active_now = resolved.items.iter().any(|r| r.id == sk.id);
+                        let stats = crate::skills::stats_for_skill(sk);
+                        let item_label = format!(
+                            "{} ({} tok)",
+                            sk.name,
+                            crate::skills::format_tokens(stats.total_tokens)
+                        );
+                        let h = app_handle.clone();
+                        let r = root.clone();
+                        let tid_item = tid.clone();
+                        let sid = sk.id.clone();
+                        let mut next_ov = current_overrides.clone();
+                        next_ov.set_active(&sid, inherited, !active_now);
+                        menu =
+                            menu.item(PopupMenuItem::new(item_label).checked(active_now).on_click(
+                                move |_, _, cx| {
+                                    h.update(cx, |app, cx| {
+                                        if let Some(i) = app.entry_index(&r) {
+                                            if let Some(sup) = &app.projects[i].threads {
+                                                sup.send(ThreadCommand::UpdateSkills {
+                                                    thread_id: tid_item.clone(),
+                                                    overrides: next_ov.clone(),
+                                                });
+                                                app.schedule_poll_if_needed(cx);
+                                            }
+                                            cx.notify();
+                                        }
+                                    });
+                                },
+                            ));
+                    }
+                    if !current_overrides.is_empty() {
+                        let h = app_handle.clone();
+                        let r = root.clone();
+                        let tid_reset = tid.clone();
+                        menu = menu.separator().item(
+                            PopupMenuItem::new(locale.text("threads.skills.reset").to_owned())
+                                .on_click(move |_, _, cx| {
+                                    h.update(cx, |app, cx| {
+                                        if let Some(i) = app.entry_index(&r)
+                                            && let Some(sup) = &app.projects[i].threads
+                                        {
+                                            sup.send(ThreadCommand::UpdateSkills {
+                                                thread_id: tid_reset.clone(),
+                                                overrides: ThreadSkillOverrides::default(),
+                                            });
+                                            app.schedule_poll_if_needed(cx);
+                                            cx.notify();
+                                        }
+                                    });
+                                }),
+                        );
+                    }
+                }
+                let h = app_handle.clone();
+                menu.separator().item(
+                    PopupMenuItem::new(locale.text("agents.skills_manage").to_owned()).on_click(
+                        move |_, _, cx| {
+                            h.update(cx, |app, cx| app.open_skills(cx));
+                        },
+                    ),
+                )
+            })
+            .into_any_element(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
 fn render_thread_overview(
     thread: &Thread,
     profile: Option<&AgentProfile>,
     policy: Option<&ToolPolicy>,
     linked_task: Option<&Task>,
+    all_skills: &[Skill],
+    skill_budget: &SkillBudgetConfig,
     root: &Path,
     locale: Locale,
     cx: &mut Context<SaioApp>,
@@ -6789,6 +7048,100 @@ fn render_thread_overview(
         .or_else(|| thread.budget.hard_exceeded(&thread.usage))
         .unwrap_or(BudgetDimension::Turns);
     let delta = default_extend_delta(extend_dim);
+    let resolved_skills = profile
+        .map(|p| crate::skills::resolve_skills(all_skills, p, Some(&thread.skill_overrides)));
+    let skills_card = resolved_skills.map(|resolved| {
+        let target = skill_budget.target_tokens_per_agent.max(1);
+        let denom = (target.max(resolved.total_tokens) as f32).max(1.0);
+        let segs: Vec<(f32, Hsla)> = resolved
+            .items
+            .iter()
+            .enumerate()
+            .map(|(i, sk)| {
+                (
+                    sk.estimated_tokens as f32 / denom,
+                    theme::segment_color(i, cx),
+                )
+            })
+            .collect();
+        let tone = crate::skills::budget_tone(resolved.total_tokens, skill_budget);
+        v_flex()
+            .w_full()
+            .p(px(12.0))
+            .gap(px(8.0))
+            .rounded(px(theme::WIDGET_RADIUS))
+            .bg(s.surface)
+            .border_1()
+            .border_color(s.border)
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(s.text)
+                            .child(locale.text("threads.inspector.skills").to_owned()),
+                    )
+                    .child(theme::badge(
+                        tone,
+                        format!(
+                            "{} tok",
+                            crate::skills::format_tokens(resolved.total_tokens)
+                        ),
+                        cx,
+                    )),
+            )
+            .child(theme::token_bar(
+                &segs,
+                6.0,
+                resolved.total_tokens > target,
+                cx,
+            ))
+            .when(resolved.items.is_empty(), |col| {
+                col.child(
+                    div()
+                        .text_xs()
+                        .text_color(s.muted)
+                        .child(locale.text("agents.skills_none_active").to_owned()),
+                )
+            })
+            .children(resolved.items.iter().enumerate().map(|(i, sk)| {
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(6.0))
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .size(px(6.0))
+                                    .rounded_full()
+                                    .bg(theme::segment_color(i, cx))
+                                    .flex_shrink_0(),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(s.text)
+                                    .truncate()
+                                    .child(sk.name.clone()),
+                            ),
+                    )
+                    .child(div().text_xs().text_color(s.muted).child(format!(
+                        "{} · {} tok",
+                        locale.text(&format!("skills.source.{}", sk.source.key())),
+                        crate::skills::format_tokens(sk.estimated_tokens)
+                    )))
+            }))
+    });
 
     v_flex()
         .size_full()
@@ -6869,6 +7222,7 @@ fn render_thread_overview(
                     ))
                 }),
         )
+        .when_some(skills_card, |col, card| col.child(card))
         .when_some(thread.guide.as_ref(), |col, guide| {
             let g_tone = match guide.status {
                 GuideStatus::Running => Tone::Info,
@@ -7241,6 +7595,8 @@ mod tests {
             permissions: perms,
             limits: AgentLimits::default(),
             output_schema: String::new(),
+            skill_ids: vec![],
+            excluded_skill_ids: vec![],
             enabled: true,
             version: 1,
             versions: vec![],
@@ -7395,6 +7751,7 @@ mod tests {
             task: task.clone(),
             flow: flow.clone(),
             profiles: vec![],
+            skills: vec![],
             budget: Budget::default(),
             tool_policy: ToolPolicy::default(),
             status,
@@ -7462,6 +7819,7 @@ mod tests {
                 permission_mode: None,
                 location: ExecutionLocation::Worktree,
                 task_id: None,
+                skill_overrides: Default::default(),
             })
             .unwrap();
         thread.queued_messages.push(QueuedMessage {
@@ -7520,6 +7878,7 @@ mod tests {
                 permission_mode: None,
                 location: ExecutionLocation::Local,
                 task_id: None,
+                skill_overrides: Default::default(),
             })
             .unwrap();
         let root = seed.dir.0.clone();
@@ -7673,6 +8032,7 @@ mod tests {
                 permission_mode: Some(PermissionMode::Ask),
                 location: ExecutionLocation::Local,
                 task_id: None,
+                skill_overrides: Default::default(),
             })
             .unwrap();
         let mut shown = thread.clone();
@@ -7828,6 +8188,7 @@ mod tests {
                 permission_mode: Some(PermissionMode::ReadOnly),
                 location: ExecutionLocation::Local,
                 task_id: None,
+                skill_overrides: Default::default(),
             })
             .unwrap();
         let fake = Scripted::shared();

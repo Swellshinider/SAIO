@@ -1578,6 +1578,7 @@ impl Engine {
                 let hidden = dynamic::hidden_from_item(run, &node);
                 upstream.retain(|(id, _)| !hidden.contains(id));
             }
+            let resolved_skills = crate::skills::resolve_run_skills(&run.skills, &profile);
             let mut prompt = agent::prompt(
                 &run.task,
                 &profile,
@@ -1589,6 +1590,7 @@ impl Engine {
                     nonce: None,
                     tools: assigned(&profile.permissions, &run.tool_policy).collect(),
                     asking,
+                    skills: resolved_skills,
                 },
             );
             agent::append_question_history(&mut prompt, &history);

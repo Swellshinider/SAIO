@@ -201,5 +201,10 @@
   "threads.export.tool": "Tool",
   "threads.export.attachments": "Attached files",
   "threads.export.truncated": "Transcript truncated to keep export bounded.",
-  "threads.export.error": "Error"
+  "threads.export.error": "Error",
+  "threads.skills.button_empty": "Skills",
+  "threads.skills.button_count": "Skills · {count} ({tokens} tok)",
+  "threads.skills.none_available": "No enabled global skills yet.",
+  "threads.skills.reset": "Reset to profile defaults",
+  "threads.inspector.skills": "Active skills"
 }

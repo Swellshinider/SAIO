@@ -2008,3 +2008,32 @@ fn a_continued_session_survives_a_start_up_event_that_does_not_name_it() {
         assert_eq!(result.session.as_deref(), Some("s-0"), "{init}");
     }
 }
+
+#[test]
+fn prompt_includes_resolved_global_skills_with_nonce_delimiters() {
+    let p = profile(|_| {});
+    let skills = crate::skills::ResolvedSkills {
+        items: vec![crate::skills::ResolvedSkill {
+            id: "sk-style".into(),
+            name: "Clean Diffs".into(),
+            description: "Keep patches small.".into(),
+            content: "Always minimize diff footprint.".into(),
+            version: 1,
+            priority: 0,
+            source: crate::skills::SkillSource::Global,
+            estimated_tokens: 25,
+        }],
+        total_tokens: 25,
+        omitted_count: 0,
+    };
+    let dynamic = Dynamic {
+        nonce: Some("abc123"),
+        skills,
+        ..Dynamic::default()
+    };
+    let text = prompt(&task(), &p, &[], &[], &dynamic);
+    assert!(text.contains("# Agent skills"));
+    assert!(text.contains("-----BEGIN AGENT SKILLS abc123-----"));
+    assert!(text.contains("Always minimize diff footprint."));
+    assert!(text.contains("-----END AGENT SKILLS abc123-----"));
+}

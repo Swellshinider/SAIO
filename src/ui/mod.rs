@@ -14,6 +14,7 @@ pub mod run_card;
 pub mod runs;
 pub mod settings;
 pub mod setup;
+pub mod skills;
 pub mod tasks;
 pub mod threads;
 pub mod widgets;

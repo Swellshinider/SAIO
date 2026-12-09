@@ -9,6 +9,7 @@ mod model;
 mod project;
 mod providers;
 mod run;
+mod skills;
 mod store;
 mod theme;
 mod ui;

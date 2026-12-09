@@ -52,6 +52,7 @@ src/run/redact.rs  takes secret-looking values out of logs and reports
 src/project.rs    .saio/ directory, lock, copy-from, recent projects, the app database path
 src/defaults.rs   the default agents and workflows (including the guided one) a new project starts with
 src/providers.rs  provider catalog and the client check
+src/skills.rs     app-wide agent skills: deterministic local token estimator, hybrid activation resolution, bounded prompt injection, SKILL.md import/export, starter templates
 src/i18n.rs       catalogs; the text lives in i18n/<language>/<area>.json
 src/theme.rs      palette, styles and shared widgets
 ```
@@ -95,7 +96,9 @@ selection, cached release notes (`release-notes.json`), and staged verified upda
 
 The same directory holds the app database, `<config_dir>/saio.db`, opened with the same
 `Store` type and the same WAL mode and schema version rules as a project database. It holds
-the provider configuration: the enabled flag and the client check result and version. The
+the provider configuration (enabled flag, client check result and version) and app-wide agent
+skills (`kind = "skill"`) plus their soft token budget preferences (`skill_budget`,
+[ADR-0023](adr/0023-global-agent-skills.md)). The
 config directory is `SAIO_CONFIG_DIR`, else `%APPDATA%\SAIO` on Windows,
 `~/Library/Application Support/SAIO` on macOS and `$XDG_CONFIG_HOME/saio` elsewhere. The
 recovery profiles are per user as well, and their overlap guard (a project may not hold the

@@ -128,6 +128,10 @@ pub enum ThreadCommand {
         model_override: Option<String>,
         permission_mode: PermissionMode,
     },
+    UpdateSkills {
+        thread_id: String,
+        overrides: ThreadSkillOverrides,
+    },
     Stop {
         thread_id: String,
     },
@@ -279,6 +283,8 @@ struct LiveSession {
     policy: ToolPolicy,
     permission_mode: PermissionMode,
     model_override: Option<String>,
+    /// Deterministic fingerprint of resolved global skills when this session process opened.
+    skills_fingerprint: String,
     /// Active turn number if a turn is currently in progress.
     active_turn: Option<u32>,
     /// Active runtime accumulator (paused while awaiting operator approval).
@@ -785,6 +791,23 @@ impl Worker {
                     Err(err) => self.emit_failed(Some(&thread_id), err, None),
                 }
             }
+            ThreadCommand::UpdateSkills {
+                thread_id,
+                overrides,
+            } => {
+                if self
+                    .sessions
+                    .get(&thread_id)
+                    .is_some_and(|s| s.active_turn.is_some())
+                {
+                    self.emit_failed(Some(&thread_id), Error::Validation("thread_active"), None);
+                    return;
+                }
+                match self.store.update_thread_skills(&thread_id, overrides) {
+                    Ok(_) => self.emit_changed(&thread_id),
+                    Err(err) => self.emit_failed(Some(&thread_id), err, None),
+                }
+            }
             ThreadCommand::Stop { thread_id } => {
                 if let Err(err) = self.stop_turn(&thread_id) {
                     self.emit_failed(Some(&thread_id), err, None);
@@ -1175,6 +1198,20 @@ impl Worker {
         Ok((profile, policy))
     }
 
+    fn resolve_thread_skills(
+        &self,
+        profile: &AgentProfile,
+        overrides: &ThreadSkillOverrides,
+    ) -> crate::skills::ResolvedSkills {
+        let all = self
+            .app_store
+            .as_ref()
+            .and_then(|s| s.skills_lenient().ok())
+            .map(|(list, _)| list)
+            .unwrap_or_default();
+        crate::skills::resolve_skills(&all, profile, Some(overrides))
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn open_live_session(
         &mut self,
@@ -1185,6 +1222,7 @@ impl Worker {
         permission_mode: PermissionMode,
         location: ExecutionLocation,
         workdir: PathBuf,
+        skills_fingerprint: String,
     ) -> Result<LiveSession> {
         let epoch = self.next_epoch;
         self.next_epoch += 1;
@@ -1227,6 +1265,7 @@ impl Worker {
             policy: policy.clone(),
             permission_mode,
             model_override,
+            skills_fingerprint,
             active_turn: None,
             active_segment_started: None,
             turn_active_elapsed: Duration::ZERO,
@@ -1472,6 +1511,8 @@ impl Worker {
                 return Err(Error::Validation(code));
             }
         };
+        let resolved_skills = self.resolve_thread_skills(&profile, &thread.skill_overrides);
+        let skills_fp = crate::skills::fingerprint(&resolved_skills);
         let mut live = match self.open_live_session(
             &thread_id,
             &profile,
@@ -1480,6 +1521,7 @@ impl Worker {
             permission_mode,
             location,
             workdir,
+            skills_fp,
         ) {
             Ok(live) => live,
             Err(err) => {
@@ -1544,7 +1586,13 @@ impl Worker {
         }
 
         live.start_turn_state(1, permission_mode);
-        let preamble = build_session_preamble(&profile, &policy, permission_mode, &self.redactor);
+        let preamble = build_session_preamble_with_skills(
+            &profile,
+            &policy,
+            permission_mode,
+            &resolved_skills,
+            &self.redactor,
+        );
         let first_turn_text = match file_block {
             Some(files) => format!("{preamble}\n\n{files}\n\nOperator message:\n{message}"),
             None => format!("{preamble}\n\nOperator message:\n{message}"),
@@ -1833,13 +1881,16 @@ impl Worker {
             None => (None, Vec::new()),
         };
 
-        // Reuse existing live session only if profile, policy, model override and permission
-        // mode match, or the live session supports switching between the two modes in place.
+        let resolved_skills = self.resolve_thread_skills(&profile, &thread.skill_overrides);
+        let skills_fp = crate::skills::fingerprint(&resolved_skills);
+        // Reuse existing live session only if profile, policy, model override, resolved skills,
+        // and permission mode match (or the live session supports switching modes in place).
         let needs_new_session = match self.sessions.get(thread_id) {
             Some(live) => {
                 live.profile != profile
                     || live.policy != policy
                     || live.model_override != thread.model_override
+                    || live.skills_fingerprint != skills_fp
                     || (live.permission_mode != thread.permission_mode
                         && !live
                             .session
@@ -1859,6 +1910,7 @@ impl Worker {
                 thread.permission_mode,
                 thread.location,
                 workdir,
+                skills_fp,
             )?;
             self.sessions.insert(thread_id.to_owned(), live);
         }
@@ -1888,7 +1940,13 @@ impl Worker {
             });
             format!(
                 "{}\n\n{message}",
-                build_session_preamble(&profile, &policy, thread.permission_mode, &self.redactor)
+                build_session_preamble_with_skills(
+                    &profile,
+                    &policy,
+                    thread.permission_mode,
+                    &resolved_skills,
+                    &self.redactor
+                )
             )
         } else {
             match extra_context {
@@ -3422,10 +3480,27 @@ fn sanitize_action(redactor: &Redactor, action: &ThreadApprovalAction) -> Thread
 }
 
 /// Profile guidance for a new process; the runtime remains the permission authority.
+#[cfg(test)]
 fn build_session_preamble(
     profile: &AgentProfile,
     policy: &ToolPolicy,
     mode: PermissionMode,
+    redactor: &Redactor,
+) -> String {
+    build_session_preamble_with_skills(
+        profile,
+        policy,
+        mode,
+        &crate::skills::ResolvedSkills::default(),
+        redactor,
+    )
+}
+
+fn build_session_preamble_with_skills(
+    profile: &AgentProfile,
+    policy: &ToolPolicy,
+    mode: PermissionMode,
+    resolved_skills: &crate::skills::ResolvedSkills,
     redactor: &Redactor,
 ) -> String {
     let name = sanitize_line(redactor, &profile.name, MAX_NAME_CHARS);
@@ -3446,6 +3521,11 @@ fn build_session_preamble(
     );
     if !custom.trim().is_empty() {
         text.push_str(&format!("\nInstructions:\n{custom}"));
+    }
+    if let Some(skills_block) =
+        crate::skills::format_skills_block(resolved_skills, redactor, &agent::nonce())
+    {
+        text.push_str(&format!("\n\n{skills_block}"));
     }
 
     let p = &profile.permissions;
@@ -4139,6 +4219,7 @@ mod tests {
                 permission_mode: Some(PermissionMode::Ask),
                 location: ExecutionLocation::Worktree,
                 task_id: None,
+                skill_overrides: Default::default(),
             })
             .unwrap();
 
@@ -4231,6 +4312,7 @@ mod tests {
                 permission_mode: Some(PermissionMode::Ask),
                 location: ExecutionLocation::Worktree,
                 task_id: None,
+                skill_overrides: Default::default(),
             },
             text: "Keep my prompt!".into(),
             attachments: Vec::new(),
@@ -4306,6 +4388,7 @@ mod tests {
                 permission_mode: Some(PermissionMode::Ask),
                 location: ExecutionLocation::Worktree,
                 task_id: None,
+                skill_overrides: Default::default(),
             })
             .unwrap();
         let sup = ThreadSupervisor::spawn(
@@ -4404,6 +4487,7 @@ mod tests {
                 permission_mode: Some(PermissionMode::Ask),
                 location: ExecutionLocation::Worktree,
                 task_id: None,
+                skill_overrides: Default::default(),
             })
             .unwrap();
         let sup = ThreadSupervisor::spawn(
@@ -4481,6 +4565,7 @@ mod tests {
                 permission_mode: Some(PermissionMode::Ask),
                 location: ExecutionLocation::Local,
                 task_id: None,
+                skill_overrides: Default::default(),
             })
             .unwrap();
         let th_b = ws
@@ -4492,6 +4577,7 @@ mod tests {
                 permission_mode: Some(PermissionMode::Ask),
                 location: ExecutionLocation::Local,
                 task_id: None,
+                skill_overrides: Default::default(),
             })
             .unwrap();
 
@@ -4628,6 +4714,7 @@ mod tests {
                 permission_mode: Some(PermissionMode::Ask),
                 location: ExecutionLocation::Worktree,
                 task_id: None,
+                skill_overrides: Default::default(),
             },
             text: "  \u{1b}[31mFirst turn\u{1b}[0m  ".into(),
             attachments: Vec::new(),
@@ -4735,6 +4822,7 @@ mod tests {
                 permission_mode: Some(PermissionMode::Ask),
                 location: ExecutionLocation::Worktree,
                 task_id: None,
+                skill_overrides: Default::default(),
             })
             .unwrap();
         let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.app_db(), &dir.0, fake)
@@ -4811,6 +4899,7 @@ mod tests {
                 permission_mode: Some(PermissionMode::Ask),
                 location: ExecutionLocation::Worktree,
                 task_id: None,
+                skill_overrides: Default::default(),
             })
             .unwrap();
         let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.app_db(), &dir.0, fake)
@@ -4861,6 +4950,7 @@ mod tests {
             permission_mode: Some(PermissionMode::Auto),
             location,
             task_id: None,
+            skill_overrides: Default::default(),
         }
     }
 
@@ -6663,6 +6753,7 @@ mod tests {
                 permission_mode: Some(PermissionMode::Ask),
                 location: ExecutionLocation::Worktree,
                 task_id: None,
+                skill_overrides: Default::default(),
             })
             .unwrap();
 
@@ -6828,6 +6919,7 @@ mod tests {
                 permission_mode: Some(PermissionMode::Ask),
                 location: ExecutionLocation::Local,
                 task_id: None,
+                skill_overrides: Default::default(),
             })
             .unwrap();
         // Allow 3 turns initially so we can test Stop, Fail, and BudgetExceeded in sequence.
@@ -6876,6 +6968,7 @@ mod tests {
                 permission_mode: Some(PermissionMode::Ask),
                 location: ExecutionLocation::Local,
                 task_id: None,
+                skill_overrides: Default::default(),
             })
             .unwrap();
         fake.sessions.push(ScriptedTurn::Hold {
@@ -7052,6 +7145,7 @@ mod tests {
                 permission_mode: Some(PermissionMode::Ask),
                 location: ExecutionLocation::Local,
                 task_id: None,
+                skill_overrides: Default::default(),
             })
             .unwrap();
 
@@ -7165,6 +7259,7 @@ mod tests {
                 permission_mode: Some(PermissionMode::Ask),
                 location: ExecutionLocation::Local,
                 task_id: None,
+                skill_overrides: Default::default(),
             })
             .unwrap();
         fake.sessions.hold_turn.store(true, Ordering::SeqCst);
@@ -7200,6 +7295,7 @@ mod tests {
                 permission_mode: Some(PermissionMode::Ask),
                 location: ExecutionLocation::Local,
                 task_id: None,
+                skill_overrides: Default::default(),
             })
             .unwrap();
         sup.send(ThreadCommand::QueueMessage {
@@ -7283,6 +7379,7 @@ mod tests {
                 permission_mode: Some(PermissionMode::Ask),
                 location: ExecutionLocation::Local,
                 task_id: None,
+                skill_overrides: Default::default(),
             })
             .unwrap()
     }
@@ -7418,6 +7515,7 @@ mod tests {
                 permission_mode: Some(PermissionMode::Ask),
                 location: ExecutionLocation::Local,
                 task_id: None,
+                skill_overrides: Default::default(),
             },
             flow_id,
             text: String::new(),
@@ -7868,6 +7966,7 @@ mod tests {
                 permission_mode: Some(PermissionMode::ReadOnly),
                 location: ExecutionLocation::Local,
                 task_id: None,
+                skill_overrides: Default::default(),
             },
             text: "Explain src/main.rs".into(),
             attachments: vec!["src/main.rs".into()],
@@ -7951,6 +8050,7 @@ mod tests {
                 permission_mode: Some(PermissionMode::ReadOnly),
                 location: ExecutionLocation::Local,
                 task_id: None,
+                skill_overrides: Default::default(),
             },
             text: "Read env".into(),
             attachments: vec![".env".into()],
@@ -8002,6 +8102,7 @@ mod tests {
                 permission_mode: Some(PermissionMode::ReadOnly),
                 location: ExecutionLocation::Local,
                 task_id: None,
+                skill_overrides: Default::default(),
             })
             .unwrap();
         let sup = ThreadSupervisor::spawn(
@@ -8110,6 +8211,7 @@ mod tests {
                 permission_mode: Some(PermissionMode::ReadOnly),
                 location: ExecutionLocation::Worktree,
                 task_id: None,
+                skill_overrides: Default::default(),
             })
             .unwrap();
         let sup = ThreadSupervisor::spawn(
@@ -8164,6 +8266,115 @@ mod tests {
         assert_eq!(
             ws.store.thread(&thread.id).unwrap().worktree_branch,
             Some(branch)
+        );
+    }
+
+    #[test]
+    fn global_skills_inject_into_preamble_and_reopen_session_on_override_change() {
+        let (dir, ws, profile_id) = setup_project("th-skills", false);
+        let app_db = dir.app_db();
+        let app_store = Store::open_app(&app_db).unwrap();
+        let sk_global = app_store
+            .create_skill(
+                SkillInput {
+                    name: "Minimal Diffs".into(),
+                    description: "Keep changes small.".into(),
+                    category: "Engineering".into(),
+                    tags: vec![],
+                    content: "Only touch files required by the task.".into(),
+                    activation: SkillActivation::Global,
+                    priority: 10,
+                },
+                SkillChange::Created,
+            )
+            .unwrap();
+        let sk_extra = app_store
+            .create_skill(
+                SkillInput {
+                    name: "Extra Audit".into(),
+                    description: String::new(),
+                    category: String::new(),
+                    tags: vec![],
+                    content: "Double check every error path.".into(),
+                    activation: SkillActivation::Assigned,
+                    priority: 20,
+                },
+                SkillChange::Created,
+            )
+            .unwrap();
+
+        let fake = scripted_in(&dir);
+        let thread = ws
+            .store
+            .create_thread(ThreadCreate {
+                profile_id,
+                title: Some("Skill test".into()),
+                model_override: None,
+                permission_mode: Some(PermissionMode::ReadOnly),
+                location: ExecutionLocation::Local,
+                task_id: None,
+                skill_overrides: ThreadSkillOverrides::default(),
+            })
+            .unwrap();
+        let sup = ThreadSupervisor::spawn(&project::db_path(&dir.0), &app_db, &dir.0, fake.clone())
+            .unwrap();
+
+        sup.send(ThreadCommand::SendMessage {
+            thread_id: thread.id.clone(),
+            text: "Hello".into(),
+            attachments: Vec::new(),
+        });
+        wait("turn 1 idle", || {
+            let th = ws.store.thread(&thread.id).unwrap();
+            th.active_turn == 1 && th.status == ThreadStatus::Idle
+        });
+
+        let first_turns = fake.sessions.received_turns.lock().unwrap().clone();
+        assert_eq!(first_turns.len(), 1);
+        assert_eq!(fake.sessions.opened.load(Ordering::SeqCst), 1);
+        assert!(first_turns[0].text.contains("# Agent skills"));
+        assert!(
+            first_turns[0]
+                .text
+                .contains("Only touch files required by the task.")
+        );
+        assert!(
+            !first_turns[0]
+                .text
+                .contains("Double check every error path.")
+        );
+
+        // Override skills: exclude global skill and include assigned skill -> reopens session.
+        sup.send(ThreadCommand::UpdateSkills {
+            thread_id: thread.id.clone(),
+            overrides: ThreadSkillOverrides {
+                include: vec![sk_extra.id.clone()],
+                exclude: vec![sk_global.id.clone()],
+            },
+        });
+        wait("overrides saved", || {
+            ws.store.thread(&thread.id).unwrap().skill_overrides.include
+                == vec![sk_extra.id.clone()]
+        });
+
+        sup.send(ThreadCommand::SendMessage {
+            thread_id: thread.id.clone(),
+            text: "Second turn".into(),
+            attachments: Vec::new(),
+        });
+        wait("turn 2 idle", || {
+            let th = ws.store.thread(&thread.id).unwrap();
+            th.active_turn == 2 && th.status == ThreadStatus::Idle
+        });
+
+        assert_eq!(fake.sessions.opened.load(Ordering::SeqCst), 2);
+        let all_turns = fake.sessions.received_turns.lock().unwrap().clone();
+        assert_eq!(all_turns.len(), 2);
+        assert!(all_turns[1].text.contains("Double check every error path."));
+        assert!(
+            !all_turns[1]
+                .text
+                .contains("Only touch files required by the task.")
         );
     }
 }

@@ -30,6 +30,7 @@ Do not edit an accepted ADR to change the decision; write a new one that superse
 | [0020](0020-sidebar-recents-and-local-search.md) | Codex/Claude-style sidebar, local search, history and archive restoration | Accepted |
 | [0021](0021-packaging-distribution-and-auto-update.md) | Cross-platform packaging, GitHub Releases, and verified auto-update | Accepted, release channels amended by [0022](0022-versioning-branching-and-release-channels.md) |
 | [0022](0022-versioning-branching-and-release-channels.md) | Versioning, branching and release channels | Accepted |
+| [0023](0023-global-agent-skills.md) | Global agent skills with local token visibility | Accepted |
 
 ## Template
 

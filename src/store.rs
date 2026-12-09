@@ -28,6 +28,7 @@ pub const TASK: &str = "task";
 pub const AGENT: &str = "agent";
 pub const FLOW: &str = "flow";
 pub const PROVIDER: &str = "provider";
+pub const SKILL: &str = "skill";
 pub const SETTINGS: &str = "settings";
 pub const RUN: &str = "run";
 pub const RUN_EVENT: &str = "run_event";
@@ -36,6 +37,7 @@ pub const THREAD: &str = "thread";
 pub const THREAD_ITEM: &str = "thread_item";
 const BUDGET_ID: &str = "budget";
 const POLICY_ID: &str = "tool_policy";
+const SKILL_BUDGET_ID: &str = "skill_budget";
 
 const MAX_ENTRY: usize = 120;
 const MAX_TOOL_NAME: usize = 120;
@@ -430,6 +432,8 @@ impl Store {
             permissions: input.permissions,
             limits: input.limits,
             output_schema: input.output_schema,
+            skill_ids: input.skill_ids,
+            excluded_skill_ids: input.excluded_skill_ids,
             updated_at: now.clone(),
             versions: vec![AgentVersion {
                 version: 1,
@@ -457,6 +461,8 @@ impl Store {
         profile.permissions = input.permissions;
         profile.limits = input.limits;
         profile.output_schema = input.output_schema;
+        profile.skill_ids = input.skill_ids;
+        profile.excluded_skill_ids = input.excluded_skill_ids;
         self.bump_agent(&mut profile, AgentChange::Edited)?;
         self.put(AGENT, id, &profile)?;
         Ok(profile)
@@ -640,6 +646,111 @@ impl Store {
         provider.last_checked_at = Some(self.now()?);
         self.put(PROVIDER, id, &provider)?;
         Ok(provider)
+    }
+
+    // ---- Global skills (app database) --------------------------------------
+
+    #[cfg(test)]
+    pub fn skills(&self) -> Result<Vec<Skill>> {
+        self.list(SKILL)
+    }
+
+    pub fn skills_lenient(&self) -> Result<(Vec<Skill>, usize)> {
+        self.list_lenient(SKILL)
+    }
+
+    pub fn skill(&self, id: &str) -> Result<Skill> {
+        self.get(SKILL, id)
+    }
+
+    pub fn create_skill(&self, input: SkillInput, change: SkillChange) -> Result<Skill> {
+        let input = clean_skill(input)?;
+        let now = self.now()?;
+        let skill = Skill {
+            id: self.new_id(&format!("sk-{}", slug(&input.name, "skill")))?,
+            name: input.name,
+            description: input.description,
+            category: input.category,
+            tags: input.tags,
+            content: input.content,
+            activation: input.activation,
+            enabled: true,
+            priority: input.priority,
+            version: 1,
+            created_at: now.clone(),
+            updated_at: now.clone(),
+            versions: vec![SkillVersion {
+                version: 1,
+                created_at: now,
+                actor: actor(),
+                change,
+            }],
+        };
+        self.put(SKILL, &skill.id, &skill)?;
+        Ok(skill)
+    }
+
+    /// Saves an edit to a global skill. A save that changes nothing creates no new version.
+    pub fn update_skill(&self, id: &str, input: SkillInput) -> Result<Skill> {
+        let input = clean_skill(input)?;
+        let mut skill = self.skill(id)?;
+        if SkillInput::from_skill(&skill) == input {
+            return Ok(skill);
+        }
+        skill.name = input.name;
+        skill.description = input.description;
+        skill.category = input.category;
+        skill.tags = input.tags;
+        skill.content = input.content;
+        skill.activation = input.activation;
+        skill.priority = input.priority;
+        self.bump_skill(&mut skill, SkillChange::Edited)?;
+        self.put(SKILL, id, &skill)?;
+        Ok(skill)
+    }
+
+    pub fn set_skill_enabled(&self, id: &str, enabled: bool) -> Result<Skill> {
+        let mut skill = self.skill(id)?;
+        if skill.enabled != enabled {
+            skill.enabled = enabled;
+            self.bump_skill(
+                &mut skill,
+                if enabled {
+                    SkillChange::Enabled
+                } else {
+                    SkillChange::Disabled
+                },
+            )?;
+            self.put(SKILL, id, &skill)?;
+        }
+        Ok(skill)
+    }
+
+    pub fn delete_skill(&self, id: &str) -> Result<()> {
+        self.remove(SKILL, id)
+    }
+
+    pub fn skill_budget(&self) -> Result<SkillBudgetConfig> {
+        Ok(self.find(SETTINGS, SKILL_BUDGET_ID)?.unwrap_or_default())
+    }
+
+    pub fn save_skill_budget(&self, config: SkillBudgetConfig) -> Result<SkillBudgetConfig> {
+        let config = clean_skill_budget(config)?;
+        self.put(SETTINGS, SKILL_BUDGET_ID, &config)?;
+        Ok(config)
+    }
+
+    fn bump_skill(&self, skill: &mut Skill, change: SkillChange) -> Result<()> {
+        let now = self.now()?;
+        skill.version += 1;
+        skill.updated_at = now.clone();
+        skill.versions.push(SkillVersion {
+            version: skill.version,
+            created_at: now,
+            actor: actor(),
+            change,
+        });
+        Ok(())
     }
 
     // ---- Runs ----------------------------------------------------------------
@@ -909,6 +1020,7 @@ impl Store {
             model_override,
             location: input.location,
             permission_mode,
+            skill_overrides: clean_skill_overrides(input.skill_overrides),
             task_id: input.task_id,
             status: ThreadStatus::Idle,
             active_turn: 0,
@@ -1079,6 +1191,25 @@ impl Store {
         }
         thread.model_override = model_override;
         thread.permission_mode = permission_mode;
+        thread.updated_at = self.now()?;
+        self.save_thread(&thread)?;
+        Ok(thread)
+    }
+
+    /// Updates per-conversation global skill overrides while the thread is idle and unarchived.
+    pub fn update_thread_skills(
+        &self,
+        id: &str,
+        overrides: ThreadSkillOverrides,
+    ) -> Result<Thread> {
+        let mut thread = self.thread(id)?;
+        if thread.archived {
+            return Err(Error::Validation("thread_archived"));
+        }
+        if thread.status.is_active() {
+            return Err(Error::Validation("thread_active"));
+        }
+        thread.skill_overrides = clean_skill_overrides(overrides);
         thread.updated_at = self.now()?;
         self.save_thread(&thread)?;
         Ok(thread)
@@ -1638,6 +1769,11 @@ fn clean_agent(mut input: AgentInput) -> Result<AgentInput> {
     input.model_policy.fallbacks = trimmed(input.model_policy.fallbacks);
     input.permissions.filesystem.allowed_paths =
         trimmed(input.permissions.filesystem.allowed_paths);
+    input.skill_ids = dedup_trimmed(input.skill_ids);
+    input.excluded_skill_ids = dedup_trimmed(input.excluded_skill_ids);
+    input
+        .skill_ids
+        .retain(|id| !input.excluded_skill_ids.contains(id));
     if input.name.is_empty() {
         return Err(Error::Validation("name_required"));
     }
@@ -1666,6 +1802,86 @@ fn trimmed(list: Vec<String>) -> Vec<String> {
         .map(|e| e.trim().to_owned())
         .filter(|e| !e.is_empty())
         .collect()
+}
+
+fn dedup_trimmed(list: Vec<String>) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    list.into_iter()
+        .map(|e| e.trim().to_owned())
+        .filter(|e| !e.is_empty() && seen.insert(e.clone()))
+        .collect()
+}
+
+fn clean_skill_overrides(overrides: ThreadSkillOverrides) -> ThreadSkillOverrides {
+    let exclude = dedup_trimmed(overrides.exclude);
+    let mut include = dedup_trimmed(overrides.include);
+    include.retain(|id| !exclude.contains(id));
+    ThreadSkillOverrides { include, exclude }
+}
+
+fn clean_skill(mut input: SkillInput) -> Result<SkillInput> {
+    use crate::skills::{
+        MAX_SINGLE_SKILL_CHARS, MAX_SKILL_CATEGORY_CHARS, MAX_SKILL_DESCRIPTION_CHARS,
+        MAX_SKILL_NAME_CHARS, MAX_SKILL_TAG_CHARS, MAX_SKILL_TAGS,
+    };
+    input.name = input.name.trim().to_owned();
+    input.description = input
+        .description
+        .trim()
+        .chars()
+        .take(MAX_SKILL_DESCRIPTION_CHARS)
+        .collect();
+    input.category = input
+        .category
+        .trim()
+        .chars()
+        .take(MAX_SKILL_CATEGORY_CHARS)
+        .collect();
+    input.tags = dedup_trimmed(input.tags)
+        .into_iter()
+        .map(|t| t.chars().take(MAX_SKILL_TAG_CHARS).collect::<String>())
+        .take(MAX_SKILL_TAGS)
+        .collect();
+    input.content = input
+        .content
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .trim()
+        .to_owned();
+    input.priority = input.priority.clamp(-100, 1000);
+
+    if input.name.is_empty() {
+        return Err(Error::Validation("skill_name_required"));
+    }
+    if input.name.chars().count() > MAX_SKILL_NAME_CHARS {
+        return Err(Error::Validation("skill_name_too_long"));
+    }
+    if input.content.is_empty() {
+        return Err(Error::Validation("skill_content_required"));
+    }
+    if input.content.chars().count() > MAX_SINGLE_SKILL_CHARS {
+        return Err(Error::Validation("skill_content_too_long"));
+    }
+    if let SkillActivation::ByRole { roles } = &mut input.activation {
+        *roles = dedup_trimmed(std::mem::take(roles));
+        if roles.is_empty() {
+            return Err(Error::Validation("skill_roles_required"));
+        }
+    }
+    Ok(input)
+}
+
+fn clean_skill_budget(config: SkillBudgetConfig) -> Result<SkillBudgetConfig> {
+    if config.target_tokens_per_agent == 0
+        || config.target_tokens_per_agent > 200_000
+        || config.reference_context_tokens < 4_000
+        || config.reference_context_tokens > 2_000_000
+        || config.warning_threshold_percent == 0
+        || config.warning_threshold_percent > 100
+    {
+        return Err(Error::Validation("skill_budget_invalid"));
+    }
+    Ok(config)
 }
 
 pub(crate) fn clean_thread_title(raw: &str) -> String {
@@ -1827,6 +2043,8 @@ pub(crate) mod tests {
             permissions: AgentPermissions::read_only(),
             limits: AgentLimits::default(),
             output_schema: "ManagerAnalysis.v1".into(),
+            skill_ids: Vec::new(),
+            excluded_skill_ids: Vec::new(),
         }
     }
 
@@ -2318,6 +2536,7 @@ pub(crate) mod tests {
                 permission_mode: None,
                 location: ExecutionLocation::Worktree,
                 task_id: None,
+                skill_overrides: Default::default(),
             })
             .unwrap();
         assert_eq!(th_ro.permission_mode, PermissionMode::ReadOnly);
@@ -2338,6 +2557,7 @@ pub(crate) mod tests {
                 permission_mode: None,
                 location: ExecutionLocation::Local,
                 task_id: None,
+                skill_overrides: Default::default(),
             })
             .unwrap();
         assert_eq!(th_rw.permission_mode, PermissionMode::Ask);
@@ -2504,6 +2724,7 @@ pub(crate) mod tests {
                 permission_mode: None,
                 location: ExecutionLocation::Local,
                 task_id: None,
+                skill_overrides: Default::default(),
             })
             .unwrap();
         let stage = GuideStage {
@@ -2584,6 +2805,7 @@ pub(crate) mod tests {
                 permission_mode: None,
                 location: ExecutionLocation::Worktree,
                 task_id: Some(task_a.id.clone()),
+                skill_overrides: Default::default(),
             })
             .unwrap();
         let th_a2 = store
@@ -2594,6 +2816,7 @@ pub(crate) mod tests {
                 permission_mode: None,
                 location: ExecutionLocation::Worktree,
                 task_id: Some(task_a.id.clone()),
+                skill_overrides: Default::default(),
             })
             .unwrap();
         store.archive_thread(&th_a2.id).unwrap();
@@ -2605,6 +2828,7 @@ pub(crate) mod tests {
                 permission_mode: None,
                 location: ExecutionLocation::Worktree,
                 task_id: Some(task_b.id.clone()),
+                skill_overrides: Default::default(),
             })
             .unwrap();
 
@@ -2625,6 +2849,7 @@ pub(crate) mod tests {
                 permission_mode: None,
                 location: ExecutionLocation::Worktree,
                 task_id: None,
+                skill_overrides: Default::default(),
             })
             .unwrap();
         assert!(th.queued_messages.is_empty());
@@ -2678,6 +2903,7 @@ pub(crate) mod tests {
                 permission_mode: None,
                 location: ExecutionLocation::Worktree,
                 task_id: None,
+                skill_overrides: Default::default(),
             })
             .unwrap();
 
@@ -2747,6 +2973,7 @@ pub(crate) mod tests {
                 permission_mode: None,
                 location: ExecutionLocation::Local,
                 task_id: Some(task.id.clone()),
+                skill_overrides: Default::default(),
             })
             .unwrap();
         let archived_th = store
@@ -2757,6 +2984,7 @@ pub(crate) mod tests {
                 permission_mode: None,
                 location: ExecutionLocation::Local,
                 task_id: None,
+                skill_overrides: Default::default(),
             })
             .unwrap();
         store
@@ -2836,6 +3064,7 @@ pub(crate) mod tests {
                 permission_mode: None,
                 location: ExecutionLocation::Local,
                 task_id: None,
+                skill_overrides: Default::default(),
             })
             .unwrap();
         let expanding = format!("{} needle AÇÃO", "İ".repeat(130));
@@ -2881,6 +3110,7 @@ pub(crate) mod tests {
                 permission_mode: None,
                 location: ExecutionLocation::Local,
                 task_id: None,
+                skill_overrides: Default::default(),
             })
             .unwrap();
         store.archive_thread(&old_archived.id).unwrap();
@@ -2893,6 +3123,7 @@ pub(crate) mod tests {
                     permission_mode: None,
                     location: ExecutionLocation::Local,
                     task_id: None,
+                    skill_overrides: Default::default(),
                 })
                 .unwrap();
         }
@@ -2908,5 +3139,119 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(archived_only.threads.len(), 1);
         assert_eq!(archived_only.threads[0].id, old_archived.id);
+    }
+
+    #[test]
+    fn global_skills_crud_versioning_validation_and_budget_work() {
+        let store = memory();
+        assert!(store.skills().unwrap().is_empty());
+        assert_eq!(store.skill_budget().unwrap(), SkillBudgetConfig::default());
+
+        let created = store
+            .create_skill(
+                SkillInput {
+                    name: "  Rust Safety  ".into(),
+                    description: "Prefer safe Rust idioms.".into(),
+                    category: "Engineering".into(),
+                    tags: vec!["rust".into(), "rust".into(), " safety ".into()],
+                    content: "Avoid unwrap in production code.".into(),
+                    activation: SkillActivation::ByRole {
+                        roles: vec!["worker".into(), "worker".into()],
+                    },
+                    priority: 10,
+                },
+                SkillChange::Created,
+            )
+            .unwrap();
+        assert_eq!(created.name, "Rust Safety");
+        assert_eq!(created.version, 1);
+        assert_eq!(created.tags, vec!["rust", "safety"]);
+        assert_eq!(
+            created.activation,
+            SkillActivation::ByRole {
+                roles: vec!["worker".into()]
+            }
+        );
+
+        // No-op edit does not bump version.
+        let same = store
+            .update_skill(&created.id, SkillInput::from_skill(&created))
+            .unwrap();
+        assert_eq!(same.version, 1);
+
+        // Real edit bumps version and records history.
+        let mut edited_input = SkillInput::from_skill(&created);
+        edited_input.content.push_str("\nAdd focused tests.");
+        let edited = store.update_skill(&created.id, edited_input).unwrap();
+        assert_eq!(edited.version, 2);
+        assert_eq!(edited.versions.last().unwrap().change, SkillChange::Edited);
+
+        // Toggle enabled/disabled.
+        let disabled = store.set_skill_enabled(&created.id, false).unwrap();
+        assert!(!disabled.enabled);
+        assert_eq!(disabled.version, 3);
+        assert_eq!(
+            disabled.versions.last().unwrap().change,
+            SkillChange::Disabled
+        );
+
+        // Validation errors.
+        assert_eq!(
+            store
+                .create_skill(
+                    SkillInput {
+                        name: "   ".into(),
+                        description: String::new(),
+                        category: String::new(),
+                        tags: vec![],
+                        content: "Body".into(),
+                        activation: SkillActivation::Global,
+                        priority: 0,
+                    },
+                    SkillChange::Created,
+                )
+                .unwrap_err(),
+            Error::Validation("skill_name_required")
+        );
+        assert_eq!(
+            store
+                .create_skill(
+                    SkillInput {
+                        name: "Roleless".into(),
+                        description: String::new(),
+                        category: String::new(),
+                        tags: vec![],
+                        content: "Body".into(),
+                        activation: SkillActivation::ByRole { roles: vec![] },
+                        priority: 0,
+                    },
+                    SkillChange::Created,
+                )
+                .unwrap_err(),
+            Error::Validation("skill_roles_required")
+        );
+
+        // Skill budget config.
+        let saved_budget = store
+            .save_skill_budget(SkillBudgetConfig {
+                target_tokens_per_agent: 2_500,
+                reference_context_tokens: 200_000,
+                warning_threshold_percent: 75,
+            })
+            .unwrap();
+        assert_eq!(store.skill_budget().unwrap(), saved_budget);
+        assert_eq!(
+            store
+                .save_skill_budget(SkillBudgetConfig {
+                    target_tokens_per_agent: 0,
+                    ..SkillBudgetConfig::default()
+                })
+                .unwrap_err(),
+            Error::Validation("skill_budget_invalid")
+        );
+
+        // Delete removes the record.
+        store.delete_skill(&created.id).unwrap();
+        assert!(store.skills().unwrap().is_empty());
     }
 }

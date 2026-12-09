@@ -42,6 +42,8 @@ fn profile(
         permissions: AgentPermissions::read_only(),
         limits: AgentLimits::default(),
         output_schema: schema.into(),
+        skill_ids: Vec::new(),
+        excluded_skill_ids: Vec::new(),
     }
 }
 

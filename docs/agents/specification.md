@@ -27,8 +27,11 @@ orchestrated and conditional agents). The
   [ADR-0016](../adr/0016-gpui-desktop-ui.md)).
 - Project configuration (agents, workflows, budget and tool policy) starts from defaults or
   from settings copied from another project. Each copy changes independently.
-- Providers are app-wide: enabled once in App Settings, stored in the per-user app
-  database, and never copied ([ADR-0017](../adr/0017-app-wide-providers.md)).
+- Providers and global agent skills are app-wide: stored in the per-user app database
+  `<config_dir>/saio.db` and shared across every project ([ADR-0017](../adr/0017-app-wide-providers.md),
+  [ADR-0023](../adr/0023-global-agent-skills.md)). Agents may assign or opt out of global skills
+  and conversations may apply per-thread skill overrides; workflow runs snapshot resolved skills
+  at start time.
 - Agents run in the app process, each in its own Git worktree under the client's own
   sandbox. A run ends on a local branch, and pushing needs an approval
   ([ADR-0009](../adr/0009-workflow-runner.md)).
