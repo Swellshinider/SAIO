@@ -48,19 +48,27 @@ seletor nativo e abri-las na mesma janela, ou pressione `Ctrl+K` (`Cmd+K` no mac
 Paleta de Comandos para navegação rápida, troca de projetos e ações. Para um projeto novo, a
 configuração inicial pode copiar opções selecionadas de um projeto que você abriu antes.
 
-A barra lateral prioriza o chat. Cada projeto lista suas conversas, e um menu `⋯` na linha do
-projeto (ou a Paleta de Comandos) abre o quadro de Tarefas, o stream de Execuções com um Inspetor
-recolhível à direita e as configurações do projeto (Agentes, Fluxos de trabalho e Limites e
-ferramentas). Um compositor unificado **Nova conversa** conversa com um perfil de agente —
-opcionalmente pré-preenchido e editável a partir de uma tarefa existente, com anexos `@file` de
-contexto de arquivos do projeto, envio com `Ctrl+Enter` (`Cmd+Enter` no macOS) e mensagens de
-continuação na fila enquanto um turno está em execução — ou inicia uma execução de fluxo a partir
-de um prompt, do compositor da conversa ou de uma tarefa, incorporando um cartão de execução ao
-vivo sincronizado com Execuções para status, aprovações e perguntas de agentes. O turno seguinte
-a uma execução enxerga um resumo limitado e redigido dos resultados dela. A **Caixa de entrada**
-reúne aprovações pendentes, perguntas de agentes e conversas e execuções recentes de todos os
-espaços de trabalho abertos. Em Execuções, você pode acompanhar o stream do agente, etapas, logs,
-custo e aprovações, responder a perguntas, cancelar, retomar, tentar de novo ou ignorar.
+A barra lateral prioriza o chat, com um cabeçalho compacto trazendo os botões **Filtrar** e
+**Buscar** (`Ctrl+Shift+F` / `Cmd+Shift+F`), links no topo para **Nova conversa** e **Caixa de
+entrada**, uma lista plana de **Projetos** (com um menu `⋯` em cada linha de projeto para abrir o
+quadro de Tarefas, o stream de Execuções, as Configurações do projeto, Nova conversa ou Fechar
+projeto) e uma seção recolhível **Recentes** logo abaixo, filtrável pelo projeto selecionado ou por
+todos os projetos abertos, com filtros de status/arquivadas e busca ao vivo nas mensagens. Pressione
+`Ctrl+K` (`Cmd+K` no macOS) para buscar comandos, projetos, conversas (incluindo conversas
+arquivadas e trechos de mensagens), tarefas e execuções em todos os espaços de trabalho abertos. Um
+compositor unificado **Nova conversa** conversa com um perfil de agente — opcionalmente
+pré-preenchido e editável a partir de uma tarefa existente, com anexos `@file` de contexto de
+arquivos do projeto, envio com `Ctrl+Enter` (`Cmd+Enter` no macOS) e mensagens de continuação na
+fila enquanto um turno está em execução — ou inicia uma execução de fluxo a partir de um prompt, do
+compositor da conversa ou de uma tarefa, incorporando um cartão de execução ao vivo sincronizado
+com Execuções para status, aprovações e perguntas de agentes. O turno seguinte a uma execução
+enxerga um resumo limitado e redigido dos resultados dela. Conversas abertas oferecem **Buscar na
+conversa** (`Ctrl+F` / `Cmd+F`), cópia da transcrição em Markdown com dados sensíveis ocultados e
+restauração de conversas arquivadas. A **Caixa de entrada** reúne aprovações pendentes, perguntas
+de agentes e conversas e execuções recentes e arquivadas pesquisáveis em todos os espaços de
+trabalho abertos, com filtro por projeto e restauração direta na lista. Em Execuções, você pode
+acompanhar o stream do agente, etapas, logs, custo e aprovações, responder a perguntas, cancelar,
+retomar, tentar de novo ou ignorar.
 
 Uma conversa também pode seguir um fluxo guiado, como o padrão "Guiado: planejar, aprovar,
 construir, revisar", ou qualquer cadeia linear personalizada de etapas de agente e de aprovação com

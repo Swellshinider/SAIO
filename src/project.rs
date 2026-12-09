@@ -336,6 +336,9 @@ pub struct Registry {
     /// Width of the open sidebar, in points. `None` until the operator drags it.
     #[serde(default)]
     pub sidebar_width: Option<f32>,
+    /// The sidebar Recents conversations section is collapsed.
+    #[serde(default)]
+    pub recents_collapsed: bool,
     /// The Runs right-hand inspector pane is collapsed.
     #[serde(default)]
     pub inspector_collapsed: bool,

@@ -14,7 +14,9 @@ use gpui_kit::*;
 use crate::app::{GlobalView, Mode, SaioApp, SettingsTab, Tab};
 use crate::i18n::Locale;
 use crate::project::ThemePreference;
+use crate::store::{SearchOptions, ThreadSearchFilter};
 use crate::theme::{self, Tone};
+use crate::ui::threads;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PaletteAction {
@@ -22,6 +24,9 @@ pub enum PaletteAction {
     OpenInbox,
     OpenAppSettings,
     GoTab(Tab, SettingsTab),
+    OpenThread(PathBuf, String),
+    OpenTask(PathBuf, String),
+    OpenRun(PathBuf, String),
     SelectProject(PathBuf),
     OpenRecent(PathBuf),
     AddProject,
@@ -30,6 +35,7 @@ pub enum PaletteAction {
     NewAgent,
     NewWorkflow,
     ToggleSidebar,
+    ToggleSidebarSearch,
     ToggleInspector,
     SetTheme(ThemePreference),
     SetLocale(Locale),
@@ -45,6 +51,8 @@ pub struct PaletteItem {
     pub shortcut: Option<&'static str>,
     pub active: bool,
     pub attention: bool,
+    /// True for deep search hits already matched by `Store::search_project` (e.g. message body).
+    pub pre_matched: bool,
     pub action: PaletteAction,
 }
 
@@ -55,6 +63,10 @@ pub struct State {
     pub selected: usize,
     input: Option<Entity<InputState>>,
     subscription: Option<Subscription>,
+    cached_query: String,
+    cached_revision: u64,
+    cached_locale: Option<Locale>,
+    cached_search_items: Vec<PaletteItem>,
 }
 
 impl State {
@@ -97,6 +109,8 @@ impl State {
         self.open = false;
         self.query.clear();
         self.selected = 0;
+        self.cached_query.clear();
+        self.cached_search_items.clear();
     }
 
     /// Drops the cached `InputState` so the next open picks up an updated locale placeholder.
@@ -104,6 +118,7 @@ impl State {
         self.close();
         self.input = None;
         self.subscription = None;
+        self.cached_locale = None;
     }
 
     pub fn focus_input(&self, window: &mut Window, cx: &mut Context<SaioApp>) {
@@ -144,6 +159,7 @@ pub fn build_items(app: &SaioApp) -> Vec<PaletteItem> {
                 shortcut: None,
                 active: false,
                 attention: true,
+                pre_matched: false,
                 action: PaletteAction::JumpAttention(entry.root.clone()),
             });
         }
@@ -160,6 +176,7 @@ pub fn build_items(app: &SaioApp) -> Vec<PaletteItem> {
         shortcut: None,
         active: app.global_view == GlobalView::Inbox,
         attention: total_attention > 0,
+        pre_matched: false,
         action: PaletteAction::OpenInbox,
     });
     items.push(PaletteItem {
@@ -167,13 +184,34 @@ pub fn build_items(app: &SaioApp) -> Vec<PaletteItem> {
         label: t("nav.settings"),
         detail: None,
         keywords: format!(
-            "{} app preferences appearance theme language providers claude codex",
-            t("nav.settings")
+            "{} {} {} {} {} app preferences appearance theme language providers claude codex",
+            t("nav.settings"),
+            t("app_settings.appearance"),
+            t("settings.providers"),
+            t("header.theme"),
+            t("header.language"),
         ),
         icon: theme::icon::SETTINGS,
         shortcut: None,
         active: app.global_view == GlobalView::Settings,
         attention: false,
+        pre_matched: false,
+        action: PaletteAction::OpenAppSettings,
+    });
+    items.push(PaletteItem {
+        group: "nav.palette.group.navigation",
+        label: t("settings.providers"),
+        detail: Some(t("nav.settings")),
+        keywords: format!(
+            "{} {} providers claude codex anthropic openai",
+            t("settings.providers"),
+            t("nav.settings"),
+        ),
+        icon: theme::icon::PROVIDER,
+        shortcut: None,
+        active: app.global_view == GlobalView::Settings,
+        attention: false,
+        pre_matched: false,
         action: PaletteAction::OpenAppSettings,
     });
 
@@ -237,6 +275,7 @@ pub fn build_items(app: &SaioApp) -> Vec<PaletteItem> {
                 shortcut: None,
                 active,
                 attention: false,
+                pre_matched: false,
                 action: PaletteAction::GoTab(tab, stab),
             });
         }
@@ -253,6 +292,7 @@ pub fn build_items(app: &SaioApp) -> Vec<PaletteItem> {
             shortcut: None,
             active: false,
             attention: false,
+            pre_matched: false,
             action: PaletteAction::NewTask,
         });
         items.push(PaletteItem {
@@ -264,6 +304,7 @@ pub fn build_items(app: &SaioApp) -> Vec<PaletteItem> {
             shortcut: None,
             active: false,
             attention: false,
+            pre_matched: false,
             action: PaletteAction::StartRun,
         });
         items.push(PaletteItem {
@@ -275,6 +316,7 @@ pub fn build_items(app: &SaioApp) -> Vec<PaletteItem> {
             shortcut: None,
             active: false,
             attention: false,
+            pre_matched: false,
             action: PaletteAction::NewAgent,
         });
         items.push(PaletteItem {
@@ -286,6 +328,7 @@ pub fn build_items(app: &SaioApp) -> Vec<PaletteItem> {
             shortcut: None,
             active: false,
             attention: false,
+            pre_matched: false,
             action: PaletteAction::NewWorkflow,
         });
     }
@@ -298,6 +341,7 @@ pub fn build_items(app: &SaioApp) -> Vec<PaletteItem> {
         shortcut: None,
         active: false,
         attention: false,
+        pre_matched: false,
         action: PaletteAction::AddProject,
     });
     items.push(PaletteItem {
@@ -313,7 +357,24 @@ pub fn build_items(app: &SaioApp) -> Vec<PaletteItem> {
         }),
         active: false,
         attention: false,
+        pre_matched: false,
         action: PaletteAction::ToggleSidebar,
+    });
+    items.push(PaletteItem {
+        group: "nav.palette.group.actions",
+        label: t("nav.palette.toggle_sidebar_search"),
+        detail: None,
+        keywords: "search filter sidebar recents conversations history".into(),
+        icon: theme::icon::SEARCH,
+        shortcut: Some(if cfg!(target_os = "macos") {
+            "⌘⇧F"
+        } else {
+            "Ctrl+Shift+F"
+        }),
+        active: app.sidebar_search_open,
+        attention: false,
+        pre_matched: false,
+        action: PaletteAction::ToggleSidebarSearch,
     });
     items.push(PaletteItem {
         group: "nav.palette.group.actions",
@@ -328,6 +389,7 @@ pub fn build_items(app: &SaioApp) -> Vec<PaletteItem> {
         }),
         active: app.inspector_open,
         attention: false,
+        pre_matched: false,
         action: PaletteAction::ToggleInspector,
     });
 
@@ -346,6 +408,7 @@ pub fn build_items(app: &SaioApp) -> Vec<PaletteItem> {
             shortcut: None,
             active: selected,
             attention: entry.attention_count > 0,
+            pre_matched: false,
             action: PaletteAction::SelectProject(entry.root.clone()),
         });
     }
@@ -363,11 +426,47 @@ pub fn build_items(app: &SaioApp) -> Vec<PaletteItem> {
             shortcut: None,
             active: false,
             attention: false,
+            pre_matched: false,
             action: PaletteAction::OpenRecent(path),
         });
     }
 
-    // 5. Appearance & language preferences.
+    // 5. Recent conversations (when no search query is active; live queries use deep SQLite search).
+    let mut recent_threads: Vec<(PathBuf, String, &crate::app::SidebarThread)> = app
+        .projects
+        .iter()
+        .filter(|e| matches!(e.mode, Mode::Project(_)))
+        .flat_map(|e| {
+            let root = e.root.clone();
+            let pname = e.name();
+            e.sidebar_threads
+                .iter()
+                .map(move |th| (root.clone(), pname.clone(), th))
+        })
+        .collect();
+    recent_threads.sort_by(|a, b| b.2.updated_at.cmp(&a.2.updated_at));
+    for (root, pname, th) in recent_threads.into_iter().take(5) {
+        let label = if th.title.is_empty() {
+            t("threads.untitled")
+        } else {
+            th.title.clone()
+        };
+        let status = threads::status_label(locale, th.status);
+        items.push(PaletteItem {
+            group: "nav.palette.group.conversations",
+            label,
+            detail: Some(format!("{pname} · {status}")),
+            keywords: format!("conversation thread chat {pname} {}", th.profile_name),
+            icon: theme::icon::ROBOT,
+            shortcut: None,
+            active: false,
+            attention: th.attention_count > 0,
+            pre_matched: false,
+            action: PaletteAction::OpenThread(root, th.id.clone()),
+        });
+    }
+
+    // 6. Appearance & language preferences.
     let current_theme = app.registry.theme;
     for (pref, icon) in [
         (ThemePreference::System, theme::icon::PALETTE),
@@ -388,6 +487,7 @@ pub fn build_items(app: &SaioApp) -> Vec<PaletteItem> {
             shortcut: None,
             active: current_theme == pref,
             attention: false,
+            pre_matched: false,
             action: PaletteAction::SetTheme(pref),
         });
     }
@@ -401,6 +501,7 @@ pub fn build_items(app: &SaioApp) -> Vec<PaletteItem> {
             shortcut: None,
             active: locale == loc,
             attention: false,
+            pre_matched: false,
             action: PaletteAction::SetLocale(loc),
         });
     }
@@ -408,11 +509,162 @@ pub fn build_items(app: &SaioApp) -> Vec<PaletteItem> {
     items
 }
 
-/// Filters `items` case-insensitively across label, detail and keywords (all whitespace terms must match).
+/// Resolves filtered command items plus cached cross-project SQLite search hits for conversations,
+/// tasks, and runs.
+pub fn resolve_items(app: &mut SaioApp) -> Vec<PaletteItem> {
+    let query = app.palette.query.trim().to_owned();
+    let base = filter_items(build_items(app), &query);
+    if query.is_empty() {
+        return base;
+    }
+
+    let locale = app.locale();
+    let cache_valid = app.palette.cached_query == query
+        && app.palette.cached_revision == app.search_revision
+        && app.palette.cached_locale == Some(locale);
+    if !cache_valid {
+        let opts = SearchOptions {
+            thread_filter: ThreadSearchFilter::All,
+            include_messages: true,
+            limit_per_kind: 8,
+        };
+        let mut thread_hits = Vec::new();
+        let mut task_hits = Vec::new();
+        let mut run_hits = Vec::new();
+
+        for entry in &app.projects {
+            let Mode::Project(ws) = &entry.mode else {
+                continue;
+            };
+            let Ok(res) = ws.store.search_project(&query, &opts) else {
+                continue;
+            };
+            let pname = entry.name();
+            let root = entry.root.clone();
+
+            for th in res.threads {
+                let label = if th.title.is_empty() {
+                    locale.text("threads.untitled").to_owned()
+                } else {
+                    th.title
+                };
+                let status = threads::status_label(locale, th.status);
+                let mut detail = format!("{pname} · {status}");
+                if let Some(snippet) = th.snippet {
+                    detail.push_str(" · ");
+                    detail.push_str(&snippet);
+                }
+                thread_hits.push((
+                    th.updated_at,
+                    PaletteItem {
+                        group: "nav.palette.group.conversations",
+                        label,
+                        detail: Some(detail),
+                        keywords: String::new(),
+                        icon: theme::icon::ROBOT,
+                        shortcut: None,
+                        active: false,
+                        attention: th.status == crate::model::ThreadStatus::AwaitingApproval,
+                        pre_matched: true,
+                        action: PaletteAction::OpenThread(root.clone(), th.id),
+                    },
+                ));
+            }
+            for task in res.tasks {
+                let status = locale
+                    .text(&format!("tasks.status.{}", task.status.key()))
+                    .to_owned();
+                let mut detail = format!("{pname} · {status}");
+                if let Some(snippet) = task.snippet {
+                    detail.push_str(" · ");
+                    detail.push_str(&snippet);
+                }
+                task_hits.push((
+                    task.updated_at,
+                    PaletteItem {
+                        group: "nav.palette.group.tasks",
+                        label: task.title,
+                        detail: Some(detail),
+                        keywords: String::new(),
+                        icon: theme::icon::CHECK_CIRCLE,
+                        shortcut: None,
+                        active: false,
+                        attention: false,
+                        pre_matched: true,
+                        action: PaletteAction::OpenTask(root.clone(), task.id),
+                    },
+                ));
+            }
+            for run in res.runs {
+                let status = crate::ui::runs::status_label(locale, run.status);
+                run_hits.push((
+                    run.created_at,
+                    PaletteItem {
+                        group: "nav.palette.group.runs",
+                        label: format!("{} · {}", run.task_title, run.workflow_name),
+                        detail: Some(format!("{pname} · {status}")),
+                        keywords: String::new(),
+                        icon: theme::icon::PLAY,
+                        shortcut: None,
+                        active: false,
+                        attention: run.status == crate::model::RunStatus::AwaitingApproval,
+                        pre_matched: true,
+                        action: PaletteAction::OpenRun(root.clone(), run.id),
+                    },
+                ));
+            }
+        }
+
+        thread_hits.sort_by(|a, b| b.0.cmp(&a.0));
+        task_hits.sort_by(|a, b| b.0.cmp(&a.0));
+        run_hits.sort_by(|a, b| b.0.cmp(&a.0));
+
+        let mut search_items = Vec::new();
+        search_items.extend(thread_hits.into_iter().take(12).map(|(_, i)| i));
+        search_items.extend(task_hits.into_iter().take(8).map(|(_, i)| i));
+        search_items.extend(run_hits.into_iter().take(8).map(|(_, i)| i));
+
+        app.palette.cached_query = query;
+        app.palette.cached_revision = app.search_revision;
+        app.palette.cached_locale = Some(locale);
+        app.palette.cached_search_items = search_items;
+    }
+
+    // Deduplicate recent conversations that also appear in deep search hits.
+    let mut out: Vec<PaletteItem> = base
+        .into_iter()
+        .filter(|i| i.group != "nav.palette.group.conversations")
+        .collect();
+    out.extend(app.palette.cached_search_items.iter().cloned());
+    out
+}
+
+/// Lowercases and folds common Latin diacritics so queries like `aparencia` or `configuracoes`
+/// match localized labels (`Aparência`, `Configurações`) naturally in `pt-BR` and `es`.
+fn fold_search_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.to_lowercase().chars() {
+        let mapped = match ch {
+            'á' | 'à' | 'â' | 'ã' | 'ä' => 'a',
+            'é' | 'è' | 'ê' | 'ë' => 'e',
+            'í' | 'ì' | 'î' | 'ï' => 'i',
+            'ó' | 'ò' | 'ô' | 'õ' | 'ö' => 'o',
+            'ú' | 'ù' | 'û' | 'ü' => 'u',
+            'ç' => 'c',
+            'ñ' => 'n',
+            other => other,
+        };
+        out.push(mapped);
+    }
+    out
+}
+
+/// Filters `items` case- and accent-insensitively across label, detail and keywords (all
+/// whitespace terms must match).
 pub fn filter_items(items: Vec<PaletteItem>, query: &str) -> Vec<PaletteItem> {
-    let terms: Vec<String> = query
+    let folded = fold_search_text(query);
+    let terms: Vec<&str> = folded
         .split_whitespace()
-        .map(str::to_lowercase)
         .filter(|s| !s.is_empty())
         .collect();
     if terms.is_empty() {
@@ -421,32 +673,33 @@ pub fn filter_items(items: Vec<PaletteItem>, query: &str) -> Vec<PaletteItem> {
     items
         .into_iter()
         .filter(|item| {
-            let haystack = format!(
+            if item.pre_matched {
+                return true;
+            }
+            let haystack = fold_search_text(&format!(
                 "{} {} {}",
-                item.label.to_lowercase(),
-                item.detail.as_deref().unwrap_or_default().to_lowercase(),
-                item.keywords.to_lowercase(),
-            );
-            terms.iter().all(|term| haystack.contains(term.as_str()))
+                item.label,
+                item.detail.as_deref().unwrap_or_default(),
+                item.keywords,
+            ));
+            terms.iter().all(|term| haystack.contains(term))
         })
         .collect()
 }
 
 /// Renders the centered Command Palette overlay when open.
 pub fn render(
-    app: &SaioApp,
+    app: &mut SaioApp,
     _window: &mut Window,
     cx: &mut Context<SaioApp>,
 ) -> Option<AnyElement> {
     if !app.palette.open {
         return None;
     }
-    let Some(input) = &app.palette.input else {
-        return None;
-    };
+    let input = app.palette.input.clone()?;
     let s = theme::surfaces(cx);
     let locale = app.locale();
-    let items = filter_items(build_items(app), &app.palette.query);
+    let items = resolve_items(app);
     let selected = if items.is_empty() {
         0
     } else {
@@ -596,19 +849,19 @@ pub fn render(
                 }),
             )
             .capture_action(cx.listener(|app, _: &MoveDown, _, cx| {
-                let count = filter_items(build_items(app), &app.palette.query).len();
+                let count = resolve_items(app).len();
                 app.palette.move_selection(1, count);
                 cx.stop_propagation();
                 cx.notify();
             }))
             .capture_action(cx.listener(|app, _: &MoveUp, _, cx| {
-                let count = filter_items(build_items(app), &app.palette.query).len();
+                let count = resolve_items(app).len();
                 app.palette.move_selection(-1, count);
                 cx.stop_propagation();
                 cx.notify();
             }))
             .on_key_down(cx.listener(|app, event: &KeyDownEvent, window, cx| {
-                let count = filter_items(build_items(app), &app.palette.query).len();
+                let count = resolve_items(app).len();
                 match event.keystroke.key.as_str() {
                     "down" => {
                         app.palette.move_selection(1, count);
@@ -660,7 +913,7 @@ pub fn render(
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .child(Input::new(input).appearance(false).bordered(false)),
+                                    .child(Input::new(&input).appearance(false).bordered(false)),
                             )
                             .child(Kbd::label("Esc")),
                     )
@@ -693,6 +946,7 @@ mod tests {
                 shortcut: None,
                 active: false,
                 attention: false,
+                pre_matched: false,
                 action: PaletteAction::GoTab(Tab::Tasks, SettingsTab::Agents),
             },
             PaletteItem {
@@ -704,6 +958,7 @@ mod tests {
                 shortcut: None,
                 active: false,
                 attention: false,
+                pre_matched: false,
                 action: PaletteAction::SetTheme(ThemePreference::Dark),
             },
         ];
@@ -715,5 +970,35 @@ mod tests {
             PaletteAction::SetTheme(ThemePreference::Dark)
         );
         assert!(filter_items(items, "nonexistent").is_empty());
+
+        let pt_items = vec![
+            PaletteItem {
+                group: "nav.palette.group.navigation",
+                label: "Provedores".into(),
+                detail: Some("Configurações".into()),
+                keywords: "Provedores Configurações providers claude codex".into(),
+                icon: theme::icon::PROVIDER,
+                shortcut: None,
+                active: false,
+                attention: false,
+                pre_matched: false,
+                action: PaletteAction::OpenAppSettings,
+            },
+            PaletteItem {
+                group: "nav.palette.group.navigation",
+                label: "Configurações".into(),
+                detail: None,
+                keywords: "Configurações Aparência Provedores".into(),
+                icon: theme::icon::SETTINGS,
+                shortcut: None,
+                active: false,
+                attention: false,
+                pre_matched: false,
+                action: PaletteAction::OpenAppSettings,
+            },
+        ];
+        assert_eq!(filter_items(pt_items.clone(), "provedores").len(), 2);
+        assert_eq!(filter_items(pt_items.clone(), "configuracoes").len(), 2);
+        assert_eq!(filter_items(pt_items, "aparencia").len(), 1);
     }
 }

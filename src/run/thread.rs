@@ -147,6 +147,9 @@ pub enum ThreadCommand {
     Archive {
         thread_id: String,
     },
+    Unarchive {
+        thread_id: String,
+    },
     RefreshChanges {
         thread_id: String,
     },
@@ -816,6 +819,11 @@ impl Worker {
             },
             ThreadCommand::Archive { thread_id } => {
                 if let Err(err) = self.archive_thread(&thread_id) {
+                    self.emit_failed(Some(&thread_id), err, None);
+                }
+            }
+            ThreadCommand::Unarchive { thread_id } => {
+                if let Err(err) = self.unarchive_thread(&thread_id) {
                     self.emit_failed(Some(&thread_id), err, None);
                 }
             }
@@ -2275,6 +2283,20 @@ impl Worker {
         self.stop_consumed_by_finish.remove(thread_id);
         self.emit_changed(thread_id);
         self.emit_archived(thread_id);
+        Ok(())
+    }
+
+    fn unarchive_thread(&mut self, thread_id: &str) -> Result<()> {
+        if self.git_jobs.contains_key(thread_id)
+            || self
+                .sessions
+                .get(thread_id)
+                .is_some_and(|s| s.active_turn.is_some())
+        {
+            return Err(Error::Validation("thread_active"));
+        }
+        self.store.unarchive_thread(thread_id)?;
+        self.emit_changed(thread_id);
         Ok(())
     }
 
@@ -8073,5 +8095,75 @@ mod tests {
         )
         .unwrap();
         assert!(legacy_q.attachments.is_empty());
+    }
+
+    #[test]
+    fn unarchive_worktree_thread_resumes_branch_on_next_turn() {
+        let (dir, ws, profile_id) = setup_project("unarchive-wt", false);
+        let fake = scripted_in(&dir);
+        let thread = ws
+            .store
+            .create_thread(ThreadCreate {
+                profile_id,
+                title: Some("Archived worktree".into()),
+                model_override: None,
+                permission_mode: Some(PermissionMode::ReadOnly),
+                location: ExecutionLocation::Worktree,
+                task_id: None,
+            })
+            .unwrap();
+        let sup = ThreadSupervisor::spawn(
+            &project::db_path(&dir.0),
+            &dir.app_db(),
+            &dir.0,
+            fake.clone(),
+        )
+        .unwrap();
+
+        sup.send(ThreadCommand::SendMessage {
+            thread_id: thread.id.clone(),
+            text: "First turn".into(),
+            attachments: Vec::new(),
+        });
+        wait("first turn done", || {
+            let th = ws.store.thread(&thread.id).unwrap();
+            th.active_turn == 1 && th.status == ThreadStatus::Idle
+        });
+        let branch = ws
+            .store
+            .thread(&thread.id)
+            .unwrap()
+            .worktree_branch
+            .expect("worktree branch recorded");
+
+        sup.send(ThreadCommand::Archive {
+            thread_id: thread.id.clone(),
+        });
+        wait("thread archived", || {
+            ws.store.thread(&thread.id).unwrap().archived
+        });
+
+        sup.send(ThreadCommand::Unarchive {
+            thread_id: thread.id.clone(),
+        });
+        wait("thread restored", || {
+            let th = ws.store.thread(&thread.id).unwrap();
+            !th.archived && th.status == ThreadStatus::Idle
+        });
+
+        // Next turn resumes the preserved branch without error.
+        sup.send(ThreadCommand::SendMessage {
+            thread_id: thread.id.clone(),
+            text: "Continue after restore".into(),
+            attachments: Vec::new(),
+        });
+        wait("second turn done", || {
+            let th = ws.store.thread(&thread.id).unwrap();
+            th.active_turn == 2 && th.status == ThreadStatus::Idle
+        });
+        assert_eq!(
+            ws.store.thread(&thread.id).unwrap().worktree_branch,
+            Some(branch)
+        );
     }
 }

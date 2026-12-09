@@ -184,5 +184,22 @@
   "threads.files.loading": "Cargando archivos del proyecto…",
   "threads.files.empty": "No se encontraron archivos.",
   "threads.files.list_cut": "Mostrando los primeros archivos del espacio de trabajo. Escribe para filtrar o acotar.",
-  "threads.files.truncated": "truncado"
+  "threads.files.truncated": "truncado",
+  "threads.search.toggle": "Buscar en la conversación",
+  "threads.search.placeholder": "Buscar en esta conversación…",
+  "threads.search.count": "{current} / {total}",
+  "threads.search.no_matches": "Sin coincidencias",
+  "threads.search.prev": "Coincidencia anterior",
+  "threads.search.next": "Siguiente coincidencia",
+  "threads.restore": "Restaurar conversación",
+  "threads.restored": "Conversación restaurada.",
+  "threads.copy_transcript": "Copiar transcripción",
+  "threads.transcript_copied": "Transcripción copiada como Markdown.",
+  "threads.export.you": "Tú",
+  "threads.export.status": "Estado",
+  "threads.export.updated": "Actualizado",
+  "threads.export.tool": "Herramienta",
+  "threads.export.attachments": "Archivos adjuntos",
+  "threads.export.truncated": "Transcripción truncada para mantener la exportación acotada.",
+  "threads.export.error": "Error"
 }

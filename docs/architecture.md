@@ -35,7 +35,8 @@ src/run/session.rs interactive session trait, fail-closed policy/permission gate
 src/run/session_wire.rs  one JSON line each way over a long-lived client process
 src/run/session_claude.rs  Claude Code stream-json session adapter
 src/run/session_codex.rs   Codex app-server session adapter
-src/run/thread.rs  per-project ThreadSupervisor: turn admission, live approvals, budget, idle timeout, shutdown
+src/run/thread.rs  per-project ThreadSupervisor: turn admission, live approvals, budget, idle timeout, shutdown, archive/unarchive
+src/run/export.rs  bounded, sanitized, redacted Markdown transcript export for conversations
 src/run/file_context.rs  workspace file discovery, fail-closed @file validation, bounded redacted prompt blocks
 src/run/guide.rs   guided conversations: which workflows qualify, the stage prompts, what follows a stage
 src/run/run_context.rs  the bounded, redacted run results block for a chat turn
@@ -85,7 +86,8 @@ refused, because a cloned repository is untrusted and could use it to redirect w
 
 Per-user state lives outside any project, in the platform config directory (or
 `SAIO_CONFIG_DIR`): the recent projects, which feed copy-from, the chosen language, theme
-preference (`system`, `light` or `dark`), the sidebar layout (folded or open, and its width) and
+preference (`system`, `light` or `dark`), the sidebar layout (folded or open, its width, and
+whether **Recents** is collapsed) and
 the Runs inspector layout (collapsed or open, and its width), plus the window's open projects and
 selection. Losing it never blocks the app.
 
@@ -250,7 +252,13 @@ to `None` for older threads and is absent for a detached HEAD; it is validated w
 directory, and a failed start removes the tree and its branch again. Backends that cannot open
 sessions (`sessions_supported`)
 are asked first, so nothing is made on disk for them. Archiving commits the tree to its branch,
-removes the folder and keeps the branch. The supervisor runs Git on its own thread, so a slow
+removes the folder and keeps the branch; restoring an archived thread (`ThreadCommand::Unarchive`
+→ `Store::unarchive_thread`) clears `archived` and returns the status to `Idle` (or
+`BudgetExceeded`), and the next message rebuilds the worktree safely through `resume_worktree`
+using the preserved branch and checkpoint. Local search across threads, message contents, tasks
+and recent runs lives in `Store::search_project` (bounded, lenient over corrupt JSON, with
+redacted plain-text snippets) and is cached by `(query, revision)` in the sidebar, Command
+Palette and Inbox so rendering never queries SQLite per frame ([ADR-0020](adr/0020-sidebar-recents-and-local-search.md)). The supervisor runs Git on its own thread, so a slow
 checkout delays the project's other threads. The Inspector reads changes through `Vcs` against
 the recorded base commit, or `HEAD` for a read-only Local view. An idle, unarchived Worktree
 thread can commit, discard with confirmation, or merge into its recorded base branch in the
