@@ -1,0 +1,209 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      draft:
+        description: 'Create release as draft (recommended for dry runs)'
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  meta:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      tag: ${{ steps.ver.outputs.tag }}
+      commit: ${{ steps.ver.outputs.commit }}
+      is_draft: ${{ steps.ver.outputs.is_draft }}
+    steps:
+      - uses: actions/checkout@v5
+      - id: ver
+        shell: bash
+        run: |
+          VERSION="$(sed -nE 's/^version = "([^"]+)"/\1/p' Cargo.toml | head -n1)"
+          if [[ -z "$VERSION" ]]; then
+            echo "Could not read version from Cargo.toml" >&2
+            exit 1
+          fi
+          SHORT_SHA="$(git rev-parse --short=7 HEAD)"
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            TAG="${GITHUB_REF_NAME}"
+            if [[ "$TAG" != "v${VERSION}" ]]; then
+              echo "Tag ${TAG} does not match Cargo.toml version v${VERSION}" >&2
+              exit 1
+            fi
+            IS_DRAFT="false"
+          else
+            TAG="v${VERSION}"
+            IS_DRAFT="${{ inputs.draft }}"
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "commit=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "is_draft=${IS_DRAFT}" >> "$GITHUB_OUTPUT"
+
+  build-windows:
+    needs: meta
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build release binary
+        env:
+          SAIO_GIT_SHA: ${{ needs.meta.outputs.commit }}
+        run: cargo build --release --locked
+      - name: Smoke test CLI
+        shell: pwsh
+        run: |
+          $v = (& .\target\release\saio.exe --version | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or $v -notmatch '^SAIO ') { throw "unexpected --version output: $v" }
+          Write-Host $v
+          (& .\target\release\saio.exe --help | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0) { throw "--help failed with exit code $LASTEXITCODE" }
+      - name: Package Windows installer and portable zip
+        shell: pwsh
+        run: .\scripts\package-windows.ps1 -Version "${{ needs.meta.outputs.version }}" -RequireInstaller
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-windows
+          path: |
+            dist/saio-*-x86_64-setup.exe
+            dist/saio-*-x86_64-pc-windows-msvc.zip
+          if-no-files-found: error
+
+  build-macos:
+    needs: meta
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build release binary
+        env:
+          SAIO_GIT_SHA: ${{ needs.meta.outputs.commit }}
+        run: cargo build --release --locked
+      - name: Smoke test CLI
+        run: |
+          ./target/release/saio --version
+          ./target/release/saio --help
+      - name: Package macOS DMG and portable tar.gz
+        run: bash ./scripts/package-macos.sh "${{ needs.meta.outputs.version }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-macos
+          path: |
+            dist/SAIO-*-aarch64.dmg
+            dist/saio-*-aarch64-apple-darwin.tar.gz
+          if-no-files-found: error
+
+  build-linux:
+    needs: meta
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install window libraries (Linux)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config libvulkan1 mesa-vulkan-drivers libfontconfig1-dev libfreetype6-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-shm0-dev libxcb-randr0-dev libxcb-xkb-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcursor-dev libxi-dev
+      - name: Build release binary
+        env:
+          SAIO_GIT_SHA: ${{ needs.meta.outputs.commit }}
+        run: cargo build --release --locked
+      - name: Smoke test CLI
+        run: |
+          ./target/release/saio --version
+          ./target/release/saio --help
+      - name: Package Linux deb and portable tar.gz
+        run: bash ./scripts/package-linux.sh "${{ needs.meta.outputs.version }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-linux
+          path: |
+            dist/saio_*_amd64.deb
+            dist/saio-*-x86_64-unknown-linux-gnu.tar.gz
+          if-no-files-found: error
+
+  publish:
+    needs: [meta, build-windows, build-macos, build-linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Generate SHA256SUMS.txt and update manifest
+        shell: bash
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+          TAG: ${{ needs.meta.outputs.tag }}
+          COMMIT: ${{ needs.meta.outputs.commit }}
+        run: |
+          cd dist
+          LC_ALL=C sha256sum $(ls -1 | sort) > SHA256SUMS.txt
+          python3 - <<'PY'
+          import json, os, datetime
+          from pathlib import Path
+          entries = []
+          for line in Path("SHA256SUMS.txt").read_text().splitlines():
+              sha, name = line.split(None, 1)
+              name = name.lstrip("*")
+              entries.append({
+                  "name": name,
+                  "sha256": sha,
+                  "size": Path(name).stat().st_size,
+              })
+          manifest = {
+              "version": os.environ["VERSION"],
+              "tag": os.environ["TAG"],
+              "commit": os.environ["COMMIT"],
+              "published_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "assets": entries,
+          }
+          Path("saio-update-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+          PY
+          cat SHA256SUMS.txt
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            dist/saio-*-x86_64-setup.exe
+            dist/saio-*-x86_64-pc-windows-msvc.zip
+            dist/SAIO-*-aarch64.dmg
+            dist/saio-*-aarch64-apple-darwin.tar.gz
+            dist/saio_*_amd64.deb
+            dist/saio-*-x86_64-unknown-linux-gnu.tar.gz
+            dist/SHA256SUMS.txt
+            dist/saio-update-manifest.json
+      - name: Publish GitHub Release
+        if: github.ref_type == 'tag' || inputs.draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.meta.outputs.tag }}
+          IS_DRAFT: ${{ needs.meta.outputs.is_draft }}
+        run: |
+          FLAGS=(--generate-notes --title "SAIO ${{ needs.meta.outputs.version }}")
+          if [[ "$IS_DRAFT" == "true" ]]; then
+            FLAGS+=(--draft)
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* "${FLAGS[@]}"
+          fi

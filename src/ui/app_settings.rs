@@ -1,20 +1,22 @@
-//! Global App Settings: Appearance (theme and language) and Providers. It does not depend on
-//! the selected project.
+//! Global App Settings: Appearance (theme and language), Updates, and Providers. It does not
+//! depend on the selected project.
 
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::{Sizable, h_flex, v_flex};
+use gpui_kit::component::{Disableable, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use super::providers;
+use super::{providers, widgets};
 use crate::app::SaioApp;
 use crate::i18n::Locale;
 use crate::project::ThemePreference;
-use crate::theme;
+use crate::theme::{self, Tone};
+use crate::update::{self, UpdateState};
 
 pub fn render(app: &mut SaioApp, cx: &mut Context<SaioApp>) -> AnyElement {
     let locale = app.locale;
     let appearance = appearance(app, cx);
+    let updates = updates(app, cx);
     let providers = providers::render(app, cx);
 
     let body = v_flex()
@@ -32,6 +34,12 @@ pub fn render(app: &mut SaioApp, cx: &mut Context<SaioApp>) -> AnyElement {
             cx,
         ))
         .child(theme::section(
+            locale.text("app_settings.updates").to_owned(),
+            Some(locale.text("app_settings.updates_hint").to_owned().into()),
+            updates,
+            cx,
+        ))
+        .child(theme::section(
             locale.text("settings.providers").to_owned(),
             Some(locale.text("providers.intro").to_owned().into()),
             providers,
@@ -45,6 +53,154 @@ pub fn render(app: &mut SaioApp, cx: &mut Context<SaioApp>) -> AnyElement {
         body,
         cx,
     )
+}
+
+fn updates(app: &SaioApp, cx: &mut Context<SaioApp>) -> Div {
+    let s = theme::surfaces(cx);
+    let locale = app.locale;
+    let current = format!("SAIO {}", update::current_version_label());
+
+    let (status_tone, status_label) = match &app.update_state {
+        UpdateState::Idle => (Tone::Neutral, locale.text("update.status.idle").to_owned()),
+        UpdateState::Checking => (Tone::Info, locale.text("update.status.checking").to_owned()),
+        UpdateState::UpToDate { .. } => (
+            Tone::Success,
+            locale.text("update.status.up_to_date").to_owned(),
+        ),
+        UpdateState::Available(info) => (
+            Tone::Info,
+            locale.format("update.status.available", &[("version", &info.version)]),
+        ),
+        UpdateState::Downloading {
+            downloaded, total, ..
+        } => {
+            let label = match total
+                .filter(|t| *t > 0)
+                .map(|t| ((*downloaded as f64 / t as f64) * 100.0).clamp(0.0, 100.0) as u8)
+            {
+                Some(pct) => locale.format("update.downloading_pct", &[("pct", &pct.to_string())]),
+                None => locale.text("update.downloading").to_owned(),
+            };
+            (Tone::Info, label)
+        }
+        UpdateState::Verifying(_) => (Tone::Info, locale.text("update.verifying").to_owned()),
+        UpdateState::ReadyToRestart(staged) => (
+            Tone::Success,
+            locale.format(
+                "update.status.ready",
+                &[("version", &staged.release.version)],
+            ),
+        ),
+        UpdateState::ManualInstallRequired(staged) => (
+            Tone::Warning,
+            locale.format(
+                "update.status.manual",
+                &[("version", &staged.release.version)],
+            ),
+        ),
+        UpdateState::Failed { code, .. } => (
+            Tone::Danger,
+            locale.text(&format!("error.{code}")).to_owned(),
+        ),
+    };
+
+    let primary_action = match &app.update_state {
+        UpdateState::Available(info) => {
+            let release = info.clone();
+            Some(
+                Button::new("app-updates-download")
+                    .debug_selector(|| "app-updates-download".into())
+                    .primary()
+                    .small()
+                    .label(locale.text("update.download").to_owned())
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        app.download_update(release.clone(), cx);
+                    })),
+            )
+        }
+        UpdateState::ReadyToRestart(_) => Some(
+            Button::new("app-updates-restart")
+                .debug_selector(|| "app-updates-restart".into())
+                .primary()
+                .small()
+                .label(locale.text("update.restart_now").to_owned())
+                .on_click(cx.listener(|app, _, _, cx| {
+                    app.request_restart_to_update(cx);
+                })),
+        ),
+        _ => None,
+    };
+
+    v_flex()
+        .w_full()
+        .gap(px(12.0))
+        .child(
+            h_flex()
+                .w_full()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(px(10.0))
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(s.text)
+                                .child(current),
+                        )
+                        .child(theme::badge(status_tone, status_label, cx)),
+                ),
+        )
+        .child(widgets::checkbox(
+            "app-updates-check-startup",
+            locale.text("update.check_on_startup").to_owned(),
+            app.registry.check_updates_on_startup,
+            cx.listener(|app, checked: &bool, _, cx| {
+                app.set_check_updates_on_startup(*checked);
+                cx.notify();
+            }),
+        ))
+        .child(widgets::checkbox(
+            "app-updates-show-notes",
+            locale.text("update.show_notes_after_update").to_owned(),
+            app.registry.show_release_notes_after_update,
+            cx.listener(|app, checked: &bool, _, cx| {
+                app.set_show_release_notes_after_update(*checked);
+                cx.notify();
+            }),
+        ))
+        .child(
+            h_flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    Button::new("app-updates-check-now")
+                        .debug_selector(|| "app-updates-check-now".into())
+                        .secondary()
+                        .small()
+                        .disabled(app.update_state.is_busy())
+                        .label(locale.text("update.check_now").to_owned())
+                        .on_click(cx.listener(|app, _, _, cx| {
+                            app.check_for_updates(cx);
+                        })),
+                )
+                .child(
+                    Button::new("app-updates-release-notes")
+                        .debug_selector(|| "app-updates-release-notes".into())
+                        .secondary()
+                        .small()
+                        .label(locale.text("update.release_notes").to_owned())
+                        .on_click(cx.listener(|app, _, _, cx| {
+                            app.open_release_notes(cx);
+                        })),
+                )
+                .when_some(primary_action, |row, btn| row.child(btn)),
+        )
 }
 
 fn appearance(app: &SaioApp, cx: &mut Context<SaioApp>) -> Div {

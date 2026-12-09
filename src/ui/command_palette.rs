@@ -39,6 +39,8 @@ pub enum PaletteAction {
     ToggleInspector,
     SetTheme(ThemePreference),
     SetLocale(Locale),
+    CheckForUpdates,
+    OpenReleaseNotes,
 }
 
 #[derive(Clone)]
@@ -213,6 +215,38 @@ pub fn build_items(app: &SaioApp) -> Vec<PaletteItem> {
         attention: false,
         pre_matched: false,
         action: PaletteAction::OpenAppSettings,
+    });
+    items.push(PaletteItem {
+        group: "nav.palette.group.navigation",
+        label: t("update.check_now"),
+        detail: Some(t("app_settings.updates")),
+        keywords: format!(
+            "{} {} update upgrade version release check",
+            t("update.check_now"),
+            t("app_settings.updates"),
+        ),
+        icon: theme::icon::REFRESH,
+        shortcut: None,
+        active: false,
+        attention: app.update_state.shows_titlebar_button(),
+        pre_matched: false,
+        action: PaletteAction::CheckForUpdates,
+    });
+    items.push(PaletteItem {
+        group: "nav.palette.group.navigation",
+        label: t("update.release_notes"),
+        detail: Some(t("app_settings.updates")),
+        keywords: format!(
+            "{} {} patch notes changelog release version",
+            t("update.release_notes"),
+            t("app_settings.updates"),
+        ),
+        icon: theme::icon::INFO,
+        shortcut: None,
+        active: app.global_view == GlobalView::ReleaseNotes,
+        attention: false,
+        pre_matched: false,
+        action: PaletteAction::OpenReleaseNotes,
     });
 
     let current_project = app

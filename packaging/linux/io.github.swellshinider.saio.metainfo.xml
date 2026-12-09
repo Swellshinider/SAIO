@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.swellshinider.saio</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>AGPL-3.0-only</project_license>
+  <name>SAIO</name>
+  <summary>Local AI workflow orchestrator for solo developers</summary>
+  <description>
+    <p>
+      SAIO is a native local AI workflow tool for solo developers. Open project folders,
+      chat with native Claude Code or Codex agents in isolated Git worktrees, follow guided
+      workflows, manage tasks and budgets, and orchestrate multi-agent workflow runs locally.
+    </p>
+  </description>
+  <launchable type="desktop-id">saio.desktop</launchable>
+  <url type="homepage">https://github.com/Swellshinider/SAIO</url>
+  <url type="bugtracker">https://github.com/Swellshinider/SAIO/issues</url>
+  <provides>
+    <binary>saio</binary>
+  </provides>
+  <content_rating type="oars-1.1"/>
+</component>

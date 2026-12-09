@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=SAIO
+GenericName=AI Workflow Orchestrator
+Comment=Local AI workflow orchestrator for solo developers
+Exec=/usr/bin/saio %f
+Icon=saio
+Terminal=false
+Categories=Development;IDE;
+StartupNotify=true
+StartupWMClass=saio

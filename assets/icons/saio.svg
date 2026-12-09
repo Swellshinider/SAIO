@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="SAIO">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1E222B"/>
+      <stop offset="100%" stop-color="#13161C"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#6FA3FF"/>
+      <stop offset="100%" stop-color="#3E74E6"/>
+    </linearGradient>
+  </defs>
+  <!-- Calm dark charcoal squircle matching SAIO Dark palette -->
+  <rect x="24" y="24" width="464" height="464" rx="108" fill="url(#bg)" stroke="#2F3645" stroke-width="10"/>
+  <!-- Orchestration links connecting three nodes to a central hub -->
+  <g stroke="#5B8FF9" stroke-width="26" stroke-linecap="round" stroke-linejoin="round" fill="none" opacity="0.92">
+    <line x1="256" y1="136" x2="152" y2="338"/>
+    <line x1="256" y1="136" x2="360" y2="338"/>
+    <line x1="152" y1="338" x2="360" y2="338"/>
+    <line x1="256" y1="136" x2="256" y2="262"/>
+    <line x1="152" y1="338" x2="256" y2="262"/>
+    <line x1="360" y1="338" x2="256" y2="262"/>
+  </g>
+  <!-- Outer workflow nodes -->
+  <circle cx="256" cy="136" r="40" fill="url(#accent)"/>
+  <circle cx="152" cy="338" r="38" fill="#4E82EE"/>
+  <circle cx="360" cy="338" r="38" fill="#4E82EE"/>
+  <!-- Central orchestrator hub -->
+  <circle cx="256" cy="262" r="46" fill="#E8EEF9" stroke="#3E74E6" stroke-width="12"/>
+  <circle cx="256" cy="262" r="18" fill="#3E74E6"/>
+</svg>

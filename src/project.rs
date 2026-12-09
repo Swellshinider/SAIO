@@ -318,9 +318,13 @@ impl ThemePreference {
     }
 }
 
-/// Per-user state kept outside any project: recent projects, the language, theme and sidebar
-/// layout.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+fn default_true() -> bool {
+    true
+}
+
+/// Per-user state kept outside any project: recent projects, the language, theme, sidebar
+/// layout and update preferences.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Registry {
     pub locale: Option<String>,
     #[serde(default)]
@@ -345,9 +349,39 @@ pub struct Registry {
     /// Width of the open Runs inspector pane, in points.
     #[serde(default)]
     pub inspector_width: Option<f32>,
+    /// Check GitHub Releases for updates when SAIO starts (enabled by default).
+    #[serde(default = "default_true")]
+    pub check_updates_on_startup: bool,
+    /// Automatically open the in-app Release Notes after launching a newly updated version.
+    #[serde(default = "default_true")]
+    pub show_release_notes_after_update: bool,
+    /// Last SAIO version launched by this user, used to detect post-update launches.
+    #[serde(default)]
+    pub last_seen_version: Option<String>,
     /// Where `save` writes. Only `load` sets it, so a default registry never touches the disk.
     #[serde(skip)]
     file: Option<PathBuf>,
+}
+
+impl Default for Registry {
+    fn default() -> Self {
+        Self {
+            locale: None,
+            theme: ThemePreference::default(),
+            projects: Vec::new(),
+            open_projects: Vec::new(),
+            selected_project: None,
+            sidebar_collapsed: false,
+            sidebar_width: None,
+            recents_collapsed: false,
+            inspector_collapsed: false,
+            inspector_width: None,
+            check_updates_on_startup: true,
+            show_release_notes_after_update: true,
+            last_seen_version: None,
+            file: None,
+        }
+    }
 }
 
 /// `SAIO_CONFIG_DIR`, else the platform's per-user config directory.
@@ -374,6 +408,16 @@ pub fn config_dir() -> Option<PathBuf> {
 /// a config directory: there is no safe shared fallback, so providers stay unavailable.
 pub fn app_db_path() -> Option<PathBuf> {
     config_dir().map(|dir| dir.join("saio.db"))
+}
+
+/// Staging folder for downloaded and SHA-256 verified update artifacts.
+pub fn updates_dir() -> Option<PathBuf> {
+    config_dir().map(|dir| dir.join("updates"))
+}
+
+/// Cached sanitized release notes for offline/post-update display.
+pub fn release_notes_cache_path() -> Option<PathBuf> {
+    config_dir().map(|dir| dir.join("release-notes.json"))
 }
 
 impl Registry {
@@ -1017,14 +1061,24 @@ pub(crate) mod tests {
         fs::write(&file, r#"{"projects":[],"locale":"en"}"#).unwrap();
         let loaded = Registry::load_from(&file);
         assert_eq!(loaded.theme, ThemePreference::System);
+        assert!(loaded.check_updates_on_startup);
+        assert!(loaded.show_release_notes_after_update);
+        assert_eq!(loaded.last_seen_version, None);
 
         for pref in ThemePreference::ALL {
             let reg = Registry {
                 theme: pref,
+                check_updates_on_startup: false,
+                show_release_notes_after_update: false,
+                last_seen_version: Some("0.1.0".to_owned()),
                 ..Default::default()
             };
             reg.save_to(&file).unwrap();
-            assert_eq!(Registry::load_from(&file).theme, pref);
+            let round = Registry::load_from(&file);
+            assert_eq!(round.theme, pref);
+            assert!(!round.check_updates_on_startup);
+            assert!(!round.show_release_notes_after_update);
+            assert_eq!(round.last_seen_version.as_deref(), Some("0.1.0"));
         }
     }
 }

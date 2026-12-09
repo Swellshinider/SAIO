@@ -22,7 +22,15 @@ cliente `claude` ou `codex` autenticado e do `gh` para abrir pull requests.
 
 ### Instalação
 
-Compile a partir do código-fonte e coloque o `saio` no seu PATH:
+Baixe um pacote pré-compilado em [GitHub Releases](https://github.com/Swellshinider/SAIO/releases):
+
+- **Windows (x64)**: execute `saio-<version>-x86_64-setup.exe` (permite escolher **Instalar somente para mim** sem privilégios de administrador ou **Instalar para todos os usuários** no sistema inteiro, com opção de adicionar `saio` ao `PATH`), ou extraia o pacote portátil `saio-<version>-x86_64-pc-windows-msvc.zip`.
+- **macOS (Apple Silicon)**: abra `SAIO-<version>-aarch64.dmg` e arraste **SAIO** para Aplicativos, ou extraia o binário de CLI portátil de `saio-<version>-aarch64-apple-darwin.tar.gz`.
+- **Linux (x64)**: instale `saio_<version>_amd64.deb` (`sudo apt install ./saio_<version>_amd64.deb`), ou extraia `saio-<version>-x86_64-unknown-linux-gnu.tar.gz`.
+
+Cada versão inclui `SHA256SUMS.txt` e atestados de proveniência de build SLSA do GitHub (`gh attestation verify <file> -R Swellshinider/SAIO`). Os binários de lançamento atualmente não são assinados, portanto o Windows SmartScreen ou o macOS Gatekeeper podem pedir confirmação na primeira execução.
+
+Ou compile a partir do código-fonte e coloque o `saio` no seu PATH:
 
 ```sh
 git clone https://github.com/Swellshinider/SAIO.git
@@ -34,11 +42,12 @@ Consulte o [guia de desenvolvimento local](docs/development.md) para executá-lo
 
 ### Desinstalação
 
-Execute `cargo uninstall saio`. Os dados de um projeto ficam na pasta `.saio/` dele. Exclua essa
-pasta para removê-los. O SAIO também mantém pequenos arquivos por usuário com seus projetos
-recentes, o idioma, o tema e o layout da barra lateral, a lista de projetos abertos e a seleção,
-além do banco de dados do app `saio.db` com seus provedores habilitados, no diretório de
-configuração da plataforma (ou em `SAIO_CONFIG_DIR`).
+- **Instalador do Windows**: desinstale o **SAIO** em Aplicativos Instalados / Adicionar ou Remover Programas do Windows.
+- **`.dmg` do macOS**: mova `SAIO.app` para o Lixo.
+- **`.deb` do Linux**: execute `sudo apt remove saio`.
+- **Instalação via Cargo**: execute `cargo uninstall saio`.
+
+Os dados de um projeto ficam na pasta `.saio/` dele — exclua essa pasta para removê-los. O SAIO também mantém pequenos arquivos por usuário com seus projetos recentes, idioma, tema, preferências de atualização e layout da barra lateral, a lista de projetos abertos e a seleção, atualizações preparadas e o banco de dados do app `saio.db` com seus provedores habilitados, no diretório de configuração da plataforma (ou em `SAIO_CONFIG_DIR`).
 
 ## Uso
 
@@ -80,8 +89,13 @@ renderizadas em Markdown formatado e seguro (títulos, listas, tabelas, código 
 código copiáveis, sem HTML, imagens ou links clicáveis).
 
 **Configurações** no rodapé da barra lateral abre as Configurações do app, que são globais:
-Aparência (tema e idioma) e Provedores. Habilite um provedor uma vez e ele funciona em todos os
-projetos.
+Aparência (tema e idioma), Atualizações (verificar o GitHub Releases ao iniciar, mostrar Notas da
+versão no app após uma atualização, verificação manual e downloads verificados) e Provedores.
+Habilite um provedor uma vez e ele funciona em todos os projetos. Quando uma versão mais nova do
+SAIO está disponível, um botão compacto **Atualizar** aparece na barra de título com um cartão ao
+passar o cursor exibindo os detalhes da versão e uma visualização de **Notas da versão**
+renderizada com Markdown seguro. Os downloads são verificados com `SHA256SUMS.txt` antes de serem
+aplicados.
 
 As execuções e conversas continuam quando você troca de projeto. Se outra janela estiver usando um
 projeto, ele aparece bloqueado e você pode tentar novamente ou removê-lo da lista. Fechar um

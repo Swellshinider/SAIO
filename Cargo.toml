@@ -3,16 +3,32 @@ name = "saio"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"
+description = "Local AI workflow orchestrator for solo developers"
+license = "AGPL-3.0-only"
+repository = "https://github.com/Swellshinider/SAIO"
 publish = false
 
+[profile.release]
+lto = "thin"
+strip = "symbols"
+codegen-units = 1
+
 [dependencies]
+flate2 = "1"
 gpui-kit = "0.12"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+sha2 = "0.10"
+tar = { version = "0.4", default-features = false }
+ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Console", "Win32_UI_Shell"] }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
 
 [dev-dependencies]
 gpui-kit = { version = "0.12", features = ["test-support"] }

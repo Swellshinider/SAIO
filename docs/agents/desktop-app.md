@@ -9,14 +9,20 @@ real and local.
 ## Launch
 
 - `saio` restores the last project list and selection. An empty list offers **Add project**.
-  `saio <path>` opens just that folder. `saio --help` prints usage.
+  `saio <path>` opens just that folder. `saio --version` / `-V` prints the version and short commit
+  SHA, and `saio --help` / `-h` prints usage. On Windows release builds, SAIO runs as a GUI
+  subsystem app (no console window on Start Menu launch) and attaches to the parent terminal only
+  when CLI output or startup errors print.
 - A folder without `.saio/` shows setup. Creating the project writes `.saio/` with the
   database, a lock file and a `.gitignore` containing `*`.
 - Each project open in another process appears locked. Its entry offers retry and can be
   removed from the sidebar. The lock stays held until the project's workers finish.
 - The custom integrated title bar shows the sidebar toggle, context breadcrumb, global Command
-  Palette trigger (`Ctrl+K` / `Cmd+K`) and live Fleet Status badge when runs are active or
-  waiting for attention. Theme and language are no longer in the title bar: they are under
+  Palette trigger (`Ctrl+K` / `Cmd+K`), live Fleet Status badge when runs are active or
+  waiting for attention, and — when a newer GitHub Release is available, downloading, or ready —
+  a compact VS Code-style **Update** pill button whose hover card displays the SAIO emblem,
+  current and latest version/SHA, release date, **Release Notes** button, and download/restart
+  action ([ADR-0021](../adr/0021-packaging-distribution-and-auto-update.md)). Theme and language are no longer in the title bar: they are under
   Appearance in [App Settings](#app-settings). The window title follows the selected open
   project.
 - Use **Add project** (in the sidebar footer, welcome screen, or Command Palette) to open a folder
@@ -239,6 +245,15 @@ does not depend on the selected project.
 
 - **Appearance.** The theme (`System` / `Light` / `Dark`) and the language (`English`,
   `Português (Brasil)`, `Español`), both persisted per user. They moved here from the title bar.
+- **Updates.** Shows the current SAIO version and short commit SHA with a live status badge,
+  per-user checkboxes for **Check for updates on startup** (enabled by default) and **Show release
+  notes after an update** (enabled by default), manual **Check for updates**, **Release Notes**,
+  and download/restart actions ([ADR-0021](../adr/0021-packaging-distribution-and-auto-update.md)).
+  Opening **Release Notes** (from App Settings, the Update hover card, the Command Palette, or
+  automatically once after an upgrade) renders the sanitized release body in SAIO's safe Markdown
+  renderer alongside the post-update display checkbox and update actions. Restarting to apply a
+  staged update runs through SAIO's close confirmation guard so active runs or turns finish or are
+  confirmed before `.saio/lock` is released.
 - **Providers.** Enable the providers once for every project. The enabled flag and the client
   check result and version are stored in the app database `<config_dir>/saio.db` (the same
   `Store` type as a project database, opened by `project::app_db_path()`). Switching a

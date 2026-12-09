@@ -1,3 +1,5 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod app;
 mod defaults;
 mod error;
@@ -10,7 +12,9 @@ mod run;
 mod store;
 mod theme;
 mod ui;
+mod update;
 
+use std::io::{self, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -25,44 +29,80 @@ enum Cli {
     /// Open this project, or restore the last window's projects.
     Open(Option<PathBuf>),
     Help,
+    Version,
 }
 
-/// `saio`, `saio <path>` or `saio --help`. Anything else is a usage error.
+/// `saio`, `saio <path>`, `saio --version` or `saio --help`. Anything else is a usage error.
 fn parse_args(args: &[String]) -> Option<Cli> {
     match args {
         [] => Some(Cli::Open(None)),
         [flag] if flag == "--help" || flag == "-h" => Some(Cli::Help),
+        [flag] if flag == "--version" || flag == "-V" => Some(Cli::Version),
         [flag] if flag.starts_with('-') => None,
         [path] => Some(Cli::Open(Some(PathBuf::from(path)))),
         _ => None,
     }
 }
 
+/// In Windows release builds (`windows_subsystem = "windows"`), attach to the parent terminal
+/// only when stdout/stderr are not already redirected to a pipe or file, so `saio --version` and
+/// `--help` work cleanly both interactively and when captured by scripts or CI.
+fn attach_parent_console() {
+    #[cfg(all(windows, not(debug_assertions)))]
+    {
+        use windows::Win32::System::Console::{
+            ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE,
+        };
+        let has_redirected_io = unsafe {
+            GetStdHandle(STD_OUTPUT_HANDLE)
+                .map(|h| !h.is_invalid())
+                .unwrap_or(false)
+                || GetStdHandle(STD_ERROR_HANDLE)
+                    .map(|h| !h.is_invalid())
+                    .unwrap_or(false)
+        };
+        if !has_redirected_io {
+            let _ = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+        }
+    }
+}
+
 fn main() {
+    update::cleanup_old_binary();
+
     let registry = Registry::load();
     let locale = registry
         .locale
         .as_deref()
         .map_or_else(Locale::from_environment, Locale::from_name);
     std::panic::set_hook(Box::new(move |_| {
-        eprintln!("{}", locale.text("cli.internal"))
+        attach_parent_console();
+        let _ = writeln!(io::stderr(), "{}", locale.text("cli.internal"));
     }));
 
     let args: Vec<String> = std::env::args().skip(1).collect();
     let requested = match parse_args(&args) {
         Some(Cli::Open(path)) => path,
         Some(Cli::Help) => {
-            println!("{}", locale.text("cli.usage"));
+            attach_parent_console();
+            let _ = writeln!(io::stdout(), "{}", locale.text("cli.usage"));
+            return;
+        }
+        Some(Cli::Version) => {
+            attach_parent_console();
+            let _ = writeln!(io::stdout(), "SAIO {}", update::current_version_label());
             return;
         }
         None => {
-            eprintln!("{}", locale.text("cli.usage"));
+            attach_parent_console();
+            let _ = writeln!(io::stderr(), "{}", locale.text("cli.usage"));
             std::process::exit(2);
         }
     };
 
     let fail = |error: &error::Error| -> ! {
-        eprintln!("{}", ui::error_text(locale, error));
+        attach_parent_console();
+        let _ = writeln!(io::stderr(), "{}", ui::error_text(locale, error));
         std::process::exit(1);
     };
     let requested = requested.map(|path| project::canonical(&path).unwrap_or_else(|e| fail(&e)));
@@ -70,6 +110,7 @@ fn main() {
     // The real backend runs Git and the native clients of the project at `root`.
     let backend: app::BackendFactory =
         Arc::new(|root| Arc::new(run::backend::RealBackend::new(root)));
+    let updater: Arc<dyn update::UpdateBackend> = Arc::new(update::RealUpdateBackend::new());
 
     let initial_theme = registry.theme;
 
@@ -95,6 +136,7 @@ fn main() {
                         locale,
                         registry,
                         backend,
+                        updater,
                         // An empty path never opens, so providers stay unavailable.
                         project::app_db_path().unwrap_or_default(),
                         cx,
@@ -124,7 +166,8 @@ fn main() {
             });
 
             if opened.is_err() {
-                eprintln!("{}", locale.text("cli.startup"));
+                attach_parent_console();
+                let _ = writeln!(io::stderr(), "{}", locale.text("cli.startup"));
                 std::process::exit(1);
             }
             cx.activate(true);
@@ -149,6 +192,8 @@ mod tests {
         );
         assert_eq!(parse_args(&args(&["--help"])), Some(Cli::Help));
         assert_eq!(parse_args(&args(&["-h"])), Some(Cli::Help));
+        assert_eq!(parse_args(&args(&["--version"])), Some(Cli::Version));
+        assert_eq!(parse_args(&args(&["-V"])), Some(Cli::Version));
     }
 
     #[test]

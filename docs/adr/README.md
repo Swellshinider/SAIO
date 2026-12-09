@@ -28,6 +28,7 @@ Do not edit an accepted ADR to change the decision; write a new one that superse
 | [0018](0018-chat-first-guided-workflows.md) | Chat-first shell and guided conversations | Accepted, sidebar layout amended by [0020](0020-sidebar-recents-and-local-search.md) |
 | [0019](0019-safe-markdown-rendering.md) | Safe Markdown rendering for untrusted agent text | Accepted |
 | [0020](0020-sidebar-recents-and-local-search.md) | Codex/Claude-style sidebar, local search, history and archive restoration | Accepted |
+| [0021](0021-packaging-distribution-and-auto-update.md) | Cross-platform packaging, GitHub Releases, and verified auto-update | Accepted |
 
 ## Template
 

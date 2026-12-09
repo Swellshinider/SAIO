@@ -149,7 +149,29 @@ ownership, same-session resume, control enforcement and accounting.
 | `cargo clippy --locked --all-targets -- -D warnings` | Lint with warnings denied. |
 | `cargo test --locked` | Run the tests, including the headless UI and catalog checks. |
 
-CI runs the same three checks on Linux and Windows.
+CI runs the same three checks on Linux, Windows and macOS (`ubuntu-latest`, `windows-latest`, `macos-latest`).
+
+## Packaging and releases
+
+Release artifacts are built by `.github/workflows/release.yml` on matching `v*.*.*` tags (or via
+`workflow_dispatch` with `draft: true` for dry runs) and by the local scripts below:
+
+- **Regenerate icons** (zero external Python dependencies): `python scripts/generate-icons.py`
+  updates `assets/icons/saio-{128,256,512}.png`, `saio.ico` and `saio.icns` from the vector design
+  in `assets/icons/saio.svg`.
+- **Windows**: `cargo build --release --locked` then `pwsh ./scripts/package-windows.ps1` produces
+  `dist/saio-<ver>-x86_64-pc-windows-msvc.zip` and, when Inno Setup 6 (`ISCC.exe`) is installed,
+  `dist/saio-<ver>-x86_64-setup.exe` (supporting both per-user and global installation).
+- **macOS (Apple Silicon)**: `cargo build --release --locked` then `bash ./scripts/package-macos.sh`
+  produces `dist/SAIO-<ver>-aarch64.dmg` (`SAIO.app` + `/Applications` link) and
+  `dist/saio-<ver>-aarch64-apple-darwin.tar.gz`.
+- **Linux (x64)**: `cargo build --release --locked` then `bash ./scripts/package-linux.sh` produces
+  `dist/saio_<ver>_amd64.deb` and `dist/saio-<ver>-x86_64-unknown-linux-gnu.tar.gz`.
+
+To cut a release, bump `version` in `Cargo.toml` (and `Cargo.lock`), merge to `main`, and push a
+matching tag `v<version>`. The release workflow verifies that the tag matches `Cargo.toml`, builds
+and smoke-tests all three platforms, generates `SHA256SUMS.txt` and `saio-update-manifest.json`,
+publishes SLSA build provenance attestations, and creates the GitHub Release.
 
 ## Code
 
