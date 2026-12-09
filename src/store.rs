@@ -57,10 +57,22 @@ pub struct RecentThreads {
     pub skipped: usize,
 }
 
+/// Which conversations `Store::search_project` considers before applying `limit_per_kind`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ThreadSearchFilter {
+    #[default]
+    All,
+    ActiveOnly,
+    ArchivedOnly,
+    RunningOnly,
+    AttentionOnly,
+    GuidedOnly,
+}
+
 /// Bounds and scope for local SQLite search (`Store::search_project`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SearchOptions {
-    pub include_archived: bool,
+    pub thread_filter: ThreadSearchFilter,
     pub include_messages: bool,
     pub limit_per_kind: usize,
 }
@@ -68,7 +80,7 @@ pub struct SearchOptions {
 impl Default for SearchOptions {
     fn default() -> Self {
         Self {
-            include_archived: true,
+            thread_filter: ThreadSearchFilter::All,
             include_messages: true,
             limit_per_kind: 12,
         }
@@ -1120,33 +1132,74 @@ impl Store {
         }
         let redactor = Redactor::new(std::iter::empty());
 
-        // 1. Threads (metadata + optional bounded message scan).
-        let all_threads = self
-            .recent_threads(usize::MAX, options.include_archived)?
-            .threads;
+        // 1. Threads (apply filter before message scan and before limiting hits).
+        let include_archived = matches!(
+            options.thread_filter,
+            ThreadSearchFilter::All | ThreadSearchFilter::ArchivedOnly
+        );
+        let git_waiting = if options.thread_filter == ThreadSearchFilter::AttentionOnly {
+            self.threads_with_pending_git_job().unwrap_or_default()
+        } else {
+            std::collections::HashSet::new()
+        };
+        let all_threads: Vec<Thread> = self
+            .recent_threads(usize::MAX, include_archived)?
+            .threads
+            .into_iter()
+            .filter(|th| match options.thread_filter {
+                ThreadSearchFilter::All => true,
+                ThreadSearchFilter::ActiveOnly => !th.archived,
+                ThreadSearchFilter::ArchivedOnly => th.archived,
+                ThreadSearchFilter::RunningOnly => !th.archived && th.status.is_active(),
+                ThreadSearchFilter::AttentionOnly => {
+                    !th.archived
+                        && (th.status == ThreadStatus::AwaitingApproval
+                            || git_waiting.contains(&th.id))
+                }
+                ThreadSearchFilter::GuidedOnly => !th.archived && th.guide.is_some(),
+            })
+            .collect();
         let mut message_snippets: HashMap<String, String> = HashMap::new();
-        let longest_term = terms
-            .iter()
-            .max_by_key(|t| t.chars().count())
-            .map(String::as_str)
-            .unwrap_or_default();
-        if options.include_messages && longest_term.chars().count() >= 2 && !all_threads.is_empty()
-        {
+        let longest_term_chars = terms.iter().map(|t| t.chars().count()).max().unwrap_or(0);
+        if options.include_messages && longest_term_chars >= 2 && !all_threads.is_empty() {
             let allowed_ids: std::collections::HashSet<&str> =
                 all_threads.iter().map(|t| t.id.as_str()).collect();
-            let pattern = format!("%{}%", escape_like(longest_term));
-            let mut stmt = self.conn.prepare(
-                "SELECT data FROM docs
-                 WHERE kind = ?1 AND LOWER(data) LIKE ?2 ESCAPE '\\'
-                 ORDER BY rowid DESC
-                 LIMIT ?3",
-            )?;
-            let rows = stmt.query_map(
-                params![THREAD_ITEM, pattern, MAX_SEARCH_ITEM_SCAN as i64],
-                |row| row.get::<_, String>(0),
-            )?;
-            for row in rows {
-                let Ok(item) = serde_json::from_str::<ThreadItem>(&row?) else {
+            // Bundled SQLite LOWER() only folds ASCII, so only prefilter with LIKE when a
+            // pure-ASCII term of length >= 2 exists; otherwise scan the bounded window directly
+            // and evaluate Unicode case-insensitive matching in Rust.
+            let ascii_term = terms
+                .iter()
+                .filter(|t| t.is_ascii() && t.len() >= 2)
+                .max_by_key(|t| t.len())
+                .map(String::as_str);
+            let raw_rows: Vec<String> = if let Some(term) = ascii_term {
+                let pattern = format!("%{}%", escape_like(term));
+                let mut stmt = self.conn.prepare(
+                    "SELECT data FROM docs
+                     WHERE kind = ?1 AND LOWER(data) LIKE ?2 ESCAPE '\\'
+                     ORDER BY rowid DESC
+                     LIMIT ?3",
+                )?;
+                let mapped = stmt.query_map(
+                    params![THREAD_ITEM, pattern, MAX_SEARCH_ITEM_SCAN as i64],
+                    |row| row.get::<_, String>(0),
+                )?;
+                mapped.collect::<std::result::Result<Vec<_>, _>>()?
+            } else {
+                let mut stmt = self.conn.prepare(
+                    "SELECT data FROM docs
+                     WHERE kind = ?1
+                     ORDER BY rowid DESC
+                     LIMIT ?2",
+                )?;
+                let mapped = stmt
+                    .query_map(params![THREAD_ITEM, MAX_SEARCH_ITEM_SCAN as i64], |row| {
+                        row.get::<_, String>(0)
+                    })?;
+                mapped.collect::<std::result::Result<Vec<_>, _>>()?
+            };
+            for row in raw_rows {
+                let Ok(item) = serde_json::from_str::<ThreadItem>(&row) else {
                     continue;
                 };
                 if !allowed_ids.contains(item.thread_id.as_str())
@@ -1704,13 +1757,29 @@ fn excerpt_for_terms(redactor: &Redactor, raw: &str, terms: &[String]) -> String
     if chars.len() <= MAX_SNIPPET_CHARS {
         return clean;
     }
-    let lower = clean.to_lowercase();
+    // Map lowercased byte offsets back to original character indices so characters whose
+    // Unicode lowercase expands (such as `İ` -> `i\u{307}`) never produce out-of-bounds slices.
+    let mut lower = String::with_capacity(clean.len());
+    let mut byte_to_orig_char: Vec<(usize, usize)> = Vec::with_capacity(chars.len());
+    for (orig_idx, ch) in chars.iter().enumerate() {
+        let byte_start = lower.len();
+        for lc in ch.to_lowercase() {
+            lower.push(lc);
+        }
+        byte_to_orig_char.push((byte_start, orig_idx));
+    }
     let match_char = terms
         .iter()
         .filter_map(|t| lower.find(t.as_str()))
         .min()
-        .map(|byte_idx| lower[..byte_idx].chars().count())
-        .unwrap_or(0);
+        .map(
+            |byte_idx| match byte_to_orig_char.binary_search_by_key(&byte_idx, |(b, _)| *b) {
+                Ok(pos) => byte_to_orig_char[pos].1,
+                Err(pos) => pos.checked_sub(1).map_or(0, |p| byte_to_orig_char[p].1),
+            },
+        )
+        .unwrap_or(0)
+        .min(chars.len().saturating_sub(1));
     let start = match_char.saturating_sub(36);
     let end = (start + MAX_SNIPPET_CHARS).min(chars.len());
     let slice: String = chars[start..end].iter().collect();
@@ -2730,7 +2799,7 @@ pub(crate) mod tests {
             .search_project(
                 "billing",
                 &SearchOptions {
-                    include_archived: false,
+                    thread_filter: ThreadSearchFilter::ActiveOnly,
                     ..SearchOptions::default()
                 },
             )
@@ -2749,5 +2818,95 @@ pub(crate) mod tests {
         assert_eq!(task_hits.tasks.len(), 1);
         assert_eq!(task_hits.tasks[0].id, task.id);
         assert!(task_hits.tasks[0].snippet.is_some());
+    }
+
+    #[test]
+    fn search_handles_expanding_unicode_snippets_non_ascii_prefilter_and_archived_limit() {
+        let store = memory();
+        let agent = store
+            .create_agent(agent_input("Builder", "worker"))
+            .unwrap();
+
+        // 1. Expanding lowercase character (`İ` -> 2 chars) before match must never panic.
+        let th_uni = store
+            .create_thread(ThreadCreate {
+                profile_id: agent.id.clone(),
+                title: Some("Unicode test".into()),
+                model_override: None,
+                permission_mode: None,
+                location: ExecutionLocation::Local,
+                task_id: None,
+            })
+            .unwrap();
+        let expanding = format!("{} needle AÇÃO", "İ".repeat(130));
+        store
+            .save_thread_item(&ThreadItem {
+                id: "ti-uni".into(),
+                thread_id: th_uni.id.clone(),
+                turn: 1,
+                seq: 1,
+                created_at: store.now().unwrap(),
+                kind: ThreadItemKind::AgentMessage {
+                    text: expanding,
+                    streaming: false,
+                },
+            })
+            .unwrap();
+        let needle_hits = store
+            .search_project("needle", &SearchOptions::default())
+            .unwrap();
+        assert_eq!(needle_hits.threads.len(), 1);
+        assert!(
+            needle_hits.threads[0]
+                .snippet
+                .as_deref()
+                .unwrap()
+                .contains("needle")
+        );
+
+        // 2. Non-ASCII uppercase message (`AÇÃO`) is found when searching lowercase (`ação`).
+        let acao_hits = store
+            .search_project("ação", &SearchOptions::default())
+            .unwrap();
+        assert_eq!(acao_hits.threads.len(), 1);
+        assert_eq!(acao_hits.threads[0].id, th_uni.id);
+
+        // 3. ArchivedOnly filter applies BEFORE limit_per_kind so newer live threads cannot hide
+        // older archived hits.
+        let old_archived = store
+            .create_thread(ThreadCreate {
+                profile_id: agent.id.clone(),
+                title: Some("Shared keyword archived".into()),
+                model_override: None,
+                permission_mode: None,
+                location: ExecutionLocation::Local,
+                task_id: None,
+            })
+            .unwrap();
+        store.archive_thread(&old_archived.id).unwrap();
+        for idx in 0..6 {
+            store
+                .create_thread(ThreadCreate {
+                    profile_id: agent.id.clone(),
+                    title: Some(format!("Shared keyword live {idx}")),
+                    model_override: None,
+                    permission_mode: None,
+                    location: ExecutionLocation::Local,
+                    task_id: None,
+                })
+                .unwrap();
+        }
+        let archived_only = store
+            .search_project(
+                "shared keyword",
+                &SearchOptions {
+                    thread_filter: ThreadSearchFilter::ArchivedOnly,
+                    include_messages: true,
+                    limit_per_kind: 3,
+                },
+            )
+            .unwrap();
+        assert_eq!(archived_only.threads.len(), 1);
+        assert_eq!(archived_only.threads[0].id, old_archived.id);
     }
 }

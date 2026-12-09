@@ -54,7 +54,7 @@ pub fn format_thread_markdown(thread: &Thread, items: &[ThreadItem], locale: Loc
         "- {}: {location}",
         locale.text("threads.inspector.location")
     );
-    let _ = writeln!(out, "- Status: {status}");
+    let _ = writeln!(out, "- {}: {status}", locale.text("threads.export.status"));
     if let Some(branch) = thread.worktree_branch.as_deref() {
         let _ = writeln!(
             out,
@@ -63,7 +63,12 @@ pub fn format_thread_markdown(thread: &Thread, items: &[ThreadItem], locale: Loc
             clean_line(branch)
         );
     }
-    let _ = writeln!(out, "- Updated: {}\n", clean_line(&thread.updated_at));
+    let _ = writeln!(
+        out,
+        "- {}: {}\n",
+        locale.text("threads.export.updated"),
+        clean_line(&thread.updated_at)
+    );
 
     let truncated_note = format!("\n---\n\n_{}_\n", locale.text("threads.export.truncated"));
     let budget = MAX_EXPORT_BYTES.saturating_sub(truncated_note.len());
@@ -125,10 +130,14 @@ pub fn format_thread_markdown(thread: &Thread, items: &[ThreadItem], locale: Loc
                     .to_owned();
                 let name = clean_line(name);
                 let summary = clean_line(summary);
+                let tool_label = locale.text("threads.export.tool");
                 if summary.is_empty() {
-                    let _ = writeln!(block, "- Tool `{name}` ({state_label})\n");
+                    let _ = writeln!(block, "- {tool_label} `{name}` ({state_label})\n");
                 } else {
-                    let _ = writeln!(block, "- Tool `{name}` ({state_label}): {summary}\n");
+                    let _ = writeln!(
+                        block,
+                        "- {tool_label} `{name}` ({state_label}): {summary}\n"
+                    );
                 }
             }
             ThreadItemKind::FileChange { path, kind, .. } => {
@@ -409,6 +418,13 @@ mod tests {
         assert!(md.contains("`src/main.rs`"));
         assert!(md.contains("`saio/th-1/th-1`"));
         assert!(md.contains("Tool `Read`"));
+
+        // Non-English exports use localized Status, Updated, and Tool labels.
+        let pt_md = format_thread_markdown(&thread, &items, Locale::PortugueseBrazil);
+        assert!(!pt_md.contains("- Updated:"));
+        assert!(!pt_md.contains("- Tool `"));
+        assert!(pt_md.contains(Locale::PortugueseBrazil.text("threads.export.updated")));
+        assert!(pt_md.contains(Locale::PortugueseBrazil.text("threads.export.tool")));
     }
 
     #[test]

@@ -196,6 +196,9 @@
   "threads.copy_transcript": "Copy transcript",
   "threads.transcript_copied": "Transcript copied as Markdown.",
   "threads.export.you": "You",
+  "threads.export.status": "Status",
+  "threads.export.updated": "Updated",
+  "threads.export.tool": "Tool",
   "threads.export.attachments": "Attached files",
   "threads.export.truncated": "Transcript truncated to keep export bounded.",
   "threads.export.error": "Error"

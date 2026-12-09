@@ -13,14 +13,15 @@ one by one. Archived conversations also had no restore path or Markdown transcri
 
 ## Decision
 
-**Projects + collapsible Recents sidebar.** The sidebar opens with a compact `SAIO` header holding
+**Expandable Projects + collapsible Recents sidebar.** The sidebar opens with a compact `SAIO` header holding
 **Filter** and **Search** triggers, followed by primary navigation (**New conversation**,
-**Add project**, **Inbox**), a flat **Projects** pill list (with the selected project highlighted and its `⋯`
-Project options menu keeping `Tasks`, `Runs`, `Project settings`, plus `New conversation` and
-`Close project`), and a dedicated collapsible **Recents** section below (`Registry.recents_collapsed`
-persisted per user) with a live status dot on the right. Filter scopes `Recents` to the selected
-project (default) or all open projects and filters by status (`All`, `Active`, `Needs attention`,
-`Guided`, `Archived`). Inline sidebar search (`Ctrl+Shift+F` / `Cmd+Shift+F`) filters projects and
+**Add project**, **Inbox**), an expandable **Projects** list (the selected project starts expanded
+with its conversations listed cleanly beneath it while other projects stay collapsed with `>`
+chevrons and live status dots, and each project's `⋯` Project options menu keeps `Tasks`, `Runs`,
+`Project settings`, plus `New conversation` and `Close project`), and a dedicated collapsible
+**Recents** section below (`Registry.recents_collapsed` persisted per user) with a live status dot
+on the right. Filter scopes `Recents` to all open projects (default) or the selected
+project and filters by status (`All`, `Active`, `Needs attention`, `Guided`, `Archived`). Inline sidebar search (`Ctrl+Shift+F` / `Cmd+Shift+F`) filters projects and
 queries conversations (including archived threads and message snippets) via cached local SQLite
 search.
 

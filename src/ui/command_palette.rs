@@ -14,7 +14,7 @@ use gpui_kit::*;
 use crate::app::{GlobalView, Mode, SaioApp, SettingsTab, Tab};
 use crate::i18n::Locale;
 use crate::project::ThemePreference;
-use crate::store::SearchOptions;
+use crate::store::{SearchOptions, ThreadSearchFilter};
 use crate::theme::{self, Tone};
 use crate::ui::threads;
 
@@ -524,7 +524,7 @@ pub fn resolve_items(app: &mut SaioApp) -> Vec<PaletteItem> {
         && app.palette.cached_locale == Some(locale);
     if !cache_valid {
         let opts = SearchOptions {
-            include_archived: true,
+            thread_filter: ThreadSearchFilter::All,
             include_messages: true,
             limit_per_kind: 8,
         };

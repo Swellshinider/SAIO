@@ -25,13 +25,15 @@ real and local.
   project existence checks are cached off the UI thread.
   The sidebar is chat-first ([ADR-0020](../adr/0020-sidebar-recents-and-local-search.md)). It
   opens with a compact `SAIO` header holding **Filter** and **Search** triggers (`Ctrl+Shift+F` /
-  `Cmd+Shift+F`), followed by global **New conversation**, **Add project** and **Inbox** navigation, a flat
-  **Projects** pill list (the selected project highlighted; each project's `⋯` menu — tooltip
-  **Project options** — opens **Tasks**, **Runs**, **Project settings**, **New conversation** and
-  **Close project**), and a collapsible **Recents** section below (`Registry.recents_collapsed`
-  persisted per user) with a live status dot on the right. The English text says "conversation" for
-  what the code calls a thread. **Filter** scopes Recents to the selected project (default) or all
-  open projects and filters by `All`, `Active`, `Needs attention`, `Guided` or `Archived`. Inline
+  `Cmd+Shift+F`), followed by global **New conversation**, **Add project** and **Inbox** navigation,
+  an expandable **Projects** list (only the selected project starts expanded while other projects
+  stay collapsed with `>` chevrons and live status dots; expanding a project reveals its
+  conversations right below it, and each project's `⋯` menu — tooltip **Project options** — opens
+  **Tasks**, **Runs**, **Project settings**, **New conversation** and **Close project**), and a
+  collapsible **Recents** section below (`Registry.recents_collapsed` persisted per user) with a
+  live status dot on the right. The English text says "conversation" for
+  what the code calls a thread. **Filter** scopes Recents to all open projects (default) or the
+  selected project and filters by `All`, `Active`, `Needs attention`, `Guided` or `Archived`. Inline
   sidebar search filters projects and searches conversations (including archived threads and
   sanitized message snippets) via cached local SQLite queries, with **See all** / **Show older**
   pagination. A pinned footer holds **Settings** (the global [App Settings](#app-settings)). The project settings hold Agents, Workflows and Limits and tools.

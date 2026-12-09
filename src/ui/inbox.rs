@@ -16,7 +16,7 @@ use crate::app::{AttentionItem, AttentionKind, Mode, SaioApp};
 use crate::i18n::Locale;
 use crate::model::{RunStatus, ThreadStatus};
 use crate::run::thread::ThreadCommand;
-use crate::store::SearchOptions;
+use crate::store::{SearchOptions, ThreadSearchFilter};
 use crate::theme::{self, Tone};
 use crate::ui::{runs, threads};
 
@@ -72,6 +72,10 @@ pub struct State {
 impl State {
     pub fn invalidate_inputs(&mut self) {
         self.search_input = None;
+        self.cached_search = None;
+    }
+
+    pub fn invalidate_cache(&mut self) {
         self.cached_search = None;
     }
 }
@@ -294,8 +298,15 @@ fn collect_filtered_items(app: &mut SaioApp) -> (Vec<InboxThreadRow>, Vec<InboxR
             && c.revision == app.search_revision
     });
     if !cache_valid {
+        let thread_filter = match filter {
+            Filter::All => ThreadSearchFilter::All,
+            Filter::Recent => ThreadSearchFilter::ActiveOnly,
+            Filter::Attention => ThreadSearchFilter::AttentionOnly,
+            Filter::Active => ThreadSearchFilter::RunningOnly,
+            Filter::Archived => ThreadSearchFilter::ArchivedOnly,
+        };
         let opts = SearchOptions {
-            include_archived: matches!(filter, Filter::All | Filter::Recent | Filter::Archived),
+            thread_filter,
             include_messages: true,
             limit_per_kind: 25,
         };

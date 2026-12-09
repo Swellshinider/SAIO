@@ -132,6 +132,7 @@ pub struct State {
     search_open: bool,
     search_query: String,
     search_active_match: usize,
+    search_scroll_pending: bool,
     /// Inline editor state for a queued follow-up message `(thread_id, message_id)`.
     editing_queue: Option<(String, String)>,
     queue_edit_draft: String,
@@ -202,6 +203,7 @@ impl Default for State {
             search_open: false,
             search_query: String::new(),
             search_active_match: 0,
+            search_scroll_pending: false,
             editing_queue: None,
             queue_edit_draft: String::new(),
             confirm_archive: false,
@@ -265,6 +267,7 @@ impl State {
         self.search_open = false;
         self.search_query.clear();
         self.search_active_match = 0;
+        self.search_scroll_pending = false;
         self.search_input = None;
         self.editing_queue = None;
         self.queue_edit_draft.clear();
@@ -308,6 +311,7 @@ impl State {
             self.search_open = false;
             self.search_query.clear();
             self.search_active_match = 0;
+            self.search_scroll_pending = false;
             self.search_input = None;
             self.editing_queue = None;
             self.queue_edit_draft.clear();
@@ -600,6 +604,7 @@ impl State {
             self.search_open = false;
             self.search_query.clear();
             self.search_active_match = 0;
+            self.search_scroll_pending = false;
             self.search_input = None;
             true
         } else if self.editing_title {
@@ -3730,6 +3735,7 @@ fn ensure_thread_search_input(
                     if st.search_query != q {
                         st.search_query = q;
                         st.search_active_match = 0;
+                        st.search_scroll_pending = true;
                         cx.notify();
                     }
                 }
@@ -3739,6 +3745,7 @@ fn ensure_thread_search_input(
                         let count = matching_item_indices(items, &st.search_query).len();
                         if count > 0 {
                             st.search_active_match = (st.search_active_match + 1) % count;
+                            st.search_scroll_pending = true;
                             cx.notify();
                         }
                     }
@@ -4163,6 +4170,7 @@ fn render_thread_stream_pane(
                                     let st = &mut app.projects[i].screens.threads;
                                     let cur = st.search_active_match.min(count - 1);
                                     st.search_active_match = (cur + count - 1) % count;
+                                    st.search_scroll_pending = true;
                                     cx.notify();
                                 }
                             })),
@@ -4180,6 +4188,7 @@ fn render_thread_stream_pane(
                                 {
                                     let st = &mut app.projects[i].screens.threads;
                                     st.search_active_match = (st.search_active_match + 1) % count;
+                                    st.search_scroll_pending = true;
                                     cx.notify();
                                 }
                             })),
@@ -4198,14 +4207,28 @@ fn render_thread_stream_pane(
             )
     });
 
-    let mut feed = v_flex()
+    let mut stream_scroll = v_flex()
+        .id("thread-stream-scroll")
+        .flex_1()
+        .min_h_0()
         .w_full()
-        .max_w(px(theme::STREAM_MAX_WIDTH))
+        .track_scroll(&scroll_handle)
+        .overflow_y_scrollbar()
+        .items_center()
+        .px(px(28.0))
+        .py(px(24.0))
         .gap(px(14.0));
+    let mut scroll_child_count = 0usize;
+    let wrap_row = |child: AnyElement| {
+        div()
+            .w_full()
+            .max_w(px(theme::STREAM_MAX_WIDTH))
+            .child(child)
+    };
 
     if let Some(key) = problem {
         let r_dismiss = root.clone();
-        feed = feed.child(
+        stream_scroll = stream_scroll.child(wrap_row(
             h_flex()
                 .w_full()
                 .items_center()
@@ -4226,41 +4249,56 @@ fn render_thread_stream_pane(
                                 cx.notify();
                             }
                         })),
-                ),
-        );
+                )
+                .into_any_element(),
+        ));
+        scroll_child_count += 1;
     }
 
     if skipped > 0 {
-        feed = feed.child(theme::notice(
-            Tone::Warning,
-            locale.format("threads.skipped_items", &[("count", &skipped.to_string())]),
-            cx,
+        stream_scroll = stream_scroll.child(wrap_row(
+            theme::notice(
+                Tone::Warning,
+                locale.format("threads.skipped_items", &[("count", &skipped.to_string())]),
+                cx,
+            )
+            .into_any_element(),
         ));
+        scroll_child_count += 1;
     }
 
     if thread.location == ExecutionLocation::Local {
-        feed = feed.child(theme::notice(
-            Tone::Warning,
-            locale.text("threads.location.local_warning").to_owned(),
-            cx,
+        stream_scroll = stream_scroll.child(wrap_row(
+            theme::notice(
+                Tone::Warning,
+                locale.text("threads.location.local_warning").to_owned(),
+                cx,
+            )
+            .into_any_element(),
         ));
+        scroll_child_count += 1;
     }
 
+    let mut target_scroll_child: Option<usize> = None;
     if items.is_empty() {
-        feed = feed.child(
+        stream_scroll = stream_scroll.child(wrap_row(
             div()
                 .py(px(32.0))
                 .text_sm()
                 .text_color(s.muted)
-                .child(locale.text("threads.empty_stream").to_owned()),
-        );
+                .child(locale.text("threads.empty_stream").to_owned())
+                .into_any_element(),
+        ));
     } else {
         for (idx, item) in items.iter().enumerate() {
             let rendered = render_thread_item(app, index, thread, item, cx);
             let is_active_match = active_item_idx == Some(idx);
             let is_match = is_active_match || matches.contains(&idx);
+            if is_active_match {
+                target_scroll_child = Some(scroll_child_count);
+            }
             if is_match {
-                feed = feed.child(
+                stream_scroll = stream_scroll.child(wrap_row(
                     div()
                         .w_full()
                         .p(px(6.0))
@@ -4272,20 +4310,31 @@ fn render_thread_stream_pane(
                             s.border_strong
                         })
                         .when(is_active_match, |d| d.bg(s.accent_soft))
-                        .child(rendered),
-                );
+                        .child(rendered)
+                        .into_any_element(),
+                ));
             } else {
-                feed = feed.child(rendered);
+                stream_scroll = stream_scroll.child(wrap_row(rendered));
             }
+            scroll_child_count += 1;
         }
     }
 
     if thread.status == ThreadStatus::BudgetExceeded
         && let Some(dim) = thread.budget.exhausted
     {
-        feed = feed.child(render_budget_exceeded_banner(
+        stream_scroll = stream_scroll.child(wrap_row(render_budget_exceeded_banner(
             thread, dim, &root, locale, cx,
-        ));
+        )));
+    }
+
+    stream_scroll = stream_scroll.child(div().h(px(24.0)));
+
+    if app.projects[index].screens.threads.search_scroll_pending {
+        app.projects[index].screens.threads.search_scroll_pending = false;
+        if let Some(child_idx) = target_scroll_child {
+            scroll_handle.scroll_to_item(child_idx);
+        }
     }
 
     let dock = render_reply_dock(app, index, thread, items, cx);
@@ -4293,24 +4342,7 @@ fn render_thread_stream_pane(
     v_flex()
         .size_full()
         .when_some(search_bar, |col, bar| col.child(bar))
-        .child(
-            div()
-                .id("thread-stream-scroll")
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .track_scroll(&scroll_handle)
-                .overflow_y_scrollbar()
-                .child(
-                    v_flex()
-                        .w_full()
-                        .items_center()
-                        .px(px(28.0))
-                        .py(px(24.0))
-                        .child(feed)
-                        .child(div().h(px(24.0))),
-                ),
-        )
+        .child(stream_scroll)
         .child(dock)
         .into_any_element()
 }

@@ -196,6 +196,9 @@
   "threads.copy_transcript": "Copiar transcripción",
   "threads.transcript_copied": "Transcripción copiada como Markdown.",
   "threads.export.you": "Tú",
+  "threads.export.status": "Estado",
+  "threads.export.updated": "Actualizado",
+  "threads.export.tool": "Herramienta",
   "threads.export.attachments": "Archivos adjuntos",
   "threads.export.truncated": "Transcripción truncada para mantener la exportación acotada.",
   "threads.export.error": "Error"
