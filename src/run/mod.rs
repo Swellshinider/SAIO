@@ -12,6 +12,7 @@ pub mod agent;
 pub mod backend;
 pub mod dynamic;
 mod engine;
+pub(crate) mod file_context;
 pub mod git;
 pub mod guide;
 pub mod logs;

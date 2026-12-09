@@ -36,6 +36,7 @@ src/run/session_wire.rs  one JSON line each way over a long-lived client process
 src/run/session_claude.rs  Claude Code stream-json session adapter
 src/run/session_codex.rs   Codex app-server session adapter
 src/run/thread.rs  per-project ThreadSupervisor: turn admission, live approvals, budget, idle timeout, shutdown
+src/run/file_context.rs  workspace file discovery, fail-closed @file validation, bounded redacted prompt blocks
 src/run/guide.rs   guided conversations: which workflows qualify, the stage prompts, what follows a stage
 src/run/run_context.rs  the bounded, redacted run results block for a chat turn
 src/run/git.rs    the real Git and gh layer: worktrees, commits, merges, push, pull request
@@ -297,3 +298,12 @@ newest first, up to 3 runs, 3,000 characters per run and 6,000 in all (the body,
 preface). Each run still going adds one status line. The block is delimited by a code made for
 that turn, goes ahead of the rest of the prompt and is never stored in the conversation. The run
 engine does not change.
+
+Operators can also attach up to 8 workspace text files per turn (`@file` inline autocomplete or
+the **Attach** button in the composer). `ThreadSupervisor` lists candidate files off the UI thread
+(`ThreadCommand::ListFiles` → `ThreadNotice::Files`) and resolves attached files at turn dispatch
+through `src/run/file_context.rs` against the active `workdir`, enforcing `filesystem.read`,
+`denied_paths`, `allowed_paths`, symlink/binary rejection, and size bounds (64 KiB read, 12,000
+chars per file, 32,000 chars total) inside a random per-turn nonce block. Only lightweight
+`FileAttachment` metadata (`path`, `truncated`) persists on `OperatorMessage` (and `attachments`
+paths on `QueuedMessage`), never raw file contents.

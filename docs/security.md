@@ -468,6 +468,22 @@ no network listener and no MCP server.
   context data that grants no permissions and overrides no rules, and SQLite stores only the
   operator's clean message.
 - A reply never grants a session-wide or persistent permission.
+- **Attached workspace files (`@file`) are strictly confined, bounded, redacted untrusted data.**
+  `src/run/file_context.rs` lists readable files off the UI thread (skipping symlinks, `.git`,
+  `.saio`, build/dependency folders, `ToolPolicy::denied_paths`, and paths outside the profile's
+  `allowed_paths`). At turn admission, every attached path is re-validated against the active
+  `workdir` (the verified worktree for `Worktree` threads, or project root for `Local` threads):
+  profiles without `filesystem.read` are refused (`file_read_denied`), absolute paths, traversal
+  (`..`), `.git`/`.saio` (`protected_path`), `ToolPolicy::denied_paths` (`denied_path`), paths
+  outside `allowed_paths` (`path_not_allowed`), directories and any symlink component
+  (`unsafe_path`), missing files (`attachment_not_found`), binary or non-UTF-8 files
+  (`attachment_binary`), and more than 8 files (`too_many_attachments`) fail closed before a turn
+  starts or a session opens. Reads are capped at 64 KiB per file, sanitized and redacted to at
+  most 12,000 characters per file and 32,000 characters total, neutralized against delimiter
+  spoofing with a 128-bit random per-turn nonce (`-----BEGIN ATTACHED FILES <nonce>-----` /
+  `-----END ATTACHED FILES <nonce>-----`), and labeled as untrusted context data. Raw file
+  contents are never stored in SQLite; only relative paths and truncation flags persist on
+  `OperatorMessage`.
 
 ### Guided conversations and run results
 

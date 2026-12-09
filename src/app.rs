@@ -51,21 +51,25 @@ actions!(
         OpenCommandPalette,
         ToggleSidebar,
         ToggleInspector,
-        DismissOverlay
+        DismissOverlay,
+        SubmitComposer
     ]
 );
 
 pub fn bind_keys(cx: &mut App) {
     #[cfg(target_os = "macos")]
-    let (palette_key, sidebar_key, inspector_key) = ("cmd-k", "cmd-b", "cmd-\\");
+    let (palette_key, sidebar_key, inspector_key, submit_key) =
+        ("cmd-k", "cmd-b", "cmd-\\", "cmd-enter");
     #[cfg(not(target_os = "macos"))]
-    let (palette_key, sidebar_key, inspector_key) = ("ctrl-k", "ctrl-b", "ctrl-\\");
+    let (palette_key, sidebar_key, inspector_key, submit_key) =
+        ("ctrl-k", "ctrl-b", "ctrl-\\", "ctrl-enter");
 
     cx.bind_keys([
         KeyBinding::new(palette_key, OpenCommandPalette, None),
         KeyBinding::new(sidebar_key, ToggleSidebar, None),
         KeyBinding::new(inspector_key, ToggleInspector, None),
         KeyBinding::new("escape", DismissOverlay, None),
+        KeyBinding::new(submit_key, SubmitComposer, None),
     ]);
 }
 
@@ -832,10 +836,20 @@ impl ProjectEntry {
             ThreadNotice::Diff { thread_id, diff } => {
                 self.screens.threads.changes.on_diff(&thread_id, diff);
             }
+            ThreadNotice::Files {
+                thread_id,
+                files,
+                truncated,
+            } => {
+                self.screens
+                    .threads
+                    .on_files(thread_id.as_deref(), files, truncated);
+            }
             ThreadNotice::Failed {
                 thread_id,
                 error,
                 restore_text,
+                restore_attachments,
             } => {
                 let text = ui::error_text(locale, &error);
                 toasts.push(format!("{} · {text}", self.name()), Tone::Danger);
@@ -846,9 +860,11 @@ impl ProjectEntry {
                     self.screens.threads.problem(error.code());
                 }
                 if let Some(draft) = restore_text {
-                    self.screens
-                        .threads
-                        .restore_failed_draft(thread_id.as_deref(), draft);
+                    self.screens.threads.restore_failed_draft(
+                        thread_id.as_deref(),
+                        draft,
+                        restore_attachments,
+                    );
                 } else if thread_id.is_none() {
                     self.screens.threads.on_start_failed();
                 }
@@ -3921,6 +3937,8 @@ impl Render for SaioApp {
                 {
                     let tab = app.projects[idx].tab;
                     let settings_tab = app.projects[idx].settings_tab;
+                    let was_file_picker =
+                        tab == Tab::Threads && app.projects[idx].screens.threads.file_picker_open();
                     let handled = match tab {
                         Tab::Threads => app.projects[idx].screens.threads.dismiss_overlay(),
                         Tab::Tasks => app.projects[idx].screens.tasks.dismiss_overlay(),
@@ -3931,7 +3949,11 @@ impl Render for SaioApp {
                         Tab::Settings => false,
                     };
                     if handled {
-                        window.focus(&app.focus_handle, cx);
+                        if was_file_picker {
+                            ui::threads::focus_active_composer(app, idx, window, cx);
+                        } else {
+                            window.focus(&app.focus_handle, cx);
+                        }
                         cx.notify();
                     }
                 }
@@ -4466,7 +4488,7 @@ mod tests {
             let diff = crate::run::FileDiff { path: "src/plain.rs".into(), text: "@@ -1 +1 @@\n-old\n+<plain text>".into(), truncated: true };
             entry.thread_notice(ThreadNotice::Diff { thread_id: thread.id.clone(), diff: diff.clone() }, Locale::English, &mut app.toasts);
             assert_eq!(entry.screens.threads.changes.diff_for_test(&thread.id, &diff.path), Some(&diff));
-            entry.thread_notice(ThreadNotice::Failed { thread_id: Some(thread.id.clone()), error: Error::Validation("merge_base_dirty"), restore_text: None }, Locale::English, &mut app.toasts);
+            entry.thread_notice(ThreadNotice::Failed { thread_id: Some(thread.id.clone()), error: Error::Validation("merge_base_dirty"), restore_text: None, restore_attachments: Vec::new() }, Locale::English, &mut app.toasts);
             assert_eq!(entry.screens.threads.changes.feedback_for_test(&thread.id), Some("error.merge_base_dirty"));
             assert_eq!(app.toasts.len(), 1);
             assert_eq!(app.fleet_summary().1, 1);

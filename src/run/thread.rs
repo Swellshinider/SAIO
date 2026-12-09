@@ -16,6 +16,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use super::agent;
+use super::file_context;
 use super::guide::{self, Step};
 use super::redact::Redactor;
 use super::run_context::{format_active_run, format_run_results};
@@ -49,7 +50,11 @@ pub(crate) const MAX_SESSION_INSTRUCTION_CHARS: usize = 4_000;
 #[derive(Clone, Debug, PartialEq)]
 pub enum GuideAction {
     /// Follow the guided workflow `flow_id`; `text` is an optional first message.
-    Start { flow_id: String, text: String },
+    Start {
+        flow_id: String,
+        text: String,
+        attachments: Vec<String>,
+    },
     /// Pass the gate the guide waits at.
     Approve,
     /// Run the stage a paused guide stopped at.
@@ -66,6 +71,7 @@ pub enum ThreadCommand {
     StartThread {
         input: ThreadCreate,
         text: String,
+        attachments: Vec<String>,
     },
     /// Like `StartThread`, and the conversation follows the guided workflow `flow_id`. `text` may
     /// be empty: the first stage prompt is then the whole message.
@@ -73,6 +79,7 @@ pub enum ThreadCommand {
         input: ThreadCreate,
         flow_id: String,
         text: String,
+        attachments: Vec<String>,
     },
     /// Starts, advances or ends the guide of an existing conversation.
     Guide {
@@ -82,13 +89,20 @@ pub enum ThreadCommand {
     SendMessage {
         thread_id: String,
         text: String,
+        attachments: Vec<String>,
     },
     /// Appends a follow-up message to the thread's FIFO queue (or dispatches immediately when
     /// `auto_send_if_idle` is set and the turn finished cleanly with an empty queue).
     QueueMessage {
         thread_id: String,
         text: String,
+        attachments: Vec<String>,
         auto_send_if_idle: bool,
+    },
+    /// Lists readable workspace files for the composer `@file` picker off the UI thread.
+    ListFiles {
+        thread_id: Option<String>,
+        profile_id: Option<String>,
     },
     UpdateQueuedMessage {
         thread_id: String,
@@ -180,11 +194,19 @@ pub enum ThreadNotice {
     Changes { thread_id: String, changes: Changes },
     #[allow(dead_code, reason = "B-supervisor emits diffs after this foundation.")]
     Diff { thread_id: String, diff: FileDiff },
+    /// Workspace file listing for the composer `@file` picker.
+    Files {
+        thread_id: Option<String>,
+        files: Vec<String>,
+        truncated: bool,
+    },
     Failed {
         thread_id: Option<String>,
         error: Error,
         /// Original operator message to restore in the UI if admission failed before sending.
         restore_text: Option<String>,
+        /// Original attached file paths to restore in the UI if admission failed before sending.
+        restore_attachments: Vec<String>,
     },
 }
 
@@ -616,54 +638,95 @@ impl Worker {
     }
 
     fn emit_failed(&self, thread_id: Option<&str>, error: Error, restore_text: Option<String>) {
+        self.emit_failed_with_attachments(thread_id, error, restore_text, Vec::new());
+    }
+
+    fn emit_failed_with_attachments(
+        &self,
+        thread_id: Option<&str>,
+        error: Error,
+        restore_text: Option<String>,
+        restore_attachments: Vec<String>,
+    ) {
         let _ = self.notices.send(ThreadNotice::Failed {
             thread_id: thread_id.map(str::to_owned),
             error,
             restore_text,
+            restore_attachments,
         });
     }
 
     fn handle_command(&mut self, cmd: ThreadCommand) {
         match cmd {
-            ThreadCommand::StartThread { input, text } => {
-                if let Err(err) = self.start_thread(input, &text, None) {
-                    self.emit_failed(None, err, Some(text));
+            ThreadCommand::StartThread {
+                input,
+                text,
+                attachments,
+            } => {
+                if let Err(err) = self.start_thread(input, &text, &attachments, None) {
+                    self.emit_failed_with_attachments(None, err, Some(text), attachments);
                 }
             }
             ThreadCommand::StartGuided {
                 input,
                 flow_id,
                 text,
+                attachments,
             } => {
                 let started = self
                     .new_guide(&flow_id)
-                    .and_then(|guide| self.start_thread(input, &text, Some(guide)));
+                    .and_then(|guide| self.start_thread(input, &text, &attachments, Some(guide)));
                 if let Err(err) = started {
-                    self.emit_failed(None, err, Some(text));
+                    self.emit_failed_with_attachments(None, err, Some(text), attachments);
                 }
             }
             ThreadCommand::Guide { thread_id, action } => {
-                let restore = match &action {
-                    GuideAction::Start { text, .. } => Some(text.clone()),
-                    _ => None,
+                let (restore, restore_att) = match &action {
+                    GuideAction::Start {
+                        text, attachments, ..
+                    } => (Some(text.clone()), attachments.clone()),
+                    _ => (None, Vec::new()),
                 };
                 if let Err(err) = self.guide_action(&thread_id, action) {
-                    self.emit_failed(Some(&thread_id), err, restore);
+                    self.emit_failed_with_attachments(Some(&thread_id), err, restore, restore_att);
                 }
             }
-            ThreadCommand::SendMessage { thread_id, text } => {
-                if let Err(err) = self.send_message(&thread_id, &text) {
-                    self.emit_failed(Some(&thread_id), err, Some(text));
+            ThreadCommand::SendMessage {
+                thread_id,
+                text,
+                attachments,
+            } => {
+                if let Err(err) = self.send_message(&thread_id, &text, &attachments) {
+                    self.emit_failed_with_attachments(
+                        Some(&thread_id),
+                        err,
+                        Some(text),
+                        attachments,
+                    );
                 }
             }
             ThreadCommand::QueueMessage {
                 thread_id,
                 text,
+                attachments,
                 auto_send_if_idle,
             } => {
-                if let Err(err) = self.queue_message(&thread_id, &text, auto_send_if_idle) {
-                    self.emit_failed(Some(&thread_id), err, Some(text));
+                if let Err(err) =
+                    self.queue_message(&thread_id, &text, &attachments, auto_send_if_idle)
+                {
+                    self.emit_failed_with_attachments(
+                        Some(&thread_id),
+                        err,
+                        Some(text),
+                        attachments,
+                    );
                 }
+            }
+            ThreadCommand::ListFiles {
+                thread_id,
+                profile_id,
+            } => {
+                self.list_files(thread_id.as_deref(), profile_id.as_deref());
             }
             ThreadCommand::UpdateQueuedMessage {
                 thread_id,
@@ -1273,10 +1336,77 @@ impl Worker {
         Err(Error::Validation("worktree_busy"))
     }
 
+    fn list_files(&self, thread_id: Option<&str>, profile_id: Option<&str>) {
+        // Fail closed when tool policy cannot be read or the profile lacks read permission.
+        let Ok(policy) = self.store.tool_policy() else {
+            let _ = self.notices.send(ThreadNotice::Files {
+                thread_id: thread_id.map(str::to_owned),
+                files: Vec::new(),
+                truncated: false,
+            });
+            return;
+        };
+        let profile = profile_id
+            .and_then(|pid| self.store.agent(pid).ok())
+            .or_else(|| {
+                thread_id
+                    .and_then(|tid| self.store.thread(tid).ok())
+                    .and_then(|th| self.store.agent(&th.profile_id).ok())
+            });
+        if profile
+            .as_ref()
+            .is_some_and(|p| !p.permissions.filesystem.read)
+        {
+            let _ = self.notices.send(ThreadNotice::Files {
+                thread_id: thread_id.map(str::to_owned),
+                files: Vec::new(),
+                truncated: false,
+            });
+            return;
+        }
+        let allowed_paths = profile.map(|p| p.permissions.filesystem.allowed_paths);
+        let workdir = thread_id
+            .and_then(|tid| self.store.thread(tid).ok())
+            .and_then(|th| {
+                if th.location == ExecutionLocation::Worktree && !th.archived {
+                    let wt_root = self.root.join(crate::project::DIR).join("worktrees");
+                    let tid_dir = wt_root.join(&th.id);
+                    let dir = tid_dir.join(&th.id);
+                    let safe_dir = [
+                        self.root.join(crate::project::DIR),
+                        wt_root,
+                        tid_dir,
+                        dir.clone(),
+                    ]
+                    .iter()
+                    .all(|p| {
+                        std::fs::symlink_metadata(p)
+                            .is_ok_and(|m| m.is_dir() && !super::session::is_link_meta(&m))
+                    });
+                    if safe_dir && dir.join(".git").exists() {
+                        Some(dir)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            })
+            .unwrap_or_else(|| self.root.clone());
+        let listed =
+            file_context::list_workspace_files(&workdir, &policy, allowed_paths.as_deref());
+        let _ = self.notices.send(ThreadNotice::Files {
+            thread_id: thread_id.map(str::to_owned),
+            files: listed.files,
+            truncated: listed.truncated,
+        });
+    }
+
     fn start_thread(
         &mut self,
         input: ThreadCreate,
         raw_text: &str,
+        raw_attachments: &[String],
         guide: Option<ThreadGuide>,
     ) -> Result<()> {
         let cleaned =
@@ -1293,11 +1423,13 @@ impl Worker {
         let permission_mode = input
             .permission_mode
             .unwrap_or_else(|| PermissionMode::default_for(&profile));
-        // Before anything is made on disk: a backend without sessions would only have its
-        // worktree taken away again.
+        // Before anything is made on disk: check session support and static attachment rules so
+        // an unsupported backend or denied/malformed attachment never creates and discards a tree.
         if !self.backend.sessions_supported() {
             return Err(Error::Validation("session_unsupported"));
         }
+        file_context::precheck_attachments(raw_attachments, &profile, &policy)
+            .map_err(Error::Validation)?;
 
         // Open the interactive session BEFORE creating any DB record so failures such as
         // `session_unsupported` never leave an empty orphan thread in the store or sidebar.
@@ -1315,6 +1447,21 @@ impl Worker {
         let undo = |worker: &Self| {
             if worktree {
                 worker.discard_worktree(&thread_id);
+            }
+        };
+        let (file_block, attachment_meta) = match file_context::build_file_context(
+            &workdir,
+            raw_attachments,
+            &profile,
+            &policy,
+            &self.redactor,
+            &agent::nonce(),
+        ) {
+            Ok(Some((block, meta))) => (Some(block), meta),
+            Ok(None) => (None, Vec::new()),
+            Err(code) => {
+                undo(self);
+                return Err(Error::Validation(code));
             }
         };
         let mut live = match self.open_live_session(
@@ -1348,7 +1495,7 @@ impl Worker {
         thread.usage.turns = 1;
         thread.last_turn_at = Some(now.clone());
         let mut items = Vec::new();
-        if !cleaned.is_empty() {
+        if !cleaned.is_empty() || !attachment_meta.is_empty() {
             items.push(ThreadItem {
                 id: self.store.new_id("ti")?,
                 thread_id: thread_id.clone(),
@@ -1357,6 +1504,7 @@ impl Worker {
                 created_at: now.clone(),
                 kind: ThreadItemKind::OperatorMessage {
                     text: cleaned.clone(),
+                    attachments: attachment_meta,
                 },
             });
         }
@@ -1388,12 +1536,14 @@ impl Worker {
         }
 
         live.start_turn_state(1, permission_mode);
+        let preamble = build_session_preamble(&profile, &policy, permission_mode, &self.redactor);
+        let first_turn_text = match file_block {
+            Some(files) => format!("{preamble}\n\n{files}\n\nOperator message:\n{message}"),
+            None => format!("{preamble}\n\nOperator message:\n{message}"),
+        };
         let send_res = live.session.send_turn(SessionTurn {
             turn: 1,
-            text: format!(
-                "{}\n\nOperator message:\n{message}",
-                build_session_preamble(&profile, &policy, permission_mode, &self.redactor)
-            ),
+            text: first_turn_text,
             permission_mode,
             model_override: thread.model_override.clone(),
         });
@@ -1417,14 +1567,20 @@ impl Worker {
             .remove(thread_id)
     }
 
-    fn send_message(&mut self, thread_id: &str, raw_text: &str) -> Result<()> {
-        self.send_message_inner(thread_id, raw_text, None, None)
+    fn send_message(
+        &mut self,
+        thread_id: &str,
+        raw_text: &str,
+        raw_attachments: &[String],
+    ) -> Result<()> {
+        self.send_message_inner(thread_id, raw_text, raw_attachments, None, None)
     }
 
     fn queue_message(
         &mut self,
         thread_id: &str,
         raw_text: &str,
+        raw_attachments: &[String],
         auto_send_if_idle: bool,
     ) -> Result<()> {
         let cleaned =
@@ -1432,11 +1588,18 @@ impl Worker {
         if cleaned.trim().is_empty() {
             return Err(Error::Validation("empty_message"));
         }
-
         let thread = self.store.thread(thread_id)?;
         if thread.archived {
             return Err(Error::Validation("thread_archived"));
         }
+        let attachments = if raw_attachments.is_empty() {
+            Vec::new()
+        } else {
+            let profile = self.store.agent(&thread.profile_id)?;
+            let policy = self.store.tool_policy()?;
+            file_context::precheck_attachments(raw_attachments, &profile, &policy)
+                .map_err(Error::Validation)?
+        };
         let is_busy = thread.status.is_active()
             || self.git_jobs.contains_key(thread_id)
             || self
@@ -1459,7 +1622,7 @@ impl Worker {
             && thread.budget.exhausted.is_none()
             && !self.paused_queues.contains(thread_id)
         {
-            return self.send_message_inner(thread_id, raw_text, None, None);
+            return self.send_message_inner(thread_id, raw_text, &attachments, None, None);
         }
 
         self.store.atomic(|store| {
@@ -1475,6 +1638,7 @@ impl Worker {
             thread.queued_messages.push(QueuedMessage {
                 id,
                 text: cleaned.clone(),
+                attachments: attachments.clone(),
                 created_at: now.clone(),
             });
             thread.updated_at = now;
@@ -1564,13 +1728,20 @@ impl Worker {
         let Some(front) = thread.queued_messages.first().cloned() else {
             return Err(Error::Validation("not_found"));
         };
-        self.send_message_inner(thread_id, &front.text, Some(&front.id), None)
+        self.send_message_inner(
+            thread_id,
+            &front.text,
+            &front.attachments,
+            Some(&front.id),
+            None,
+        )
     }
 
     fn send_message_inner(
         &mut self,
         thread_id: &str,
         raw_text: &str,
+        raw_attachments: &[String],
         pop_queued_id: Option<&str>,
         stage: Option<ThreadGuide>,
     ) -> Result<()> {
@@ -1640,6 +1811,20 @@ impl Worker {
             self.root.clone()
         };
 
+        let (file_block, attachment_meta) = match file_context::build_file_context(
+            &workdir,
+            raw_attachments,
+            &profile,
+            &policy,
+            &self.redactor,
+            &agent::nonce(),
+        )
+        .map_err(Error::Validation)?
+        {
+            Some((block, meta)) => (Some(block), meta),
+            None => (None, Vec::new()),
+        };
+
         // Reuse existing live session only if profile, policy, model override and permission
         // mode match, or the live session supports switching between the two modes in place.
         let needs_new_session = match self.sessions.get(thread_id) {
@@ -1672,7 +1857,7 @@ impl Worker {
 
         // New processes get the current profile and boundaries plus bounded conversation
         // history. SQLite keeps only the operator's clean message (ADR-0015). Results of the
-        // workflow runs this thread hosts ride along the same way, just before the message.
+        // workflow runs this thread hosts and attached workspace files ride along the same way.
         let (prior_items, _) = self.store.thread_items_lenient(thread_id)?;
         let run_context = build_run_context(
             &self.store,
@@ -1681,14 +1866,15 @@ impl Worker {
             &prior_items,
             needs_new_session,
         )?;
+        let extra_context = join_context_blocks(run_context.as_deref(), file_block.as_deref());
         let turn_text = if needs_new_session {
             let message = build_history_prompt(
                 &self.redactor,
                 &prior_items,
-                run_context.as_deref(),
+                extra_context.as_deref(),
                 &message,
             )
-            .unwrap_or_else(|| match &run_context {
+            .unwrap_or_else(|| match &extra_context {
                 Some(context) => format!("{context}\n\nNew operator message:\n{message}"),
                 None => format!("New operator message:\n{message}"),
             });
@@ -1697,7 +1883,7 @@ impl Worker {
                 build_session_preamble(&profile, &policy, thread.permission_mode, &self.redactor)
             )
         } else {
-            match run_context {
+            match extra_context {
                 Some(context) => format!("{context}\n\n{message}"),
                 None => message.clone(),
             }
@@ -1745,7 +1931,7 @@ impl Worker {
                 thread.queued_messages.remove(pos);
             }
 
-            if !cleaned.is_empty() {
+            if !cleaned.is_empty() || !attachment_meta.is_empty() {
                 let seq = store.next_thread_seq(thread_id)?;
                 store.save_thread_item(&ThreadItem {
                     id: store.new_id("ti")?,
@@ -1755,6 +1941,7 @@ impl Worker {
                     created_at: now.clone(),
                     kind: ThreadItemKind::OperatorMessage {
                         text: cleaned.clone(),
+                        attachments: attachment_meta,
                     },
                 })?;
             }
@@ -1862,7 +2049,11 @@ impl Worker {
                 .get(thread_id)
                 .is_some_and(|s| s.active_turn.is_some());
         match action {
-            GuideAction::Start { flow_id, text } => {
+            GuideAction::Start {
+                flow_id,
+                text,
+                attachments,
+            } => {
                 if matches!(
                     state,
                     Some(GuideStatus::Running | GuideStatus::Waiting | GuideStatus::Paused)
@@ -1870,7 +2061,7 @@ impl Worker {
                     return Err(Error::Validation("guide_active"));
                 }
                 let guide = self.new_guide(&flow_id)?;
-                self.send_message_inner(thread_id, &text, None, Some(guide))
+                self.send_message_inner(thread_id, &text, &attachments, None, Some(guide))
             }
             GuideAction::Approve => {
                 let Some(guide) = thread.guide.filter(|_| state == Some(GuideStatus::Waiting))
@@ -1892,7 +2083,7 @@ impl Worker {
                     return Ok(());
                 }
                 guide.status = GuideStatus::Running;
-                self.send_message_inner(thread_id, "", None, Some(guide))
+                self.send_message_inner(thread_id, "", &[], None, Some(guide))
             }
             GuideAction::Cancel => {
                 // The operator stops a running stage first, which pauses the guide.
@@ -1918,7 +2109,7 @@ impl Worker {
                 let mut next = guide;
                 next.current = i;
                 next.status = GuideStatus::Running;
-                self.send_message_inner(thread_id, "", None, Some(next))
+                self.send_message_inner(thread_id, "", &[], None, Some(next))
             }
             step => self
                 .store
@@ -2764,7 +2955,7 @@ impl Worker {
             let next = self.store.thread(thread_id).ok().and_then(|t| t.guide);
             if let Some(mut next) = next.filter(|g| g.status == GuideStatus::Paused) {
                 next.status = GuideStatus::Running;
-                if let Err(err) = self.send_message_inner(thread_id, "", None, Some(next)) {
+                if let Err(err) = self.send_message_inner(thread_id, "", &[], None, Some(next)) {
                     self.emit_failed(Some(thread_id), err, None);
                 }
             }
@@ -3389,6 +3580,15 @@ fn build_run_context(
     Ok((!parts.is_empty()).then(|| parts.join("\n\n")))
 }
 
+fn join_context_blocks(first: Option<&str>, second: Option<&str>) -> Option<String> {
+    match (first, second) {
+        (Some(a), Some(b)) => Some(format!("{a}\n\n{b}")),
+        (Some(a), None) => Some(a.to_owned()),
+        (None, Some(b)) => Some(b.to_owned()),
+        (None, None) => None,
+    }
+}
+
 /// Builds a bounded, redacted, nonce-delimited conversation excerpt from prior
 /// `OperatorMessage` and non-empty `AgentMessage` items when a new session process opens on
 /// an existing thread (ADR-0015). Returns `None` if no prior message exists.
@@ -3415,17 +3615,31 @@ fn format_history_prompt(
     let mut truncated = false;
 
     for item in items.iter().rev() {
-        let (role, raw) = match &item.kind {
-            ThreadItemKind::OperatorMessage { text } => ("Operator", text.as_str()),
-            ThreadItemKind::AgentMessage { text, .. } => ("Assistant", text.as_str()),
+        let (role, raw, attached) = match &item.kind {
+            ThreadItemKind::OperatorMessage { text, attachments } => {
+                ("Operator", text.as_str(), attachments.as_slice())
+            }
+            ThreadItemKind::AgentMessage { text, .. } => ("Assistant", text.as_str(), &[][..]),
             _ => continue,
         };
         let cleaned = sanitize_multiline(redactor, raw.trim(), MAX_HISTORY_ITEM_CHARS);
-        if cleaned.trim().is_empty() {
+        if cleaned.trim().is_empty() && attached.is_empty() {
             continue;
         }
         let safe = agent::neutralised(&cleaned, code);
-        let entry = format!("{role}: {safe}");
+        let entry = if attached.is_empty() {
+            format!("{role}: {safe}")
+        } else {
+            let paths: Vec<String> = attached
+                .iter()
+                .map(|a| agent::neutralised(&sanitize_line(redactor, &a.path, 200), code))
+                .collect();
+            if safe.is_empty() {
+                format!("{role}: (attached: {})", paths.join(", "))
+            } else {
+                format!("{role} (attached: {}): {safe}", paths.join(", "))
+            }
+        };
         let entry_chars = entry.chars().count();
         let sep_chars = if selected.is_empty() { 0 } else { 2 };
         if total_chars + sep_chars + entry_chars > MAX_HISTORY_TOTAL_CHARS {
@@ -3916,6 +4130,7 @@ mod tests {
         sup.send(ThreadCommand::SendMessage {
             thread_id: thread.id.clone(),
             text: "Inspect the crate and update lib.rs".into(),
+            attachments: Vec::new(),
         });
 
         wait("turn 1 completes", || {
@@ -3959,6 +4174,7 @@ mod tests {
         sup.send(ThreadCommand::SendMessage {
             thread_id: thread.id.clone(),
             text: "Follow up".into(),
+            attachments: Vec::new(),
         });
         wait("turn 2 fails and settles", || {
             let th = ws.store.thread(&thread.id).unwrap();
@@ -3995,6 +4211,7 @@ mod tests {
                 task_id: None,
             },
             text: "Keep my prompt!".into(),
+            attachments: Vec::new(),
         });
         let mut restored = None;
         wait("StartThread failure notice", || {
@@ -4080,6 +4297,7 @@ mod tests {
         sup.send(ThreadCommand::SendMessage {
             thread_id: thread.id.clone(),
             text: "Write .env".into(),
+            attachments: Vec::new(),
         });
         wait("turn 1 auto-denied by policy", || {
             let th = ws.store.thread(&thread.id).unwrap();
@@ -4099,6 +4317,7 @@ mod tests {
         sup.send(ThreadCommand::SendMessage {
             thread_id: thread.id.clone(),
             text: "Edit main.rs".into(),
+            attachments: Vec::new(),
         });
         wait("turn 2 awaits approval", || {
             ws.store.thread(&thread.id).unwrap().status == ThreadStatus::AwaitingApproval
@@ -4176,6 +4395,7 @@ mod tests {
         sup.send(ThreadCommand::SendMessage {
             thread_id: thread.id.clone(),
             text: "Start long task".into(),
+            attachments: Vec::new(),
         });
         wait("turn 1 running", || {
             ws.store.thread(&thread.id).unwrap().status == ThreadStatus::Running
@@ -4190,6 +4410,7 @@ mod tests {
         sup.send(ThreadCommand::SendMessage {
             thread_id: thread.id.clone(),
             text: "Start unresponsive task".into(),
+            attachments: Vec::new(),
         });
         wait("turn 2 running", || {
             let th = ws.store.thread(&thread.id).unwrap();
@@ -4207,6 +4428,7 @@ mod tests {
         sup.send(ThreadCommand::SendMessage {
             thread_id: thread.id.clone(),
             text: "Continue".into(),
+            attachments: Vec::new(),
         });
         wait("turn 3 completes", || {
             let th = ws.store.thread(&thread.id).unwrap();
@@ -4264,6 +4486,7 @@ mod tests {
         sup.send(ThreadCommand::SendMessage {
             thread_id: th_a.id.clone(),
             text: "Work locally".into(),
+            attachments: Vec::new(),
         });
         wait("Local A active", || {
             ws.store.thread(&th_a.id).unwrap().status == ThreadStatus::Running
@@ -4271,6 +4494,7 @@ mod tests {
         sup.send(ThreadCommand::SendMessage {
             thread_id: th_b.id.clone(),
             text: "Second local".into(),
+            attachments: Vec::new(),
         });
         wait("Local B refused", || {
             sup.notices().any(|n| {
@@ -4314,6 +4538,7 @@ mod tests {
         sup.send(ThreadCommand::SendMessage {
             thread_id: th_a.id.clone(),
             text: "Ask before shutdown".into(),
+            attachments: Vec::new(),
         });
         wait("Local A awaits approval", || {
             ws.store.thread(&th_a.id).unwrap().status == ThreadStatus::AwaitingApproval
@@ -4383,6 +4608,7 @@ mod tests {
                 task_id: None,
             },
             text: "  \u{1b}[31mFirst turn\u{1b}[0m  ".into(),
+            attachments: Vec::new(),
         });
 
         let mut created_id = None;
@@ -4416,7 +4642,7 @@ mod tests {
         let operator_messages: Vec<&str> = items
             .iter()
             .filter_map(|item| match &item.kind {
-                ThreadItemKind::OperatorMessage { text } => Some(text.as_str()),
+                ThreadItemKind::OperatorMessage { text, .. } => Some(text.as_str()),
                 _ => None,
             })
             .collect();
@@ -4444,6 +4670,7 @@ mod tests {
         sup.send(ThreadCommand::SendMessage {
             thread_id: tid.clone(),
             text: "Second turn under Auto".into(),
+            attachments: Vec::new(),
         });
         wait("second turn completes on fresh session", || {
             let th = ws.store.thread(&tid).unwrap();
@@ -4493,6 +4720,7 @@ mod tests {
         sup.send(ThreadCommand::SendMessage {
             thread_id: thread.id.clone(),
             text: "Trigger crash".into(),
+            attachments: Vec::new(),
         });
         wait("thread settles to Idle with error item", || {
             let th = ws.store.thread(&thread.id).unwrap();
@@ -4568,6 +4796,7 @@ mod tests {
         sup.send(ThreadCommand::SendMessage {
             thread_id: thread.id.clone(),
             text: "Use 600 tokens".into(),
+            attachments: Vec::new(),
         });
         wait("thread pauses at warning threshold", || {
             ws.store.thread(&thread.id).unwrap().status == ThreadStatus::BudgetExceeded
@@ -4581,6 +4810,7 @@ mod tests {
         sup.send(ThreadCommand::SendMessage {
             thread_id: thread.id.clone(),
             text: "Try to bypass warning pause".into(),
+            attachments: Vec::new(),
         });
         wait("follow-up refused with thread_budget_exceeded", || {
             sup.notices().any(|n| {
@@ -4627,6 +4857,7 @@ mod tests {
         sup.send(ThreadCommand::SendMessage {
             thread_id: id.to_owned(),
             text: text.into(),
+            attachments: Vec::new(),
         });
         wait("turn settles", || {
             let th = ws.store.thread(id).unwrap();
@@ -4750,6 +4981,7 @@ mod tests {
                     sup.send(ThreadCommand::SendMessage {
                         thread_id: th.id.clone(),
                         text: "Hold".into(),
+                        attachments: Vec::new(),
                     });
                     wait("active turn", || {
                         ws.store.thread(&th.id).unwrap().status.is_active()
@@ -5244,6 +5476,7 @@ mod tests {
             ThreadCommand::SendMessage {
                 thread_id: th.id.clone(),
                 text: "Race".into(),
+                attachments: Vec::new(),
             },
             ThreadCommand::Archive {
                 thread_id: th.id.clone(),
@@ -5346,6 +5579,7 @@ mod tests {
         sup.send(ThreadCommand::SendMessage {
             thread_id: other.id.clone(),
             text: "Hold".into(),
+            attachments: Vec::new(),
         });
         wait("other turn running", || {
             ws.store.thread(&other.id).unwrap().status.is_active()
@@ -5451,6 +5685,7 @@ mod tests {
         sup.send(ThreadCommand::StartThread {
             input: create_input(profile_id, ExecutionLocation::Worktree),
             text: "First".into(),
+            attachments: Vec::new(),
         });
         let mut id = None;
         wait("first turn settles", || {
@@ -5529,6 +5764,7 @@ mod tests {
         sup.send(ThreadCommand::SendMessage {
             thread_id: thread.id.clone(),
             text: "Hello".into(),
+            attachments: Vec::new(),
         });
         failure_code(&sup, "worktree_failed");
         assert!(fake.git.calls().is_empty(), "{:?}", fake.git.calls());
@@ -5551,6 +5787,7 @@ mod tests {
         sup.send(ThreadCommand::StartThread {
             input: create_input(profile_id, ExecutionLocation::Worktree),
             text: "Hello".into(),
+            attachments: Vec::new(),
         });
         failure_code(&sup, "client_mismatch");
         let calls = fake.git.calls();
@@ -5583,6 +5820,7 @@ mod tests {
         sup.send(ThreadCommand::StartThread {
             input: create_input(profile_id, ExecutionLocation::Worktree),
             text: "Hello".into(),
+            attachments: Vec::new(),
         });
         failure_code(&sup, "worktree_failed");
         assert!(
@@ -5618,11 +5856,13 @@ mod tests {
         sup.send(ThreadCommand::StartThread {
             input: create_input(profile_id, ExecutionLocation::Worktree),
             text: "Hello".into(),
+            attachments: Vec::new(),
         });
         failure_code(&sup, "session_unsupported");
         sup.send(ThreadCommand::SendMessage {
             thread_id: thread.id,
             text: "Hello".into(),
+            attachments: Vec::new(),
         });
         failure_code(&sup, "session_unsupported");
         assert!(fake.git.calls().is_empty());
@@ -5680,6 +5920,7 @@ mod tests {
         sup.send(ThreadCommand::SendMessage {
             thread_id: thread.id.clone(),
             text: "Inside".into(),
+            attachments: Vec::new(),
         });
         wait("inside path asks the operator", || {
             ws.store.thread(&thread.id).unwrap().status == ThreadStatus::AwaitingApproval
@@ -5893,6 +6134,7 @@ mod tests {
         sup.send(ThreadCommand::SendMessage {
             thread_id: thread.id.clone(),
             text: "Hello".into(),
+            attachments: Vec::new(),
         });
         failure_code(&sup, "worktree_failed");
         let th = ws.store.thread(&thread.id).unwrap();
@@ -5966,6 +6208,7 @@ mod tests {
                 1,
                 ThreadItemKind::OperatorMessage {
                     text: "Check token sk-1234567890abcdef1234567890abcdef".into(),
+                    attachments: Vec::new(),
                 },
             ),
             make(
@@ -5981,6 +6224,7 @@ mod tests {
                 3,
                 ThreadItemKind::OperatorMessage {
                     text: long_msg.clone(),
+                    attachments: Vec::new(),
                 },
             ),
         ];
@@ -6011,6 +6255,7 @@ mod tests {
                 i,
                 ThreadItemKind::OperatorMessage {
                     text: format!("MSG-{i:02}: {}", "x".repeat(1500)),
+                    attachments: Vec::new(),
                 },
             ));
         }
@@ -6097,7 +6342,7 @@ mod tests {
         let op_msgs: Vec<&str> = items
             .iter()
             .filter_map(|i| match &i.kind {
-                ThreadItemKind::OperatorMessage { text } => Some(text.as_str()),
+                ThreadItemKind::OperatorMessage { text, .. } => Some(text.as_str()),
                 _ => None,
             })
             .collect();
@@ -6238,7 +6483,7 @@ mod tests {
         let stored: Vec<&str> = items
             .iter()
             .filter_map(|i| match &i.kind {
-                ThreadItemKind::OperatorMessage { text } => Some(text.as_str()),
+                ThreadItemKind::OperatorMessage { text, .. } => Some(text.as_str()),
                 _ => None,
             })
             .collect();
@@ -6429,6 +6674,7 @@ mod tests {
         sup.send(ThreadCommand::SendMessage {
             thread_id: thread.id.clone(),
             text: "First turn".into(),
+            attachments: Vec::new(),
         });
         wait("turn 1 awaiting approval", || {
             ws.store.thread(&thread.id).unwrap().status == ThreadStatus::AwaitingApproval
@@ -6438,16 +6684,19 @@ mod tests {
         sup.send(ThreadCommand::QueueMessage {
             thread_id: thread.id.clone(),
             text: "Use key sk-ant-secret12345678901234567890".into(),
+            attachments: Vec::new(),
             auto_send_if_idle: true,
         });
         sup.send(ThreadCommand::QueueMessage {
             thread_id: thread.id.clone(),
             text: "Drop me".into(),
+            attachments: Vec::new(),
             auto_send_if_idle: true,
         });
         sup.send(ThreadCommand::QueueMessage {
             thread_id: thread.id.clone(),
             text: "Third original".into(),
+            attachments: Vec::new(),
             auto_send_if_idle: true,
         });
         wait("3 queued messages saved", || {
@@ -6469,6 +6718,7 @@ mod tests {
             sup.send(ThreadCommand::QueueMessage {
                 thread_id: thread.id.clone(),
                 text: format!("Extra {idx}"),
+                attachments: Vec::new(),
                 auto_send_if_idle: true,
             });
         }
@@ -6480,6 +6730,7 @@ mod tests {
         sup.send(ThreadCommand::QueueMessage {
             thread_id: thread.id.clone(),
             text: "Overflow message".into(),
+            attachments: Vec::new(),
             auto_send_if_idle: true,
         });
         wait("queue_full restores draft", || {
@@ -6570,6 +6821,7 @@ mod tests {
         sup.send(ThreadCommand::SendMessage {
             thread_id: thread.id.clone(),
             text: "Turn 1".into(),
+            attachments: Vec::new(),
         });
         wait("turn 1 running", || {
             ws.store.thread(&thread.id).unwrap().status == ThreadStatus::Running
@@ -6577,6 +6829,7 @@ mod tests {
         sup.send(ThreadCommand::QueueMessage {
             thread_id: thread.id.clone(),
             text: "After stop".into(),
+            attachments: Vec::new(),
             auto_send_if_idle: true,
         });
         wait("queued 1 message", || {
@@ -6610,6 +6863,7 @@ mod tests {
         sup.send(ThreadCommand::SendMessage {
             thread_id: other_local.id.clone(),
             text: "Hold local".into(),
+            attachments: Vec::new(),
         });
         wait("other local active", || {
             ws.store.thread(&other_local.id).unwrap().status == ThreadStatus::Running
@@ -6636,6 +6890,7 @@ mod tests {
         sup.send(ThreadCommand::QueueMessage {
             thread_id: thread.id.clone(),
             text: "Queued behind failing turn".into(),
+            attachments: Vec::new(),
             auto_send_if_idle: false,
         });
         wait("2 items queued", || {
@@ -6670,6 +6925,7 @@ mod tests {
         sup.send(ThreadCommand::QueueMessage {
             thread_id: thread.id.clone(),
             text: "Must stay queued after failure".into(),
+            attachments: Vec::new(),
             auto_send_if_idle: true,
         });
         wait("stayed queued after failed last turn", || {
@@ -6682,6 +6938,7 @@ mod tests {
         sup.send(ThreadCommand::QueueMessage {
             thread_id: thread.id.clone(),
             text: "Wait for budget extend".into(),
+            attachments: Vec::new(),
             auto_send_if_idle: false,
         });
         wait("2 queued before turn 3", || {
@@ -6744,6 +7001,7 @@ mod tests {
         sup.send(ThreadCommand::QueueMessage {
             thread_id: thread.id.clone(),
             text: "Idle race dispatch".into(),
+            attachments: Vec::new(),
             auto_send_if_idle: true,
         });
         wait("idle race dispatched turn 5", || {
@@ -6783,6 +7041,7 @@ mod tests {
         sup.send(ThreadCommand::SendMessage {
             thread_id: thread.id.clone(),
             text: "Turn 1".into(),
+            attachments: Vec::new(),
         });
         wait("turn 1 running", || {
             ws.store.thread(&thread.id).unwrap().status == ThreadStatus::Running
@@ -6790,6 +7049,7 @@ mod tests {
         sup.send(ThreadCommand::QueueMessage {
             thread_id: thread.id.clone(),
             text: "Must NOT auto-dispatch after Stop race".into(),
+            attachments: Vec::new(),
             auto_send_if_idle: true,
         });
         wait("1 queued", || {
@@ -6844,6 +7104,7 @@ mod tests {
         sup.send(ThreadCommand::QueueMessage {
             thread_id: thread.id.clone(),
             text: "Wait behind crash".into(),
+            attachments: Vec::new(),
             auto_send_if_idle: false,
         });
         wait("2 queued before crash", || {
@@ -6892,6 +7153,7 @@ mod tests {
         sup.send(ThreadCommand::SendMessage {
             thread_id: other_local.id.clone(),
             text: "Occupy local".into(),
+            attachments: Vec::new(),
         });
         wait("other local running", || {
             ws.store.thread(&other_local.id).unwrap().status == ThreadStatus::Running
@@ -6921,6 +7183,7 @@ mod tests {
         sup.send(ThreadCommand::QueueMessage {
             thread_id: fresh_local.id.clone(),
             text: "Gracefully queued while other local runs".into(),
+            attachments: Vec::new(),
             auto_send_if_idle: true,
         });
         wait("fresh local queued without local_turn_active error", || {
@@ -6943,6 +7206,7 @@ mod tests {
         sup.send(ThreadCommand::QueueMessage {
             thread_id: other_local.id.clone(),
             text: "Survive shutdown".into(),
+            attachments: Vec::new(),
             auto_send_if_idle: true,
         });
         wait("other local has 1 queued", || {
@@ -7031,6 +7295,7 @@ mod tests {
             GuideAction::Start {
                 flow_id: flow_id.into(),
                 text: text.into(),
+                attachments: Vec::new(),
             },
         )
     }
@@ -7079,6 +7344,7 @@ mod tests {
         sup.send(ThreadCommand::SendMessage {
             thread_id: thread.id.clone(),
             text: "One more thing".into(),
+            attachments: Vec::new(),
         });
         wait("side chat ends", || {
             let th = ws.store.thread(&thread.id).unwrap();
@@ -7110,7 +7376,7 @@ mod tests {
         let operator: Vec<_> = items
             .iter()
             .filter_map(|i| match &i.kind {
-                ThreadItemKind::OperatorMessage { text } => Some(text.as_str()),
+                ThreadItemKind::OperatorMessage { text, .. } => Some(text.as_str()),
                 _ => None,
             })
             .collect();
@@ -7133,6 +7399,7 @@ mod tests {
             },
             flow_id,
             text: String::new(),
+            attachments: Vec::new(),
         });
         wait("guided thread reaches the gate", || {
             ws.store
@@ -7280,6 +7547,7 @@ mod tests {
         sup.send(ThreadCommand::QueueMessage {
             thread_id: thread.id.clone(),
             text: "Also check the docs".into(),
+            attachments: Vec::new(),
             auto_send_if_idle: true,
         });
         wait("message queued", || {
@@ -7335,6 +7603,7 @@ mod tests {
         sup.send(ThreadCommand::SendMessage {
             thread_id: thread.id.clone(),
             text: "Just chat".into(),
+            attachments: Vec::new(),
         });
         wait("plain chat turn", || {
             let th = ws.store.thread(&thread.id).unwrap();
@@ -7427,6 +7696,7 @@ mod tests {
         sup.send(ThreadCommand::SendMessage {
             thread_id: thread.id.clone(),
             text: "chat while paused".into(),
+            attachments: Vec::new(),
         });
         wait("side chat ends", || {
             let th = ws.store.thread(&thread.id).unwrap();
@@ -7443,7 +7713,7 @@ mod tests {
             items.iter().position(|i| find(&i.kind)).unwrap()
         };
         let chat = at(
-            &|k| matches!(k, ThreadItemKind::OperatorMessage { text } if text == "chat while paused"),
+            &|k| matches!(k, ThreadItemKind::OperatorMessage { text, .. } if text == "chat while paused"),
         );
         let card = at(&|k| matches!(k, ThreadItemKind::GuideStage { index: 0, .. }));
         assert!(card > chat);
@@ -7499,6 +7769,7 @@ mod tests {
         sup.send(ThreadCommand::SendMessage {
             thread_id: thread.id.clone(),
             text: "Hello".into(),
+            attachments: Vec::new(),
         });
         failure_code(&sup, "provider_not_runnable");
         assert_eq!(fake.sessions.opened.load(Ordering::SeqCst), 0);
@@ -7545,5 +7816,262 @@ mod tests {
             panic!("expected GuideStage");
         };
         assert_eq!(brief, "Verify tests before approving.");
+    }
+
+    #[test]
+    fn start_thread_and_send_message_attach_files_without_persisting_contents() {
+        let (dir, ws, profile_id) = setup_project("att-send", false);
+        std::fs::create_dir_all(dir.0.join("src")).unwrap();
+        std::fs::write(
+            dir.0.join("src/main.rs"),
+            "fn main() { /* UNIQUE_FILE_MARKER_123 */ }\n",
+        )
+        .unwrap();
+        std::fs::write(dir.0.join("Cargo.toml"), "[package]\nname = \"demo\"\n").unwrap();
+
+        let fake = scripted_in(&dir);
+        let sup = ThreadSupervisor::spawn(
+            &project::db_path(&dir.0),
+            &dir.app_db(),
+            &dir.0,
+            fake.clone(),
+        )
+        .unwrap();
+
+        sup.send(ThreadCommand::StartThread {
+            input: ThreadCreate {
+                profile_id,
+                title: None,
+                model_override: None,
+                permission_mode: Some(PermissionMode::ReadOnly),
+                location: ExecutionLocation::Local,
+                task_id: None,
+            },
+            text: "Explain src/main.rs".into(),
+            attachments: vec!["src/main.rs".into()],
+        });
+        let mut thread_id = None;
+        wait("thread created", || {
+            for n in sup.notices() {
+                if let ThreadNotice::Created(id) = n {
+                    thread_id = Some(id);
+                    return true;
+                }
+            }
+            false
+        });
+        let tid = thread_id.unwrap();
+        wait("turn 1 idle", || {
+            ws.store.thread(&tid).unwrap().status == ThreadStatus::Idle
+        });
+
+        sup.send(ThreadCommand::SendMessage {
+            thread_id: tid.clone(),
+            text: "Check Cargo.toml".into(),
+            attachments: vec!["Cargo.toml".into()],
+        });
+        wait("turn 2 idle", || {
+            let th = ws.store.thread(&tid).unwrap();
+            th.active_turn == 2 && th.status == ThreadStatus::Idle
+        });
+
+        let turns = fake.sessions.received_turns.lock().unwrap().clone();
+        assert_eq!(turns.len(), 2);
+        assert!(turns[0].text.contains("-----BEGIN ATTACHED FILES "));
+        assert!(turns[0].text.contains("File: src/main.rs"));
+        assert!(turns[0].text.contains("UNIQUE_FILE_MARKER_123"));
+        assert!(turns[1].text.contains("File: Cargo.toml"));
+        assert!(turns[1].text.contains("name = \"demo\""));
+
+        // SQLite persists only FileAttachment metadata, never raw file contents.
+        let (items, _) = ws.store.thread_items_lenient(&tid).unwrap();
+        let op_msgs: Vec<_> = items
+            .iter()
+            .filter_map(|i| match &i.kind {
+                ThreadItemKind::OperatorMessage { text, attachments } => {
+                    Some((text.as_str(), attachments.as_slice()))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(op_msgs.len(), 2);
+        assert_eq!(op_msgs[0].0, "Explain src/main.rs");
+        assert_eq!(
+            op_msgs[0].1,
+            &[FileAttachment {
+                path: "src/main.rs".into(),
+                truncated: false
+            }]
+        );
+        assert!(!op_msgs[0].0.contains("UNIQUE_FILE_MARKER_123"));
+        assert_eq!(op_msgs[1].1[0].path, "Cargo.toml");
+    }
+
+    #[test]
+    fn failed_attachment_admission_leaves_no_orphan_and_restores_draft() {
+        let (dir, ws, profile_id) = setup_project("att-fail", false);
+        std::fs::write(dir.0.join(".env"), "SECRET=abc").unwrap();
+
+        let fake = scripted_in(&dir);
+        let sup = ThreadSupervisor::spawn(
+            &project::db_path(&dir.0),
+            &dir.app_db(),
+            &dir.0,
+            fake.clone(),
+        )
+        .unwrap();
+
+        sup.send(ThreadCommand::StartThread {
+            input: ThreadCreate {
+                profile_id,
+                title: None,
+                model_override: None,
+                permission_mode: Some(PermissionMode::ReadOnly),
+                location: ExecutionLocation::Local,
+                task_id: None,
+            },
+            text: "Read env".into(),
+            attachments: vec![".env".into()],
+        });
+
+        let mut restored = None;
+        let mut restored_att = Vec::new();
+        wait("denied_path failure", || {
+            for n in sup.notices() {
+                if let ThreadNotice::Failed {
+                    error: Error::Validation("denied_path"),
+                    restore_text,
+                    restore_attachments,
+                    ..
+                } = n
+                {
+                    restored = restore_text;
+                    restored_att = restore_attachments;
+                    return true;
+                }
+            }
+            false
+        });
+        assert_eq!(restored.as_deref(), Some("Read env"));
+        assert_eq!(restored_att, vec![".env".to_owned()]);
+        assert_eq!(fake.sessions.opened.load(Ordering::SeqCst), 0);
+        assert!(
+            ws.store
+                .recent_threads(10, true)
+                .unwrap()
+                .threads
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn queued_message_with_attachments_dispatches_and_list_files_and_history_work() {
+        let (dir, ws, profile_id) = setup_project("att-queue", false);
+        std::fs::write(dir.0.join("notes.md"), "# Notes\nHello world\n").unwrap();
+        std::fs::write(dir.0.join(".env"), "SECRET=nope\n").unwrap();
+
+        let fake = scripted_in(&dir);
+        let thread = ws
+            .store
+            .create_thread(ThreadCreate {
+                profile_id: profile_id.clone(),
+                title: Some("Queue att".into()),
+                model_override: None,
+                permission_mode: Some(PermissionMode::ReadOnly),
+                location: ExecutionLocation::Local,
+                task_id: None,
+            })
+            .unwrap();
+        let sup = ThreadSupervisor::spawn(
+            &project::db_path(&dir.0),
+            &dir.app_db(),
+            &dir.0,
+            fake.clone(),
+        )
+        .unwrap();
+
+        // ListFiles skips .env and returns notes.md.
+        sup.send(ThreadCommand::ListFiles {
+            thread_id: Some(thread.id.clone()),
+            profile_id: Some(profile_id),
+        });
+        let mut listed_files = Vec::new();
+        wait("files notice", || {
+            for n in sup.notices() {
+                if let ThreadNotice::Files { files, .. } = n {
+                    listed_files = files;
+                    return true;
+                }
+            }
+            false
+        });
+        assert_eq!(listed_files, vec!["notes.md".to_owned()]);
+
+        // Turn 1 held while we queue turn 2 with notes.md attached.
+        fake.sessions.hold_turn.store(true, Ordering::SeqCst);
+        fake.sessions.push(ScriptedTurn::Hold {
+            confirm_interrupt: true,
+            initial_delta: Some("Working...".into()),
+        });
+        sup.send(ThreadCommand::SendMessage {
+            thread_id: thread.id.clone(),
+            text: "First".into(),
+            attachments: Vec::new(),
+        });
+        wait("turn 1 running", || {
+            ws.store.thread(&thread.id).unwrap().status == ThreadStatus::Running
+        });
+        sup.send(ThreadCommand::QueueMessage {
+            thread_id: thread.id.clone(),
+            text: "Read notes".into(),
+            attachments: vec!["notes.md".into()],
+            auto_send_if_idle: true,
+        });
+        wait("queued persisted", || {
+            ws.store.thread(&thread.id).unwrap().queued_messages.len() == 1
+        });
+        assert_eq!(
+            ws.store.thread(&thread.id).unwrap().queued_messages[0].attachments,
+            vec!["notes.md".to_owned()]
+        );
+
+        fake.sessions.hold_turn.store(false, Ordering::SeqCst);
+        wait("turn 2 settled", || {
+            let th = ws.store.thread(&thread.id).unwrap();
+            th.active_turn == 2 && th.status == ThreadStatus::Idle && th.queued_messages.is_empty()
+        });
+        let turns = fake.sessions.received_turns.lock().unwrap().clone();
+        assert_eq!(turns.len(), 2);
+        assert!(turns[1].text.contains("File: notes.md"));
+        assert!(turns[1].text.contains("# Notes"));
+
+        // History carry-over mentions attached filenames without raw contents.
+        let (items, _) = ws.store.thread_items_lenient(&thread.id).unwrap();
+        let history = format_history_prompt(
+            &default_redactor(),
+            &items,
+            None,
+            "Next",
+            "0123456789abcdef",
+        )
+        .unwrap();
+        assert!(history.contains("Operator (attached: notes.md): Read notes"));
+        assert!(!history.contains("# Notes"));
+
+        // Backwards compatibility: old SQLite JSON without `attachments` deserializes cleanly.
+        let legacy_op: ThreadItemKind =
+            serde_json::from_str(r#"{"type":"operator_message","text":"old"}"#).unwrap();
+        assert_eq!(
+            legacy_op,
+            ThreadItemKind::OperatorMessage {
+                text: "old".into(),
+                attachments: Vec::new(),
+            }
+        );
+        let legacy_q: QueuedMessage = serde_json::from_str(
+            r#"{"id":"qm-1","text":"old","created_at":"2026-01-01T00:00:00Z"}"#,
+        )
+        .unwrap();
+        assert!(legacy_q.attachments.is_empty());
     }
 }

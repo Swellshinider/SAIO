@@ -1527,11 +1527,25 @@ pub struct ThreadSessionRef {
 /// Maximum follow-up messages queued on a single thread.
 pub const MAX_QUEUED_MESSAGES: usize = 10;
 
+/// Maximum project files attached to a single interactive message or queued follow-up.
+pub const MAX_ATTACHED_FILES: usize = 8;
+
+/// Metadata persisted on an `OperatorMessage` for an attached workspace file.
+/// Raw file contents are never stored in SQLite.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FileAttachment {
+    pub path: String,
+    #[serde(default)]
+    pub truncated: bool,
+}
+
 /// A follow-up operator message waiting to run on a thread in FIFO order.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct QueuedMessage {
     pub id: String,
     pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<String>,
     pub created_at: Iso8601,
 }
 
@@ -1762,6 +1776,8 @@ pub enum ThreadItemKind {
     },
     OperatorMessage {
         text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<FileAttachment>,
     },
     AgentMessage {
         text: String,
@@ -1810,9 +1826,7 @@ pub enum ThreadItemKind {
         interrupted: bool,
     },
     /// Embedded workflow run card (populated when workflow-from-thread integration lands).
-    RunCard {
-        run_id: String,
-    },
+    RunCard { run_id: String },
     /// A guided thread's stage marker (a gate when `gate` is set).
     GuideStage {
         index: usize,

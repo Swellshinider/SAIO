@@ -173,5 +173,16 @@
   "threads.guide.cancel": "Cancel",
   "threads.guide.waiting_hint": "Approve to go on. You can keep chatting in this conversation meanwhile.",
   "threads.guide.paused_hint": "Continue to run this stage, or cancel to keep a normal conversation.",
-  "threads.guide.busy": "Wait for the current turn to finish, or stop it first."
+  "threads.guide.busy": "Wait for the current turn to finish, or stop it first.",
+  "threads.composer.char_count": "{used} / {max}",
+  "threads.files.attach": "Attach",
+  "threads.files.attach_tip": "Attach project files (@)",
+  "threads.files.limit_tip": "File limit reached ({max})",
+  "threads.files.remove": "Remove file",
+  "threads.files.picker_title": "Attach project file",
+  "threads.files.search_placeholder": "Filter project files…",
+  "threads.files.loading": "Loading project files…",
+  "threads.files.empty": "No matching files.",
+  "threads.files.list_cut": "Showing the first files in the workspace. Type to filter or narrow down.",
+  "threads.files.truncated": "truncated"
 }

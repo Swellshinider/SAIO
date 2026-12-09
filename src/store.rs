@@ -2280,11 +2280,13 @@ pub(crate) mod tests {
             QueuedMessage {
                 id: "qm-1".into(),
                 text: "First queued".into(),
+                attachments: Vec::new(),
                 created_at: store.now().unwrap(),
             },
             QueuedMessage {
                 id: "qm-2".into(),
                 text: "Second queued".into(),
+                attachments: Vec::new(),
                 created_at: store.now().unwrap(),
             },
         ];

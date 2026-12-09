@@ -50,7 +50,8 @@ The sidebar is chat first. Each project lists its conversations, and a `⋯` men
 row (or the command palette) opens its Tasks board, its Runs stream with a collapsible right-hand
 Inspector, and its settings (Agents, Workflows, Limits and tools). A unified **New conversation**
 composer chats with an agent profile — optionally pre-filled and editable from an existing task,
-with queued follow-up messages while a turn runs — or launches a workflow run from a prompt,
+with `@file` project file context attachments, `Ctrl+Enter` (`Cmd+Enter` on macOS) sending, and
+queued follow-up messages while a turn runs — or launches a workflow run from a prompt,
 conversation composer or task, embedding a live run card synced with Runs for status, approvals
 and agent questions. The next turn after a run sees a bounded, redacted summary of its results.
 **Inbox** gathers pending approvals, agent questions, and recent conversations and runs across
