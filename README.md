@@ -46,16 +46,22 @@ and open them in the same window, or press `Ctrl+K` (`Cmd+K` on macOS) to open t
 for quick navigation, project switching and actions.
 For a new project, the setup can copy selected settings from a project you opened before.
 
-The sidebar is chat first. Each project lists its conversations, and a `⋯` menu on the project
-row (or the command palette) opens its Tasks board, its Runs stream with a collapsible right-hand
-Inspector, and its settings (Agents, Workflows, Limits and tools). A unified **New conversation**
+The sidebar is chat first, with a compact header holding **Filter** and **Search** triggers
+(`Ctrl+Shift+F` / `Cmd+Shift+F`), top links to **New conversation** and **Inbox**, a flat
+**Projects** list (with a `⋯` menu on each project row to open its Tasks board, Runs stream,
+Project settings, New conversation or Close project), and a collapsible **Recents** section below
+scoped to the selected project or all open projects with status/archived filtering and live
+message search. Press `Ctrl+K` (`Cmd+K` on macOS) to search commands, projects, conversations
+(including archived threads and message snippets), tasks and runs across all open workspaces. A unified **New conversation**
 composer chats with an agent profile — optionally pre-filled and editable from an existing task,
 with `@file` project file context attachments, `Ctrl+Enter` (`Cmd+Enter` on macOS) sending, and
 queued follow-up messages while a turn runs — or launches a workflow run from a prompt,
 conversation composer or task, embedding a live run card synced with Runs for status, approvals
 and agent questions. The next turn after a run sees a bounded, redacted summary of its results.
-**Inbox** gathers pending approvals, agent questions, and recent conversations and runs across
-all open workspaces. In Runs you can follow the agent stream, steps, logs, cost and approvals,
+Open conversations support **Find in conversation** (`Ctrl+F` / `Cmd+F`), redacted Markdown
+transcript copying, and restoring archived conversations.
+**Inbox** gathers pending approvals, agent questions, and searchable recent and archived
+conversations and runs across all open workspaces, with project filtering and inline restore. In Runs you can follow the agent stream, steps, logs, cost and approvals,
 answer questions, cancel, resume, retry or skip.
 
 A conversation can also follow a guided workflow, such as the default "Guided: plan, approve,

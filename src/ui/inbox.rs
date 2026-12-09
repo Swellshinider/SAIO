@@ -4,6 +4,8 @@
 use std::path::PathBuf;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{Icon, Sizable, h_flex, v_flex};
@@ -13,6 +15,8 @@ use gpui_kit::*;
 use crate::app::{AttentionItem, AttentionKind, Mode, SaioApp};
 use crate::i18n::Locale;
 use crate::model::{RunStatus, ThreadStatus};
+use crate::run::thread::ThreadCommand;
+use crate::store::SearchOptions;
 use crate::theme::{self, Tone};
 use crate::ui::{runs, threads};
 
@@ -23,10 +27,17 @@ pub enum Filter {
     Attention,
     Active,
     Recent,
+    Archived,
 }
 
 impl Filter {
-    pub const ALL: [Self; 4] = [Self::All, Self::Attention, Self::Active, Self::Recent];
+    pub const ALL: [Self; 5] = [
+        Self::All,
+        Self::Attention,
+        Self::Active,
+        Self::Recent,
+        Self::Archived,
+    ];
 
     fn key(self) -> &'static str {
         match self {
@@ -34,13 +45,35 @@ impl Filter {
             Self::Attention => "nav.inbox.filter.attention",
             Self::Active => "nav.inbox.filter.active",
             Self::Recent => "nav.inbox.filter.recent",
+            Self::Archived => "nav.inbox.filter.archived",
         }
     }
+}
+
+#[derive(Clone)]
+struct InboxSearchCache {
+    query: String,
+    project_filter: Option<PathBuf>,
+    filter: Filter,
+    revision: u64,
+    threads: Vec<InboxThreadRow>,
+    runs: Vec<InboxRunRow>,
 }
 
 #[derive(Default)]
 pub struct State {
     pub filter: Filter,
+    pub query: String,
+    pub project_filter: Option<PathBuf>,
+    search_input: Option<(Entity<InputState>, Subscription)>,
+    cached_search: Option<InboxSearchCache>,
+}
+
+impl State {
+    pub fn invalidate_inputs(&mut self) {
+        self.search_input = None;
+        self.cached_search = None;
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -98,6 +131,7 @@ pub(crate) fn collect_runs(app: &SaioApp, filter: Filter) -> Vec<InboxRunRow> {
                 row.status,
                 RunStatus::Queued | RunStatus::Running | RunStatus::AwaitingApproval
             ),
+            Filter::Archived => false,
         })
         .collect();
     rows.sort_by(|a, b| b.created_at.cmp(&a.created_at));
@@ -112,8 +146,10 @@ pub(crate) struct InboxThreadRow {
     pub title: String,
     pub profile_name: String,
     pub status: ThreadStatus,
+    pub archived: bool,
     pub updated_at: String,
     pub attention_count: usize,
+    pub snippet: Option<String>,
 }
 
 /// Collects recent threads across all open projects, filtered by `filter`, newest first.
@@ -125,15 +161,22 @@ pub(crate) fn collect_threads(app: &SaioApp, filter: Filter) -> Vec<InboxThreadR
         .flat_map(|entry| {
             let root = entry.root.clone();
             let name = entry.name();
-            entry.sidebar_threads.iter().map(move |t| InboxThreadRow {
+            let source = if filter == Filter::Archived {
+                &entry.sidebar_archived_threads
+            } else {
+                &entry.sidebar_threads
+            };
+            source.iter().map(move |t| InboxThreadRow {
                 project_root: root.clone(),
                 project_name: name.clone(),
                 thread_id: t.id.clone(),
                 title: t.title.clone(),
                 profile_name: t.profile_name.clone(),
                 status: t.status,
+                archived: t.archived,
                 updated_at: t.updated_at.clone(),
                 attention_count: t.attention_count,
+                snippet: None,
             })
         })
         .filter(|row| match filter {
@@ -142,6 +185,7 @@ pub(crate) fn collect_threads(app: &SaioApp, filter: Filter) -> Vec<InboxThreadR
                 row.attention_count > 0 || row.status == ThreadStatus::AwaitingApproval
             }
             Filter::Active => row.status.is_active(),
+            Filter::Archived => row.archived,
         })
         .collect();
     rows.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
@@ -183,26 +227,203 @@ fn attention_summary(locale: Locale, kind: &AttentionKind) -> String {
     }
 }
 
-pub fn render(app: &SaioApp, cx: &mut Context<SaioApp>) -> AnyElement {
+fn ensure_search_input(
+    app: &mut SaioApp,
+    window: &mut Window,
+    cx: &mut Context<SaioApp>,
+) -> Entity<InputState> {
+    if let Some((input, _)) = &app.inbox.search_input {
+        return input.clone();
+    }
+    let placeholder = app.locale.text("nav.inbox.search_placeholder").to_owned();
+    let initial = app.inbox.query.clone();
+    let input = cx.new(|cx| {
+        let mut st = InputState::new(window, cx).placeholder(placeholder);
+        if !initial.is_empty() {
+            st.set_value(initial, window, cx);
+        }
+        st
+    });
+    let sub = cx.subscribe_in(
+        &input,
+        window,
+        |app, input, event: &InputEvent, _window, cx| {
+            if let InputEvent::Change = event {
+                let q = input.read(cx).value().to_string();
+                if app.inbox.query != q {
+                    app.inbox.query = q;
+                    app.inbox.cached_search = None;
+                    cx.notify();
+                }
+            }
+        },
+    );
+    app.inbox.search_input = Some((input.clone(), sub));
+    input
+}
+
+fn collect_filtered_items(app: &mut SaioApp) -> (Vec<InboxThreadRow>, Vec<InboxRunRow>) {
+    let filter = app.inbox.filter;
+    let query = app.inbox.query.trim().to_owned();
+    let project_filter = app.inbox.project_filter.clone();
+
+    if query.is_empty() {
+        let threads = if filter == Filter::Attention {
+            Vec::new()
+        } else {
+            collect_threads(app, filter)
+                .into_iter()
+                .filter(|r| project_filter.as_ref().is_none_or(|p| p == &r.project_root))
+                .collect()
+        };
+        let runs = if matches!(filter, Filter::Attention | Filter::Archived) {
+            Vec::new()
+        } else {
+            collect_runs(app, filter)
+                .into_iter()
+                .filter(|r| project_filter.as_ref().is_none_or(|p| p == &r.project_root))
+                .collect()
+        };
+        return (threads, runs);
+    }
+
+    let cache_valid = app.inbox.cached_search.as_ref().is_some_and(|c| {
+        c.query == query
+            && c.project_filter == project_filter
+            && c.filter == filter
+            && c.revision == app.search_revision
+    });
+    if !cache_valid {
+        let opts = SearchOptions {
+            include_archived: matches!(filter, Filter::All | Filter::Recent | Filter::Archived),
+            include_messages: true,
+            limit_per_kind: 25,
+        };
+        let mut threads = Vec::new();
+        let mut runs = Vec::new();
+        for entry in &app.projects {
+            if project_filter.as_ref().is_some_and(|p| p != &entry.root) {
+                continue;
+            }
+            let Mode::Project(ws) = &entry.mode else {
+                continue;
+            };
+            let Ok(res) = ws.store.search_project(&query, &opts) else {
+                continue;
+            };
+            let pname = entry.name();
+            for th in res.threads {
+                let attn = entry
+                    .sidebar_threads
+                    .iter()
+                    .find(|t| t.id == th.id)
+                    .map_or(0, |t| t.attention_count);
+                let keep = match filter {
+                    Filter::All | Filter::Recent => true,
+                    Filter::Attention => {
+                        !th.archived && (attn > 0 || th.status == ThreadStatus::AwaitingApproval)
+                    }
+                    Filter::Active => !th.archived && th.status.is_active(),
+                    Filter::Archived => th.archived,
+                };
+                if keep {
+                    threads.push(InboxThreadRow {
+                        project_root: entry.root.clone(),
+                        project_name: pname.clone(),
+                        thread_id: th.id,
+                        title: th.title,
+                        profile_name: th.profile_name,
+                        status: th.status,
+                        archived: th.archived,
+                        updated_at: th.updated_at,
+                        attention_count: attn,
+                        snippet: th.snippet,
+                    });
+                }
+            }
+            if !matches!(filter, Filter::Archived | Filter::Attention) {
+                for r in res.runs {
+                    let keep = match filter {
+                        Filter::All | Filter::Recent => true,
+                        Filter::Active => matches!(
+                            r.status,
+                            RunStatus::Queued | RunStatus::Running | RunStatus::AwaitingApproval
+                        ),
+                        Filter::Attention | Filter::Archived => false,
+                    };
+                    if keep {
+                        let cost = entry
+                            .sidebar_runs
+                            .iter()
+                            .find(|sr| sr.id == r.id)
+                            .map_or(0.0, |sr| sr.cost_usd);
+                        runs.push(InboxRunRow {
+                            project_root: entry.root.clone(),
+                            project_name: pname.clone(),
+                            run_id: r.id,
+                            task_title: r.task_title,
+                            workflow_name: r.workflow_name,
+                            status: r.status,
+                            created_at: r.created_at,
+                            cost_usd: cost,
+                            attention_count: 0,
+                        });
+                    }
+                }
+            }
+        }
+        threads.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        runs.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        app.inbox.cached_search = Some(InboxSearchCache {
+            query,
+            project_filter,
+            filter,
+            revision: app.search_revision,
+            threads,
+            runs,
+        });
+    }
+
+    app.inbox
+        .cached_search
+        .as_ref()
+        .map(|c| (c.threads.clone(), c.runs.clone()))
+        .unwrap_or_default()
+}
+
+pub fn render(app: &mut SaioApp, window: &mut Window, cx: &mut Context<SaioApp>) -> AnyElement {
+    let search_input = ensure_search_input(app, window, cx);
+    let (thread_rows, run_rows) = collect_filtered_items(app);
+
     let s = theme::surfaces(cx);
     let locale = app.locale;
     let filter = app.inbox.filter;
-    let attention = collect_attention(app);
-    let thread_rows = if filter == Filter::Attention {
-        Vec::new()
-    } else {
-        collect_threads(app, filter)
-    };
-    let run_rows = if filter == Filter::Attention {
-        Vec::new()
-    } else {
-        collect_runs(app, filter)
-    };
-    let (running, total_attention) = app.fleet_summary();
-    let has_open_project = app
+    let query = app.inbox.query.trim().to_owned();
+    let project_filter = app.inbox.project_filter.clone();
+    let open_projects: Vec<(PathBuf, String)> = app
         .projects
         .iter()
-        .any(|e| matches!(e.mode, Mode::Project(_)));
+        .filter(|e| matches!(e.mode, Mode::Project(_)))
+        .map(|e| (e.root.clone(), e.name()))
+        .collect();
+    let attention: Vec<AttentionItem> = collect_attention(app)
+        .into_iter()
+        .filter(|item| {
+            project_filter
+                .as_ref()
+                .is_none_or(|p| p == &item.project_root)
+        })
+        .filter(|item| {
+            if query.is_empty() {
+                return true;
+            }
+            let q = query.to_lowercase();
+            item.task_title.to_lowercase().contains(&q)
+                || item.project_name.to_lowercase().contains(&q)
+        })
+        .collect();
+    let (running, total_attention) = app.fleet_summary();
+    let has_open_project = !open_projects.is_empty();
     let fallback_root = app
         .current()
         .filter(|e| matches!(e.mode, Mode::Project(_)))
@@ -247,10 +468,105 @@ pub fn render(app: &SaioApp, cx: &mut Context<SaioApp>) -> AnyElement {
                 .text_color(if active { s.text } else { s.secondary })
                 .on_click(cx.listener(move |app, _, _, cx| {
                     app.inbox.filter = f;
+                    app.inbox.cached_search = None;
                     cx.notify();
                 }))
                 .child(locale.text(f.key()).to_owned())
         }));
+
+    let project_label = project_filter
+        .as_ref()
+        .and_then(|root| open_projects.iter().find(|(p, _)| p == root))
+        .map(|(_, name)| name.clone())
+        .unwrap_or_else(|| locale.text("nav.inbox.all_projects").to_owned());
+    let app_handle = cx.entity().clone();
+    let all_projects_label = locale.text("nav.inbox.all_projects").to_owned();
+    let selected_proj = project_filter.clone();
+    let project_picker = Button::new("inbox-project-filter")
+        .secondary()
+        .small()
+        .icon(theme::icon::FOLDER)
+        .label(project_label)
+        .dropdown_menu(move |mut menu, _, _| {
+            let h_all = app_handle.clone();
+            menu = menu.item(
+                PopupMenuItem::new(all_projects_label.clone())
+                    .checked(selected_proj.is_none())
+                    .on_click(move |_, _, cx| {
+                        h_all.update(cx, |app, cx| {
+                            app.inbox.project_filter = None;
+                            app.inbox.cached_search = None;
+                            cx.notify();
+                        });
+                    }),
+            );
+            for (root, name) in &open_projects {
+                let h = app_handle.clone();
+                let r = root.clone();
+                let checked = selected_proj.as_ref() == Some(root);
+                menu = menu.item(PopupMenuItem::new(name.clone()).checked(checked).on_click(
+                    move |_, _, cx| {
+                        h.update(cx, |app, cx| {
+                            app.inbox.project_filter = Some(r.clone());
+                            app.inbox.cached_search = None;
+                            cx.notify();
+                        });
+                    },
+                ));
+            }
+            menu
+        });
+
+    let search_toolbar = h_flex()
+        .w_full()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap(px(10.0))
+        .child(filter_bar)
+        .child(
+            h_flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    h_flex()
+                        .w(px(240.0))
+                        .h(px(30.0))
+                        .px(px(8.0))
+                        .gap(px(6.0))
+                        .items_center()
+                        .rounded(px(theme::WIDGET_RADIUS))
+                        .bg(s.surface)
+                        .border_1()
+                        .border_color(s.border)
+                        .child(Icon::new(theme::icon::SEARCH).xsmall().text_color(s.muted))
+                        .child(
+                            div().flex_1().min_w_0().child(
+                                Input::new(&search_input)
+                                    .xsmall()
+                                    .appearance(false)
+                                    .bordered(false),
+                            ),
+                        )
+                        .when(!query.is_empty(), |row| {
+                            row.child(
+                                Button::new("inbox-search-clear")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(theme::icon::CLOSE)
+                                    .on_click(cx.listener(|app, _, window, cx| {
+                                        app.inbox.query.clear();
+                                        app.inbox.cached_search = None;
+                                        if let Some((inp, _)) = &app.inbox.search_input {
+                                            inp.update(cx, |st, cx| st.set_value("", window, cx));
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                        }),
+                )
+                .when(has_open_project, |row| row.child(project_picker)),
+        );
 
     let header = v_flex()
         .w_full()
@@ -284,11 +600,11 @@ pub fn render(app: &SaioApp, cx: &mut Context<SaioApp>) -> AnyElement {
                     row.child(theme::chip(summary_text, cx))
                 }),
         )
-        .child(filter_bar);
+        .child(search_toolbar);
 
     let show_attention = matches!(filter, Filter::All | Filter::Attention) && !attention.is_empty();
     let show_threads = !thread_rows.is_empty() && filter != Filter::Attention;
-    let show_runs = !run_rows.is_empty() && filter != Filter::Attention;
+    let show_runs = !run_rows.is_empty() && !matches!(filter, Filter::Attention | Filter::Archived);
 
     let mut content = v_flex()
         .w_full()
@@ -491,7 +807,16 @@ pub fn render(app: &SaioApp, cx: &mut Context<SaioApp>) -> AnyElement {
                                     )
                                     .child(
                                         div().text_xs().text_color(s.muted).truncate().child(meta),
-                                    ),
+                                    )
+                                    .when_some(row.snippet.clone(), |col, snippet| {
+                                        col.child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(s.secondary)
+                                                .truncate()
+                                                .child(snippet),
+                                        )
+                                    }),
                             ),
                     )
                     .child(
@@ -499,11 +824,42 @@ pub fn render(app: &SaioApp, cx: &mut Context<SaioApp>) -> AnyElement {
                             .flex_shrink_0()
                             .items_center()
                             .gap(px(8.0))
+                            .when(row.archived, |actions| {
+                                let r_restore = row.project_root.clone();
+                                let tid_restore = row.thread_id.clone();
+                                actions.child(
+                                    Button::new(("inbox-restore", idx))
+                                        .secondary()
+                                        .xsmall()
+                                        .label(locale.text("nav.inbox.restore").to_owned())
+                                        .on_click(cx.listener(move |app, _, _, cx| {
+                                            cx.stop_propagation();
+                                            if let Some(i) = app.entry_index(&r_restore)
+                                                && let Some(sup) = &app.projects[i].threads
+                                            {
+                                                sup.send(ThreadCommand::Unarchive {
+                                                    thread_id: tid_restore.clone(),
+                                                });
+                                                app.toasts.push(
+                                                    app.locale.text("nav.inbox.restored"),
+                                                    Tone::Success,
+                                                );
+                                                app.schedule_poll_if_needed(cx);
+                                                cx.notify();
+                                            }
+                                        })),
+                                )
+                            })
                             .child(theme::badge(tone, status_label, cx)),
                     ),
             );
         }
 
+        let section_title = if filter == Filter::Archived {
+            locale.text("nav.inbox.archived_threads").to_owned()
+        } else {
+            locale.text("nav.inbox.threads").to_owned()
+        };
         content = content.child(
             v_flex()
                 .w_full()
@@ -513,7 +869,7 @@ pub fn render(app: &SaioApp, cx: &mut Context<SaioApp>) -> AnyElement {
                         .text_xs()
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(s.secondary)
-                        .child(locale.text("nav.inbox.threads").to_owned()),
+                        .child(section_title),
                 )
                 .child(rows),
         );

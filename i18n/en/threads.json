@@ -184,5 +184,19 @@
   "threads.files.loading": "Loading project files…",
   "threads.files.empty": "No matching files.",
   "threads.files.list_cut": "Showing the first files in the workspace. Type to filter or narrow down.",
-  "threads.files.truncated": "truncated"
+  "threads.files.truncated": "truncated",
+  "threads.search.toggle": "Find in conversation",
+  "threads.search.placeholder": "Find in this conversation…",
+  "threads.search.count": "{current} / {total}",
+  "threads.search.no_matches": "No matches",
+  "threads.search.prev": "Previous match",
+  "threads.search.next": "Next match",
+  "threads.restore": "Restore conversation",
+  "threads.restored": "Conversation restored.",
+  "threads.copy_transcript": "Copy transcript",
+  "threads.transcript_copied": "Transcript copied as Markdown.",
+  "threads.export.you": "You",
+  "threads.export.attachments": "Attached files",
+  "threads.export.truncated": "Transcript truncated to keep export bounded.",
+  "threads.export.error": "Error"
 }

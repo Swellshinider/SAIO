@@ -25,8 +25,9 @@ Do not edit an accepted ADR to change the decision; write a new one that superse
 | [0015](0015-interactive-sessions.md) | Native interactive sessions and live permissions | Accepted, amended by [0018](0018-chat-first-guided-workflows.md) and [0019](0019-safe-markdown-rendering.md) |
 | [0016](0016-gpui-desktop-ui.md) | GPUI and GPUI Component desktop UI | Accepted, amended by [0019](0019-safe-markdown-rendering.md) |
 | [0017](0017-app-wide-providers.md) | App-wide providers | Accepted |
-| [0018](0018-chat-first-guided-workflows.md) | Chat-first shell and guided conversations | Accepted |
+| [0018](0018-chat-first-guided-workflows.md) | Chat-first shell and guided conversations | Accepted, sidebar layout amended by [0020](0020-sidebar-recents-and-local-search.md) |
 | [0019](0019-safe-markdown-rendering.md) | Safe Markdown rendering for untrusted agent text | Accepted |
+| [0020](0020-sidebar-recents-and-local-search.md) | Codex/Claude-style sidebar, local search, history and archive restoration | Accepted |
 
 ## Template
 

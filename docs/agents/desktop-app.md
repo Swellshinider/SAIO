@@ -23,24 +23,27 @@ real and local.
   through the native OS folder dialog without blocking the UI thread; opening, retrying, and
   creating projects run in the background with a non-blocking progress indicator, and recent
   project existence checks are cached off the UI thread.
-  The sidebar is chat-first. It opens with global **New conversation** and **Inbox** navigation
-  at the top, followed by expandable **Workspaces** where each project lists its recent
-  **Conversations** (with live status and approval badges, expanding via **See all** /
-  **Show older**). The English text says "conversation" for what the code calls a thread. A `+` on
-  the project row starts a new conversation. Tasks and Runs are not in the tree: the `⋯` menu on
-  the project row (tooltip **Project options**, items **Tasks**, **Runs** and **Project
-  settings**) and the command palette open them. A pinned footer has **Settings** (the global
-  [App Settings](#app-settings)) and **Add project**. The project settings hold Agents,
-  Workflows and Limits and tools.
+  The sidebar is chat-first ([ADR-0020](../adr/0020-sidebar-recents-and-local-search.md)). It
+  opens with a compact `SAIO` header holding **Filter** and **Search** triggers (`Ctrl+Shift+F` /
+  `Cmd+Shift+F`), followed by global **New conversation**, **Add project** and **Inbox** navigation, a flat
+  **Projects** pill list (the selected project highlighted; each project's `⋯` menu — tooltip
+  **Project options** — opens **Tasks**, **Runs**, **Project settings**, **New conversation** and
+  **Close project**), and a collapsible **Recents** section below (`Registry.recents_collapsed`
+  persisted per user) with a live status dot on the right. The English text says "conversation" for
+  what the code calls a thread. **Filter** scopes Recents to the selected project (default) or all
+  open projects and filters by `All`, `Active`, `Needs attention`, `Guided` or `Archived`. Inline
+  sidebar search filters projects and searches conversations (including archived threads and
+  sanitized message snippets) via cached local SQLite queries, with **See all** / **Show older**
+  pagination. A pinned footer holds **Settings** (the global [App Settings](#app-settings)). The project settings hold Agents, Workflows and Limits and tools.
   Selecting a different project leaves its runs, threads and screen state in place.
   Closing a project removes it from the saved list and keeps it in the recent list for setup.
 - The sidebar folds to a narrow icon rail (`56` points) with the toggle in the title bar or
   `Ctrl+B` / `Cmd+B` (labels become tooltips), or drag its handle to resize it between 200 and
-  420 points. Whether it is folded and how wide it is — along with the Runs right-hand inspector
-  panel state (`Ctrl+\` / `Cmd+\`) — are kept per user, with the recent projects, theme and
-  language. The rail has Inbox, a project switcher, the open project's New conversation, Tasks
-  and Runs, and a pinned **Settings** button that opens App Settings. The rail has no
-  project-settings button: use the `⋯` menu or the command palette.
+  420 points. Whether it is folded, how wide it is, and whether **Recents** is collapsed — along
+  with the Runs right-hand inspector panel state (`Ctrl+\` / `Cmd+\`) — are kept per user, with the
+  recent projects, theme and language. The rail has Inbox, Search, a project switcher, the open
+  project's New conversation, Tasks and Runs, and a pinned **Settings** button that opens App
+  Settings. The rail has no project-settings button: use the `⋯` menu or the command palette.
 - Screens share one visual language (`src/theme.rs`, built on GPUI + `gpui-component` and Lucide
   SVG icons): calm charcoal/alabaster neutral surfaces in custom SAIO Dark and SAIO Light themes,
   neutral pill selections, quiet hairline borders, one soft cobalt accent, centered reading
@@ -65,9 +68,14 @@ missing source shows an error and creates nothing. Tasks and credentials are nev
 ## Workspace
 
 - **Inbox.** A cross-project feed aggregating pending run and thread approvals, unanswered agent
-  questions, recoverable interrupted sessions, and recent threads and runs across all open
-  workspaces, with category filters (`All`, `Needs attention`, `Active`, `Recent`) and direct
-  jump to each thread or run.
+  questions, recoverable interrupted sessions, and recent or archived threads and runs across all
+  open workspaces, with category filters (`All`, `Needs attention`, `Active`, `Recent`, `Archived`),
+  a search input (matching titles, runs and message snippets), a project scope picker, inline
+  **Restore** for archived conversations, and direct jump to each thread or run.
+- **Global Command Palette (`Ctrl+K` / `Cmd+K`).** Searches commands, open/recent projects, and
+  (via cached local SQLite search) conversations (including archived threads and message snippets),
+  tasks and runs across all open workspaces, jumping directly to the matched conversation, task
+  drawer or run.
 - **Conversations (New conversation).** The main workspace view, which the code calls Threads &
   Chat: a centered composer with three modes, **Chat**, **Workflow** and **Guided**. **Chat** mode (choose an agent profile, optional model override, permission mode
   `Read-only` / `Ask` / `Auto`, and workspace `Worktree` / `Local` with local checkout warning,
@@ -78,7 +86,9 @@ missing source shows an error and creates nothing. Tasks and credentials are nev
   **Guided** mode (pick a guided workflow with a one-line stage preview and an optional first
   message, opening a conversation
   that follows it), alongside shortcuts to recent conversations, recent runs and open
-  tasks. Opening a thread shows an editable title, centered 780px sanitized stream
+  tasks. Opening a thread shows an editable title, **Find in conversation** (`Ctrl+F` / `Cmd+F`,
+  with match counts, `Prev`/`Next` navigation and highlighted matching cards), **Copy transcript**
+  (sanitized, redacted Markdown copied to the clipboard), centered 780px sanitized stream
   (operator messages, streaming agent messages and collapsible reasoning formatted with SAIO's safe
   Markdown subset — headings, lists, tables, inline code and fenced code blocks with Copy, and no
   HTML, images or clickable links per [ADR-0019](../adr/0019-safe-markdown-rendering.md) — plus
@@ -121,7 +131,10 @@ missing source shows an error and creates nothing. Tasks and credentials are nev
   Archiving commits what is in the worktree to its branch, removes the folder and keeps the
   branch; if that commit fails, or the folder is still in use after a few tries (`worktree_busy`),
   the thread stays unarchived
-  with the worktree in place. An agent that changes its worktree's branch or `.git` file makes
+  with the worktree in place. Archived conversations remain readable and searchable from the
+  sidebar `Archived` filter, Inbox `Archived` tab, and Command Palette, and can be restored via
+  **Restore conversation** (`ThreadCommand::Unarchive`): a restored `Worktree` thread rebuilds its
+  worktree from its preserved branch and checkpoint on the next message. An agent that changes its worktree's branch or `.git` file makes
   every later message and the archive fail with `worktree_failed`; the operator saves what they
   need from the folder, deletes it and tries again, and the branch is kept. Threads run on the
   native `claude` and `codex` clients. A client build that has not been verified is refused with

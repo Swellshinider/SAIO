@@ -18,6 +18,7 @@ use std::time::Duration;
 
 use gpui_kit::component::breadcrumb::{Breadcrumb, BreadcrumbItem};
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
@@ -40,7 +41,7 @@ use crate::project::{self, Registry, ThemePreference, Workspace};
 use crate::run::logs;
 use crate::run::thread::{ThreadNotice, ThreadSupervisor};
 use crate::run::{Backend, Notice, Runner};
-use crate::store::Store;
+use crate::store::{SearchOptions, Store};
 use crate::theme::{self, Tone};
 use crate::ui::command_palette::{self, PaletteAction};
 use crate::ui::{self, Toasts};
@@ -51,6 +52,8 @@ actions!(
         OpenCommandPalette,
         ToggleSidebar,
         ToggleInspector,
+        FindInThread,
+        ToggleSidebarSearch,
         DismissOverlay,
         SubmitComposer
     ]
@@ -58,16 +61,30 @@ actions!(
 
 pub fn bind_keys(cx: &mut App) {
     #[cfg(target_os = "macos")]
-    let (palette_key, sidebar_key, inspector_key, submit_key) =
-        ("cmd-k", "cmd-b", "cmd-\\", "cmd-enter");
+    let (palette_key, sidebar_key, inspector_key, find_key, sidebar_search_key, submit_key) = (
+        "cmd-k",
+        "cmd-b",
+        "cmd-\\",
+        "cmd-f",
+        "cmd-shift-f",
+        "cmd-enter",
+    );
     #[cfg(not(target_os = "macos"))]
-    let (palette_key, sidebar_key, inspector_key, submit_key) =
-        ("ctrl-k", "ctrl-b", "ctrl-\\", "ctrl-enter");
+    let (palette_key, sidebar_key, inspector_key, find_key, sidebar_search_key, submit_key) = (
+        "ctrl-k",
+        "ctrl-b",
+        "ctrl-\\",
+        "ctrl-f",
+        "ctrl-shift-f",
+        "ctrl-enter",
+    );
 
     cx.bind_keys([
         KeyBinding::new(palette_key, OpenCommandPalette, None),
         KeyBinding::new(sidebar_key, ToggleSidebar, None),
         KeyBinding::new(inspector_key, ToggleInspector, None),
+        KeyBinding::new(find_key, FindInThread, None),
+        KeyBinding::new(sidebar_search_key, ToggleSidebarSearch, None),
         KeyBinding::new("escape", DismissOverlay, None),
         KeyBinding::new(submit_key, SubmitComposer, None),
     ]);
@@ -111,12 +128,76 @@ pub(crate) enum Tab {
     Settings,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum SidebarScope {
+    #[default]
+    SelectedProject,
+    AllProjects,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum SidebarThreadFilter {
+    #[default]
+    All,
+    Active,
+    Attention,
+    Guided,
+    Archived,
+}
+
+impl SidebarThreadFilter {
+    pub(crate) const ALL: [Self; 5] = [
+        Self::All,
+        Self::Active,
+        Self::Attention,
+        Self::Guided,
+        Self::Archived,
+    ];
+
+    pub(crate) const fn key(self) -> &'static str {
+        match self {
+            Self::All => "nav.sidebar.filter.all",
+            Self::Active => "nav.sidebar.filter.active",
+            Self::Attention => "nav.sidebar.filter.attention",
+            Self::Guided => "nav.sidebar.filter.guided",
+            Self::Archived => "nav.sidebar.filter.archived",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct SidebarRecentsRow {
+    pub project_root: PathBuf,
+    pub project_name: String,
+    pub id: String,
+    pub title: String,
+    pub profile_name: String,
+    pub status: ThreadStatus,
+    pub archived: bool,
+    pub has_guide: bool,
+    pub updated_at: String,
+    pub attention_count: usize,
+    pub snippet: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct SidebarSearchCache {
+    query: String,
+    scope: SidebarScope,
+    filter: SidebarThreadFilter,
+    selected: Option<PathBuf>,
+    revision: u64,
+    rows: Vec<SidebarRecentsRow>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SidebarThread {
     pub id: String,
     pub title: String,
     pub profile_name: String,
     pub status: ThreadStatus,
+    pub archived: bool,
+    pub has_guide: bool,
     pub updated_at: String,
     pub attention_count: usize,
 }
@@ -269,8 +350,9 @@ pub(crate) struct ProjectEntry {
     pub thread_attention: usize,
     /// Cached recent threads for the sidebar and global Inbox (never queried per frame).
     pub sidebar_threads: Vec<SidebarThread>,
+    pub sidebar_archived_threads: Vec<SidebarThread>,
     pub sidebar_total_threads: usize,
-    pub sidebar_threads_expanded: bool,
+    pub sidebar_total_archived_threads: usize,
     pub sidebar_threads_limit: usize,
     /// Cached recent runs for the sidebar and global Inbox (never queried per frame).
     pub sidebar_runs: Vec<SidebarRun>,
@@ -361,6 +443,15 @@ pub struct SaioApp {
     pub(crate) sidebar_open: bool,
     sidebar_width: f32,
     sidebar_resize: Option<Entity<ResizableState>>,
+    pub(crate) recents_collapsed: bool,
+    pub(crate) recents_expanded: bool,
+    pub(crate) sidebar_scope: SidebarScope,
+    pub(crate) sidebar_filter: SidebarThreadFilter,
+    pub(crate) sidebar_search_open: bool,
+    pub(crate) sidebar_search_query: String,
+    sidebar_search_input: Option<(Entity<InputState>, Subscription)>,
+    sidebar_search_cache: Option<SidebarSearchCache>,
+    pub(crate) search_revision: u64,
     pub(crate) inspector_open: bool,
     pub(crate) inspector_width: f32,
     pub(crate) palette: command_palette::State,
@@ -401,8 +492,9 @@ impl ProjectEntry {
             run_attention: 0,
             thread_attention: 0,
             sidebar_threads: Vec::new(),
+            sidebar_archived_threads: Vec::new(),
             sidebar_total_threads: 0,
-            sidebar_threads_expanded: false,
+            sidebar_total_archived_threads: 0,
             sidebar_threads_limit: SIDEBAR_RUNS_PAGE,
             sidebar_runs: Vec::new(),
             sidebar_total_runs: 0,
@@ -472,7 +564,9 @@ impl ProjectEntry {
             self.run_attention = 0;
             self.thread_attention = 0;
             self.sidebar_threads.clear();
+            self.sidebar_archived_threads.clear();
             self.sidebar_total_threads = 0;
+            self.sidebar_total_archived_threads = 0;
             self.sidebar_runs.clear();
             self.sidebar_total_runs = 0;
             self.sidebar_open_tasks = 0;
@@ -487,16 +581,21 @@ impl ProjectEntry {
 
         let snapshot = ws.store.snapshot(|store| {
             let recent = store.recent_runs(run_limit)?;
-            let mut recent_threads = store.recent_threads(usize::MAX, false)?;
+            let all_threads = store.recent_threads(usize::MAX, true)?;
             let active_threads = store.active_threads().unwrap_or_default();
             let mut thread_approvals = Vec::new();
-            // Only a thread asking for an approval has a transcript worth reading here.
+            // Only a non-archived thread asking for an approval has a transcript worth reading here.
             let git_waiting = store.threads_with_pending_git_job().unwrap_or_default();
-            for th in &recent_threads.threads {
-                if th.status != ThreadStatus::AwaitingApproval && !git_waiting.contains(&th.id) {
+            let mut live_threads = Vec::new();
+            let mut archived_threads = Vec::new();
+            for th in all_threads.threads {
+                if th.archived {
+                    archived_threads.push(th);
                     continue;
                 }
-                if let Ok((items, _)) = store.thread_items_lenient(&th.id) {
+                if (th.status == ThreadStatus::AwaitingApproval || git_waiting.contains(&th.id))
+                    && let Ok((items, _)) = store.thread_items_lenient(&th.id)
+                {
                     for item in items {
                         let description = match item.kind {
                             ThreadItemKind::Approval {
@@ -528,8 +627,12 @@ impl ProjectEntry {
                         }
                     }
                 }
+                live_threads.push(th);
             }
-            recent_threads.threads.truncate(thread_limit);
+            let total_live_threads = live_threads.len();
+            let total_archived_threads = archived_threads.len();
+            live_threads.truncate(thread_limit);
+            archived_threads.truncate(thread_limit);
             let open_tasks = store
                 .tasks()
                 .map(|list| {
@@ -554,7 +657,10 @@ impl ProjectEntry {
             };
             Ok((
                 recent,
-                recent_threads,
+                live_threads,
+                total_live_threads,
+                archived_threads,
+                total_archived_threads,
                 active_threads,
                 thread_approvals,
                 open_tasks,
@@ -566,7 +672,10 @@ impl ProjectEntry {
 
         let Ok((
             recent,
-            recent_threads,
+            live_threads,
+            total_live_threads,
+            archived_threads,
+            total_archived_threads,
             active_threads,
             thread_approvals,
             open_tasks,
@@ -589,7 +698,8 @@ impl ProjectEntry {
         self.live = run_live || thread_live;
         self.sidebar_open_tasks = open_tasks;
         self.sidebar_total_runs = recent.total;
-        self.sidebar_total_threads = recent_threads.total;
+        self.sidebar_total_threads = total_live_threads;
+        self.sidebar_total_archived_threads = total_archived_threads;
 
         let mut items = Vec::new();
         let mut active_attention = 0usize;
@@ -702,8 +812,7 @@ impl ProjectEntry {
         self.run_attention = run_attention;
         self.thread_attention = thread_attention;
         self.attention_items = items;
-        self.sidebar_threads = recent_threads
-            .threads
+        self.sidebar_threads = live_threads
             .into_iter()
             .map(|th| {
                 let attn = thread_attn_counts.get(&th.id).copied().unwrap_or(0);
@@ -712,9 +821,24 @@ impl ProjectEntry {
                     title: th.title,
                     profile_name: th.profile_name,
                     status: th.status,
+                    archived: th.archived,
+                    has_guide: th.guide.is_some(),
                     updated_at: th.updated_at,
                     attention_count: attn,
                 }
+            })
+            .collect();
+        self.sidebar_archived_threads = archived_threads
+            .into_iter()
+            .map(|th| SidebarThread {
+                id: th.id,
+                title: th.title,
+                profile_name: th.profile_name,
+                status: th.status,
+                archived: th.archived,
+                has_guide: th.guide.is_some(),
+                updated_at: th.updated_at,
+                attention_count: 0,
             })
             .collect();
         self.sidebar_runs = recent
@@ -897,6 +1021,7 @@ impl ProjectEntry {
                 self.run_attention = 0;
                 self.thread_attention = 0;
                 self.sidebar_threads.clear();
+                self.sidebar_archived_threads.clear();
                 self.sidebar_runs.clear();
                 self.attention_items.clear();
                 let wake = wake.clone();
@@ -919,6 +1044,7 @@ impl ProjectEntry {
                 self.run_attention = 0;
                 self.thread_attention = 0;
                 self.sidebar_threads.clear();
+                self.sidebar_archived_threads.clear();
                 self.sidebar_runs.clear();
                 self.attention_items.clear();
                 let wake = wake.clone();
@@ -1018,6 +1144,15 @@ impl SaioApp {
             sidebar_open: !registry.sidebar_collapsed,
             sidebar_width,
             sidebar_resize: None,
+            recents_collapsed: registry.recents_collapsed,
+            recents_expanded: false,
+            sidebar_scope: SidebarScope::SelectedProject,
+            sidebar_filter: SidebarThreadFilter::All,
+            sidebar_search_open: false,
+            sidebar_search_query: String::new(),
+            sidebar_search_input: None,
+            sidebar_search_cache: None,
+            search_revision: 0,
             inspector_open: !registry.inspector_collapsed,
             inspector_width,
             projects: Vec::new(),
@@ -1219,6 +1354,7 @@ impl SaioApp {
         let runner = Runner::spawn(&db, &self.app_db, backend.clone());
         let threads = ThreadSupervisor::spawn(&db, &self.app_db, &root, backend);
         self.attach_opened(index, workspace, runner, threads);
+        self.bump_search_revision();
     }
 
     fn attach_opened(
@@ -1974,10 +2110,25 @@ impl SaioApp {
         if self.poll_providers() {
             soonest = Some(FAST_POLL);
         }
+        let mut any_changed = false;
         for entry in &mut self.projects {
+            let prev_threads = entry.sidebar_total_threads + entry.sidebar_total_archived_threads;
+            let prev_runs = entry.sidebar_total_runs;
+            let prev_live = entry.live;
+            let prev_attn = entry.attention_count;
             if let Some(cadence) = entry.tick(&self.wake, self.locale, &mut self.toasts) {
                 soonest = Some(soonest.map_or(cadence, |cur| cur.min(cadence)));
             }
+            if entry.sidebar_total_threads + entry.sidebar_total_archived_threads != prev_threads
+                || entry.sidebar_total_runs != prev_runs
+                || entry.live != prev_live
+                || entry.attention_count != prev_attn
+            {
+                any_changed = true;
+            }
+        }
+        if any_changed {
+            self.bump_search_revision();
         }
         if self.recents_probe.is_some()
             || self
@@ -2166,6 +2317,7 @@ impl SaioApp {
 
     pub(crate) fn close_project(&mut self, root: PathBuf) {
         self.project_close = None;
+        self.bump_search_revision();
         if let Some(index) = self.entry_index(&root) {
             match self.projects[index].mode {
                 Mode::Project(_) | Mode::Opening(_) => self.projects[index].stop(&self.wake),
@@ -2246,11 +2398,14 @@ impl SaioApp {
     pub(crate) fn set_locale(&mut self, locale: Locale) {
         self.locale = locale;
         self.palette.invalidate_input();
+        self.sidebar_search_input = None;
+        self.inbox.invalidate_inputs();
         for entry in &mut self.projects {
             entry.screens.threads.invalidate_inputs();
             entry.refresh_summary(locale);
             entry.screens.runs.invalidate_inputs();
         }
+        self.bump_search_revision();
         self.registry.locale = Some(locale.code().to_owned());
         self.registry.save();
     }
@@ -2273,6 +2428,221 @@ impl SaioApp {
             self.registry.sidebar_collapsed = !open;
             self.registry.save();
         }
+    }
+
+    pub(crate) fn set_recents_collapsed(&mut self, collapsed: bool) {
+        if self.recents_collapsed != collapsed {
+            self.recents_collapsed = collapsed;
+            self.registry.recents_collapsed = collapsed;
+            self.registry.save();
+        }
+    }
+
+    pub(crate) fn bump_search_revision(&mut self) {
+        self.search_revision = self.search_revision.wrapping_add(1);
+        self.sidebar_search_cache = None;
+    }
+
+    pub(crate) fn open_sidebar_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_sidebar_open(true);
+        self.sidebar_search_open = true;
+        let input = self.ensure_sidebar_search_input(window, cx);
+        input.update(cx, |state, cx| state.focus(window, cx));
+        cx.notify();
+    }
+
+    pub(crate) fn close_sidebar_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sidebar_search_open = false;
+        self.sidebar_search_query.clear();
+        self.sidebar_search_cache = None;
+        if let Some((input, _)) = &self.sidebar_search_input {
+            input.update(cx, |state, cx| state.set_value("", window, cx));
+        }
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    fn ensure_sidebar_search_input(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<InputState> {
+        if let Some((input, _)) = &self.sidebar_search_input {
+            return input.clone();
+        }
+        let placeholder = self
+            .locale
+            .text("nav.sidebar.search_placeholder")
+            .to_owned();
+        let initial = self.sidebar_search_query.clone();
+        let input = cx.new(|cx| {
+            let mut st = InputState::new(window, cx).placeholder(placeholder);
+            if !initial.is_empty() {
+                st.set_value(initial, window, cx);
+            }
+            st
+        });
+        let sub = cx.subscribe_in(
+            &input,
+            window,
+            |app, input, event: &InputEvent, _window, cx| {
+                if let InputEvent::Change = event {
+                    let q = input.read(cx).value().to_string();
+                    if app.sidebar_search_query != q {
+                        app.sidebar_search_query = q;
+                        app.sidebar_search_cache = None;
+                        cx.notify();
+                    }
+                }
+            },
+        );
+        self.sidebar_search_input = Some((input.clone(), sub));
+        input
+    }
+
+    pub(crate) fn sidebar_has_active_filter(&self) -> bool {
+        self.sidebar_scope != SidebarScope::SelectedProject
+            || self.sidebar_filter != SidebarThreadFilter::All
+    }
+
+    /// Collects sidebar Recents rows according to scope, status filter, and optional inline search
+    /// query. Search queries are cached by `(query, scope, filter, selected, search_revision)` so
+    /// rendering never queries SQLite per frame.
+    pub(crate) fn collect_sidebar_recents(&mut self) -> (Vec<SidebarRecentsRow>, usize, usize) {
+        let query = self.sidebar_search_query.trim().to_owned();
+        let scope = self.sidebar_scope;
+        let filter = self.sidebar_filter;
+        let selected = self.selected.clone();
+
+        if !query.is_empty() {
+            let cache_valid = self.sidebar_search_cache.as_ref().is_some_and(|c| {
+                c.query == query
+                    && c.scope == scope
+                    && c.filter == filter
+                    && c.selected == selected
+                    && c.revision == self.search_revision
+            });
+            if !cache_valid {
+                let mut rows = Vec::new();
+                let include_archived = matches!(
+                    filter,
+                    SidebarThreadFilter::All | SidebarThreadFilter::Archived
+                );
+                let opts = SearchOptions {
+                    include_archived,
+                    include_messages: true,
+                    limit_per_kind: 25,
+                };
+                for entry in &self.projects {
+                    if scope == SidebarScope::SelectedProject
+                        && selected.as_ref() != Some(&entry.root)
+                    {
+                        continue;
+                    }
+                    let Mode::Project(ws) = &entry.mode else {
+                        continue;
+                    };
+                    let Ok(res) = ws.store.search_project(&query, &opts) else {
+                        continue;
+                    };
+                    let project_name = entry.name();
+                    for hit in res.threads {
+                        let attn = entry
+                            .sidebar_threads
+                            .iter()
+                            .find(|t| t.id == hit.id)
+                            .map_or(0, |t| t.attention_count);
+                        if !matches_sidebar_filter(
+                            filter,
+                            hit.status,
+                            hit.archived,
+                            hit.has_guide,
+                            attn,
+                        ) {
+                            continue;
+                        }
+                        rows.push(SidebarRecentsRow {
+                            project_root: entry.root.clone(),
+                            project_name: project_name.clone(),
+                            id: hit.id,
+                            title: hit.title,
+                            profile_name: hit.profile_name,
+                            status: hit.status,
+                            archived: hit.archived,
+                            has_guide: hit.has_guide,
+                            updated_at: hit.updated_at,
+                            attention_count: attn,
+                            snippet: hit.snippet,
+                        });
+                    }
+                }
+                rows.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+                self.sidebar_search_cache = Some(SidebarSearchCache {
+                    query,
+                    scope,
+                    filter,
+                    selected,
+                    revision: self.search_revision,
+                    rows,
+                });
+            }
+            let rows = self
+                .sidebar_search_cache
+                .as_ref()
+                .map(|c| c.rows.clone())
+                .unwrap_or_default();
+            let count = rows.len();
+            return (rows, count, count);
+        }
+
+        let mut rows = Vec::new();
+        let mut total_available = 0usize;
+        let mut total_loaded = 0usize;
+        for entry in &self.projects {
+            if scope == SidebarScope::SelectedProject && selected.as_ref() != Some(&entry.root) {
+                continue;
+            }
+            if !matches!(entry.mode, Mode::Project(_)) {
+                continue;
+            }
+            let project_name = entry.name();
+            let (source, entry_total) = if filter == SidebarThreadFilter::Archived {
+                (
+                    &entry.sidebar_archived_threads,
+                    entry.sidebar_total_archived_threads,
+                )
+            } else {
+                (&entry.sidebar_threads, entry.sidebar_total_threads)
+            };
+            total_available += entry_total;
+            total_loaded += source.len();
+            for th in source {
+                if !matches_sidebar_filter(
+                    filter,
+                    th.status,
+                    th.archived,
+                    th.has_guide,
+                    th.attention_count,
+                ) {
+                    continue;
+                }
+                rows.push(SidebarRecentsRow {
+                    project_root: entry.root.clone(),
+                    project_name: project_name.clone(),
+                    id: th.id.clone(),
+                    title: th.title.clone(),
+                    profile_name: th.profile_name.clone(),
+                    status: th.status,
+                    archived: th.archived,
+                    has_guide: th.has_guide,
+                    updated_at: th.updated_at.clone(),
+                    attention_count: th.attention_count,
+                    snippet: None,
+                });
+            }
+        }
+        rows.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        (rows, total_available, total_loaded)
     }
 
     pub(crate) fn set_inspector_open(&mut self, open: bool) {
@@ -2311,8 +2681,7 @@ impl SaioApp {
         if !self.palette.open {
             return;
         }
-        let items =
-            command_palette::filter_items(command_palette::build_items(self), &self.palette.query);
+        let items = command_palette::resolve_items(self);
         if let Some(item) = items.get(self.palette.selected.min(items.len().saturating_sub(1))) {
             let action = item.action.clone();
             self.execute_palette_action(action, window, cx);
@@ -2347,6 +2716,18 @@ impl SaioApp {
                         self.projects[idx].screens.threads.open_new();
                     }
                 }
+            }
+            PaletteAction::OpenThread(root, thread_id) => {
+                self.open_thread(root, thread_id, cx);
+                return;
+            }
+            PaletteAction::OpenTask(root, task_id) => {
+                self.open_task(root, task_id, cx);
+                return;
+            }
+            PaletteAction::OpenRun(root, run_id) => {
+                self.open_run(root, run_id, cx);
+                return;
             }
             PaletteAction::SelectProject(root) => {
                 self.global_view = GlobalView::Project;
@@ -2392,6 +2773,10 @@ impl SaioApp {
             }
             PaletteAction::ToggleSidebar => {
                 self.set_sidebar_open(!self.sidebar_open);
+            }
+            PaletteAction::ToggleSidebarSearch => {
+                self.open_sidebar_search(window, cx);
+                return;
             }
             PaletteAction::ToggleInspector => {
                 self.set_inspector_open(!self.inspector_open);
@@ -2577,7 +2962,18 @@ impl SaioApp {
             .into_any_element()
     }
 
-    fn render_sidebar_expanded(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_sidebar_expanded(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let search_input = if self.sidebar_search_open {
+            Some(self.ensure_sidebar_search_input(window, cx))
+        } else {
+            None
+        };
+        let (recents_rows, recents_total, recents_loaded) = self.collect_sidebar_recents();
+
         let s = theme::surfaces(cx);
         let locale = self.locale;
         let selected_root = self.selected.clone();
@@ -2585,6 +2981,14 @@ impl SaioApp {
         let in_global = self.global_view != GlobalView::Project;
         let app_handle = cx.entity().clone();
         let (fleet_running, fleet_attention) = self.fleet_summary();
+        let scope = self.sidebar_scope;
+        let filter = self.sidebar_filter;
+        let has_active_filter = self.sidebar_has_active_filter();
+        let search_open = self.sidebar_search_open;
+        let search_query = self.sidebar_search_query.trim().to_owned();
+        let searching = !search_query.is_empty();
+        let recents_collapsed = self.recents_collapsed && !searching;
+        let recents_expanded = self.recents_expanded || searching;
 
         let active_open_root = self
             .current()
@@ -2603,11 +3007,181 @@ impl SaioApp {
                     && e.screens.threads.shown_thread_id().is_none()
             });
 
-        // 1. Top global navigation: New thread + Inbox.
+        // 0. Codex/Claude-style top header: wordmark on left, Filter + Search buttons on right.
+        let filter_handle = app_handle.clone();
+        let filter_btn = div()
+            .relative()
+            .child(
+                Button::new("sidebar-filter-btn")
+                    .debug_selector(|| "sidebar-filter-btn".into())
+                    .ghost()
+                    .xsmall()
+                    .icon(theme::icon::POLICY)
+                    .tooltip(locale.text("nav.sidebar.filter").to_owned())
+                    .when(has_active_filter, |b| b.bg(s.active_row).text_color(s.text))
+                    .dropdown_menu(move |mut menu, _, _| {
+                        menu = menu.label(locale.text("nav.sidebar.scope").to_owned());
+                        for (sc, key) in [
+                            (SidebarScope::SelectedProject, "nav.sidebar.scope.selected"),
+                            (SidebarScope::AllProjects, "nav.sidebar.scope.all"),
+                        ] {
+                            let h = filter_handle.clone();
+                            menu = menu.item(
+                                PopupMenuItem::new(locale.text(key).to_owned())
+                                    .checked(scope == sc)
+                                    .on_click(move |_, _, cx| {
+                                        h.update(cx, |app, cx| {
+                                            app.sidebar_scope = sc;
+                                            app.sidebar_search_cache = None;
+                                            cx.notify();
+                                        });
+                                    }),
+                            );
+                        }
+                        menu = menu.separator();
+                        menu = menu.label(locale.text("nav.sidebar.status").to_owned());
+                        for flt in SidebarThreadFilter::ALL {
+                            let h = filter_handle.clone();
+                            menu = menu.item(
+                                PopupMenuItem::new(locale.text(flt.key()).to_owned())
+                                    .checked(filter == flt)
+                                    .on_click(move |_, _, cx| {
+                                        h.update(cx, |app, cx| {
+                                            app.sidebar_filter = flt;
+                                            app.sidebar_search_cache = None;
+                                            if flt != SidebarThreadFilter::All {
+                                                app.set_recents_collapsed(false);
+                                            }
+                                            cx.notify();
+                                        });
+                                    }),
+                            );
+                        }
+                        if has_active_filter {
+                            let h = filter_handle.clone();
+                            menu = menu.separator().item(
+                                PopupMenuItem::new(
+                                    locale.text("nav.sidebar.filter.reset").to_owned(),
+                                )
+                                .on_click(move |_, _, cx| {
+                                    h.update(cx, |app, cx| {
+                                        app.sidebar_scope = SidebarScope::SelectedProject;
+                                        app.sidebar_filter = SidebarThreadFilter::All;
+                                        app.sidebar_search_cache = None;
+                                        cx.notify();
+                                    });
+                                }),
+                            );
+                        }
+                        menu
+                    }),
+            )
+            .when(has_active_filter, |wrap| {
+                wrap.child(
+                    div()
+                        .absolute()
+                        .top(px(3.0))
+                        .right(px(3.0))
+                        .size(px(6.0))
+                        .rounded_full()
+                        .bg(s.accent),
+                )
+            });
+
+        let header = h_flex()
+            .w_full()
+            .px(px(14.0))
+            .pt(px(10.0))
+            .pb(px(4.0))
+            .items_center()
+            .justify_between()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(s.text)
+                    .child("SAIO"),
+            )
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap(px(2.0))
+                    .child(filter_btn)
+                    .child(
+                        Button::new("sidebar-search-btn")
+                            .debug_selector(|| "sidebar-search-btn".into())
+                            .ghost()
+                            .xsmall()
+                            .icon(theme::icon::SEARCH)
+                            .tooltip(locale.text("nav.sidebar.search").to_owned())
+                            .when(search_open || searching, |b| {
+                                b.bg(s.active_row).text_color(s.text)
+                            })
+                            .on_click(cx.listener(|app, _, window, cx| {
+                                if app.sidebar_search_open {
+                                    app.close_sidebar_search(window, cx);
+                                } else {
+                                    app.open_sidebar_search(window, cx);
+                                }
+                            })),
+                    ),
+            );
+
+        // Optional inline search input right below the sidebar header.
+        let search_bar = search_input.map(|input| {
+            h_flex()
+                .id("sidebar-search-bar")
+                .w_full()
+                .px(px(10.0))
+                .pb(px(6.0))
+                .child(
+                    h_flex()
+                        .w_full()
+                        .h(px(30.0))
+                        .px(px(8.0))
+                        .gap(px(6.0))
+                        .items_center()
+                        .rounded(px(theme::WIDGET_RADIUS))
+                        .bg(s.surface)
+                        .border_1()
+                        .border_color(s.border_strong)
+                        .child(Icon::new(theme::icon::SEARCH).xsmall().text_color(s.muted))
+                        .child(
+                            div().flex_1().min_w_0().child(
+                                Input::new(&input)
+                                    .xsmall()
+                                    .appearance(false)
+                                    .bordered(false),
+                            ),
+                        )
+                        .when(!search_query.is_empty(), |row| {
+                            row.child(
+                                Button::new("sidebar-search-clear")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(theme::icon::CLOSE)
+                                    .on_click(cx.listener(|app, _, window, cx| {
+                                        app.sidebar_search_query.clear();
+                                        app.sidebar_search_cache = None;
+                                        if let Some((inp, _)) = &app.sidebar_search_input {
+                                            inp.update(cx, |st, cx| {
+                                                st.set_value("", window, cx);
+                                                st.focus(window, cx);
+                                            });
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                        }),
+                )
+        });
+
+        // 1. Top global navigation: New conversation + Add project + Inbox.
         let top_nav = v_flex()
             .w_full()
             .px(px(8.0))
-            .pt(px(10.0))
+            .pt(px(4.0))
             .pb(px(8.0))
             .gap(px(2.0))
             .child({
@@ -2675,6 +3249,35 @@ impl SaioApp {
             })
             .child(
                 h_flex()
+                    .id("sidebar-add-project")
+                    .w_full()
+                    .h(px(32.0))
+                    .px(px(10.0))
+                    .rounded(px(theme::WIDGET_RADIUS))
+                    .items_center()
+                    .gap(px(8.0))
+                    .cursor_pointer()
+                    .hover(|st| st.bg(s.hover))
+                    .on_click(cx.listener(|app, _, window, cx| {
+                        app.prompt_add_project(window, cx);
+                    }))
+                    .child(
+                        Icon::new(theme::icon::FOLDER_OPEN)
+                            .xsmall()
+                            .text_color(s.secondary),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_sm()
+                            .text_color(s.secondary)
+                            .truncate()
+                            .child(locale.text("nav.add_project").to_owned()),
+                    ),
+            )
+            .child(
+                h_flex()
                     .id("sidebar-inbox")
                     .w_full()
                     .h(px(32.0))
@@ -2731,37 +3334,23 @@ impl SaioApp {
                     }),
             );
 
-        // 2. Scrollable Workspaces section: each project expands to show Tasks + recent Runs.
-        let mut list = v_flex().w_full().gap(px(8.0));
+        // 2. Scrollable Codex/Claude middle area: flat Projects pill list + collapsible Recents.
+        let query_lower = search_query.to_lowercase();
+        let mut projects_list = v_flex().w_full().gap(px(2.0));
         for (idx, entry) in self.projects.iter().enumerate() {
             let root = entry.root.clone();
+            let name = entry.name();
+            if searching && !name.to_lowercase().contains(&query_lower) {
+                continue;
+            }
             let is_selected = !in_global && selected_root.as_ref() == Some(&root);
             let is_project = matches!(entry.mode, Mode::Project(_));
             let is_opening = matches!(entry.mode, Mode::Opening(_));
             let is_closing = matches!(entry.mode, Mode::Closing(_));
-            let name = entry.name();
             let status = entry.status(locale).map(str::to_owned);
-            let expanded = entry.expanded;
             let live = entry.live;
             let attention = entry.attention_count;
-            let tab = entry.tab;
-            let shown_thread = entry.screens.threads.shown_thread_id().map(str::to_owned);
-            let total_threads = entry.sidebar_total_threads;
-            let threads_expanded = entry.sidebar_threads_expanded;
-            let visible_threads_count = if threads_expanded {
-                entry.sidebar_threads.len()
-            } else {
-                entry.sidebar_threads.len().min(SIDEBAR_RUNS_PREVIEW)
-            };
-            let visible_threads: Vec<SidebarThread> = entry
-                .sidebar_threads
-                .iter()
-                .take(visible_threads_count)
-                .cloned()
-                .collect();
-            let loaded_threads = entry.sidebar_threads.len();
 
-            let root_toggle = root.clone();
             let root_select = root.clone();
             let root_new = root.clone();
             let root_close = root.clone();
@@ -2780,123 +3369,88 @@ impl SaioApp {
                     locale.text("nav.project_settings"),
                 ),
             ];
+            let new_thread_label = locale.text("nav.new_thread").to_owned();
+            let close_project_label = locale.text("nav.close_project").to_owned();
 
             let mut block = v_flex().w_full().gap(px(2.0)).child(
                 h_flex()
                     .id(("project-row", idx))
                     .w_full()
                     .h(px(30.0))
-                    .px(px(6.0))
+                    .px(px(10.0))
                     .rounded(px(theme::WIDGET_RADIUS))
                     .items_center()
                     .justify_between()
-                    .gap(px(4.0))
-                    .hover(|st| st.bg(s.hover))
+                    .gap(px(6.0))
+                    .bg(if is_selected {
+                        s.active_row
+                    } else {
+                        hsla(0.0, 0.0, 0.0, 0.0)
+                    })
+                    .hover(|st| st.bg(if is_selected { s.active_row } else { s.hover }))
                     .child(
                         h_flex()
+                            .id(("project-select", idx))
                             .flex_1()
                             .min_w_0()
+                            .h_full()
                             .items_center()
-                            .gap(px(4.0))
-                            .when(is_project, |row| {
-                                let chevron = if expanded {
-                                    theme::icon::CHEVRON_DOWN
+                            .gap(px(8.0))
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                if !is_closing {
+                                    app.global_view = GlobalView::Project;
+                                    app.select(root_select.clone());
+                                    cx.notify();
+                                }
+                            }))
+                            .child(if is_opening {
+                                Spinner::new().xsmall().into_any_element()
+                            } else {
+                                Icon::new(if is_selected && is_project {
+                                    theme::icon::FOLDER_OPEN
                                 } else {
-                                    theme::icon::CHEVRON_RIGHT
-                                };
-                                row.child(
-                                    div()
-                                        .id(("project-expand", idx))
-                                        .size(px(20.0))
-                                        .rounded(px(4.0))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .cursor_pointer()
-                                        .hover(|st| st.bg(s.elevated))
-                                        .on_click(cx.listener(move |app, _, _, cx| {
-                                            if let Some(i) = app.entry_index(&root_toggle) {
-                                                app.projects[i].expanded =
-                                                    !app.projects[i].expanded;
-                                                cx.notify();
-                                            }
-                                        }))
-                                        .child(Icon::new(chevron).xsmall().text_color(s.muted)),
-                                )
+                                    theme::icon::FOLDER
+                                })
+                                .xsmall()
+                                .text_color(if is_selected { s.text } else { s.muted })
+                                .into_any_element()
                             })
                             .child(
-                                h_flex()
-                                    .id(("project-select", idx))
+                                div()
                                     .flex_1()
                                     .min_w_0()
-                                    .items_center()
-                                    .gap(px(6.0))
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(move |app, _, _, cx| {
-                                        if !is_closing {
-                                            app.global_view = GlobalView::Project;
-                                            app.select(root_select.clone());
-                                            cx.notify();
-                                        }
-                                    }))
-                                    .child(if is_opening {
-                                        Spinner::new().xsmall().into_any_element()
+                                    .text_sm()
+                                    .font_weight(if is_selected {
+                                        FontWeight::MEDIUM
                                     } else {
-                                        Icon::new(if expanded && is_project {
-                                            theme::icon::FOLDER_OPEN
-                                        } else {
-                                            theme::icon::FOLDER
-                                        })
-                                        .xsmall()
-                                        .text_color(if is_selected { s.text } else { s.muted })
-                                        .into_any_element()
+                                        FontWeight::NORMAL
                                     })
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .text_sm()
-                                            .font_weight(if is_selected {
-                                                FontWeight::MEDIUM
-                                            } else {
-                                                FontWeight::NORMAL
-                                            })
-                                            .text_color(if is_closing {
-                                                s.muted
-                                            } else if is_selected {
-                                                s.text
-                                            } else {
-                                                s.secondary
-                                            })
-                                            .truncate()
-                                            .child(name),
-                                    )
-                                    .when(!expanded && attention > 0, |row| {
-                                        row.child(theme::status_dot(Tone::Warning, cx))
+                                    .text_color(if is_closing {
+                                        s.muted
+                                    } else if is_selected {
+                                        s.text
+                                    } else {
+                                        s.secondary
                                     })
-                                    .when(!expanded && attention == 0 && live, |row| {
-                                        row.child(theme::status_dot(Tone::Success, cx))
-                                    }),
+                                    .truncate()
+                                    .child(name),
                             ),
                     )
                     .child(
                         h_flex()
                             .items_center()
-                            .gap(px(2.0))
+                            .gap(px(4.0))
                             .flex_shrink_0()
-                            .when(is_project, |row| {
-                                row.child(
-                                    Button::new(("project-new-thread", idx))
-                                        .ghost()
-                                        .xsmall()
-                                        .icon(theme::icon::PLUS)
-                                        .tooltip(locale.text("nav.new_thread").to_owned())
-                                        .on_click(cx.listener(move |app, _, _, cx| {
-                                            app.open_new_thread(root_new.clone(), cx);
-                                        })),
-                                )
+                            .when(attention > 0, |row| {
+                                row.child(theme::status_dot(Tone::Warning, cx))
+                            })
+                            .when(attention == 0 && live, |row| {
+                                row.child(theme::status_dot(Tone::Success, cx))
                             })
                             .when(is_project, |row| {
+                                let r_new = root_new.clone();
+                                let r_close = root_close.clone();
                                 row.child(
                                     Button::new(("project-menu", idx))
                                         .debug_selector(|| format!("project-menu-{idx}"))
@@ -2905,6 +3459,7 @@ impl SaioApp {
                                         .icon(theme::icon::MORE)
                                         .tooltip(locale.text("nav.project_menu").to_owned())
                                         .dropdown_menu(move |mut menu, _, _| {
+                                            // Keep Tasks / Runs / Project settings as items 1-3.
                                             for (tab, icon, label) in &menu_labels {
                                                 let (handle, root, tab) =
                                                     (menu_handle.clone(), root_menu.clone(), *tab);
@@ -2924,26 +3479,55 @@ impl SaioApp {
                                                         }),
                                                 );
                                             }
-                                            menu
+                                            let h_new = menu_handle.clone();
+                                            let rn = r_new.clone();
+                                            let h_close = menu_handle.clone();
+                                            let rc = r_close.clone();
+                                            menu.separator()
+                                                .item(
+                                                    PopupMenuItem::new(new_thread_label.clone())
+                                                        .icon(theme::icon::PLUS)
+                                                        .on_click(move |_, window, cx| {
+                                                            h_new.update(cx, |app, cx| {
+                                                                app.open_new_thread(rn.clone(), cx);
+                                                                let focus = app.focus_handle();
+                                                                window.focus(&focus, cx);
+                                                            });
+                                                        }),
+                                                )
+                                                .item(
+                                                    PopupMenuItem::new(close_project_label.clone())
+                                                        .icon(theme::icon::CLOSE)
+                                                        .on_click(move |_, _, cx| {
+                                                            h_close.update(cx, |app, cx| {
+                                                                app.request_project_close(
+                                                                    rc.clone(),
+                                                                    cx,
+                                                                );
+                                                            });
+                                                        }),
+                                                )
                                         }),
                                 )
                             })
-                            .child(
-                                Button::new(("project-close", idx))
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(theme::icon::CLOSE)
-                                    .tooltip(locale.text("nav.close_project").to_owned())
-                                    .disabled(is_closing)
-                                    .on_click(cx.listener(move |app, _, _, cx| {
-                                        app.request_project_close(root_close.clone(), cx);
-                                    })),
-                            ),
+                            .when(!is_project, |row| {
+                                row.child(
+                                    Button::new(("project-close", idx))
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(theme::icon::CLOSE)
+                                        .tooltip(locale.text("nav.close_project").to_owned())
+                                        .disabled(is_closing)
+                                        .on_click(cx.listener(move |app, _, _, cx| {
+                                            app.request_project_close(root_close.clone(), cx);
+                                        })),
+                                )
+                            }),
                     ),
             );
 
             if let Some(status) = status
-                && (!is_project || !expanded)
+                && !is_project
             {
                 block = block.child(
                     div()
@@ -2955,40 +3539,141 @@ impl SaioApp {
                 );
             }
 
-            if expanded && is_project {
-                let mut tree = v_flex()
-                    .w_full()
-                    .ml(px(14.0))
-                    .pl(px(10.0))
-                    .border_l_1()
-                    .border_color(s.border)
-                    .gap(px(2.0));
+            projects_list = projects_list.child(block);
+        }
 
-                // Recent threads for this workspace.
-                for (t_idx, th) in visible_threads.into_iter().enumerate() {
-                    let th_active = is_selected
-                        && tab == Tab::Threads
-                        && shown_thread.as_deref() == Some(th.id.as_str());
-                    let tone = ui::threads::thread_tone(th.status);
-                    let indicator: AnyElement = if th.status == ThreadStatus::Running {
+        // Recents section header (matching `Recents >   •` in the reference screenshot).
+        let recents_has_attention = recents_rows
+            .iter()
+            .any(|r| r.attention_count > 0 || r.status == ThreadStatus::AwaitingApproval);
+        let recents_has_running = recents_rows
+            .iter()
+            .any(|r| r.status == ThreadStatus::Running);
+        let recents_chevron = if recents_collapsed {
+            theme::icon::CHEVRON_RIGHT
+        } else {
+            theme::icon::CHEVRON_DOWN
+        };
+        let active_filter_chip: Option<String> = if filter != SidebarThreadFilter::All {
+            Some(locale.text(filter.key()).to_owned())
+        } else if scope == SidebarScope::AllProjects {
+            Some(locale.text("nav.sidebar.scope.all").to_owned())
+        } else {
+            None
+        };
+
+        let recents_header = h_flex()
+            .id("sidebar-recents-toggle")
+            .debug_selector(|| "sidebar-recents-toggle".into())
+            .w_full()
+            .px(px(10.0))
+            .pt(px(14.0))
+            .pb(px(6.0))
+            .items_center()
+            .justify_between()
+            .gap(px(6.0))
+            .cursor_pointer()
+            .on_click(cx.listener(|app, _, _, cx| {
+                app.set_recents_collapsed(!app.recents_collapsed);
+                cx.notify();
+            }))
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .min_w_0()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(s.muted)
+                            .child(locale.text("nav.recents").to_owned()),
+                    )
+                    .child(Icon::new(recents_chevron).xsmall().text_color(s.muted))
+                    .when_some(active_filter_chip, |row, label| {
+                        row.child(theme::chip(label, cx))
+                    }),
+            )
+            .child(
+                h_flex()
+                    .items_center()
+                    .flex_shrink_0()
+                    .when(recents_has_attention, |row| {
+                        row.child(theme::status_dot(Tone::Warning, cx))
+                    })
+                    .when(!recents_has_attention && recents_has_running, |row| {
+                        row.child(theme::status_dot(Tone::Info, cx))
+                    }),
+            );
+
+        let mut recents_body = v_flex().w_full().gap(px(2.0));
+        if !recents_collapsed {
+            let visible_count = if recents_expanded {
+                recents_rows.len()
+            } else {
+                recents_rows.len().min(SIDEBAR_RUNS_PREVIEW)
+            };
+            let show_project_tag = scope == SidebarScope::AllProjects || searching;
+
+            if recents_rows.is_empty() {
+                let empty_key = if searching || has_active_filter {
+                    "nav.sidebar.no_matches"
+                } else {
+                    "nav.sidebar.empty_recents"
+                };
+                recents_body = recents_body.child(
+                    div()
+                        .px(px(10.0))
+                        .py(px(6.0))
+                        .text_xs()
+                        .text_color(s.muted)
+                        .child(locale.text(empty_key).to_owned()),
+                );
+            } else {
+                for (r_idx, row) in recents_rows.iter().take(visible_count).enumerate() {
+                    let th_active = !in_global
+                        && selected_root.as_ref() == Some(&row.project_root)
+                        && self.entry(&row.project_root).is_some_and(|e| {
+                            e.tab == Tab::Threads
+                                && e.screens.threads.shown_thread_id() == Some(row.id.as_str())
+                        });
+                    let tone = ui::threads::thread_tone(row.status);
+                    let indicator: AnyElement = if row.status == ThreadStatus::Running {
                         Spinner::new().xsmall().into_any_element()
                     } else {
                         theme::status_dot(tone, cx).into_any_element()
                     };
-                    let title = if th.title.is_empty() {
+                    let title = if row.title.is_empty() {
                         locale.text("threads.untitled").to_owned()
                     } else {
-                        th.title
+                        row.title.clone()
                     };
-                    let r_open = root.clone();
-                    let tid = th.id.clone();
+                    let r_open = row.project_root.clone();
+                    let tid = row.id.clone();
+                    let secondary = match (&row.snippet, show_project_tag, row.archived) {
+                        (Some(snippet), true, _) => {
+                            Some(format!("{} · {snippet}", row.project_name))
+                        }
+                        (Some(snippet), false, _) => Some(snippet.clone()),
+                        (None, true, true) => Some(format!(
+                            "{} · {}",
+                            row.project_name,
+                            locale.text("threads.status.archived")
+                        )),
+                        (None, true, false) => Some(row.project_name.clone()),
+                        (None, false, true) => {
+                            Some(locale.text("threads.status.archived").to_owned())
+                        }
+                        (None, false, false) => None,
+                    };
 
-                    tree = tree.child(
+                    recents_body = recents_body.child(
                         h_flex()
-                            .id(SharedString::from(format!("sidebar-thread-{idx}-{t_idx}")))
+                            .id(("sidebar-recent-thread", r_idx))
                             .w_full()
-                            .h(px(28.0))
-                            .px(px(8.0))
+                            .min_h(px(28.0))
+                            .px(px(10.0))
+                            .py(px(4.0))
                             .rounded(px(6.0))
                             .items_center()
                             .justify_between()
@@ -3007,51 +3692,66 @@ impl SaioApp {
                                 h_flex()
                                     .flex_1()
                                     .min_w_0()
-                                    .items_center()
+                                    .items_start()
                                     .gap(px(8.0))
-                                    .child(indicator)
+                                    .child(div().pt(px(4.0)).child(indicator))
                                     .child(
-                                        div()
+                                        v_flex()
                                             .flex_1()
                                             .min_w_0()
-                                            .text_xs()
-                                            .font_weight(if th_active {
-                                                FontWeight::MEDIUM
-                                            } else {
-                                                FontWeight::NORMAL
-                                            })
-                                            .text_color(if th_active {
-                                                s.text
-                                            } else {
-                                                s.secondary
-                                            })
-                                            .truncate()
-                                            .child(title),
+                                            .gap(px(1.0))
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .font_weight(if th_active {
+                                                        FontWeight::MEDIUM
+                                                    } else {
+                                                        FontWeight::NORMAL
+                                                    })
+                                                    .text_color(if th_active {
+                                                        s.text
+                                                    } else {
+                                                        s.secondary
+                                                    })
+                                                    .truncate()
+                                                    .child(title),
+                                            )
+                                            .when_some(secondary, |col, sub| {
+                                                col.child(
+                                                    div()
+                                                        .text_size(px(11.0))
+                                                        .text_color(s.muted)
+                                                        .truncate()
+                                                        .child(sub),
+                                                )
+                                            }),
                                     ),
                             )
-                            .when(th.attention_count > 0, |row| {
-                                row.child(theme::tone_chip(
+                            .when(row.attention_count > 0, |r| {
+                                r.child(theme::tone_chip(
                                     Tone::Warning,
-                                    th.attention_count.to_string(),
+                                    row.attention_count.to_string(),
                                     cx,
                                 ))
                             }),
                     );
                 }
 
-                if total_threads > SIDEBAR_RUNS_PREVIEW {
-                    let r_more = root.clone();
-                    let toggle_label = if threads_expanded {
+                if !searching && recents_rows.len() > SIDEBAR_RUNS_PREVIEW {
+                    let toggle_label = if recents_expanded {
                         locale.text("nav.show_less").to_owned()
                     } else {
-                        locale.format("nav.see_all", &[("count", &total_threads.to_string())])
+                        locale.format(
+                            "nav.see_all",
+                            &[("count", &recents_total.max(recents_rows.len()).to_string())],
+                        )
                     };
-                    tree = tree.child(
+                    recents_body = recents_body.child(
                         div()
-                            .id(("sidebar-threads-toggle", idx))
+                            .id("sidebar-recents-more")
                             .w_full()
                             .h(px(26.0))
-                            .px(px(8.0))
+                            .px(px(10.0))
                             .rounded(px(6.0))
                             .flex()
                             .items_center()
@@ -3059,25 +3759,21 @@ impl SaioApp {
                             .hover(|st| st.bg(s.hover))
                             .text_xs()
                             .text_color(s.muted)
-                            .on_click(cx.listener(move |app, _, _, cx| {
-                                if let Some(i) = app.entry_index(&r_more) {
-                                    app.projects[i].sidebar_threads_expanded =
-                                        !app.projects[i].sidebar_threads_expanded;
-                                    cx.notify();
-                                }
+                            .on_click(cx.listener(|app, _, _, cx| {
+                                app.recents_expanded = !app.recents_expanded;
+                                cx.notify();
                             }))
                             .child(toggle_label),
                     );
                 }
 
-                if threads_expanded && total_threads > loaded_threads {
-                    let r_older = root.clone();
-                    tree = tree.child(
+                if !searching && recents_expanded && recents_total > recents_loaded {
+                    recents_body = recents_body.child(
                         div()
-                            .id(("sidebar-threads-older", idx))
+                            .id("sidebar-recents-older")
                             .w_full()
                             .h(px(26.0))
-                            .px(px(8.0))
+                            .px(px(10.0))
                             .rounded(px(6.0))
                             .flex()
                             .items_center()
@@ -3085,24 +3781,29 @@ impl SaioApp {
                             .hover(|st| st.bg(s.hover))
                             .text_xs()
                             .text_color(s.muted)
-                            .on_click(cx.listener(move |app, _, _, cx| {
-                                if let Some(i) = app.entry_index(&r_older) {
-                                    app.projects[i].sidebar_threads_limit += SIDEBAR_RUNS_PAGE;
-                                    app.projects[i].refresh_summary(app.locale);
-                                    cx.notify();
+                            .on_click(cx.listener(|app, _, _, cx| {
+                                let loc = app.locale;
+                                let sel = app.selected.clone();
+                                let sc = app.sidebar_scope;
+                                for entry in &mut app.projects {
+                                    if sc == SidebarScope::SelectedProject
+                                        && sel.as_ref() != Some(&entry.root)
+                                    {
+                                        continue;
+                                    }
+                                    entry.sidebar_threads_limit += SIDEBAR_RUNS_PAGE;
+                                    entry.refresh_summary(loc);
                                 }
+                                app.bump_search_revision();
+                                cx.notify();
                             }))
                             .child(locale.text("nav.show_older_threads").to_owned()),
                     );
                 }
-
-                block = block.child(tree);
             }
-
-            list = list.child(block);
         }
 
-        // 3. Pinned bottom footer: App Settings + Add Project.
+        // 3. Pinned bottom footer: App Settings.
         let settings_active = self.global_view == GlobalView::Settings;
 
         let footer = v_flex()
@@ -3155,51 +3856,26 @@ impl SaioApp {
                             .truncate()
                             .child(locale.text("nav.settings").to_owned()),
                     ),
-            )
-            .child(
-                h_flex()
-                    .id("sidebar-add-project")
-                    .w_full()
-                    .h(px(32.0))
-                    .px(px(10.0))
-                    .rounded(px(theme::WIDGET_RADIUS))
-                    .items_center()
-                    .gap(px(8.0))
-                    .cursor_pointer()
-                    .hover(|st| st.bg(s.hover))
-                    .on_click(cx.listener(|app, _, window, cx| {
-                        app.prompt_add_project(window, cx);
-                    }))
-                    .child(Icon::new(theme::icon::PLUS).xsmall().text_color(s.muted))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_sm()
-                            .text_color(s.secondary)
-                            .truncate()
-                            .child(locale.text("nav.add_project").to_owned()),
-                    ),
             );
+
+        let projects_header = div()
+            .w_full()
+            .px(px(10.0))
+            .pt(px(8.0))
+            .pb(px(4.0))
+            .text_xs()
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(s.muted)
+            .child(locale.text("nav.projects").to_owned());
 
         v_flex()
             .size_full()
             .bg(s.sidebar)
             .border_r_1()
             .border_color(s.border)
+            .child(header)
+            .when_some(search_bar, |col, bar| col.child(bar))
             .child(top_nav)
-            .child(theme::divider(cx))
-            .child(
-                div()
-                    .w_full()
-                    .px(px(16.0))
-                    .pt(px(12.0))
-                    .pb(px(6.0))
-                    .text_size(px(11.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(s.muted)
-                    .child(locale.text("nav.workspaces").to_owned()),
-            )
             .child(
                 div()
                     .flex_1()
@@ -3207,7 +3883,14 @@ impl SaioApp {
                     .overflow_y_scrollbar()
                     .px(px(8.0))
                     .pb(px(12.0))
-                    .child(list),
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .child(projects_header)
+                            .child(projects_list)
+                            .child(recents_header)
+                            .child(recents_body),
+                    ),
             )
             .child(footer)
             .into_any_element()
@@ -3315,6 +3998,15 @@ impl SaioApp {
             .items_center()
             .gap(px(4.0))
             .child(inbox_btn)
+            .child(
+                Button::new("rail-search")
+                    .ghost()
+                    .icon(theme::icon::SEARCH)
+                    .tooltip(locale.text("nav.sidebar.search").to_owned())
+                    .on_click(cx.listener(|app, _, window, cx| {
+                        app.open_sidebar_search(window, cx);
+                    })),
+            )
             .child(divider())
             .child(project_trigger.dropdown_menu(move |mut menu, _, _| {
                 if projects_snapshot.is_empty() {
@@ -3566,7 +4258,7 @@ impl SaioApp {
 
     fn render_body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if self.global_view == GlobalView::Inbox {
-            return ui::inbox::render(self, cx);
+            return ui::inbox::render(self, window, cx);
         }
         if self.global_view == GlobalView::Settings {
             return ui::app_settings::render(self, cx);
@@ -3851,7 +4543,7 @@ impl Render for SaioApp {
                 .child(self.render_body(window, cx));
 
             if self.sidebar_open {
-                let sidebar = self.render_sidebar_expanded(cx);
+                let sidebar = self.render_sidebar_expanded(window, cx);
                 let initial_width = self.sidebar_width;
                 let viewport_width: f32 = window.viewport_size().width.into();
                 let app_handle = cx.entity().clone();
@@ -3925,12 +4617,43 @@ impl Render for SaioApp {
                 app.set_inspector_open(!app.inspector_open);
                 cx.notify();
             }))
+            .on_action(cx.listener(|app, _: &ToggleSidebarSearch, window, cx| {
+                if app.close_guard_active() {
+                    return;
+                }
+                if app.sidebar_open && app.sidebar_search_open {
+                    app.close_sidebar_search(window, cx);
+                } else {
+                    app.open_sidebar_search(window, cx);
+                }
+            }))
+            .on_action(cx.listener(|app, _: &FindInThread, window, cx| {
+                if app.close_guard_active() {
+                    return;
+                }
+                if app.global_view == GlobalView::Project
+                    && let Some(root) = app.selected.clone()
+                    && let Some(idx) = app.entry_index(&root)
+                    && app.projects[idx].tab == Tab::Threads
+                    && app.projects[idx]
+                        .screens
+                        .threads
+                        .shown_thread_id()
+                        .is_some()
+                {
+                    ui::threads::toggle_thread_search(app, idx, window, cx);
+                } else {
+                    app.open_sidebar_search(window, cx);
+                }
+            }))
             .on_action(cx.listener(|app, _: &DismissOverlay, window, cx| {
                 if app.palette.open {
                     app.close_palette(window, cx);
                 } else if app.quit == Quit::Asking || app.project_close.is_some() {
                     app.answer(Answer::Stay, cx);
                     window.focus(&app.focus_handle, cx);
+                } else if app.sidebar_search_open {
+                    app.close_sidebar_search(window, cx);
                 } else if app.global_view == GlobalView::Project
                     && let Some(root) = app.selected.clone()
                     && let Some(idx) = app.entry_index(&root)
@@ -3962,6 +4685,24 @@ impl Render for SaioApp {
             .child(div().flex_1().min_h_0().w_full().child(main_area))
             .when_some(palette_overlay, |root, overlay| root.child(overlay))
             .when_some(close_overlay, |root, overlay| root.child(overlay))
+    }
+}
+
+fn matches_sidebar_filter(
+    filter: SidebarThreadFilter,
+    status: ThreadStatus,
+    archived: bool,
+    has_guide: bool,
+    attention_count: usize,
+) -> bool {
+    match filter {
+        SidebarThreadFilter::All => true,
+        SidebarThreadFilter::Active => !archived && status.is_active(),
+        SidebarThreadFilter::Attention => {
+            !archived && (attention_count > 0 || status == ThreadStatus::AwaitingApproval)
+        }
+        SidebarThreadFilter::Guided => !archived && has_guide,
+        SidebarThreadFilter::Archived => archived,
     }
 }
 
@@ -6380,6 +7121,265 @@ mod tests {
                 cx.notify();
             });
             window.draw(cx).clear(cx);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn sidebar_recents_search_filter_palette_inbox_and_thread_search_work_end_to_end(
+        cx: &mut TestAppContext,
+    ) {
+        init_test_app(cx);
+        let fake = Scripted::shared();
+        let seed_a = seeded("alpha-proj", flow_nodes);
+        let seed_b = seeded("beta-proj", flow_nodes);
+        let root_a = seed_a.dir.0.clone();
+        let root_b = seed_b.dir.0.clone();
+        let reg_file = seed_a.dir.0.join("registry.json");
+
+        let agent_a = seed_a.ws.store.agents().unwrap()[0].id.clone();
+        let agent_b = seed_b.ws.store.agents().unwrap()[0].id.clone();
+        let task_a = seed_a
+            .ws
+            .store
+            .create_task(crate::model::TaskInput {
+                title: "Refactor checkout pipeline".into(),
+                description: "Handle coupon validation safely".into(),
+                acceptance_criteria: vec!["Zero regressions".into()],
+                priority: crate::model::Priority::High,
+                labels: vec!["checkout".into()],
+            })
+            .unwrap();
+        let th_a_active = seed_a
+            .ws
+            .store
+            .create_thread(crate::model::ThreadCreate {
+                profile_id: agent_a.clone(),
+                title: Some("Alpha active chat".into()),
+                model_override: None,
+                permission_mode: None,
+                location: crate::model::ExecutionLocation::Local,
+                task_id: Some(task_a.id.clone()),
+            })
+            .unwrap();
+        seed_a
+            .ws
+            .store
+            .save_thread_item(&crate::model::ThreadItem {
+                id: "ti-alpha-1".into(),
+                thread_id: th_a_active.id.clone(),
+                turn: 1,
+                seq: 1,
+                created_at: seed_a.ws.store.now().unwrap(),
+                kind: ThreadItemKind::AgentMessage {
+                    text: "Verified nebula_marker in payment service".into(),
+                    streaming: false,
+                },
+            })
+            .unwrap();
+        let th_a_archived = seed_a
+            .ws
+            .store
+            .create_thread(crate::model::ThreadCreate {
+                profile_id: agent_a,
+                title: Some("Alpha old archive".into()),
+                model_override: None,
+                permission_mode: None,
+                location: crate::model::ExecutionLocation::Local,
+                task_id: None,
+            })
+            .unwrap();
+        seed_a.ws.store.archive_thread(&th_a_archived.id).unwrap();
+
+        let th_b = seed_b
+            .ws
+            .store
+            .create_thread(crate::model::ThreadCreate {
+                profile_id: agent_b,
+                title: Some("Beta cross-project chat".into()),
+                model_override: None,
+                permission_mode: None,
+                location: crate::model::ExecutionLocation::Local,
+                task_id: None,
+            })
+            .unwrap();
+
+        let f = factory(&fake);
+        let (window, visual_cx) = cx.add_window_view(|window, cx| {
+            let app = cx.new(|cx| {
+                let mut app = SaioApp::new_for_test(
+                    root_a.clone(),
+                    Some(seed_a.ws),
+                    Locale::English,
+                    Registry::default().saving_to(reg_file.clone()),
+                    f,
+                    seed_a.dir.app_db(),
+                    cx,
+                );
+                app.projects.push(ProjectEntry::new(root_b.clone()));
+                app.open(1, seed_b.ws);
+                app.select(root_a.clone());
+                app
+            });
+            let focus = app.read(cx).focus_handle();
+            window.focus(&focus, cx);
+            gpui_kit::component::Root::new(app, window, cx)
+        });
+        let app = window.read_with(visual_cx, |root, _| {
+            root.view().clone().downcast::<SaioApp>().unwrap()
+        });
+        let draw = |vcx: &mut VisualTestContext| {
+            vcx.run_until_parked();
+            vcx.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        let click = |vcx: &mut VisualTestContext, name: &'static str| {
+            let at = vcx
+                .debug_bounds(name)
+                .unwrap_or_else(|| panic!("{name} is rendered"))
+                .center();
+            vcx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+            vcx.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+            draw(vcx);
+        };
+        draw(visual_cx);
+
+        // 1. Sidebar Recents defaults to SelectedProject and excludes archived.
+        visual_cx.update(|_, cx| {
+            app.update(cx, |app, _| {
+                let (rows, _, _) = app.collect_sidebar_recents();
+                assert_eq!(rows.len(), 1);
+                assert_eq!(rows[0].id, th_a_active.id);
+
+                // Switching scope to AllProjects surfaces both projects' live conversations.
+                app.sidebar_scope = SidebarScope::AllProjects;
+                let (all_rows, _, _) = app.collect_sidebar_recents();
+                assert_eq!(all_rows.len(), 2);
+
+                // Filtering by Archived shows the archived thread.
+                app.sidebar_scope = SidebarScope::SelectedProject;
+                app.sidebar_filter = SidebarThreadFilter::Archived;
+                let (arch_rows, _, _) = app.collect_sidebar_recents();
+                assert_eq!(arch_rows.len(), 1);
+                assert_eq!(arch_rows[0].id, th_a_archived.id);
+
+                // Inline sidebar search finds message body content with a snippet.
+                app.sidebar_filter = SidebarThreadFilter::All;
+                app.sidebar_search_query = "nebula_marker".into();
+                app.sidebar_search_cache = None;
+                let (hits, _, _) = app.collect_sidebar_recents();
+                assert_eq!(hits.len(), 1);
+                assert_eq!(hits[0].id, th_a_active.id);
+                assert!(
+                    hits[0]
+                        .snippet
+                        .as_deref()
+                        .unwrap()
+                        .contains("nebula_marker")
+                );
+                app.sidebar_search_query.clear();
+                app.sidebar_search_cache = None;
+            });
+        });
+
+        // 2. Collapsing Recents persists to Registry.
+        assert!(visual_cx.debug_bounds("sidebar-recents-toggle").is_some());
+        click(visual_cx, "sidebar-recents-toggle");
+        draw(visual_cx);
+        app.read_with(visual_cx, |app, _| {
+            assert!(app.recents_collapsed);
+        });
+        assert!(Registry::load_from(&reg_file).recents_collapsed);
+
+        // 3. Global Command Palette finds conversations (including archived + cross-project) and tasks.
+        visual_cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                app.open_palette(window, cx);
+                app.palette.query = "coupon".into();
+                let task_items = command_palette::resolve_items(app);
+                assert!(task_items.iter().any(|i| {
+                    i.action == PaletteAction::OpenTask(root_a.clone(), task_a.id.clone())
+                }));
+                app.execute_palette_action(
+                    PaletteAction::OpenTask(root_a.clone(), task_a.id.clone()),
+                    window,
+                    cx,
+                );
+                assert_eq!(app.projects[0].tab, Tab::Tasks);
+
+                app.open_palette(window, cx);
+                app.palette.query = "cross-project".into();
+                let th_items = command_palette::resolve_items(app);
+                assert!(th_items.iter().any(|i| {
+                    i.action == PaletteAction::OpenThread(root_b.clone(), th_b.id.clone())
+                }));
+                app.execute_palette_action(
+                    PaletteAction::OpenThread(root_b.clone(), th_b.id.clone()),
+                    window,
+                    cx,
+                );
+                assert_eq!(app.selected.as_ref(), Some(&root_b));
+                assert_eq!(
+                    app.projects[1].screens.threads.shown_thread_id(),
+                    Some(th_b.id.as_str())
+                );
+            });
+        });
+
+        // 4. Inbox Archived filter renders cleanly and lists archived threads.
+        visual_cx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                app.inbox.filter = ui::inbox::Filter::Archived;
+                app.open_inbox(cx);
+                let archived = ui::inbox::collect_threads(app, ui::inbox::Filter::Archived);
+                assert_eq!(archived.len(), 1);
+                assert_eq!(archived[0].thread_id, th_a_archived.id);
+            });
+        });
+        draw(visual_cx);
+
+        // 5. Open thread -> toggle in-conversation search, match count, dismiss on Escape,
+        // and open archived thread -> restore via ThreadCommand::Unarchive.
+        visual_cx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                app.open_thread(root_a.clone(), th_a_active.id.clone(), cx);
+            });
+        });
+        draw(visual_cx);
+        visual_cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                ui::threads::toggle_thread_search(app, 0, window, cx);
+            });
+        });
+        draw(visual_cx);
+        assert!(visual_cx.debug_bounds("thread-search-bar").is_some());
+        visual_cx.update(|_, cx| {
+            app.update(cx, |app, _| {
+                let Mode::Project(ws) = &app.projects[0].mode else {
+                    unreachable!();
+                };
+                let (items, _) = ws.store.thread_items_lenient(&th_a_active.id).unwrap();
+                assert_eq!(
+                    ui::threads::matching_item_indices(&items, "nebula_marker"),
+                    vec![0]
+                );
+                assert!(app.projects[0].screens.threads.dismiss_overlay());
+            });
+        });
+
+        visual_cx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                app.open_thread(root_a.clone(), th_a_archived.id.clone(), cx);
+            });
+        });
+        draw(visual_cx);
+        assert!(visual_cx.debug_bounds("thread-restore-archived").is_some());
+        click(visual_cx, "thread-restore-archived");
+        pump_until(&app, visual_cx, "archived thread restored", |app| {
+            let Mode::Project(ws) = &app.projects[0].mode else {
+                return false;
+            };
+            ws.store
+                .thread(&th_a_archived.id)
+                .is_ok_and(|th| !th.archived && th.status == ThreadStatus::Idle)
         });
     }
 }

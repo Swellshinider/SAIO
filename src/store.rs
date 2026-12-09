@@ -7,7 +7,7 @@
 //! ponytail: JSON documents make copy-from and schema changes trivial; move to
 //! real columns if a query ever needs to filter on a field.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
@@ -18,6 +18,8 @@ use crate::flow;
 use crate::model::*;
 use crate::providers;
 use crate::run::is_denied;
+use crate::run::redact::Redactor;
+use crate::run::session::sanitize_line;
 
 const SCHEMA_VERSION: i64 = 1;
 
@@ -49,10 +51,73 @@ pub struct RecentRuns {
 /// The newest threads of a project, see `Store::recent_threads`.
 pub struct RecentThreads {
     pub threads: Vec<Thread>,
+    #[allow(dead_code)]
     pub total: usize,
     #[allow(dead_code)]
     pub skipped: usize,
 }
+
+/// Bounds and scope for local SQLite search (`Store::search_project`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SearchOptions {
+    pub include_archived: bool,
+    pub include_messages: bool,
+    pub limit_per_kind: usize,
+}
+
+impl Default for SearchOptions {
+    fn default() -> Self {
+        Self {
+            include_archived: true,
+            include_messages: true,
+            limit_per_kind: 12,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThreadSearchHit {
+    pub id: String,
+    pub title: String,
+    pub profile_name: String,
+    pub status: ThreadStatus,
+    pub archived: bool,
+    pub has_guide: bool,
+    pub updated_at: String,
+    /// Sanitized, redacted plain-text excerpt when a query matched inside message content.
+    pub snippet: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TaskSearchHit {
+    pub id: String,
+    pub title: String,
+    pub status: TaskStatus,
+    pub updated_at: String,
+    pub snippet: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunSearchHit {
+    pub id: String,
+    pub task_title: String,
+    pub workflow_name: String,
+    pub status: RunStatus,
+    pub created_at: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProjectSearchResults {
+    pub threads: Vec<ThreadSearchHit>,
+    pub tasks: Vec<TaskSearchHit>,
+    pub runs: Vec<RunSearchHit>,
+}
+
+const MAX_SEARCH_QUERY_CHARS: usize = 200;
+const MAX_SEARCH_TERMS: usize = 8;
+const MAX_SEARCH_ITEM_SCAN: usize = 500;
+const MAX_SEARCH_RUN_SCAN: usize = 200;
+const MAX_SNIPPET_CHARS: usize = 120;
 
 pub struct Store {
     conn: Connection,
@@ -1023,6 +1088,180 @@ impl Store {
         Ok(thread)
     }
 
+    /// Restores an archived conversation to `Idle` (or `BudgetExceeded` if its budget was
+    /// exhausted). A Worktree thread keeps its branch and checkpoint so the next turn rebuilds
+    /// its worktree via `resume_worktree`.
+    pub fn unarchive_thread(&self, id: &str) -> Result<Thread> {
+        let mut thread = self.thread(id)?;
+        if !thread.archived {
+            return Err(Error::Validation("invalid_state"));
+        }
+        thread.archived = false;
+        thread.status = if thread.budget.exhausted.is_some() {
+            ThreadStatus::BudgetExceeded
+        } else {
+            ThreadStatus::Idle
+        };
+        thread.updated_at = self.now()?;
+        self.save_thread(&thread)?;
+        Ok(thread)
+    }
+
+    /// Bounded, lenient local search across conversations (including optional message content),
+    /// tasks, and recent runs. Snippets are sanitized and redacted plain text.
+    pub fn search_project(
+        &self,
+        query: &str,
+        options: &SearchOptions,
+    ) -> Result<ProjectSearchResults> {
+        let terms = search_terms(query);
+        if terms.is_empty() || options.limit_per_kind == 0 {
+            return Ok(ProjectSearchResults::default());
+        }
+        let redactor = Redactor::new(std::iter::empty());
+
+        // 1. Threads (metadata + optional bounded message scan).
+        let all_threads = self
+            .recent_threads(usize::MAX, options.include_archived)?
+            .threads;
+        let mut message_snippets: HashMap<String, String> = HashMap::new();
+        let longest_term = terms
+            .iter()
+            .max_by_key(|t| t.chars().count())
+            .map(String::as_str)
+            .unwrap_or_default();
+        if options.include_messages && longest_term.chars().count() >= 2 && !all_threads.is_empty()
+        {
+            let allowed_ids: std::collections::HashSet<&str> =
+                all_threads.iter().map(|t| t.id.as_str()).collect();
+            let pattern = format!("%{}%", escape_like(longest_term));
+            let mut stmt = self.conn.prepare(
+                "SELECT data FROM docs
+                 WHERE kind = ?1 AND LOWER(data) LIKE ?2 ESCAPE '\\'
+                 ORDER BY rowid DESC
+                 LIMIT ?3",
+            )?;
+            let rows = stmt.query_map(
+                params![THREAD_ITEM, pattern, MAX_SEARCH_ITEM_SCAN as i64],
+                |row| row.get::<_, String>(0),
+            )?;
+            for row in rows {
+                let Ok(item) = serde_json::from_str::<ThreadItem>(&row?) else {
+                    continue;
+                };
+                if !allowed_ids.contains(item.thread_id.as_str())
+                    || message_snippets.contains_key(&item.thread_id)
+                {
+                    continue;
+                }
+                let text = match &item.kind {
+                    ThreadItemKind::OperatorMessage { text, .. }
+                    | ThreadItemKind::AgentMessage { text, .. } => Some(text.as_str()),
+                    ThreadItemKind::Reasoning { summary, .. } => Some(summary.as_str()),
+                    ThreadItemKind::GuideStage { title, .. } => Some(title.as_str()),
+                    _ => None,
+                };
+                let Some(text) = text else {
+                    continue;
+                };
+                if matches_all_terms(text, &terms) {
+                    let snippet = excerpt_for_terms(&redactor, text, &terms);
+                    if !snippet.is_empty() {
+                        message_snippets.insert(item.thread_id, snippet);
+                    }
+                }
+            }
+        }
+
+        let mut threads = Vec::new();
+        for thread in all_threads {
+            let meta_haystack = format!(
+                "{} {} {}",
+                thread.title,
+                thread.profile_name,
+                thread.worktree_branch.as_deref().unwrap_or_default()
+            );
+            let meta_match = matches_all_terms(&meta_haystack, &terms);
+            let snippet = message_snippets.remove(&thread.id);
+            if meta_match || snippet.is_some() {
+                threads.push(ThreadSearchHit {
+                    id: thread.id,
+                    title: thread.title,
+                    profile_name: thread.profile_name,
+                    status: thread.status,
+                    archived: thread.archived,
+                    has_guide: thread.guide.is_some(),
+                    updated_at: thread.updated_at,
+                    snippet,
+                });
+                if threads.len() >= options.limit_per_kind {
+                    break;
+                }
+            }
+        }
+
+        // 2. Tasks.
+        let mut tasks = Vec::new();
+        let (all_tasks, _) = self.list_lenient::<Task>(TASK)?;
+        for task in all_tasks.into_iter().rev() {
+            let labels = task.labels.join(" ");
+            let criteria = task.acceptance_criteria.join(" ");
+            let title_match = matches_all_terms(&task.title, &terms);
+            let full = format!(
+                "{} {} {} {}",
+                task.title, task.description, criteria, labels
+            );
+            if !matches_all_terms(&full, &terms) {
+                continue;
+            }
+            let snippet = if title_match {
+                None
+            } else if matches_all_terms(&task.description, &terms) {
+                Some(excerpt_for_terms(&redactor, &task.description, &terms))
+            } else if matches_all_terms(&criteria, &terms) {
+                Some(excerpt_for_terms(&redactor, &criteria, &terms))
+            } else if !labels.is_empty() {
+                Some(sanitize_line(&redactor, &labels, MAX_SNIPPET_CHARS))
+            } else {
+                None
+            };
+            tasks.push(TaskSearchHit {
+                id: task.id,
+                title: task.title,
+                status: task.status,
+                updated_at: task.updated_at,
+                snippet: snippet.filter(|s| !s.is_empty()),
+            });
+            if tasks.len() >= options.limit_per_kind {
+                break;
+            }
+        }
+
+        // 3. Recent runs.
+        let mut runs = Vec::new();
+        for run in self.recent_runs(MAX_SEARCH_RUN_SCAN)?.runs {
+            let haystack = format!("{} {} {}", run.task.title, run.flow.name, run.branch);
+            if matches_all_terms(&haystack, &terms) {
+                runs.push(RunSearchHit {
+                    id: run.id,
+                    task_title: run.task.title,
+                    workflow_name: run.flow.name,
+                    status: run.status,
+                    created_at: run.created_at,
+                });
+                if runs.len() >= options.limit_per_kind {
+                    break;
+                }
+            }
+        }
+
+        Ok(ProjectSearchResults {
+            threads,
+            tasks,
+            runs,
+        })
+    }
+
     pub fn extend_thread_budget(
         &self,
         id: &str,
@@ -1425,6 +1664,59 @@ pub fn actor() -> String {
     std::env::var("USERNAME")
         .or_else(|_| std::env::var("USER"))
         .unwrap_or_else(|_| "operator".into())
+}
+
+fn search_terms(query: &str) -> Vec<String> {
+    let trimmed: String = query.chars().take(MAX_SEARCH_QUERY_CHARS).collect();
+    trimmed
+        .split_whitespace()
+        .map(str::to_lowercase)
+        .filter(|s| !s.is_empty())
+        .take(MAX_SEARCH_TERMS)
+        .collect()
+}
+
+fn escape_like(term: &str) -> String {
+    let mut out = String::with_capacity(term.len());
+    for ch in term.chars() {
+        match ch {
+            '\\' | '%' | '_' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn matches_all_terms(haystack: &str, terms: &[String]) -> bool {
+    let lower = haystack.to_lowercase();
+    terms.iter().all(|term| lower.contains(term.as_str()))
+}
+
+fn excerpt_for_terms(redactor: &Redactor, raw: &str, terms: &[String]) -> String {
+    let clean = sanitize_line(redactor, raw, 2_000);
+    if clean.is_empty() {
+        return String::new();
+    }
+    let chars: Vec<char> = clean.chars().collect();
+    if chars.len() <= MAX_SNIPPET_CHARS {
+        return clean;
+    }
+    let lower = clean.to_lowercase();
+    let match_char = terms
+        .iter()
+        .filter_map(|t| lower.find(t.as_str()))
+        .min()
+        .map(|byte_idx| lower[..byte_idx].chars().count())
+        .unwrap_or(0);
+    let start = match_char.saturating_sub(36);
+    let end = (start + MAX_SNIPPET_CHARS).min(chars.len());
+    let slice: String = chars[start..end].iter().collect();
+    let prefix = if start > 0 { "…" } else { "" };
+    let suffix = if end < chars.len() { "…" } else { "" };
+    format!("{prefix}{}{suffix}", slice.trim())
 }
 
 #[cfg(test)]
@@ -2303,5 +2595,159 @@ pub(crate) mod tests {
         let archived = store.archive_thread(&th.id).unwrap();
         assert!(archived.archived);
         assert!(archived.queued_messages.is_empty());
+    }
+
+    #[test]
+    fn unarchive_restores_idle_or_budget_exceeded_and_refuses_active_threads() {
+        let store = memory();
+        let agent = store.create_agent(agent_input("Worker", "worker")).unwrap();
+        let mut th = store
+            .create_thread(ThreadCreate {
+                profile_id: agent.id,
+                title: Some("Restorable".into()),
+                model_override: None,
+                permission_mode: None,
+                location: ExecutionLocation::Worktree,
+                task_id: None,
+            })
+            .unwrap();
+
+        // Refuses non-archived thread.
+        assert_eq!(
+            store.unarchive_thread(&th.id).unwrap_err(),
+            Error::Validation("invalid_state")
+        );
+
+        // Normal archive -> restore -> Idle.
+        store.archive_thread(&th.id).unwrap();
+        assert_eq!(
+            store
+                .recent_threads(usize::MAX, true)
+                .unwrap()
+                .threads
+                .iter()
+                .filter(|t| t.archived)
+                .count(),
+            1
+        );
+        let restored = store.unarchive_thread(&th.id).unwrap();
+        assert!(!restored.archived);
+        assert_eq!(restored.status, ThreadStatus::Idle);
+        assert_eq!(
+            store
+                .recent_threads(usize::MAX, true)
+                .unwrap()
+                .threads
+                .iter()
+                .filter(|t| t.archived)
+                .count(),
+            0
+        );
+
+        // Budget-exhausted thread archived -> restore -> BudgetExceeded.
+        th = store.thread(&th.id).unwrap();
+        th.budget.exhausted = Some(BudgetDimension::Turns);
+        th.status = ThreadStatus::BudgetExceeded;
+        store.save_thread(&th).unwrap();
+        store.archive_thread(&th.id).unwrap();
+        let restored_budget = store.unarchive_thread(&th.id).unwrap();
+        assert!(!restored_budget.archived);
+        assert_eq!(restored_budget.status, ThreadStatus::BudgetExceeded);
+    }
+
+    #[test]
+    fn search_project_matches_threads_messages_tasks_runs_and_redacts_snippets() {
+        let store = memory();
+        let agent = store
+            .create_agent(agent_input("Builder", "worker"))
+            .unwrap();
+        let task = store
+            .create_task(TaskInput {
+                title: "Implement search bar".into(),
+                description: "Add sidebar filter and archive restore".into(),
+                acceptance_criteria: vec!["Works offline".into()],
+                priority: Priority::High,
+                labels: vec!["ui".into(), "history".into()],
+            })
+            .unwrap();
+        let active_th = store
+            .create_thread(ThreadCreate {
+                profile_id: agent.id.clone(),
+                title: Some("Sidebar redesign".into()),
+                model_override: None,
+                permission_mode: None,
+                location: ExecutionLocation::Local,
+                task_id: Some(task.id.clone()),
+            })
+            .unwrap();
+        let archived_th = store
+            .create_thread(ThreadCreate {
+                profile_id: agent.id,
+                title: Some("Old billing discussion".into()),
+                model_override: None,
+                permission_mode: None,
+                location: ExecutionLocation::Local,
+                task_id: None,
+            })
+            .unwrap();
+        store
+            .save_thread_item(&ThreadItem {
+                id: "ti-secret".into(),
+                thread_id: active_th.id.clone(),
+                turn: 1,
+                seq: 1,
+                created_at: store.now().unwrap(),
+                kind: ThreadItemKind::AgentMessage {
+                    text: "Investigated \u{202E}zephyr token=sk-ant-api03-1234567890abcdefghijklmnop in logs".into(),
+                    streaming: false,
+                },
+            })
+            .unwrap();
+        store.archive_thread(&archived_th.id).unwrap();
+        // Insert a corrupt row to verify lenient skipping.
+        store
+            .conn
+            .execute(
+                "INSERT INTO docs (kind, id, data) VALUES (?1, ?2, ?3)",
+                params![THREAD_ITEM, "ti-bad", "{not json"],
+            )
+            .unwrap();
+
+        // Message body search finds active thread with redacted, sanitized snippet.
+        let hits = store
+            .search_project("zephyr", &SearchOptions::default())
+            .unwrap();
+        assert_eq!(hits.threads.len(), 1);
+        assert_eq!(hits.threads[0].id, active_th.id);
+        let snippet = hits.threads[0].snippet.as_deref().unwrap();
+        assert!(snippet.contains("zephyr"));
+        assert!(snippet.contains("[redacted]"));
+        assert!(!snippet.contains("sk-ant-api03-"));
+        assert!(!snippet.contains('\u{202E}'));
+
+        // Archived filtering respected.
+        let excl = store
+            .search_project(
+                "billing",
+                &SearchOptions {
+                    include_archived: false,
+                    ..SearchOptions::default()
+                },
+            )
+            .unwrap();
+        assert!(excl.threads.is_empty());
+        let incl = store
+            .search_project("billing", &SearchOptions::default())
+            .unwrap();
+        assert_eq!(incl.threads.len(), 1);
+        assert!(incl.threads[0].archived);
+
+        // Task search matches description and labels.
+        let task_hits = store
+            .search_project("archive restore", &SearchOptions::default())
+            .unwrap();
+        assert_eq!(task_hits.tasks.len(), 1);
+        assert_eq!(task_hits.tasks[0].id, task.id);
+        assert!(task_hits.tasks[0].snippet.is_some());
     }
 }

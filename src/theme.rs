@@ -565,12 +565,6 @@ pub fn card(cx: &App) -> Div {
         .p(px(20.0))
 }
 
-/// A whisper-quiet horizontal hairline divider.
-pub fn divider(cx: &App) -> Div {
-    let s = surfaces(cx);
-    div().w_full().h(px(1.0)).bg(s.border)
-}
-
 /// Antigravity-style elevated composer shell (used in Home launcher and Runs reply dock).
 pub fn composer_card(cx: &App) -> Div {
     let s = surfaces(cx);

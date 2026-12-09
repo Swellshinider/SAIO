@@ -484,6 +484,17 @@ no network listener and no MCP server.
   `-----END ATTACHED FILES <nonce>-----`), and labeled as untrusted context data. Raw file
   contents are never stored in SQLite; only relative paths and truncation flags persist on
   `OperatorMessage`.
+- **Local search snippets and Markdown transcript export are bounded, sanitized and redacted.**
+  `Store::search_project` scans bounded SQLite slices (`MAX_SEARCH_ITEM_SCAN = 500`,
+  `MAX_SEARCH_RUN_SCAN = 200`, `MAX_SEARCH_QUERY_CHARS = 200`), skips corrupt JSON rows leniently,
+  and sanitizes + redacts every excerpt (`sanitize_line` + `Redactor`, capped at 120 characters)
+  before returning plain text to the sidebar, Command Palette or Inbox. `src/run/export.rs`
+  formats Markdown transcripts for clipboard copy through `Redactor` and control/bidi stripping,
+  capped at 512 KiB, listing `@file` attachment relative paths only (never raw file contents or
+  unredacted tool inputs). Restoring an archived `Worktree` conversation (`Store::unarchive_thread`
+  via `ThreadCommand::Unarchive`) preserves `worktree_branch`, `base_commit` and
+  `worktree_checkpoint`, so the next turn revalidates and rebuilds the tree through
+  `resume_worktree` under the same Git ownership checks.
 
 ### Guided conversations and run results
 
