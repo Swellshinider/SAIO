@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=SAIO
+GenericName=AI Workflow Orchestrator
+Comment=Super AI Orchestrator: local AI workflows for solo developers
+Keywords=Super AI Orchestrator;AI;agents;workflow;Claude;Codex;
+Exec=/usr/bin/saio %f
+Icon=saio
+Terminal=false
+Categories=Development;IDE;
+StartupNotify=true
+StartupWMClass=saio

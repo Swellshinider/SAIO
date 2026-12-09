@@ -21,7 +21,17 @@ open pull requests.
 
 ### Installation
 
-Build from source and put `saio` on your PATH:
+Download a prebuilt package from [GitHub Releases](https://github.com/Swellshinider/SAIO/releases):
+
+- **Windows (x64)**: run `saio-<version>-x86_64-setup.exe` (lets you choose **Install for me only** without admin rights or **Install for all users** system-wide, with an option to add `saio` to `PATH`), or extract the portable `saio-<version>-x86_64-pc-windows-msvc.zip`.
+- **macOS (Apple Silicon)**: open `SAIO-<version>-aarch64.dmg` and drag **SAIO** to Applications, or extract the portable CLI binary from `saio-<version>-aarch64-apple-darwin.tar.gz`.
+- **Linux (x64)**: install `saio_<version>_amd64.deb` (`sudo apt install ./saio_<version>_amd64.deb`), or extract `saio-<version>-x86_64-unknown-linux-gnu.tar.gz`.
+
+Every release includes `SHA256SUMS.txt` and GitHub SLSA build provenance attestations (`gh attestation verify <file> -R Swellshinider/SAIO`). Release binaries are currently unsigned, so Windows SmartScreen or macOS Gatekeeper may ask for confirmation on first launch.
+
+SAIO is in **Alpha**: versions follow SemVer with `alpha`, `beta` and `rc` pre-releases before each stable release. The in-app updater stays on the channel you installed: a stable build only offers stable releases, and a pre-release build also offers newer pre-releases of the same or a more stable stage. See [docs/releasing.md](docs/releasing.md).
+
+Or build from source and put `saio` on your PATH:
 
 ```sh
 git clone https://github.com/Swellshinider/SAIO.git
@@ -33,10 +43,12 @@ See the [local development guide](docs/development.md) to run it without install
 
 ### Uninstallation
 
-Run `cargo uninstall saio`. A project's data lives in its `.saio/` folder. Delete that folder to
-remove it. SAIO also keeps small per-user files with your recent projects, language, theme and
-sidebar layout, the open project list and selection, and the app database `saio.db` with your
-enabled providers, in the platform config directory (or `SAIO_CONFIG_DIR`).
+- **Windows installer**: uninstall **SAIO** from Windows Installed Apps / Add or Remove Programs.
+- **macOS `.dmg`**: move `SAIO.app` to the Trash.
+- **Linux `.deb`**: run `sudo apt remove saio`.
+- **Cargo install**: run `cargo uninstall saio`.
+
+A project's data lives in its `.saio/` folder — delete that folder to remove it. SAIO also keeps small per-user files with your recent projects, language, theme, update preferences and sidebar layout, the open project list and selection, staged updates, and the app database `saio.db` with your enabled providers, in the platform config directory (or `SAIO_CONFIG_DIR`).
 
 ## Usage
 
@@ -74,7 +86,11 @@ Conversations and Runs render with safe formatted Markdown (headings, lists, tab
 and copyable code blocks, without HTML, images or clickable links).
 
 **Settings** in the sidebar footer opens App Settings, which are global: Appearance (theme and
-language) and Providers. Enable a provider once and it works in every project.
+language), Updates (check GitHub Releases on startup, show in-app Release Notes after an update,
+manual check and verified downloads), and Providers. Enable a provider once and it works in every
+project. When a newer SAIO release is available, a compact **Update** button appears in the title
+bar with a hover card showing version details and a **Release Notes** view rendered with safe
+Markdown. Downloads are verified against `SHA256SUMS.txt` before applying.
 
 Runs and conversations continue when you switch projects. If another window holds a project, it appears
 locked and you can retry or remove it from the list. Closing a project or window with an active

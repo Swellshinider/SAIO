@@ -5,8 +5,9 @@ rules there apply to people and AI assistants alike.
 
 ## Workflow
 
-1. Do not work on `main`. Branch with a prefix: `feature/`, `bugfix/`, `docs/`,
-   `refactor/`, `test/` or `chore/`.
+1. Branch from `develop` (the default branch) with a prefix: `feature/`, `fix/`, `docs/`,
+   `refactor/`, `test/`, `chore/` or `ci/`. `release/*` and `hotfix/*` follow
+   [docs/releasing.md](docs/releasing.md); only they may target `main`.
 2. Keep the change small and limited to the task. No unrelated refactors.
 3. Run `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings` and
    `cargo test --locked` before pushing.
@@ -14,9 +15,12 @@ rules there apply to people and AI assistants alike.
 
 ## Commits and pull requests
 
-- Subjects use `type(scope): summary`, with `type` one of `feat`, `fix`, `docs`,
-  `perf`, `security`, `ci`, `refactor`, `test`, `chore`.
-- PRs are squash-merged, and the title drives the release-note label.
+- Subjects and PR titles use [Conventional Commits](https://www.conventionalcommits.org/):
+  `type(scope): summary`, with `type` one of `feat`, `fix`, `perf`, `docs`, `security`,
+  `refactor`, `test`, `chore`, `ci`, `build`, `revert`. Mark breaking changes with `!` or a
+  `BREAKING CHANGE:` footer. The `PR policy` check enforces the title.
+- PRs into `develop` are squash-merged, so the title becomes the commit and its release-note
+  entry. PRs into `main` and back-merges use merge commits.
 - A PR explains the change and the reasoning where it is not obvious. Include a
   screenshot for UI changes and link related issues.
 

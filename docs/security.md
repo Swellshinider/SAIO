@@ -11,7 +11,8 @@ and the [native app decision](adr/0008-native-rust-desktop-app.md).
 ## Local access
 
 The app opens no network port and makes no provider calls, so there is no listener to
-protect. A process may own several projects, each with an exclusive lock on its data
+protect. The only direct outbound HTTPS requests SAIO itself makes are opt-out auto-update checks
+and downloads against allowlisted GitHub Releases hosts (see [Auto-updates and packaged releases](#auto-updates-and-packaged-releases)). A process may own several projects, each with an exclusive lock on its data
 directory. A locked entry starts no workers and opens no store. Closing an owned project
 waits for workers that can write its state before releasing the lock. Project data lives in
 `.saio/` inside the project and stays out of version control through its own
@@ -531,3 +532,44 @@ Known gaps:
   `session_unverified`.
 - Claude Code reports usage when the turn ends, so a budget is checked after the turn rather
   than during it.
+
+## Auto-updates and packaged releases
+
+SAIO's auto-updater (`src/update.rs`, [ADR-0021](adr/0021-packaging-distribution-and-auto-update.md))
+uses an isolated `UpdateBackend` boundary (faked in all automated tests) and enforces strict
+fail-closed rules for its direct HTTPS client (`ureq` with `rustls` and OS trust verification):
+
+- **Allowlisted HTTPS hosts only.** Every request and every redirect hop (up to 5) must use
+  `https://` with no embedded credentials or custom ports and an exact host match in
+  `api.github.com`, `github.com`, `objects.githubusercontent.com`, or
+  `release-assets.githubusercontent.com`. Non-matching hosts fail closed with `update_unsafe_url`.
+- **Channel-bound release selection.** The check reads GitHub's `/releases?per_page=10` (capped at
+  1 MiB), skips drafts and unparsable tags, and only offers a release whose stage
+  (`dev < alpha < beta < rc < stable`) is at least as stable as the installed build. Stable builds
+  never see pre-releases. See [docs/releasing.md](releasing.md#update-channels).
+- **Zero telemetry or project leakage.** Requests carry only `User-Agent: SAIO/<version>` and
+  `Accept`. No project data, paths, provider settings, or credentials are sent. Startup checks can
+  be disabled anytime in **App Settings → Updates**.
+- **Mandatory SHA-256 verification and safe staging.** Before any downloaded package is extracted
+  or launched, SAIO fetches `SHA256SUMS.txt` (capped at 256 KiB), parses the exact matching asset
+  digest, downloads the artifact (capped at 256 MiB) into symlink-checked
+  `<config_dir>/updates/<version>/`, and verifies its SHA-256 digest (`update_checksum_mismatch`
+  deletes the file immediately). `.zip` and `.tar.gz` extraction rejects path traversal (`..`),
+  absolute paths, symlinks, hardlinks, and oversized entries.
+- **Untrusted release notes.** Release bodies are sanitized (`sanitize_multiline`, capped at 64
+  KiB) and rendered exclusively through SAIO's safe Markdown renderer (`src/ui/markdown.rs`,
+  [ADR-0019](adr/0019-safe-markdown-rendering.md)) with no HTML, no remote images, and inert links.
+- **Safe handoff and privilege boundary.** Restarting to apply a staged update runs through SAIO's
+  `Quit` close guard so active runs, conversation turns, and `.saio/lock` finish reconciling first.
+  Windows Inno Setup upgrades re-verify the installer digest and spawn it directly (no shell) with
+  `/SILENT /CLOSEAPPLICATIONS /RELAUNCHSAIO=1` (Windows prompts UAC only for global/all-users
+  installs). Portable installs re-verify the extracted binary's SHA-256, copy it completely into a
+  unique `create_new` sibling temporary file on the same filesystem, and swap via same-directory
+  renames before spawning the new executable. System-managed Linux `.deb` installs never invoke
+  `sudo`; SAIO displays the verified `.deb` path and a copyable POSIX-quoted `sudo apt install`
+  command. Staging and cache writes always create unique temporary files with `create_new(true)` so
+  pre-existing symlinks cannot be followed.
+- **Release provenance.** Every GitHub Release built by `.github/workflows/release.yml` ships
+  `SHA256SUMS.txt`, `saio-update-manifest.json`, and GitHub SLSA Build Provenance Attestations
+  (`gh attestation verify <file> -R Swellshinider/SAIO`). Release binaries are currently unsigned
+  (no Windows Authenticode or Apple Developer ID certificate yet).

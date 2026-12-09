@@ -45,6 +45,10 @@ use crate::store::{SearchOptions, Store, ThreadSearchFilter};
 use crate::theme::{self, Tone};
 use crate::ui::command_palette::{self, PaletteAction};
 use crate::ui::{self, Toasts};
+use crate::update::{
+    self, ApplyMode, ReleaseInfo, StagedUpdate, UpdateBackend, UpdateEvent, UpdateHandle,
+    UpdateState, UpdateStorage,
+};
 
 actions!(
     saio,
@@ -118,6 +122,7 @@ pub(crate) enum GlobalView {
     Project,
     Inbox,
     Settings,
+    ReleaseNotes,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -456,6 +461,13 @@ pub struct SaioApp {
     pub(crate) inspector_open: bool,
     pub(crate) inspector_width: f32,
     pub(crate) palette: command_palette::State,
+    pub(crate) updater: UpdateHandle,
+    pub(crate) update_state: UpdateState,
+    pub(crate) cached_release_notes: Option<ReleaseInfo>,
+    pub(crate) update_button_hovered: bool,
+    pub(crate) update_card_hovered: bool,
+    pub(crate) update_popover_pinned: bool,
+    pending_update_apply: Option<StagedUpdate>,
     focus_handle: FocusHandle,
     wake: Arc<WakeSignal>,
     _wake_task: Task<()>,
@@ -1070,6 +1082,7 @@ impl SaioApp {
         locale: Locale,
         registry: Registry,
         backend: BackendFactory,
+        updater: Arc<dyn UpdateBackend>,
         app_db: PathBuf,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -1077,7 +1090,7 @@ impl SaioApp {
             .clone()
             .or_else(|| registry.selected_project.clone());
         let roots = requested.map_or_else(|| registry.open_projects.clone(), |root| vec![root]);
-        let mut app = Self::empty(locale, registry, backend, app_db, cx);
+        let mut app = Self::empty(locale, registry, backend, updater, app_db, cx);
         for root in roots {
             let root = project::canonical(&root).unwrap_or(root);
             if app.entry(&root).is_none() {
@@ -1091,6 +1104,22 @@ impl SaioApp {
         if let Some(root) = selected {
             app.select(root);
         }
+        let upgraded = app
+            .registry
+            .last_seen_version
+            .as_deref()
+            .is_some_and(|prev| update::is_newer_version(prev, update::CURRENT_VERSION));
+        if app.registry.last_seen_version.as_deref() != Some(update::CURRENT_VERSION) {
+            app.registry.last_seen_version = Some(update::CURRENT_VERSION.to_owned());
+            app.registry.save();
+        }
+        if upgraded && app.registry.show_release_notes_after_update {
+            app.global_view = GlobalView::ReleaseNotes;
+        }
+        if app.registry.check_updates_on_startup {
+            app.updater.check();
+            app.update_state = UpdateState::Checking;
+        }
         app.ensure_recents_probe();
         app.schedule_poll_if_needed(cx);
         app
@@ -1100,6 +1129,7 @@ impl SaioApp {
         locale: Locale,
         registry: Registry,
         backend: BackendFactory,
+        updater_backend: Arc<dyn UpdateBackend>,
         app_db: PathBuf,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -1144,6 +1174,25 @@ impl SaioApp {
             .filter(|w| INSPECTOR_RANGE.contains(w))
             .unwrap_or(INSPECTOR_DEFAULT);
 
+        let wake_for_updater = wake.clone();
+        #[cfg(test)]
+        let update_storage = app_db
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(|p| UpdateStorage::in_dir(p.to_path_buf()))
+            .unwrap_or_else(UpdateStorage::from_current_config);
+        #[cfg(not(test))]
+        let update_storage = UpdateStorage::from_current_config();
+        let cached_release_notes = update_storage
+            .notes_cache
+            .as_deref()
+            .and_then(update::load_cached_release_notes_from);
+        let updater = UpdateHandle::with_storage(
+            updater_backend,
+            update_storage,
+            Arc::new(move || wake_for_updater.notify()),
+        );
+
         Self {
             sidebar_open: !registry.sidebar_collapsed,
             sidebar_width,
@@ -1174,6 +1223,13 @@ impl SaioApp {
             quit: Quit::Idle,
             project_close: None,
             palette: command_palette::State::default(),
+            updater,
+            update_state: UpdateState::Idle,
+            cached_release_notes,
+            update_button_hovered: false,
+            update_card_hovered: false,
+            update_popover_pinned: false,
+            pending_update_apply: None,
             focus_handle: cx.focus_handle(),
             wake,
             _wake_task: wake_task,
@@ -1200,7 +1256,31 @@ impl SaioApp {
         app_db: PathBuf,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut app = Self::empty(locale, registry, backend, app_db, cx);
+        Self::new_for_test_with_updater(
+            root,
+            workspace,
+            locale,
+            registry,
+            backend,
+            Arc::new(update::FakeUpdateBackend::idle_up_to_date()),
+            app_db,
+            cx,
+        )
+    }
+
+    #[cfg(test)]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new_for_test_with_updater(
+        root: PathBuf,
+        workspace: Option<Workspace>,
+        locale: Locale,
+        registry: Registry,
+        backend: BackendFactory,
+        updater: Arc<dyn UpdateBackend>,
+        app_db: PathBuf,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut app = Self::empty(locale, registry, backend, updater, app_db, cx);
         app.projects.push(ProjectEntry::new(root.clone()));
         if let Some(workspace) = workspace {
             app.open(0, workspace);
@@ -2113,6 +2193,9 @@ impl SaioApp {
             .retain(|entry| !matches!(&entry.mode, Mode::Closing(worker) if worker.is_finished()));
 
         let mut soonest: Option<Duration> = None;
+        if self.poll_updates() {
+            soonest = Some(FAST_POLL);
+        }
         if self.poll_providers() {
             soonest = Some(FAST_POLL);
         }
@@ -2147,14 +2230,13 @@ impl SaioApp {
                 soonest = Some(FAST_POLL);
             }
             Quit::Stopping if self.projects.is_empty() => {
-                self.quit = Quit::Leaving;
-                self.pending_window_close = true;
+                let leaving = self.finalize_leaving();
                 #[cfg(not(test))]
-                cx.quit();
-                #[cfg(test)]
-                {
-                    self.window_close_issued = true;
+                if leaving {
+                    cx.quit();
                 }
+                #[cfg(test)]
+                let _ = leaving;
             }
             _ => {}
         }
@@ -2170,6 +2252,106 @@ impl SaioApp {
 
         self.schedule_poll(soonest, cx);
         cx.notify();
+    }
+
+    fn poll_updates(&mut self) -> bool {
+        for UpdateEvent::State(next) in self.updater.drain() {
+            if let Some(release) = next.release() {
+                self.cached_release_notes = Some(release.clone());
+            }
+            if let UpdateState::Failed { code, .. } = &next
+                && self.update_state.shows_titlebar_button()
+            {
+                self.toasts
+                    .push(self.locale.text(&format!("error.{code}")), Tone::Danger);
+            }
+            self.update_state = next;
+        }
+        self.update_state.is_busy()
+    }
+
+    pub(crate) fn check_for_updates(&mut self, cx: &mut Context<Self>) {
+        if self.update_state.is_busy() {
+            return;
+        }
+        self.update_state = UpdateState::Checking;
+        self.updater.check();
+        self.schedule_poll_if_needed(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn download_update(&mut self, release: ReleaseInfo, cx: &mut Context<Self>) {
+        if self.update_state.is_busy() {
+            return;
+        }
+        self.update_state = UpdateState::Downloading {
+            release: release.clone(),
+            downloaded: 0,
+            total: None,
+        };
+        self.updater.download(release);
+        self.schedule_poll_if_needed(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn open_release_notes(&mut self, cx: &mut Context<Self>) {
+        self.dismiss_update_popover();
+        self.global_view = GlobalView::ReleaseNotes;
+        cx.notify();
+    }
+
+    pub(crate) fn dismiss_update_popover(&mut self) {
+        self.update_button_hovered = false;
+        self.update_card_hovered = false;
+        self.update_popover_pinned = false;
+    }
+
+    pub(crate) fn set_check_updates_on_startup(&mut self, enabled: bool) {
+        self.registry.check_updates_on_startup = enabled;
+        self.registry.save();
+    }
+
+    pub(crate) fn set_show_release_notes_after_update(&mut self, enabled: bool) {
+        self.registry.show_release_notes_after_update = enabled;
+        self.registry.save();
+    }
+
+    pub(crate) fn request_restart_to_update(&mut self, cx: &mut Context<Self>) {
+        let Some(staged) = self.update_state.staged().cloned() else {
+            return;
+        };
+        if matches!(staged.apply_mode, ApplyMode::ManualInstall { .. }) {
+            self.open_release_notes(cx);
+            return;
+        }
+        self.dismiss_update_popover();
+        self.pending_update_apply = Some(staged);
+        if self.request_window_close(cx) {
+            #[cfg(not(test))]
+            cx.quit();
+        }
+    }
+
+    /// Finalizes `Quit::Leaving`, applying any staged update once all project locks are released.
+    fn finalize_leaving(&mut self) -> bool {
+        if let Some(staged) = self.pending_update_apply.take()
+            && let Err(err) = self.updater.apply_staged(&staged)
+        {
+            self.quit = Quit::Idle;
+            self.pending_window_close = false;
+            self.toasts.push(
+                self.locale.text(&format!("error.{}", err.code)),
+                Tone::Danger,
+            );
+            return false;
+        }
+        self.quit = Quit::Leaving;
+        self.pending_window_close = true;
+        #[cfg(test)]
+        {
+            self.window_close_issued = true;
+        }
+        true
     }
 
     /// Stores finished provider checks, so a result is kept even when the operator has left
@@ -2208,6 +2390,7 @@ impl SaioApp {
 
     pub(crate) fn schedule_poll_if_needed(&mut self, cx: &mut Context<Self>) {
         let cadence = if self.recents_probe.is_some()
+            || self.update_state.is_busy()
             || self.providers_ui.has_pending()
             || self.projects.iter().any(|e| {
                 e.admitting
@@ -2278,7 +2461,10 @@ impl SaioApp {
             return;
         }
         match answer {
-            Answer::Stay => self.quit = Quit::Idle,
+            Answer::Stay => {
+                self.quit = Quit::Idle;
+                self.pending_update_apply = None;
+            }
             Answer::Stop => self.leave(),
         }
         self.tick(cx);
@@ -2293,12 +2479,7 @@ impl SaioApp {
         self.projects
             .retain(|entry| matches!(entry.mode, Mode::Closing(_)));
         if self.projects.is_empty() {
-            self.quit = Quit::Leaving;
-            self.pending_window_close = true;
-            #[cfg(test)]
-            {
-                self.window_close_issued = true;
-            }
+            self.finalize_leaving();
         }
     }
 
@@ -2789,6 +2970,14 @@ impl SaioApp {
                 return;
             }
             PaletteAction::SetLocale(locale) => self.set_locale(locale),
+            PaletteAction::CheckForUpdates => {
+                self.check_for_updates(cx);
+                return;
+            }
+            PaletteAction::OpenReleaseNotes => {
+                self.open_release_notes(cx);
+                return;
+            }
         }
         cx.notify();
     }
@@ -2811,6 +3000,10 @@ impl SaioApp {
             crumb = crumb.child(BreadcrumbItem::new(locale.text("nav.inbox").to_owned()));
         } else if self.global_view == GlobalView::Settings {
             crumb = crumb.child(BreadcrumbItem::new(locale.text("nav.settings").to_owned()));
+        } else if self.global_view == GlobalView::ReleaseNotes {
+            crumb = crumb.child(BreadcrumbItem::new(
+                locale.text("update.release_notes").to_owned(),
+            ));
         } else if let Some(entry) = self.current() {
             crumb = crumb.child(BreadcrumbItem::new(entry.name()));
             if matches!(entry.mode, Mode::Project(_)) {
@@ -2925,42 +3118,50 @@ impl SaioApp {
                             )
                             .child(Kbd::label(shortcut_label)),
                     )
-                    .child(h_flex().items_center().gap(px(6.0)).flex_shrink_0().when(
-                        running > 0 || attention > 0,
-                        |row| {
-                            let tone = if attention > 0 {
-                                Tone::Warning
-                            } else {
-                                Tone::Info
-                            };
-                            let label = if attention > 0 {
-                                locale.format(
-                                    "nav.fleet_attention",
-                                    &[("count", &attention.to_string())],
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .flex_shrink_0()
+                            .when(running > 0 || attention > 0, |row| {
+                                let tone = if attention > 0 {
+                                    Tone::Warning
+                                } else {
+                                    Tone::Info
+                                };
+                                let label = if attention > 0 {
+                                    locale.format(
+                                        "nav.fleet_attention",
+                                        &[("count", &attention.to_string())],
+                                    )
+                                } else {
+                                    locale.format(
+                                        "nav.fleet_running",
+                                        &[("count", &running.to_string())],
+                                    )
+                                };
+                                row.child(
+                                    div()
+                                        .id("titlebar-fleet-pill")
+                                        .debug_selector(|| "titlebar-fleet-pill".into())
+                                        .occlude()
+                                        .cursor_pointer()
+                                        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                                            window.prevent_default();
+                                            cx.stop_propagation();
+                                        })
+                                        .on_click(cx.listener(move |app, _, _, cx| {
+                                            if let Some(root) = attention_root.clone() {
+                                                app.open_active_run(root, cx);
+                                            }
+                                        }))
+                                        .child(theme::badge(tone, label, cx)),
                                 )
-                            } else {
-                                locale
-                                    .format("nav.fleet_running", &[("count", &running.to_string())])
-                            };
-                            row.child(
-                                div()
-                                    .id("titlebar-fleet-pill")
-                                    .debug_selector(|| "titlebar-fleet-pill".into())
-                                    .occlude()
-                                    .cursor_pointer()
-                                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                                        window.prevent_default();
-                                        cx.stop_propagation();
-                                    })
-                                    .on_click(cx.listener(move |app, _, _, cx| {
-                                        if let Some(root) = attention_root.clone() {
-                                            app.open_active_run(root, cx);
-                                        }
-                                    }))
-                                    .child(theme::badge(tone, label, cx)),
-                            )
-                        },
-                    )),
+                            })
+                            .when_some(self.render_titlebar_update_button(cx), |row, btn| {
+                                row.child(btn)
+                            }),
+                    ),
             )
             .into_any_element()
     }
@@ -4550,6 +4751,9 @@ impl SaioApp {
         if self.global_view == GlobalView::Settings {
             return ui::app_settings::render(self, cx);
         }
+        if self.global_view == GlobalView::ReleaseNotes {
+            return ui::release_notes::render(self, cx);
+        }
         let Some(index) = self.current_index() else {
             return self.render_welcome(cx);
         };
@@ -4677,6 +4881,289 @@ impl SaioApp {
             Tab::Runs => ui::runs::render(self, index, window, cx),
             Tab::Settings => ui::settings::render(self, index, window, cx),
         }
+    }
+
+    /// VS Code-style accent `Update` button in the right-hand title bar cluster.
+    fn render_titlebar_update_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.update_state.shows_titlebar_button() {
+            return None;
+        }
+        let s = theme::surfaces(cx);
+        let locale = self.locale;
+        let label = match &self.update_state {
+            UpdateState::Downloading {
+                downloaded, total, ..
+            } => {
+                if let Some(pct) = total
+                    .filter(|t| *t > 0)
+                    .map(|t| ((*downloaded as f64 / t as f64) * 100.0).clamp(0.0, 100.0) as u8)
+                {
+                    format!("{pct}%")
+                } else {
+                    locale.text("update.button_updating").to_owned()
+                }
+            }
+            UpdateState::Verifying(_) => locale.text("update.button_updating").to_owned(),
+            _ => locale.text("update.button").to_owned(),
+        };
+
+        Some(
+            div()
+                .id("titlebar-update-btn")
+                .debug_selector(|| "titlebar-update-btn".into())
+                .occlude()
+                .h(px(22.0))
+                .px(px(10.0))
+                .rounded(px(4.0))
+                .bg(s.accent)
+                .hover(|st| st.opacity(0.9))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(0xFFFFFF))
+                .on_hover(cx.listener(|app, hovered: &bool, _, cx| {
+                    if app.update_button_hovered != *hovered {
+                        app.update_button_hovered = *hovered;
+                        cx.notify();
+                    }
+                }))
+                .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                })
+                .on_click(cx.listener(|app, _, _, cx| match app.update_state.clone() {
+                    UpdateState::Available(release) => {
+                        app.download_update(release, cx);
+                    }
+                    UpdateState::ReadyToRestart(_) => {
+                        app.request_restart_to_update(cx);
+                    }
+                    UpdateState::ManualInstallRequired(_) => {
+                        app.open_release_notes(cx);
+                    }
+                    _ => {
+                        app.update_popover_pinned = !app.update_popover_pinned;
+                        cx.notify();
+                    }
+                }))
+                .child(label)
+                .into_any_element(),
+        )
+    }
+
+    /// Floating VS Code-style update hover card positioned directly below the title bar button.
+    fn render_update_popover(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let open =
+            self.update_button_hovered || self.update_card_hovered || self.update_popover_pinned;
+        if !open || !self.update_state.shows_titlebar_button() {
+            return None;
+        }
+        let release = self.update_state.release()?;
+        let s = theme::surfaces(cx);
+        let locale = self.locale;
+
+        let heading = match &self.update_state {
+            UpdateState::Available(_) => locale.text("update.available_title"),
+            UpdateState::Downloading { .. } => locale.text("update.downloading_title"),
+            UpdateState::Verifying(_) => locale.text("update.verifying"),
+            UpdateState::ReadyToRestart(_) => locale.text("update.restart_title"),
+            UpdateState::ManualInstallRequired(_) => locale.text("update.manual_install_title"),
+            _ => locale.text("update.available_title"),
+        };
+
+        let current_line = locale.format(
+            "update.current_version",
+            &[("version", &update::current_version_label())],
+        );
+        let latest_line = locale.format(
+            "update.latest_version",
+            &[("version", &release.display_version())],
+        );
+        let released_line = if release.published_at.is_empty() {
+            None
+        } else {
+            let formatted = update::format_release_date(&release.published_at, locale);
+            Some(locale.format("update.released_on", &[("date", &formatted)]))
+        };
+
+        let progress_ratio = match &self.update_state {
+            UpdateState::Downloading {
+                downloaded,
+                total: Some(total),
+                ..
+            } if *total > 0 => Some((*downloaded as f32 / *total as f32).clamp(0.0, 1.0)),
+            _ => None,
+        };
+
+        let primary_action = match &self.update_state {
+            UpdateState::Available(info) => {
+                let rel = info.clone();
+                Some(
+                    Button::new("update-popover-download")
+                        .debug_selector(|| "update-popover-download".into())
+                        .primary()
+                        .small()
+                        .label(locale.text("update.download").to_owned())
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            app.download_update(rel.clone(), cx);
+                        })),
+                )
+            }
+            UpdateState::ReadyToRestart(_) => Some(
+                Button::new("update-popover-restart")
+                    .debug_selector(|| "update-popover-restart".into())
+                    .primary()
+                    .small()
+                    .label(locale.text("update.restart_now").to_owned())
+                    .on_click(cx.listener(|app, _, _, cx| {
+                        app.request_restart_to_update(cx);
+                    })),
+            ),
+            UpdateState::ManualInstallRequired(staged) => {
+                let cmd = match &staged.apply_mode {
+                    ApplyMode::ManualInstall { command_hint } => command_hint.clone(),
+                    _ => staged.artifact_path.display().to_string(),
+                };
+                Some(
+                    Button::new("update-popover-copy-cmd")
+                        .debug_selector(|| "update-popover-copy-cmd".into())
+                        .primary()
+                        .small()
+                        .icon(theme::icon::COPY)
+                        .label(locale.text("update.copy_command").to_owned())
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(cmd.clone()));
+                            app.toasts
+                                .push(app.locale.text("common.copied"), Tone::Success);
+                            app.dismiss_update_popover();
+                            cx.notify();
+                        })),
+                )
+            }
+            _ => None,
+        };
+
+        // Top-right container with an invisible 8px top hover bridge overlapping the title bar
+        // so moving the cursor from the `Update` pill into the card never drops hover.
+        Some(
+            div()
+                .id("update-popover-wrapper")
+                .debug_selector(|| "update-popover-wrapper".into())
+                .absolute()
+                .top(px(28.0))
+                .right(px(12.0))
+                .pt(px(8.0))
+                .on_hover(cx.listener(|app, hovered: &bool, _, cx| {
+                    if app.update_card_hovered != *hovered {
+                        app.update_card_hovered = *hovered;
+                        cx.notify();
+                    }
+                }))
+                .child(
+                    v_flex()
+                        .id("update-popover-card")
+                        .debug_selector(|| "update-popover-card".into())
+                        .occlude()
+                        .w(px(340.0))
+                        .p(px(16.0))
+                        .gap(px(14.0))
+                        .rounded(px(10.0))
+                        .bg(s.elevated)
+                        .border_1()
+                        .border_color(s.border_strong)
+                        .shadow_xl()
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(s.text)
+                                .child(heading.to_owned()),
+                        )
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .items_center()
+                                .gap(px(14.0))
+                                .child(ui::release_notes::brand_emblem(44.0, cx))
+                                .child(
+                                    v_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .gap(px(2.0))
+                                        .child(
+                                            div()
+                                                .text_sm()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(s.text)
+                                                .child("SAIO"),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(s.secondary)
+                                                .truncate()
+                                                .child(current_line),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(s.secondary)
+                                                .truncate()
+                                                .child(latest_line),
+                                        )
+                                        .when_some(released_line, |col, line| {
+                                            col.child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(s.muted)
+                                                    .truncate()
+                                                    .child(line),
+                                            )
+                                        }),
+                                ),
+                        )
+                        .when_some(progress_ratio, |card, ratio| {
+                            card.child(
+                                div()
+                                    .w_full()
+                                    .h(px(4.0))
+                                    .rounded_full()
+                                    .bg(s.border)
+                                    .overflow_hidden()
+                                    .child(
+                                        div()
+                                            .h_full()
+                                            .w(relative(ratio))
+                                            .rounded_full()
+                                            .bg(s.accent),
+                                    ),
+                            )
+                        })
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(8.0))
+                                .pt(px(2.0))
+                                .child(
+                                    Button::new("update-popover-release-notes")
+                                        .debug_selector(|| "update-popover-release-notes".into())
+                                        .secondary()
+                                        .small()
+                                        .label(locale.text("update.release_notes").to_owned())
+                                        .on_click(cx.listener(|app, _, _, cx| {
+                                            app.open_release_notes(cx);
+                                        })),
+                                )
+                                .when_some(primary_action, |row, btn| row.child(btn)),
+                        ),
+                )
+                .into_any_element(),
+        )
     }
 
     fn render_close_overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -4870,6 +5357,7 @@ impl Render for SaioApp {
             }
         };
 
+        let update_popover = self.render_update_popover(cx);
         let palette_overlay = command_palette::render(self, window, cx);
         let close_overlay = self.render_close_overlay(cx);
 
@@ -4936,6 +5424,12 @@ impl Render for SaioApp {
             .on_action(cx.listener(|app, _: &DismissOverlay, window, cx| {
                 if app.palette.open {
                     app.close_palette(window, cx);
+                } else if app.update_popover_pinned
+                    || app.update_button_hovered
+                    || app.update_card_hovered
+                {
+                    app.dismiss_update_popover();
+                    cx.notify();
                 } else if app.quit == Quit::Asking || app.project_close.is_some() {
                     app.answer(Answer::Stay, cx);
                     window.focus(&app.focus_handle, cx);
@@ -4970,6 +5464,7 @@ impl Render for SaioApp {
             }))
             .child(title_bar)
             .child(div().flex_1().min_h_0().w_full().child(main_area))
+            .when_some(update_popover, |root, overlay| root.child(overlay))
             .when_some(palette_overlay, |root, overlay| root.child(overlay))
             .when_some(close_overlay, |root, overlay| root.child(overlay))
     }
@@ -5203,6 +5698,7 @@ mod tests {
                 Locale::Spanish,
                 Registry::load_from(&file).saving_to(file.clone()),
                 factory(&fake),
+                Arc::new(update::FakeUpdateBackend::idle_up_to_date()),
                 config.app_db(),
                 cx,
             )
@@ -5225,6 +5721,7 @@ mod tests {
                 Locale::Spanish,
                 saved.clone(),
                 factory(&fake),
+                Arc::new(update::FakeUpdateBackend::idle_up_to_date()),
                 config.app_db(),
                 cx,
             )
@@ -5240,6 +5737,7 @@ mod tests {
                 Locale::Spanish,
                 saved,
                 factory(&fake),
+                Arc::new(update::FakeUpdateBackend::idle_up_to_date()),
                 config.app_db(),
                 cx,
             )
@@ -5262,6 +5760,7 @@ mod tests {
                 Locale::English,
                 Registry::default(),
                 factory(&fake),
+                Arc::new(update::FakeUpdateBackend::idle_up_to_date()),
                 seed.app_db.clone(),
                 cx,
             )
@@ -5605,6 +6104,7 @@ mod tests {
                     Locale::English,
                     Registry::default(),
                     factory(&fake),
+                    Arc::new(update::FakeUpdateBackend::idle_up_to_date()),
                     seed.app_db.clone(),
                     cx,
                 )
@@ -6281,6 +6781,7 @@ mod tests {
                 Locale::English,
                 Registry::default(),
                 factory(&fake),
+                Arc::new(update::FakeUpdateBackend::idle_up_to_date()),
                 seed.app_db.clone(),
                 cx,
             )
@@ -6409,6 +6910,7 @@ mod tests {
                 Locale::English,
                 Registry::default(),
                 factory(&fake),
+                Arc::new(update::FakeUpdateBackend::idle_up_to_date()),
                 fresh.app_db(),
                 cx,
             )
@@ -7722,5 +8224,269 @@ mod tests {
                 );
             });
         });
+    }
+
+    #[gpui_kit::test]
+    fn auto_update_startup_check_hover_card_release_notes_and_apply(cx: &mut TestAppContext) {
+        init_test_app(cx);
+        let fake = Scripted::shared();
+        let config = Scratch::new("auto-update-flow");
+        let reg_file = config.0.join("recent.json");
+        let release = update::ReleaseInfo {
+            version: "9.9.9".into(),
+            tag: "v9.9.9".into(),
+            commit_sha: Some("b26542a".into()),
+            published_at: "2026-12-09T12:00:00Z".into(),
+            notes_markdown: "## Release highlights\n- Faster builds\n- Safe Markdown".into(),
+            release_url: "https://github.com/Swellshinider/SAIO/releases/tag/v9.9.9".into(),
+            assets: vec![
+                update::ReleaseAsset {
+                    name: "saio-9.9.9-x86_64-setup.exe".into(),
+                    download_url: "https://github.com/Swellshinider/SAIO/releases/download/v9.9.9/saio-9.9.9-x86_64-setup.exe".into(),
+                    size: 16,
+                },
+                update::ReleaseAsset {
+                    name: "SHA256SUMS.txt".into(),
+                    download_url: "https://github.com/Swellshinider/SAIO/releases/download/v9.9.9/SHA256SUMS.txt".into(),
+                    size: 128,
+                },
+            ],
+        };
+        let updater = Arc::new(update::FakeUpdateBackend::with_available_release(
+            release,
+            b"verified-setup-exe".to_vec(),
+        ));
+        let updater_ref = updater.clone();
+
+        let (window, visual_cx) = cx.add_window_view(|window, cx| {
+            let app = cx.new(|cx| {
+                SaioApp::launch(
+                    None,
+                    Locale::English,
+                    Registry::default().saving_to(reg_file.clone()),
+                    factory(&fake),
+                    updater,
+                    config.app_db(),
+                    cx,
+                )
+            });
+            gpui_kit::component::Root::new(app, window, cx)
+        });
+        let app = window.read_with(visual_cx, |root, _| {
+            root.view().clone().downcast::<SaioApp>().unwrap()
+        });
+        let draw = |vcx: &mut VisualTestContext| {
+            vcx.run_until_parked();
+            vcx.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        let click = |vcx: &mut VisualTestContext, selector: &'static str| {
+            let bounds = vcx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("expected debug selector `{selector}`"));
+            let at = bounds.center();
+            vcx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+            vcx.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+            draw(vcx);
+        };
+
+        pump_until(&app, visual_cx, "update available", |app| {
+            matches!(app.update_state, UpdateState::Available(_))
+        });
+        draw(visual_cx);
+        assert!(visual_cx.debug_bounds("titlebar-update-btn").is_some());
+        assert!(visual_cx.debug_bounds("update-popover-card").is_none());
+
+        // Hover over Update button -> VS Code-style hover card appears with Release Notes button.
+        visual_cx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                app.update_button_hovered = true;
+                cx.notify();
+            });
+        });
+        draw(visual_cx);
+        assert!(visual_cx.debug_bounds("update-popover-card").is_some());
+        assert!(
+            visual_cx
+                .debug_bounds("update-popover-release-notes")
+                .is_some()
+        );
+
+        // Click Release Notes -> opens GlobalView::ReleaseNotes and dismisses popover.
+        click(visual_cx, "update-popover-release-notes");
+        draw(visual_cx);
+        app.read_with(visual_cx, |app, _| {
+            assert_eq!(app.global_view, GlobalView::ReleaseNotes);
+            assert!(!app.update_button_hovered);
+        });
+        assert!(visual_cx.debug_bounds("release-notes-download").is_some());
+
+        // Download & verify staged update.
+        click(visual_cx, "release-notes-download");
+        pump_until(&app, visual_cx, "update ready to restart", |app| {
+            matches!(app.update_state, UpdateState::ReadyToRestart(_))
+        });
+        draw(visual_cx);
+        assert!(visual_cx.debug_bounds("release-notes-restart").is_some());
+
+        // Render App Settings -> Updates across all locales & both themes.
+        for locale in Locale::ALL {
+            for pref in [ThemePreference::Light, ThemePreference::Dark] {
+                visual_cx.update(|window, cx| {
+                    app.update(cx, |app, cx| {
+                        app.set_locale(locale);
+                        app.set_theme(pref, Some(window), cx);
+                        app.global_view = GlobalView::Settings;
+                        cx.notify();
+                    });
+                });
+                draw(visual_cx);
+                assert!(visual_cx.debug_bounds("app-updates-check-now").is_some());
+                assert!(visual_cx.debug_bounds("app-updates-restart").is_some());
+            }
+        }
+
+        // Toggle preferences and verify persistence.
+        visual_cx.update(|_, cx| {
+            app.update(cx, |app, _| {
+                app.set_check_updates_on_startup(false);
+                app.set_show_release_notes_after_update(false);
+            });
+        });
+        let saved = Registry::load_from(&reg_file);
+        assert!(!saved.check_updates_on_startup);
+        assert!(!saved.show_release_notes_after_update);
+
+        // Restart to update applies the staged update once locks are clear.
+        visual_cx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                app.request_restart_to_update(cx);
+            });
+        });
+        app.read_with(visual_cx, |app, _| {
+            assert_eq!(app.quit, Quit::Leaving);
+        });
+        assert_eq!(updater_ref.applied.lock().unwrap().len(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn auto_update_skips_startup_check_when_disabled_and_opens_notes_after_upgrade(
+        cx: &mut TestAppContext,
+    ) {
+        init_test_app(cx);
+        let fake = Scripted::shared();
+        let config = Scratch::new("auto-update-post-upgrade");
+        let reg_file = config.0.join("recent.json");
+        let mut reg = Registry::default().saving_to(reg_file.clone());
+        reg.check_updates_on_startup = false;
+        reg.show_release_notes_after_update = true;
+        reg.last_seen_version = Some("0.0.1".into());
+
+        let updater = Arc::new(update::FakeUpdateBackend::idle_up_to_date());
+        let updater_ref = updater.clone();
+
+        let app = cx.new(|cx| {
+            SaioApp::launch(
+                None,
+                Locale::English,
+                reg,
+                factory(&fake),
+                updater,
+                config.app_db(),
+                cx,
+            )
+        });
+
+        app.read_with(cx, |app, _| {
+            assert_eq!(app.global_view, GlobalView::ReleaseNotes);
+            assert_eq!(app.update_state, UpdateState::Idle);
+            assert_eq!(
+                app.registry.last_seen_version.as_deref(),
+                Some(update::CURRENT_VERSION)
+            );
+        });
+        assert_eq!(
+            updater_ref.checks.load(std::sync::atomic::Ordering::SeqCst),
+            0
+        );
+        let persisted = Registry::load_from(&reg_file);
+        assert_eq!(
+            persisted.last_seen_version.as_deref(),
+            Some(update::CURRENT_VERSION)
+        );
+    }
+
+    #[gpui_kit::test]
+    fn auto_update_restart_respects_close_guard_when_run_active(cx: &mut TestAppContext) {
+        init_test_app(cx);
+        let fake = Scripted::shared();
+        fake.hold_agent.store(true, Ordering::SeqCst);
+        let seed = seeded("update-close-guard", flow_nodes);
+        let root = project::canonical(&seed.dir.0).unwrap();
+        let updater = Arc::new(update::FakeUpdateBackend::idle_up_to_date());
+        let updater_ref = updater.clone();
+
+        let app = cx.new(|cx| {
+            SaioApp::new_for_test_with_updater(
+                root,
+                Some(seed.ws),
+                Locale::English,
+                Registry::default(),
+                factory(&fake),
+                updater,
+                seed.app_db.clone(),
+                cx,
+            )
+        });
+
+        app.update(cx, |app, cx| {
+            let Mode::Project(ws) = &app.projects[0].mode else {
+                unreachable!();
+            };
+            let task = ws.store.tasks().unwrap()[0].id.clone();
+            let flow = ws.store.flows().unwrap()[0].id.clone();
+            app.projects[0]
+                .runner
+                .as_ref()
+                .unwrap()
+                .start(&task, &flow)
+                .unwrap();
+            app.tick(cx);
+        });
+        pump_until(&app, cx, "run active", |app| app.work_in_progress());
+
+        app.update(cx, |app, cx| {
+            app.update_state = UpdateState::ReadyToRestart(StagedUpdate {
+                release: update::ReleaseInfo {
+                    version: "9.9.9".into(),
+                    tag: "v9.9.9".into(),
+                    commit_sha: None,
+                    published_at: "2026-12-09T00:00:00Z".into(),
+                    notes_markdown: String::new(),
+                    release_url: "https://github.com/Swellshinider/SAIO/releases/tag/v9.9.9".into(),
+                    assets: Vec::new(),
+                },
+                artifact_path: seed.dir.0.join("fake-setup.exe"),
+                sha256: "0".repeat(64),
+                apply_mode: ApplyMode::LaunchInstaller,
+            });
+            app.request_restart_to_update(cx);
+            assert_eq!(app.quit, Quit::Asking);
+        });
+        assert!(updater_ref.applied.lock().unwrap().is_empty());
+
+        app.update(cx, |app, cx| {
+            app.answer(Answer::Stay, cx);
+            assert_eq!(app.quit, Quit::Idle);
+            assert!(app.pending_update_apply.is_none());
+        });
+        assert!(updater_ref.applied.lock().unwrap().is_empty());
+
+        fake.hold_agent.store(false, Ordering::SeqCst);
+        app.update(cx, |app, _| app.leave());
+        pump_until(&app, cx, "shutdown finishes", |app| {
+            app.quit == Quit::Leaving
+        });
+        // Stay cancelled the pending update apply, so normal quit must not launch it.
+        assert!(updater_ref.applied.lock().unwrap().is_empty());
     }
 }

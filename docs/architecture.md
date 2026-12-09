@@ -24,9 +24,10 @@ validation run in one process.
 ## Code layout
 
 ```text
-src/main.rs       arguments, startup errors, GPUI application and window setup
-src/app.rs        shell: title bar, chat-first workspace sidebar, command palette, App Settings, project-owned screens/runners, the app-level store, close guards
-src/ui/           one module per screen (threads.rs, run_card.rs, changes.rs, inbox.rs, runs.rs, tasks.rs, settings.rs, app_settings.rs, ...), markdown.rs (safe Markdown renderer for agent text), command palette, plus shared widgets
+src/main.rs       arguments (--version/--help/path), startup errors, Windows GUI console attach, GPUI application and window setup
+src/app.rs        shell: title bar (with VS Code-style Update pill & hover card), chat-first workspace sidebar, command palette, App Settings, Release Notes, project-owned screens/runners, the app-level store, close guards
+src/ui/           one module per screen (threads.rs, run_card.rs, changes.rs, inbox.rs, runs.rs, tasks.rs, settings.rs, app_settings.rs, release_notes.rs, ...), markdown.rs (safe Markdown renderer for agent text and release notes), command palette, plus shared widgets
+src/update.rs     strictly allowlisted, SHA-256 verified GitHub Releases auto-update worker (`UpdateBackend` trait + fake for tests)
 src/model.rs      domain types, serialized as the stored JSON
 src/store.rs      SQLite access, validation and version history, for a project database and for the app database
 src/flow.rs       workflow definition validation
@@ -86,10 +87,11 @@ refused, because a cloned repository is untrusted and could use it to redirect w
 
 Per-user state lives outside any project, in the platform config directory (or
 `SAIO_CONFIG_DIR`): the recent projects, which feed copy-from, the chosen language, theme
-preference (`system`, `light` or `dark`), the sidebar layout (folded or open, its width, and
+preference (`system`, `light` or `dark`), update preferences (`check_updates_on_startup`,
+`show_release_notes_after_update`, `last_seen_version`), the sidebar layout (folded or open, its width, and
 whether **Recents** is collapsed) and
 the Runs inspector layout (collapsed or open, and its width), plus the window's open projects and
-selection. Losing it never blocks the app.
+selection, cached release notes (`release-notes.json`), and staged verified updates (`updates/`). Losing it never blocks the app.
 
 The same directory holds the app database, `<config_dir>/saio.db`, opened with the same
 `Store` type and the same WAL mode and schema version rules as a project database. It holds

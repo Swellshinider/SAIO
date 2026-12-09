@@ -9,6 +9,7 @@ pub mod inbox;
 pub mod markdown;
 pub mod policies;
 pub mod providers;
+pub mod release_notes;
 pub mod run_card;
 pub mod runs;
 pub mod settings;

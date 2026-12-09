@@ -22,7 +22,17 @@ cliente `claude` o `codex` con la sesión iniciada y `gh` para abrir pull reques
 
 ### Instalación
 
-Compila desde el código fuente y coloca `saio` en tu PATH:
+Descarga un paquete precompilado desde [GitHub Releases](https://github.com/Swellshinider/SAIO/releases):
+
+- **Windows (x64)**: ejecuta `saio-<version>-x86_64-setup.exe` (permite elegir **Instalar solo para mí** sin permisos de administrador o **Instalar para todos los usuarios** en todo el sistema, con opción de añadir `saio` al `PATH`), o extrae el paquete portátil `saio-<version>-x86_64-pc-windows-msvc.zip`.
+- **macOS (Apple Silicon)**: abre `SAIO-<version>-aarch64.dmg` y arrastra **SAIO** a Aplicaciones, o extrae el binario de CLI portátil de `saio-<version>-aarch64-apple-darwin.tar.gz`.
+- **Linux (x64)**: instala `saio_<version>_amd64.deb` (`sudo apt install ./saio_<version>_amd64.deb`), o extrae `saio-<version>-x86_64-unknown-linux-gnu.tar.gz`.
+
+Cada versión incluye `SHA256SUMS.txt` y atestaciones de procedencia de compilación SLSA de GitHub (`gh attestation verify <file> -R Swellshinider/SAIO`). Los binarios de lanzamiento no están firmados por ahora, por lo que Windows SmartScreen o macOS Gatekeeper pueden pedir confirmación en el primer inicio.
+
+SAIO está en **Alpha**: las versiones siguen SemVer, con versiones preliminares `alpha`, `beta` y `rc` antes de cada versión estable. El actualizador de la app se mantiene en el canal que instalaste: una compilación estable solo ofrece versiones estables, y una compilación preliminar también ofrece versiones preliminares más recientes de la misma etapa o de una más estable. Consulta [docs/releasing.md](docs/releasing.md).
+
+O compila desde el código fuente y coloca `saio` en tu PATH:
 
 ```sh
 git clone https://github.com/Swellshinider/SAIO.git
@@ -34,11 +44,12 @@ Consulta la [guía de desarrollo local](docs/development.md) para ejecutarlo sin
 
 ### Desinstalación
 
-Ejecuta `cargo uninstall saio`. Los datos de un proyecto están en su carpeta `.saio/`. Elimina
-esa carpeta para borrarlos. SAIO también guarda pequeños archivos por usuario con tus proyectos
-recientes, el idioma, el tema y el diseño de la barra lateral, la lista de proyectos abiertos y la
-selección, además de la base de datos de la app `saio.db` con tus proveedores habilitados, en el
-directorio de configuración de la plataforma (o en `SAIO_CONFIG_DIR`).
+- **Instalador de Windows**: desinstala **SAIO** desde Aplicaciones instaladas / Agregar o quitar programas de Windows.
+- **`.dmg` de macOS**: mueve `SAIO.app` a la Papelera.
+- **`.deb` de Linux**: ejecuta `sudo apt remove saio`.
+- **Instalación con Cargo**: ejecuta `cargo uninstall saio`.
+
+Los datos de un proyecto están en su carpeta `.saio/` — elimina esa carpeta para borrarlos. SAIO también guarda pequeños archivos por usuario con tus proyectos recientes, idioma, tema, preferencias de actualización y diseño de la barra lateral, la lista de proyectos abiertos y la selección, actualizaciones preparadas y la base de datos de la app `saio.db` con tus proveedores habilitados, en el directorio de configuración de la plataforma (o en `SAIO_CONFIG_DIR`).
 
 ## Uso
 
@@ -83,8 +94,13 @@ seguro (encabezados, listas, tablas, código en línea y bloques de código copi
 imágenes ni enlaces clicables).
 
 **Configuración** en el pie de la barra lateral abre la Configuración de la app, que es global:
-Apariencia (tema e idioma) y Proveedores. Habilita un proveedor una vez y funciona en todos los
-proyectos.
+Apariencia (tema e idioma), Actualizaciones (comprobar GitHub Releases al iniciar, mostrar Notas de
+la versión dentro de la app después de actualizar, comprobación manual y descargas verificadas) y
+Proveedores. Habilita un proveedor una vez y funciona en todos los proyectos. Cuando hay una
+versión más reciente de SAIO disponible, aparece un botón compacto **Actualizar** en la barra de
+título con una tarjeta flotante que muestra los detalles de la versión y una vista de **Notas de la
+versión** renderizada con Markdown seguro. Las descargas se verifican con `SHA256SUMS.txt` antes de
+aplicarse.
 
 Las ejecuciones y las conversaciones continúan cuando cambias de proyecto. Si otra ventana está
 usando un proyecto, aparece bloqueado y puedes volver a intentar o quitarlo de la lista. Cerrar un

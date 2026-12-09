@@ -1,0 +1,183 @@
+# Versioning and releases
+
+How SAIO is versioned, branched, released and rolled back. The decision behind it is
+[ADR-0022](adr/0022-versioning-branching-and-release-channels.md).
+
+## Versions
+
+SAIO follows [Semantic Versioning 2.0](https://semver.org/). The **only** source of the
+version is `version` in [`Cargo.toml`](../Cargo.toml). The binary (`saio --version`), the
+packaging scripts and the release workflow all read it from there, so a release never
+needs a second edit.
+
+| Stage | Version | Tag | GitHub Release |
+| --- | --- | --- | --- |
+| dev | `0.2.0-dev.1` | `v0.2.0-dev.1` | Pre-release |
+| alpha | `0.1.0-alpha.1` | `v0.1.0-alpha.1` | Pre-release |
+| beta | `0.1.0-beta.1` | `v0.1.0-beta.1` | Pre-release |
+| rc | `0.1.0-rc.1` | `v0.1.0-rc.1` | Pre-release |
+| stable | `0.1.0` | `v0.1.0` | Latest (after approval) |
+
+- The exact form is `MAJOR.MINOR.PATCH` with an optional `-(dev|alpha|beta|rc).N`
+  (N starts at 1). The release workflow rejects anything else, and stable versions never
+  carry a suffix.
+- Stages rank `dev < alpha < beta < rc < stable` for the same `MAJOR.MINOR.PATCH`. Plain
+  SemVer would sort `dev` after `rc`, so the updater ranks the stage first.
+- While the major version is `0`, a breaking change bumps `MINOR`; afterwards it bumps
+  `MAJOR`. Features bump `MINOR`, fixes bump `PATCH`.
+- The Debian package writes `0.1.0~alpha.1`, which Debian sorts before `0.1.0`. The
+  macOS bundle version is the numeric core (`0.1.0`), as Apple requires; file names keep
+  the full version.
+
+## Branches
+
+| Branch | Lifetime | Purpose |
+| --- | --- | --- |
+| `main` | permanent | Stable releases only. Every commit on it is a released or about-to-be-released stable version. |
+| `develop` | permanent | Default branch. Ongoing integration; dev and alpha tags are cut here. |
+| `feature/*` | short | New functionality, from and back to `develop`. |
+| `fix/*` | short | Bug fixes, from and back to `develop`. |
+| `release/X.Y` | short | Stabilizes `X.Y.0` (beta, rc, final version bump), from `develop`, merged into `main`. |
+| `hotfix/X.Y.Z` | short | Urgent fix of a stable release, from `main`, merged into `main`. |
+
+`docs/`, `refactor/`, `test/`, `chore/` and `ci/` branches behave like `feature/*`. Short
+branches are deleted when their pull request merges.
+
+- Feature and fix PRs into `develop` are **squash-merged**, so the PR title becomes the
+  commit.
+- `release/*` and `hotfix/*` PRs into `main`, and the back-merge of `main` into `develop`,
+  use a **merge commit**, so the history the release notes read stays intact.
+- The `PR policy` check refuses any PR into `main` that does not come from `release/*` or
+  `hotfix/*`.
+
+## Conventional Commits
+
+Commit subjects and PR titles use [Conventional Commits](https://www.conventionalcommits.org/):
+`type(scope): summary`, with `type` one of `feat`, `fix`, `perf`, `docs`, `refactor`,
+`test`, `chore`, `ci`, `build`, `security` or `revert`. Mark a breaking change with `!`
+(`feat(store)!: ...`) or a `BREAKING CHANGE:` footer. The `PR policy` check enforces the
+title format.
+
+Release notes are generated from these commits by [git-cliff](https://git-cliff.org/)
+with [`cliff.toml`](../cliff.toml): breaking changes first, then Features, Bug fixes,
+Performance, Security and Documentation. Other types are left out unless breaking. The
+GitHub Releases are the changelog; there is no `CHANGELOG.md` to keep in sync.
+
+## Cutting a release
+
+Every release follows the same steps: set the version, merge, tag. Pushing the tag runs
+[`.github/workflows/release.yml`](../.github/workflows/release.yml), which checks that the tag
+matches `Cargo.toml`, builds and smoke-tests Windows, macOS and Linux, writes
+`SHA256SUMS.txt` and `saio-update-manifest.json`, attests build provenance and creates the
+release.
+
+To bump the version, edit `version` in `Cargo.toml` and run `cargo check` so `Cargo.lock`
+follows. Commit as `chore(release): X.Y.Z-stage.N`.
+
+### dev and alpha (from `develop`)
+
+```sh
+git switch -c chore/release-0.1.0-alpha.2 develop   # bump Cargo.toml, PR into develop
+# after the PR merges:
+git switch develop && git pull
+git tag -a v0.1.0-alpha.2 -m "SAIO 0.1.0-alpha.2"
+git push origin v0.1.0-alpha.2
+```
+
+The workflow publishes it directly as a **Pre-release**. It never becomes Latest.
+
+### beta and rc (on `release/X.Y`)
+
+```sh
+git switch -c release/0.1 develop
+# bump Cargo.toml to 0.1.0-beta.1 and commit on the release branch
+git tag -a v0.1.0-beta.1 -m "SAIO 0.1.0-beta.1"
+git push origin release/0.1 v0.1.0-beta.1
+```
+
+Only fixes land on the release branch (PRs from `fix/*` into `release/0.1`). Bump to
+`-beta.N` or `-rc.N` and tag again as needed.
+
+### stable
+
+1. On `release/X.Y`, bump to `X.Y.0` (no suffix) and open a PR into `main`. Merge it with
+   a merge commit once CI is green.
+2. Tag the merge commit on `main`:
+
+   ```sh
+   git switch main && git pull
+   git tag -a vX.Y.0 -m "SAIO X.Y.0" && git push origin vX.Y.0
+   ```
+
+   The workflow refuses a stable tag that is not on `main`.
+3. **Approval.** The workflow creates the release as a **Draft**. Review the notes and the
+   assets on GitHub, then publish it, keeping **Set as the latest release** checked:
+
+   ```sh
+   gh release edit vX.Y.0 --draft=false --latest
+   ```
+
+   Nothing reaches users until this step.
+4. Merge `main` back into `develop` (merge commit) and delete `release/X.Y`. Bump `develop`
+   to the next pre-release (for example `X.(Y+1).0-alpha.1`) when work on it starts.
+
+### hotfix
+
+Branch `hotfix/X.Y.Z` from `main`, fix, bump to `X.Y.Z`, PR into `main` (merge commit),
+then tag and approve as for a stable release, and merge `main` back into `develop`.
+
+### Dry run
+
+Run the **Release** workflow by hand (`gh workflow run release.yml --ref <branch>`). It
+builds everything and creates a Draft from that branch without a tag. Delete the Draft
+afterwards (`gh release delete vX.Y.Z-stage.N`); drafts are not published and can be
+deleted.
+
+## Immutability
+
+- Version tags (`refs/tags/v*`) are protected by a repository ruleset that blocks updates
+  and deletion for everyone. A pushed tag is final.
+- Immutable Releases are enabled on the repository: once published, a release's tag and
+  assets cannot change. The workflow also refuses to touch a published release, and only
+  updates a Draft.
+- A mistake is never fixed by moving a tag or replacing assets; it is fixed by a new
+  version.
+
+## Update channels
+
+The in-app updater ([ADR-0021](adr/0021-packaging-distribution-and-auto-update.md)) reads
+the 10 newest entries of the repository's `/releases` API, ignores drafts, and offers the
+newest release whose stage ranks at least as high as the installed one:
+
+- a stable build sees only stable releases (and never one GitHub flags as a pre-release);
+- an alpha build sees alpha, beta, rc and stable; a beta build sees beta, rc and stable;
+- a dev build sees everything.
+
+The API is public only while the repository is public; a private repository makes every
+check fail with `update_check_failed`.
+
+## Rollback
+
+Published versions are immutable, so a rollback is a **fix forward**:
+
+1. Edit the bad release's notes with a warning at the top (notes stay editable), so
+   anyone reading it or the in-app Release Notes knows to skip it.
+2. Revert or fix the change (`hotfix/*` for a stable release, `fix/*` into `develop` or
+   the release branch for a pre-release).
+3. Release the next version (`X.Y.Z+1`, or the next `-stage.N`). The updater offers it to
+   everyone on that channel, including users who already installed the bad one.
+
+Users who need the previous build right away can download it from its release page; every
+old release and its checksums stay available. Never delete a published release or its tag.
+
+## Repository settings
+
+These are configured once on GitHub:
+
+- Default branch `develop`; merged branches are deleted automatically.
+- Rulesets on `main` and `develop`: no deletion or force-push, changes through a pull
+  request with the `CI` checks and `PR policy` green. `main` accepts merge commits only;
+  `develop` accepts squash and merge commits. Repository admins may bypass them for
+  emergencies.
+- Ruleset on `refs/tags/v*`: no update or deletion, no bypass.
+- Immutable Releases enabled.

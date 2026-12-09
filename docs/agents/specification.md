@@ -79,4 +79,5 @@ MCP settings, embedded browsing and image attachments are outside this deliverab
   blocking the fan-out.
 - Whether the cost of each step, not only the run's total, should be recorded and shown.
 - Container isolation as an option beside the client sandbox.
-- Packaging and installation beyond `cargo install --path .`.
+- Code signing and notarization certificates (Windows Authenticode and Apple Developer ID) for
+  the prebuilt packages delivered under [ADR-0021](../adr/0021-packaging-distribution-and-auto-update.md).
