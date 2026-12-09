@@ -47,7 +47,7 @@ use crate::ui::command_palette::{self, PaletteAction};
 use crate::ui::{self, Toasts};
 use crate::update::{
     self, ApplyMode, ReleaseInfo, StagedUpdate, UpdateBackend, UpdateEvent, UpdateHandle,
-    UpdateState,
+    UpdateState, UpdateStorage,
 };
 
 actions!(
@@ -1175,9 +1175,23 @@ impl SaioApp {
             .unwrap_or(INSPECTOR_DEFAULT);
 
         let wake_for_updater = wake.clone();
-        let updater =
-            UpdateHandle::new(updater_backend, Arc::new(move || wake_for_updater.notify()));
-        let cached_release_notes = update::load_cached_release_notes();
+        #[cfg(test)]
+        let update_storage = app_db
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(|p| UpdateStorage::in_dir(p.to_path_buf()))
+            .unwrap_or_else(UpdateStorage::from_current_config);
+        #[cfg(not(test))]
+        let update_storage = UpdateStorage::from_current_config();
+        let cached_release_notes = update_storage
+            .notes_cache
+            .as_deref()
+            .and_then(update::load_cached_release_notes_from);
+        let updater = UpdateHandle::with_storage(
+            updater_backend,
+            update_storage,
+            Arc::new(move || wake_for_updater.notify()),
+        );
 
         Self {
             sidebar_open: !registry.sidebar_collapsed,

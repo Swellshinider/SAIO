@@ -557,11 +557,14 @@ fail-closed rules for its direct HTTPS client (`ureq` with `rustls` and OS trust
   [ADR-0019](adr/0019-safe-markdown-rendering.md)) with no HTML, no remote images, and inert links.
 - **Safe handoff and privilege boundary.** Restarting to apply a staged update runs through SAIO's
   `Quit` close guard so active runs, conversation turns, and `.saio/lock` finish reconciling first.
-  Windows Inno Setup upgrades spawn the verified installer directly (no shell) with
-  `/SILENT /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS` (Windows prompts UAC only for global/all-users
-  installs). Portable installs swap the single binary atomically and spawn the new executable.
-  System-managed Linux `.deb` installs never invoke `sudo`; SAIO displays the verified `.deb` path
-  and a copyable `sudo apt install` command.
+  Windows Inno Setup upgrades re-verify the installer digest and spawn it directly (no shell) with
+  `/SILENT /CLOSEAPPLICATIONS /RELAUNCHSAIO=1` (Windows prompts UAC only for global/all-users
+  installs). Portable installs re-verify the extracted binary's SHA-256, copy it completely into a
+  unique `create_new` sibling temporary file on the same filesystem, and swap via same-directory
+  renames before spawning the new executable. System-managed Linux `.deb` installs never invoke
+  `sudo`; SAIO displays the verified `.deb` path and a copyable POSIX-quoted `sudo apt install`
+  command. Staging and cache writes always create unique temporary files with `create_new(true)` so
+  pre-existing symlinks cannot be followed.
 - **Release provenance.** Every GitHub Release built by `.github/workflows/release.yml` ships
   `SHA256SUMS.txt`, `saio-update-manifest.json`, and GitHub SLSA Build Provenance Attestations
   (`gh attestation verify <file> -R Swellshinider/SAIO`). Release binaries are currently unsigned

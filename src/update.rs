@@ -9,6 +9,7 @@ use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -378,11 +379,8 @@ pub fn parse_sha256sums(contents: &str, filename: &str) -> Option<String> {
     None
 }
 
-/// Streams a file through SHA-256 and verifies it matches `expected_hex`.
-pub fn verify_file_sha256(path: &Path, expected_hex: &str) -> Result<String, UpdateError> {
-    if expected_hex.len() != 64 || !expected_hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err(UpdateError::new("update_checksum_mismatch"));
-    }
+/// Computes the lowercase hex SHA-256 digest of `path`.
+pub fn sha256_file(path: &Path) -> Result<String, UpdateError> {
     let mut file = File::open(path).map_err(|_| UpdateError::new("update_download_failed"))?;
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 64 * 1024];
@@ -395,12 +393,60 @@ pub fn verify_file_sha256(path: &Path, expected_hex: &str) -> Result<String, Upd
         }
         hasher.update(&buf[..n]);
     }
-    let digest = hex_lower(&hasher.finalize());
+    Ok(hex_lower(&hasher.finalize()))
+}
+
+/// Streams a file through SHA-256 and verifies it matches `expected_hex`.
+pub fn verify_file_sha256(path: &Path, expected_hex: &str) -> Result<String, UpdateError> {
+    if expected_hex.len() != 64 || !expected_hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(UpdateError::new("update_checksum_mismatch"));
+    }
+    let digest = sha256_file(path)?;
     if digest.eq_ignore_ascii_case(expected_hex) {
         Ok(digest)
     } else {
         Err(UpdateError::new("update_checksum_mismatch"))
     }
+}
+
+/// POSIX single-quote escaping so paths with spaces or shell metacharacters stay a single argument.
+pub fn shell_quote_posix(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() + 2);
+    out.push('\'');
+    for ch in raw.chars() {
+        if ch == '\'' {
+            out.push_str("'\\''");
+        } else {
+            out.push(ch);
+        }
+    }
+    out.push('\'');
+    out
+}
+
+/// Atomically creates a brand-new temporary file (`O_CREAT | O_EXCL`) inside `dir` so pre-existing
+/// files or symlinks are never opened or truncated.
+fn create_unique_temp_file(
+    dir: &Path,
+    prefix: &str,
+    err_code: &'static str,
+) -> Result<(PathBuf, File), UpdateError> {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let pid = std::process::id();
+    for _ in 0..64 {
+        let seq = COUNTER.fetch_add(1, AtomicOrdering::Relaxed);
+        let candidate = dir.join(format!("{prefix}.{pid}.{seq}.tmp"));
+        match File::options()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(file) => return Ok((candidate, file)),
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(_) => return Err(UpdateError::new(err_code)),
+        }
+    }
+    Err(UpdateError::new(err_code))
 }
 
 fn hex_lower(bytes: &[u8]) -> String {
@@ -587,8 +633,10 @@ fn write_bounded_stream<R: Read>(
     dest_path: &Path,
     max_bytes: u64,
 ) -> Result<(), UpdateError> {
-    let part = dest_path.with_extension("part");
-    let mut out = File::create(&part).map_err(|_| UpdateError::new("update_download_failed"))?;
+    let dir = dest_path
+        .parent()
+        .ok_or_else(|| UpdateError::new("update_download_failed"))?;
+    let (part, mut out) = create_unique_temp_file(dir, ".saio-extract", "update_download_failed")?;
     let mut limited = reader.take(max_bytes + 1);
     let copied = io::copy(&mut limited, &mut out).map_err(|_| {
         let _ = fs::remove_file(&part);
@@ -603,6 +651,7 @@ fn write_bounded_stream<R: Read>(
         let _ = fs::remove_file(&part);
         UpdateError::new("update_download_failed")
     })?;
+    let _ = out.sync_all();
     drop(out);
     #[cfg(unix)]
     {
@@ -664,36 +713,137 @@ fn old_binary_path(exe: &Path) -> PathBuf {
     PathBuf::from(os)
 }
 
-/// Loads cached release notes from `<config_dir>/release-notes.json` (best effort).
-pub fn load_cached_release_notes() -> Option<ReleaseInfo> {
-    let path = project::release_notes_cache_path()?;
-    let meta = fs::symlink_metadata(&path).ok()?;
+/// Per-user paths captured on the caller thread so background updater threads always honor
+/// `SAIO_CONFIG_DIR` and test-local config overrides without touching real user configuration.
+#[derive(Clone, Debug, Default)]
+pub struct UpdateStorage {
+    pub updates_dir: Option<PathBuf>,
+    pub notes_cache: Option<PathBuf>,
+}
+
+impl UpdateStorage {
+    pub fn from_current_config() -> Self {
+        Self {
+            updates_dir: project::updates_dir(),
+            notes_cache: project::release_notes_cache_path(),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn in_dir(dir: PathBuf) -> Self {
+        Self {
+            updates_dir: Some(dir.join("updates")),
+            notes_cache: Some(dir.join("release-notes.json")),
+        }
+    }
+}
+
+/// Loads cached release notes from `path` (best effort, refusing symlinks).
+pub fn load_cached_release_notes_from(path: &Path) -> Option<ReleaseInfo> {
+    let meta = fs::symlink_metadata(path).ok()?;
     if !meta.file_type().is_file() || meta.len() > MAX_JSON_BYTES {
         return None;
     }
-    let text = fs::read_to_string(&path).ok()?;
+    let text = fs::read_to_string(path).ok()?;
     serde_json::from_str::<ReleaseInfo>(&text).ok()
 }
 
-/// Saves sanitized release notes to `<config_dir>/release-notes.json` (best effort).
-pub fn save_cached_release_notes(info: &ReleaseInfo) {
-    let Some(path) = project::release_notes_cache_path() else {
+/// Saves sanitized release notes to `path` via a unique `create_new` temp file (best effort).
+pub fn save_cached_release_notes_to(path: &Path, info: &ReleaseInfo) {
+    let Some(parent) = path.parent() else {
         return;
     };
-    if let Some(parent) = path.parent() {
-        if fs::create_dir_all(parent).is_err() {
-            return;
-        }
-        if ensure_no_symlinks_under(parent, &path).is_err() {
-            return;
-        }
+    if fs::create_dir_all(parent).is_err() {
+        return;
     }
-    if let Ok(json) = serde_json::to_string_pretty(info) {
-        let tmp = path.with_extension("json.tmp");
-        if fs::write(&tmp, json).is_ok() {
-            let _ = fs::rename(&tmp, &path);
-        }
+    if ensure_no_symlinks_under(parent, path).is_err() {
+        return;
     }
+    let Ok(json) = serde_json::to_string_pretty(info) else {
+        return;
+    };
+    let Ok((tmp, mut file)) =
+        create_unique_temp_file(parent, ".release-notes", "update_check_failed")
+    else {
+        return;
+    };
+    if file.write_all(json.as_bytes()).is_ok() && file.flush().is_ok() {
+        drop(file);
+        if fs::rename(&tmp, path).is_err() {
+            let _ = fs::remove_file(&tmp);
+        }
+    } else {
+        drop(file);
+        let _ = fs::remove_file(&tmp);
+    }
+}
+
+/// Atomically replaces `current_exe` with `staged_binary` by copying and verifying the full
+/// replacement into a unique sibling temporary file in the same directory before any rename.
+pub fn swap_binary_atomically(
+    current_exe: &Path,
+    staged_binary: &Path,
+    expected_sha: &str,
+) -> Result<(), UpdateError> {
+    verify_file_sha256(staged_binary, expected_sha)?;
+    let exe_dir = current_exe
+        .parent()
+        .ok_or_else(|| UpdateError::new("update_apply_failed"))?;
+    let (sibling_tmp, mut out) =
+        create_unique_temp_file(exe_dir, ".saio-new", "update_apply_failed")?;
+
+    let copy_and_hash = (|| -> Result<String, UpdateError> {
+        let mut src =
+            File::open(staged_binary).map_err(|_| UpdateError::new("update_apply_failed"))?;
+        let mut hasher = Sha256::new();
+        let mut buf = [0u8; 64 * 1024];
+        loop {
+            let n = src
+                .read(&mut buf)
+                .map_err(|_| UpdateError::new("update_apply_failed"))?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+            out.write_all(&buf[..n])
+                .map_err(|_| UpdateError::new("update_apply_failed"))?;
+        }
+        out.flush()
+            .map_err(|_| UpdateError::new("update_apply_failed"))?;
+        let _ = out.sync_all();
+        Ok(hex_lower(&hasher.finalize()))
+    })();
+    drop(out);
+
+    let copied_sha = match copy_and_hash {
+        Ok(sha) => sha,
+        Err(err) => {
+            let _ = fs::remove_file(&sibling_tmp);
+            return Err(err);
+        }
+    };
+    if !copied_sha.eq_ignore_ascii_case(expected_sha) {
+        let _ = fs::remove_file(&sibling_tmp);
+        return Err(UpdateError::new("update_checksum_mismatch"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&sibling_tmp, fs::Permissions::from_mode(0o755));
+    }
+
+    let old_path = old_binary_path(current_exe);
+    let _ = fs::remove_file(&old_path);
+    if fs::rename(current_exe, &old_path).is_err() {
+        let _ = fs::remove_file(&sibling_tmp);
+        return Err(UpdateError::new("update_apply_failed"));
+    }
+    if fs::rename(&sibling_tmp, current_exe).is_err() {
+        let _ = fs::rename(&old_path, current_exe);
+        let _ = fs::remove_file(&sibling_tmp);
+        return Err(UpdateError::new("update_apply_failed"));
+    }
+    Ok(())
 }
 
 // ---- Update backend boundary -----------------------------------------------
@@ -925,9 +1075,11 @@ impl UpdateBackend for RealUpdateBackend {
             return Err(UpdateError::new("update_download_failed"));
         }
 
-        let part = dest.with_extension("part");
-        let mut out =
-            File::create(&part).map_err(|_| UpdateError::new("update_download_failed"))?;
+        let dir = dest
+            .parent()
+            .ok_or_else(|| UpdateError::new("update_download_failed"))?;
+        let (part, mut out) =
+            create_unique_temp_file(dir, ".saio-download", "update_download_failed")?;
         let mut reader = response.body_mut().as_reader();
         let mut buf = [0u8; 64 * 1024];
         let mut downloaded = 0u64;
@@ -955,6 +1107,7 @@ impl UpdateBackend for RealUpdateBackend {
             let _ = fs::remove_file(&part);
             UpdateError::new("update_download_failed")
         })?;
+        let _ = out.sync_all();
         drop(out);
         fs::rename(&part, dest).map_err(|_| {
             let _ = fs::remove_file(&part);
@@ -964,18 +1117,13 @@ impl UpdateBackend for RealUpdateBackend {
     }
 
     fn apply_staged(&self, staged: &StagedUpdate) -> Result<(), UpdateError> {
-        // Re-verify SHA-256 of the staged artifact right before handoff.
-        if matches!(
-            staged.apply_mode,
-            ApplyMode::LaunchInstaller | ApplyMode::OpenDiskImage
-        ) {
-            verify_file_sha256(&staged.artifact_path, &staged.sha256)?;
-        }
         match &staged.apply_mode {
             ApplyMode::LaunchInstaller => {
+                verify_file_sha256(&staged.artifact_path, &staged.sha256)?;
                 // Windows Inno Setup direct executable launch (no shell).
+                // `/RELAUNCHSAIO=1` triggers the installer's explicit post-silent relaunch rule.
                 Command::new(&staged.artifact_path)
-                    .args(["/SILENT", "/CLOSEAPPLICATIONS", "/RESTARTAPPLICATIONS"])
+                    .args(["/SILENT", "/CLOSEAPPLICATIONS", "/RELAUNCHSAIO=1"])
                     .spawn()
                     .map_err(|_| UpdateError::new("update_apply_failed"))?;
                 Ok(())
@@ -983,25 +1131,14 @@ impl UpdateBackend for RealUpdateBackend {
             ApplyMode::SwapBinaryAndRestart => {
                 let current_exe =
                     std::env::current_exe().map_err(|_| UpdateError::new("update_apply_failed"))?;
-                let old_path = old_binary_path(&current_exe);
-                let _ = fs::remove_file(&old_path);
-                fs::rename(&current_exe, &old_path)
-                    .map_err(|_| UpdateError::new("update_apply_failed"))?;
-                if fs::copy(&staged.artifact_path, &current_exe).is_err() {
-                    let _ = fs::rename(&old_path, &current_exe);
-                    return Err(UpdateError::new("update_apply_failed"));
-                }
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    let _ = fs::set_permissions(&current_exe, fs::Permissions::from_mode(0o755));
-                }
+                swap_binary_atomically(&current_exe, &staged.artifact_path, &staged.sha256)?;
                 Command::new(&current_exe)
                     .spawn()
                     .map_err(|_| UpdateError::new("update_apply_failed"))?;
                 Ok(())
             }
             ApplyMode::OpenDiskImage => {
+                verify_file_sha256(&staged.artifact_path, &staged.sha256)?;
                 Command::new("open")
                     .arg(&staged.artifact_path)
                     .spawn()
@@ -1027,6 +1164,7 @@ pub enum UpdateEvent {
 /// Non-blocking handle to the background update worker.
 pub struct UpdateHandle {
     backend: Arc<dyn UpdateBackend>,
+    storage: UpdateStorage,
     wake: Arc<dyn Fn() + Send + Sync>,
     tx: Option<Sender<UpdateCommand>>,
     rx: Option<Receiver<UpdateEvent>>,
@@ -1034,9 +1172,14 @@ pub struct UpdateHandle {
 }
 
 impl UpdateHandle {
-    pub fn new(backend: Arc<dyn UpdateBackend>, wake: Arc<dyn Fn() + Send + Sync>) -> Self {
+    pub fn with_storage(
+        backend: Arc<dyn UpdateBackend>,
+        storage: UpdateStorage,
+        wake: Arc<dyn Fn() + Send + Sync>,
+    ) -> Self {
         Self {
             backend,
+            storage,
             wake,
             tx: None,
             rx: None,
@@ -1049,10 +1192,11 @@ impl UpdateHandle {
             let (cmd_tx, cmd_rx) = mpsc::channel();
             let (evt_tx, evt_rx) = mpsc::channel();
             let backend = self.backend.clone();
+            let storage = self.storage.clone();
             let wake = self.wake.clone();
             let handle = thread::Builder::new()
                 .name("saio-updater".into())
-                .spawn(move || run_worker(backend, cmd_rx, evt_tx, wake))
+                .spawn(move || run_worker(backend, storage, cmd_rx, evt_tx, wake))
                 .expect("spawn saio-updater thread");
             self.tx = Some(cmd_tx);
             self.rx = Some(evt_rx);
@@ -1101,6 +1245,7 @@ fn emit(tx: &Sender<UpdateEvent>, wake: &Arc<dyn Fn() + Send + Sync>, state: Upd
 
 fn run_worker(
     backend: Arc<dyn UpdateBackend>,
+    storage: UpdateStorage,
     cmd_rx: Receiver<UpdateCommand>,
     evt_tx: Sender<UpdateEvent>,
     wake: Arc<dyn Fn() + Send + Sync>,
@@ -1111,7 +1256,9 @@ fn run_worker(
                 emit(&evt_tx, &wake, UpdateState::Checking);
                 match backend.fetch_latest_release() {
                     Ok(info) => {
-                        save_cached_release_notes(&info);
+                        if let Some(cache) = &storage.notes_cache {
+                            save_cached_release_notes_to(cache, &info);
+                        }
                         if is_newer_version(CURRENT_VERSION, &info.version) {
                             emit(&evt_tx, &wake, UpdateState::Available(info));
                         } else {
@@ -1139,6 +1286,7 @@ fn run_worker(
             UpdateCommand::Download(release) => {
                 let outcome = stage_verified_update(
                     backend.as_ref(),
+                    &storage,
                     &release,
                     |dl, total| {
                         emit(
@@ -1157,7 +1305,9 @@ fn run_worker(
                 );
                 match outcome {
                     Ok(staged) => {
-                        save_cached_release_notes(&staged.release);
+                        if let Some(cache) = &storage.notes_cache {
+                            save_cached_release_notes_to(cache, &staged.release);
+                        }
                         let next = match staged.apply_mode {
                             ApplyMode::ManualInstall { .. } => {
                                 UpdateState::ManualInstallRequired(staged)
@@ -1184,6 +1334,7 @@ fn run_worker(
 
 fn stage_verified_update(
     backend: &dyn UpdateBackend,
+    storage: &UpdateStorage,
     release: &ReleaseInfo,
     mut on_progress: impl FnMut(u64, Option<u64>),
     mut on_verifying: impl FnMut(),
@@ -1210,8 +1361,10 @@ fn stage_verified_update(
     let expected_sha = parse_sha256sums(&sums_text, &asset.name)
         .ok_or_else(|| UpdateError::new("update_checksum_mismatch"))?;
 
-    let updates_root =
-        project::updates_dir().ok_or_else(|| UpdateError::new("update_download_failed"))?;
+    let updates_root = storage
+        .updates_dir
+        .clone()
+        .ok_or_else(|| UpdateError::new("update_download_failed"))?;
     let safe_ver = release
         .version
         .chars()
@@ -1254,23 +1407,30 @@ fn stage_verified_update(
         }
     };
 
-    let (artifact_path, apply_mode) = if safe_name.ends_with("-setup.exe") {
-        (download_path, ApplyMode::LaunchInstaller)
+    let (artifact_path, artifact_sha, apply_mode) = if safe_name.ends_with("-setup.exe") {
+        (download_path, verified_sha, ApplyMode::LaunchInstaller)
     } else if safe_name.ends_with(".zip") {
         let extracted = stage_dir.join("saio.exe");
         ensure_no_symlinks_under(&updates_root, &extracted)?;
         extract_zip_binary(&download_path, "saio.exe", &extracted)?;
-        (extracted, ApplyMode::SwapBinaryAndRestart)
+        let bin_sha = sha256_file(&extracted)?;
+        (extracted, bin_sha, ApplyMode::SwapBinaryAndRestart)
     } else if safe_name.ends_with(".tar.gz") {
         let extracted = stage_dir.join("saio");
         ensure_no_symlinks_under(&updates_root, &extracted)?;
         extract_tar_gz_binary(&download_path, "saio", &extracted)?;
-        (extracted, ApplyMode::SwapBinaryAndRestart)
+        let bin_sha = sha256_file(&extracted)?;
+        (extracted, bin_sha, ApplyMode::SwapBinaryAndRestart)
     } else if safe_name.ends_with(".dmg") {
-        (download_path, ApplyMode::OpenDiskImage)
+        (download_path, verified_sha, ApplyMode::OpenDiskImage)
     } else if safe_name.ends_with(".deb") {
-        let command_hint = format!("sudo apt install {}", download_path.display());
-        (download_path, ApplyMode::ManualInstall { command_hint })
+        let quoted = shell_quote_posix(&download_path.to_string_lossy());
+        let command_hint = format!("sudo apt install {quoted}");
+        (
+            download_path,
+            verified_sha,
+            ApplyMode::ManualInstall { command_hint },
+        )
     } else {
         return Err(UpdateError::new("update_unsupported_platform"));
     };
@@ -1278,7 +1438,7 @@ fn stage_verified_update(
     Ok(StagedUpdate {
         release: release.clone(),
         artifact_path,
-        sha256: verified_sha,
+        sha256: artifact_sha,
         apply_mode,
     })
 }
@@ -1674,5 +1834,136 @@ mod tests {
         assert!(!info.notes_markdown.contains('\u{1b}'));
         assert_eq!(info.assets.len(), 1);
         assert_eq!(info.assets[0].name, "saio-0.2.0-x86_64-setup.exe");
+    }
+
+    #[test]
+    fn shell_quote_posix_handles_spaces_quotes_and_metacharacters() {
+        assert_eq!(
+            shell_quote_posix("/home/user/SAIO data/saio_0.2.0_amd64.deb"),
+            "'/home/user/SAIO data/saio_0.2.0_amd64.deb'"
+        );
+        assert_eq!(
+            shell_quote_posix("/tmp/it's $(evil);/saio.deb"),
+            "'/tmp/it'\\''s $(evil);/saio.deb'"
+        );
+    }
+
+    #[test]
+    fn portable_swap_replaces_binary_atomically_and_rejects_tampered_staged_file() {
+        let dir = std::env::temp_dir().join(format!("saio-swap-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let current = dir.join("saio.exe");
+        let staged = dir.join("staged-saio.exe");
+        fs::write(&current, b"old-binary-v1").unwrap();
+        fs::write(&staged, b"new-binary-v2").unwrap();
+        let good_sha = sha256_file(&staged).unwrap();
+
+        // Tampered staged binary is rejected before touching `current`.
+        fs::write(&staged, b"tampered-bytes").unwrap();
+        assert_eq!(
+            swap_binary_atomically(&current, &staged, &good_sha),
+            Err(UpdateError::new("update_checksum_mismatch"))
+        );
+        assert_eq!(fs::read(&current).unwrap(), b"old-binary-v1");
+        assert!(!old_binary_path(&current).exists());
+
+        // Valid staged binary replaces `current` atomically and keeps `.old` backup.
+        fs::write(&staged, b"new-binary-v2").unwrap();
+        swap_binary_atomically(&current, &staged, &good_sha).unwrap();
+        assert_eq!(fs::read(&current).unwrap(), b"new-binary-v2");
+        assert_eq!(
+            fs::read(old_binary_path(&current)).unwrap(),
+            b"old-binary-v1"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stage_verified_update_records_extracted_binary_sha_and_uses_injected_storage() {
+        let dir = std::env::temp_dir().join(format!("saio-stage-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        // Build a valid portable zip containing `saio.exe`.
+        let zip_buf = {
+            let zip_path = dir.join("input.zip");
+            let f = File::create(&zip_path).unwrap();
+            let mut zw = zip::ZipWriter::new(f);
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.start_file("saio-9.9.9/saio.exe", opts).unwrap();
+            zw.write_all(b"extracted-binary-payload").unwrap();
+            zw.finish().unwrap();
+            fs::read(&zip_path).unwrap()
+        };
+        let expected_bin_sha = hex_lower(&Sha256::digest(b"extracted-binary-payload"));
+        let archive_sha = hex_lower(&Sha256::digest(&zip_buf));
+        assert_ne!(expected_bin_sha, archive_sha);
+
+        let release = ReleaseInfo {
+            version: "9.9.9".into(),
+            tag: "v9.9.9".into(),
+            commit_sha: None,
+            published_at: "2026-12-09T00:00:00Z".into(),
+            notes_markdown: String::new(),
+            release_url: "https://github.com/Swellshinider/SAIO/releases/tag/v9.9.9".into(),
+            assets: vec![
+                ReleaseAsset {
+                    name: "saio-9.9.9-x86_64-pc-windows-msvc.zip".into(),
+                    download_url: "https://github.com/Swellshinider/SAIO/releases/download/v9.9.9/saio-9.9.9-x86_64-pc-windows-msvc.zip".into(),
+                    size: zip_buf.len() as u64,
+                },
+                ReleaseAsset {
+                    name: "SHA256SUMS.txt".into(),
+                    download_url: "https://github.com/Swellshinider/SAIO/releases/download/v9.9.9/SHA256SUMS.txt".into(),
+                    size: 128,
+                },
+            ],
+        };
+        let mut backend = FakeUpdateBackend::with_available_release(release.clone(), zip_buf);
+        backend.install_kind = InstallKind::WindowsPortable;
+
+        let storage = UpdateStorage::in_dir(dir.join("isolated config"));
+        let staged = stage_verified_update(&backend, &storage, &release, |_, _| {}, || {}).unwrap();
+        assert_eq!(staged.apply_mode, ApplyMode::SwapBinaryAndRestart);
+        assert_eq!(staged.sha256, expected_bin_sha);
+        assert!(
+            staged
+                .artifact_path
+                .starts_with(dir.join("isolated config"))
+        );
+
+        // Verify Linux `.deb` command hint quotes spaces in config path.
+        let deb_release = ReleaseInfo {
+            assets: vec![
+                ReleaseAsset {
+                    name: "saio_9.9.9_amd64.deb".into(),
+                    download_url: "https://github.com/Swellshinider/SAIO/releases/download/v9.9.9/saio_9.9.9_amd64.deb".into(),
+                    size: 8,
+                },
+                ReleaseAsset {
+                    name: "SHA256SUMS.txt".into(),
+                    download_url: "https://github.com/Swellshinider/SAIO/releases/download/v9.9.9/SHA256SUMS.txt".into(),
+                    size: 128,
+                },
+            ],
+            ..release
+        };
+        let mut lin_backend =
+            FakeUpdateBackend::with_available_release(deb_release.clone(), b"deb-data".to_vec());
+        lin_backend.target_os = "linux";
+        lin_backend.target_arch = "x86_64";
+        lin_backend.install_kind = InstallKind::LinuxSystemPackage;
+        let staged_deb =
+            stage_verified_update(&lin_backend, &storage, &deb_release, |_, _| {}, || {}).unwrap();
+        let ApplyMode::ManualInstall { command_hint } = staged_deb.apply_mode else {
+            panic!("expected ManualInstall for Linux .deb");
+        };
+        assert!(command_hint.starts_with("sudo apt install '"));
+        assert!(command_hint.ends_with("saio_9.9.9_amd64.deb'"));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

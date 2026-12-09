@@ -205,7 +205,14 @@ fn program(dir: &Path, name: &str) {
     } else {
         name.to_owned()
     });
-    fs::write(&file, "not really").unwrap();
+    // On Unix, a missing shebang interpreter fails directly in `execve`/`posix_spawn` on both
+    // Linux and macOS (avoiding macOS's `/bin/sh` fallback on plain text executables).
+    let contents = if cfg!(windows) {
+        "not really"
+    } else {
+        "#!/nonexistent-saio-interpreter\n"
+    };
+    fs::write(&file, contents).unwrap();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

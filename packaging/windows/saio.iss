@@ -66,6 +66,7 @@ Name: "{autodesktop}\SAIO"; Filename: "{app}\saio.exe"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\saio.exe"; Description: "{cm:LaunchProgram,SAIO}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\saio.exe"; Flags: nowait skipifnotsilent; Check: ShouldRelaunchAfterSilentUpdate
 
 [Code]
 const
@@ -121,6 +122,11 @@ begin
   else if (P > 1) and (Paths[P - 1] = ';') then
     Delete(Paths, P - 1, 1);
   RegWriteExpandStringValue(EnvRootKey, EnvSubKey, 'Path', Paths);
+end;
+
+function ShouldRelaunchAfterSilentUpdate: Boolean;
+begin
+  Result := ExpandConstant('{param:RELAUNCHSAIO|0}') = '1';
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);

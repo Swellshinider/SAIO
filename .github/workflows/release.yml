@@ -192,9 +192,10 @@ jobs:
             dist/SHA256SUMS.txt
             dist/saio-update-manifest.json
       - name: Publish GitHub Release
-        if: github.ref_type == 'tag' || inputs.draft
+        if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.meta.outputs.tag }}
           IS_DRAFT: ${{ needs.meta.outputs.is_draft }}
         run: |
@@ -202,8 +203,15 @@ jobs:
           if [[ "$IS_DRAFT" == "true" ]]; then
             FLAGS+=(--draft)
           fi
-          if gh release view "$TAG" >/dev/null 2>&1; then
+          EXISTING_STATE="$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null || true)"
+          if [[ "$EXISTING_STATE" == "false" ]]; then
+            echo "Refusing to overwrite already-published release $TAG." >&2
+            exit 1
+          elif [[ "$EXISTING_STATE" == "true" ]]; then
             gh release upload "$TAG" dist/* --clobber
+            if [[ "$IS_DRAFT" == "false" ]]; then
+              gh release edit "$TAG" --draft=false
+            fi
           else
             gh release create "$TAG" dist/* "${FLAGS[@]}"
           fi
