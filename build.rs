@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 
 fn git_stdout(args: &[&str]) -> Option<String> {
@@ -80,7 +80,7 @@ fn main() {
 
         #[cfg(windows)]
         {
-            let icon = Path::new("assets/icons/saio.ico");
+            let icon = std::path::Path::new("assets/icons/saio.ico");
             if icon.exists() {
                 println!("cargo:rerun-if-changed=assets/icons/saio.ico");
                 let mut res = winresource::WindowsResource::new();
