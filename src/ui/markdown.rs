@@ -30,6 +30,7 @@ const MAX_LIST_DEPTH: usize = 4;
 const MAX_TABLE_COLS: usize = 12;
 const MAX_TABLE_ROWS: usize = 64;
 const MAX_INLINE_DEPTH: usize = 6;
+const MAX_INLINE_SCAN_BYTES: usize = 128 * 1024;
 const MAX_LANG_CHARS: usize = 32;
 
 // ---- Pure AST --------------------------------------------------------------
@@ -105,7 +106,8 @@ pub fn parse(input: &str) -> Vec<Block> {
     }
     let (head, tail) = split_at_byte_limit(input, MAX_MARKDOWN_BYTES);
     let lines: Vec<&str> = head.lines().map(|l| l.trim_end_matches('\r')).collect();
-    let mut blocks = parse_blocks(&lines, 0, MAX_BLOCKS);
+    let mut inline_budget = MAX_INLINE_SCAN_BYTES;
+    let mut blocks = parse_blocks(&lines, 0, MAX_BLOCKS, &mut inline_budget);
     if !tail.is_empty() {
         blocks.push(Block::Plain(tail.to_owned()));
     }
@@ -123,7 +125,12 @@ fn split_at_byte_limit(text: &str, max_bytes: usize) -> (&str, &str) {
     (&text[..end], &text[end..])
 }
 
-fn parse_blocks(lines: &[&str], quote_depth: usize, max_blocks: usize) -> Vec<Block> {
+fn parse_blocks(
+    lines: &[&str],
+    quote_depth: usize,
+    max_blocks: usize,
+    budget: &mut usize,
+) -> Vec<Block> {
     let mut out = Vec::new();
     let mut i = 0;
 
@@ -171,7 +178,7 @@ fn parse_blocks(lines: &[&str], quote_depth: usize, max_blocks: usize) -> Vec<Bl
         if let Some((level, content)) = parse_heading(line) {
             out.push(Block::Heading {
                 level,
-                inlines: parse_inlines(content, 0),
+                inlines: parse_inlines_bounded(content, 0, budget),
             });
             i += 1;
             continue;
@@ -193,10 +200,15 @@ fn parse_blocks(lines: &[&str], quote_depth: usize, max_blocks: usize) -> Vec<Bl
                     &quoted,
                     quote_depth + 1,
                     max_blocks.saturating_sub(out.len()).max(1),
+                    budget,
                 );
                 out.push(Block::Quote(inner_blocks));
             } else {
-                out.push(Block::Paragraph(parse_inlines(&quoted.join("\n"), 0)));
+                out.push(Block::Paragraph(parse_inlines_bounded(
+                    &quoted.join("\n"),
+                    0,
+                    budget,
+                )));
             }
             continue;
         }
@@ -210,7 +222,7 @@ fn parse_blocks(lines: &[&str], quote_depth: usize, max_blocks: usize) -> Vec<Bl
             let header_cells = split_table_row(line, cols);
             let headers = header_cells
                 .into_iter()
-                .map(|cell| parse_inlines(&cell, 0))
+                .map(|cell| parse_inlines_bounded(&cell, 0, budget))
                 .collect();
             i += 2;
             let mut rows = Vec::new();
@@ -222,7 +234,7 @@ fn parse_blocks(lines: &[&str], quote_depth: usize, max_blocks: usize) -> Vec<Bl
             {
                 let cells = split_table_row(lines[i], cols)
                     .into_iter()
-                    .map(|cell| parse_inlines(&cell, 0))
+                    .map(|cell| parse_inlines_bounded(&cell, 0, budget))
                     .collect();
                 rows.push(cells);
                 i += 1;
@@ -233,7 +245,7 @@ fn parse_blocks(lines: &[&str], quote_depth: usize, max_blocks: usize) -> Vec<Bl
 
         // 6. List (ordered or unordered, with nesting and task checkboxes).
         if parse_list_marker(line).is_some() {
-            let (list_block, consumed) = parse_list(&lines[i..], 0);
+            let (list_block, consumed) = parse_list(&lines[i..], 0, budget);
             out.push(list_block);
             i += consumed.max(1);
             continue;
@@ -259,7 +271,11 @@ fn parse_blocks(lines: &[&str], quote_depth: usize, max_blocks: usize) -> Vec<Bl
             para_lines.push(next);
             i += 1;
         }
-        out.push(Block::Paragraph(parse_inlines(&para_lines.join("\n"), 0)));
+        out.push(Block::Paragraph(parse_inlines_bounded(
+            &para_lines.join("\n"),
+            0,
+            budget,
+        )));
     }
 
     out
@@ -501,7 +517,7 @@ fn strip_task_checkbox(content: &str) -> (Option<bool>, &str) {
     }
 }
 
-fn parse_list(lines: &[&str], depth: usize) -> (Block, usize) {
+fn parse_list(lines: &[&str], depth: usize, budget: &mut usize) -> (Block, usize) {
     let first = parse_list_marker(lines[0]).expect("caller verified list marker");
     let base_indent = first.indent;
     let ordered = first.ordered;
@@ -538,7 +554,7 @@ fn parse_list(lines: &[&str], depth: usize) -> (Block, usize) {
             }
             if let Some(sub) = parse_list_marker(next) {
                 if sub.indent > base_indent && depth < MAX_LIST_DEPTH {
-                    let (sub_block, consumed) = parse_list(&lines[i..], depth + 1);
+                    let (sub_block, consumed) = parse_list(&lines[i..], depth + 1, budget);
                     children.push(sub_block);
                     i += consumed.max(1);
                     continue;
@@ -549,8 +565,35 @@ fn parse_list(lines: &[&str], depth: usize) -> (Block, usize) {
             }
             let (next_indent, next_rest) = leading_spaces(next);
             if next_indent > base_indent && parse_fence_open(next).is_none() {
-                item_lines.push(next_rest);
-                i += 1;
+                if children.is_empty() {
+                    item_lines.push(next_rest);
+                    i += 1;
+                } else {
+                    // Preserve source order: continuation lines after nested children render after them.
+                    let mut cont = vec![next_rest];
+                    i += 1;
+                    while i < lines.len() {
+                        let follow = lines[i];
+                        if follow.trim().is_empty()
+                            || parse_list_marker(follow).is_some()
+                            || parse_fence_open(follow).is_some()
+                        {
+                            break;
+                        }
+                        let (fi, frest) = leading_spaces(follow);
+                        if fi > base_indent {
+                            cont.push(frest);
+                            i += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                    children.push(Block::Paragraph(parse_inlines_bounded(
+                        &cont.join("\n"),
+                        0,
+                        budget,
+                    )));
+                }
             } else {
                 break;
             }
@@ -558,7 +601,7 @@ fn parse_list(lines: &[&str], depth: usize) -> (Block, usize) {
 
         items.push(ListItem {
             checked,
-            inlines: parse_inlines(&item_lines.join("\n"), 0),
+            inlines: parse_inlines_bounded(&item_lines.join("\n"), 0, budget),
             children,
         });
     }
@@ -575,11 +618,35 @@ fn parse_list(lines: &[&str], depth: usize) -> (Block, usize) {
 
 // ---- Inline Parser ---------------------------------------------------------
 
-pub fn parse_inlines(input: &str, depth: usize) -> Vec<Inline> {
+#[cfg(test)]
+fn parse_inlines(input: &str, depth: usize) -> Vec<Inline> {
+    let mut budget = MAX_INLINE_SCAN_BYTES;
+    parse_inlines_bounded(input, depth, &mut budget)
+}
+
+enum DelimScan<'a> {
+    Matched(&'a str, usize),
+    /// Rejected immediately at the opening delimiter (e.g. followed by whitespace).
+    NoOpen,
+    /// Scanned to the end of the current line (relative byte offset `line_end`) with no valid close.
+    NoClose(usize),
+}
+
+fn consume_budget(budget: &mut usize, bytes: usize) -> bool {
+    if bytes > *budget {
+        *budget = 0;
+        false
+    } else {
+        *budget -= bytes;
+        true
+    }
+}
+
+fn parse_inlines_bounded(input: &str, depth: usize, budget: &mut usize) -> Vec<Inline> {
     if input.is_empty() {
         return Vec::new();
     }
-    if depth >= MAX_INLINE_DEPTH {
+    if depth >= MAX_INLINE_DEPTH || *budget == 0 {
         return vec![Inline::Text(input.to_owned())];
     }
 
@@ -587,6 +654,10 @@ pub fn parse_inlines(input: &str, depth: usize) -> Vec<Inline> {
     let mut out: Vec<Inline> = Vec::new();
     let mut buf = String::new();
     let mut i = 0;
+    // Per-delimiter byte offset (within `input`) before which no valid closing delimiter exists on
+    // the current line, preventing repeated rescans on lines full of unmatched markers.
+    // Slots: 0 = "***", 1 = "**", 2 = "__", 3 = "~~", 4 = "*", 5 = "_".
+    let mut dead_until = [0usize; 6];
 
     let flush = |buf: &mut String, out: &mut Vec<Inline>| {
         if !buf.is_empty() {
@@ -595,6 +666,10 @@ pub fn parse_inlines(input: &str, depth: usize) -> Vec<Inline> {
     };
 
     while i < bytes.len() {
+        if *budget == 0 {
+            buf.push_str(&input[i..]);
+            break;
+        }
         let rest = &input[i..];
 
         // 1. Backslash escape of ASCII punctuation.
@@ -607,7 +682,7 @@ pub fn parse_inlines(input: &str, depth: usize) -> Vec<Inline> {
         // 2. Inline code span (`...` or ``...``).
         if bytes[i] == b'`' {
             let ticks = rest.bytes().take_while(|&b| b == b'`').count();
-            if let Some((code, consumed)) = parse_code_span(rest, ticks) {
+            if let Some((code, consumed)) = parse_code_span(rest, ticks, budget) {
                 flush(&mut buf, &mut out);
                 out.push(Inline::Code(code));
                 i += consumed;
@@ -620,7 +695,7 @@ pub fn parse_inlines(input: &str, depth: usize) -> Vec<Inline> {
 
         // 3. Inert image: ![alt](url)
         if rest.starts_with("![")
-            && let Some((alt, url, consumed)) = parse_bracket_paren(&rest[1..])
+            && let Some((alt, url, consumed)) = parse_bracket_paren(&rest[1..], budget)
         {
             flush(&mut buf, &mut out);
             out.push(Inline::InertImage { alt, url });
@@ -630,7 +705,7 @@ pub fn parse_inlines(input: &str, depth: usize) -> Vec<Inline> {
 
         // 4. Inert link: [label](url)
         if bytes[i] == b'['
-            && let Some((label, url, consumed)) = parse_bracket_paren(rest)
+            && let Some((label, url, consumed)) = parse_bracket_paren(rest, budget)
         {
             flush(&mut buf, &mut out);
             out.push(Inline::InertLink { label, url });
@@ -639,66 +714,109 @@ pub fn parse_inlines(input: &str, depth: usize) -> Vec<Inline> {
         }
 
         // 5. Bold + italic: ***...***
-        if rest.starts_with("***")
-            && let Some((inner, consumed)) = parse_delimited(rest, "***", false)
-        {
-            flush(&mut buf, &mut out);
-            out.push(Inline::Strong(vec![Inline::Emphasis(parse_inlines(
-                inner,
-                depth + 1,
-            ))]));
-            i += consumed;
-            continue;
+        if rest.starts_with("***") && i >= dead_until[0] {
+            match parse_delimited(rest, "***", false, budget) {
+                DelimScan::Matched(inner, consumed) => {
+                    flush(&mut buf, &mut out);
+                    out.push(Inline::Strong(vec![Inline::Emphasis(
+                        parse_inlines_bounded(inner, depth + 1, budget),
+                    )]));
+                    i += consumed;
+                    continue;
+                }
+                DelimScan::NoClose(line_end) => dead_until[0] = i + line_end,
+                DelimScan::NoOpen => {}
+            }
         }
 
         // 6. Bold: **...** or __...__ (word-boundary guarded for `_`).
-        if rest.starts_with("**")
-            && let Some((inner, consumed)) = parse_delimited(rest, "**", false)
-        {
-            flush(&mut buf, &mut out);
-            out.push(Inline::Strong(parse_inlines(inner, depth + 1)));
-            i += consumed;
-            continue;
+        if rest.starts_with("**") && i >= dead_until[1] {
+            match parse_delimited(rest, "**", false, budget) {
+                DelimScan::Matched(inner, consumed) => {
+                    flush(&mut buf, &mut out);
+                    out.push(Inline::Strong(parse_inlines_bounded(
+                        inner,
+                        depth + 1,
+                        budget,
+                    )));
+                    i += consumed;
+                    continue;
+                }
+                DelimScan::NoClose(line_end) => dead_until[1] = i + line_end,
+                DelimScan::NoOpen => {}
+            }
         }
-        if rest.starts_with("__")
-            && is_word_boundary_before(input, i)
-            && let Some((inner, consumed)) = parse_delimited(rest, "__", true)
-        {
-            flush(&mut buf, &mut out);
-            out.push(Inline::Strong(parse_inlines(inner, depth + 1)));
-            i += consumed;
-            continue;
+        if rest.starts_with("__") && i >= dead_until[2] && is_word_boundary_before(input, i) {
+            match parse_delimited(rest, "__", true, budget) {
+                DelimScan::Matched(inner, consumed) => {
+                    flush(&mut buf, &mut out);
+                    out.push(Inline::Strong(parse_inlines_bounded(
+                        inner,
+                        depth + 1,
+                        budget,
+                    )));
+                    i += consumed;
+                    continue;
+                }
+                DelimScan::NoClose(line_end) => dead_until[2] = i + line_end,
+                DelimScan::NoOpen => {}
+            }
         }
 
         // 7. Strikethrough: ~~...~~
-        if rest.starts_with("~~")
-            && let Some((inner, consumed)) = parse_delimited(rest, "~~", false)
-        {
-            flush(&mut buf, &mut out);
-            out.push(Inline::Strike(parse_inlines(inner, depth + 1)));
-            i += consumed;
-            continue;
+        if rest.starts_with("~~") && i >= dead_until[3] {
+            match parse_delimited(rest, "~~", false, budget) {
+                DelimScan::Matched(inner, consumed) => {
+                    flush(&mut buf, &mut out);
+                    out.push(Inline::Strike(parse_inlines_bounded(
+                        inner,
+                        depth + 1,
+                        budget,
+                    )));
+                    i += consumed;
+                    continue;
+                }
+                DelimScan::NoClose(line_end) => dead_until[3] = i + line_end,
+                DelimScan::NoOpen => {}
+            }
         }
 
         // 8. Italic: *...* or _..._ (word-boundary guarded for `_` so snake_case stays intact).
-        if bytes[i] == b'*'
-            && !rest.starts_with("**")
-            && let Some((inner, consumed)) = parse_delimited(rest, "*", false)
-        {
-            flush(&mut buf, &mut out);
-            out.push(Inline::Emphasis(parse_inlines(inner, depth + 1)));
-            i += consumed;
-            continue;
+        if bytes[i] == b'*' && !rest.starts_with("**") && i >= dead_until[4] {
+            match parse_delimited(rest, "*", false, budget) {
+                DelimScan::Matched(inner, consumed) => {
+                    flush(&mut buf, &mut out);
+                    out.push(Inline::Emphasis(parse_inlines_bounded(
+                        inner,
+                        depth + 1,
+                        budget,
+                    )));
+                    i += consumed;
+                    continue;
+                }
+                DelimScan::NoClose(line_end) => dead_until[4] = i + line_end,
+                DelimScan::NoOpen => {}
+            }
         }
         if bytes[i] == b'_'
             && !rest.starts_with("__")
+            && i >= dead_until[5]
             && is_word_boundary_before(input, i)
-            && let Some((inner, consumed)) = parse_delimited(rest, "_", true)
         {
-            flush(&mut buf, &mut out);
-            out.push(Inline::Emphasis(parse_inlines(inner, depth + 1)));
-            i += consumed;
-            continue;
+            match parse_delimited(rest, "_", true, budget) {
+                DelimScan::Matched(inner, consumed) => {
+                    flush(&mut buf, &mut out);
+                    out.push(Inline::Emphasis(parse_inlines_bounded(
+                        inner,
+                        depth + 1,
+                        budget,
+                    )));
+                    i += consumed;
+                    continue;
+                }
+                DelimScan::NoClose(line_end) => dead_until[5] = i + line_end,
+                DelimScan::NoOpen => {}
+            }
         }
 
         // Plain character (preserving full UTF-8 scalar value).
@@ -728,16 +846,20 @@ fn is_word_boundary_after(s: &str, byte_idx: usize) -> bool {
         .is_none_or(|c| !c.is_alphanumeric())
 }
 
-fn parse_code_span(rest: &str, ticks: usize) -> Option<(String, usize)> {
+fn parse_code_span(rest: &str, ticks: usize, budget: &mut usize) -> Option<(String, usize)> {
     let mut pos = ticks;
     let bytes = rest.as_bytes();
     while pos < bytes.len() {
         if bytes[pos] == b'\n' {
+            consume_budget(budget, pos - ticks);
             return None;
         }
         if bytes[pos] == b'`' {
             let run = rest[pos..].bytes().take_while(|&b| b == b'`').count();
             if run == ticks {
+                if !consume_budget(budget, (pos + ticks) - ticks) {
+                    return None;
+                }
                 let mut content = &rest[ticks..pos];
                 if content.len() >= 2
                     && content.starts_with(' ')
@@ -753,7 +875,12 @@ fn parse_code_span(rest: &str, ticks: usize) -> Option<(String, usize)> {
         }
         let ch = rest[pos..].chars().next()?;
         pos += ch.len_utf8();
+        if pos - ticks > *budget {
+            *budget = 0;
+            return None;
+        }
     }
+    consume_budget(budget, pos - ticks);
     None
 }
 
@@ -761,43 +888,60 @@ fn parse_delimited<'a>(
     rest: &'a str,
     delim: &str,
     word_boundary: bool,
-) -> Option<(&'a str, usize)> {
+    budget: &mut usize,
+) -> DelimScan<'a> {
     let dlen = delim.len();
     let after_open = &rest[dlen..];
     // Opening delimiter cannot be immediately followed by whitespace or newline.
-    let first = after_open.chars().next()?;
+    let Some(first) = after_open.chars().next() else {
+        return DelimScan::NoOpen;
+    };
     if first.is_whitespace() {
-        return None;
+        return DelimScan::NoOpen;
     }
+    // Restrict search to the current line so closing-delimiter checks stay O(1) without rescanning.
+    let line_len = after_open.find('\n').unwrap_or(after_open.len());
+    let line = &after_open[..line_len];
     let mut search_from = 0;
-    while let Some(rel) = after_open[search_from..].find(delim) {
+    while let Some(rel) = line[search_from..].find(delim) {
         let close_at = search_from + rel;
-        let inner = &after_open[..close_at];
+        let step_bytes = (close_at - search_from) + dlen;
+        if !consume_budget(budget, step_bytes) {
+            return DelimScan::NoClose(dlen + line_len);
+        }
+        let inner = &line[..close_at];
         let after_close_idx = dlen + close_at + dlen;
         let valid_end = !inner.is_empty()
             && !inner.ends_with(char::is_whitespace)
-            && !inner.contains('\n')
             && (!word_boundary || is_word_boundary_after(rest, after_close_idx));
         // For single-char `*` or `_`, avoid matching inside `**` or `__` when closing.
         let same_char_double = dlen == 1 && rest[after_close_idx..].starts_with(delim);
         if valid_end && !same_char_double {
-            return Some((inner, after_close_idx));
+            return DelimScan::Matched(inner, after_close_idx);
         }
         search_from = close_at + dlen;
     }
-    None
+    consume_budget(budget, line_len.saturating_sub(search_from));
+    DelimScan::NoClose(dlen + line_len)
 }
 
-fn parse_bracket_paren(rest: &str) -> Option<(String, String, usize)> {
+fn parse_bracket_paren(rest: &str, budget: &mut usize) -> Option<(String, String, usize)> {
     debug_assert!(rest.starts_with('['));
     let bytes = rest.as_bytes();
     let mut i = 1;
     let mut label = String::new();
     let mut found_close = false;
     while i < bytes.len() {
+        if i > *budget {
+            *budget = 0;
+            return None;
+        }
         match bytes[i] {
-            b'\n' | b'[' => return None,
-            b'\\' if i + 1 < bytes.len() => {
+            b'\n' | b'[' => {
+                consume_budget(budget, i);
+                return None;
+            }
+            b'\\' if i + 1 < bytes.len() && bytes[i + 1].is_ascii_punctuation() => {
                 label.push(bytes[i + 1] as char);
                 i += 2;
             }
@@ -814,20 +958,31 @@ fn parse_bracket_paren(rest: &str) -> Option<(String, String, usize)> {
         }
     }
     if !found_close || i >= bytes.len() || bytes[i] != b'(' {
+        consume_budget(budget, i);
         return None;
     }
     i += 1;
     let url_start = i;
     let mut paren_depth = 0usize;
     while i < bytes.len() {
+        if i > *budget {
+            *budget = 0;
+            return None;
+        }
         match bytes[i] {
-            b'\n' => return None,
+            b'\n' => {
+                consume_budget(budget, i);
+                return None;
+            }
             b'(' => {
                 paren_depth += 1;
                 i += 1;
             }
             b')' => {
                 if paren_depth == 0 {
+                    if !consume_budget(budget, i + 1) {
+                        return None;
+                    }
                     let url = rest[url_start..i].trim().to_owned();
                     if url.is_empty() {
                         return None;
@@ -843,6 +998,7 @@ fn parse_bracket_paren(rest: &str) -> Option<(String, String, usize)> {
             }
         }
     }
+    consume_budget(budget, i);
     None
 }
 
@@ -1502,5 +1658,66 @@ mod tests {
         let blocks = parse(&many_blocks);
         assert_eq!(blocks.len(), MAX_BLOCKS + 1);
         assert!(matches!(blocks.last(), Some(Block::Plain(_))));
+    }
+
+    #[test]
+    fn link_label_backslash_before_multibyte_utf8_never_panics() {
+        let md = r#"[C:\área\file](local) and ![C:\é](img)"#;
+        let blocks = parse(md);
+        let Block::Paragraph(inlines) = &blocks[0] else {
+            panic!("expected paragraph");
+        };
+        assert_eq!(
+            inlines,
+            &vec![
+                Inline::InertLink {
+                    label: r#"C:\área\file"#.into(),
+                    url: "local".into(),
+                },
+                Inline::Text(" and ".into()),
+                Inline::InertImage {
+                    alt: r#"C:\é"#.into(),
+                    url: "img".into(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn repeated_unmatched_inline_delimiters_stay_linear_and_fast() {
+        use std::time::Instant;
+        for hostile in [
+            "__a".repeat(8000),
+            "*a ".repeat(8000),
+            "~~a ".repeat(8000),
+            "`a ".repeat(8000),
+            "[a".repeat(8000),
+        ] {
+            let start = Instant::now();
+            let blocks = parse(&hostile);
+            assert!(!blocks.is_empty());
+            assert!(
+                start.elapsed().as_secs_f32() < 1.0,
+                "pathological inline input took too long: {:?}",
+                start.elapsed()
+            );
+        }
+    }
+
+    #[test]
+    fn continuation_text_after_nested_list_preserves_source_order() {
+        let md = "- Parent\n  - Child\n  After child";
+        let blocks = parse(md);
+        let Block::List { items, .. } = &blocks[0] else {
+            panic!("expected list");
+        };
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].inlines, vec![Inline::Text("Parent".into())]);
+        assert_eq!(items[0].children.len(), 2);
+        assert!(matches!(&items[0].children[0], Block::List { .. }));
+        assert_eq!(
+            items[0].children[1],
+            Block::Paragraph(vec![Inline::Text("After child".into())])
+        );
     }
 }

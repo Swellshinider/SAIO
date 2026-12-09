@@ -3828,9 +3828,12 @@ fn render_thread_item(
             index: stage,
             total,
             title,
+            gate,
             status,
-            ..
-        } => render_guide_stage(app, index, thread, item, *stage, *total, title, *status, cx),
+            brief,
+        } => render_guide_stage(
+            app, index, thread, item, *stage, *total, title, *gate, *status, brief, cx,
+        ),
     }
 }
 
@@ -3853,7 +3856,9 @@ fn render_guide_stage(
     stage: usize,
     total: usize,
     title: &str,
+    gate: bool,
     status: GuideStatus,
+    brief: &str,
     cx: &mut Context<SaioApp>,
 ) -> AnyElement {
     let s = theme::surfaces(cx);
@@ -3884,12 +3889,21 @@ fn render_guide_stage(
         .guide
         .as_ref()
         .is_some_and(|g| g.item_id.as_deref() == Some(item.id.as_str()));
-    let gate_brief = thread
-        .guide
-        .as_ref()
-        .and_then(|g| g.stages.get(stage))
-        .filter(|st| st.gate && !st.prompt.trim().is_empty())
-        .map(|st| st.prompt.trim().to_owned());
+    let gate_brief = if !gate {
+        None
+    } else if !brief.trim().is_empty() {
+        Some(brief.trim().to_owned())
+    } else if current {
+        // Fallback only for an active card persisted before `GuideStage.brief` existed.
+        thread
+            .guide
+            .as_ref()
+            .and_then(|g| g.stages.get(stage))
+            .filter(|st| st.gate && !st.prompt.trim().is_empty())
+            .map(|st| st.prompt.trim().to_owned())
+    } else {
+        None
+    };
     let hint = match status {
         GuideStatus::Waiting if current => Some("threads.guide.waiting_hint"),
         GuideStatus::Paused if current => Some("threads.guide.paused_hint"),
@@ -3984,9 +3998,10 @@ fn render_guide_stage(
                 )),
         )
         .when_some(gate_brief, |col, note| {
+            let sel = format!("guide-gate-brief-{}", item.id);
             col.child(
                 div()
-                    .debug_selector(|| "guide-gate-brief".into())
+                    .debug_selector(move || sel.clone())
                     .w_full()
                     .px(px(10.0))
                     .py(px(8.0))
@@ -5817,6 +5832,7 @@ mod tests {
                 title: "A".into(),
                 gate: true,
                 status,
+                brief: String::new(),
             },
         };
         let show = |vcx: &mut VisualTestContext, status, id: &str| {
@@ -5951,6 +5967,22 @@ mod tests {
                     title: "Approve".into(),
                     gate: true,
                     status: GuideStatus::Waiting,
+                    brief: "Check tests and changed files before continuing.".into(),
+                },
+            },
+            ThreadItem {
+                id: "ti-old-gate".into(),
+                thread_id: shown.id.clone(),
+                turn: 0,
+                seq: 0,
+                created_at: shown.created_at.clone(),
+                kind: ThreadItemKind::GuideStage {
+                    index: 1,
+                    total: 2,
+                    title: "Old approve".into(),
+                    gate: true,
+                    status: GuideStatus::Done,
+                    brief: String::new(),
                 },
             },
         ];
@@ -5992,7 +6024,13 @@ mod tests {
         });
         visual_cx.run_until_parked();
         visual_cx.update(|window, cx| window.draw(cx).clear(cx));
-        assert!(visual_cx.debug_bounds("guide-gate-brief").is_some());
+        assert!(visual_cx.debug_bounds("guide-gate-brief-ti-gate").is_some());
+        assert!(
+            visual_cx
+                .debug_bounds("guide-gate-brief-ti-old-gate")
+                .is_none(),
+            "historical gate card without its own brief must not inherit the newer guide's brief"
+        );
         assert!(visual_cx.debug_bounds("inspector-guide-card").is_some());
     }
 }

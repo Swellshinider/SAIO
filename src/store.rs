@@ -2176,6 +2176,7 @@ pub(crate) mod tests {
                     title: "Plan".into(),
                     gate: false,
                     status: GuideStatus::Running,
+                    brief: String::new(),
                 },
             })
             .unwrap();
