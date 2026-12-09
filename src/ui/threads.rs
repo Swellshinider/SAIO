@@ -11,7 +11,8 @@ use std::path::Path;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{
-    Enter as InputEnter, Input, InputEvent, InputState, MoveDown, MoveUp, Textarea, TextareaState,
+    Enter as InputEnter, IndentInline, Input, InputEvent, InputState, MoveDown, MoveUp, Textarea,
+    TextareaState,
 };
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
@@ -3066,6 +3067,7 @@ fn render_chat_launcher_composer(
     let r_down = root.clone();
     let r_up = root.clone();
     let r_enter = root.clone();
+    let r_tab = root.clone();
     let r_submit = root.clone();
     let r_key = root.clone();
 
@@ -3112,6 +3114,14 @@ fn render_chat_launcher_composer(
             if let Some(i) = app.entry_index(&r_enter)
                 && app.projects[i].screens.threads.file_picker.open
                 && confirm_selected_file(app, &r_enter, Some(window), cx)
+            {
+                cx.stop_propagation();
+            }
+        }))
+        .capture_action(cx.listener(move |app, _: &IndentInline, window, cx| {
+            if let Some(i) = app.entry_index(&r_tab)
+                && app.projects[i].screens.threads.file_picker.open
+                && confirm_selected_file(app, &r_tab, Some(window), cx)
             {
                 cx.stop_propagation();
             }
@@ -5302,6 +5312,7 @@ fn render_reply_dock(
     let r_down = root.clone();
     let r_up = root.clone();
     let r_enter = root.clone();
+    let r_tab = root.clone();
     let r_submit = root.clone();
     let r_key = root.clone();
     let active = thread.status.is_active();
@@ -5359,6 +5370,14 @@ fn render_reply_dock(
                     if let Some(i) = app.entry_index(&r_enter)
                         && app.projects[i].screens.threads.file_picker.open
                         && confirm_selected_file(app, &r_enter, Some(window), cx)
+                    {
+                        cx.stop_propagation();
+                    }
+                }))
+                .capture_action(cx.listener(move |app, _: &IndentInline, window, cx| {
+                    if let Some(i) = app.entry_index(&r_tab)
+                        && app.projects[i].screens.threads.file_picker.open
+                        && confirm_selected_file(app, &r_tab, Some(window), cx)
                     {
                         cx.stop_propagation();
                     }
@@ -7453,6 +7472,30 @@ mod tests {
             assert_eq!(st.current_attachments(), &["src/main.rs".to_owned()]);
         });
 
+        // Confirming a second inline @ mention via real Tab keystroke inside the focused
+        // launcher textarea also attaches the file without inserting a tab character.
+        visual_cx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                let text = "Explain src/main.rs and @Car";
+                app.projects[0].screens.threads.prompt = text.into();
+                sync_inline_mention(app, 0, text, cx);
+                cx.notify();
+            })
+        });
+        draw(visual_cx);
+        assert!(visual_cx.debug_bounds("composer-file-picker").is_some());
+        visual_cx.simulate_keystrokes("tab");
+        draw(visual_cx);
+        assert!(visual_cx.debug_bounds("composer-file-picker").is_none());
+        visual_cx.update(|_, cx| {
+            let st = &app.read(cx).projects[0].screens.threads;
+            assert_eq!(st.prompt, "Explain src/main.rs and Cargo.toml ");
+            assert_eq!(
+                st.current_attachments(),
+                &["src/main.rs".to_owned(), "Cargo.toml".to_owned()]
+            );
+        });
+
         // Manual picker opens and Escape dismisses it cleanly while keeping focus on the composer.
         visual_cx.update(|_, cx| {
             app.update(cx, |app, cx| {
@@ -7537,5 +7580,39 @@ mod tests {
                 );
             }
         }
+
+        // 3. Reply dock: real Tab keystroke confirms an inline @ mention inside the reply textarea.
+        visual_cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                let tid = shown.id.clone();
+                app.projects[0].screens.threads.on_files(
+                    Some(tid.as_str()),
+                    vec!["Cargo.toml".into(), "src/main.rs".into()],
+                    false,
+                );
+                let text = "Check @src/ma";
+                app.projects[0]
+                    .screens
+                    .threads
+                    .reply_drafts
+                    .insert(tid, text.into());
+                sync_inline_mention(app, 0, text, cx);
+                focus_active_composer(app, 0, window, cx);
+                cx.notify();
+            })
+        });
+        draw(visual_cx);
+        assert!(visual_cx.debug_bounds("composer-file-picker").is_some());
+        visual_cx.simulate_keystrokes("tab");
+        draw(visual_cx);
+        assert!(visual_cx.debug_bounds("composer-file-picker").is_none());
+        visual_cx.update(|_, cx| {
+            let st = &app.read(cx).projects[0].screens.threads;
+            assert_eq!(
+                st.reply_drafts.get(&shown.id).map(String::as_str),
+                Some("Check src/main.rs ")
+            );
+            assert_eq!(st.current_attachments(), &["src/main.rs".to_owned()]);
+        });
     }
 }
