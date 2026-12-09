@@ -11,7 +11,7 @@ use std::path::Path;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{
-    Input, InputEvent, InputState, MoveDown, MoveUp, Textarea, TextareaState,
+    Enter as InputEnter, Input, InputEvent, InputState, MoveDown, MoveUp, Textarea, TextareaState,
 };
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
@@ -26,7 +26,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use super::{changes, error_text, markdown, run_card, runs};
-use crate::app::{INSPECTOR_RANGE, Mode, ProjectEntry, SaioApp, SettingsTab, Tab};
+use crate::app::{INSPECTOR_RANGE, Mode, ProjectEntry, SaioApp, SettingsTab, SubmitComposer, Tab};
 use crate::i18n::Locale;
 use crate::model::{Priority, Task, *};
 use crate::providers;
@@ -58,8 +58,10 @@ enum PickerMode {
 struct FilePickerState {
     open: bool,
     mode: Option<PickerMode>,
-    /// Target conversation (`None` = New conversation launcher) whose files are cached.
-    loaded_for: Option<Option<String>>,
+    /// `(thread_id, profile_id)` whose file list is currently cached.
+    loaded_for: Option<(Option<String>, Option<String>)>,
+    /// `(thread_id, profile_id)` of the most recently requested `ListFiles`.
+    pending_key: Option<(Option<String>, Option<String>)>,
     loading: bool,
     files: Vec<String>,
     truncated: bool,
@@ -241,6 +243,7 @@ impl State {
         self.cached_thread = None;
         self.cached_runs.clear();
         self.cached_active_run = None;
+        self.file_picker.loaded_for = None;
     }
 
     pub fn open_new(&mut self) {
@@ -408,12 +411,22 @@ impl State {
 
     pub fn on_files(&mut self, thread_id: Option<&str>, files: Vec<String>, truncated: bool) {
         if self.selected.as_deref() == thread_id {
-            self.file_picker.loaded_for = Some(thread_id.map(str::to_owned));
+            let key = self
+                .file_picker
+                .pending_key
+                .take()
+                .filter(|(tid, _)| tid.as_deref() == thread_id)
+                .unwrap_or_else(|| (thread_id.map(str::to_owned), self.selected_profile.clone()));
+            self.file_picker.loaded_for = Some(key);
             self.file_picker.loading = false;
             self.file_picker.files = files;
             self.file_picker.truncated = truncated;
             self.file_picker.selected = 0;
         }
+    }
+
+    pub fn file_picker_open(&self) -> bool {
+        self.file_picker.open
     }
 
     pub fn restore_failed_draft(
@@ -527,6 +540,7 @@ impl State {
         self.changes.changed(thread_id);
         if self.selected.as_deref() == Some(thread_id) {
             self.cached_thread = None;
+            self.file_picker.loaded_for = None;
             self.stale = true;
         }
     }
@@ -1027,17 +1041,6 @@ fn request_workspace_files(
     cx: &mut Context<SaioApp>,
 ) {
     let target = app.projects[index].screens.threads.selected.clone();
-    if !force
-        && app.projects[index]
-            .screens
-            .threads
-            .file_picker
-            .loaded_for
-            .as_ref()
-            == Some(&target)
-    {
-        return;
-    }
     let profile_id = if target.is_some() {
         app.projects[index]
             .screens
@@ -1048,11 +1051,24 @@ fn request_workspace_files(
     } else {
         resolved_profile(&app.projects[index].screens.threads).map(|p| p.id)
     };
+    let key = (target.clone(), profile_id.clone());
+    if !force
+        && app.projects[index]
+            .screens
+            .threads
+            .file_picker
+            .loaded_for
+            .as_ref()
+            == Some(&key)
+    {
+        return;
+    }
     if let Some(sup) = &app.projects[index].threads {
         sup.send(ThreadCommand::ListFiles {
             thread_id: target,
             profile_id,
         });
+        app.projects[index].screens.threads.file_picker.pending_key = Some(key);
         app.projects[index].screens.threads.file_picker.loading = true;
         app.schedule_poll_if_needed(cx);
     }
@@ -1114,7 +1130,7 @@ fn open_manual_file_picker(app: &mut SaioApp, root: &Path, cx: &mut Context<Saio
     cx.notify();
 }
 
-fn focus_active_composer(
+pub(crate) fn focus_active_composer(
     app: &SaioApp,
     index: usize,
     window: &mut Window,
@@ -2685,6 +2701,7 @@ fn render_chat_launcher_composer(
                                         Some(id.clone());
                                     app.projects[i].screens.threads.model_override = None;
                                     app.projects[i].screens.threads.permission_mode = Some(dm);
+                                    app.projects[i].screens.threads.file_picker.loaded_for = None;
                                     cx.notify();
                                 }
                             });
@@ -3048,6 +3065,8 @@ fn render_chat_launcher_composer(
 
     let r_down = root.clone();
     let r_up = root.clone();
+    let r_enter = root.clone();
+    let r_submit = root.clone();
     let r_key = root.clone();
 
     v_flex()
@@ -3089,7 +3108,23 @@ fn render_chat_launcher_composer(
                 cx.notify();
             }
         }))
-        .on_key_down(cx.listener(move |app, event: &KeyDownEvent, window, cx| {
+        .capture_action(cx.listener(move |app, _: &InputEnter, window, cx| {
+            if let Some(i) = app.entry_index(&r_enter)
+                && app.projects[i].screens.threads.file_picker.open
+                && confirm_selected_file(app, &r_enter, Some(window), cx)
+            {
+                cx.stop_propagation();
+            }
+        }))
+        .capture_action(cx.listener(move |app, _: &SubmitComposer, window, cx| {
+            if let Some(i) = app.entry_index(&r_submit)
+                && !app.projects[i].screens.threads.file_picker.open
+            {
+                send_new_thread(app, &r_submit, Some(window), cx);
+                cx.stop_propagation();
+            }
+        }))
+        .capture_key_down(cx.listener(move |app, event: &KeyDownEvent, window, cx| {
             let Some(i) = app.entry_index(&r_key) else {
                 return;
             };
@@ -3099,32 +3134,39 @@ fn render_chat_launcher_composer(
                     .threads
                     .filtered_picker_files()
                     .len();
+                let unmodified = !event.keystroke.modifiers.modified();
                 match event.keystroke.key.as_str() {
-                    "down" => {
+                    "down" if unmodified => {
                         app.projects[i]
                             .screens
                             .threads
                             .file_picker
                             .move_selection(1, count);
+                        window.prevent_default();
                         cx.stop_propagation();
                         cx.notify();
                     }
-                    "up" => {
+                    "up" if unmodified => {
                         app.projects[i]
                             .screens
                             .threads
                             .file_picker
                             .move_selection(-1, count);
+                        window.prevent_default();
                         cx.stop_propagation();
                         cx.notify();
                     }
-                    "enter" | "tab" if confirm_selected_file(app, &r_key, Some(window), cx) => {
+                    "enter" | "tab"
+                        if unmodified && confirm_selected_file(app, &r_key, Some(window), cx) =>
+                    {
+                        window.prevent_default();
                         cx.stop_propagation();
                     }
                     _ => {}
                 }
             } else if is_primary_enter(event) {
                 send_new_thread(app, &r_key, Some(window), cx);
+                window.prevent_default();
                 cx.stop_propagation();
             }
         }))
@@ -3441,13 +3483,19 @@ fn render_workflow_launcher_composer(
         div().into_any_element()
     };
 
+    let r_wf_submit = root.clone();
     let r_wf_key = root.clone();
     let mut stack = v_flex()
         .w_full()
         .gap(px(10.0))
-        .on_key_down(cx.listener(move |app, event: &KeyDownEvent, window, cx| {
+        .capture_action(cx.listener(move |app, _: &SubmitComposer, window, cx| {
+            launch_from_composer(app, &r_wf_submit, Some(window), cx);
+            cx.stop_propagation();
+        }))
+        .capture_key_down(cx.listener(move |app, event: &KeyDownEvent, window, cx| {
             if is_primary_enter(event) {
                 launch_from_composer(app, &r_wf_key, Some(window), cx);
+                window.prevent_default();
                 cx.stop_propagation();
             }
         }))
@@ -3967,9 +4015,11 @@ fn render_thread_item(
                                         )
                                         .child(
                                             div()
+                                                .max_w(px(300.0))
                                                 .text_xs()
                                                 .font_family(cx.theme().mono_font_family.clone())
                                                 .text_color(s.secondary)
+                                                .truncate()
                                                 .child(att.path.clone()),
                                         )
                                         .when(att.truncated, |chip| {
@@ -5251,8 +5301,11 @@ fn render_reply_dock(
     let root = app.projects[index].root.clone();
     let r_down = root.clone();
     let r_up = root.clone();
+    let r_enter = root.clone();
+    let r_submit = root.clone();
     let r_key = root.clone();
     let active = thread.status.is_active();
+    let budget_blocked = thread.status == ThreadStatus::BudgetExceeded;
 
     div()
         .w_full()
@@ -5302,7 +5355,30 @@ fn render_reply_dock(
                         cx.notify();
                     }
                 }))
-                .on_key_down(cx.listener(move |app, event: &KeyDownEvent, window, cx| {
+                .capture_action(cx.listener(move |app, _: &InputEnter, window, cx| {
+                    if let Some(i) = app.entry_index(&r_enter)
+                        && app.projects[i].screens.threads.file_picker.open
+                        && confirm_selected_file(app, &r_enter, Some(window), cx)
+                    {
+                        cx.stop_propagation();
+                    }
+                }))
+                .capture_action(cx.listener(move |app, _: &SubmitComposer, window, cx| {
+                    if let Some(i) = app.entry_index(&r_submit) {
+                        if app.projects[i].screens.threads.file_picker.open
+                            || app.projects[i].screens.threads.editing_queue.is_some()
+                        {
+                            return;
+                        }
+                        if active {
+                            queue_reply(app, &r_submit, true, Some(window), cx);
+                        } else if !budget_blocked {
+                            send_reply(app, &r_submit, Some(window), cx);
+                        }
+                        cx.stop_propagation();
+                    }
+                }))
+                .capture_key_down(cx.listener(move |app, event: &KeyDownEvent, window, cx| {
                     let Some(i) = app.entry_index(&r_key) else {
                         return;
                     };
@@ -5312,28 +5388,33 @@ fn render_reply_dock(
                             .threads
                             .filtered_picker_files()
                             .len();
+                        let unmodified = !event.keystroke.modifiers.modified();
                         match event.keystroke.key.as_str() {
-                            "down" => {
+                            "down" if unmodified => {
                                 app.projects[i]
                                     .screens
                                     .threads
                                     .file_picker
                                     .move_selection(1, count);
+                                window.prevent_default();
                                 cx.stop_propagation();
                                 cx.notify();
                             }
-                            "up" => {
+                            "up" if unmodified => {
                                 app.projects[i]
                                     .screens
                                     .threads
                                     .file_picker
                                     .move_selection(-1, count);
+                                window.prevent_default();
                                 cx.stop_propagation();
                                 cx.notify();
                             }
                             "enter" | "tab"
-                                if confirm_selected_file(app, &r_key, Some(window), cx) =>
+                                if unmodified
+                                    && confirm_selected_file(app, &r_key, Some(window), cx) =>
                             {
+                                window.prevent_default();
                                 cx.stop_propagation();
                             }
                             _ => {}
@@ -5344,9 +5425,10 @@ fn render_reply_dock(
                         }
                         if active {
                             queue_reply(app, &r_key, true, Some(window), cx);
-                        } else {
+                        } else if !budget_blocked {
                             send_reply(app, &r_key, Some(window), cx);
                         }
+                        window.prevent_default();
                         cx.stop_propagation();
                     }
                 }))
@@ -5932,6 +6014,7 @@ fn render_queued_item_edit_row(
                 cx.notify();
             }
         }));
+    let r_save_submit = root.clone();
     let r_save_key = root.clone();
     let save_btn = Button::new(("thread-queue-edit-save", idx))
         .primary()
@@ -5949,9 +6032,14 @@ fn render_queued_item_edit_row(
         .gap(px(8.0))
         .border_t_1()
         .border_color(s.border)
-        .on_key_down(cx.listener(move |app, event: &KeyDownEvent, window, cx| {
+        .capture_action(cx.listener(move |app, _: &SubmitComposer, window, cx| {
+            commit_queue_edit(app, &r_save_submit, window, cx);
+            cx.stop_propagation();
+        }))
+        .capture_key_down(cx.listener(move |app, event: &KeyDownEvent, window, cx| {
             if is_primary_enter(event) {
                 commit_queue_edit(app, &r_save_key, window, cx);
+                window.prevent_default();
                 cx.stop_propagation();
             }
         }))
@@ -6075,9 +6163,11 @@ fn render_queued_item_row(
                                 .child(Icon::new(theme::icon::FILE).xsmall().text_color(s.muted))
                                 .child(
                                     div()
+                                        .max_w(px(300.0))
                                         .text_xs()
                                         .font_family(cx.theme().mono_font_family.clone())
                                         .text_color(s.muted)
+                                        .truncate()
                                         .child(path.clone()),
                                 )
                         }),
@@ -7345,12 +7435,15 @@ mod tests {
         draw(visual_cx);
         assert!(visual_cx.debug_bounds("composer-file-picker").is_some());
 
-        // Confirming the selected file replaces @query and adds the chip.
+        // Confirming the selected file via real Enter keystroke inside the focused textarea
+        // replaces @query and adds the chip without inserting a newline.
         visual_cx.update(|window, cx| {
             app.update(cx, |app, cx| {
-                assert!(confirm_selected_file(app, &root, Some(window), cx));
+                focus_active_composer(app, 0, window, cx);
             })
         });
+        draw(visual_cx);
+        visual_cx.simulate_keystrokes("enter");
         draw(visual_cx);
         assert!(visual_cx.debug_bounds("composer-file-picker").is_none());
         assert!(visual_cx.debug_bounds("composer-attachments-bar").is_some());
@@ -7360,7 +7453,7 @@ mod tests {
             assert_eq!(st.current_attachments(), &["src/main.rs".to_owned()]);
         });
 
-        // Manual picker opens and Escape dismisses it cleanly.
+        // Manual picker opens and Escape dismisses it cleanly while keeping focus on the composer.
         visual_cx.update(|_, cx| {
             app.update(cx, |app, cx| {
                 open_manual_file_picker(app, &root, cx);
@@ -7368,14 +7461,36 @@ mod tests {
         });
         draw(visual_cx);
         assert!(visual_cx.debug_bounds("composer-file-picker").is_some());
-        visual_cx.update(|_, cx| {
-            app.update(cx, |app, cx| {
-                assert!(app.projects[0].screens.threads.dismiss_overlay());
-                cx.notify();
-            })
-        });
+        visual_cx.simulate_keystrokes("escape");
         draw(visual_cx);
         assert!(visual_cx.debug_bounds("composer-file-picker").is_none());
+        visual_cx.update(|window, cx| {
+            let prompt_focused = app.read(cx).projects[0]
+                .screens
+                .threads
+                .prompt_input
+                .as_ref()
+                .is_some_and(|(inp, _)| inp.read(cx).focus_handle(cx).is_focused(window));
+            assert!(
+                prompt_focused,
+                "Escape dismissing the file picker must return focus to the composer textarea"
+            );
+        });
+
+        // Real Ctrl+Enter (Cmd+Enter on macOS) submits the focused composer.
+        let primary_enter = if cfg!(target_os = "macos") {
+            "cmd-enter"
+        } else {
+            "ctrl-enter"
+        };
+        visual_cx.simulate_keystrokes(primary_enter);
+        draw(visual_cx);
+        visual_cx.update(|_, cx| {
+            assert!(
+                app.read(cx).projects[0].screens.threads.pending_start,
+                "Ctrl+Enter / Cmd+Enter must submit the composer"
+            );
+        });
 
         // 2. Open thread view: OperatorMessage attachment chips + reply dock attach button render
         // across all 3 locales and both themes.

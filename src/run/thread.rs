@@ -1337,15 +1337,34 @@ impl Worker {
     }
 
     fn list_files(&self, thread_id: Option<&str>, profile_id: Option<&str>) {
-        let policy = self.store.tool_policy().unwrap_or_default();
-        let allowed_paths = profile_id
+        // Fail closed when tool policy cannot be read or the profile lacks read permission.
+        let Ok(policy) = self.store.tool_policy() else {
+            let _ = self.notices.send(ThreadNotice::Files {
+                thread_id: thread_id.map(str::to_owned),
+                files: Vec::new(),
+                truncated: false,
+            });
+            return;
+        };
+        let profile = profile_id
             .and_then(|pid| self.store.agent(pid).ok())
             .or_else(|| {
                 thread_id
                     .and_then(|tid| self.store.thread(tid).ok())
                     .and_then(|th| self.store.agent(&th.profile_id).ok())
-            })
-            .map(|p| p.permissions.filesystem.allowed_paths);
+            });
+        if profile
+            .as_ref()
+            .is_some_and(|p| !p.permissions.filesystem.read)
+        {
+            let _ = self.notices.send(ThreadNotice::Files {
+                thread_id: thread_id.map(str::to_owned),
+                files: Vec::new(),
+                truncated: false,
+            });
+            return;
+        }
+        let allowed_paths = profile.map(|p| p.permissions.filesystem.allowed_paths);
         let workdir = thread_id
             .and_then(|tid| self.store.thread(tid).ok())
             .and_then(|th| {
@@ -1404,11 +1423,13 @@ impl Worker {
         let permission_mode = input
             .permission_mode
             .unwrap_or_else(|| PermissionMode::default_for(&profile));
-        // Before anything is made on disk: a backend without sessions would only have its
-        // worktree taken away again.
+        // Before anything is made on disk: check session support and static attachment rules so
+        // an unsupported backend or denied/malformed attachment never creates and discards a tree.
         if !self.backend.sessions_supported() {
             return Err(Error::Validation("session_unsupported"));
         }
+        file_context::precheck_attachments(raw_attachments, &profile, &policy)
+            .map_err(Error::Validation)?;
 
         // Open the interactive session BEFORE creating any DB record so failures such as
         // `session_unsupported` never leave an empty orphan thread in the store or sidebar.
@@ -1567,13 +1588,18 @@ impl Worker {
         if cleaned.trim().is_empty() {
             return Err(Error::Validation("empty_message"));
         }
-        let attachments =
-            file_context::normalize_attachment_list(raw_attachments).map_err(Error::Validation)?;
-
         let thread = self.store.thread(thread_id)?;
         if thread.archived {
             return Err(Error::Validation("thread_archived"));
         }
+        let attachments = if raw_attachments.is_empty() {
+            Vec::new()
+        } else {
+            let profile = self.store.agent(&thread.profile_id)?;
+            let policy = self.store.tool_policy()?;
+            file_context::precheck_attachments(raw_attachments, &profile, &policy)
+                .map_err(Error::Validation)?
+        };
         let is_busy = thread.status.is_active()
             || self.git_jobs.contains_key(thread_id)
             || self

@@ -14,8 +14,9 @@ use std::path::Path;
 use super::agent::neutralised;
 use super::redact::Redactor;
 use super::session::{
-    check_read_attachment_path, clean_absolute_lexical, has_protected_segment, is_allowed_path,
-    is_denied_path_clean, is_link_meta, normal_workdir_slash, sanitize_multiline,
+    MAX_ATTACHMENT_PATH_CHARS, check_read_attachment_lexical, clean_absolute_lexical,
+    has_protected_segment, has_unsafe_path_char, is_allowed_path, is_denied_path_clean,
+    is_link_meta, normal_workdir_slash, open_read_attachment, sanitize_multiline,
 };
 use crate::model::{AgentProfile, FileAttachment, MAX_ATTACHED_FILES, ToolPolicy};
 
@@ -90,7 +91,7 @@ pub(crate) fn list_workspace_files(
             };
             if name.is_empty()
                 || name.contains(['/', '\\', ':', '\0'])
-                || name.chars().any(char::is_control)
+                || has_unsafe_path_char(&name)
             {
                 continue;
             }
@@ -111,7 +112,10 @@ pub(crate) fn list_workspace_files(
             } else {
                 format!("{rel_dir}/{name}")
             };
-            let check_rel = if cfg!(windows) {
+            if rel.chars().count() > MAX_ATTACHMENT_PATH_CHARS {
+                continue;
+            }
+            let check_rel = if cfg!(any(windows, target_os = "macos")) {
                 rel.to_ascii_lowercase()
             } else {
                 rel.clone()
@@ -168,7 +172,7 @@ pub(crate) fn normalize_attachment_list(paths: &[String]) -> Result<Vec<String>,
         }
         let slashed = trimmed.replace('\\', "/");
         let normalized = slashed.strip_prefix("./").unwrap_or(&slashed).to_owned();
-        let key = if cfg!(windows) {
+        let key = if cfg!(any(windows, target_os = "macos")) {
             normalized.to_ascii_lowercase()
         } else {
             normalized.clone()
@@ -183,6 +187,40 @@ pub(crate) fn normalize_attachment_list(paths: &[String]) -> Result<Vec<String>,
     Ok(out)
 }
 
+/// Fast lexical + permission pre-check for attachments before creating a Git worktree or storing
+/// a queued follow-up message. Returns the deduplicated clean relative paths.
+pub(crate) fn precheck_attachments(
+    paths: &[String],
+    profile: &AgentProfile,
+    policy: &ToolPolicy,
+) -> Result<Vec<String>, &'static str> {
+    let requested = normalize_attachment_list(paths)?;
+    if requested.is_empty() {
+        return Ok(Vec::new());
+    }
+    if !profile.permissions.filesystem.read {
+        return Err("file_read_denied");
+    }
+    let mut clean = Vec::with_capacity(requested.len());
+    let mut seen: HashSet<String> = HashSet::new();
+    for raw in &requested {
+        let display_rel = check_read_attachment_lexical(
+            raw,
+            policy,
+            &profile.permissions.filesystem.allowed_paths,
+        )?;
+        let key = if cfg!(any(windows, target_os = "macos")) {
+            display_rel.to_ascii_lowercase()
+        } else {
+            display_rel.clone()
+        };
+        if seen.insert(key) {
+            clean.push(display_rel);
+        }
+    }
+    Ok(clean)
+}
+
 /// Validates and reads attached files from `workdir`, returning the nonce-delimited prompt block
 /// and the lightweight `FileAttachment` metadata list to persist on `OperatorMessage`.
 ///
@@ -195,41 +233,25 @@ pub(crate) fn build_file_context(
     redactor: &Redactor,
     code: &str,
 ) -> Result<Option<(String, Vec<FileAttachment>)>, &'static str> {
-    let requested = normalize_attachment_list(paths)?;
+    let requested = precheck_attachments(paths, profile, policy)?;
     if requested.is_empty() {
         return Ok(None);
     }
-    if !profile.permissions.filesystem.read {
-        return Err("file_read_denied");
-    }
 
-    let mut validated: Vec<(String, std::path::PathBuf)> = Vec::with_capacity(requested.len());
-    let mut seen_rel: HashSet<String> = HashSet::new();
+    let mut blocks: Vec<String> = Vec::new();
+    let mut metadata: Vec<FileAttachment> = Vec::with_capacity(requested.len());
+    let mut used_chars = 0usize;
+
     for raw in &requested {
-        let (display_rel, fs_path) = check_read_attachment_path(
+        let (display_rel, file) = open_read_attachment(
             raw,
             workdir,
             policy,
             &profile.permissions.filesystem.allowed_paths,
         )?;
-        let key = if cfg!(windows) {
-            display_rel.to_ascii_lowercase()
-        } else {
-            display_rel.clone()
-        };
-        if seen_rel.insert(key) {
-            validated.push((display_rel, fs_path));
-        }
-    }
-
-    let mut blocks: Vec<String> = Vec::new();
-    let mut metadata: Vec<FileAttachment> = Vec::with_capacity(validated.len());
-    let mut used_chars = 0usize;
-
-    for (display_rel, fs_path) in validated {
-        let (raw_text, byte_truncated) = read_utf8_bounded(&fs_path)?;
+        let (raw_text, byte_truncated) = read_utf8_bounded(file)?;
         let safe_path = neutralised(
-            &sanitize_multiline(redactor, &display_rel, 300)
+            &sanitize_multiline(redactor, &display_rel, MAX_ATTACHMENT_PATH_CHARS)
                 .split_whitespace()
                 .collect::<Vec<_>>()
                 .join(" "),
@@ -237,9 +259,14 @@ pub(crate) fn build_file_context(
         );
 
         let sep = if blocks.is_empty() { 0 } else { 2 };
-        let remaining = MAX_TOTAL_CHARS.saturating_sub(used_chars + sep);
-        if remaining < MIN_FILE_CHARS {
-            blocks.push(format!("File: {safe_path} (omitted: size limit reached)"));
+        let header_truncated = format!("File: {safe_path} (truncated)");
+        // Reserve room for the longest header, newline, and possible trailing ellipsis.
+        let overhead = header_truncated.chars().count() + 2;
+        let remaining_content = MAX_TOTAL_CHARS.saturating_sub(used_chars + sep + overhead);
+        if remaining_content < MIN_FILE_CHARS {
+            let omitted = format!("File: {safe_path} (omitted: size limit reached)");
+            used_chars = used_chars.saturating_add(sep + omitted.chars().count());
+            blocks.push(omitted);
             metadata.push(FileAttachment {
                 path: display_rel,
                 truncated: true,
@@ -247,7 +274,7 @@ pub(crate) fn build_file_context(
             continue;
         }
 
-        let content_cap = MAX_FILE_CHARS.min(remaining);
+        let content_cap = MAX_FILE_CHARS.min(remaining_content);
         let sanitized = sanitize_multiline(redactor, &raw_text, content_cap + 1);
         let neutral = neutralised(&sanitized, code);
         let char_truncated = neutral.chars().count() > content_cap;
@@ -261,7 +288,7 @@ pub(crate) fn build_file_context(
         };
 
         let header = if truncated {
-            format!("File: {safe_path} (truncated)")
+            header_truncated
         } else {
             format!("File: {safe_path}")
         };
@@ -291,9 +318,8 @@ pub(crate) fn build_file_context(
     Ok(Some((prompt, metadata)))
 }
 
-/// Reads up to `MAX_FILE_BYTES` bytes from `path`, rejecting binary files (`NUL` or invalid UTF-8).
-fn read_utf8_bounded(path: &Path) -> Result<(String, bool), &'static str> {
-    let file = File::open(path).map_err(|_| "attachment_not_found")?;
+/// Reads up to `MAX_FILE_BYTES` bytes from an already-validated `File`, rejecting binary files.
+fn read_utf8_bounded(file: File) -> Result<(String, bool), &'static str> {
     let mut buf = Vec::new();
     file.take((MAX_FILE_BYTES + 1) as u64)
         .read_to_end(&mut buf)
@@ -675,6 +701,51 @@ mod tests {
         assert_eq!(
             build_file_context(&dir.0, &too_many, &reader, &policy, &redactor, CODE),
             Err("too_many_attachments")
+        );
+
+        // Bidi/format characters and overly long paths are refused.
+        assert_eq!(
+            build_file_context(
+                &dir.0,
+                &["src/\u{202E}txt.rs".into()],
+                &reader,
+                &policy,
+                &redactor,
+                CODE
+            ),
+            Err("outside_workspace")
+        );
+        let long_path = format!("{}.rs", "a".repeat(MAX_ATTACHMENT_PATH_CHARS + 5));
+        assert_eq!(
+            build_file_context(&dir.0, &[long_path], &reader, &policy, &redactor, CODE),
+            Err("outside_workspace")
+        );
+
+        // Total prompt body across multiple large files respects MAX_TOTAL_CHARS.
+        let mut names = Vec::new();
+        for i in 0..4 {
+            let name = format!("large_{i}.txt");
+            fs::write(dir.0.join(&name), "z".repeat(MAX_FILE_CHARS + 100)).unwrap();
+            names.push(name);
+        }
+        let (multi_prompt, multi_meta) =
+            build_file_context(&dir.0, &names, &reader, &policy, &redactor, CODE)
+                .unwrap()
+                .unwrap();
+        assert_eq!(multi_meta.len(), 4);
+        assert!(multi_meta.iter().all(|m| m.truncated));
+        let start = multi_prompt
+            .find(&format!("-----BEGIN ATTACHED FILES {CODE}-----\n"))
+            .unwrap()
+            + format!("-----BEGIN ATTACHED FILES {CODE}-----\n").len();
+        let end = multi_prompt
+            .find(&format!("\n-----END ATTACHED FILES {CODE}-----"))
+            .unwrap();
+        let body = &multi_prompt[start..end];
+        assert!(
+            body.chars().count() <= MAX_TOTAL_CHARS + 200,
+            "body too large: {}",
+            body.chars().count()
         );
     }
 
