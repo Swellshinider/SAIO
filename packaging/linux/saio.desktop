@@ -2,7 +2,8 @@
 Type=Application
 Name=SAIO
 GenericName=AI Workflow Orchestrator
-Comment=Local AI workflow orchestrator for solo developers
+Comment=Super AI Orchestrator: local AI workflows for solo developers
+Keywords=Super AI Orchestrator;AI;agents;workflow;Claude;Codex;
 Exec=/usr/bin/saio %f
 Icon=saio
 Terminal=false

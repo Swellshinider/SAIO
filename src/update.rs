@@ -27,7 +27,8 @@ use crate::run::session::{sanitize_line, sanitize_multiline};
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const CURRENT_COMMIT: &str = env!("SAIO_GIT_SHA");
 
-const LATEST_RELEASE_URL: &str = "https://api.github.com/repos/Swellshinider/SAIO/releases/latest";
+// `/releases/latest` skips pre-releases, so the channel is chosen client-side from the list.
+const RELEASES_URL: &str = "https://api.github.com/repos/Swellshinider/SAIO/releases?per_page=10";
 const ALLOWED_HOSTS: [&str; 4] = [
     "api.github.com",
     "github.com",
@@ -36,7 +37,7 @@ const ALLOWED_HOSTS: [&str; 4] = [
 ];
 const RELEASE_PAGE_PREFIX: &str = "https://github.com/Swellshinider/SAIO/releases/";
 
-const MAX_JSON_BYTES: u64 = 512 * 1024;
+const MAX_JSON_BYTES: u64 = 1024 * 1024;
 const MAX_CHECKSUMS_BYTES: u64 = 256 * 1024;
 const MAX_ARTIFACT_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_NOTES_BYTES: usize = 64 * 1024;
@@ -119,7 +120,23 @@ impl PartialOrd for SemVer {
     }
 }
 
+/// Release stage rank: `dev < alpha < beta < rc < stable`. Unknown labels rank as `dev`.
+fn stage_rank(prerelease: Option<&str>) -> u8 {
+    match prerelease.map(|p| p.split('.').next().unwrap_or("")) {
+        None => 4,
+        Some("rc") => 3,
+        Some("beta") => 2,
+        Some("alpha") => 1,
+        Some(_) => 0,
+    }
+}
+
 fn compare_prerelease(a: &str, b: &str) -> Ordering {
+    // Plain SemVer sorts `dev` after `rc`; rank the known stages first.
+    let by_stage = stage_rank(Some(a)).cmp(&stage_rank(Some(b)));
+    if by_stage != Ordering::Equal {
+        return by_stage;
+    }
     let mut ai = a.split('.');
     let mut bi = b.split('.');
     loop {
@@ -947,6 +964,10 @@ impl Default for RealUpdateBackend {
 struct GithubReleaseDto {
     tag_name: String,
     #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    prerelease: bool,
+    #[serde(default)]
     published_at: String,
     #[serde(default)]
     body: String,
@@ -970,10 +991,26 @@ struct UpdateManifestDto {
     commit: Option<String>,
 }
 
-/// Parses and sanitizes GitHub's `/releases/latest` JSON payload.
-pub fn parse_github_release_json(json: &str) -> Result<ReleaseInfo, UpdateError> {
-    let dto: GithubReleaseDto =
+/// Picks the newest release on `current`'s channel from GitHub's `/releases` list.
+///
+/// Drafts and unparsable tags are skipped. A release is on the channel when its stage is at
+/// least as stable as `current`'s, so stable builds only see stable releases (and never one
+/// GitHub flags as a pre-release), while an alpha also sees beta, rc and stable.
+pub fn pick_channel_release(json: &str, current: &str) -> Result<ReleaseInfo, UpdateError> {
+    let current = SemVer::parse(current).ok_or_else(|| UpdateError::new("update_check_failed"))?;
+    let current_rank = stage_rank(current.prerelease.as_deref());
+    let list: Vec<GithubReleaseDto> =
         serde_json::from_str(json).map_err(|_| UpdateError::new("update_check_failed"))?;
+    list.into_iter()
+        .filter(|dto| !dto.draft && !(current_rank == 4 && dto.prerelease))
+        .filter_map(|dto| SemVer::parse(&dto.tag_name).map(|v| (v, dto)))
+        .filter(|(v, _)| stage_rank(v.prerelease.as_deref()) >= current_rank)
+        .max_by(|(a, _), (b, _)| a.cmp(b))
+        .ok_or_else(|| UpdateError::new("update_check_failed"))
+        .and_then(|(_, dto)| release_info_from_dto(dto))
+}
+
+fn release_info_from_dto(dto: GithubReleaseDto) -> Result<ReleaseInfo, UpdateError> {
     let parsed =
         SemVer::parse(&dto.tag_name).ok_or_else(|| UpdateError::new("update_check_failed"))?;
     let version = match parsed.prerelease {
@@ -1012,8 +1049,8 @@ pub fn parse_github_release_json(json: &str) -> Result<ReleaseInfo, UpdateError>
 
 impl UpdateBackend for RealUpdateBackend {
     fn fetch_latest_release(&self) -> Result<ReleaseInfo, UpdateError> {
-        let text = self.fetch_text(LATEST_RELEASE_URL, MAX_JSON_BYTES)?;
-        let mut info = parse_github_release_json(&text)?;
+        let text = self.fetch_text(RELEASES_URL, MAX_JSON_BYTES)?;
+        let mut info = pick_channel_release(&text, CURRENT_VERSION)?;
         // Optional manifest enrichment for short commit SHA (best-effort).
         if let Some(manifest_asset) = info
             .assets
@@ -1566,11 +1603,69 @@ mod tests {
         assert!(!is_newer_version("0.2.0", "0.2.0-rc.1"));
         assert_eq!(SemVer::parse("not-a-version"), None);
         assert_eq!(SemVer::parse("01.2.3"), None);
+        // Stages order dev < alpha < beta < rc < stable, unlike plain lexical SemVer.
+        assert!(is_newer_version("0.2.0-dev.9", "0.2.0-alpha.1"));
+        assert!(is_newer_version("0.2.0-alpha.3", "0.2.0-beta.1"));
+        assert!(is_newer_version("0.2.0-beta.2", "0.2.0-rc.1"));
+        assert!(!is_newer_version("0.2.0-alpha.1", "0.2.0-dev.5"));
+    }
+
+    fn release_list(tags: &[(&str, bool, bool)]) -> String {
+        let items: Vec<String> = tags
+            .iter()
+            .map(|(tag, draft, pre)| {
+                format!(
+                    r#"{{"tag_name":"{tag}","draft":{draft},"prerelease":{pre},"html_url":"https://github.com/Swellshinider/SAIO/releases/tag/{tag}"}}"#
+                )
+            })
+            .collect();
+        format!("[{}]", items.join(","))
+    }
+
+    #[test]
+    fn channel_release_selection() {
+        let list = release_list(&[
+            ("v0.3.0-dev.1", false, true),
+            ("v0.2.0-rc.1", false, true),
+            ("v0.2.0-beta.2", false, true),
+            ("v0.4.0", true, false),
+            ("v0.1.0", false, false),
+            ("not-a-tag", false, false),
+        ]);
+        // Stable sees only stable, never drafts.
+        assert_eq!(
+            pick_channel_release(&list, "0.1.0").unwrap().version,
+            "0.1.0"
+        );
+        // Alpha sees beta/rc/stable but not dev.
+        assert_eq!(
+            pick_channel_release(&list, "0.2.0-alpha.1")
+                .unwrap()
+                .version,
+            "0.2.0-rc.1"
+        );
+        // Dev sees everything.
+        assert_eq!(
+            pick_channel_release(&list, "0.2.0-dev.1").unwrap().version,
+            "0.3.0-dev.1"
+        );
+        // A stable tag GitHub flags as pre-release stays off the stable channel.
+        let flagged = release_list(&[("v0.2.0", false, true), ("v0.1.0", false, false)]);
+        assert_eq!(
+            pick_channel_release(&flagged, "0.1.0").unwrap().version,
+            "0.1.0"
+        );
+        // Nothing on the channel fails closed.
+        assert!(pick_channel_release("[]", "0.1.0").is_err());
+        assert!(
+            pick_channel_release(&release_list(&[("v0.2.0-rc.1", false, true)]), "0.1.0").is_err()
+        );
+        assert!(pick_channel_release("{}", "0.1.0").is_err());
     }
 
     #[test]
     fn url_allowlist_is_fail_closed() {
-        assert!(is_allowed_update_url(LATEST_RELEASE_URL));
+        assert!(is_allowed_update_url(RELEASES_URL));
         assert!(is_allowed_update_url(
             "https://github.com/Swellshinider/SAIO/releases/download/v0.2.0/SHA256SUMS.txt"
         ));
@@ -1825,7 +1920,7 @@ mod tests {
                 }
             ]
         }"###;
-        let info = parse_github_release_json(json).unwrap();
+        let info = pick_channel_release(&format!("[{json}]"), "0.1.0").unwrap();
         assert_eq!(info.version, "0.2.0");
         assert_eq!(
             info.release_url,

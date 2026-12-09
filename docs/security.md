@@ -543,6 +543,10 @@ fail-closed rules for its direct HTTPS client (`ureq` with `rustls` and OS trust
   `https://` with no embedded credentials or custom ports and an exact host match in
   `api.github.com`, `github.com`, `objects.githubusercontent.com`, or
   `release-assets.githubusercontent.com`. Non-matching hosts fail closed with `update_unsafe_url`.
+- **Channel-bound release selection.** The check reads GitHub's `/releases?per_page=10` (capped at
+  1 MiB), skips drafts and unparsable tags, and only offers a release whose stage
+  (`dev < alpha < beta < rc < stable`) is at least as stable as the installed build. Stable builds
+  never see pre-releases. See [docs/releasing.md](releasing.md#update-channels).
 - **Zero telemetry or project leakage.** Requests carry only `User-Agent: SAIO/<version>` and
   `Accept`. No project data, paths, provider settings, or credentials are sent. Startup checks can
   be disabled anytime in **App Settings → Updates**.

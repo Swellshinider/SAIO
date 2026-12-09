@@ -30,6 +30,8 @@ Baixe um pacote pré-compilado em [GitHub Releases](https://github.com/Swellshin
 
 Cada versão inclui `SHA256SUMS.txt` e atestados de proveniência de build SLSA do GitHub (`gh attestation verify <file> -R Swellshinider/SAIO`). Os binários de lançamento atualmente não são assinados, portanto o Windows SmartScreen ou o macOS Gatekeeper podem pedir confirmação na primeira execução.
 
+O SAIO está em **Alpha**: as versões seguem o SemVer, com pré-lançamentos `alpha`, `beta` e `rc` antes de cada versão estável. O atualizador do app permanece no canal que você instalou: um build estável só oferece versões estáveis, e um build de pré-lançamento também oferece pré-lançamentos mais novos do mesmo estágio ou de um estágio mais estável. Consulte [docs/releasing.md](docs/releasing.md).
+
 Ou compile a partir do código-fonte e coloque o `saio` no seu PATH:
 
 ```sh

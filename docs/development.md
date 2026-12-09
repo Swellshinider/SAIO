@@ -153,8 +153,9 @@ CI runs the same three checks on Linux, Windows and macOS (`ubuntu-latest`, `win
 
 ## Packaging and releases
 
-Release artifacts are built by `.github/workflows/release.yml` on matching `v*.*.*` tags (or via
-`workflow_dispatch` with `draft: true` for dry runs) and by the local scripts below:
+Release artifacts are built by `.github/workflows/release.yml` from version tags (or a
+`workflow_dispatch` dry run that only creates a Draft) and by the local scripts below. Versioning,
+branches and the release process are in [docs/releasing.md](releasing.md).
 
 - **Regenerate icons** (zero external Python dependencies): `python scripts/generate-icons.py`
   updates `assets/icons/saio-{128,256,512}.png`, `saio.ico` and `saio.icns` from the vector design
@@ -168,10 +169,9 @@ Release artifacts are built by `.github/workflows/release.yml` on matching `v*.*
 - **Linux (x64)**: `cargo build --release --locked` then `bash ./scripts/package-linux.sh` produces
   `dist/saio_<ver>_amd64.deb` and `dist/saio-<ver>-x86_64-unknown-linux-gnu.tar.gz`.
 
-To cut a release, bump `version` in `Cargo.toml` (and `Cargo.lock`), merge to `main`, and push a
-matching tag `v<version>`. The release workflow verifies that the tag matches `Cargo.toml`, builds
-and smoke-tests all three platforms, generates `SHA256SUMS.txt` and `saio-update-manifest.json`,
-publishes SLSA build provenance attestations, and creates the GitHub Release.
+To cut a release, follow [docs/releasing.md](releasing.md): the version lives only in
+`Cargo.toml`, a pushed `v<version>` tag publishes pre-releases directly, and stable releases wait
+as a Draft for the maintainer to publish.
 
 ## Code
 

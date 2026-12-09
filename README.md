@@ -29,6 +29,8 @@ Download a prebuilt package from [GitHub Releases](https://github.com/Swellshini
 
 Every release includes `SHA256SUMS.txt` and GitHub SLSA build provenance attestations (`gh attestation verify <file> -R Swellshinider/SAIO`). Release binaries are currently unsigned, so Windows SmartScreen or macOS Gatekeeper may ask for confirmation on first launch.
 
+SAIO is in **Alpha**: versions follow SemVer with `alpha`, `beta` and `rc` pre-releases before each stable release. The in-app updater stays on the channel you installed: a stable build only offers stable releases, and a pre-release build also offers newer pre-releases of the same or a more stable stage. See [docs/releasing.md](docs/releasing.md).
+
 Or build from source and put `saio` on your PATH:
 
 ```sh

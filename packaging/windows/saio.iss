@@ -2,7 +2,7 @@
 ; Supports both per-user (no UAC) and global/all-users (UAC) installation via dialog.
 
 #ifndef AppVersion
-  #define AppVersion "0.1.0"
+  #error AppVersion must be passed (/DAppVersion=...) from Cargo.toml by scripts/package-windows.ps1
 #endif
 
 #ifndef BinaryPath
@@ -28,7 +28,7 @@ DisableProgramGroupPage=yes
 LicenseFile=..\..\LICENSE
 SetupIconFile=..\..\assets\icons\saio.ico
 UninstallDisplayIcon={app}\saio.exe
-UninstallDisplayName=SAIO
+UninstallDisplayName=SAIO (Super AI Orchestrator)
 OutputDir={#OutputDir}
 OutputBaseFilename=saio-{#AppVersion}-x86_64-setup
 Compression=lzma2/ultra64

@@ -1,18 +1,22 @@
 name: Release
 
+# Tags are the only way to publish. See docs/releasing.md.
+#   vX.Y.Z-(dev|alpha|beta|rc).N  -> published at once as a Pre-release (never Latest)
+#   vX.Y.Z                        -> created as a Draft marked Latest; a maintainer
+#                                    reviews and publishes it (the stable approval gate)
+# workflow_dispatch is a dry run: it always builds a Draft from the selected ref.
 on:
   push:
     tags:
-      - 'v*.*.*'
+      - 'v*'
   workflow_dispatch:
-    inputs:
-      draft:
-        description: 'Create release as draft (recommended for dry runs)'
-        type: boolean
-        default: true
 
 permissions:
   contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 env:
   CARGO_TERM_COLOR: always
@@ -25,32 +29,46 @@ jobs:
       tag: ${{ steps.ver.outputs.tag }}
       commit: ${{ steps.ver.outputs.commit }}
       is_draft: ${{ steps.ver.outputs.is_draft }}
+      prerelease: ${{ steps.ver.outputs.prerelease }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
       - id: ver
         shell: bash
         run: |
+          # Cargo.toml is the single source of truth for the version.
           VERSION="$(sed -nE 's/^version = "([^"]+)"/\1/p' Cargo.toml | head -n1)"
-          if [[ -z "$VERSION" ]]; then
-            echo "Could not read version from Cargo.toml" >&2
+          re='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(dev|alpha|beta|rc)\.(0|[1-9][0-9]*))?$'
+          if [[ ! "$VERSION" =~ $re ]]; then
+            echo "::error::Cargo.toml version '$VERSION' must be X.Y.Z or X.Y.Z-(dev|alpha|beta|rc).N" >&2
             exit 1
           fi
+          PRERELEASE=false
+          if [[ "$VERSION" == *-* ]]; then PRERELEASE=true; fi
           SHORT_SHA="$(git rev-parse --short=7 HEAD)"
+          TAG="v${VERSION}"
           if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
-            TAG="${GITHUB_REF_NAME}"
-            if [[ "$TAG" != "v${VERSION}" ]]; then
-              echo "Tag ${TAG} does not match Cargo.toml version v${VERSION}" >&2
+            if [[ "${GITHUB_REF_NAME}" != "$TAG" ]]; then
+              echo "::error::Tag ${GITHUB_REF_NAME} does not match Cargo.toml version ${TAG}" >&2
               exit 1
             fi
-            IS_DRAFT="false"
+            if [[ "$PRERELEASE" == "false" ]] && ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+              echo "::error::Stable tag ${TAG} must point at a commit on main" >&2
+              exit 1
+            fi
+            # Stable releases wait as a Draft for explicit approval.
+            IS_DRAFT="$([[ "$PRERELEASE" == "true" ]] && echo false || echo true)"
           else
-            TAG="v${VERSION}"
-            IS_DRAFT="${{ inputs.draft }}"
+            IS_DRAFT=true
           fi
-          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
-          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          echo "commit=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
-          echo "is_draft=${IS_DRAFT}" >> "$GITHUB_OUTPUT"
+          {
+            echo "version=${VERSION}"
+            echo "tag=${TAG}"
+            echo "commit=${SHORT_SHA}"
+            echo "is_draft=${IS_DRAFT}"
+            echo "prerelease=${PRERELEASE}"
+          } >> "$GITHUB_OUTPUT"
 
   build-windows:
     needs: meta
@@ -144,6 +162,9 @@ jobs:
       id-token: write
       attestations: write
     steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
       - uses: actions/download-artifact@v4
         with:
           path: dist
@@ -179,6 +200,27 @@ jobs:
           Path("saio-update-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
           PY
           cat SHA256SUMS.txt
+      - name: Choose release-notes range
+        id: range
+        shell: bash
+        env:
+          TAG: ${{ needs.meta.outputs.tag }}
+        run: |
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            echo "args=--latest --strip all" >> "$GITHUB_OUTPUT"
+          else
+            echo "args=--unreleased --tag ${TAG} --strip all" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Generate release notes
+        uses: orhun/git-cliff-action@a9a95522b26fe6403f7bb24031f21fb573d0f5ff # v4.9.1
+        with:
+          config: cliff.toml
+          args: ${{ steps.range.outputs.args }}
+        env:
+          OUTPUT: release-notes.md
+          # Stable notes cover everything since the previous stable release
+          # (pre-release tags are ignored); pre-release notes start at the previous tag.
+          GIT_CLIFF__GIT__IGNORE_TAGS: ${{ needs.meta.outputs.prerelease == 'false' && '^v[0-9]+\.[0-9]+\.[0-9]+-' || '^$' }}
       - name: Attest build provenance
         uses: actions/attest-build-provenance@v2
         with:
@@ -192,26 +234,34 @@ jobs:
             dist/SHA256SUMS.txt
             dist/saio-update-manifest.json
       - name: Publish GitHub Release
-        if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.meta.outputs.tag }}
+          VERSION: ${{ needs.meta.outputs.version }}
           IS_DRAFT: ${{ needs.meta.outputs.is_draft }}
+          PRERELEASE: ${{ needs.meta.outputs.prerelease }}
         run: |
-          FLAGS=(--generate-notes --title "SAIO ${{ needs.meta.outputs.version }}")
-          if [[ "$IS_DRAFT" == "true" ]]; then
-            FLAGS+=(--draft)
+          if [[ ! -s release-notes.md ]]; then
+            echo "No user-facing changes." > release-notes.md
           fi
+          FLAGS=(--title "SAIO ${VERSION}" --notes-file release-notes.md --prerelease="$PRERELEASE")
+          # Pre-releases never take Latest. A stable Draft takes it when the maintainer
+          # publishes it (GitHub cannot mark a Draft as Latest).
+          if [[ "$PRERELEASE" == "true" ]]; then FLAGS+=(--latest=false); fi
           EXISTING_STATE="$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null || true)"
           if [[ "$EXISTING_STATE" == "false" ]]; then
-            echo "Refusing to overwrite already-published release $TAG." >&2
+            # Published releases are immutable: fix forward with a new version.
+            echo "::error::Refusing to overwrite already-published release $TAG." >&2
             exit 1
           elif [[ "$EXISTING_STATE" == "true" ]]; then
             gh release upload "$TAG" dist/* --clobber
-            if [[ "$IS_DRAFT" == "false" ]]; then
-              gh release edit "$TAG" --draft=false
-            fi
+            gh release edit "$TAG" "${FLAGS[@]}" --draft="$IS_DRAFT"
+          elif [[ "$IS_DRAFT" == "true" ]]; then
+            gh release create "$TAG" dist/* "${FLAGS[@]}" --draft --target "$GITHUB_SHA"
           else
-            gh release create "$TAG" dist/* "${FLAGS[@]}"
+            gh release create "$TAG" dist/* "${FLAGS[@]}" --verify-tag
+          fi
+          if [[ "$IS_DRAFT" == "true" ]]; then
+            echo "::notice::$TAG is a Draft. Review it, then: gh release edit $TAG --draft=false --latest"
           fi

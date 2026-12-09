@@ -1,9 +1,9 @@
 [package]
 name = "saio"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 edition = "2024"
 rust-version = "1.100"
-description = "Local AI workflow orchestrator for solo developers"
+description = "Super AI Orchestrator: local AI workflows for solo developers"
 license = "AGPL-3.0-only"
 repository = "https://github.com/Swellshinider/SAIO"
 publish = false

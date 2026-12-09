@@ -1,6 +1,7 @@
 # 0021. Cross-platform packaging, GitHub Releases, and verified auto-update
 
-- Status: Accepted
+- Status: Accepted, release channels and versioning amended by
+  [ADR-0022](0022-versioning-branching-and-release-channels.md)
 - Date: 2026-12-09
 
 ## Context

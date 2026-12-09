@@ -86,7 +86,7 @@ fn main() {
                 let mut res = winresource::WindowsResource::new();
                 res.set_icon("assets/icons/saio.ico");
                 res.set("ProductName", "SAIO");
-                res.set("FileDescription", "SAIO - Local AI workflow orchestrator");
+                res.set("FileDescription", "SAIO (Super AI Orchestrator)");
                 res.set("LegalCopyright", "GNU AGPL-3.0-only");
                 if let Err(err) = res.compile() {
                     println!("cargo:warning=failed to embed Windows icon resource: {err}");

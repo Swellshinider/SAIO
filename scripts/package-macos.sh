@@ -41,7 +41,7 @@ mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 cp "$BIN" "$APP_DIR/Contents/MacOS/saio"
 chmod 0755 "$APP_DIR/Contents/MacOS/saio"
 cp "$ROOT/assets/icons/saio.icns" "$APP_DIR/Contents/Resources/saio.icns"
-sed "s/@VERSION@/$VERSION/g" "$ROOT/packaging/macos/Info.plist.in" > "$APP_DIR/Contents/Info.plist"
+sed "s/@VERSION@/${VERSION%%-*}/g" "$ROOT/packaging/macos/Info.plist.in" > "$APP_DIR/Contents/Info.plist"
 ln -s /Applications "$DMG_STAGE/Applications"
 
 DMG_PATH="$OUT_DIR/SAIO-$VERSION-$ARCH.dmg"

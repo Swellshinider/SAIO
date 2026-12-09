@@ -4,10 +4,10 @@
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>AGPL-3.0-only</project_license>
   <name>SAIO</name>
-  <summary>Local AI workflow orchestrator for solo developers</summary>
+  <summary>Super AI Orchestrator: local AI workflows for solo developers</summary>
   <description>
     <p>
-      SAIO is a native local AI workflow tool for solo developers. Open project folders,
+      SAIO (Super AI Orchestrator) is a native local AI workflow tool for solo developers. Open project folders,
       chat with native Claude Code or Codex agents in isolated Git worktrees, follow guided
       workflows, manage tasks and budgets, and orchestrate multi-agent workflow runs locally.
     </p>

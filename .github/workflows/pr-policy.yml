@@ -1,0 +1,29 @@
+name: PR policy
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+permissions: {}
+
+jobs:
+  # Conventional Commit PR titles (they become the squash commit and the release notes)
+  # and the branch model from docs/releasing.md: only release/* and hotfix/* reach main.
+  pr-policy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check PR title and source branch
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+          HEAD: ${{ github.head_ref }}
+          BASE: ${{ github.base_ref }}
+        run: |
+          re='^(feat|fix|perf|docs|refactor|test|chore|ci|build|security|revert)(\([a-z0-9._/-]+\))?!?: .+'
+          if [[ ! "$TITLE" =~ $re ]]; then
+            echo "::error::PR title must follow Conventional Commits, e.g. 'feat(ui): add X'. Got: $TITLE"
+            exit 1
+          fi
+          if [[ "$BASE" == "main" && ! "$HEAD" =~ ^(release|hotfix)/ ]]; then
+            echo "::error::Only release/* and hotfix/* branches may target main (got $HEAD)."
+            exit 1
+          fi
