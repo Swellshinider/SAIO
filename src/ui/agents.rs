@@ -149,6 +149,22 @@ impl Form {
             excluded_skill_ids: self.excluded_skill_ids.clone(),
         }
     }
+
+    fn set_inherited_skill(&mut self, skill_id: &str, keep_active: bool) {
+        self.excluded_skill_ids.retain(|id| id != skill_id);
+        if !keep_active {
+            self.skill_ids.retain(|id| id != skill_id);
+            self.excluded_skill_ids.push(skill_id.to_owned());
+        }
+    }
+
+    fn set_assigned_skill(&mut self, skill_id: &str, assigned: bool) {
+        self.skill_ids.retain(|id| id != skill_id);
+        if assigned {
+            self.excluded_skill_ids.retain(|id| id != skill_id);
+            self.skill_ids.push(skill_id.to_owned());
+        }
+    }
 }
 
 fn blank_input(providers: &[Provider]) -> AgentInput {
@@ -1854,15 +1870,11 @@ fn render_form(
                                 !is_excluded,
                                 cx.listener(move |app, checked: &bool, _, cx| {
                                     if let Some(i) = app.entry_index(&r) {
-                                        let excl = &mut app.projects[i]
+                                        app.projects[i]
                                             .screens
                                             .agents
                                             .form
-                                            .excluded_skill_ids;
-                                        excl.retain(|id| id != &sid);
-                                        if !*checked {
-                                            excl.push(sid.clone());
-                                        }
+                                            .set_inherited_skill(&sid, *checked);
                                         cx.notify();
                                     }
                                 }),
@@ -1898,12 +1910,11 @@ fn render_form(
                                 is_assigned,
                                 cx.listener(move |app, checked: &bool, _, cx| {
                                     if let Some(i) = app.entry_index(&r) {
-                                        let list =
-                                            &mut app.projects[i].screens.agents.form.skill_ids;
-                                        list.retain(|id| id != &sid);
-                                        if *checked {
-                                            list.push(sid.clone());
-                                        }
+                                        app.projects[i]
+                                            .screens
+                                            .agents
+                                            .form
+                                            .set_assigned_skill(&sid, *checked);
                                         cx.notify();
                                     }
                                 }),
@@ -1980,6 +1991,25 @@ mod tests {
         let mut input = sample();
         input.permissions.tools = vec!["tests-1".into(), "lint-2".into()];
         assert_eq!(Form::from_input(&input).to_input(), input);
+    }
+
+    #[test]
+    fn assigning_skill_clears_stale_exclusion_after_role_change() {
+        let dir = Scratch::new("agent-skill-excl");
+        let ws = project::create(&dir.0, plain("Proj")).unwrap();
+        let mut form = Form::from_input(&sample());
+        // Exclude a role-matched skill, then switch role and explicitly assign it.
+        form.set_inherited_skill("sk-review", false);
+        assert_eq!(form.excluded_skill_ids, vec!["sk-review"]);
+
+        form.role = 0; // switch role away from reviewer
+        form.set_assigned_skill("sk-review", true);
+        assert_eq!(form.skill_ids, vec!["sk-review"]);
+        assert!(form.excluded_skill_ids.is_empty());
+
+        let saved = ws.store.create_agent(form.to_input()).unwrap();
+        assert_eq!(saved.skill_ids, vec!["sk-review"]);
+        assert!(saved.excluded_skill_ids.is_empty());
     }
 
     #[test]

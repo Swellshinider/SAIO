@@ -483,6 +483,23 @@ pub fn resolve_run_skills(snapshots: &[SkillSnapshot], profile: &AgentProfile) -
     finalize_resolved(matched)
 }
 
+/// Exact character budget occupied by one formatted skill section (matching `format_skills_block`).
+fn skill_entry_chars(name: &str, description: &str, content: &str) -> usize {
+    let name_len = name.trim().chars().count().min(MAX_SKILL_NAME_CHARS);
+    let desc_len = description
+        .trim()
+        .chars()
+        .count()
+        .min(MAX_SKILL_DESCRIPTION_CHARS);
+    let content_len = content.trim().chars().count().min(MAX_SINGLE_SKILL_CHARS);
+    if name_len == 0 || content_len == 0 {
+        return 0;
+    }
+    // "## {name}\n" + optional "{desc}\n" + "\n{content}\n\n"
+    let header = 3 + name_len + 1 + if desc_len > 0 { desc_len + 1 } else { 0 };
+    header + 1 + content_len + 2
+}
+
 fn finalize_resolved(mut matched: Vec<ResolvedSkill>) -> ResolvedSkills {
     matched.sort_by(|a, b| {
         a.priority
@@ -490,15 +507,37 @@ fn finalize_resolved(mut matched: Vec<ResolvedSkill>) -> ResolvedSkills {
             .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
             .then_with(|| a.id.cmp(&b.id))
     });
-    let omitted_count = matched.len().saturating_sub(MAX_ACTIVE_SKILLS_PER_AGENT);
-    if matched.len() > MAX_ACTIVE_SKILLS_PER_AGENT {
-        matched.truncate(MAX_ACTIVE_SKILLS_PER_AGENT);
+
+    let mut kept = Vec::new();
+    let mut used_chars = 0usize;
+    let mut omitted_count = 0usize;
+    let mut cutoff = false;
+
+    for skill in matched {
+        let entry_chars = skill_entry_chars(&skill.name, &skill.description, &skill.content);
+        if entry_chars == 0 {
+            continue;
+        }
+        if cutoff
+            || kept.len() >= MAX_ACTIVE_SKILLS_PER_AGENT
+            || (!kept.is_empty() && used_chars + entry_chars > MAX_SKILLS_PROMPT_CHARS)
+        {
+            cutoff = true;
+            omitted_count += 1;
+            continue;
+        }
+        used_chars += entry_chars.min(MAX_SKILLS_PROMPT_CHARS);
+        kept.push(skill);
+        if used_chars >= MAX_SKILLS_PROMPT_CHARS {
+            cutoff = true;
+        }
     }
-    let total_tokens = matched
+
+    let total_tokens = kept
         .iter()
         .fold(0u32, |acc, s| acc.saturating_add(s.estimated_tokens));
     ResolvedSkills {
-        items: matched,
+        items: kept,
         total_tokens,
         omitted_count,
     }
@@ -647,12 +686,131 @@ pub fn parse_skill_markdown(raw: &str, fallback_name: Option<&str>) -> Result<Sk
     let mut priority: i32 = 0;
 
     if let Some(fm) = frontmatter {
+        #[derive(Clone, Copy)]
+        enum BlockStyle {
+            Folded,
+            Literal,
+        }
+        struct BlockScalar {
+            key: String,
+            style: BlockStyle,
+            lines: Vec<String>,
+        }
+
+        let flush_block = |block: Option<BlockScalar>,
+                           name: &mut String,
+                           description: &mut String,
+                           category: &mut String| {
+            let Some(b) = block else {
+                return;
+            };
+            let min_indent = b
+                .lines
+                .iter()
+                .filter(|l| !l.trim().is_empty())
+                .map(|l| l.len() - l.trim_start().len())
+                .min()
+                .unwrap_or(0);
+            let dedented: Vec<&str> = b
+                .lines
+                .iter()
+                .map(|l| {
+                    if l.trim().is_empty() {
+                        ""
+                    } else {
+                        &l[min_indent.min(l.len())..]
+                    }
+                })
+                .collect();
+            let text = match b.style {
+                BlockStyle::Literal => dedented.join("\n").trim().to_owned(),
+                BlockStyle::Folded => {
+                    let mut out = String::new();
+                    for line in dedented {
+                        if line.is_empty() {
+                            if !out.ends_with('\n') && !out.is_empty() {
+                                out.push('\n');
+                            }
+                        } else {
+                            if !out.is_empty() && !out.ends_with('\n') {
+                                out.push(' ');
+                            }
+                            out.push_str(line.trim());
+                        }
+                    }
+                    out.trim().to_owned()
+                }
+            };
+            match b.key.as_str() {
+                "name" | "title" => *name = text,
+                "description" | "summary" => *description = text,
+                "category" | "group" => *category = text,
+                _ => {}
+            }
+        };
+
+        let is_block_indicator = |val: &str| -> Option<BlockStyle> {
+            let first = val.chars().next()?;
+            let style = match first {
+                '>' => BlockStyle::Folded,
+                '|' => BlockStyle::Literal,
+                _ => return None,
+            };
+            let rest = &val[first.len_utf8()..];
+            // Valid YAML block header suffix: optional chomp (`-`/`+`) and/or indent digit,
+            // optionally followed by whitespace + `# comment`.
+            let header = rest.split('#').next().unwrap_or("").trim();
+            if header.chars().all(|c| matches!(c, '-' | '+' | '1'..='9')) && header.len() <= 2 {
+                Some(style)
+            } else {
+                None
+            }
+        };
+
         let mut active_list: Option<&str> = None;
+        let mut active_block: Option<BlockScalar> = None;
+        let mut skip_nested = false;
+
         for line in fm.lines() {
+            let indented = line.starts_with([' ', '\t']);
             let trimmed_line = line.trim();
+
+            if let Some(block) = active_block.as_mut() {
+                if trimmed_line.is_empty() || indented {
+                    block.lines.push(line.to_owned());
+                    continue;
+                }
+                flush_block(
+                    active_block.take(),
+                    &mut name,
+                    &mut description,
+                    &mut category,
+                );
+            }
+
             if trimmed_line.is_empty() || trimmed_line.starts_with('#') {
                 continue;
             }
+
+            if indented {
+                if skip_nested {
+                    continue;
+                }
+                if let Some(item) = trimmed_line.strip_prefix("- ") {
+                    let val = unquote(item.trim());
+                    if !val.is_empty() {
+                        match active_list {
+                            Some("tags") => tags.push(val),
+                            Some("roles") => roles.push(val),
+                            _ => {}
+                        }
+                    }
+                }
+                // Indented lines outside an active list/block are never top-level metadata keys.
+                continue;
+            }
+
+            // Column-0 line: list items only apply to the active list; otherwise start a new key.
             if let Some(item) = trimmed_line.strip_prefix("- ") {
                 let val = unquote(item.trim());
                 if !val.is_empty() {
@@ -664,12 +822,24 @@ pub fn parse_skill_markdown(raw: &str, fallback_name: Option<&str>) -> Result<Sk
                 }
                 continue;
             }
+
             active_list = None;
+            skip_nested = false;
             let Some((key, rest)) = trimmed_line.split_once(':') else {
                 continue;
             };
             let key = key.trim().to_ascii_lowercase();
             let val = rest.trim();
+
+            if let Some(style) = is_block_indicator(val) {
+                active_block = Some(BlockScalar {
+                    key,
+                    style,
+                    lines: Vec::new(),
+                });
+                continue;
+            }
+
             match key.as_str() {
                 "name" | "title" => name = unquote(val),
                 "description" | "summary" => description = unquote(val),
@@ -694,9 +864,14 @@ pub fn parse_skill_markdown(raw: &str, fallback_name: Option<&str>) -> Result<Sk
                         roles.extend(parse_inline_list(val));
                     }
                 }
-                _ => {}
+                _ => {
+                    if val.is_empty() {
+                        skip_nested = true;
+                    }
+                }
             }
         }
+        flush_block(active_block, &mut name, &mut description, &mut category);
     }
 
     let mut content = body.trim().to_owned();
@@ -1146,5 +1321,68 @@ mod tests {
         s1.content.push_str(" Extra line.");
         let fp2 = fingerprint(&resolve_skills(&[s1], &p, None));
         assert_ne!(fp1, fp2);
+    }
+
+    #[test]
+    fn yaml_block_scalars_and_nested_mappings_never_hijack_activation() {
+        let md_folded = concat!(
+            "---\n",
+            "name: Careful Review\n",
+            "description: >\n",
+            "  Review changes.\n",
+            "  scope: global\n",
+            "metadata:\n",
+            "  activation: global\n",
+            "---\n\n",
+            "Check edge cases.\n",
+        );
+        let parsed = parse_skill_markdown(md_folded, None).unwrap();
+        assert_eq!(parsed.name, "Careful Review");
+        assert_eq!(parsed.description, "Review changes. scope: global");
+        assert_eq!(parsed.activation, SkillActivation::Assigned);
+
+        let md_literal = concat!(
+            "---\n",
+            "name: Multi Line\n",
+            "description: |-\n",
+            "  Line one\n",
+            "  activation: global\n",
+            "tags:\n",
+            "  - review\n",
+            "  - security\n",
+            "---\n\n",
+            "Body text.\n",
+        );
+        let parsed_lit = parse_skill_markdown(md_literal, None).unwrap();
+        assert_eq!(parsed_lit.description, "Line one\nactivation: global");
+        assert_eq!(parsed_lit.activation, SkillActivation::Assigned);
+        assert_eq!(parsed_lit.tags, vec!["review", "security"]);
+    }
+
+    #[test]
+    fn resolution_applies_prompt_char_cap_matching_format_skills_block() {
+        let mut s1 = make_skill("sk-1", "Skill1", SkillActivation::Global, 1);
+        s1.description.clear();
+        s1.content = "a".repeat(MAX_SINGLE_SKILL_CHARS);
+        let mut s2 = make_skill("sk-2", "Skill2", SkillActivation::Global, 2);
+        s2.description.clear();
+        s2.content = "b".repeat(MAX_SINGLE_SKILL_CHARS);
+        let mut s3 = make_skill("sk-3", "SmallSkill3", SkillActivation::Global, 3);
+        s3.description.clear();
+        s3.content = "Short third skill must not jump the queue.".into();
+
+        let p = make_profile("worker", &[], &[]);
+        let resolved = resolve_skills(&[s1.clone(), s2, s3], &p, None);
+        assert_eq!(resolved.items.len(), 1);
+        assert_eq!(resolved.items[0].id, "sk-1");
+        assert_eq!(resolved.omitted_count, 2);
+        assert_eq!(resolved.total_tokens, stats_for_skill(&s1).total_tokens);
+
+        let redactor = crate::run::session::default_redactor();
+        let block = format_skills_block(&resolved, &redactor, "nonce123").unwrap();
+        assert!(block.contains("## Skill1"));
+        assert!(!block.contains("## Skill2"));
+        assert!(!block.contains("## SmallSkill3"));
+        assert!(block.contains("2 additional skill(s) omitted"));
     }
 }
