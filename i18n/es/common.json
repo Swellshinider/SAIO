@@ -90,6 +90,8 @@
   "common.delete": "Eliminar",
   "common.add": "Añadir",
   "common.remove": "Quitar",
+  "common.copy": "Copiar",
+  "common.copied": "Copiado al portapapeles",
   "common.back": "Volver",
   "common.none": "Ninguno",
   "common.enabled": "Activado",

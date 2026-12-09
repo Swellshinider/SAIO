@@ -58,9 +58,13 @@ all open workspaces. In Runs you can follow the agent stream, steps, logs, cost 
 answer questions, cancel, resume, retry or skip.
 
 A conversation can also follow a guided workflow, such as the default "Guided: plan, approve,
-build, review". Its steps are only agent and approval stages in one chain. The same chat agent
-runs each stage as a turn and shows it as a stage card, you approve at the gates, and you can pause
-or cancel and go back to a normal chat. No task, run or extra branch is made.
+build, review", or any custom linear chain of agent and approval steps with editable stage briefs
+in the Workflows editor. The same chat agent
+runs each stage as a turn and shows it as a stage card (with stage progress in the Inspector), you
+approve at the gates, and you can pause
+or cancel and go back to a normal chat. No task, run or extra branch is made. Agent responses in
+Conversations and Runs render with safe formatted Markdown (headings, lists, tables, inline code
+and copyable code blocks, without HTML, images or clickable links).
 
 **Settings** in the sidebar footer opens App Settings, which are global: Appearance (theme and
 language) and Providers. Enable a provider once and it works in every project.

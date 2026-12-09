@@ -207,8 +207,12 @@ without terminal escape sequences, control characters or invisible format charac
 and bidirectional controls), so a client cannot draw over the screen or reorder what is read.
 The Agent view reads the same lines as a conversation (`src/run/transcript.rs`). It cleans each
 string after the JSON is decoded, because an escape such as `` only becomes a control
-character then, and cuts it to a bound. What an agent said, thought, ran or printed is never a
-path, a link, Markdown or a command.
+character then, and cuts it to a bound. Agent messages and expanded reasoning render through
+SAIO's safe Markdown subset (`src/ui/markdown.rs`, [ADR-0019](adr/0019-safe-markdown-rendering.md)):
+headings, lists, tables, inline emphasis/code and fenced code blocks only, with hard parser bounds
+(64 KiB / 256 blocks), no HTML parsing, no image loading, and inert non-clickable links (`label
+(url)`). Tool I/O, diffs, approvals, agent questions, errors and raw logs remain strictly plain
+text, and agent output is never treated as a path, clickable link or command.
 These are the processes:
 
 | Process | When | Arguments | Constraints |
@@ -401,7 +405,10 @@ prompt is shown.
 In `Ask`, one-time approval replies are bound to the live `(session_epoch, turn, request_id)`;
 stale or replayed replies are rejected with `approval_stale`. At most one `Local` turn may run
 per project at a time. All streaming fragments, tool I/O, diffs, approval descriptions and queued follow-up messages pass
-through boundary-aware redaction and ANSI/bidi stripping before storage and render strictly as
+through boundary-aware redaction and ANSI/bidi stripping before storage. Agent messages and
+expanded reasoning render with SAIO's safe Markdown subset (`src/ui/markdown.rs`,
+[ADR-0019](adr/0019-safe-markdown-rendering.md): no HTML, no images, no clickable links, bounded
+parsing), while tool I/O, diffs, approvals, errors and operator/queued messages render strictly as
 plain text. Queued messages are bounded to `MAX_QUEUED_MESSAGES` (10) per thread, pop atomically
 only when a turn is admitted, and never auto-dispatch after Stop, turn failure, budget exhaustion
 or crash/restart recovery (`Store::interrupt_threads`).
@@ -465,9 +472,9 @@ no network listener and no MCP server.
 ### Guided conversations and run results
 
 - **Stage text comes from workflow configuration.** A guided stage is sent as an ordinary operator
-  turn. Its text is the node's `brief`, or the node profile's role and instructions when the brief
-  is empty. Only the seeded guided workflow sets a `brief`, since the workflow editor does not
-  edit it. It is text only, sanitized, redacted and capped like other text a session is given. The
+  turn. Its text is the node's `brief` (editable per `Agent` and `HumanApproval` step in the
+  Workflows editor), or the node profile's role and instructions when the brief is empty. It is text
+  only, sanitized, redacted and capped like other text a session is given. The
   conversation's own profile, permission mode, budget and workspace stay in charge, and the node's
   profile adds no permission, tool or approval. The effect gate, one-time approvals and budget apply to a stage exactly as to any
   other turn. A gate stage waits for the operator's Approve. Only guide-eligible workflows start

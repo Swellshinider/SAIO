@@ -62,10 +62,13 @@ espaços de trabalho abertos. Em Execuções, você pode acompanhar o stream do 
 custo e aprovações, responder a perguntas, cancelar, retomar, tentar de novo ou ignorar.
 
 Uma conversa também pode seguir um fluxo guiado, como o padrão "Guiado: planejar, aprovar,
-construir, revisar". Suas etapas são apenas etapas de agente e de aprovação em uma única cadeia. O
-mesmo agente do chat executa cada etapa como um turno e a mostra como um cartão de etapa, você
-aprova nos pontos de controle e pode pausar ou cancelar e voltar a uma conversa normal. Nenhuma
-tarefa, execução ou branch extra é criada.
+construir, revisar", ou qualquer cadeia linear personalizada de etapas de agente e de aprovação com
+instruções de etapa editáveis no editor de Fluxos de trabalho. O mesmo agente do chat executa cada
+etapa como um turno e a mostra como um cartão de etapa (com o progresso das etapas no Inspetor),
+você aprova nos pontos de controle e pode pausar ou cancelar e voltar a uma conversa normal. Nenhuma
+tarefa, execução ou branch extra é criada. As respostas dos agentes em Conversas e Execuções são
+renderizadas em Markdown formatado e seguro (títulos, listas, tabelas, código em linha e blocos de
+código copiáveis, sem HTML, imagens ou links clicáveis).
 
 **Configurações** no rodapé da barra lateral abre as Configurações do app, que são globais:
 Aparência (tema e idioma) e Provedores. Habilite um provedor uma vez e ele funciona em todos os

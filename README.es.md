@@ -64,10 +64,14 @@ agente, pasos, registros, costo y aprobaciones, responder preguntas, cancelar, r
 reintentar u omitir.
 
 Una conversación también puede seguir un flujo guiado, como el predeterminado "Guiado: planificar,
-aprobar, construir, revisar". Sus pasos son solo pasos de agente y de aprobación en una única
-cadena. El mismo agente del chat ejecuta cada etapa como un turno y la muestra como una tarjeta de
-etapa, tú apruebas en los puntos de control y puedes pausar o cancelar y volver a una conversación
-normal. No se crea ninguna tarea, ejecución ni rama adicional.
+aprobar, construir, revisar", o cualquier cadena lineal personalizada de pasos de agente y de
+aprobación con instrucciones de etapa editables en el editor de Flujos de trabajo. El mismo agente
+del chat ejecuta cada etapa como un turno y la muestra como una tarjeta de etapa (con el progreso de
+las etapas en el Inspector), tú apruebas en los puntos de control y puedes pausar o cancelar y
+volver a una conversación normal. No se crea ninguna tarea, ejecución ni rama adicional. Las
+respuestas de los agentes en Conversaciones y Ejecuciones se muestran con Markdown formateado y
+seguro (encabezados, listas, tablas, código en línea y bloques de código copiables, sin HTML,
+imágenes ni enlaces clicables).
 
 **Configuración** en el pie de la barra lateral abre la Configuración de la app, que es global:
 Apariencia (tema e idioma) y Proveedores. Habilita un proveedor una vez y funciona en todos los

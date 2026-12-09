@@ -2,8 +2,9 @@
 //! and multi-turn conversation stream with inline approvals, collapsible reasoning/tool/diff
 //! rows, budget progress bars, and a collapsible right-hand Inspector.
 //!
-//! All agent and tool text is rendered strictly as sanitized plain text (never Markdown, HTML,
-//! or clickable links) per ADR-0015 and ADR-0016.
+//! Agent messages and reasoning summaries render with SAIO's safe Markdown subset (`ui::markdown`,
+//! ADR-0019: no HTML, no image loads, no clickable links, strict parser bounds). Tool I/O, diffs,
+//! approvals, and errors stay strictly plain text per ADR-0015 and ADR-0016.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -20,7 +21,7 @@ use gpui_kit::component::{Disableable, Icon, ResizableState, Sizable, h_flex, v_
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use super::{changes, error_text, run_card, runs};
+use super::{changes, error_text, markdown, run_card, runs};
 use crate::app::{INSPECTOR_RANGE, Mode, ProjectEntry, SaioApp, SettingsTab, Tab};
 use crate::i18n::Locale;
 use crate::model::{Priority, Task, *};
@@ -79,6 +80,8 @@ pub struct State {
     cached_flows: Option<(Vec<WorkflowDefinition>, usize)>,
     /// `(id, name)` of the workflows a conversation can follow (`guided_stages` accepts them).
     cached_guided: Option<Vec<(String, String)>>,
+    /// Ordered stage title preview per guided workflow ID (`Plan → Approve plan → Build → Review`).
+    cached_guided_previews: HashMap<String, String>,
     cached_thread: Option<(Thread, Vec<ThreadItem>, usize)>,
     /// Live `(Run, Vec<Approval>)` snapshots for every `RunCard` item in `cached_thread`.
     pub(crate) cached_runs: HashMap<String, (Run, Vec<Approval>)>,
@@ -135,6 +138,7 @@ impl Default for State {
             cached_tasks: None,
             cached_flows: None,
             cached_guided: None,
+            cached_guided_previews: HashMap::new(),
             cached_thread: None,
             cached_runs: HashMap::new(),
             cached_active_run: None,
@@ -168,6 +172,7 @@ impl State {
         self.cached_tasks = None;
         self.cached_flows = None;
         self.cached_guided = None;
+        self.cached_guided_previews.clear();
         self.cached_thread = None;
         self.cached_runs.clear();
         self.cached_active_run = None;
@@ -645,13 +650,20 @@ pub(crate) fn ensure_data(app: &mut SaioApp, index: usize) {
         });
         let guided = needs_guided.then(|| {
             let agents = ws.store.agents().unwrap_or_default();
-            ws.store
-                .flows()
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|f| guided_stages(f, &agents).is_ok())
-                .map(|f| (f.id, f.name))
-                .collect::<Vec<_>>()
+            let mut options = Vec::new();
+            let mut previews = HashMap::new();
+            for f in ws.store.flows().unwrap_or_default() {
+                if let Ok(stages) = guided_stages(&f, &agents) {
+                    let preview = stages
+                        .iter()
+                        .map(|st| st.title.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" → ");
+                    previews.insert(f.id.clone(), preview);
+                    options.push((f.id, f.name));
+                }
+            }
+            (options, previews)
         });
         let thread = if needs_thread {
             selected.as_deref().and_then(|id| {
@@ -697,8 +709,9 @@ pub(crate) fn ensure_data(app: &mut SaioApp, index: usize) {
     if let Some(flows) = fetched.4 {
         state.cached_flows = Some(flows);
     }
-    if let Some(guided) = fetched.6 {
+    if let Some((guided, previews)) = fetched.6 {
         state.cached_guided = Some(guided);
+        state.cached_guided_previews = previews;
     }
     if needs_thread {
         if let Some((thread, items, skipped, runs_map, active_run)) = fetched.5 {
@@ -2307,6 +2320,40 @@ fn render_chat_launcher_composer(
                 menu
             })
     });
+    let guide_stage_preview = guided
+        .then(|| {
+            picked_guide.as_ref().and_then(|(id, _)| {
+                app.projects[index]
+                    .screens
+                    .threads
+                    .cached_guided_previews
+                    .get(id)
+                    .cloned()
+            })
+        })
+        .flatten()
+        .filter(|p| !p.is_empty())
+        .map(|preview| {
+            h_flex()
+                .w_full()
+                .px(px(4.0))
+                .items_center()
+                .gap(px(6.0))
+                .child(
+                    Icon::new(theme::icon::WORKFLOW)
+                        .xsmall()
+                        .text_color(s.muted),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_xs()
+                        .text_color(s.muted)
+                        .truncate()
+                        .child(preview),
+                )
+        });
     let guide_empty_hint = (guided && guide_options.is_empty()).then(|| {
         theme::notice(
             Tone::Info,
@@ -2484,6 +2531,7 @@ fn render_chat_launcher_composer(
                         .child(send_button),
                 ),
         )
+        .when_some(guide_stage_preview, |col, preview| col.child(preview))
         .when_some(guide_empty_hint, |col, hint| col.child(hint))
         .when_some(shell_disabled_hint, |col, hint| col.child(hint))
         .into_any_element()
@@ -3235,32 +3283,55 @@ fn render_thread_item(
             )
             .into_any_element(),
 
-        ThreadItemKind::AgentMessage { text, streaming } => v_flex()
-            .w_full()
-            .gap(px(6.0))
-            .child(
-                h_flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(Icon::new(theme::icon::ROBOT).xsmall().text_color(s.muted))
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(s.secondary)
-                            .child(thread.profile_name.clone()),
-                    )
-                    .when(*streaming, |row| row.child(Spinner::new().xsmall())),
-            )
-            .child(
-                div()
-                    .w_full()
-                    .pl(px(22.0))
-                    .text_sm()
-                    .text_color(s.text)
-                    .child(text.clone()),
-            )
-            .into_any_element(),
+        ThreadItemKind::AgentMessage { text, streaming } => {
+            let copy_btn = (!*streaming && !text.trim().is_empty()).then(|| {
+                let payload = text.clone();
+                Button::new(SharedString::from(format!("thread-msg-copy-{}", item.id)))
+                    .ghost()
+                    .xsmall()
+                    .icon(theme::icon::COPY)
+                    .tooltip(locale.text("threads.copy_response").to_owned())
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(payload.clone()));
+                        app.toasts
+                            .push(app.locale.text("common.copied"), Tone::Success);
+                        cx.notify();
+                    }))
+            });
+            v_flex()
+                .w_full()
+                .gap(px(6.0))
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(Icon::new(theme::icon::ROBOT).xsmall().text_color(s.muted))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(s.secondary)
+                                        .child(thread.profile_name.clone()),
+                                )
+                                .when(*streaming, |row| row.child(Spinner::new().xsmall())),
+                        )
+                        .when_some(copy_btn, |row, btn| row.child(btn)),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .pl(px(22.0))
+                        .child(markdown::render(&item.id, text, false, locale, cx)),
+                )
+                .into_any_element()
+        }
 
         ThreadItemKind::Reasoning { summary, streaming } => {
             let r_fold = root.clone();
@@ -3320,14 +3391,19 @@ fn render_thread_item(
                     col.child(
                         div()
                             .w_full()
+                            .min_w_0()
                             .px(px(14.0))
                             .pb(px(12.0))
-                            .pt(px(4.0))
+                            .pt(px(6.0))
                             .border_t_1()
                             .border_color(s.border)
-                            .text_xs()
-                            .text_color(s.secondary)
-                            .child(summary.clone()),
+                            .child(markdown::render(
+                                &format!("{}-reason", item.id),
+                                summary,
+                                true,
+                                locale,
+                                cx,
+                            )),
                     )
                 })
                 .into_any_element()
@@ -3808,6 +3884,12 @@ fn render_guide_stage(
         .guide
         .as_ref()
         .is_some_and(|g| g.item_id.as_deref() == Some(item.id.as_str()));
+    let gate_brief = thread
+        .guide
+        .as_ref()
+        .and_then(|g| g.stages.get(stage))
+        .filter(|st| st.gate && !st.prompt.trim().is_empty())
+        .map(|st| st.prompt.trim().to_owned());
     let hint = match status {
         GuideStatus::Waiting if current => Some("threads.guide.waiting_hint"),
         GuideStatus::Paused if current => Some("threads.guide.paused_hint"),
@@ -3901,6 +3983,22 @@ fn render_guide_stage(
                     cx,
                 )),
         )
+        .when_some(gate_brief, |col, note| {
+            col.child(
+                div()
+                    .debug_selector(|| "guide-gate-brief".into())
+                    .w_full()
+                    .px(px(10.0))
+                    .py(px(8.0))
+                    .rounded(px(theme::WIDGET_RADIUS))
+                    .bg(s.elevated)
+                    .border_1()
+                    .border_color(s.border)
+                    .text_xs()
+                    .text_color(s.text)
+                    .child(note),
+            )
+        })
         .when_some(hint, |col, key| {
             col.child(
                 div()
@@ -4990,6 +5088,112 @@ fn render_thread_overview(
                     ))
                 }),
         )
+        .when_some(thread.guide.as_ref(), |col, guide| {
+            let g_tone = match guide.status {
+                GuideStatus::Running => Tone::Info,
+                GuideStatus::Waiting | GuideStatus::Paused => Tone::Warning,
+                GuideStatus::Done => Tone::Success,
+                GuideStatus::Cancelled => Tone::Neutral,
+            };
+            let g_key = match guide.status {
+                GuideStatus::Running => "running",
+                GuideStatus::Waiting => "waiting",
+                GuideStatus::Paused => "paused",
+                GuideStatus::Done => "done",
+                GuideStatus::Cancelled => "cancelled",
+            };
+            let mut stage_rows = v_flex().w_full().gap(px(5.0));
+            for (si, st) in guide.stages.iter().enumerate() {
+                let done = guide.status == GuideStatus::Done || si < guide.current;
+                let is_current = guide.status != GuideStatus::Done && si == guide.current;
+                let dot_tone = if done {
+                    Tone::Success
+                } else if is_current {
+                    g_tone
+                } else {
+                    Tone::Neutral
+                };
+                let label_color = if is_current {
+                    s.text
+                } else if done {
+                    s.secondary
+                } else {
+                    s.muted
+                };
+                stage_rows = stage_rows.child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(6.0))
+                        .child(
+                            h_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(theme::status_dot(dot_tone, cx))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_xs()
+                                        .when(is_current, |d| d.font_weight(FontWeight::SEMIBOLD))
+                                        .text_color(label_color)
+                                        .truncate()
+                                        .child(format!("{}. {}", si + 1, st.title)),
+                                ),
+                        )
+                        .when(st.gate, |row| {
+                            row.child(theme::chip(
+                                locale.text("threads.inspector.guide_gate").to_owned(),
+                                cx,
+                            ))
+                        }),
+                );
+            }
+            col.child(
+                v_flex()
+                    .debug_selector(|| "inspector-guide-card".into())
+                    .w_full()
+                    .p(px(12.0))
+                    .gap(px(8.0))
+                    .rounded(px(theme::WIDGET_RADIUS))
+                    .bg(s.surface)
+                    .border_1()
+                    .border_color(s.border)
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(s.text)
+                                    .child(locale.text("threads.inspector.guide").to_owned()),
+                            )
+                            .child(theme::tone_chip(
+                                g_tone,
+                                locale
+                                    .text(&format!("threads.guide.status.{g_key}"))
+                                    .to_owned(),
+                                cx,
+                            )),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(s.secondary)
+                            .truncate()
+                            .child(guide.flow_name.clone()),
+                    )
+                    .child(stage_rows),
+            )
+        })
         .when_some(linked_task, |col, task| {
             let r_task = root.to_path_buf();
             let tid = task.id.clone();
@@ -5662,5 +5866,133 @@ mod tests {
                 "a finished guide can be followed again"
             );
         }
+    }
+
+    #[gpui_kit::test]
+    fn markdown_agent_message_gate_brief_and_inspector_guide_render(cx: &mut TestAppContext) {
+        use crate::project::{Registry, ThemePreference};
+        use crate::run::fake::{Scripted, one_agent, seeded};
+        use std::sync::Arc;
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(ThemePreference::Dark, cx);
+            crate::app::bind_keys(cx);
+        });
+        let seed = seeded("threads-md-guide", one_agent);
+        let thread = seed
+            .ws
+            .store
+            .create_thread(ThreadCreate {
+                profile_id: seed.profile.clone(),
+                title: Some("Markdown & Guide".into()),
+                model_override: None,
+                permission_mode: Some(PermissionMode::Ask),
+                location: ExecutionLocation::Local,
+                task_id: None,
+            })
+            .unwrap();
+        let mut shown = thread.clone();
+        shown.guide = Some(ThreadGuide {
+            flow_id: seed.flow.clone(),
+            flow_name: "Guided flow".into(),
+            stages: vec![
+                GuideStage {
+                    node_id: "plan".into(),
+                    title: "Plan".into(),
+                    gate: false,
+                    prompt: "Write a plan.".into(),
+                },
+                GuideStage {
+                    node_id: "approve".into(),
+                    title: "Approve".into(),
+                    gate: true,
+                    prompt: "Check tests and changed files before continuing.".into(),
+                },
+            ],
+            current: 1,
+            status: GuideStatus::Waiting,
+            stage_turn: None,
+            item_id: Some("ti-gate".into()),
+        });
+        let items = vec![
+            ThreadItem {
+                id: "ti-md".into(),
+                thread_id: shown.id.clone(),
+                turn: 1,
+                seq: 1,
+                created_at: shown.created_at.clone(),
+                kind: ThreadItemKind::AgentMessage {
+                    text: "## Plan\n\n- Check `guided_stages`\n- **Bold** & *italic* & [Docs](https://example.test)\n\n```rust\nfn ok() {}\n```\n\n| A | B |\n| - | - |\n| 1 | 2 |"
+                        .into(),
+                    streaming: false,
+                },
+            },
+            ThreadItem {
+                id: "ti-reason".into(),
+                thread_id: shown.id.clone(),
+                turn: 1,
+                seq: 2,
+                created_at: shown.created_at.clone(),
+                kind: ThreadItemKind::Reasoning {
+                    summary: "1. First step\n2. Second **step**".into(),
+                    streaming: false,
+                },
+            },
+            ThreadItem {
+                id: "ti-gate".into(),
+                thread_id: shown.id.clone(),
+                turn: 1,
+                seq: 3,
+                created_at: shown.created_at.clone(),
+                kind: ThreadItemKind::GuideStage {
+                    index: 1,
+                    total: 2,
+                    title: "Approve".into(),
+                    gate: true,
+                    status: GuideStatus::Waiting,
+                },
+            },
+        ];
+
+        let root = seed.dir.0.clone();
+        let fake = Scripted::shared();
+        let (window, visual_cx) = cx.add_window_view(|window, cx| {
+            let app = cx.new(|cx| {
+                SaioApp::new_for_test(
+                    root.clone(),
+                    Some(seed.ws),
+                    Locale::English,
+                    Registry::default(),
+                    Arc::new(move |_| fake.clone()),
+                    crate::run::fake::ready_app_db_at(&root),
+                    cx,
+                )
+            });
+            window.focus(&app.read(cx).focus_handle(), cx);
+            gpui_kit::component::Root::new(app, window, cx)
+        });
+        let app = window.read_with(visual_cx, |root, _| {
+            root.view().clone().downcast::<SaioApp>().unwrap()
+        });
+        visual_cx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                app.inspector_open = true;
+                app.projects[0]
+                    .screens
+                    .threads
+                    .folds
+                    .insert("ti-reason".into(), true);
+                app.projects[0]
+                    .screens
+                    .threads
+                    .set_thread_for_test(shown, items);
+                cx.notify();
+            })
+        });
+        visual_cx.run_until_parked();
+        visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(visual_cx.debug_bounds("guide-gate-brief").is_some());
+        assert!(visual_cx.debug_bounds("inspector-guide-card").is_some());
     }
 }

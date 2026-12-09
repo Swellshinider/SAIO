@@ -6,6 +6,7 @@ pub mod app_settings;
 pub mod changes;
 pub mod command_palette;
 pub mod inbox;
+pub mod markdown;
 pub mod policies;
 pub mod providers;
 pub mod run_card;

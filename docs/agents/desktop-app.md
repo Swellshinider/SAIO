@@ -75,10 +75,14 @@ missing source shows an error and creates nothing. Tasks and credentials are nev
   acceptance criteria)
   **Workflow** mode (type a prompt to create a new task and start a workflow, or pick an
   existing task and workflow, opening a linked thread with an embedded live run card),
-  **Guided** mode (pick a guided workflow and an optional first message, opening a conversation
+  **Guided** mode (pick a guided workflow with a one-line stage preview and an optional first
+  message, opening a conversation
   that follows it), alongside shortcuts to recent conversations, recent runs and open
-  tasks. Opening a thread shows an editable title, centered 780px sanitized plain-text stream
-  (operator messages, streaming agent messages, collapsible reasoning, tool calls, file diffs,
+  tasks. Opening a thread shows an editable title, centered 780px sanitized stream
+  (operator messages, streaming agent messages and collapsible reasoning formatted with SAIO's safe
+  Markdown subset — headings, lists, tables, inline code and fenced code blocks with Copy, and no
+  HTML, images or clickable links per [ADR-0019](../adr/0019-safe-markdown-rendering.md) — plus
+  plain-text tool calls, file diffs,
   one-time inline approvals with policy denial reasons, live embedded workflow run cards synced
   with Runs for status, approvals, agent questions, cancel and resume, errors, turn usage and budget-limit
   extension), an anchored bottom composer with Send/Queue/Stop, a persisted FIFO queued-messages
@@ -86,7 +90,8 @@ missing source shows an error and creates nothing. Tasks and credentials are nev
   Remove, Clear and manual Send next, auto-dispatching after a clean turn and pausing on Stop,
   failure, budget exhaustion or restart) and a **Run workflow** menu (reusing the
   thread's linked task or creating one from the draft or thread title), and a collapsible
-  right-hand Inspector showing conversation metadata, any linked task with a jump to Tasks, and
+  right-hand Inspector showing conversation metadata, guided workflow stage progress when active,
+  any linked task with a jump to Tasks, and
   budget meters.
   A `Worktree` thread works in its own Git worktree, `.saio/worktrees/<thread>/<thread>` on branch
   `saio/<thread>/<thread>`, made from the project's last commit when the thread starts (or on the
@@ -134,7 +139,8 @@ missing source shows an error and creates nothing. Tasks and credentials are nev
     profile's role and instructions, sent as text only after the optional first message, under a
     "Stage i/n: Title" header. The conversation's own profile, permission mode and budget stay in
     charge, and only the operator's own text is stored as a message. Each stage and gate appears
-    inline as a stage card ("Stage i/n · Title" and a status chip). After a clean turn the next
+    inline as a stage card ("Stage i/n · Title", a status chip, and any optional gate brief note),
+    and the conversation Inspector lists all stages with their progress. After a clean turn the next
     stage is sent. A gate waits for **Approve** on its card, and the operator can keep chatting
     meanwhile; if the next stage cannot be sent, the guide stays waiting. Stop, interrupt, a
     budget limit or a failure pauses a running guide, and so does reopening the project. The
@@ -177,8 +183,10 @@ missing source shows an error and creates nothing. Tasks and credentials are nev
   window. A change that alters something creates a new version. A profile can be disabled
   or duplicated.
 - **Workflows.** Cards that show each workflow's status (Ready, Has warnings, Needs
-  fixes, from the same validation as the editor), its steps grouped by depth and the agents
-  it uses, with Edit and Duplicate. Duplicate opens an unsaved copy in the editor. The editor
+  fixes, from the same validation as the editor), a **Guided** badge when the workflow qualifies for
+  guided conversations, its steps grouped by depth and the agents
+  it uses, with Edit and Duplicate, plus **New guided** to start from a linear starter template and
+  **New workflow** to start blank. Duplicate opens an unsaved copy in the editor. The editor
   draws the workflow on a canvas: each step is a card (its id, kind, agent, spawn policy and
   an issue marker) that can be dragged, and the dependencies are arrows. Drag from the dot on
   a card's right side to another card to make that card wait for it, click an arrow and press
@@ -187,9 +195,11 @@ missing source shows an error and creates nothing. Tasks and credentials are nev
   pans, zooms (Ctrl+scroll), fits the view and lays the steps out again. The arrows on a
   cycle are drawn red, and the step the cycle starts at gets the red border. Rework edges are
   dashed arcs and are edited in the side panel. Clicking a card opens its form in a side
-  panel, and with nothing selected the panel shows the issues, a list of the steps (a button
-  each, so the steps can be reached from the keyboard), the name and description, the settings
-  and the rework edges. A step's form also moves it earlier or later in the list: the
+  panel — including the **Stage brief** field for `Agent` and `HumanApproval` steps — and with
+  nothing selected the panel shows the issues, live **Guided conversations** eligibility (with the
+  ordered stage preview or the exact reason the workflow is orchestrated-only), a list of the steps
+  (a button each, so the steps can be reached from the keyboard), the name and description, the
+  settings and the rework edges. A step's form also moves it earlier or later in the list: the
   position on the canvas does not matter to a run, but the order does, since the earlier of
   several ready steps starts first when the agent limit is reached. Issues update as the operator
   edits. Errors block saving, warnings do not. The card positions are saved with the
