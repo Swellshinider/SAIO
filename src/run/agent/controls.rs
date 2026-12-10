@@ -1,0 +1,283 @@
+use super::*;
+
+// ---- Permissions -----------------------------------------------------------
+
+/// Why a client cannot enforce what a profile asks for. Only for tests and
+/// diagnosis: the operator sees `permission_not_enforceable`.
+pub type Refusal = &'static str;
+
+/// What a profile and the tool policy become for one client.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Controls {
+    pub read: bool,
+    pub write: bool,
+    pub shell: bool,
+    /// Web search and fetch, and network access for commands.
+    pub web: bool,
+    /// Permission rules the client reads from a settings file (Claude Code).
+    pub allow: Vec<String>,
+    pub deny: Vec<String>,
+}
+
+fn whole_tree(path: &str) -> bool {
+    matches!(path.trim(), "**" | "**/*" | "./**")
+}
+
+fn listed(entries: &[String]) -> impl Iterator<Item = &str> {
+    entries.iter().map(|e| e.trim()).filter(|e| !e.is_empty())
+}
+
+/// A path the policy denies, as a Claude Code path rule. `/x` in the policy is
+/// an absolute path, which the client writes `//x`. Anything it cannot say is `None`.
+fn claude_path(entry: &str) -> Option<String> {
+    let bad = entry.contains(['(', ')', '\\', ':'])
+        || entry.chars().any(char::is_control)
+        || entry.starts_with("//");
+    (!bad).then(|| {
+        if entry.starts_with('/') {
+            format!("/{entry}")
+        } else {
+            entry.to_owned()
+        }
+    })
+}
+
+/// A command the policy denies, as Claude Code shell rules: the command alone
+/// and the command with arguments, as the policy matches them.
+fn claude_command(entry: &str) -> Option<Vec<String>> {
+    if entry.contains(['(', ')']) || entry.chars().any(char::is_control) {
+        return None;
+    }
+    Some(match entry.strip_suffix('*') {
+        Some(prefix) => {
+            let alone = prefix.trim_end();
+            let mut rules = vec![format!("Bash({entry})")];
+            if !alone.is_empty() {
+                rules.push(format!("Bash({alone})"));
+            }
+            rules
+        }
+        None => vec![format!("Bash({entry})"), format!("Bash({entry} *)")],
+    })
+}
+
+/// What `client` can enforce of the profile's permissions and the project's
+/// tool policy, or why it cannot. The table is in `docs/agents/runner.md`.
+pub fn controls(
+    client: Client,
+    profile: &AgentProfile,
+    policy: &ToolPolicy,
+) -> Result<Controls, Refusal> {
+    let p = &profile.permissions;
+    let fs = &p.filesystem;
+    // Neither client has a place for credentials, and SAIO has none to give.
+    if p.secrets != SecretsMode::None {
+        return Err("secrets");
+    }
+    // Pushing is the source control step, behind its own approval.
+    if p.git.push {
+        return Err("git_push");
+    }
+    // The agent works in its worktree, and a path list inside it is not expressible.
+    if !listed(&fs.allowed_paths).all(whole_tree) {
+        return Err("allowed_paths");
+    }
+    // A host list cannot be enforced by either client: only on and off can.
+    let web = match (p.network, policy.network_mode) {
+        (NetworkMode::Disabled, _) | (_, NetworkMode::Disabled) => false,
+        (NetworkMode::Unrestricted, NetworkMode::Unrestricted) => true,
+        _ => return Err("network_hosts"),
+    };
+    // A tool is a command the operator wrote. It must still clear the policy of this run,
+    // which may have changed since the tool was saved.
+    let tools: Vec<&Tool> = assigned(p, policy).collect();
+    if tools
+        .iter()
+        .any(|t| is_denied(&t.command, &policy.denied_commands))
+    {
+        return Err("tool_denied");
+    }
+    // `shell` here means a client runs commands: the whole shell, or just the exact commands
+    // of the tools. Neither client can allow a list of commands, so Codex gets its shell.
+    let own_shell = p.shell_execute;
+    let (read, write, delete, shell) =
+        (fs.read, fs.write, fs.delete, own_shell || !tools.is_empty());
+    let mut controls = Controls {
+        read,
+        write,
+        shell,
+        web,
+        allow: Vec::new(),
+        deny: Vec::new(),
+    };
+    match client {
+        Client::ClaudeCode => {
+            if !(read || write || shell || web) {
+                return Err("no_tools");
+            }
+            if shell && !own_shell {
+                // Only the exact commands of the tools. The agent could write code and run it
+                // through one of them, around every path and network rule, so a writer is refused.
+                if write {
+                    return Err("tool_runs_written_code");
+                }
+                for tool in &tools {
+                    if !Tool::command_ok(&tool.command) {
+                        return Err("tool_command_invalid");
+                    }
+                    // The git rules of a profile bind a tool too. `git push` is the source
+                    // control step's, so no tool takes it.
+                    let words: Vec<&str> = tool.command.split_whitespace().collect();
+                    let git_ok = match words.iter().position(|w| file_name(w) == "git") {
+                        None => true,
+                        Some(at) if words[at..].contains(&"push") => false,
+                        Some(at) if words[at..].contains(&"commit") => p.git.read && p.git.commit,
+                        Some(_) => p.git.read,
+                    };
+                    if !git_ok {
+                        return Err("tool_git_forbidden");
+                    }
+                    controls.allow.push(format!("Bash({})", tool.command));
+                }
+                for entry in listed(&policy.denied_commands) {
+                    controls
+                        .deny
+                        .extend(claude_command(entry).ok_or("denied_command")?);
+                }
+                controls
+                    .deny
+                    .extend(["Bash(git push)".into(), "Bash(git push *)".into()]);
+            } else if shell {
+                // The shell tool is not confined by Claude Code's file or network rules,
+                // so what it may do has to be everything the profile may do.
+                if !write || !delete {
+                    return Err("shell_writes");
+                }
+                if !read {
+                    return Err("shell_reads");
+                }
+                if !web {
+                    return Err("shell_network");
+                }
+                if listed(&policy.denied_paths).next().is_some() {
+                    return Err("shell_paths");
+                }
+                controls.allow.push("Bash".into());
+                for entry in listed(&policy.denied_commands) {
+                    controls
+                        .deny
+                        .extend(claude_command(entry).ok_or("denied_command")?);
+                }
+                controls
+                    .deny
+                    .extend(["Bash(git push)".into(), "Bash(git push *)".into()]);
+                // Text rules like the denied commands, which a shell can get around. A commit
+                // in the agent's own worktree stays on its own branch whatever they say.
+                if !p.git.commit {
+                    controls
+                        .deny
+                        .extend(["Bash(git commit)".into(), "Bash(git commit *)".into()]);
+                }
+                if !p.git.read {
+                    controls
+                        .deny
+                        .extend(["Bash(git)".into(), "Bash(git *)".into()]);
+                }
+            }
+            if web {
+                controls
+                    .allow
+                    .extend(["WebFetch".into(), "WebSearch".into()]);
+            }
+            for entry in listed(&policy.denied_paths) {
+                let rule = claude_path(entry).ok_or("denied_path")?;
+                if read {
+                    controls.deny.push(format!("Read({rule})"));
+                }
+                if write {
+                    controls.deny.push(format!("Edit({rule})"));
+                }
+            }
+        }
+        Client::Codex => {
+            // The sandbox does not hide files from reads, and has no rules for paths.
+            if !read {
+                return Err("no_read");
+            }
+            if listed(&policy.denied_paths).next().is_some() {
+                return Err("denied_paths");
+            }
+            if shell && listed(&policy.denied_commands).next().is_some() {
+                return Err("denied_commands");
+            }
+            // Its patch tool can remove a file as well as change one.
+            if write && !delete {
+                return Err("delete_denied");
+            }
+            // Its commands run in the sandbox whatever `shell_execute` says, and the sandbox has
+            // no say about Git: a profile that may not read Git cannot be held to it.
+            if !p.git.read {
+                return Err("git_read");
+            }
+        }
+    }
+    Ok(controls)
+}
+
+/// Whether a profile can run on `client` at all, as the error code that refuses it.
+pub fn runnable(
+    client: Client,
+    profile: &AgentProfile,
+    policy: &ToolPolicy,
+) -> Result<(), &'static str> {
+    if !safe_model(&profile.model_policy.model) {
+        return Err("node_not_runnable");
+    }
+    // A reviewer's verdict gates the run, so it has to be one SAIO can read.
+    if needs_review_report(profile) {
+        return Err("node_not_runnable");
+    }
+    // A tool's own refusal says what to change, so the operator sees it as it is.
+    controls(client, profile, policy)
+        .map(|_| ())
+        .map_err(|why| {
+            if why.starts_with("tool_") {
+                why
+            } else {
+                "permission_not_enforceable"
+            }
+        })
+}
+
+/// A model name that is only letters, digits and `. _ - :`, so it is the same
+/// to every shell and to the client.
+pub fn safe_model(model: &str) -> bool {
+    // Not a leading `-`, which a client would read as an option.
+    (1..=64).contains(&model.len())
+        && !model.starts_with('-')
+        && model
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b':'))
+}
+
+/// A client session id as it is passed back to the client: letters, digits and hyphens, not
+/// starting with one. The client wrote it, so it is checked before it is an argument.
+pub fn safe_session(id: &str) -> bool {
+    (1..=64).contains(&id.len())
+        && !id.starts_with('-')
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+/// The native clients accept names as well as IDs. Recovery always uses a UUID.
+pub(crate) fn session_uuid(id: &str) -> bool {
+    id.len() == 36
+        && id.bytes().enumerate().all(|(i, byte)| match i {
+            8 | 13 | 18 | 23 => byte == b'-',
+            _ => byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte),
+        })
+}
+
+/// Whether this role must answer with a `ReviewReport`, because its verdict gates the run.
+pub fn needs_review_report(profile: &AgentProfile) -> bool {
+    REVIEW_ROLES.contains(&profile.role.as_str()) && profile.output_schema.trim() != report::REVIEW
+}

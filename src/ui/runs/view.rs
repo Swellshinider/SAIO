@@ -1,0 +1,383 @@
+//! Pure view models of a run (single source of truth for the UI and tests).
+
+use super::*;
+
+// ---- Pure presentation helpers (single source of truth for UI & tests) -----
+
+/// Whether a step left anything to read: plan items, or a report that is not blank.
+fn has_output(state: &NodeState) -> bool {
+    !state.items.is_empty() || state.reports.iter().any(|r| !r.trim().is_empty())
+}
+
+/// The steps whose output stands for what `deps` produced: a dependency that produced something,
+/// or else the steps behind it, the way the prompt of a step reads its ancestors.
+fn sources<'a>(run: &'a Run, deps: &[String]) -> Vec<&'a NodeState> {
+    fn walk<'a>(
+        run: &'a Run,
+        deps: &[String],
+        seen: &mut Vec<String>,
+        out: &mut Vec<&'a NodeState>,
+    ) {
+        for dep in deps {
+            if seen.contains(dep) {
+                continue;
+            }
+            seen.push(dep.clone());
+            match run.node(dep) {
+                Some(state) if has_output(state) => out.push(state),
+                _ => {
+                    if let Some(node) = run.flow.nodes.iter().find(|n| n.id == *dep) {
+                        walk(run, &node.depends_on, seen, out);
+                    }
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(run, deps, &mut Vec::new(), &mut out);
+    out
+}
+
+/// A plan item's description as plain text, cut at `SHOWN_DESCRIPTION` characters, and whether
+/// it was cut.
+pub(super) fn bounded_description(text: &str) -> (String, bool) {
+    let head: String = text.chars().take(SHOWN_DESCRIPTION).collect();
+    let lines: Vec<String> = head.lines().map(logs::plain).collect();
+    (lines.join("\n"), text.chars().count() > SHOWN_DESCRIPTION)
+}
+
+/// Clean plain-text header notices for up to `FAILURE_NOTICES` failing/blocked steps, plus an
+/// optional overflow note.
+pub(crate) fn header_failure_notices(locale: Locale, run: &Run) -> (Vec<String>, Option<String>) {
+    let failing: Vec<(&NodeState, &String)> = run
+        .nodes
+        .iter()
+        .filter(|n| matches!(n.status, NodeStatus::Blocked | NodeStatus::Failed))
+        .filter_map(|n| n.failure.as_ref().map(|code| (n, code)))
+        .collect();
+    let notices = failing
+        .iter()
+        .take(FAILURE_NOTICES)
+        .map(|(node, code)| {
+            locale.format(
+                "runs.failure.node",
+                &[
+                    ("node", &logs::plain(&node.node_id)),
+                    ("cause", &lookup(locale, "runs.code", code)),
+                ],
+            )
+        })
+        .collect();
+    let more = (failing.len() > FAILURE_NOTICES).then(|| {
+        let count = (failing.len() - FAILURE_NOTICES).to_string();
+        locale.format("runs.failure.more", &[("count", &count)])
+    });
+    (notices, more)
+}
+
+pub(super) fn header_meta_text(locale: Locale, run: &Run) -> String {
+    let mut meta = vec![format!(
+        "{}: {}",
+        locale.text("runs.meta.started"),
+        minute(&run.created_at)
+    )];
+    if let Some(at) = &run.finished_at {
+        meta.push(format!(
+            "{}: {}",
+            locale.text("runs.meta.finished"),
+            minute(at)
+        ));
+    }
+    if !run.branch.is_empty() {
+        meta.push(format!(
+            "{}: {}",
+            locale.text("runs.meta.branch"),
+            run.branch
+        ));
+    }
+    if !run.base_commit.is_empty() {
+        let base: String = run.base_commit.chars().take(10).collect();
+        meta.push(format!("{}: {base}", locale.text("runs.meta.base")));
+    }
+    meta.join(" · ")
+}
+
+pub(crate) struct PlanItemView {
+    pub(crate) fold_key: String,
+    pub(crate) title: String,
+    pub(crate) description: String,
+    pub(crate) cut_note: Option<String>,
+    pub(crate) paths_line: Option<String>,
+}
+
+pub(crate) enum ApprovalBlock {
+    Plan {
+        heading: String,
+        summary: Option<String>,
+        items: Vec<PlanItemView>,
+        more_items: Option<String>,
+    },
+    RawReport {
+        node_heading: String,
+        fold_key: String,
+        raw_label: String,
+        raw_text: String,
+    },
+    MoreReports(String),
+}
+
+pub(crate) struct ApprovalSubjectView {
+    pub(crate) pr_title: Option<String>,
+    pub(crate) step_line: Option<String>,
+    pub(crate) blocks: Vec<ApprovalBlock>,
+    pub(crate) no_output: Option<String>,
+    pub(crate) budget_used: Option<String>,
+}
+
+fn build_plan_block(
+    locale: Locale,
+    node_id: &str,
+    summary: Option<&str>,
+    items: &[(&str, &str, &[String])],
+    key_prefix: &str,
+) -> ApprovalBlock {
+    let clean_node = logs::plain(node_id);
+    let heading = locale.format("runs.approvals.plan", &[("node", &clean_node)]);
+    let summary = summary.map(logs::plain);
+    let max_desc = SHOWN_DESCRIPTION.to_string();
+    let built_items = items
+        .iter()
+        .take(MAX_PLAN_ITEMS)
+        .enumerate()
+        .map(|(n, (title, description, paths))| {
+            let clean_title: String = format!("{}. {}", n + 1, logs::plain(title))
+                .chars()
+                .take(SHOWN_TITLE)
+                .collect();
+            let (desc, cut) = bounded_description(description);
+            let cut_note = cut.then(|| locale.format("runs.text.cut", &[("count", &max_desc)]));
+            let paths_line = (!paths.is_empty()).then(|| {
+                let list: Vec<String> = paths.iter().map(|p| logs::plain(p)).collect();
+                locale.format("runs.approvals.item_paths", &[("paths", &list.join(", "))])
+            });
+            PlanItemView {
+                fold_key: format!("{key_prefix}:item:{n}"),
+                title: clean_title,
+                description: desc,
+                cut_note,
+                paths_line,
+            }
+        })
+        .collect();
+    let more_items = (items.len() > MAX_PLAN_ITEMS).then(|| {
+        let count = (items.len() - MAX_PLAN_ITEMS).to_string();
+        locale.format("runs.approvals.more_items", &[("count", &count)])
+    });
+    ApprovalBlock::Plan {
+        heading,
+        summary,
+        items: built_items,
+        more_items,
+    }
+}
+
+pub(crate) fn build_approval_subject(
+    locale: Locale,
+    run: &Run,
+    approval: &Approval,
+) -> ApprovalSubjectView {
+    let mut view = ApprovalSubjectView {
+        pr_title: None,
+        step_line: None,
+        blocks: Vec::new(),
+        no_output: None,
+        budget_used: None,
+    };
+
+    match approval.action {
+        ApprovalAction::OpenPullRequest => {
+            let title = logs::plain(&run.task.title);
+            view.pr_title = Some(locale.format("runs.approvals.pr_title", &[("title", &title)]));
+        }
+        ApprovalAction::Budget | ApprovalAction::Push => {}
+        ApprovalAction::Gate | ApprovalAction::StartNode => {
+            if let Some(node) = approval
+                .node_id
+                .as_ref()
+                .and_then(|id| run.flow.nodes.iter().find(|n| n.id == *id))
+            {
+                if approval.action == ApprovalAction::StartNode {
+                    let kind = lookup(locale, "workflows.kind", node.kind.key());
+                    let agent = node
+                        .profile_id
+                        .as_ref()
+                        .and_then(|id| run.profiles.iter().find(|p| p.id == *id))
+                        .map_or(String::new(), |p| format!(" ({})", logs::plain(&p.name)));
+                    view.step_line = Some(locale.format(
+                        "runs.approvals.step",
+                        &[("kind", &format!("{kind}{agent}"))],
+                    ));
+                }
+                let mut drawn = false;
+                for src in sources(run, &node.depends_on) {
+                    let base = format!("run:{}:ap:{}:{}", run.id, approval.id, src.node_id);
+                    if !src.items.is_empty() {
+                        let items: Vec<(&str, &str, &[String])> = src
+                            .items
+                            .iter()
+                            .map(|i| (i.title.as_str(), i.description.as_str(), i.paths.as_slice()))
+                            .collect();
+                        view.blocks.push(build_plan_block(
+                            locale,
+                            &src.node_id,
+                            None,
+                            &items,
+                            &base,
+                        ));
+                        drawn = true;
+                        continue;
+                    }
+                    let reports: Vec<&String> = src
+                        .reports
+                        .iter()
+                        .filter(|r| !r.trim().is_empty())
+                        .collect();
+                    for (n, text) in reports.iter().take(SHOWN_REPORTS).enumerate() {
+                        let rep_key = format!("{base}:rep:{n}");
+                        if let Ok(Report::Plan(plan)) = report::validate(report::PLAN, text) {
+                            let items: Vec<(&str, &str, &[String])> = plan
+                                .items
+                                .iter()
+                                .map(|i| {
+                                    (i.title.as_str(), i.description.as_str(), i.paths.as_slice())
+                                })
+                                .collect();
+                            view.blocks.push(build_plan_block(
+                                locale,
+                                &src.node_id,
+                                Some(&plan.summary),
+                                &items,
+                                &rep_key,
+                            ));
+                        } else {
+                            view.blocks.push(ApprovalBlock::RawReport {
+                                node_heading: logs::plain(&src.node_id),
+                                fold_key: rep_key,
+                                raw_label: locale.text("runs.approvals.raw").to_owned(),
+                                raw_text: (*text).clone(),
+                            });
+                        }
+                    }
+                    if reports.len() > SHOWN_REPORTS {
+                        let count = (reports.len() - SHOWN_REPORTS).to_string();
+                        view.blocks.push(ApprovalBlock::MoreReports(
+                            locale.format("runs.approvals.more_reports", &[("count", &count)]),
+                        ));
+                    }
+                    if !reports.is_empty() {
+                        drawn = true;
+                    }
+                }
+                if !drawn && !node.depends_on.is_empty() {
+                    view.no_output = Some(locale.text("runs.approvals.no_output").to_owned());
+                }
+            }
+        }
+    }
+
+    if matches!(
+        approval.action,
+        ApprovalAction::Budget | ApprovalAction::OpenPullRequest | ApprovalAction::Push
+    ) {
+        view.budget_used = Some(locale.format(
+            "runs.approvals.budget_used",
+            &[
+                ("used", &money(run.totals.cost_usd)),
+                ("limit", &money(cost_limit(run))),
+            ],
+        ));
+    }
+
+    view
+}
+
+pub(super) struct DynamicStepView {
+    pub(super) node_id: String,
+    pub(super) decision: Option<String>,
+    pub(super) items_header: Option<String>,
+    pub(super) items: Vec<String>,
+    pub(super) more_items: Option<String>,
+    pub(super) skipped: Option<String>,
+}
+
+pub(super) fn build_dynamic_steps(locale: Locale, run: &Run) -> Vec<DynamicStepView> {
+    let shown =
+        |text: &str, max: usize| -> String { logs::plain(text).chars().take(max).collect() };
+    run.nodes
+        .iter()
+        .filter(|n| n.decision.is_some() || !n.items.is_empty() || n.skip_reason.is_some())
+        .map(|node| {
+            let decision = node.decision.as_ref().map(|d| {
+                let choice = shown(&d.choice, SHOWN_TITLE);
+                match d.count {
+                    Some(count) => locale.format(
+                        "runs.dynamic.decision_count",
+                        &[("choice", &choice), ("count", &count.to_string())],
+                    ),
+                    None => locale.format("runs.dynamic.decision", &[("choice", &choice)]),
+                }
+            });
+            let (items_header, items, more_items) = if node.items.is_empty() {
+                (None, Vec::new(), None)
+            } else {
+                let count = node.items.len().to_string();
+                let header = locale.format("runs.dynamic.items", &[("count", &count)]);
+                let listed = node
+                    .items
+                    .iter()
+                    .take(SHOWN_ITEMS)
+                    .enumerate()
+                    .map(|(n, item)| format!("{}. {}", n + 1, shown(&item.title, SHOWN_TITLE)))
+                    .collect();
+                let more = node.items.len().saturating_sub(SHOWN_ITEMS);
+                let more_line = (more > 0).then(|| {
+                    let count = more.to_string();
+                    locale.format("runs.dynamic.more", &[("count", &count)])
+                });
+                (Some(header), listed, more_line)
+            };
+            let skipped = node.skip_reason.as_ref().map(|reason| {
+                let reason = lookup(locale, "runs.code", reason);
+                locale.format("runs.dynamic.skipped", &[("reason", &reason)])
+            });
+            DynamicStepView {
+                node_id: node.node_id.clone(),
+                decision,
+                items_header,
+                items,
+                more_items,
+                skipped,
+            }
+        })
+        .collect()
+}
+
+pub(super) fn test_step_finished(node: &NodeState) -> bool {
+    matches!(
+        node.status,
+        NodeStatus::Succeeded | NodeStatus::Failed | NodeStatus::Blocked
+    )
+}
+
+pub(crate) fn format_raw_report_lines(raw: &str) -> (Vec<String>, bool) {
+    let pretty = serde_json::from_str::<serde_json::Value>(raw)
+        .and_then(|v| serde_json::to_string_pretty(&v))
+        .unwrap_or_else(|_| raw.to_owned());
+    let total = pretty.lines().count();
+    let lines = pretty
+        .lines()
+        .take(SHOWN_RAW_LINES)
+        .map(logs::plain)
+        .collect();
+    (lines, total > SHOWN_RAW_LINES)
+}

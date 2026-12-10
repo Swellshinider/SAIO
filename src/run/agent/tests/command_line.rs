@@ -1,0 +1,291 @@
+use super::*;
+
+// ---- Command line -------------------------------------------------------------------------
+
+pub(super) fn paths() -> Paths<'static> {
+    Paths {
+        settings: "../../../runs/r/a-0-1.claude.json",
+        schema: "../../../runs/r/a-0-1.schema.json",
+    }
+}
+
+pub(super) fn args(
+    client: Client,
+    profile: &AgentProfile,
+    policy: &ToolPolicy,
+    inline: bool,
+) -> Plan {
+    let c = controls(client, profile, policy).unwrap();
+    plan(
+        client,
+        &c,
+        profile,
+        Some(2.5),
+        &paths(),
+        inline,
+        Ask::default(),
+    )
+    .unwrap()
+}
+
+pub(super) fn value<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
+    let at = args.iter().position(|a| a == flag)?;
+    args.get(at + 1).map(String::as_str)
+}
+
+#[test]
+fn claude_code_is_started_read_only_with_its_own_controls() {
+    let reviewer = profile(|i| i.output_schema = "ReviewReport.v1".into());
+    let p = args(Client::ClaudeCode, &reviewer, &ToolPolicy::default(), true);
+    let a = &p.args;
+    assert_eq!(a[0], "-p");
+    assert_eq!(value(a, "--output-format"), Some("stream-json"));
+    assert!(a.contains(&"--verbose".to_owned()));
+    assert_eq!(value(a, "--model"), Some("sonnet"));
+    // The mode is in SAIO's settings file and not a flag, so the client's own report of its
+    // mode shows that the file was read.
+    assert!(!a.contains(&"--permission-mode".to_owned()));
+    let file: serde_json::Value = serde_json::from_str(p.settings.as_ref().unwrap()).unwrap();
+    assert_eq!(file["permissions"]["defaultMode"], "dontAsk");
+    assert_eq!(
+        p.expect,
+        Some(Expect {
+            mode: "dontAsk",
+            tools: vec!["Read".into(), "Grep".into(), "Glob".into()]
+        })
+    );
+    assert_eq!(value(a, "--permission-prompts"), Some("none"));
+    assert_eq!(value(a, "--tools"), Some("Read,Grep,Glob"));
+    // No settings source at all: not the user's, the project's or the local ones.
+    assert!(a.contains(&"--setting-sources=".to_owned()));
+    assert!(!a.contains(&"--setting-sources".to_owned()) && !a.contains(&"user".to_owned()));
+    assert_eq!(value(a, "--max-budget-usd"), Some("2.5"));
+    for flag in [
+        "--strict-mcp-config",
+        "--disable-slash-commands",
+        "--no-session-persistence",
+    ] {
+        assert!(a.contains(&flag.to_owned()), "{flag}");
+    }
+    assert_eq!(value(a, "--settings"), Some(paths().settings));
+    // The schema the client is given is the one of the report.
+    let schema: serde_json::Value =
+        serde_json::from_str(value(a, "--json-schema").unwrap()).unwrap();
+    assert_eq!(schema, report::schema("ReviewReport.v1").unwrap());
+    // The rules are in the file SAIO writes, not in the arguments.
+    let settings: serde_json::Value = serde_json::from_str(p.settings.as_ref().unwrap()).unwrap();
+    assert!(settings["permissions"]["deny"].as_array().unwrap().len() >= 3);
+    assert!(!a.iter().any(|x| x.contains("Read(") || x.contains("Bash")));
+    // No file for a schema the client takes inline.
+    assert!(p.schema.is_none());
+}
+
+#[test]
+fn claude_code_flags_follow_the_permissions() {
+    let writer = profile(|i| i.permissions.filesystem.write = true);
+    let a = args(Client::ClaudeCode, &writer, &ToolPolicy::default(), false).args;
+    let writer_plan = args(Client::ClaudeCode, &writer, &ToolPolicy::default(), false);
+    assert_eq!(writer_plan.expect.unwrap().mode, "acceptEdits");
+    assert_eq!(value(&a, "--tools"), Some("Read,Grep,Glob,Edit,Write"));
+    // Free-form profile, and a shim: no schema argument.
+    assert!(!a.contains(&"--json-schema".to_owned()));
+    let shell = args(Client::ClaudeCode, &shell_profile(), &open(), true);
+    assert_eq!(
+        value(&shell.args, "--tools"),
+        Some("Read,Grep,Glob,Edit,Write,Bash,WebFetch,WebSearch")
+    );
+    let settings: serde_json::Value =
+        serde_json::from_str(shell.settings.as_ref().unwrap()).unwrap();
+    assert_eq!(settings["permissions"]["allow"][0], "Bash");
+    // A known report on a shim: no inline schema either.
+    let known = profile(|i| i.output_schema = "WorkerReport.v1".into());
+    let plain = args(Client::ClaudeCode, &known, &ToolPolicy::default(), false).args;
+    assert!(!plain.contains(&"--json-schema".to_owned()));
+    // No budget, no flag.
+    let c = controls(Client::ClaudeCode, &known, &ToolPolicy::default()).unwrap();
+    let none = plan(
+        Client::ClaudeCode,
+        &c,
+        &known,
+        None,
+        &paths(),
+        false,
+        Ask::default(),
+    )
+    .unwrap()
+    .args;
+    assert!(!none.contains(&"--max-budget-usd".to_owned()));
+    // A tiny budget is still a budget.
+    let tiny = plan(
+        Client::ClaudeCode,
+        &c,
+        &known,
+        Some(0.00001),
+        &paths(),
+        false,
+        Ask::default(),
+    )
+    .unwrap()
+    .args;
+    assert_eq!(value(&tiny, "--max-budget-usd"), Some("0.00001"));
+}
+
+#[test]
+fn codex_is_started_with_a_sandbox_and_no_prompts() {
+    let reader = codex(|_| {});
+    let p = args(Client::Codex, &reader, &open(), true);
+    let a = &p.args;
+    assert_eq!(a[0], "exec");
+    assert_eq!(
+        a.last().unwrap(),
+        "-",
+        "the prompt is read from standard input"
+    );
+    for flag in [
+        "--json",
+        "--ephemeral",
+        "--ignore-user-config",
+        "--ignore-rules",
+        "--skip-git-repo-check",
+    ] {
+        assert!(a.contains(&flag.to_owned()), "{flag}");
+    }
+    assert_eq!(value(a, "--sandbox"), Some("read-only"));
+    assert!(a.contains(&"approval_policy=never".to_owned()));
+    assert!(a.contains(&"web_search=live".to_owned()));
+    // The shell tools are turned off without `shell_execute` (as far as the client lets them
+    // be), and so is everything else that acts beyond the profile. No model flag for the
+    // default model.
+    let off = disabled(a);
+    for feature in ["shell_tool", "unified_exec"] {
+        assert!(off.contains(&feature), "{feature}");
+    }
+    assert_eq!(off.len(), 18);
+    assert!(!a.contains(&"-m".to_owned()));
+    assert!(!a.iter().any(|x| x.contains("workspace_write")));
+    // A free-form profile has no schema file.
+    assert!(!a.contains(&"--output-schema".to_owned()) && p.schema.is_none());
+
+    let writer = codex(|i| {
+        i.permissions.filesystem.write = true;
+        i.permissions.filesystem.delete = true;
+        i.permissions.shell_execute = true;
+        i.model_policy.model = "gpt-5.1".into();
+        i.output_schema = "WorkerReport.v1".into();
+    });
+    let p = args(Client::Codex, &writer, &open(), true);
+    let a = &p.args;
+    assert_eq!(value(a, "--sandbox"), Some("workspace-write"));
+    assert_eq!(value(a, "-m"), Some("gpt-5.1"));
+    let off = disabled(a);
+    assert!(!off.contains(&"shell_tool") && !off.contains(&"unified_exec"));
+    assert_eq!(off.len(), 16, "the rest stays off whatever the profile has");
+    // The network is on because it is on in the profile and in the policy.
+    assert!(a.contains(&"sandbox_workspace_write.network_access=true".to_owned()));
+    assert!(a.contains(&"web_search=live".to_owned()));
+    for setting in [
+        "sandbox_workspace_write.exclude_slash_tmp=true",
+        "sandbox_workspace_write.exclude_tmpdir_env_var=true",
+    ] {
+        assert!(a.contains(&setting.to_owned()), "{setting}");
+    }
+    assert_eq!(value(a, "--output-schema"), Some(paths().schema));
+    let schema: serde_json::Value = serde_json::from_str(p.schema.as_ref().unwrap()).unwrap();
+    assert_eq!(schema, report::schema("WorkerReport.v1").unwrap());
+
+    let off = codex(|i| {
+        i.permissions.filesystem.write = true;
+        i.permissions.filesystem.delete = true;
+    });
+    let a = args(
+        Client::Codex,
+        &off,
+        &open().tap(|p| p.network_mode = NetworkMode::Disabled),
+        true,
+    )
+    .args;
+    assert!(a.contains(&"sandbox_workspace_write.network_access=false".to_owned()));
+    assert!(a.contains(&"web_search=disabled".to_owned()));
+}
+
+/// The features a Codex command line turns off.
+pub(super) fn disabled(args: &[String]) -> Vec<&str> {
+    let mut off = Vec::new();
+    for (i, arg) in args.iter().enumerate() {
+        if arg == "--disable" {
+            off.push(args[i + 1].as_str());
+        }
+    }
+    off
+}
+
+pub(super) fn codex(edit: impl FnOnce(&mut AgentInput)) -> AgentProfile {
+    profile(|i| {
+        i.model_policy.provider = "codex".into();
+        i.model_policy.model = "default".into();
+        i.permissions.network = NetworkMode::Unrestricted;
+        edit(i);
+    })
+}
+
+#[test]
+fn nothing_in_the_arguments_is_more_than_plain_text_for_a_shim() {
+    // Every combination of tools, for both clients, with the schema left out as for a shim.
+    for client in [Client::ClaudeCode, Client::Codex] {
+        let first = if client == Client::ClaudeCode { 1 } else { 0 };
+        for bits in first..16u32 {
+            let c = Controls {
+                read: bits & 1 != 0,
+                write: bits & 2 != 0,
+                shell: bits & 4 != 0,
+                web: bits & 8 != 0,
+                allow: vec!["Bash".into()],
+                deny: vec!["Bash(sudo *)".into()],
+            };
+            for schema in [
+                "",
+                "ManagerAnalysis.v1",
+                "WorkerReport.v1",
+                "PlanReport.v1",
+                "ReviewReport.v1",
+            ] {
+                let p = profile(|i| i.output_schema = schema.into());
+                let plan = plan(
+                    client,
+                    &c,
+                    &p,
+                    Some(12.3456),
+                    &paths(),
+                    false,
+                    Ask::default(),
+                )
+                .unwrap();
+                for arg in &plan.args {
+                    assert!(shim_safe(arg), "{client:?} {bits} {schema}: {arg:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_model_name_that_is_not_plain_is_refused_whatever_the_client_is() {
+    for model in ["a&b", "a\"b", "%PATH%", "a^b", "a\nb", "x y", ""] {
+        let mut p = profile(|_| {});
+        p.model_policy.model = model.into();
+        for client in [Client::ClaudeCode, Client::Codex] {
+            let c = Controls {
+                read: true,
+                write: false,
+                shell: false,
+                web: false,
+                allow: vec![],
+                deny: vec![],
+            };
+            for inline in [true, false] {
+                let result = plan(client, &c, &p, None, &paths(), inline, Ask::default());
+                assert_eq!(result.unwrap_err(), "client_unsafe", "{model:?}");
+            }
+        }
+    }
+}

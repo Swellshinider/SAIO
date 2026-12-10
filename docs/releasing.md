@@ -1,7 +1,7 @@
 # Versioning and releases
 
-How SAIO is versioned, branched, released and rolled back. The decision behind it is
-[ADR-0022](adr/0022-versioning-branching-and-release-channels.md).
+How SAIO is versioned, packaged, branched, released and rolled back. The local packaging
+commands are in the [development guide](development.md#packaging-and-releases).
 
 ## Versions
 
@@ -28,6 +28,34 @@ needs a second edit.
 - The Debian package writes `0.1.0~alpha.1`, which Debian sorts before `0.1.0`. The
   macOS bundle version is the numeric core (`0.1.0`), as Apple requires; file names keep
   the full version.
+
+## Packages
+
+Every release builds these from one tag, on Windows, macOS and Linux:
+
+| Platform | Packages |
+| --- | --- |
+| Windows x64 | An Inno Setup installer, `saio-<version>-x86_64-setup.exe` (`packaging/windows/saio.iss`), and a portable `saio-<version>-x86_64-pc-windows-msvc.zip`. |
+| macOS Apple Silicon | `SAIO-<version>-aarch64.dmg` with `SAIO.app` (`Info.plist` from `packaging/macos/Info.plist.in`, `saio.icns`) and an `/Applications` link, and a portable `saio-<version>-aarch64-apple-darwin.tar.gz`. |
+| Linux x64 | `saio_<version>_amd64.deb`, built with `dpkg-deb` (the binary, `packaging/linux/saio.desktop`, hicolor icons, AppStream metainfo, the AGPL-3.0 copyright and the GPU and windowing runtime dependencies), and a portable `saio-<version>-x86_64-unknown-linux-gnu.tar.gz`. |
+
+- The Windows installer runs with `PrivilegesRequired=lowest` and
+  `PrivilegesRequiredOverridesAllowed=dialog`, so the operator chooses a per-user install
+  (no UAC) or an all-users install (UAC), with an optional `PATH` entry. An upgrade keeps the
+  earlier choice (`UsePreviousPrivileges=yes`, `UsePreviousAppDir=yes`).
+- `build.rs` bakes the short Git commit SHA into the binary (`SAIO_GIT_SHA`), printed by
+  `saio --version`, and on Windows embeds `assets/icons/saio.ico` and the version resource
+  with `winresource` (a build-only dependency).
+- Windows release builds use the GUI subsystem, so a Start Menu launch opens no console; the
+  binary attaches to the parent console only to print CLI output or a startup error.
+- The icons in `assets/icons/` are generated from `assets/icons/saio.svg` by
+  `scripts/generate-icons.py`.
+- Every release ships `SHA256SUMS.txt`, `saio-update-manifest.json` and GitHub SLSA build
+  provenance attestations (`actions/attest-build-provenance`). The binaries are unsigned, so
+  Windows SmartScreen and macOS Gatekeeper may ask for confirmation on first launch.
+
+The [auto-update rules](security.md#auto-updates-and-packaged-releases) say how the app checks,
+verifies and applies these packages.
 
 ## Branches
 
@@ -59,7 +87,7 @@ Commit subjects and PR titles use [Conventional Commits](https://www.conventiona
 title format.
 
 Release notes are generated from these commits by [git-cliff](https://git-cliff.org/)
-with [`cliff.toml`](../cliff.toml): breaking changes first, then Features, Bug fixes,
+(`orhun/git-cliff-action`, pinned by commit, CI only) with [`cliff.toml`](../cliff.toml): breaking changes first, then Features, Bug fixes,
 Performance, Security and Documentation. Other types are left out unless breaking. The
 GitHub Releases are the changelog; there is no `CHANGELOG.md` to keep in sync.
 
@@ -117,7 +145,8 @@ Only fixes land on the release branch (PRs from `fix/*` into `release/0.1`). Bum
    gh release edit vX.Y.0 --draft=false --latest
    ```
 
-   Nothing reaches users until this step.
+   Nothing reaches users until this step. The Draft is the approval gate because GitHub
+   environment required reviewers need a public repository or GitHub Enterprise.
 4. Merge `main` back into `develop` (merge commit) and delete `release/X.Y`. Bump `develop`
    to the next pre-release (for example `X.(Y+1).0-alpha.1`) when work on it starts.
 
@@ -145,7 +174,7 @@ deleted.
 
 ## Update channels
 
-The in-app updater ([ADR-0021](adr/0021-packaging-distribution-and-auto-update.md)) reads
+The in-app updater ([auto-updates](security.md#auto-updates-and-packaged-releases)) reads
 the 10 newest entries of the repository's `/releases` API, ignores drafts, and offers the
 newest release whose stage ranks at least as high as the installed one:
 
@@ -153,8 +182,9 @@ newest release whose stage ranks at least as high as the installed one:
 - an alpha build sees alpha, beta, rc and stable; a beta build sees beta, rc and stable;
 - a dev build sees everything.
 
-The API is public only while the repository is public; a private repository makes every
-check fail with `update_check_failed`.
+GitHub's `/releases/latest` lists only stable releases, so the updater picks the channel from
+the list itself. It calls the API without credentials, which works only while the repository is
+public; a private repository makes every check fail with `update_check_failed`.
 
 ## Rollback
 

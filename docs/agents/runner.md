@@ -7,21 +7,12 @@ they already use (Claude Code and Codex). Every agent works in its own Git workt
 the permissions of its profile. A run ends on a local branch, and the operator decides what
 leaves the machine.
 
-This specification was written ahead of the code and is delivered in phases. A phase that
-is not merged yet is not behavior of the app. The engine, the Git layer and the client
-adapters of phases 2 to 4 live in `src/run/` and are covered by tests (with a fake client,
-never a provider), the Runs screen of phase 5 starts and follows runs on the real backend,
-and the dynamic nodes and spawn policies of phase 6 run on the same engine. All six phases
-are delivered.
-
-| Phase | Delivers | State |
-| --- | --- | --- |
-| 1 | This specification and [ADR-0009](../adr/0009-workflow-runner.md). | Delivered |
-| 2 | Run storage and the engine, tested with a fake agent. | Delivered |
-| 3 | Worktrees, commits, integration, drift, the source control step and remote reconciliation, on real Git. | Delivered |
-| 4 | The Claude Code and Codex adapters, the report formats, redacted logs and the real backend. | Delivered |
-| 5 | The Runs screen. Runs become usable end to end. | Delivered |
-| 6 | Dynamic nodes and spawn policies: the fan-out, the decision, and the `per_plan_item`, `orchestrator` and `conditional` policies. | Delivered |
+The engine runs on its own thread inside the app, with its own database connection
+([architecture](../architecture.md#workflow-definitions-and-the-engine)). It is tested with a
+fake agent and a fake `Vcs`, and the client adapters with a fake client, never a provider.
+Agents are isolated by a Git worktree per instance and by the client's own sandbox and
+permission controls, which the runner configures from the profile and the tool policy
+([sandbox](../security.md#sandbox)).
 
 ## Starting a run
 
@@ -34,8 +25,8 @@ checks:
 - Every agent node refers to an enabled profile whose provider is a native client. An
   `anthropic` or `openai` API provider is refused with `provider_not_runnable`.
 - Every provider the workflow uses is enabled app-wide (in App Settings, stored in the app
-  database, [ADR-0017](../adr/0017-app-wide-providers.md)) and its client was found on the
-  PATH by a provider test. A project's own database no longer holds this.
+  database, see [Providers](../architecture.md#providers)) and its client was found on the
+  PATH by a provider test.
 - Every agent's model name is plain text (letters, digits and `. _ - :`, at most 64
   characters, not starting with `-`), or the run is refused with `node_not_runnable`, because it is passed to the
   client on its command line.
@@ -57,13 +48,13 @@ checks:
 - Every dynamic step is wired so it can run, or the run is refused with `node_not_runnable`.
   The rules are under [Dynamic nodes](#dynamic-nodes), and they only look at the workflow's
   graph and profiles, so the Runs screen applies the same ones before it offers the workflow.
-- No other run of this project is active. This slice runs one workflow at a time per
-  project. Concurrency happens inside the run.
+- No other run of this project is active. One workflow runs at a time per project, which
+  keeps recovery and the project concurrency cap simple. Concurrency happens inside the run.
 
 The run records the base commit (`HEAD` at start), the run branch name
 (`saio/<task>-<run>`) and a **snapshot** of the workflow definition and of every agent
-profile it uses. Editing agents or workflows later never changes a run in progress or its
-history. Uncommitted changes in the project folder do not block the run, because agents
+profile it uses. Editing agents or workflows afterwards never changes a run in progress or
+its history, so a run is reproducible from its own record. Uncommitted changes in the project folder do not block the run, because agents
 work from the base commit, but the run records a `warning` event (`uncommitted_changes`).
 
 Starting a run moves the task to In progress. A run that fails, or waits on a blocked
@@ -248,8 +239,8 @@ how many of them run at once, so a node with more instances than its cap runs th
   the findings as lines of `path: message`, the loop number, the reviewing node and the node the
   run went back to; at most 8 notes of 4 KiB, the oldest dropped), and a reset does not clear
   it. Every node from the rework target on reads the notes in a delimited section of its
-  prompt, newest first and at most 32 KiB, on the rounds that follow. A run stored before the
-  field existed loads with none.
+  prompt, newest first and at most 32 KiB, on the rounds that follow. A run without the field
+  loads with none.
 - **Deterministic failures.** A failure the same start would only repeat is not retried, and
   blocks the node at once, whatever its failure action: `invalid_report`,
   `permission_not_enforceable`, `client_missing`, `client_unsafe`, `client_mismatch`,
@@ -413,11 +404,11 @@ express is refused at start with `permission_not_enforceable`, instead of being 
   `remote_plugin`, `hooks`, `multi_agent`, `image_generation`, `skill_mcp_dependency_install`,
   `tool_suggest`, `daemon_auto_start`), checked on 0.172 with `codex features list`. A client
   that does not know one of them fails to start. Codex gives no start-up report to check
-  against, so none of this is verified at run time. It cannot be told to have no shell:
-  `shell_tool` is turned off without `shell_execute`, but `unified_exec` stays on when asked
-  to go, so commands can run inside the sandbox whatever the profile says, which the sandbox
-  and not the profile bounds. A project's own Codex configuration applies only if Codex
-  trusts the project, which SAIO never asks it to.
+  against, so none of this is verified at run time. It cannot be told to have no shell
+  ([why](../security.md#agent-clients-and-test-commands)), so commands can run inside the
+  sandbox whatever the profile says, which the sandbox and not the profile bounds. A project's
+  own Codex configuration applies only if Codex trusts the project, which SAIO never asks it
+  to.
 - **Limits.** `timeout_seconds` is enforced by the backend, and a stop or a timeout ends the
   client and everything it started. `max_turns` and `max_tool_calls` are counted from the
   event stream, and a client that goes over is stopped with `limit_exceeded`. Claude Code
@@ -433,8 +424,8 @@ express is refused at start with `permission_not_enforceable`, instead of being 
   the extension is not counted against `max_agent_runs`. It is a fresh client, given the
   task again and told to continue from the changes in its worktree. The rest of its time and
   USD allowance carries over. If another instance of the node failed for a different reason,
-  the node takes that failure and only a retry is offered. A run blocked by an earlier
-  version of SAIO kept no work and offers only a retry.
+  the node takes that failure and only a retry is offered. A limit stop
+  that kept no work offers only a retry.
 - **Cost.** A client that reports its cost and tokens is trusted for them. Claude Code gives
   `total_cost_usd` and `usage` (input, output and cache creation tokens are counted, cache
   reads are not). Codex gives tokens only (input and output). A failure carries them too:
@@ -461,7 +452,7 @@ in `permission_not_enforceable` at the start of a run.
 | Read (`filesystem.read`) | `Read`, `Grep` and `Glob`. Off: none of them. | Cannot be withheld. Off: refused. |
 | Write (`filesystem.write`) | `Edit` and `Write`, with `acceptEdits`. | `workspace-write` sandbox, without `/tmp` and `$TMPDIR`. Off: `read-only`. |
 | Delete (`filesystem.delete`) | No tool deletes a file, so off holds without a shell. | The patch tool deletes. Write without delete is refused. |
-| Shell (`shell_execute`) | The `Bash` tool, only when the profile may also read, write and delete, the network is open and the policy denies no path (a shell is not confined by the file or network rules). Else refused. No `Bash` without it, except the exact commands of assigned tools (see the Tools row). | Cannot be taken away: `shell_tool` is turned off without it, but `unified_exec` stays on (checked on 0.172), so commands run inside the sandbox whatever the profile says. The sandbox, not the profile, bounds them. |
+| Shell (`shell_execute`) | The `Bash` tool, only when the profile may also read, write and delete, the network is open and the policy denies no path (a shell is not confined by the file or network rules). Else refused. No `Bash` without it, except the exact commands of assigned tools (see the Tools row). | Cannot be taken away ([why](../security.md#agent-clients-and-test-commands)), so commands run inside the sandbox whatever the profile says. The sandbox, not the profile, bounds them. |
 | Denied commands | Deny rules `Bash(<command>)` and `Bash(<command> *)`, and `git push`. An entry with a parenthesis is refused. They are text rules, and a shell can get around them. | No rules. Refused when the profile has the shell. |
 | Tools (`permissions.tools`) | `Bash` joins the tool list and the start-up check, with one exact allow rule `Bash(<command>)` per assigned and enabled tool and no `*` form, and the deny rules for denied commands and `git push` stay. `dontAsk` refuses everything else. A profile that already has the shell is unchanged. A profile that can write is refused (`tool_runs_written_code`), and so is a tool that runs `git push`, or `git` at all when the profile may not read Git, or `git commit` when it may not commit (`tool_git_forbidden`). | Cannot allow a list of commands. A tool counts as `shell_execute`, so the shell is left on and the shell refusals apply (any denied path, and denied commands). No restriction beyond the sandbox is enforced. |
 | Denied paths | `Read(<path>)` and `Edit(<path>)` deny rules, for the tools the profile has. `/x` is written `//x`. An entry with `(`, `)`, `\` or `:` is refused. With the shell, refused. | No rules, and reads reach the whole disk. Refused when any is set. |
@@ -490,12 +481,21 @@ needs every permission.
 
 ### Custom tools
 
-A tool is one exact shell command the operator wrote (name, description, command, enabled),
-kept in the tool policy and assigned to agent profiles by id. The store accepts a command of 1
+A tool is one exact shell command the operator wrote, `Tool { id, name, description, command,
+enabled }`, kept in the tool policy (`ToolPolicy.tools`) and assigned to agent profiles by id
+(`AgentPermissions.tools`). A run's snapshot of the policy therefore carries its tools, and
+copy-from carries them with the tool policy; copying agents without the tool policy drops their
+tool ids, so no profile points at a tool that is not there. A tool has no arguments, working
+directory, environment or timeout of its own, because neither client can enforce them for one
+command: Claude Code can allow one exact command per rule, and Codex has no rule for commands at
+all. The store accepts a command of 1
 to 200 characters made only of ASCII letters and digits, spaces and `_ . / : = , + @ % -`
-(so no shell syntax, glob, quote, control or invisible character), with runs of spaces made
-one, that does not match the policy's denied commands (`tool_command_denied`, also when a
-denied entry is added that hits a tool), and refuses to remove a tool an agent lists
+(an allowlist, so no shell syntax, glob, quote, control or invisible character gets through
+and the string a client matches is the command that runs), with runs of spaces made one, that
+does not match the policy's denied commands (`tool_command_denied`, also when a denied entry is
+added that hits a tool). The store checks this with the runner's own matcher (`is_denied` in
+`src/run/engine.rs`), so a tool is judged the way a test command and a shell rule are. The
+store also refuses to remove a tool an agent lists
 (`tool_in_use`) or to save an agent with a tool the project does not have (`tool_unknown`). A
 disabled tool is not granted and is not in the prompt.
 
@@ -503,12 +503,11 @@ When a run is started, every assigned, enabled tool is checked against the polic
 carry, with the profile: a match with a denied command is refused with `tool_denied`, a writer
 on Claude Code without the shell with `tool_runs_written_code` (it could write code and run it
 through `cargo test`, around the denied paths and the network rule), a Git command the profile
-may not run with `tool_git_forbidden`, and a stored command that is no longer plain (a
+may not run with `tool_git_forbidden`, and a stored command that is not plain (a
 document edited by hand) with `tool_command_invalid`. These four are shown as they are, and
 every other refusal as `permission_not_enforceable`. The backend runs the same checks again
 when the agent is launched, and there any refusal ends the node as
 `permission_not_enforceable`, because that is the one code a node failure carries for this.
-See [ADR-0010](../adr/0010-custom-tools.md).
 
 What a tool does not limit: Claude Code's `Bash` is not confined by its file or network rules,
 so a tool command may read and write what the command itself does, and reach the network if it
@@ -517,28 +516,9 @@ trusting the commands they add.
 
 ### Environment
 
-A client or a test command starts with an allowlist and nothing else of SAIO's environment:
-
-- `PATH`, rebuilt from the operator's without relative entries or entries inside the project,
-  and `NoDefaultCurrentDirectoryInExePath=1`, `NO_COLOR=1`.
-- System and temporary folders (`SystemRoot`, `windir`, `SystemDrive`, `ComSpec`, `PATHEXT`,
-  `ProgramFiles`, `ProgramFiles(x86)`, `ProgramW6432`, `ProgramData`, `PROCESSOR_ARCHITECTURE`,
-  `NUMBER_OF_PROCESSORS`, `OS`, `TEMP`, `TMP`, `TMPDIR`), the account (`USERNAME`, `USERDOMAIN`,
-  `USER`, `LOGNAME`, `SHELL`) and the locale (`LANG`, `LC_ALL`, `LC_CTYPE`, `TZ`).
-- The home and `XDG_*` variables a client uses to find its own sign-in and settings (`HOME`,
-  `USERPROFILE`, `HOMEDRIVE`, `HOMEPATH`, `APPDATA`, `LOCALAPPDATA`, `XDG_CONFIG_HOME`,
-  `XDG_CACHE_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`). A client alone also gets
-  `XDG_RUNTIME_DIR` and `DBUS_SESSION_BUS_ADDRESS` (for a keyring), and only its own
-  `CLAUDE_CONFIG_DIR` and `CLAUDE_CODE_GIT_BASH_PATH`, or `CODEX_HOME`. A test command gets
-  none of those.
-- Proxy and certificate variables (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY` and
-  the lower case forms, `SSL_CERT_FILE`, `SSL_CERT_DIR`, `NODE_EXTRA_CA_CERTS`).
-
-No `GIT_*` variable, no `GH_TOKEN` or `GITHUB_TOKEN`, no `SSH_AUTH_SOCK`, no `NODE_OPTIONS`
-or loader variable, and no provider key (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, ...) passes.
-The model is the native subscription model: the client signs in with its own login, which
-keeps the sign-in in its own configuration. SAIO never reads, stores or injects provider
-credentials, so a setup that only works with a key in the environment must sign in instead.
+A client or a test command starts with the
+[environment allowlist](../security.md#client-environment) and nothing else of SAIO's
+environment. No provider key passes: the client signs in with its own login.
 
 ### Starting the client
 
@@ -565,49 +545,9 @@ it, because that cannot be verified.
 
 Output (standard output and standard error together) is written line by line to
 `.saio/runs/<run>/<node>-<instance>-<round>.jsonl` as it streams, next to the settings and
-schema files of that start. Each line is redacted first. A JSON object line over 16 KiB keeps
-its structure: each string in it is redacted again once decoded (so an escaped secret cannot
-hide) and cut to 4 KiB with `…` at its end, and to 1 KiB and then 256 bytes if the encoded line
-is still over 16 KiB. Keys are not cut, and the key order and the escaping may differ from what
-the client wrote. A line that is not a JSON object, was cut, or still does not fit is cut at
-16 KiB and wrapped as `{"saio":"text",...}`, so the log stays JSON lines. A line over 1 MiB is
-cut before it is read and is not read as an event, a log stops
-at 32 MiB with a `{"saio":"log_full"}` line while the stream is still read to its end, and
-invalid UTF-8 is replaced. After the client has ended, its output is read until the pipe closes, or until nothing has
-come for a second (a process it left behind, or one that started at that moment on Windows,
-can hold the pipe open), and for 10 seconds at most. The run folder is made without following a link, a file is made
-only if it is new (an older one of the same name is replaced, a link never followed), and an
-event's detail stays a code, never output.
-
-The redactor (`src/run/redact.rs`) works on text, one line at a time, and is a small pattern
-matcher with a ceiling. It takes out:
-
-- the values of the secret-looking variables that were passed on (a name with `token`,
-  `secret`, `password`, `key` or `auth` in it, or a proxy address with a password), and the
-  base64 forms of each (standard and URL-safe alphabet, with and without padding);
-- the value after a key named like a secret (`token`, `secret`, `password`, `passphrase`,
-  `api_key`, `credential`, anything ending in `key`, ...) and `:` or `=`: up to the closing
-  quote when it is quoted (spaces and all, escaped quotes inside JSON text included), else
-  up to the next space or closing character;
-- the value of a header named `Cookie`, `Set-Cookie` or `Authorization` (and the like): the
-  rest of the line, or in a JSON line up to the end of the string;
-- a flag that names a secret followed by its value (`--token abc`, `--api-key 'two words'`),
-  and `-p <value>` or `-p<value>` after `mysql`, `mysqldump`, `mysqladmin`, `mariadb` or
-  `mariadb-dump`;
-- `Bearer` and `Basic` credentials, and the user and password of a URL, up to the last `@`
-  before the host (`postgres://user:p@ss@host`);
-- PEM blocks, whole: in one line, or over many lines, where the rows between `-----BEGIN` and
-  `-----END` are replaced one by one, up to 1000 lines or 128 KiB if the end never comes;
-- tokens that begin like a provider's keys (`sk-`, `ghp_`, `github_pat_`, `AKIA`, `eyJ`, ...).
-
-Redaction comes first and the cut after it, for log lines and for the excerpt of a test
-command, and a report's strings are redacted before the report is written out as JSON, so what
-was taken out can neither leave the tail of a secret nor break the JSON. That is its ceiling.
-Not caught: a secret a model writes into a sentence with none of the above around it, one
-that is split over lines in any way but a PEM block, one in an encoding other than the
-base64 of a known value (hex, percent), a short `-p` after a program that is not on the list,
-a password that is not quoted and holds a space, and one in a line longer than 1 MiB, which
-is cut before it is read.
+schema files of that start, and an event's detail stays a code, never output.
+[Logs and redaction](../security.md#logs-and-redaction) owns how each line is redacted and
+bounded, the log size cap, and what the redactor does and does not catch.
 
 ## Test commands
 
@@ -654,9 +594,9 @@ fails (the rest are counted in `not_run`).
   discarded when it finishes.
 - **Integration** creates the run branch `saio/<task>-<run>` from the base commit, in its
   own worktree, and merges the branches of the writers upstream of it, in flow order and
-  instance order, with `--no-ff`. The merge is Git's three-way text merge, with the
-  repository's own merge drivers replaced by `git merge-file`, so a clean merge is clean
-  whatever the repository's attributes say. A merge conflict fails the node with
+  instance order, with `--no-ff`. The merge is Git's own three-way text merge whatever merge
+  drivers the repository names ([Security](../security.md#git-and-gh)), so a clean merge is
+  clean whatever the repository's attributes say. A merge conflict fails the node with
   `merge_conflict` and aborts the merge. Nothing is resolved automatically. The project's
   own branch and files are never touched, because nothing is merged there. A second
   Integration node rebuilds the same branch: the first one's worktree is removed, and only
@@ -715,23 +655,32 @@ details are codes.
   profile folder, or sits inside it, gets no recovery profile; that is checked when a run
   starts, not in App Settings. The runner uses
   native persistence only for client, version, OS and architecture combinations verified
-  against [the recovery probe](../development.md#verify-session-recovery-by-hand).
-  The allowlist starts empty pending those measurements.
+  against [the recovery probe](../development.md#verify-session-recovery-by-hand). No
+  combination is enabled ([Verified clients](../security.md#session-recovery-builds)). A
+  recovery profile is dedicated to one native provider for the local user.
 - **Client failure.** A recoverable native turn pauses its agent instance. In Runs,
   **Resume agent** starts the client with the recorded session ID, the same worktree,
   the run's snapshotted controls and the remaining instance limits. Finished siblings
   keep their results, and running siblings can finish. Another interruption waits for
   another manual resume. A missing or unverifiable session or worktree produces an
   unavailable state. **Restart step** is the explicit fresh attempt once the step is idle.
+  A session reference without recorded ownership evidence is never resumed.
 - **Closing and reopening.** Closing the window with an active run asks for confirmation
   before stopping the clients. The runner waits up to 3 seconds for their results and up
   to 5 seconds for worktree cleanup. On opening the project, any run left active becomes
-  `interrupted`. **Resume** can continue saved sessions with trusted checkpoints and
-  recorded usage. A native turn cut short before saving sufficient recovery state is
+  `interrupted`. **Resume**, which also works on a run stopped cleanly and reopened, can
+  continue saved sessions with trusted checkpoints and recorded usage. A native turn cut short before saving sufficient recovery state is
   unavailable. The original worktree can keep uncommitted and ignored files and must
   pass the Git checks before reuse. Completed work and branches are retained.
-- **Other recovery.** Open approvals are withdrawn and raised again when needed. Legacy
-  executions and clients in ephemeral mode use existing fresh-start recovery. Pending
+- **Transcript ownership.** A client's transcript is owned only when SAIO established it
+  before launch, through a verified exclusive location or a verified preassigned session ID
+  with independent local evidence (`src/run/sessions.rs`). Only transcripts listed in the
+  run's manifest with verified ownership are deleted, at node success, at terminal run
+  cleanup and when the project opens, and transcripts needed by pending continuations of
+  interrupted runs are kept.
+- **Other recovery.** Open approvals are withdrawn and raised again when needed. An instance
+  without a recorded session and checkpoint, and every client build not enabled for recovery
+  (which runs in ephemeral mode), restarts fresh on resume. Pending
   questions keep their saved answer history and worktree checkpoints. External effects
   are reconciled before repeating a push or pull request. Only one run can be active
   per project. Project open sweeps abandoned resources while protecting saved recovery
@@ -768,18 +717,18 @@ is marked `interrupted`, so a run is never left half applied. The operator can r
 
 ## Storage
 
-New record kinds in the existing database, so no schema migration:
+Record kinds in the project database's JSON document table:
 
 - `run`: the task, base commit, branch, the workflow and profile snapshots, the status, the
   state of each node (attempts, loops, instances, reports, and for the dynamic steps the plan
-  items, the decision and the reason it was left out) and the totals. A run stored before the
-  dynamic steps loads with none of them.
+  items, the decision and the reason it was left out) and the totals. A run without the
+  dynamic step fields loads with none of them.
 - `run_event`: append-only transitions, decisions, approvals, external effects and warnings,
   each with its actor (operator, agent or system). It is the audit trail.
 - `approval`: as above.
 
 Raw logs and worktrees live in `.saio/runs/` and `.saio/worktrees/`, both under the
-existing links rule. A link at either is refused.
+links rule of [Storage](../architecture.md#storage). A link at either is refused.
 
 ## Default workflow
 
@@ -804,9 +753,10 @@ nothing more.
 The guided workflow is a single chain of Agent and human approval nodes (`plan` (Planner),
 `approve_plan`, `build` (Builder), `review` (Reviewer)) with no fan-out, no rework edge and an
 Agent as its first node. It is meant for guided conversations. Each agent node carries a
-`brief`, a short instruction the conversation sends as the stage text, and the approval node has
-none. A `brief` is part of the node's configuration; the workflow editor keeps it when saving
-but does not edit it.
+`brief`, a short instruction the conversation sends as the stage text: a plan, a small change
+and a review, with the plan and review briefs saying not to change files. The approval node has
+none. A `brief` is part of the node's configuration, edited as the **Stage brief** of an Agent
+or HumanApproval step in the Workflows editor.
 
 ## Screens
 
@@ -939,11 +889,13 @@ history is a resizable list on the left, and the selected run fills the rest.
     codes are translated, and a code this version does not know is shown as it is.
 - **Freshness.** The screen reads the store when the runner announces a change, when the tab
   is entered, and about once a second while a run is live, never every frame. The shell takes
-  the runner's notices in eframe's `logic` hook, which also runs while the window is minimized
-  or hidden: it refreshes the screens, toasts a failure translated as `error.<code>`, and keeps
-  frames coming (every 500 ms while a run is live, every 100 ms while a start prepares). A
+  the runner's notices in `SaioApp::tick` (`src/app.rs`), which runs when the `WakeSignal` that
+  `Runner::on_notice` fires wakes GPUI's foreground loop, also while the window is minimized or
+  hidden, and on a timer: every 500 ms while a run is live and every 100 ms while a start
+  prepares. It refreshes the screens and toasts a failure translated as `error.<code>`. A
   pending "Cancel this run?" and a chosen log belong to the run on screen and are cleared when
-  another run takes its place, and a start that was refused no longer waits to open a run.
+  another run takes its place, and a refused start clears its pending open, so no run opens for
+  it.
 - **Keyboard and meaning.** Rows, buttons and the step names take focus and act on Enter or
   Space. Every state is a word as well as a color.
 
@@ -954,8 +906,8 @@ there is no runner. The task board refreshes when a run changes, because the eng
 the task to In progress or Blocked.
 
 **Closing the window.** With a run active, or a start preparing, the close request is held
-back (also a second one while the question is open, and one that arrives while the window is
-minimized, because the guard lives in `logic`) and a dialog asks: Stay, or Stop the run and quit.
+back (`Window::on_window_should_close`, also a second one while the question is open, and one
+that arrives while the window is minimized) and a dialog asks: Stay, or Stop the run and quit.
 Escape stays. If the store cannot say whether a run is active, the guard asks anyway. Stopping
 shuts the runner down on its own thread while the dialog shows "Stopping the run", so the
 window never freezes on Git, and the window closes when that is done. The run is `interrupted`,
@@ -967,27 +919,37 @@ for every failure code the run module can emit, so a new code cannot ship withou
 
 ## Guided conversations
 
-A conversation (thread) can follow a workflow instead of a run on the engine
-([ADR-0018](../adr/0018-chat-first-guided-workflows.md)). Only a workflow whose nodes are all
-Agent or HumanApproval nodes in one linear chain qualifies: the first node is an Agent, not a
-gate, and there is no rework edge. Anything else is refused with `flow_not_guided`, and a
-conversation with an active guide (Running, Waiting or Paused) refuses another with
-`guide_active`. `guide_state` refuses an action the guide's state does not allow.
+A conversation (thread) can follow a workflow instead of a run on the engine. Use a run for
+parallel agents, isolated worktrees and integration, and a guided conversation for one agent
+going through ordered stages, with human checks between them, in the conversation that already
+has the context.
+
+Only a workflow whose nodes are all Agent or HumanApproval nodes in one linear chain qualifies:
+the first node is an Agent, not a gate, and there is no rework edge (`guide::guided_stages`;
+`guide::check_guided_input` gives the Workflows editor its live eligibility reason). Anything
+else is refused with `flow_not_guided`, and a conversation with an active guide (Running,
+Waiting or Paused) refuses another with `guide_active`. `guide_state` refuses an action the
+guide's state does not allow.
 
 - The guide is stored on the conversation as `Thread.guide`: the flow, a snapshot of its stages
-  (node id, title, gate flag and prompt), the current index, a status (Running, Waiting, Paused,
-  Done or Cancelled), the turn that runs the current stage and its transcript card. The
-  `ThreadSupervisor` runs it (`src/run/thread.rs`; the rules are in `src/run/guide.rs`). It does
-  not use the runner's engine, so there is no run, task, report schema, per-stage worktree or
-  per-stage branch. The conversation's own location (Worktree or Local), profile, permission
-  mode and budget apply to every stage.
-- The stage text is the node's `brief`, or the node profile's role and instructions when the
-  brief is empty, under a "Stage i/n: Title" header, sanitized, redacted and capped at 4,000
-  characters. It follows the operator's optional first message and is not stored. It is text
-  only: the node's profile grants no permission. A gate's text is never sent.
-- Stages and gates are shown inline as stage cards ("Stage i/n", title, status). After a clean
-  turn the next stage is sent. A gate waits for the operator's Approve, and the operator can keep
-  chatting while it waits. An Approve that fails to send leaves the guide waiting.
+  (node id, title, gate flag and prompt), so editing the workflow does not change a conversation
+  in progress, the current index, a status (`GuideStatus`: Running, Waiting, Paused, Done or
+  Cancelled), the turn that runs the current stage and its transcript card
+  (`ThreadItemKind::GuideStage`). The `ThreadSupervisor` runs it (`src/run/thread.rs`; the rules
+  are in `src/run/guide.rs`). It does not use the runner's engine, so there is no run, task,
+  report schema, per-stage worktree or per-stage branch. The conversation's own location
+  (Worktree or Local), profile, permission mode and budget apply to every stage.
+- The same chat agent runs every stage as one turn in its native session. The stage text is the
+  node's `brief`, or the node profile's role and instructions when the brief is empty, under a
+  "Stage i/n: Title" header, sanitized, redacted and capped at 4,000 characters. It follows the
+  operator's optional first message and is not stored: only the operator's own text is stored
+  as a message. It is text only: the node's profile grants no permission
+  ([security rules](../security.md#guided-conversations)). A gate's text is never sent; a gate
+  brief shows as a note on its card.
+- Stages and gates are shown inline as stage cards ("Stage i/n", title, status), and the
+  conversation Inspector lists every stage with its progress. After a clean turn the next stage
+  is sent. A gate waits for the operator's Approve, and the operator can keep chatting while it
+  waits. An Approve that fails to send leaves the guide waiting.
 - Stop, an interrupt, a budget limit or a failure pauses a running guide, and so does reopening
   the project (a Running guide becomes Paused). The operator chooses Continue or Cancel. A guide
   waiting at a gate keeps waiting. Cancel is refused with `guide_state` while a turn is active,
@@ -996,22 +958,15 @@ conversation with an active guide (Running, Waiting or Paused) refuses another w
   so the queued messages run first. After the last stage the guide is Done, whatever is queued.
 - A conversation with a Done or Cancelled guide can start a new one. Starting may carry no text,
   and then the stage text is the whole message.
+- A guided stage is only as strong as the conversation's own limits: the brief can ask for more
+  than the profile allows, and the gate and the client still refuse it.
 
 ## Run results in chat
 
 When a conversation hosts a multi-agent run (a run card), the next chat turn gets a bounded,
-redacted block of results, so the chat agent can discuss them (`src/run/run_context.rs`, built
-by `build_run_context` in `src/run/thread.rs`). It covers finished runs that ended since the
-conversation's last turn began, or all finished runs when the native session is newly opened,
-newest first. For each of at most 3 runs it holds the flow and status, the failure cause, the plan
-summary and up to 10 items, the worker summaries and up to 20 changed paths, the review verdict
-and up to 10 findings, and any other report as one short line. A run holds at most 3,000
-characters and the whole body at most 6,000, not counting the preface; a run that no longer
-fits is left out with a note. Each run still going adds one status line. The block is wrapped
-as untrusted data with a code made for that turn
-([security model](../security.md#guided-conversations-and-run-results)), goes before the
-operator's message and is never stored. The run engine, its reports and its storage do not
-change.
+redacted block of that run's results, so the chat agent can discuss them. The block is built
+from the stored run and does not change the engine, its reports or its storage.
+[Run results in chat](../security.md#run-results-in-chat) owns what the block holds, its limits and how it is delimited as untrusted data.
 
 ## Errors
 
@@ -1056,7 +1011,7 @@ each one as `runs.code.<code>`, showing a code it does not know as it is.
   resume works the items and decisions out again without adding a node to the run.
 - No test needs a provider account or a paid call. A fake agent covers the engine.
 
-## Not in this slice
+## Out of scope
 
 Docker or other container isolation, API providers, several runs at once in a project,
 rebase or automatic conflict resolution, merging a pull request, external task sources, and

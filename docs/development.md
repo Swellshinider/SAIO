@@ -89,9 +89,9 @@ approval. Worktrees live in `.saio/worktrees/` while the run is active.
 
 ## Verify a client build for conversations
 
-Threads open only on the client builds in `SESSION_VERIFIED` (`src/run/backend.rs`). To add a
-build, repeat the checks in [ADR-0015](adr/0015-interactive-sessions.md#verified-client-protocols)
-by hand, in a scratch Git repository. The checks call the installed client with your sign-in and
+Threads open only on the client builds in `SESSION_VERIFIED` (`src/run/backend.rs`), listed
+with their evidence under [Verified clients](security.md#interactive-session-builds). To add a
+build, repeat these checks by hand, in a scratch Git repository. The checks call the installed client with your sign-in and
 cost a little, so get approval for the specific calls first.
 
 - Use the cheapest model and at most three short turns.
@@ -99,9 +99,11 @@ cost a little, so get approval for the specific calls first.
   that is denied, Stop during a turn, and a turn after the Stop.
 - Generate the Codex protocol schema with
   `codex app-server generate-json-schema --out <scratch>`. This makes no calls.
-- Record the sanitized request and response shapes in the ADR before you add the prefix.
-
-<a id="try-a-question-by-hand"></a>
+- In Ask mode, also include an effect the policy denies before any prompt, and use actual file
+  and network markers to show that the mode held. Check that subprocesses, hooks, MCP
+  configuration and the client's own permission escalation cannot get around the controls.
+- Record the sanitized request and response shapes, exit outcomes, version and observed usage
+  under [Verified clients](security.md#interactive-session-builds) before you add the prefix.
 
 ## Verify session recovery by hand
 
@@ -137,8 +139,9 @@ provider transcripts for inspection.
   resume cap and require an explicit budget-limit event to confirm the flag is enforced.
 
 Record the evidence and any inconclusive results for each client, version, OS and architecture
-in [ADR-0013](adr/0013-native-session-recovery.md). Enable only combinations with verified
-ownership, same-session resume, control enforcement and accounting.
+under [Verified clients](security.md#session-recovery-builds). Add a combination to `VERIFIED`
+in `src/run/recovery_profile.rs` only with verified ownership, same-session resume, control
+enforcement and accounting.
 
 ## Commands
 
@@ -175,8 +178,13 @@ as a Draft for the maintainer to publish.
 
 ## Code
 
-[`docs/architecture.md`](architecture.md#code-layout) maps the modules. A new screen is a
-module under `src/ui/` with a `State` and a `render` function taking `(&mut SaioApp, usize, &mut Window, &mut Context<SaioApp>)`, called from `src/app.rs`.
+[`docs/architecture.md`](architecture.md#code-layout) maps the modules. A screen is a module
+under `src/ui/` with a `State` and a `render` function called from `src/app.rs`. A project
+screen (threads, tasks, runs, settings, setup) takes
+`(app: &mut SaioApp, index: usize, window: &mut Window, cx: &mut Context<SaioApp>)`, where
+`index` selects the open project. An app-level screen takes no index: `ui::inbox`,
+`ui::skills` and the command palette take `(app, window, cx)`, and `ui::app_settings`,
+`ui::providers` and `ui::release_notes` take `(app, cx)`.
 Screens use `Store` for data and never open the database themselves. The one worker that
 does is `Runner::start`, which prepares a run off the UI thread with its own connection.
 A screen that needs the runner takes it from `Ctx`, and tests build the app on a fake
@@ -187,6 +195,13 @@ and `{placeholders}` in English, Brazilian Portuguese and Spanish. The tests fai
 key is missing or differs. Errors are machine-readable codes translated as
 `error.<code>`. Use `theme::` helpers and its palette for styling, and `ui::widgets` for
 form fields.
+
+### Source files
+
+A Rust source file aims for about 1000 lines and must stay at or under 1500; a test in
+`src/main.rs` enforces the limit. A large file keeps `foo.rs` as the parent module and puts
+cohesive children in `foo/` (for example `src/ui/workflows.rs` and `src/ui/workflows/canvas.rs`),
+with its tests in `foo/tests.rs` or `foo/tests/`.
 
 ## Testing SAIO
 

@@ -1,0 +1,245 @@
+use serde::{Deserialize, Serialize};
+
+use super::*;
+
+// ---- Agent profiles --------------------------------------------------------
+
+/// Roles SAIO ships names for. Custom roles are allowed.
+pub const STANDARD_ROLES: [&str; 10] = [
+    "manager",
+    "orchestrator",
+    "explorer",
+    "context_synthesizer",
+    "planner",
+    "worker",
+    "integrator",
+    "test_agent",
+    "reviewer",
+    "review_synthesizer",
+];
+
+/// Roles that stay read-only unless a flow node confirms an override.
+pub const READ_ONLY_ROLES: [&str; 3] = ["planner", "explorer", "reviewer"];
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum NetworkMode {
+    Disabled,
+    Allowlist,
+    Restricted,
+    Unrestricted,
+}
+
+impl NetworkMode {
+    pub const ALL: [NetworkMode; 4] = [
+        Self::Disabled,
+        Self::Allowlist,
+        Self::Restricted,
+        Self::Unrestricted,
+    ];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Disabled => "disabled",
+            Self::Allowlist => "allowlist",
+            Self::Restricted => "restricted",
+            Self::Unrestricted => "unrestricted",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SecretsMode {
+    None,
+    Selected,
+    RuntimeInjected,
+}
+
+impl SecretsMode {
+    pub const ALL: [SecretsMode; 3] = [Self::None, Self::Selected, Self::RuntimeInjected];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Selected => "selected",
+            Self::RuntimeInjected => "runtime_injected",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct FilesystemPermissions {
+    pub read: bool,
+    pub write: bool,
+    pub delete: bool,
+    pub allowed_paths: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct GitPermissions {
+    pub read: bool,
+    pub commit: bool,
+    pub push: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct AgentPermissions {
+    pub filesystem: FilesystemPermissions,
+    pub shell_execute: bool,
+    pub git: GitPermissions,
+    pub network: NetworkMode,
+    pub secrets: SecretsMode,
+    /// Ids of the project's custom tools this agent may run, see `ToolPolicy::tools`.
+    #[serde(default)]
+    pub tools: Vec<String>,
+    /// The agent may end a step with a question for the operator and carry on, in the same
+    /// client session, once it is answered. Off unless the profile says so.
+    #[serde(default)]
+    pub can_ask: bool,
+}
+
+impl AgentPermissions {
+    /// Read access to the repository and nothing else.
+    pub fn read_only() -> Self {
+        Self {
+            filesystem: FilesystemPermissions {
+                read: true,
+                write: false,
+                delete: false,
+                allowed_paths: vec!["**".into()],
+            },
+            shell_execute: false,
+            git: GitPermissions {
+                read: true,
+                commit: false,
+                push: false,
+            },
+            network: NetworkMode::Disabled,
+            secrets: SecretsMode::None,
+            tools: Vec::new(),
+            can_ask: false,
+        }
+    }
+
+    pub fn can_write(&self) -> bool {
+        self.filesystem.write || self.filesystem.delete || self.git.commit || self.git.push
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct AgentLimits {
+    pub max_turns: u32,
+    pub max_runtime_seconds: u32,
+    pub max_tool_calls: u32,
+    /// Most parallel instances a flow may run for this profile.
+    pub max_instances: u32,
+}
+
+impl Default for AgentLimits {
+    fn default() -> Self {
+        Self {
+            max_turns: 150,
+            max_runtime_seconds: 1800,
+            max_tool_calls: 200,
+            max_instances: 1,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct ModelPolicy {
+    /// Provider id (`claude-code`, `anthropic`, ...).
+    pub provider: String,
+    pub model: String,
+    pub fallbacks: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Instructions {
+    pub preset: String,
+    pub custom: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentChange {
+    Created,
+    Edited,
+    Enabled,
+    Disabled,
+}
+
+impl AgentChange {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Created => "created",
+            Self::Edited => "edited",
+            Self::Enabled => "enabled",
+            Self::Disabled => "disabled",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct AgentVersion {
+    pub version: u32,
+    pub created_at: Iso8601,
+    pub actor: String,
+    pub change: AgentChange,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct AgentProfile {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub role: String,
+    pub version: u32,
+    pub enabled: bool,
+    pub model_policy: ModelPolicy,
+    pub instructions: Instructions,
+    pub permissions: AgentPermissions,
+    pub limits: AgentLimits,
+    pub output_schema: String,
+    /// Ids of app-wide skills explicitly assigned to this profile.
+    #[serde(default)]
+    pub skill_ids: Vec<String>,
+    /// Ids of inherited global or role-matched skills opted out for this profile.
+    #[serde(default)]
+    pub excluded_skill_ids: Vec<String>,
+    pub updated_at: Iso8601,
+    pub versions: Vec<AgentVersion>,
+}
+
+/// What the operator edits on a profile: everything but identity and history.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AgentInput {
+    pub name: String,
+    pub description: String,
+    pub role: String,
+    pub model_policy: ModelPolicy,
+    pub instructions: Instructions,
+    pub permissions: AgentPermissions,
+    pub limits: AgentLimits,
+    pub output_schema: String,
+    pub skill_ids: Vec<String>,
+    pub excluded_skill_ids: Vec<String>,
+}
+
+impl AgentInput {
+    pub fn from_profile(profile: &AgentProfile) -> Self {
+        Self {
+            name: profile.name.clone(),
+            description: profile.description.clone(),
+            role: profile.role.clone(),
+            model_policy: profile.model_policy.clone(),
+            instructions: profile.instructions.clone(),
+            permissions: profile.permissions.clone(),
+            limits: profile.limits.clone(),
+            output_schema: profile.output_schema.clone(),
+            skill_ids: profile.skill_ids.clone(),
+            excluded_skill_ids: profile.excluded_skill_ids.clone(),
+        }
+    }
+}

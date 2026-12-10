@@ -27,7 +27,7 @@ Download a prebuilt package from [GitHub Releases](https://github.com/Swellshini
 - **macOS (Apple Silicon)**: open `SAIO-<version>-aarch64.dmg` and drag **SAIO** to Applications, or extract the portable CLI binary from `saio-<version>-aarch64-apple-darwin.tar.gz`.
 - **Linux (x64)**: install `saio_<version>_amd64.deb` (`sudo apt install ./saio_<version>_amd64.deb`), or extract `saio-<version>-x86_64-unknown-linux-gnu.tar.gz`.
 
-Every release includes `SHA256SUMS.txt` and GitHub SLSA build provenance attestations (`gh attestation verify <file> -R Swellshinider/SAIO`). Release binaries are currently unsigned, so Windows SmartScreen or macOS Gatekeeper may ask for confirmation on first launch.
+Every release includes `SHA256SUMS.txt` and GitHub SLSA build provenance attestations (`gh attestation verify <file> -R Swellshinider/SAIO`). Release binaries are unsigned, so Windows SmartScreen or macOS Gatekeeper may ask for confirmation on first launch.
 
 SAIO is in **Alpha**: versions follow SemVer with `alpha`, `beta` and `rc` pre-releases before each stable release. The in-app updater stays on the channel you installed: a stable build only offers stable releases, and a pre-release build also offers newer pre-releases of the same or a more stable stage. See [docs/releasing.md](docs/releasing.md).
 
@@ -110,7 +110,7 @@ pushed or opened as a pull request without your approval. SAIO itself makes no p
 testing a provider only checks that its client is installed. The [workflow runner](docs/agents/runner.md)
 and the [security model](docs/security.md) have the details, and the
 [development guide](docs/development.md#try-a-run-by-hand) shows how to try a run.
-[Architecture decisions](docs/adr/0014-multi-project-harness.md) · [GPUI desktop UI](docs/adr/0016-gpui-desktop-ui.md)
+[Multi-project shell](docs/architecture.md#process-model) · [GPUI desktop UI](docs/architecture.md#stack-and-ui)
 
 ## Development
 
@@ -127,7 +127,7 @@ and the documentation relevant to your change before editing the project.
 - [Architecture](docs/architecture.md)
 - [Security and permissions](docs/security.md)
 - [Local development](docs/development.md)
-- [Architecture decisions](docs/adr/README.md)
+- [Writing documentation](docs/documentation.md)
 - [Agent specifications](docs/agents/specification.md)
 - [Workflow runner](docs/agents/runner.md)
 

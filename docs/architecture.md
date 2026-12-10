@@ -1,37 +1,93 @@
 # Architecture
 
 SAIO helps one developer coordinate AI workflows on local software projects. It is a
-native desktop app written in Rust using GPUI and `gpui-component` (`gpui-kit`).
-[ADR-0008](adr/0008-native-rust-desktop-app.md) records the native desktop direction,
-[ADR-0016](adr/0016-gpui-desktop-ui.md) the GPUI UI toolkit,
-[ADR-0007](adr/0007-local-solo-projects.md) the local direction and
-[ADR-0014](adr/0014-multi-project-harness.md) the multi-project shell,
-[ADR-0017](adr/0017-app-wide-providers.md) app-wide providers and
-[ADR-0018](adr/0018-chat-first-guided-workflows.md) the chat-first shell and guided
-conversations. The workflow runner
-is wired into the Runs screen and runs on the native clients.
+native desktop app written in Rust using GPUI and `gpui-component` (`gpui-kit`). The
+workflow runner is wired into the Runs screen and runs on the native clients.
+
+## Stack and UI
+
+- **One crate.** SAIO is a single Rust crate, `saio`, at the repository root, and Cargo is
+  the command interface. SQLite is bundled through `rusqlite`. The runner, the thread
+  supervisors and the other workers use standard library threads and channels, not an async
+  runtime.
+- **Native GPU UI, zero WebView.** The UI is GPUI with GPUI Component through Longbridge's
+  `gpui-kit` crate (Apache-2.0, default features, no WebView), rendered on DirectX on
+  Windows, Metal on macOS and Vulkan on Linux. There is no browser, WebView, web target or
+  local server, and the app embeds no browsing.
+- **Design system.** `src/theme.rs` holds the palette and styles: a custom integrated
+  `TitleBar`, Lucide SVG icons (`gpui_kit::assets`), and the SAIO Dark and SAIO Light themes
+  with one cobalt accent. The theme preference (`System`, `Light` or `Dark`) is stored per
+  user. Shared form widgets live in `src/ui/widgets.rs`.
+- **Thin screens.** The domain, store, workflow validation and runner code (`src/model.rs`,
+  `src/store.rs`, `src/flow.rs`, `src/run/`) does not depend on the UI toolkit. Screens stay
+  thin over `Store` and `Runner`, so that seam holds.
+- **Background work off the UI thread.** `Runner::start`, project opening and closing, folder
+  picking and update checks run on worker threads. A `WakeSignal` wakes GPUI's foreground loop
+  when a worker has something to report, with no polling while the app is idle (see
+  [Workflow definitions and the engine](#workflow-definitions-and-the-engine)). **Add project**
+  uses the native OS folder dialog.
+- **Headless tests.** Screens are tested with `#[gpui_kit::test]` and `TestAppContext`, in
+  every language and both themes, on fake backends.
+- **Text.** User-facing text comes from embedded JSON catalogs, one file per area and
+  language (`i18n/<language>/<area>.json`), and the tests require identical keys and
+  placeholders. Errors are machine-readable codes translated as `error.<code>`.
+- **No separate contract layer.** The Rust types in `src/model.rs` and the JSON documents
+  they store are the contract. There is no second consumer.
 
 ## Process model
 
-`saio <path>` opens just that folder. `saio` restores the last list and selection.
-One process can own several canonical project folders. A folder without `.saio/` starts
-at setup. Each open project holds `.saio/lock` until its writers have stopped. A second
-process can list that folder as locked and retry later.
+SAIO serves one local operator. Team accounts, organization tenancy, role grants and a
+shared server are out of scope.
+
+`saio <path>` opens just that folder. `saio` restores the last list and selection from the
+per-user registry, and an empty list offers **Add project**. One process can own several
+canonical project folders. Each open project has its own `.saio/lock`, workspace, `Store`,
+workflow `Runner` and `ThreadSupervisor`, and keeps running while the operator looks at
+another project. A folder without `.saio/` starts at setup, which offers copy-from. Each
+open project holds `.saio/lock`, exclusive across processes, until its writers have stopped.
+A second process lists that folder as locked, without opening its store or starting its
+workers, and can retry later or remove the entry.
+
+The window's project list and the recent projects serve different purposes: the first is
+what the window restores, the second feeds copy-from at setup. A registry with an empty
+window list still offers its recent projects at setup. Closing a project removes it from the
+window's list and keeps its data and its recent entry.
 
 There is no server and no network listener. The window, the data access and the
 validation run in one process.
+
+## Shell and navigation
+
+The shell is chat first. The sidebar lists each open project with its conversations (the
+English UI says "conversation" for what the code calls a thread), a collapsible **Recents**
+section across the open projects, and links to **New conversation**, **Add project**,
+**Inbox** and **Skills**. Tasks, Runs and Project settings (Agents, Workflows, Limits and
+tools) open from the project row's `⋯` menu and from the command palette. App Settings
+(Appearance, Updates and Providers) is global and opens from **Settings** in the sidebar
+footer, the rail and the command palette. The [desktop app specification](agents/desktop-app.md)
+describes the screens.
+
+Search is local. `Store::search_project` searches conversations (titles, profiles, branches,
+and a bounded scan of `thread_item` text), tasks (title, description, acceptance criteria and
+labels) and recent runs, skips documents it cannot decode, and returns redacted plain-text
+snippets ([bounds](security.md#interactive-sessions)). The sidebar, the command palette and
+Inbox cache results by `(query, revision)`, so rendering never queries SQLite per frame.
+Search, history and transcript export make no network call.
 
 ## Code layout
 
 ```text
 src/main.rs       arguments (--version/--help/path), startup errors, Windows GUI console attach, GPUI application and window setup
-src/app.rs        shell: title bar (with VS Code-style Update pill & hover card), chat-first workspace sidebar, command palette, App Settings, Release Notes, project-owned screens/runners, the app-level store, close guards
-src/ui/           one module per screen (threads.rs, run_card.rs, changes.rs, inbox.rs, runs.rs, tasks.rs, settings.rs, app_settings.rs, release_notes.rs, ...), markdown.rs (safe Markdown renderer for agent text and release notes), command palette, plus shared widgets
+src/app.rs        shell (children in src/app/): title bar (with VS Code-style Update pill & hover card), chat-first workspace sidebar, command palette, App Settings, Release Notes, project-owned screens/runners, the app-level store, close guards
+src/ui/           one module per screen, large screens with children in a folder of the same name (threads.rs, run_card.rs, changes.rs, inbox.rs, runs.rs, tasks.rs, settings.rs, app_settings.rs, release_notes.rs, ...), markdown.rs (safe Markdown renderer for agent text and release notes), command palette, plus shared widgets
 src/update.rs     strictly allowlisted, SHA-256 verified GitHub Releases auto-update worker (`UpdateBackend` trait + fake for tests)
+src/error.rs      machine-readable error codes the UI translates as error.<code>
 src/model.rs      domain types, serialized as the stored JSON
 src/store.rs      SQLite access, validation and version history, for a project database and for the app database
 src/flow.rs       workflow definition validation
 src/run/          the runner: scheduler thread, thread supervisor, backend boundary, run start checks
+src/run/mod.rs    the Runner handle, the Backend trait and run start checks
+src/run/engine.rs the scheduler: one engine per project, one active run at a time, the command denylist
 src/run/session.rs interactive session trait, fail-closed policy/permission gate, stream redaction
 src/run/session_wire.rs  one JSON line each way over a long-lived client process
 src/run/session_claude.rs  Claude Code stream-json session adapter
@@ -49,12 +105,16 @@ src/run/dynamic.rs the dynamic nodes: what a fan-out and a decision read, and ho
 src/run/logs.rs    reads the end of a run's redacted logs back, bounded and without following links
 src/run/process.rs finding and starting programs: PATH search, timeout, stop, process tree
 src/run/redact.rs  takes secret-looking values out of logs and reports
+src/run/sessions.rs the per-run inventory of provider transcripts
+src/run/transcript.rs a step's chat, read back from its redacted event log
+src/run/recovery_profile.rs native client homes reserved for SAIO
+src/run/fake.rs   scripted backend for tests outside the engine (Runs screen and app)
 src/project.rs    .saio/ directory, lock, copy-from, recent projects, the app database path
 src/defaults.rs   the default agents and workflows (including the guided one) a new project starts with
 src/providers.rs  provider catalog and the client check
 src/skills.rs     app-wide agent skills: deterministic local token estimator, hybrid activation resolution, bounded prompt injection, SKILL.md import/export, starter templates
 src/i18n.rs       catalogs; the text lives in i18n/<language>/<area>.json
-src/theme.rs      palette, styles and shared widgets
+src/theme.rs      palette, styles, icons and layout helpers (form widgets are in src/ui/widgets.rs)
 ```
 
 Screens read and write through `Store`. They hold unsaved edits in their own state and
@@ -81,6 +141,9 @@ writes nothing, and a failure removes only what that attempt created.
 `.saio/saio.db` is a SQLite database in WAL mode, so another SAIO can read it while the
 project is open. One table holds every record as a JSON document, in insertion order.
 `PRAGMA user_version` is the schema version, and a database from a newer SAIO is refused.
+JSON documents keep copy-from and schema changes simple: an optional field carries
+`#[serde(default)]`, so a document without it loads with the default and needs no migration,
+and a field moves into a column only when a query needs it.
 Agent profiles and workflow definitions keep a version history that grows only when a
 save changes something. `.saio/.gitignore` contains `*`, so project data stays out of the
 repository. A link where SAIO keeps its files (`.saio/`, the database, the lock) is
@@ -97,16 +160,16 @@ selection, cached release notes (`release-notes.json`), and staged verified upda
 The same directory holds the app database, `<config_dir>/saio.db`, opened with the same
 `Store` type and the same WAL mode and schema version rules as a project database. It holds
 the provider configuration (enabled flag, client check result and version) and app-wide agent
-skills (`kind = "skill"`) plus their soft token budget preferences (`skill_budget`,
-[ADR-0023](adr/0023-global-agent-skills.md)). The
+skills (`kind = "skill"`) plus their soft token budget preferences (`kind = "settings"`,
+`id = "skill_budget"`, see [Agent skills](#agent-skills)). The
 config directory is `SAIO_CONFIG_DIR`, else `%APPDATA%\SAIO` on Windows,
 `~/Library/Application Support/SAIO` on macOS and `$XDG_CONFIG_HOME/saio` elsewhere. The
 recovery profiles are per user as well, and their overlap guard (a project may not hold the
-profile home or sit inside it) is enforced only at run time. Provider records an older project
-database still holds are ignored, and a new project database gets none, so the operator enables
-a provider again once. If the app database cannot be opened, SAIO shows the error and the
-providers stay unavailable. Provider credentials are in neither database
-([ADR-0017](adr/0017-app-wide-providers.md)). The app opens it with `Store::open_app` at
+profile home or sit inside it) is enforced only at run time (`recovery_profile::disjoint`), and
+a project that overlaps gets no recovery profile. Provider records in a project database are
+ignored, and a new project database gets none. If the app database cannot be opened, SAIO
+shows the error and the providers stay unavailable. Provider credentials are in neither
+database. The app opens it with `Store::open_app` at
 `project::app_db_path()`, and passes that path to each project's runner and thread supervisor.
 
 ## Workflow definitions and the engine
@@ -118,9 +181,9 @@ write, workers preceded by a planner and an approval, and valid spawn settings. 
 definition with errors cannot be saved.
 
 The workflow engine that runs definitions is specified in the
-[workflow runner](agents/runner.md), with the decisions in
-[ADR-0009](adr/0009-workflow-runner.md). It runs on its own thread in this process, with
-its own database connection, and talks to the screens through channels: `Command`s in,
+[workflow runner](agents/runner.md). It runs on its own thread in this process, with
+its own database connection (a separate `saio run` process would put two processes on one
+project), and talks to the screens through channels: `Command`s in,
 `Notice`s out. A screen reads runs, events and approvals from the `Store`. A run snapshots
 the configuration it used, and its transitions, decisions and approvals are stored as
 `run`, `run_event` and `approval` records. The engine keeps retries and rework bounded,
@@ -190,13 +253,43 @@ client runs
 stops it, with what it started, at a timeout. It proves the client is installed and nothing about
 sign-in or quota. API providers are never contacted, so they stay "not checked".
 
+Providers are app-wide because they belong to the machine and the operator: a client is
+installed once and signed in once. Agents, workflows, budget and tool policy stay per
+project, so a project still decides what its agents may do. Every SAIO process on the machine
+shares the app database, so a check result is a fact about the machine that any of them may
+refresh. Losing the app database loses only the enabled flags and check results.
+
+## Agent skills
+
+Agent skills are app-wide, reusable instructions (`src/skills.rs`), stored as `Skill`
+documents in the app database and managed in the global **Skills** view. The clients' own
+skill and settings loaders are off (see [Agent execution](agents/runner.md#agent-execution)),
+so repository content and the operator's client configuration cannot change an agent's
+instructions or permissions. SAIO resolves and injects skills itself.
+
+- **Activation.** An enabled skill is `Global` (on unless a profile opts out), `ByRole { roles }`
+  (on for a matching role, compared without case, unless the profile opts out) or `Assigned`
+  (on when listed in `AgentProfile::skill_ids`). Profiles opt out with `excluded_skill_ids`. A
+  conversation can include or exclude skills with `Thread::skill_overrides`. Disabling a skill
+  turns it off everywhere.
+- **Injection.** `ThreadSupervisor` adds the resolved skills to the session preamble, and a
+  run snapshots them in `Run.skills` when it is prepared (`prepare_with_skills`), so a run
+  stays reproducible. The supervisor keeps a SHA-256 fingerprint of the resolved skills on the
+  live session and reopens the session, with bounded history, when they change. The block is
+  bounded, redacted and delimited, and never grants a permission
+  ([security rules](security.md#interactive-sessions)).
+- **Token estimates.** A deterministic local estimator shows `~N tok` per skill, agent and
+  conversation, and the Skills view compares the total with a soft budget. These are
+  estimates, separate from the billed usage reported in `ThreadUsage` and `RunTotals`.
+- **Files.** `SKILL.md` import and export, and optional starter templates.
+
 ## Agent execution
 
 Dynamic nodes and spawn policies run on the same engine (`src/run/dynamic.rs`): a fan-out
 records the items of a plan on its own state, a decision records its choice, and the agent
 nodes after them start more or fewer instances, or none, while the run's node set stays fixed.
 Plan items and decisions are untrusted text, bounded and delimited in prompts. Agent execution
-works as described above: the project-enabled native clients through adapters, with tools and
+works as described above: the enabled native clients through adapters, with tools and
 environment constrained by the runtime. Planner, Explorer and Reviewer profiles are read-only by default. Every agent
 instance gets its own Git worktree from a recorded base commit, and integration merges the
 workers into a run branch, failing on a conflict and recording drift, before a run ends on a
@@ -212,11 +305,13 @@ Each open project runs a `ThreadSupervisor` (`src/run/thread.rs`) alongside its 
 at most one active `Local` turn per project, evaluates profile/policy/mode gates (`ReadOnly`,
 `Ask`, `Auto`) before any approval prompt is shown, binds one-time approvals to the live
 `(session_epoch, turn, request_id)`, tracks per-thread budget and active runtime with
-`ExtendBudget`, closes idle sessions after 10 minutes, and reconciles active turns and pending
-approvals on shutdown before releasing `.saio/lock`.
+`ExtendBudget`, closes idle sessions, and reconciles active turns and pending approvals on
+shutdown before releasing `.saio/lock`. The [interactive sessions](security.md#interactive-sessions)
+rules own the session lifecycle (one turn at a time, Stop, idle shutdown, reopening with
+history), the permission modes and the thread budget.
 
-`Thread` and ordered `ThreadItem` documents live in the existing SQLite `docs(kind, id, data)`
-table (`thread` and `thread_item`), keeping full schema compatibility. Each `Thread` also holds a
+`Thread` and ordered `ThreadItem` documents live in the SQLite `docs(kind, id, data)` table
+(`thread` and `thread_item`). Each `Thread` also holds a
 bounded FIFO list of persisted `queued_messages` (up to `MAX_QUEUED_MESSAGES = 10`), sanitized and
 redacted before storage. When a turn finishes cleanly as `Idle` with no active Git job,
 `ThreadSupervisor` atomically pops the front queued message inside the same SQLite transaction that
@@ -226,8 +321,8 @@ queued item intact at the front. Stop, turn failures, budget exhaustion, session
 while archiving clears any remaining queue. When a project opens
 under its exclusive lock, `Store::interrupt_threads` marks active turns `interrupted`, closes
 open streaming items and withdraws pending approvals. `RealBackend::open_session` starts the
-Claude Code or Codex adapter for client builds verified per
-[ADR-0015](adr/0015-interactive-sessions.md#verified-client-protocols). Both adapters speak one
+Claude Code or Codex adapter only for the [verified client builds](security.md#verified-clients).
+Both adapters speak one
 JSON value per line over `session_wire.rs`, and they turn the client's permission requests into
 `ApprovalRequested` events for the supervisor's gate. Claude Code starts with identical tool and
 settings files for `Ask` and `Auto`, so `ClaudeSession` reuses its live process across `Ask` ↔
@@ -239,20 +334,20 @@ instructions, active permission mode and effective capabilities (including any a
 commands allowed by the effect gate in `Ask`/`Auto`). It warns against disabled
 writing and shell execution and explains that chat cannot override permissions. Live session
 reuse sends only the clean operator message, including across Claude Code `Ask` ↔ `Auto` switches.
-Whenever a new session process opens on an existing thread (after an idle timeout, restart,
-profile/policy/model change, or mode restart), the supervisor carries a bounded, redacted,
-nonce-delimited excerpt of recent prior messages into the turn prompt while persisting only the
-operator's clean message in SQLite, without the preamble or history wrapper. Supervisor and UI
+Whenever a new session process opens on an existing thread, the supervisor carries a bounded,
+redacted, delimited excerpt of recent messages into the turn prompt and stores only the
+operator's clean message. Supervisor and UI
 tests use scripted sessions in `src/run/fake.rs`. The adapters are tested with inline protocol
-lines, and through `RealBackend` with the fake client process in `src/run/backend_tests.rs`.
+lines, and through `RealBackend` with the fake client process in `src/run/backend/tests.rs`.
 
 A `Worktree` thread gets its Git worktree from the supervisor, through the same `Vcs` as the
 workflow runner: `worktree` on the first message, then `resume_worktree` with the saved checkpoint
 on every later one (which verifies the tree and rebuilds it from its branch if the folder is
 gone), and never `worktree` again, because that replaces a tree holding the agent's work. The
 branch, base commit, `base_branch` (the project's checked-out branch when the tree is first made)
-and checkpoint are saved on the `Thread` before a session can use them. `base_branch` defaults
-to `None` for older threads and is absent for a detached HEAD; it is validated with
+and checkpoint are saved on the `Thread` before a session can use them. `base_branch` is
+`None` for a detached HEAD and for a thread stored without the field, and Merge then refuses
+(`base_branch_unknown`) rather than guessing a target. `base_branch` is validated with
 `is_safe_branch` before use. The session and the effect gate use the worktree as their working
 directory, and a failed start removes the tree and its branch again. Backends that cannot open
 sessions (`sessions_supported`)
@@ -260,10 +355,8 @@ are asked first, so nothing is made on disk for them. Archiving commits the tree
 removes the folder and keeps the branch; restoring an archived thread (`ThreadCommand::Unarchive`
 → `Store::unarchive_thread`) clears `archived` and returns the status to `Idle` (or
 `BudgetExceeded`), and the next message rebuilds the worktree safely through `resume_worktree`
-using the preserved branch and checkpoint. Local search across threads, message contents, tasks
-and recent runs lives in `Store::search_project` (bounded, lenient over corrupt JSON, with
-redacted plain-text snippets) and is cached by `(query, revision)` in the sidebar, Command
-Palette and Inbox so rendering never queries SQLite per frame ([ADR-0020](adr/0020-sidebar-recents-and-local-search.md)). The supervisor runs Git on its own thread, so a slow
+using the preserved branch and checkpoint. [Local search](#shell-and-navigation) covers threads
+and their messages. The supervisor runs Git on its own thread, so a slow
 checkout delays the project's other threads. The Inspector reads changes through `Vcs` against
 the recorded base commit, or `HEAD` for a read-only Local view. An idle, unarchived Worktree
 thread can commit, discard with confirmation, or merge into its recorded base branch in the
@@ -278,39 +371,17 @@ approvals and agent questions synced across both views.
 
 ### Guided conversations and run results
 
-A conversation can follow a workflow whose nodes are only Agent and HumanApproval nodes in one
-linear chain, with an Agent as the first node and no rework edge (`guide::guided_stages` and
-`guide::check_guided_input` for live editor eligibility diagnostics). The
-conversation stores the guide as `Thread.guide`: a snapshot of the stages, the current index and
-a `GuideStatus` (Running, Waiting, Paused, Done or Cancelled), with a `ThreadItemKind::GuideStage`
-card in the transcript for the current stage. The `ThreadSupervisor` worker runs it, not the
-runner engine. The same chat session runs each stage as a turn, so the supervisor sends a stage
-as an ordinary operator turn under the conversation's own profile, permission mode, budget and
-location (Worktree or Local). The stage text is the node's editable `brief` (configured per Agent
-or HumanApproval step in the Workflows editor), or the node profile's role and instructions when
-the brief is empty, and only as text, after the operator's optional message
-and under a "Stage i/n: Title" header. Only the operator's message is stored. Guided mode makes
-no Task, Run, worktree or branch per stage. Stage and gate state is shown inline as stage cards
-(including any optional gate brief) and summarized in the conversation Inspector.
-After a clean turn the supervisor sends the next stage, a gate waits for Approve (a failed send
-leaves it waiting), and Stop, a failure, a budget limit or reopening the project pauses a running
-guide until the operator continues or cancels. Cancel is refused while a turn is active. When
-queued messages exist after a stage, the guide advances and pauses so the queue runs, or ends as
-Done if that was the last stage. A new guide can start once the last one is Done or Cancelled.
-`flow_not_guided`, `guide_active` and `guide_state` are the refusals
-([ADR-0018](adr/0018-chat-first-guided-workflows.md)).
+A conversation can follow a linear workflow of Agent and HumanApproval stages. The
+`ThreadSupervisor` runs the guide (`Thread.guide`, with the eligibility rules and stage
+prompts in `src/run/guide.rs`: `guide::guided_stages`, and `guide::check_guided_input` for the
+editor's live eligibility diagnostics), not the runner engine, and each stage is a turn of the
+same chat session. [Guided conversations](agents/runner.md#guided-conversations) specify the
+behavior.
 
-The seeded "Guided: plan, approve, build, review" workflow (`src/defaults.rs`) has the nodes
-`plan`, `approve_plan`, `build` and `review`, in that order.
-
-When a conversation hosts a multi-agent run (a `RunCard`), the next turn's prompt gets a bounded,
-redacted block of results read from the run in the `Store` (`src/run/run_context.rs`, called by
-`build_run_context` in `src/run/thread.rs`), built like the session context: finished runs that
-ended since the last turn began, or every finished run when the native session is newly opened,
-newest first, up to 3 runs, 3,000 characters per run and 6,000 in all (the body, not the
-preface). Each run still going adds one status line. The block is delimited by a code made for
-that turn, goes ahead of the rest of the prompt and is never stored in the conversation. The run
-engine does not change.
+When a conversation hosts a multi-agent run (a `RunCard`), the next turn's prompt gets a
+bounded, redacted block of that run's results, built by `src/run/run_context.rs` (called by
+`build_run_context` in `src/run/thread.rs`) from the run in the `Store`. The run engine is not
+involved. [Run results in chat](security.md#run-results-in-chat) owns the contents and limits.
 
 Operators can also attach up to 8 workspace text files per turn (`@file` inline autocomplete or
 the **Attach** button in the composer). `ThreadSupervisor` lists candidate files off the UI thread

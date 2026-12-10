@@ -1,0 +1,292 @@
+use super::*;
+
+// ---- What each client can enforce -----------------------------------------------------
+
+#[test]
+fn the_providers_of_the_catalog_are_the_clients() {
+    for id in ["claude-code", "codex"] {
+        let client = Client::for_provider(id).unwrap();
+        assert_eq!(crate::providers::command(id), Some(client.program()));
+    }
+    assert_eq!(Client::for_provider("anthropic"), None);
+    assert_eq!(Client::for_provider("openai"), None);
+}
+
+#[test]
+fn claude_code_reads_with_deny_rules_for_the_policys_paths() {
+    let c = controls(Client::ClaudeCode, &profile(|_| {}), &ToolPolicy::default()).unwrap();
+    assert_eq!(
+        (c.read, c.write, c.shell, c.web),
+        (true, false, false, false)
+    );
+    assert!(c.allow.is_empty());
+    // `/etc/**` in the policy is absolute, which the client writes with two slashes.
+    for rule in ["Read(//etc/**)", "Read(~/.ssh/**)", "Read(**/.env)"] {
+        assert!(c.deny.contains(&rule.to_owned()), "{rule}: {:?}", c.deny);
+    }
+    // Nothing can edit, so there are no edit rules and no shell rules.
+    assert!(
+        !c.deny
+            .iter()
+            .any(|r| r.starts_with("Edit(") || r.starts_with("Bash("))
+    );
+}
+
+#[test]
+fn claude_code_writes_without_a_shell_and_the_edit_rules_follow() {
+    let writer = profile(|i| i.permissions.filesystem.write = true);
+    let c = controls(Client::ClaudeCode, &writer, &ToolPolicy::default()).unwrap();
+    assert!(c.write && !c.shell);
+    assert!(c.deny.contains(&"Edit(//etc/**)".to_owned()));
+    // Edit and write tools cannot delete a file, so `delete` off holds without a shell.
+    assert!(!writer.permissions.filesystem.delete);
+}
+
+#[test]
+fn claude_code_gets_a_shell_only_when_the_profile_may_do_everything_it_can() {
+    let c = controls(Client::ClaudeCode, &shell_profile(), &open()).unwrap();
+    assert_eq!((c.read, c.write, c.shell, c.web), (true, true, true, true));
+    assert_eq!(c.allow, ["Bash", "WebFetch", "WebSearch"]);
+    assert!(c.deny.is_empty() || c.deny.iter().all(|r| r.starts_with("Bash(")));
+
+    // The policy's denied commands become shell rules, the command alone and with arguments.
+    let denying = policy(|p| {
+        *p = open();
+        p.denied_commands = vec!["rm -rf /".into(), "sudo *".into()];
+    });
+    let c = controls(Client::ClaudeCode, &shell_profile(), &denying).unwrap();
+    for rule in [
+        "Bash(rm -rf /)",
+        "Bash(rm -rf / *)",
+        "Bash(sudo *)",
+        "Bash(sudo)",
+        "Bash(git push)",
+        "Bash(git push *)",
+    ] {
+        assert!(c.deny.contains(&rule.to_owned()), "{rule}: {:?}", c.deny);
+    }
+}
+
+#[test]
+fn claude_code_refuses_what_its_shell_would_break() {
+    let claude = Client::ClaudeCode;
+    let shell = |edit: &dyn Fn(&mut AgentInput)| {
+        profile(|i| {
+            let p = &mut i.permissions;
+            p.shell_execute = true;
+            p.filesystem.write = true;
+            p.filesystem.delete = true;
+            p.network = NetworkMode::Unrestricted;
+            edit(i);
+        })
+    };
+    let cases: Vec<(AgentProfile, ToolPolicy, Refusal)> = vec![
+        (
+            shell(&|i| i.permissions.filesystem.write = false),
+            open(),
+            "shell_writes",
+        ),
+        (
+            shell(&|i| i.permissions.filesystem.delete = false),
+            open(),
+            "shell_writes",
+        ),
+        (
+            shell(&|i| i.permissions.filesystem.read = false),
+            open(),
+            "shell_reads",
+        ),
+        (
+            shell(&|i| i.permissions.network = NetworkMode::Disabled),
+            open(),
+            "shell_network",
+        ),
+        (
+            shell(&|_| {}),
+            policy(|p| *p = open()).tap(|p| p.network_mode = NetworkMode::Disabled),
+            "shell_network",
+        ),
+        (
+            shell(&|_| {}),
+            policy(|p| *p = open()).tap(|p| p.denied_paths = vec!["~/.ssh/**".into()]),
+            "shell_paths",
+        ),
+        (
+            shell(&|_| {}),
+            policy(|p| *p = open()).tap(|p| p.denied_commands = vec!["x(y)".into()]),
+            "denied_command",
+        ),
+        (
+            profile(|i| {
+                i.permissions.filesystem.read = false;
+            }),
+            ToolPolicy::default(),
+            "no_tools",
+        ),
+    ];
+    for (profile, policy, why) in cases {
+        assert_eq!(refused(claude, &profile, &policy), why);
+    }
+}
+
+/// Lets a test change a value in a chain.
+pub(super) trait Tap: Sized {
+    fn tap(mut self, edit: impl FnOnce(&mut Self)) -> Self {
+        edit(&mut self);
+        self
+    }
+}
+
+impl Tap for ToolPolicy {}
+
+#[test]
+fn what_no_client_can_express_is_refused_for_both() {
+    let table: Vec<(AgentProfile, ToolPolicy, Refusal)> = vec![
+        (
+            profile(|i| i.permissions.secrets = SecretsMode::Selected),
+            open(),
+            "secrets",
+        ),
+        (
+            profile(|i| i.permissions.secrets = SecretsMode::RuntimeInjected),
+            open(),
+            "secrets",
+        ),
+        (
+            profile(|i| i.permissions.git.push = true),
+            open(),
+            "git_push",
+        ),
+        (
+            profile(|i| i.permissions.filesystem.allowed_paths = vec!["src/**".into()]),
+            open(),
+            "allowed_paths",
+        ),
+        (
+            profile(|i| i.permissions.filesystem.allowed_paths = vec!["**".into(), "docs".into()]),
+            open(),
+            "allowed_paths",
+        ),
+        (
+            profile(|i| i.permissions.network = NetworkMode::Allowlist),
+            open(),
+            "network_hosts",
+        ),
+        (
+            profile(|i| i.permissions.network = NetworkMode::Restricted),
+            open(),
+            "network_hosts",
+        ),
+        (
+            profile(|i| i.permissions.network = NetworkMode::Unrestricted),
+            open().tap(|p| p.network_mode = NetworkMode::Allowlist),
+            "network_hosts",
+        ),
+    ];
+    for client in [Client::ClaudeCode, Client::Codex] {
+        for (profile, policy, why) in &table {
+            assert_eq!(refused(client, profile, policy), *why, "{client:?}");
+        }
+    }
+    // The whole worktree, spelled the usual ways, is the one path list that works.
+    for paths in [vec!["**"], vec!["./**", " **/* "], vec![""], vec![]] {
+        let paths: Vec<String> = paths.into_iter().map(String::from).collect();
+        let p = profile(|i| i.permissions.filesystem.allowed_paths = paths);
+        assert!(controls(Client::ClaudeCode, &p, &open()).is_ok());
+    }
+    // A network that is off in either place is off.
+    let net = profile(|i| i.permissions.network = NetworkMode::Disabled);
+    let c = controls(Client::ClaudeCode, &net, &open()).unwrap();
+    assert!(!c.web);
+}
+
+#[test]
+fn codex_reads_everything_and_the_sandbox_is_all_it_has() {
+    let codex = Client::Codex;
+    // Its sandbox does not hide files, and it has no path or command rules.
+    assert_eq!(
+        refused(codex, &profile(|_| {}), &ToolPolicy::default()),
+        "denied_paths"
+    );
+    let paths_only = policy(|p| p.denied_commands.clear());
+    assert_eq!(
+        refused(codex, &profile(|_| {}), &paths_only),
+        "denied_paths"
+    );
+    assert!(controls(codex, &profile(|_| {}), &open()).is_ok());
+    // Denied commands matter only to a profile that has the shell.
+    let commands = open().tap(|p| p.denied_commands = vec!["sudo *".into()]);
+    assert!(controls(codex, &profile(|_| {}), &commands).is_ok());
+    let shell = profile(|i| i.permissions.shell_execute = true);
+    assert_eq!(refused(codex, &shell, &commands), "denied_commands");
+    assert!(controls(codex, &shell, &open()).is_ok());
+    // It cannot be kept from reading, or from deleting while it may write.
+    let blind = profile(|i| i.permissions.filesystem.read = false);
+    assert_eq!(refused(codex, &blind, &open()), "no_read");
+    let no_delete = profile(|i| i.permissions.filesystem.write = true);
+    assert_eq!(refused(codex, &no_delete, &open()), "delete_denied");
+    let both = profile(|i| {
+        i.permissions.filesystem.write = true;
+        i.permissions.filesystem.delete = true;
+    });
+    assert!(controls(codex, &both, &open()).is_ok());
+    // Delete without write changes nothing: the sandbox is read-only then.
+    let only_delete = profile(|i| i.permissions.filesystem.delete = true);
+    assert!(controls(codex, &only_delete, &open()).is_ok());
+}
+
+#[test]
+fn a_profile_that_cannot_run_is_refused_with_the_code_that_says_why() {
+    let claude = Client::ClaudeCode;
+    let policy = ToolPolicy::default();
+    assert_eq!(runnable(claude, &profile(|_| {}), &policy), Ok(()));
+    let secret = profile(|i| i.permissions.secrets = SecretsMode::Selected);
+    assert_eq!(
+        runnable(claude, &secret, &policy),
+        Err("permission_not_enforceable")
+    );
+    let model = profile(|i| i.model_policy.model = "opus&calc".into());
+    assert_eq!(runnable(claude, &model, &policy), Err("node_not_runnable"));
+}
+
+#[test]
+fn a_reviewer_has_to_answer_with_a_review_report() {
+    let mut reviewer = profile(|_| {});
+    reviewer.role = "reviewer".into();
+    assert!(needs_review_report(&reviewer));
+    reviewer.output_schema = "ReviewReport.v1".into();
+    assert!(!needs_review_report(&reviewer));
+    reviewer.role = "review_synthesizer".into();
+    reviewer.output_schema = "WorkerReport.v1".into();
+    assert!(needs_review_report(&reviewer));
+    assert!(!needs_review_report(&profile(|_| {})));
+}
+
+#[test]
+fn model_names_are_plain() {
+    for good in [
+        "sonnet",
+        "opus",
+        "claude-sonnet-5-5",
+        "gpt-5.1-codex",
+        "o3:high",
+        "default",
+    ] {
+        assert!(safe_model(good), "{good}");
+    }
+    for bad in [
+        "",
+        "a b",
+        "a&b",
+        "a\"b",
+        "%X%",
+        "a^b",
+        "a\nb",
+        "a/b",
+        "a;b",
+        "é",
+        &"m".repeat(65),
+    ] {
+        assert!(!safe_model(bad), "{bad:?}");
+    }
+}

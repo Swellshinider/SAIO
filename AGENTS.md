@@ -2,7 +2,7 @@
 
 Read the [README](README.md), [specification](docs/agents/specification.md) and
 the relevant [architecture](docs/architecture.md), [security](docs/security.md),
-[development](docs/development.md) and [decision records](docs/adr/README.md)
+[development](docs/development.md) and [documentation](docs/documentation.md) guides
 before changing files.
 
 ## Working rules
@@ -13,6 +13,13 @@ before changing files.
   source, logs and examples. Explain any required production dependency.
 - Update the relevant documentation in the same change. Cover new behavior
   with focused tests and report which checks ran.
+- Documentation describes the current state only, in the present tense, following
+  [docs/documentation.md](docs/documentation.md): no change narrative, no decision
+  history, and no warnings about things that do not exist. A lasting decision goes into
+  the doc that owns its area; the reasoning for a change goes in its pull request.
+- Keep Rust source files at about 1000 lines and never over 1500, splitting a large
+  file into a parent and cohesive children as described in
+  [Source files](docs/development.md#source-files).
 - Use one subagent for Brazilian Portuguese and Spanish localization together.
   Mirror README changes in both translations and keep the language links after
   the introduction in all three.
@@ -24,7 +31,7 @@ before changing files.
 ## Project context
 
 SAIO is a local workflow tool for a solo developer. One process can open several
-projects, each with an exclusive lock. The current deliverable is a native Rust desktop app drawn with GPUI and GPUI Component (`gpui-kit`, zero WebView), with
+projects, each with an exclusive lock. SAIO is a native Rust desktop app drawn with GPUI and GPUI Component (`gpui-kit`, zero WebView), with
 real local storage in `<project>/.saio/`. Workflows run on the native Claude Code and Codex
 clients through `src/run/` and the Runs screen. Keep provider calls and network listeners out
 of the app itself, start agent processes only through the runner's `Backend`, and never call

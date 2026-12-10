@@ -1,4 +1,4 @@
-//! Codex app-server interactive session adapter (ADR-0015): one `codex app-server` process per
+//! Codex app-server interactive session adapter: one `codex app-server` process per
 //! thread, spoken to in JSON-RPC over its standard streams. The thread runs with the approval
 //! policy `untrusted`, so every command and file change comes back as an approval request and
 //! the supervisor's gate decides each one, in every permission mode.

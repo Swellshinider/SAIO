@@ -1,0 +1,412 @@
+//! Turn and tool-call limits, and extending them.
+
+use super::*;
+
+/// A client stopped for going over its limits, having used this much.
+fn over_limit(turns: u32, tool_calls: u32) -> Step {
+    Step::Over(AgentUsage {
+        turns,
+        tool_calls,
+        seconds: 0,
+    })
+}
+
+/// A profile with 5 turns and 4 tool calls.
+fn limited(store: &Store) -> String {
+    let mut input = agent_input("Limited", "worker");
+    input.limits.max_turns = 5;
+    input.limits.max_tool_calls = 4;
+    input.limits.max_instances = 4;
+    store.create_agent(input).unwrap().id
+}
+
+fn extend(run: &str, node: &str, by: u32) -> Command {
+    Command::ExtendLimit {
+        run: run.into(),
+        node: node.into(),
+        by,
+    }
+}
+
+fn turns_and_tool_calls(rig: &Rig) -> Vec<(u32, u32)> {
+    let limits = rig.fake.limits.lock().unwrap();
+    limits.iter().map(|l| (l.1, l.2)).collect()
+}
+
+#[test]
+fn a_limit_stop_blocks_the_step_at_once_and_keeps_its_work() {
+    let mut rig = Rig::new();
+    let p = limited(rig.store());
+    rig.fake.script("a", vec![over_limit(6, 2), ok()]);
+    let id = rig.start(vec![retrying(agent("a", &p, &[]), 1)], vec![]);
+
+    let a = rig.node(&id, "a");
+    assert_eq!(a.status, NodeStatus::Blocked);
+    assert_eq!(a.failure.as_deref(), Some("limit_exceeded"));
+    assert_eq!(rig.fake.launched(), vec!["a"], "no automatic retry");
+    assert!(a.agent_instances[0].stopped_at_limit);
+    assert!(a.agent_instances[0].checkpoint.is_some());
+}
+
+#[test]
+fn a_writer_stopped_at_its_limit_has_its_work_committed() {
+    let mut rig = Rig::new();
+    let mut input = agent_input("Writer", "worker");
+    input.permissions.filesystem.write = true;
+    let p = rig.store().create_agent(input).unwrap().id;
+    rig.fake.script("a", vec![over_limit(10_000, 0)]);
+    rig.start(vec![agent("a", &p, &[])], vec![]);
+    assert_eq!(rig.fake.vcs.commits.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn extending_the_limit_continues_only_the_stopped_instance_on_its_work() {
+    let mut rig = Rig::new();
+    let p = limited(rig.store());
+    let mut wide = agent("wide", &p, &[]);
+    wide.spawn = Spawn {
+        policy: SpawnPolicy::Fixed,
+        min_instances: 2,
+        max_instances: 2,
+        concurrency_cap: 1,
+    };
+    rig.fake.script("wide", vec![ok(), over_limit(6, 2), ok()]);
+    let id = rig.start(vec![wide], vec![]);
+    assert_eq!(rig.node(&id, "wide").status, NodeStatus::Blocked);
+
+    rig.send(extend(&id, "wide", 50));
+
+    assert_eq!(rig.run(&id).status, RunStatus::Succeeded);
+    // The one turn it went over by is forgiven, so exactly 50 more turns are left,
+    // and the tool calls it had left grow by 50.
+    assert_eq!(turns_and_tool_calls(&rig), [(5, 4), (5, 4), (50, 52)]);
+    let trees = rig.fake.vcs.trees.lock().unwrap().clone();
+    assert_eq!(trees.len(), 3);
+    assert_eq!(trees[2].name, "wide-1");
+    assert_eq!(trees[2].start, trees[2].branch);
+    let prompts = prompts_of(&rig, "wide");
+    assert!(!prompts[1].contains(agent::LIMIT_NOTE));
+    assert!(prompts[2].contains("# Task") && prompts[2].contains(agent::LIMIT_NOTE));
+    let instance = &rig.node(&id, "wide").agent_instances[1];
+    assert!(!instance.stopped_at_limit && instance.checkpoint.is_none());
+    let events = rig.store().events(&id).unwrap();
+    let extended = events.iter().find(|e| e.kind == EventKind::LimitExtended);
+    assert_eq!(extended.unwrap().detail.as_deref(), Some("50"));
+}
+
+#[test]
+fn only_a_step_stopped_by_its_limit_can_be_extended() {
+    let mut rig = Rig::new();
+    let p = limited(rig.store());
+    rig.fake.script("a", vec![Step::Fail("client_failed")]);
+    rig.fake.script("b", vec![over_limit(6, 2)]);
+    let id = rig.start(vec![agent("a", &p, &[]), agent("b", &p, &[])], vec![]);
+
+    rig.send(extend(&id, "a", 50));
+    assert_eq!(rig.failure(), Some("invalid_state"));
+    for by in [0, MAX_LIMIT_EXTENSION + 1] {
+        rig.send(extend(&id, "b", by));
+        assert_eq!(rig.failure(), Some("invalid_state"), "{by}");
+    }
+
+    // A step stopped before work was kept has nothing to continue.
+    let mut run = rig.run(&id);
+    let i = run.node_index("b").unwrap();
+    run.nodes[i].agent_instances[0].stopped_at_limit = false;
+    rig.store().save_run(&run).unwrap();
+    rig.send(extend(&id, "b", 50));
+    assert_eq!(rig.failure(), Some("invalid_state"));
+    assert_eq!(rig.node(&id, "b").status, NodeStatus::Blocked);
+}
+
+#[test]
+fn another_failure_in_the_same_step_wins_over_a_limit_stop() {
+    let mut rig = Rig::new();
+    let p = limited(rig.store());
+    let mut wide = agent("wide", &p, &[]);
+    wide.spawn = Spawn {
+        policy: SpawnPolicy::Fixed,
+        min_instances: 2,
+        max_instances: 2,
+        concurrency_cap: 1,
+    };
+    rig.fake
+        .script("wide", vec![over_limit(6, 2), Step::Fail("client_failed")]);
+    let id = rig.start(vec![wide], vec![]);
+    let node = rig.node(&id, "wide");
+    assert_eq!(node.failure.as_deref(), Some("client_failed"));
+    rig.send(extend(&id, "wide", 50));
+    assert_eq!(rig.failure(), Some("invalid_state"));
+}
+
+#[test]
+fn an_interrupted_extension_keeps_the_work_and_the_extension() {
+    let mut rig = Rig::new();
+    let p = limited(rig.store());
+    rig.fake
+        .script("a", vec![over_limit(6, 2), Step::Hang, ok()]);
+    let id = rig.start(vec![agent("a", &p, &[])], vec![]);
+    rig.engine.handle(Msg::Command(extend(&id, "a", 50)));
+    rig.until(|rig| rig.fake.started() == 2);
+
+    rig.engine.shutdown_waiting(Some(&rig.inbox));
+    assert!(rig.node(&id, "a").agent_instances[0].checkpoint.is_some());
+    rig.send(Command::Resume(id.clone()));
+
+    assert_eq!(rig.run(&id).status, RunStatus::Succeeded);
+    let trees = rig.fake.vcs.trees.lock().unwrap().clone();
+    assert_eq!(trees[2].start, trees[2].branch);
+    assert_eq!(turns_and_tool_calls(&rig)[2], (55, 54));
+    assert!(prompts_of(&rig, "a")[2].contains(agent::LIMIT_NOTE));
+}
+
+#[test]
+fn every_instance_of_a_node_is_offered_a_question() {
+    let mut rig = Rig::new();
+    let mut input = agent_input("Asker", "worker");
+    input.permissions.can_ask = true;
+    input.limits.max_instances = 4;
+    let p = rig.store().create_agent(input).unwrap().id;
+    let mut wide = agent("wide", &p, &[]);
+    wide.spawn = Spawn {
+        policy: SpawnPolicy::Fixed,
+        min_instances: 2,
+        max_instances: 2,
+        concurrency_cap: 2,
+    };
+    let id = rig.start(vec![wide], vec![]);
+    assert_eq!(rig.run(&id).status, RunStatus::Succeeded);
+    assert_eq!(started(&rig, "wide"), vec![(true, None), (true, None)]);
+    assert!(prompts_of(&rig, "wide")[0].contains("`question`"));
+}
+
+#[test]
+fn parallel_questions_resume_only_the_addressed_instance_after_reopening() {
+    let mut rig = Rig::new();
+    let mut input = agent_input("Asker", "worker");
+    input.permissions.can_ask = true;
+    input.limits.max_instances = 2;
+    let p = rig.store().create_agent(input).unwrap().id;
+    let mut wide = agent("wide", &p, &[]);
+    wide.spawn = Spawn {
+        policy: SpawnPolicy::Fixed,
+        min_instances: 2,
+        max_instances: 2,
+        concurrency_cap: 1,
+    };
+    rig.fake
+        .script("wide", vec![asks("First?"), asks("Second?"), ok(), ok()]);
+    let id = rig.start(vec![wide], vec![]);
+    assert_eq!(
+        rig.node(&id, "wide")
+            .agent_instances
+            .iter()
+            .filter(|a| a.question.is_some())
+            .count(),
+        2
+    );
+    let Command::Answer { target, .. } = answer_instance(&rig, &id, "wide", 1, "Second reply")
+    else {
+        unreachable!()
+    };
+    rig.send(Command::Decline {
+        run: id.clone(),
+        node: "wide".into(),
+        target,
+    });
+    assert!(rig.kinds(&id).contains(&EventKind::QuestionDeclined));
+    assert!(prompts_of(&rig, "wide")[2].contains("state your assumptions"));
+    rig.store().interrupt_runs().unwrap();
+    rig.send(Command::Resume(id.clone()));
+    let state = rig.node(&id, "wide");
+    assert_eq!(state.agent_instances[1].status, InstanceStatus::Finished);
+    assert_eq!(state.agent_instances[0].question.as_deref(), Some("First?"));
+    rig.send(Command::Decline {
+        run: id.clone(),
+        node: "wide".into(),
+        target,
+    });
+    assert_eq!(rig.failure(), Some("invalid_state"));
+    rig.send(answer(&rig, &id, "wide", "First reply"));
+    assert_eq!(rig.run(&id).status, RunStatus::Succeeded);
+    assert_eq!(started(&rig, "wide").len(), 4);
+}
+
+#[test]
+fn documents_stored_before_questions_still_load() {
+    let mut permissions = serde_json::to_value(AgentPermissions::read_only()).unwrap();
+    assert!(
+        permissions
+            .as_object_mut()
+            .unwrap()
+            .remove("can_ask")
+            .is_some()
+    );
+    let permissions: AgentPermissions = serde_json::from_value(permissions).unwrap();
+    assert!(!permissions.can_ask);
+
+    let mut rig = Rig::new();
+    let p = worker(rig.store());
+    let id = rig.prepare(vec![agent("a", &p, &[])], vec![], FlowSettings::default());
+    let mut value = serde_json::to_value(rig.run(&id)).unwrap();
+    let node = value["nodes"][0].as_object_mut().unwrap();
+    for field in ["session", "question", "answer", "asked"] {
+        assert!(node.remove(field).is_some(), "{field}");
+    }
+    let run: Run = serde_json::from_value(value).unwrap();
+    let node = &run.nodes[0];
+    assert_eq!(
+        (&node.question, &node.session, node.asked),
+        (&None, &None, 0)
+    );
+}
+
+#[test]
+fn prepare_with_atomically_links_or_creates_thread_and_rolls_back_on_failure() {
+    let rig = Rig::new();
+    let store = rig.store();
+    let profile = worker(store);
+    let flow = store
+        .create_flow(FlowInput {
+            name: "Single".into(),
+            description: String::new(),
+            nodes: vec![agent("a", &profile, &[])],
+            rework_edges: vec![],
+            settings: FlowSettings::default(),
+        })
+        .unwrap();
+
+    // 1. Atomic failure (git_missing) creates no stray task, run, or thread.
+    *rig.fake.vcs.repo.lock().unwrap() = Err("git_missing");
+    let err = prepare_with(
+        store,
+        rig.fake.vcs(),
+        &fake::ready_providers(),
+        RunTaskSource::Create(TaskInput {
+            title: "Must not leak".into(),
+            description: "Should roll back".into(),
+            acceptance_criteria: vec![],
+            priority: Priority::Medium,
+            labels: vec![],
+        }),
+        &flow.id,
+        Some(RunThreadTarget::New {
+            profile_id: profile.clone(),
+            title: None,
+            location: ExecutionLocation::Worktree,
+        }),
+    )
+    .unwrap_err();
+    assert_eq!(err, Error::Validation("git_missing"));
+    assert!(store.tasks().unwrap().is_empty());
+    assert!(store.runs().unwrap().is_empty());
+    assert!(store.recent_threads(10, true).unwrap().threads.is_empty());
+    *rig.fake.vcs.repo.lock().unwrap() = Ok(Repo {
+        head: BASE.into(),
+        dirty: false,
+    });
+
+    // 2. Atomic New thread creation + task creation + RunCard attachment.
+    let (run, created_tid) = prepare_with(
+        store,
+        rig.fake.vcs(),
+        &fake::ready_providers(),
+        RunTaskSource::Create(TaskInput {
+            title: "Inline task".into(),
+            description: "Created atomically".into(),
+            acceptance_criteria: vec![],
+            priority: Priority::High,
+            labels: vec![],
+        }),
+        &flow.id,
+        Some(RunThreadTarget::New {
+            profile_id: profile.clone(),
+            title: None,
+            location: ExecutionLocation::Worktree,
+        }),
+    )
+    .unwrap();
+    let tid = created_tid.expect("new thread created");
+    let thread = store.thread(&tid).unwrap();
+    assert_eq!(thread.task_id.as_deref(), Some(run.task.id.as_str()));
+    assert_eq!(thread.title, "Inline task");
+    let (items, _) = store.thread_items_lenient(&tid).unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(
+        items[0].kind,
+        ThreadItemKind::RunCard {
+            run_id: run.id.clone()
+        }
+    );
+
+    // Cancel the queued run so another run can be prepared.
+    let mut done_run = store.run(&run.id).unwrap();
+    done_run.status = RunStatus::Cancelled;
+    store.save_run(&done_run).unwrap();
+
+    // 3. Existing thread: rejects active or archived threads without creating stray tasks.
+    let mut unlinked = store
+        .create_thread(ThreadCreate {
+            profile_id: profile.clone(),
+            title: Some("Existing chat".into()),
+            model_override: None,
+            permission_mode: None,
+            location: ExecutionLocation::Worktree,
+            task_id: None,
+            skill_overrides: Default::default(),
+        })
+        .unwrap();
+    unlinked.status = ThreadStatus::Running;
+    store.save_thread(&unlinked).unwrap();
+    let tasks_before = store.tasks().unwrap().len();
+    assert_eq!(
+        prepare_with(
+            store,
+            rig.fake.vcs(),
+            &fake::ready_providers(),
+            RunTaskSource::Create(TaskInput {
+                title: "Blocked while active".into(),
+                description: String::new(),
+                acceptance_criteria: vec![],
+                priority: Priority::Medium,
+                labels: vec![],
+            }),
+            &flow.id,
+            Some(RunThreadTarget::Existing {
+                thread_id: unlinked.id.clone(),
+            }),
+        )
+        .unwrap_err(),
+        Error::Validation("thread_active")
+    );
+    assert_eq!(store.tasks().unwrap().len(), tasks_before);
+
+    // Return thread to Idle and attach a run: links task_id and appends RunCard.
+    unlinked.status = ThreadStatus::Idle;
+    store.save_thread(&unlinked).unwrap();
+    let (run2, attached_tid) = prepare_with(
+        store,
+        rig.fake.vcs(),
+        &fake::ready_providers(),
+        RunTaskSource::Create(TaskInput {
+            title: "Linked from existing".into(),
+            description: String::new(),
+            acceptance_criteria: vec![],
+            priority: Priority::Medium,
+            labels: vec![],
+        }),
+        &flow.id,
+        Some(RunThreadTarget::Existing {
+            thread_id: unlinked.id.clone(),
+        }),
+    )
+    .unwrap();
+    assert_eq!(attached_tid.as_deref(), Some(unlinked.id.as_str()));
+    let updated = store.thread(&unlinked.id).unwrap();
+    assert_eq!(updated.task_id.as_deref(), Some(run2.task.id.as_str()));
+    let (items, _) = store.thread_items_lenient(&unlinked.id).unwrap();
+    assert_eq!(
+        items.last().map(|i| &i.kind),
+        Some(&ThreadItemKind::RunCard { run_id: run2.id })
+    );
+}

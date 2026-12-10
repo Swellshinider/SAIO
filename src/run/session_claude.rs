@@ -1,4 +1,4 @@
-//! Claude Code interactive session adapter (ADR-0015): one `claude -p` process speaking
+//! Claude Code interactive session adapter: one `claude -p` process speaking
 //! stream-json on standard input and output for the whole thread. Every tool that has an
 //! effect asks over the wire (`can_use_tool`), so the supervisor's gate decides each one.
 

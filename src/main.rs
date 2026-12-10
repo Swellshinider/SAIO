@@ -202,4 +202,31 @@ mod tests {
         assert_eq!(parse_args(&args(&["--nope"])), None);
         assert_eq!(parse_args(&args(&["a", "b"])), None);
     }
+
+    /// Source files stay small enough to maintain; split a file into `foo/` children before it
+    /// passes this limit (see docs/development.md).
+    const MAX_SOURCE_LINES: usize = 1500;
+
+    #[test]
+    fn source_files_stay_under_the_line_limit() {
+        fn walk(dir: &std::path::Path, over: &mut Vec<String>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    walk(&path, over);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    let lines = std::fs::read_to_string(&path).unwrap().lines().count();
+                    if lines > MAX_SOURCE_LINES {
+                        over.push(format!("{} ({lines} lines)", path.display()));
+                    }
+                }
+            }
+        }
+        let mut over = Vec::new();
+        walk(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+            &mut over,
+        );
+        assert!(over.is_empty(), "over {MAX_SOURCE_LINES} lines: {over:#?}");
+    }
 }

@@ -1,0 +1,558 @@
+//! Starting what is ready: advancing a run, its nodes and their launches.
+
+use super::*;
+
+impl Engine {
+    // ---- Scheduling ------------------------------------------------------------
+
+    pub(super) fn advance(&mut self, run: &mut Run) -> Result<()> {
+        if !live(run) {
+            return Ok(());
+        }
+        self.expire_approvals(run)?;
+        self.check_budget(run)?;
+        while live(run) {
+            let mut progressed = false;
+            for i in 0..run.nodes.len() {
+                if run.nodes[i].status == NodeStatus::Pending && dependencies_done(run, i) {
+                    run.nodes[i].status = NodeStatus::Ready;
+                    progressed = true;
+                }
+            }
+            for i in 0..run.nodes.len() {
+                if !live(run) {
+                    break;
+                }
+                progressed |= match run.nodes[i].status {
+                    NodeStatus::Ready => self.start_node(run, i)?,
+                    NodeStatus::Running
+                    | NodeStatus::AwaitingAnswer
+                    | NodeStatus::AwaitingResume
+                        if !run.nodes[i].agent_instances.is_empty() =>
+                    {
+                        self.top_up(run, i)?
+                    }
+                    _ => false,
+                };
+            }
+            if !progressed {
+                break;
+            }
+        }
+        self.check_run_limit(run)?;
+        self.settle(run)
+    }
+
+    /// The run limit never stops an agent that is already running. It fails the
+    /// run once nothing is running and an agent still waits for a run to spend.
+    fn check_run_limit(&mut self, run: &mut Run) -> Result<()> {
+        // An answered node is not held by the run limit: it continues a start already counted.
+        let waiting = run.nodes.iter().any(|n| {
+            n.status == NodeStatus::Ready
+                || (n.status == NodeStatus::Running
+                    && n.agent_instances
+                        .iter()
+                        .any(|a| a.status == InstanceStatus::Queued))
+        });
+        let pending_question = run.nodes.iter().any(|n| {
+            matches!(
+                n.status,
+                NodeStatus::AwaitingAnswer | NodeStatus::AwaitingResume
+            )
+        });
+        let idle = !self.jobs().any(|f| f.run_id == run.id);
+        if live(run)
+            && run.budget_approval.is_none()
+            && run.totals.agent_runs >= run.budget.max_agent_runs
+            && idle
+            && waiting
+            && !pending_question
+        {
+            return self.budget_exceeded(run);
+        }
+        Ok(())
+    }
+
+    /// Derives the run's status from its nodes and mirrors it on the task.
+    fn settle(&mut self, run: &mut Run) -> Result<()> {
+        if !live(run) {
+            return Ok(());
+        }
+        let any = |status| run.nodes.iter().any(|n| n.status == status);
+        let busy = self.jobs().any(|job| job.run_id == run.id && !job.stopping);
+        let next = if busy {
+            RunStatus::Running
+        } else if run.nodes.iter().all(|n| n.status.satisfies_dependents()) {
+            RunStatus::Succeeded
+        } else if any(NodeStatus::AwaitingApproval)
+            || any(NodeStatus::AwaitingAnswer)
+            || any(NodeStatus::AwaitingResume)
+            || any(NodeStatus::Blocked)
+            || run.budget_approval.is_some()
+        {
+            RunStatus::AwaitingApproval
+        } else {
+            // Nothing runs and nothing can: a bug, never a wait.
+            return self.stop_run(run, RunStatus::Failed, Some("stalled"), Actor::System);
+        };
+        let blocked = any(NodeStatus::Blocked);
+        let previous = run.status;
+        run.status = next;
+        if next == RunStatus::Succeeded {
+            // A budget hold raised for nodes that then did not need to start is moot.
+            self.withdraw_approvals(run, None)?;
+            run.budget_approval = None;
+            run.finished_at = Some(self.store.now()?);
+            self.event(run, Actor::System, EventKind::RunSucceeded, None, None)?;
+        }
+        if previous != next {
+            let task_status = match next {
+                RunStatus::Running => Some(TaskStatus::InProgress),
+                RunStatus::AwaitingApproval if blocked => Some(TaskStatus::Blocked),
+                _ => None,
+            };
+            if let Some(status) = task_status {
+                // The task may have been deleted meanwhile. The run goes on without it.
+                let _ = self.store.set_task_status(&run.task.id, status);
+            }
+        }
+        Ok(())
+    }
+
+    fn start_node(&mut self, run: &mut Run, i: usize) -> Result<bool> {
+        let node = flow_node(run, i)?;
+        if run.budget_approval.is_some() {
+            return Ok(false);
+        }
+        if node.kind == NodeKind::HumanApproval {
+            self.request_node_approval(run, i, ApprovalAction::Gate, node.config.expiry_hours)?;
+            return Ok(true);
+        }
+        // What a dynamic node does is settled before it asks for anything: a node that is left
+        // out or cannot start does not ask for an approval.
+        if let Some(reason) = dynamic::left_out(run, &node) {
+            run.nodes[i].status = NodeStatus::Skipped;
+            run.nodes[i].skip_reason = Some(reason.to_owned());
+            self.event(
+                run,
+                Actor::System,
+                EventKind::NodeSkipped,
+                Some(&node.id),
+                Some(reason),
+            )?;
+            return Ok(true);
+        }
+        let mut count = 0;
+        if node.kind == NodeKind::Agent {
+            match dynamic::instances(run, &node) {
+                Instances::Run(n) => count = n,
+                Instances::Block(code) => {
+                    self.block(run, i, code)?;
+                    return Ok(true);
+                }
+            }
+        }
+        let executes = matches!(node.kind, NodeKind::Agent | NodeKind::TestPipeline);
+        let manual = run.flow.settings.mode == FlowMode::Manual;
+        if (node.approval_required || (executes && manual)) && !run.nodes[i].cleared {
+            self.request_node_approval(
+                run,
+                i,
+                ApprovalAction::StartNode,
+                node.config.expiry_hours,
+            )?;
+            return Ok(true);
+        }
+        match node.kind {
+            NodeKind::Join => self.succeed(run, i),
+            NodeKind::DynamicFanout => {
+                match dynamic::plan_items(run, &node) {
+                    Ok(items) => {
+                        run.nodes[i].items = items;
+                        self.succeed(run, i)?;
+                    }
+                    Err(code) => self.block(run, i, code)?,
+                }
+                Ok(true)
+            }
+            NodeKind::OrchestratorDecision => {
+                match dynamic::decision(run, &node) {
+                    Ok(decision) => {
+                        run.nodes[i].decision = Some(decision);
+                        self.succeed(run, i)?;
+                    }
+                    Err(code) => self.block(run, i, code)?,
+                }
+                Ok(true)
+            }
+            NodeKind::TestPipeline => self.launch_tests(run, i, &node),
+            NodeKind::Integration => self.launch_integration(run, i, &node),
+            NodeKind::SourceControl => self.launch_remote(run, i, &node),
+            NodeKind::Agent => {
+                if self.agent_jobs() >= concurrency_limit(run)
+                    || run.totals.agent_runs >= run.budget.max_agent_runs
+                {
+                    return Ok(false);
+                }
+                let state = &mut run.nodes[i];
+                state.status = NodeStatus::Running;
+                state.round += 1;
+                state.dispatch = state.dispatch.saturating_add(1).max(state.round);
+                state.agent_log_round = state.dispatch;
+                state.cleared = false;
+                state.approval_id = None;
+                state.instances = count;
+                state
+                    .agent_instances
+                    .resize(count as usize, AgentInstance::default());
+                state.launched = 0;
+                state.finished = 0;
+                state.failure = None;
+                state.verdict = None;
+                state.reports.clear();
+                self.event(
+                    run,
+                    Actor::System,
+                    EventKind::NodeStarted,
+                    Some(&node.id),
+                    None,
+                )?;
+                self.top_up(run, i)?;
+                Ok(true)
+            }
+            _ => Err(Error::Validation("node_not_runnable")),
+        }
+    }
+
+    /// A node that ends the moment it starts: a join, or a fan-out or decision that read its
+    /// upstream report.
+    fn succeed(&mut self, run: &mut Run, i: usize) -> Result<bool> {
+        run.nodes[i].status = NodeStatus::Succeeded;
+        let id = run.nodes[i].node_id.clone();
+        let event = EventKind::NodeSucceeded;
+        self.event(run, Actor::System, event, Some(&id), None)?;
+        Ok(true)
+    }
+
+    /// Stages the instances of a running agent node that fit under the limits.
+    fn top_up(&mut self, run: &mut Run, i: usize) -> Result<bool> {
+        let node = flow_node(run, i)?;
+        let mut staged_any = false;
+        while live(run)
+            && run.budget_approval.is_none()
+            && matches!(
+                run.nodes[i].status,
+                NodeStatus::Running | NodeStatus::AwaitingAnswer | NodeStatus::AwaitingResume
+            )
+        {
+            let state = &run.nodes[i];
+            let continuation = state
+                .agent_instances
+                .iter()
+                .position(|a| a.status == InstanceStatus::Answered);
+            let Some(index) = continuation.or_else(|| {
+                state
+                    .agent_instances
+                    .iter()
+                    .position(|a| a.status == InstanceStatus::Queued)
+            }) else {
+                break;
+            };
+            let on_node = self
+                .jobs()
+                .filter(|f| f.kind == JobKind::Agent && f.run_id == run.id && f.node_id == node.id)
+                .count();
+            let answered = continuation.is_some();
+            if on_node >= node.spawn.concurrency_cap.max(1) as usize
+                || self.agent_jobs() >= concurrency_limit(run)
+                || (run.totals.agent_runs >= run.budget.max_agent_runs && !answered)
+            {
+                break;
+            }
+            let mut profile = run
+                .profiles
+                .iter()
+                .find(|p| Some(&p.id) == node.profile_id.as_ref())
+                .cloned()
+                .ok_or(Error::Validation("flow_invalid"))?;
+            let cancel = Arc::new(AtomicBool::new(false));
+            let run_budget = budget_left(run);
+            let state = &mut run.nodes[i];
+            let progress = &mut state.agent_instances[index];
+            let interrupted = answered && progress.native_recovery && progress.session.is_some();
+            let native_recovery = interrupted || self.backend.recovery_configured(&profile);
+            if !answered {
+                progress.budget_usd = run_budget;
+            }
+            let timeout_seconds = node
+                .timeout_seconds
+                .min(profile.limits.max_runtime_seconds)
+                .saturating_sub(progress.usage.seconds);
+            profile.limits.max_turns = profile
+                .limits
+                .max_turns
+                .saturating_add(progress.extra_limit)
+                .saturating_sub(progress.usage.turns);
+            profile.limits.max_tool_calls = profile
+                .limits
+                .max_tool_calls
+                .saturating_add(progress.extra_limit)
+                .saturating_sub(progress.usage.tool_calls);
+            let budget_left_usd = match (run_budget, progress.budget_usd) {
+                (Some(current), Some(start)) => Some(current.min(start - progress.spent_usd)),
+                (current, _) => current,
+            };
+            let failure = if timeout_seconds == 0 {
+                Some("timeout")
+            } else if profile.limits.max_turns == 0 {
+                Some(LIMIT)
+            } else if budget_left_usd.is_some_and(|usd| usd <= 0.0) {
+                Some("budget_exceeded")
+            } else {
+                None
+            };
+            if let Some(code) = failure {
+                if interrupted {
+                    pause_instance(state, index, &code.into());
+                } else {
+                    self.finish_instance(run, i, index, Some(code))?;
+                }
+                staged_any = true;
+                continue;
+            }
+            let instance = index as u32;
+            let asking = profile.permissions.can_ask
+                && progress.asked < report::MAX_QUESTIONS
+                && progress.history.len() < MAX_ANSWER_HISTORY;
+            let recover_work =
+                answered || progress.checkpoint.is_some() || progress.resume_worktree;
+            let continuation = recover_work.then(|| Continuation {
+                checkpoint: progress.checkpoint.clone(),
+                reported_cost_usd: progress.session_cost_usd,
+                prompt: if interrupted {
+                    agent::recovery_prompt(asking, profile.output_schema.trim())
+                } else {
+                    agent::answer_prompt(
+                        progress
+                            .history
+                            .last()
+                            .map_or("", |pair| pair.answer.as_str()),
+                        asking,
+                        profile.output_schema.trim(),
+                    )
+                },
+                interrupted,
+            });
+            let history = progress.history.clone();
+            let session = progress.session.clone();
+            let stopped_at_limit = progress.stopped_at_limit;
+            let round = state.round;
+            let dispatch = if progress.started {
+                state.dispatch = state.dispatch.saturating_add(1);
+                state.dispatch
+            } else {
+                state.launched += 1;
+                progress.started = true;
+                state.agent_log_round
+            };
+            progress.status = InstanceStatus::Running;
+            progress.resume_worktree = recover_work;
+            progress.native_recovery = native_recovery;
+            progress.resume_failure = None;
+            progress.dispatch = dispatch;
+            state.status = state.agent_status();
+            let tree = TreeSpec {
+                run_id: run.id.clone(),
+                name: tree_name(&node.id, instance),
+                branch: Some(worker_branch(&run.id, &node.id, instance)),
+                // Later stages build on the run branch, the first on the base commit.
+                start: if recover_work {
+                    Some(worker_branch(&run.id, &node.id, instance))
+                } else {
+                    after_integration(run, &node.id).then(|| run.branch.clone())
+                },
+                base: run.base_commit.clone(),
+                merge: Vec::new(),
+            };
+            let commit = writes(&profile, &node).then(|| author(&profile));
+            // A plan item goes to its own instance, which is not shown the others, and an
+            // agent that a decision reads is told what it may choose.
+            let items = dynamic::items_of(run, &node);
+            let item = items
+                .get(instance as usize)
+                .map(|i| (instance as usize + 1, items.len(), i));
+            let options = dynamic::options_for(run, &node);
+            let mut upstream = upstream_reports(run, &node.id);
+            if item.is_some() {
+                let hidden = dynamic::hidden_from_item(run, &node);
+                upstream.retain(|(id, _)| !hidden.contains(id));
+            }
+            let resolved_skills = crate::skills::resolve_run_skills(&run.skills, &profile);
+            let mut prompt = agent::prompt(
+                &run.task,
+                &profile,
+                &upstream,
+                &feedback_for(run, &node.id),
+                &agent::Dynamic {
+                    item,
+                    options: &options,
+                    nonce: None,
+                    tools: assigned(&profile.permissions, &run.tool_policy).collect(),
+                    asking,
+                    skills: resolved_skills,
+                },
+            );
+            agent::append_question_history(&mut prompt, &history);
+            if stopped_at_limit {
+                prompt.push_str(agent::LIMIT_NOTE);
+            }
+            let job = AgentJob {
+                run_id: run.id.clone(),
+                node_id: node.id.clone(),
+                instance,
+                round: dispatch,
+                workdir: PathBuf::new(),
+                timeout_seconds,
+                policy: run.tool_policy.clone(),
+                prompt,
+                budget_left_usd,
+                profile,
+                cancel: cancel.clone(),
+                asking,
+                session,
+                recovery_checkpoint: native_recovery.then(String::new),
+            };
+            run.totals.agent_runs += 1;
+            let launch = Launch::Agent {
+                job: Box::new(job),
+                tree,
+                commit,
+                continuation,
+            };
+            let key = (round, instance);
+            let flight = self.new_flight(run, &node.id, key, &launch, timeout_seconds, cancel);
+            self.stage(flight, launch);
+            staged_any = true;
+        }
+        Ok(staged_any)
+    }
+
+    /// Starts a node that runs one job: a test pipeline, integration or source
+    /// control. Returns the round its job reports under.
+    fn begin_single(&mut self, run: &mut Run, i: usize, node: &FlowNode) -> Result<u32> {
+        let state = &mut run.nodes[i];
+        state.status = NodeStatus::Running;
+        state.round += 1;
+        state.cleared = false;
+        state.approval_id = None;
+        (state.instances, state.launched, state.finished) = (1, 1, 0);
+        state.failure = None;
+        state.verdict = None;
+        state.reports.clear();
+        let round = state.round;
+        self.event(
+            run,
+            Actor::System,
+            EventKind::NodeStarted,
+            Some(&node.id),
+            None,
+        )?;
+        Ok(round)
+    }
+
+    /// Stages the one job of a node that runs one.
+    pub(super) fn stage_single(&mut self, run: &Run, node: &FlowNode, round: u32, launch: Launch) {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let flight = self.new_flight(
+            run,
+            &node.id,
+            (round, 0),
+            &launch,
+            node.timeout_seconds,
+            cancel,
+        );
+        self.stage(flight, launch);
+    }
+
+    /// The run branch, built in its own worktree from the base commit with every
+    /// upstream writer's branch merged in, in node order.
+    fn launch_integration(&mut self, run: &mut Run, i: usize, node: &FlowNode) -> Result<bool> {
+        let round = self.begin_single(run, i, node)?;
+        let tree = TreeSpec {
+            run_id: run.id.clone(),
+            name: tree_name(&node.id, 0),
+            branch: Some(run.branch.clone()),
+            start: None,
+            base: run.base_commit.clone(),
+            merge: writer_branches(run, &node.id),
+        };
+        let base = run.base_commit.clone();
+        self.stage_single(run, node, round, Launch::Integration { tree, base });
+        Ok(true)
+    }
+
+    /// First look at the remote, so a push or pull request that already
+    /// happened is not asked for again.
+    fn launch_remote(&mut self, run: &mut Run, i: usize, node: &FlowNode) -> Result<bool> {
+        let round = self.begin_single(run, i, node)?;
+        let launch = Launch::Remote {
+            branch: run.branch.clone(),
+            base: run.base_commit.clone(),
+        };
+        self.stage_single(run, node, round, launch);
+        Ok(true)
+    }
+
+    fn launch_tests(&mut self, run: &mut Run, i: usize, node: &FlowNode) -> Result<bool> {
+        let round = self.begin_single(run, i, node)?;
+        let denied = &run.tool_policy.denied_commands;
+        if let Some(index) = node
+            .config
+            .commands
+            .iter()
+            .position(|c| is_denied(c, denied))
+        {
+            // The position, not the text: a command may carry a secret.
+            self.event(
+                run,
+                Actor::System,
+                EventKind::NodeFailed,
+                Some(&node.id),
+                Some(&index.to_string()),
+            )?;
+            self.block(run, i, "command_denied")?;
+            return Ok(true);
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        let job = TestJob {
+            run_id: run.id.clone(),
+            node_id: node.id.clone(),
+            commands: node.config.commands.clone(),
+            denied_commands: denied.clone(),
+            workdir: PathBuf::new(),
+            timeout_seconds: node.timeout_seconds,
+            cancel: cancel.clone(),
+        };
+        // The tests run on the work they follow: the run branch when there is
+        // one, with every upstream writer's branch merged in. They never commit.
+        let tree = TreeSpec {
+            run_id: run.id.clone(),
+            name: tree_name(&node.id, 0),
+            branch: None,
+            start: after_integration(run, &node.id).then(|| run.branch.clone()),
+            base: run.base_commit.clone(),
+            merge: writer_branches(run, &node.id),
+        };
+        let launch = Launch::Tests { job, tree };
+        let flight = self.new_flight(
+            run,
+            &node.id,
+            (round, 0),
+            &launch,
+            node.timeout_seconds,
+            cancel,
+        );
+        self.stage(flight, launch);
+        Ok(true)
+    }
+}
