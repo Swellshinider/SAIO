@@ -20,6 +20,7 @@ impl Worker {
             current: 0,
             status: GuideStatus::Running,
             stage_turn: None,
+            revision: None,
             item_id: None,
         })
     }
@@ -50,14 +51,48 @@ impl Worker {
                 let guide = self.new_guide(&flow_id)?;
                 self.send_message_inner(thread_id, &text, &attachments, None, Some(guide))
             }
-            GuideAction::Approve => {
-                let Some(guide) = thread.guide.filter(|_| state == Some(GuideStatus::Waiting))
-                else {
+            GuideAction::Approve { item_id } => {
+                let Some(guide) = thread.guide.filter(|guide| {
+                    !active
+                        && state == Some(GuideStatus::Waiting)
+                        && guide.item_id.as_deref() == Some(item_id.as_str())
+                }) else {
                     return Err(Error::Validation("guide_state"));
                 };
                 // The guide stays waiting only if the start is refused before it is committed.
                 // A failed send after that pauses it at the next stage; Continue runs it.
                 self.apply_step(thread_id, guide.clone(), guide::next(&guide, true, true))
+            }
+            GuideAction::RequestChanges { item_id, text } => {
+                let Some(mut guide) = thread.guide.filter(|guide| {
+                    !active
+                        && guide.status == GuideStatus::Waiting
+                        && guide.item_id.as_deref() == Some(item_id.as_str())
+                        && guide
+                            .stages
+                            .get(guide.current)
+                            .is_some_and(|stage| stage.gate)
+                }) else {
+                    return Err(Error::Validation("guide_state"));
+                };
+                let text = text.trim();
+                if text.is_empty() || text.chars().count() > crate::run::report::MAX_ANSWER {
+                    return Err(Error::Validation("invalid_answer"));
+                }
+                let Some(previous) = guide.stages[..guide.current]
+                    .iter()
+                    .rposition(|stage| !stage.gate)
+                else {
+                    return Err(Error::Validation("guide_state"));
+                };
+                guide.current = previous;
+                guide.status = GuideStatus::Running;
+                guide.revision = Some(sanitize_multiline(
+                    &self.redactor,
+                    text,
+                    crate::run::report::MAX_ANSWER,
+                ));
+                self.send_message_inner(thread_id, text, &[], None, Some(guide))
             }
             GuideAction::Continue => {
                 let Some(mut guide) = thread.guide.filter(|_| state == Some(GuideStatus::Paused))
@@ -69,8 +104,9 @@ impl Worker {
                     self.emit_changed(thread_id);
                     return Ok(());
                 }
+                let text = guide.revision.clone().unwrap_or_default();
                 guide.status = GuideStatus::Running;
-                self.send_message_inner(thread_id, "", &[], None, Some(guide))
+                self.send_message_inner(thread_id, &text, &[], None, Some(guide))
             }
             GuideAction::Cancel => {
                 // The operator stops a running stage first, which pauses the guide.
@@ -161,6 +197,9 @@ pub(super) fn park_guide_in(
         .item_id
         .as_deref()
         .and_then(|id| store.get::<ThreadItem>(crate::store::THREAD_ITEM, id).ok());
+    if guide.current != index {
+        guide.revision = None;
+    }
     guide.current = index;
     guide.status = status;
     guide.stage_turn = None;
@@ -206,6 +245,7 @@ fn end_guide_in(store: &Store, thread_id: &str, status: GuideStatus) -> Result<(
     };
     guide.status = status;
     guide.stage_turn = None;
+    guide.revision = None;
     if let Some(id) = guide.item_id.as_deref() {
         set_guide_item(store, id, status)?;
     }

@@ -103,7 +103,9 @@ pub(super) fn render_guide_stage(
         (
             "guide-approve",
             "threads.guide.approve",
-            GuideAction::Approve,
+            GuideAction::Approve {
+                item_id: item.id.clone(),
+            },
         )
     } else {
         (
@@ -199,6 +201,11 @@ pub(super) fn render_guide_stage(
                     .child(cancel)
                     .child(go),
             )
+        })
+        .when(current && status == GuideStatus::Waiting, |col| {
+            col.child(crate::ui::plan_revision::render_guide(
+                app, index, thread, cx,
+            ))
         })
         .into_any_element()
 }

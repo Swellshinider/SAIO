@@ -228,6 +228,7 @@ fn crash_recovery_pauses_a_running_guide_and_its_stage_card() {
         current: 0,
         status: GuideStatus::Running,
         stage_turn: Some(1),
+        revision: Some("Revise the tests".into()),
         item_id: Some("ti-guide".into()),
     });
     store.save_thread(&thread).unwrap();
@@ -255,6 +256,7 @@ fn crash_recovery_pauses_a_running_guide_and_its_stage_card() {
     let guide = recovered.guide.unwrap();
     assert_eq!(guide.status, GuideStatus::Paused);
     assert_eq!(guide.current, 0);
+    assert_eq!(guide.revision.as_deref(), Some("Revise the tests"));
     let (items, _) = store.thread_items_lenient(&thread.id).unwrap();
     assert!(matches!(
         items[0].kind,

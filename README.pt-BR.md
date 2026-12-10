@@ -90,7 +90,8 @@ A **Caixa de entrada** reúne aprovações pendentes, perguntas
 de agentes e conversas e execuções recentes e arquivadas pesquisáveis em todos os espaços de
 trabalho abertos, com filtro por projeto e restauração direta na lista. Em Execuções, você pode
 acompanhar o stream do agente, etapas, logs, custo e aprovações, responder a perguntas, cancelar,
-retomar, tentar de novo ou ignorar.
+retomar, tentar de novo ou ignorar. **Pedir ajustes** envia seus comentários ao planejador e
+aguarda a aprovação do plano revisado, em Execuções e conversas guiadas.
 
 Uma conversa também pode seguir um fluxo guiado, como o padrão "Guiado: planejar, aprovar,
 construir, revisar", ou qualquer cadeia linear personalizada de etapas de agente e de aprovação com

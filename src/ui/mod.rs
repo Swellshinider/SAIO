@@ -8,6 +8,7 @@ pub mod command_palette;
 pub mod inbox;
 pub mod instructions;
 pub mod markdown;
+pub(crate) mod plan_revision;
 pub mod policies;
 pub mod providers;
 pub mod release_notes;

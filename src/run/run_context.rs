@@ -108,6 +108,13 @@ fn describe_run(redactor: &Redactor, run: &Run, code: &str) -> String {
     if let Some(cause) = run.cause.as_deref().filter(|c| !c.is_empty()) {
         out.push_str(&format!("\nFailure cause: {}", line(cause, 80)));
     }
+    for revision in run.plan_revisions.iter().rev().take(2) {
+        out.push_str(&format!(
+            "\n[{}] operator requested plan changes: {}",
+            line(&revision.target, 64),
+            line(&revision.feedback, MAX_FIELD_CHARS),
+        ));
+    }
     for flow_node in &run.flow.nodes {
         let Some(node) = run.node(&flow_node.id) else {
             continue;
@@ -301,6 +308,7 @@ mod tests {
             nodes: states,
             rework_loops: vec![],
             rework_notes: vec![],
+            plan_revisions: vec![],
             totals: RunTotals::default(),
             budget_noticed: false,
             budget_approval: None,

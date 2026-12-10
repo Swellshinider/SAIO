@@ -267,6 +267,23 @@ action asks again. An approval that passes its expiry is treated as rejected. An
 (the run ended or was interrupted) is recorded in the event trail. A rejection
 blocks the node. The operator can then retry it, which asks again, or cancel the run.
 
+**Request changes** sends feedback to an upstream agent while keeping a human approval gate
+unapproved. It is available on pending gates and gates blocked by `approval_rejected`, in Runs
+and in run cards inside conversations. The feedback contains 1 to 4000 characters after trimming.
+With one eligible agent the target is selected automatically; with several, the operator chooses
+the step that revises its result. Eligible targets are completed upstream agents with reports
+that do not use per-plan-item spawning,
+whose dependents contain no integration or source-control effect that has started.
+
+The runner records the feedback and previous reports, invalidates the pending approval, and
+restarts the selected agent and its dependent steps. Independent branches keep their progress.
+The revised result waits for another approval before dependent work continues. A rejected
+approval keeps its recorded decision when the operator requests changes. Costs accumulate across
+revisions, and the run's permissions and budget apply to every start. Manual revisions do not use
+the workflow's automatic retry or rework counters. `Run.plan_revisions` keeps the eight most recent
+revision records; a run without that field has an empty history. Revising a plan does not edit
+the workflow definition.
+
 ## Questions
 
 An agent whose profile has `can_ask` (off by default) may end a turn with a question for
@@ -813,10 +830,12 @@ history is a resizable list on the left, and the selected run fills the rest.
   with its cause, "Step tests: The tests failed.", at most three and a line for the rest: a run
   that waits on a blocked step has no cause of its own), the pending approvals and the questions
   agents asked (the question as plain text and a box for the answer, sent as `Command::Answer`),
-  then three views
-  that scroll on their own: Overview (the totals, the steps and the dynamic steps), Agent (the
+  then four views
+  that scroll on their own: Overview (the totals, the steps and the dynamic steps), Activity (the
   conversation of a step), Log and Events (the event trail, newest event first). Choosing a
-  step opens its Agent view.
+  step opens its Activity view. Pending and rejected human approval gates keep the plan and
+  decision actions above the selected view, including while the Inspector is open. A rejected
+  gate offers Request changes to revise the plan and Retry to request approval of the same plan.
   - *Actions.* Cancel (it asks first) while the run is active or interrupted, and Resume on
     an interrupted run (disabled while another run is active). Resume agent continues an
     individual interrupted session. Restart step starts a fresh attempt when a session
@@ -951,6 +970,15 @@ guide's state does not allow.
   conversation Inspector lists every stage with its progress. After a clean turn the next stage
   is sent. A gate waits for the operator's Approve, and the operator can keep chatting while it
   waits. An Approve that fails to send leaves the guide waiting.
+- **Request changes** on the current waiting gate takes 1 to 4000 characters of feedback and
+  runs the preceding agent stage again with its stage brief and the operator's comments. The
+  comments stay in the conversation history. The same conversation agent revises the plan, and
+  the guide waits for approval again after the revision. Costs and conversation limits continue
+  to apply. A failed or interrupted revision pauses at its agent stage, where Continue retries
+  it. `ThreadGuide.revision` keeps the redacted feedback until the stage advances or the guide
+  ends, so Continue reapplies the full comment after reopening. A guide without that field has
+  no pending revision feedback. Approval is bound to the current gate card, so an earlier card
+  cannot approve a revised plan. The gate cannot be approved while the revision runs.
 - Stop, an interrupt, a budget limit or a failure pauses a running guide, and so does reopening
   the project (a Running guide becomes Paused). The operator chooses Continue or Cancel. A guide
   waiting at a gate keeps waiting. Cancel is refused with `guide_state` while a turn is active,

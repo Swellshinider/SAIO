@@ -84,7 +84,8 @@ bound all guidance. Runs keep a fixed snapshot, and conversations reload changed
 before their next turn.
 **Inbox** gathers pending approvals, agent questions, and searchable recent and archived
 conversations and runs across all open workspaces, with project filtering and inline restore. In Runs you can follow the agent stream, steps, logs, cost and approvals,
-answer questions, cancel, resume, retry or skip.
+answer questions, cancel, resume, retry or skip. **Request changes** sends your comments back to
+the planner and waits for approval of the revised plan, in Runs and guided conversations.
 
 A conversation can also follow a guided workflow, such as the default "Guided: plan, approve,
 build, review", or any custom linear chain of agent and approval steps with editable stage briefs

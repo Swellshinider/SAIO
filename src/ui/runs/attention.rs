@@ -11,21 +11,40 @@ pub(super) fn render_approvals(
     cx: &mut Context<SaioApp>,
 ) -> Vec<AnyElement> {
     let data = app.projects[index].screens.runs.data.as_ref().unwrap();
-    let pending: Vec<Approval> = data
+    let mut approvals: Vec<Approval> = data
         .approvals
         .iter()
         .filter(|a| a.status == ApprovalStatus::Pending)
         .cloned()
         .collect();
-    if pending.is_empty() {
+    for node in run.nodes.iter().filter(|node| {
+        node.status == NodeStatus::Blocked
+            && node.failure.as_deref() == Some("approval_rejected")
+            && crate::run::revision::can_request(run, &node.node_id)
+    }) {
+        if let Some(approval) = data
+            .approvals
+            .iter()
+            .filter(|approval| {
+                approval.status == ApprovalStatus::Rejected
+                    && approval.action == ApprovalAction::Gate
+                    && approval.node_id.as_deref() == Some(node.node_id.as_str())
+            })
+            .max_by(|a, b| a.requested_at.cmp(&b.requested_at))
+        {
+            approvals.push(approval.clone());
+        }
+    }
+    if approvals.is_empty() {
         return Vec::new();
     }
 
     let s = theme::surfaces(cx);
     let warn = theme::tone_colors(Tone::Warning, cx);
-    let mut cards = Vec::with_capacity(pending.len());
+    let mut cards = Vec::with_capacity(approvals.len());
 
-    for approval in pending {
+    for approval in approvals {
+        let rejected = approval.status == ApprovalStatus::Rejected;
         let action = lookup(locale, "runs.approval", approval.action.key());
         let heading = match &approval.node_id {
             Some(node) => locale.format(
@@ -69,7 +88,9 @@ pub(super) fn render_approvals(
             let text = locale.format("runs.approvals.branch", &[("branch", branch)]);
             card = card.child(div().text_xs().text_color(s.secondary).child(text));
         }
-        if let Some(at) = &approval.expires_at {
+        if let Some(at) = &approval.expires_at
+            && !rejected
+        {
             let text = locale.format("runs.approvals.expires", &[("at", &minute(at))]);
             card = card.child(div().text_xs().text_color(s.secondary).child(text));
         }
@@ -296,42 +317,80 @@ pub(super) fn render_approvals(
         let ap_ok = approval.id.clone();
         let ap_no = approval.id.clone();
 
-        card = card.child(
-            h_flex()
-                .pt(px(4.0))
-                .gap(px(8.0))
+        if !rejected {
+            card = card.child(
+                h_flex()
+                    .pt(px(4.0))
+                    .gap(px(8.0))
+                    .child(
+                        Button::new(ElementId::Name(format!("approve-{}", approval.id).into()))
+                            .primary()
+                            .small()
+                            .disabled(!allowed)
+                            .label(locale.text("runs.action.approve").to_owned())
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                dispatch_act(
+                                    app,
+                                    &root_ok,
+                                    Act::Send(Command::Approve(ap_ok.clone())),
+                                    cx,
+                                );
+                            })),
+                    )
+                    .child(
+                        Button::new(ElementId::Name(format!("reject-{}", approval.id).into()))
+                            .danger()
+                            .small()
+                            .disabled(!allowed)
+                            .label(locale.text("runs.action.reject").to_owned())
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                dispatch_act(
+                                    app,
+                                    &root_no,
+                                    Act::Send(Command::Reject(ap_no.clone())),
+                                    cx,
+                                );
+                            })),
+                    ),
+            );
+        } else if let Some(node) = &approval.node_id {
+            let root_retry = root.to_path_buf();
+            let run_id = run.id.clone();
+            let node_id = node.clone();
+            card = card
                 .child(
-                    Button::new(ElementId::Name(format!("approve-{}", approval.id).into()))
-                        .primary()
-                        .small()
-                        .disabled(!allowed)
-                        .label(locale.text("runs.action.approve").to_owned())
-                        .on_click(cx.listener(move |app, _, _, cx| {
-                            dispatch_act(
-                                app,
-                                &root_ok,
-                                Act::Send(Command::Approve(ap_ok.clone())),
-                                cx,
-                            );
-                        })),
+                    div()
+                        .text_sm()
+                        .text_color(s.secondary)
+                        .child(locale.text("runs.approvals.rejected_hint").to_owned()),
                 )
                 .child(
-                    Button::new(ElementId::Name(format!("reject-{}", approval.id).into()))
-                        .danger()
-                        .small()
-                        .disabled(!allowed)
-                        .label(locale.text("runs.action.reject").to_owned())
-                        .on_click(cx.listener(move |app, _, _, cx| {
-                            dispatch_act(
-                                app,
-                                &root_no,
-                                Act::Send(Command::Reject(ap_no.clone())),
-                                cx,
-                            );
-                        })),
-                ),
-        );
+                    Button::new(ElementId::Name(
+                        format!("rejected-gate-retry-{}", approval.id).into(),
+                    ))
+                    .debug_selector(|| "rejected-gate-retry".into())
+                    .secondary()
+                    .small()
+                    .label(locale.text("runs.action.retry").to_owned())
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        dispatch_act(
+                            app,
+                            &root_retry,
+                            Act::Send(Command::Retry {
+                                run: run_id.clone(),
+                                node: node_id.clone(),
+                            }),
+                            cx,
+                        );
+                    })),
+                );
+        }
 
+        if let Some(node) = &approval.node_id {
+            card = card.child(crate::ui::plan_revision::render_run(
+                app, index, run, node, cx,
+            ));
+        }
         cards.push(card.into_any_element());
     }
 

@@ -221,6 +221,7 @@ pub(super) fn render_stream_column(
     for card in approval_cards {
         column = column.child(card);
     }
+    column = column.child(crate::ui::plan_revision::render_history(app, run, cx));
     for card in resume_cards {
         column = column.child(card);
     }

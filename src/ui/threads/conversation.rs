@@ -21,6 +21,11 @@ pub(super) fn render_thread_view(
     else {
         return render_new_thread_launcher(app, index, window, cx);
     };
+    app.projects[index]
+        .screens
+        .runs
+        .revisions
+        .reconcile_guide(&thread);
 
     let inspector_open = app.inspector_open;
     let top_bar = render_thread_top_bar(app, index, &thread, &items, inspector_open, cx);

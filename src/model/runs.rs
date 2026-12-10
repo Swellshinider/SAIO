@@ -319,6 +319,16 @@ pub struct ReworkNote {
     pub findings: String,
 }
 
+/// An operator's request to revise a result before passing its approval gate.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct PlanRevision {
+    pub node_id: String,
+    pub target: String,
+    pub round: u32,
+    pub feedback: String,
+    pub previous_reports: Vec<String>,
+}
+
 /// One execution of a workflow on a task. It carries a snapshot of everything
 /// it reads, so editing the project later never changes a run or its history.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -348,6 +358,8 @@ pub struct Run {
     /// nodes that run again. Node resets do not clear it. At most `MAX_REWORK_NOTES`.
     #[serde(default)]
     pub rework_notes: Vec<ReworkNote>,
+    #[serde(default)]
+    pub plan_revisions: Vec<PlanRevision>,
     pub totals: RunTotals,
     /// The budget threshold was already reached and handled.
     pub budget_noticed: bool,
@@ -404,6 +416,7 @@ pub enum EventKind {
     ApprovalRequested,
     ApprovalApproved,
     ApprovalRejected,
+    PlanChangesRequested,
     ApprovalExpired,
     ApprovalWithdrawn,
     BudgetWarning,
@@ -471,6 +484,7 @@ pub enum ApprovalStatus {
     Pending,
     Approved,
     Rejected,
+    ChangesRequested,
     Expired,
     /// The run ended or was interrupted before the operator decided.
     Withdrawn,

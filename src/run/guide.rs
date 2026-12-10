@@ -373,8 +373,17 @@ mod tests {
             current,
             status: GuideStatus::Running,
             stage_turn: None,
+            revision: None,
             item_id: None,
         }
+    }
+
+    #[test]
+    fn a_guide_without_revision_feedback_loads_with_no_pending_revision() {
+        let mut stored = serde_json::to_value(guide(&[false, true], 1)).unwrap();
+        stored.as_object_mut().unwrap().remove("revision");
+        let decoded: ThreadGuide = serde_json::from_value(stored).unwrap();
+        assert!(decoded.revision.is_none());
     }
 
     #[test]

@@ -240,6 +240,7 @@ fn cancel_confirm_survives_run_changed_ticks_until_uncancellable() {
         nodes: vec![],
         rework_loops: vec![],
         rework_notes: vec![],
+        plan_revisions: vec![],
         totals: RunTotals::default(),
         budget_noticed: false,
         budget_approval: None,
@@ -417,15 +418,24 @@ fn guided_launcher_picker_and_stage_cards_render_with_their_buttons(cx: &mut Tes
     let guide = |status| ThreadGuide {
         flow_id: flow_id.clone(),
         flow_name: "Flow".into(),
-        stages: vec![GuideStage {
-            node_id: "a".into(),
-            title: "A".into(),
-            gate: true,
-            prompt: String::new(),
-        }],
-        current: 0,
+        stages: vec![
+            GuideStage {
+                node_id: "plan".into(),
+                title: "Plan".into(),
+                gate: false,
+                prompt: "Plan the change".into(),
+            },
+            GuideStage {
+                node_id: "a".into(),
+                title: "A".into(),
+                gate: true,
+                prompt: String::new(),
+            },
+        ],
+        current: 1,
         status,
         stage_turn: None,
+        revision: None,
         item_id: Some("ti-guide".into()),
     };
     let card = |thread: &Thread, id: &str, status| ThreadItem {
@@ -435,8 +445,8 @@ fn guided_launcher_picker_and_stage_cards_render_with_their_buttons(cx: &mut Tes
         seq: 1,
         created_at: thread.created_at.clone(),
         kind: ThreadItemKind::GuideStage {
-            index: 0,
-            total: 1,
+            index: 1,
+            total: 2,
             title: "A".into(),
             gate: true,
             status,
@@ -459,35 +469,43 @@ fn guided_launcher_picker_and_stage_cards_render_with_their_buttons(cx: &mut Tes
         draw(vcx);
     };
     let has = |vcx: &mut VisualTestContext, name: &'static str| vcx.debug_bounds(name).is_some();
-    for locale in Locale::ALL {
-        visual_cx.update(|_, cx| {
-            app.update(cx, |app, _| app.locale = locale);
+    for pref in [ThemePreference::Light, ThemePreference::Dark] {
+        visual_cx.update(|window, cx| {
+            app.update(cx, |app, cx| app.set_theme(pref, Some(window), cx));
         });
-        show(visual_cx, GuideStatus::Waiting, "ti-guide");
-        assert!(has(visual_cx, "guide-approve"));
-        assert!(has(visual_cx, "guide-cancel"));
-        assert!(!has(visual_cx, "guide-continue"));
-        assert!(
-            !has(visual_cx, "thread-reply-guide"),
-            "hidden while a guide is active"
-        );
-        show(visual_cx, GuideStatus::Paused, "ti-guide");
-        assert!(has(visual_cx, "guide-continue"));
-        assert!(has(visual_cx, "guide-cancel"));
-        assert!(!has(visual_cx, "guide-approve"));
-        show(visual_cx, GuideStatus::Running, "ti-guide");
-        assert!(!has(visual_cx, "guide-approve") && !has(visual_cx, "guide-continue"));
-        show(visual_cx, GuideStatus::Waiting, "ti-old");
-        assert!(
-            !has(visual_cx, "guide-approve"),
-            "only the current card acts"
-        );
-        show(visual_cx, GuideStatus::Done, "ti-guide");
-        assert!(!has(visual_cx, "guide-approve") && !has(visual_cx, "guide-cancel"));
-        assert!(
-            has(visual_cx, "thread-reply-guide"),
-            "a finished guide can be followed again"
-        );
+        for locale in Locale::ALL {
+            visual_cx.update(|_, cx| {
+                app.update(cx, |app, _| app.locale = locale);
+            });
+            show(visual_cx, GuideStatus::Waiting, "ti-guide");
+            assert!(has(visual_cx, "guide-approve"));
+            assert!(has(visual_cx, "guide-cancel"));
+            assert!(has(visual_cx, "plan-request-changes"));
+            assert!(!has(visual_cx, "guide-continue"));
+            assert!(
+                !has(visual_cx, "thread-reply-guide"),
+                "hidden while a guide is active"
+            );
+            show(visual_cx, GuideStatus::Paused, "ti-guide");
+            assert!(has(visual_cx, "guide-continue"));
+            assert!(has(visual_cx, "guide-cancel"));
+            assert!(!has(visual_cx, "guide-approve"));
+            assert!(!has(visual_cx, "plan-request-changes"));
+            show(visual_cx, GuideStatus::Running, "ti-guide");
+            assert!(!has(visual_cx, "guide-approve") && !has(visual_cx, "guide-continue"));
+            show(visual_cx, GuideStatus::Waiting, "ti-old");
+            assert!(
+                !has(visual_cx, "guide-approve"),
+                "only the current card acts"
+            );
+            assert!(!has(visual_cx, "plan-request-changes"));
+            show(visual_cx, GuideStatus::Done, "ti-guide");
+            assert!(!has(visual_cx, "guide-approve") && !has(visual_cx, "guide-cancel"));
+            assert!(
+                has(visual_cx, "thread-reply-guide"),
+                "a finished guide can be followed again"
+            );
+        }
     }
 }
 
@@ -538,6 +556,7 @@ fn markdown_agent_message_gate_brief_and_inspector_guide_render(cx: &mut TestApp
         current: 1,
         status: GuideStatus::Waiting,
         stage_turn: None,
+        revision: None,
         item_id: Some("ti-gate".into()),
     });
     let items = vec![

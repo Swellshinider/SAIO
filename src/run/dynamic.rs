@@ -838,6 +838,7 @@ mod tests {
             nodes: states,
             rework_loops: vec![],
             rework_notes: vec![],
+            plan_revisions: vec![],
             totals: RunTotals::default(),
             budget_noticed: false,
             budget_approval: None,

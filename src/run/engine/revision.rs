@@ -1,0 +1,66 @@
+use super::*;
+
+impl Engine {
+    pub(super) fn request_changes(
+        &mut self,
+        run: &mut Run,
+        node: &str,
+        round: u32,
+        target: &str,
+        text: &str,
+    ) -> Result<()> {
+        let text = text.trim();
+        if text.is_empty() || text.chars().count() > crate::run::revision::MAX_FEEDBACK_CHARS {
+            return Err(Error::Validation("invalid_answer"));
+        }
+        let i = run
+            .node_index(node)
+            .ok_or(Error::Validation("invalid_state"))?;
+        if run.nodes[i].round != round
+            || !crate::run::revision::targets(run, node)
+                .iter()
+                .any(|id| id == target)
+        {
+            return Err(Error::Validation("invalid_state"));
+        }
+        if let Some(id) = &run.nodes[i].approval_id {
+            let mut approval = self.store.approval(id)?;
+            if approval.status != ApprovalStatus::Pending || approval.action != ApprovalAction::Gate
+            {
+                return Err(Error::Validation("approval_decided"));
+            }
+            let now = self.store.now()?;
+            if approval.expires_at.as_ref().is_some_and(|at| *at <= now) {
+                return Err(Error::Validation("approval_expired"));
+            }
+            approval.status = ApprovalStatus::ChangesRequested;
+            approval.decided_at = Some(self.store.now()?);
+            approval.decided_by = Some(actor());
+            self.store.save_approval(&approval)?;
+        }
+        let previous_reports = run.node(target).unwrap().reports.clone();
+        run.plan_revisions.push(PlanRevision {
+            node_id: node.to_owned(),
+            target: target.to_owned(),
+            round,
+            feedback: crate::run::redact_answer(text),
+            previous_reports,
+        });
+        let extra = run.plan_revisions.len().saturating_sub(MAX_REWORK_NOTES);
+        run.plan_revisions.drain(..extra);
+        for id in downstream(&run.flow.nodes, target) {
+            if let Some(j) = run.node_index(&id) {
+                self.cancel_flights(&run.id, Some(&id));
+                self.withdraw_approvals(run, Some(&id))?;
+                run.nodes[j].reset();
+            }
+        }
+        self.event(
+            run,
+            Actor::Operator,
+            EventKind::PlanChangesRequested,
+            Some(node),
+            None,
+        )
+    }
+}

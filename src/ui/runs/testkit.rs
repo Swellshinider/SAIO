@@ -26,7 +26,7 @@ pub const NODE_STATUSES: [NodeStatus; 10] = [
     NodeStatus::AwaitingResume,
 ];
 
-pub const EVENT_KINDS: [EventKind; 32] = [
+pub const EVENT_KINDS: [EventKind; 33] = [
     EventKind::RunCreated,
     EventKind::RunStarted,
     EventKind::RunResumed,
@@ -44,6 +44,7 @@ pub const EVENT_KINDS: [EventKind; 32] = [
     EventKind::ApprovalRequested,
     EventKind::ApprovalApproved,
     EventKind::ApprovalRejected,
+    EventKind::PlanChangesRequested,
     EventKind::ApprovalExpired,
     EventKind::ApprovalWithdrawn,
     EventKind::BudgetWarning,

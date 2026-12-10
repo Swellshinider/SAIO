@@ -308,6 +308,9 @@ pub struct ThreadGuide {
     /// The turn that runs `current`, once dispatched.
     #[serde(default)]
     pub stage_turn: Option<u32>,
+    /// Redacted feedback for a revision while its agent stage runs or waits to continue.
+    #[serde(default)]
+    pub revision: Option<String>,
     /// The transcript item showing `current`, once added.
     #[serde(default)]
     pub item_id: Option<String>,

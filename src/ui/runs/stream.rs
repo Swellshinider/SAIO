@@ -339,6 +339,22 @@ pub(super) fn render_agent_stream(
 
     let mut feed = v_flex().w_full().gap(px(12.0));
     let node_state = run.node(&node);
+    if run
+        .flow_node(&node)
+        .is_some_and(|n| n.kind == NodeKind::HumanApproval)
+        && node_state.is_some_and(|n| {
+            n.status == NodeStatus::AwaitingApproval
+                || (n.status == NodeStatus::Blocked
+                    && n.failure.as_deref() == Some("approval_rejected"))
+        })
+    {
+        return div()
+            .debug_selector(|| "runs-gate-hint".into())
+            .text_sm()
+            .text_color(s.secondary)
+            .child(locale.text("runs.stream.gate_hint").to_owned())
+            .into_any_element();
+    }
     let running = node_state.is_some_and(|n| n.status == NodeStatus::Running);
 
     let mut explained = false;

@@ -80,6 +80,10 @@ pub(crate) fn sync_question_inputs(
     window: &mut Window,
     cx: &mut Context<SaioApp>,
 ) {
+    let screens = &mut app.projects[index].screens;
+    for (run, _) in screens.threads.cached_runs.values() {
+        screens.runs.revisions.reconcile_run(run);
+    }
     let root = app.projects[index].root.clone();
     let inspected_runs: HashSet<String> = app.projects[index]
         .screens
@@ -479,6 +483,31 @@ pub(crate) fn render(
     for block in approval_blocks {
         card = card.child(block);
     }
+    card = card.child(super::plan_revision::render_history(app, run, cx));
+    for node in run
+        .nodes
+        .iter()
+        .filter(|n| n.failure.as_deref() == Some("approval_rejected"))
+    {
+        card = card.child(
+            v_flex()
+                .w_full()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(s.secondary)
+                        .child(logs::plain(&node.node_id)),
+                )
+                .child(super::plan_revision::render_run(
+                    app,
+                    index,
+                    run,
+                    &node.node_id,
+                    cx,
+                )),
+        );
+    }
     for block in question_blocks {
         card = card.child(block);
     }
@@ -766,6 +795,9 @@ fn render_inline_approval(
     let ap_no = approval.id.clone();
 
     box_el
+        .when_some(approval.node_id.as_deref(), |col, node| {
+            col.child(super::plan_revision::render_run(app, index, run, node, cx))
+        })
         .child(
             h_flex()
                 .w_full()
