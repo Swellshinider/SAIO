@@ -102,6 +102,7 @@ type AnswerKey = (String, String, QuestionTarget);
 type ExtendKey = (String, String);
 
 pub struct State {
+    pub(crate) revisions: super::plan_revision::State,
     data: Option<Data>,
     /// A change was announced, or the screen must read again.
     stale: bool,
@@ -152,6 +153,7 @@ pub struct State {
 impl Default for State {
     fn default() -> Self {
         Self {
+            revisions: super::plan_revision::State::default(),
             data: None,
             stale: false,
             read_at: None,
@@ -234,6 +236,17 @@ impl State {
     #[cfg(test)]
     pub fn set_inspector_tab_for_test(&mut self, idx: usize) {
         self.inspector_tab = InspectorTab::from_index(idx);
+    }
+
+    #[cfg(test)]
+    pub fn set_center_tab_for_test(&mut self, idx: usize) {
+        self.tab = Tab::from_index(idx);
+    }
+
+    #[cfg(test)]
+    pub fn select_node_for_test(&mut self, node: &str) {
+        self.node = Some(node.to_owned());
+        self.stale = true;
     }
 
     #[cfg(test)]

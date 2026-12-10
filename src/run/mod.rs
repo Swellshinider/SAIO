@@ -21,6 +21,7 @@ pub mod process;
 pub(crate) mod recovery_profile;
 pub(crate) mod redact;
 pub mod report;
+pub mod revision;
 mod run_context;
 pub mod session;
 mod session_claude;
@@ -420,6 +421,13 @@ pub enum Command {
     Cancel(String),
     Approve(String),
     Reject(String),
+    RequestChanges {
+        run: String,
+        node: String,
+        round: u32,
+        target: String,
+        text: String,
+    },
     /// Run a blocked node again. It asks for approval again if it needs one.
     Retry {
         run: String,
@@ -929,6 +937,7 @@ pub fn prepare_with_guidance(
             nodes: flow.nodes.iter().map(|n| NodeState::new(&n.id)).collect(),
             rework_loops: vec![0; flow.rework_edges.len()],
             rework_notes: Vec::new(),
+            plan_revisions: Vec::new(),
             flow,
             profiles,
             skills,

@@ -92,7 +92,8 @@ La **Bandeja de entrada** reúne aprobaciones pendientes, preguntas de agentes y
 conversaciones y ejecuciones recientes y archivadas con búsqueda en todos los espacios de trabajo
 abiertos, con filtro por proyecto y restauración directa en la lista. En Ejecuciones puedes seguir
 el stream del agente, pasos, registros, costo y aprobaciones, responder preguntas, cancelar,
-reanudar, reintentar u omitir.
+reanudar, reintentar u omitir. **Pedir ajustes** envía tus comentarios al planificador y espera
+la aprobación del plan revisado, en Ejecuciones y conversaciones guiadas.
 
 Una conversación también puede seguir un flujo guiado, como el predeterminado "Guiado: planificar,
 aprobar, construir, revisar", o cualquier cadena lineal personalizada de pasos de agente y de

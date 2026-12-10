@@ -64,6 +64,15 @@ fn guide_cmd(thread_id: &str, action: GuideAction) -> ThreadCommand {
     }
 }
 
+fn approve(ws: &project::Workspace, thread_id: &str) -> ThreadCommand {
+    guide_cmd(
+        thread_id,
+        GuideAction::Approve {
+            item_id: guide_of(ws, thread_id).item_id.unwrap(),
+        },
+    )
+}
+
 fn start_guide(thread_id: &str, flow_id: &str, text: &str) -> ThreadCommand {
     guide_cmd(
         thread_id,
@@ -88,6 +97,252 @@ fn spawn_guide_sup(dir: &Scratch, fake: &Arc<Scripted>) -> ThreadSupervisor {
 fn settled(ws: &project::Workspace, id: &str, status: GuideStatus) -> bool {
     let th = ws.store.thread(id).unwrap();
     th.status == ThreadStatus::Idle && th.guide.is_some_and(|g| g.status == status)
+}
+
+fn request_changes(ws: &project::Workspace, thread_id: &str, text: &str) -> ThreadCommand {
+    guide_cmd(
+        thread_id,
+        GuideAction::RequestChanges {
+            item_id: guide_of(ws, thread_id).item_id.unwrap(),
+            text: text.into(),
+        },
+    )
+}
+
+#[test]
+fn guided_plan_revisions_repeat_the_planning_brief_and_require_a_fresh_gate() {
+    let (dir, ws, profile_id, flow_id) = guide_project("guide-revise-plan");
+    let fake = scripted_in(&dir);
+    let sup = spawn_guide_sup(&dir, &fake);
+    let thread = guide_thread(&ws, &profile_id);
+    sup.send(start_guide(&thread.id, &flow_id, "Add dark mode"));
+    wait("first plan waits for approval", || {
+        settled(&ws, &thread.id, GuideStatus::Waiting)
+    });
+    let mut old_card = guide_of(&ws, &thread.id).item_id.unwrap();
+    for (turn, text) in [(2, "  Preserve the current colors  "), (3, "Include tests")] {
+        let stale_approval = approve(&ws, &thread.id);
+        sup.send(request_changes(&ws, &thread.id, text));
+        wait("revision waits for approval", || {
+            ws.store.thread(&thread.id).unwrap().active_turn == turn
+                && settled(&ws, &thread.id, GuideStatus::Waiting)
+        });
+        let guide = guide_of(&ws, &thread.id);
+        assert_eq!(guide.current, 1);
+        assert_ne!(guide.item_id.as_ref(), Some(&old_card));
+        sup.send(stale_approval);
+        failure_code(&sup, "guide_state");
+        assert_eq!(guide_of(&ws, &thread.id), guide);
+        {
+            let turns = fake.sessions.received_turns.lock().unwrap();
+            let message = &turns.last().unwrap().text;
+            assert!(message.starts_with(text.trim()));
+            assert!(message.contains("Stage 1/4: Plan"));
+            assert!(message.contains("Do not change any files in this stage."));
+            assert!(!turns.iter().any(|t| t.text.contains("Stage 3/4: Build")));
+        }
+        sup.send(guide_cmd(
+            &thread.id,
+            GuideAction::RequestChanges {
+                item_id: old_card,
+                text: "Stale request".into(),
+            },
+        ));
+        failure_code(&sup, "guide_state");
+        old_card = guide.item_id.unwrap();
+    }
+    assert_eq!(ws.store.thread(&thread.id).unwrap().usage.turns, 3);
+    let (items, _) = ws.store.thread_items_lenient(&thread.id).unwrap();
+    let operator: Vec<_> = items
+        .iter()
+        .filter_map(|item| match &item.kind {
+            ThreadItemKind::OperatorMessage { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        operator,
+        vec![
+            "Add dark mode",
+            "Preserve the current colors",
+            "Include tests"
+        ]
+    );
+    sup.send(approve(&ws, &thread.id));
+    wait("approved revision runs build and review", || {
+        settled(&ws, &thread.id, GuideStatus::Done)
+    });
+    assert_eq!(fake.sessions.received_turns.lock().unwrap().len(), 5);
+}
+
+#[test]
+fn invalid_revision_text_and_pre_dispatch_failures_leave_the_gate_unchanged() {
+    let (dir, ws, profile_id, flow_id) = guide_project("guide-revise-invalid");
+    let fake = scripted_in(&dir);
+    let sup = spawn_guide_sup(&dir, &fake);
+    let thread = guide_thread(&ws, &profile_id);
+    sup.send(start_guide(&thread.id, &flow_id, "Plan it"));
+    wait("plan waits for approval", || {
+        settled(&ws, &thread.id, GuideStatus::Waiting)
+    });
+    let before = guide_of(&ws, &thread.id);
+    for text in [
+        " \n ".to_owned(),
+        "é".repeat(crate::run::report::MAX_ANSWER + 1),
+    ] {
+        sup.send(request_changes(&ws, &thread.id, &text));
+        failure_code(&sup, "invalid_answer");
+        assert_eq!(guide_of(&ws, &thread.id), before);
+    }
+    let mut blocked = ws.store.thread(&thread.id).unwrap();
+    blocked.budget.max_turns = blocked.usage.turns;
+    ws.store.save_thread(&blocked).unwrap();
+    sup.send(request_changes(&ws, &thread.id, "Include tests"));
+    failure_code(&sup, "thread_budget_exceeded");
+    assert_eq!(guide_of(&ws, &thread.id), before);
+    assert_eq!(fake.sessions.received_turns.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn failed_revision_send_pauses_the_planner_and_continue_returns_to_approval() {
+    let (dir, ws, profile_id, flow_id) = guide_project("guide-revise-send-fail");
+    let fake = scripted_in(&dir);
+    let sup = spawn_guide_sup(&dir, &fake);
+    let thread = guide_thread(&ws, &profile_id);
+    sup.send(start_guide(&thread.id, &flow_id, "Plan it"));
+    wait("plan waits for approval", || {
+        settled(&ws, &thread.id, GuideStatus::Waiting)
+    });
+    let feedback = format!(
+        "{}AFTER_THREE_THOUSAND{}",
+        "a".repeat(3_100),
+        "b".repeat(880)
+    );
+    assert_eq!(feedback.chars().count(), 4_000);
+    *fake.sessions.send_error.lock().unwrap() = Some("turn_failed");
+    sup.send(request_changes(&ws, &thread.id, &feedback));
+    failure_code(&sup, "turn_failed");
+    wait("failed revision pauses planning", || {
+        settled(&ws, &thread.id, GuideStatus::Paused)
+    });
+    assert_eq!(guide_of(&ws, &thread.id).current, 0);
+    assert_eq!(
+        guide_of(&ws, &thread.id).revision.as_deref(),
+        Some(feedback.as_str())
+    );
+    sup.send(approve(&ws, &thread.id));
+    failure_code(&sup, "guide_state");
+    sup.send(guide_cmd(&thread.id, GuideAction::Continue));
+    wait("retried revision waits for approval", || {
+        settled(&ws, &thread.id, GuideStatus::Waiting)
+    });
+    assert!(guide_of(&ws, &thread.id).revision.is_none());
+    let turns = fake.sessions.received_turns.lock().unwrap();
+    let message = &turns.last().unwrap().text;
+    assert!(message.contains("Stage 1/4: Plan"));
+    assert!(message.contains(&feedback));
+    assert!(!turns.iter().any(|t| t.text.contains("Stage 3/4: Build")));
+}
+
+#[test]
+fn interrupted_revision_keeps_full_feedback_across_reopening_and_side_chat() {
+    let (dir, ws, profile_id, flow_id) = guide_project("guide-revise-reopen");
+    let fake = scripted_in(&dir);
+    let sup = spawn_guide_sup(&dir, &fake);
+    let thread = guide_thread(&ws, &profile_id);
+    sup.send(start_guide(&thread.id, &flow_id, "Plan it"));
+    wait("plan waits for approval", || {
+        settled(&ws, &thread.id, GuideStatus::Waiting)
+    });
+    let feedback = format!(
+        "{}CANARY_AFTER_3000{}end",
+        "x ".repeat(1_600),
+        "y ".repeat(390)
+    );
+    assert_eq!(feedback.chars().count(), 4_000);
+    fake.sessions.hold_turn.store(true, Ordering::SeqCst);
+    fake.sessions.push(ScriptedTurn::Hold {
+        confirm_interrupt: true,
+        initial_delta: None,
+    });
+    sup.send(request_changes(&ws, &thread.id, &feedback));
+    wait("revision runs", || {
+        ws.store.thread(&thread.id).unwrap().status == ThreadStatus::Running
+    });
+    sup.send(ThreadCommand::Stop {
+        thread_id: thread.id.clone(),
+    });
+    wait("revision pauses", || {
+        let thread = ws.store.thread(&thread.id).unwrap();
+        thread.status == ThreadStatus::Interrupted
+            && thread
+                .guide
+                .is_some_and(|guide| guide.status == GuideStatus::Paused)
+    });
+    assert_eq!(
+        guide_of(&ws, &thread.id).revision.as_deref(),
+        Some(feedback.trim())
+    );
+    drop(sup);
+    let sup = spawn_guide_sup(&dir, &fake);
+    fake.sessions.hold_turn.store(false, Ordering::SeqCst);
+    sup.send(ThreadCommand::SendMessage {
+        thread_id: thread.id.clone(),
+        text: "A separate side conversation".into(),
+        attachments: Vec::new(),
+    });
+    wait("side chat ends", || {
+        let thread = ws.store.thread(&thread.id).unwrap();
+        thread.active_turn == 3 && thread.status == ThreadStatus::Idle
+    });
+    sup.send(guide_cmd(&thread.id, GuideAction::Continue));
+    wait("continued revision waits for approval", || {
+        settled(&ws, &thread.id, GuideStatus::Waiting)
+    });
+    let (items, _) = ws.store.thread_items_lenient(&thread.id).unwrap();
+    let posted = items.iter().filter(|item| {
+        matches!(&item.kind, ThreadItemKind::OperatorMessage { text, .. } if text == feedback.trim())
+    });
+    assert_eq!(
+        posted.count(),
+        1,
+        "Continue does not post the feedback again"
+    );
+    let turns = fake.sessions.received_turns.lock().unwrap();
+    assert!(turns.last().unwrap().text.starts_with(feedback.trim()));
+    assert!(turns.last().unwrap().text.contains("Stage 1/4: Plan"));
+    assert!(guide_of(&ws, &thread.id).revision.is_none());
+}
+
+#[test]
+fn a_running_revision_refuses_approval_and_duplicate_requests() {
+    let (dir, ws, profile_id, flow_id) = guide_project("guide-revise-busy");
+    let fake = scripted_in(&dir);
+    let sup = spawn_guide_sup(&dir, &fake);
+    let thread = guide_thread(&ws, &profile_id);
+    sup.send(start_guide(&thread.id, &flow_id, "Plan it"));
+    wait("plan waits for approval", || {
+        settled(&ws, &thread.id, GuideStatus::Waiting)
+    });
+    let command = request_changes(&ws, &thread.id, "Revise this plan");
+    fake.sessions.hold_turn.store(true, Ordering::SeqCst);
+    fake.sessions.push(ScriptedTurn::Hold {
+        confirm_interrupt: true,
+        initial_delta: None,
+    });
+    sup.send(command.clone());
+    wait("revision starts", || {
+        ws.store.thread(&thread.id).unwrap().status == ThreadStatus::Running
+    });
+    sup.send(command);
+    failure_code(&sup, "guide_state");
+    sup.send(approve(&ws, &thread.id));
+    failure_code(&sup, "guide_state");
+    fake.sessions.hold_turn.store(false, Ordering::SeqCst);
+    wait("revision finishes at the gate", || {
+        settled(&ws, &thread.id, GuideStatus::Waiting)
+    });
+    assert_eq!(fake.sessions.received_turns.lock().unwrap().len(), 2);
 }
 
 #[test]
@@ -128,7 +383,7 @@ fn guided_conversation_runs_plan_gate_build_review_with_clean_stored_messages() 
     assert_eq!(guide_of(&ws, &thread.id).current, 1);
     assert_eq!(guide_of(&ws, &thread.id).status, GuideStatus::Waiting);
 
-    sup.send(guide_cmd(&thread.id, GuideAction::Approve));
+    sup.send(approve(&ws, &thread.id));
     wait("review ends the guide", || {
         settled(&ws, &thread.id, GuideStatus::Done)
     });
@@ -223,7 +478,9 @@ fn guide_refusals_flow_not_guided_guide_active_and_guide_state() {
 
     // No guide yet: nothing to approve, continue or cancel.
     for action in [
-        GuideAction::Approve,
+        GuideAction::Approve {
+            item_id: "missing".into(),
+        },
         GuideAction::Continue,
         GuideAction::Cancel,
     ] {
@@ -375,7 +632,7 @@ fn cancel_ends_the_guide_and_the_conversation_stays_a_normal_chat() {
         stage_cards(&ws, &thread.id),
         vec![(0, GuideStatus::Done), (1, GuideStatus::Cancelled)]
     );
-    sup.send(guide_cmd(&thread.id, GuideAction::Approve));
+    sup.send(approve(&ws, &thread.id));
     failure_code(&sup, "guide_state");
     sup.send(ThreadCommand::SendMessage {
         thread_id: thread.id.clone(),
@@ -431,7 +688,7 @@ fn a_failed_send_after_approve_pauses_at_the_next_stage_and_continue_runs_it() {
     });
 
     *fake.sessions.send_error.lock().unwrap() = Some("turn_failed");
-    sup.send(guide_cmd(&thread.id, GuideAction::Approve));
+    sup.send(approve(&ws, &thread.id));
     failure_code(&sup, "turn_failed");
     wait("paused at the build stage", || {
         settled(&ws, &thread.id, GuideStatus::Paused)
@@ -578,6 +835,7 @@ fn stage_kind_snapshots_sanitized_gate_brief_only_for_gates() {
         current: 0,
         status: GuideStatus::Running,
         stage_turn: None,
+        revision: None,
         item_id: None,
     };
     let ThreadItemKind::GuideStage { brief, .. } = stage_kind(&guide, GuideStatus::Running) else {

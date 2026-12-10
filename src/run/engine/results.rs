@@ -209,6 +209,11 @@ impl Engine {
         }
         run.nodes[i].status = NodeStatus::Succeeded;
         let id = run.nodes[i].node_id.clone();
+        // A later start of a revised step builds on this result, not on the one sent back.
+        let reports = run.nodes[i].reports.clone();
+        if let Some(revision) = run.plan_revisions.iter_mut().rfind(|r| r.target == id) {
+            revision.previous_reports = reports;
+        }
         let by = node_actor(run, i);
         self.event(run, by, EventKind::NodeSucceeded, Some(&id), None)
     }
@@ -637,7 +642,7 @@ impl Engine {
 
     /// Tells the jobs to stop. They stay listed until they end, or the watchdog
     /// gives up on them, so the concurrency limit sees the processes that exist.
-    fn cancel_flights(&mut self, run_id: &str, node_id: Option<&str>) {
+    pub(super) fn cancel_flights(&mut self, run_id: &str, node_id: Option<&str>) {
         let hit = |f: &Flight| f.run_id == run_id && node_id.is_none_or(|id| f.node_id == id);
         let deadline = self.backend.seconds() + WATCHDOG_GRACE_SECONDS;
         for flight in self.flights.iter_mut().filter(|f| hit(f)) {

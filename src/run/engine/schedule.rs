@@ -394,6 +394,12 @@ impl Engine {
                 &upstream,
                 &feedback_for(run, &node.id),
                 &agent::Dynamic {
+                    revisions: run
+                        .plan_revisions
+                        .iter()
+                        .rev()
+                        .filter(|r| r.target == node.id)
+                        .collect(),
                     item,
                     options: &options,
                     nonce: None,

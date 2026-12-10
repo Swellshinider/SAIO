@@ -16,6 +16,7 @@ mod approvals;
 mod dynamic_nodes;
 mod instructions;
 mod limits;
+mod plan_revisions;
 mod questions;
 mod regressions;
 mod review;

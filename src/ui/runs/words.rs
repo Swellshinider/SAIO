@@ -60,6 +60,7 @@ pub(super) fn event_key(kind: EventKind) -> &'static str {
         EventKind::ApprovalRequested => "approval_requested",
         EventKind::ApprovalApproved => "approval_approved",
         EventKind::ApprovalRejected => "approval_rejected",
+        EventKind::PlanChangesRequested => "plan_changes_requested",
         EventKind::ApprovalExpired => "approval_expired",
         EventKind::ApprovalWithdrawn => "approval_withdrawn",
         EventKind::BudgetWarning => "budget_warning",

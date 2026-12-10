@@ -32,17 +32,17 @@ mod denylist;
 mod graph;
 mod launch;
 mod results;
+mod revision;
 mod schedule;
 
 pub(crate) use denylist::is_denied;
 pub(super) use denylist::{file_name, normalize};
-pub(super) use graph::upstream;
 use graph::{
     add_usage, after_integration, author, blocked_node, budget_left, charge, checkpoint_worktrees,
-    concurrency_limit, cumulative_cost, dependencies_done, downstream, feedback_for, findings_text,
-    flow_node, live, node_actor, over, pause_instance, spent, upstream_reports, writer_branches,
-    writes,
+    concurrency_limit, cumulative_cost, dependencies_done, feedback_for, findings_text, flow_node,
+    live, node_actor, over, pause_instance, spent, upstream_reports, writer_branches, writes,
 };
+pub(super) use graph::{downstream, upstream};
 pub(super) use launch::{Continuation, Launch, execute};
 
 /// The failure of a client stopped for going over its turns or tool calls.
@@ -482,6 +482,15 @@ impl Engine {
             }),
             Command::Approve(id) => self.decide(&id, true),
             Command::Reject(id) => self.decide(&id, false),
+            Command::RequestChanges {
+                run,
+                node,
+                round,
+                target,
+                text,
+            } => self.update(&run, |me, run| {
+                me.request_changes(run, &node, round, &target, &text)
+            }),
             Command::Retry { run, node } => self.update(&run, |me, run| {
                 let i = run
                     .node_index(&node)

@@ -277,7 +277,7 @@ pub(super) fn blocked_node(run: &Run, node_id: &str) -> Result<usize> {
 }
 
 /// `from` and every node that depends on it, directly or not.
-pub(super) fn downstream(nodes: &[FlowNode], from: &str) -> Vec<String> {
+pub(in crate::run) fn downstream(nodes: &[FlowNode], from: &str) -> Vec<String> {
     let mut found = vec![from.to_owned()];
     loop {
         let before = found.len();

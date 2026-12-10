@@ -23,6 +23,11 @@ fn sync_entities(app: &mut SaioApp, index: usize, window: &mut Window, cx: &mut 
     else {
         return;
     };
+    app.projects[index]
+        .screens
+        .runs
+        .revisions
+        .reconcile_run(&run);
 
     // Prune drafts & textarea entities for answered or gone questions on this run.
     let run_id_for_q = run.id.clone();

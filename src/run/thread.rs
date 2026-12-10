@@ -71,7 +71,9 @@ pub enum GuideAction {
         attachments: Vec<String>,
     },
     /// Pass the gate the guide waits at.
-    Approve,
+    Approve { item_id: String },
+    /// Revise the preceding agent stage while keeping its gate unapproved.
+    RequestChanges { item_id: String, text: String },
     /// Run the stage a paused guide stopped at.
     Continue,
     /// Leave the guide; the conversation stays a normal chat.
