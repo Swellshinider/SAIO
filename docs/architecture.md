@@ -178,8 +178,8 @@ a project that overlaps gets no recovery profile.
 
 A workflow definition is a graph of nodes with agent profiles, spawn limits, failure
 handling, approval gates and bounded rework edges. `src/flow.rs` validates it: no cycles,
-a final step, bounded rework, stage concurrency within limits, read-only roles (planner, explorer,
-reviewer) that cannot write without a confirmed override, known agent profiles and valid spawn settings. A
+a final step, bounded rework, stage concurrency within the flow's limit, known agent profiles
+and valid spawn settings. A
 definition with errors cannot be saved. A disconnected graph, a disabled profile and a worker
 without a planner and an approval before it are warnings, which do not block saving.
 
@@ -271,10 +271,11 @@ refresh. Losing the app database loses only the enabled flags and check results.
 ## Agent skills
 
 Agent skills are app-wide, reusable instructions (`src/skills.rs`), stored as `Skill`
-documents in the app database and managed in the global **Skills** view. The clients' own
-skill and settings loaders are off (see [Agent execution](agents/agent-execution.md#agent-execution)),
-so repository content and the operator's client configuration cannot change an agent's
-instructions or permissions. SAIO resolves and injects skills itself.
+documents in the app database and managed in the global **Skills** view. SAIO resolves and
+injects these skills itself. Native client configuration follows the profile's "Load my client
+configuration" option and the adapter's capabilities (see
+[Agent execution](agents/agent-execution.md#agent-execution) and the
+[session limitations](security/sessions.md#known-gaps)).
 
 - **Activation.** An enabled skill is `Global` (on unless a profile opts out), `ByRole { roles }`
   (on for a matching role, compared without case, unless the profile opts out) or `Assigned`
@@ -387,11 +388,13 @@ the worktree through `resume_worktree` using the preserved branch and checkpoint
 Git on its own thread, so a slow checkout delays the project's other threads.
 
 The Inspector reads changes through `Vcs` against the recorded base commit, or `HEAD` for a
-read-only Local view. An idle, unarchived Worktree thread can commit, discard with
-confirmation, or merge into its recorded base branch, under the
-[Git safety checks](security/git.md#git-and-gh). Push and PR requests persist as
-`ThreadItemKind::GitJob` items with separate one-time approvals, and approved jobs run on their
-own worker threads, off the supervisor and UI threads.
+Local thread. An idle, unarchived Worktree thread can commit, discard with confirmation, or
+merge into its recorded base branch, and a Local thread can commit and discard in the project
+checkout, under the [Git safety checks](security/git.md#git-and-gh). Push and PR clicks persist
+as `ThreadItemKind::GitJob` items bound to the branch head and run at once on their own worker
+threads, off the supervisor and UI threads. `Backend::vcs_with_policy` creates a Git handle
+with immutable settings for each job: the project's current policy for a conversation action,
+or the run's snapshot for a workflow. Handles share Git locks and worktree ownership records.
 
 Launching a workflow from a thread composer, the Workflow launcher or a task drawer runs
 `Runner::start_for_thread`, which atomically validates, creates a task when needed, starts the

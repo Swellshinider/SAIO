@@ -82,6 +82,20 @@ pub struct Budget {
     /// 1 to 100.
     pub warning_threshold_percent: u32,
     pub on_threshold: BudgetAction,
+    /// Most agents a run of this project runs at once.
+    #[serde(default = "default_max_concurrency")]
+    pub max_concurrency: u32,
+    /// Most items a dynamic node accepts from an agent's plan.
+    #[serde(default = "default_max_plan_items")]
+    pub max_plan_items: u32,
+}
+
+fn default_max_concurrency() -> u32 {
+    8
+}
+
+fn default_max_plan_items() -> u32 {
+    16
 }
 
 impl Default for Budget {
@@ -93,6 +107,8 @@ impl Default for Budget {
             max_runtime_minutes: 60,
             warning_threshold_percent: 80,
             on_threshold: BudgetAction::Warn,
+            max_concurrency: default_max_concurrency(),
+            max_plan_items: default_max_plan_items(),
         }
     }
 }
@@ -153,6 +169,25 @@ pub struct ToolPolicy {
     /// Custom tools. Older documents have none.
     #[serde(default)]
     pub tools: Vec<Tool>,
+    /// Codex features SAIO leaves on, out of the ones it turns off (`run::agent::CODEX_OFF`).
+    #[serde(default)]
+    pub codex_features: Vec<String>,
+    /// Environment variable names clients inherit beside SAIO's own allowlist.
+    #[serde(default)]
+    pub inherit_env: Vec<String>,
+    /// SAIO's own Git runs the repository's hooks (and push skips `--no-verify`).
+    #[serde(default)]
+    pub git_hooks: bool,
+    /// SAIO's own commits and pushes follow the repository's signing configuration.
+    #[serde(default)]
+    pub git_signing: bool,
+    /// The remote SAIO pushes to and opens pull requests on.
+    #[serde(default = "default_remote")]
+    pub remote: String,
+}
+
+fn default_remote() -> String {
+    "origin".into()
 }
 
 /// The enabled tools of `policy` that `profile` is assigned.
@@ -171,10 +206,20 @@ impl Default for ToolPolicy {
         Self {
             network_mode: NetworkMode::Disabled,
             allowlist: Vec::new(),
-            denied_paths: vec!["/etc/**".into(), "~/.ssh/**".into(), "**/.env".into()],
+            denied_paths: vec![
+                "/etc/**".into(),
+                "~/.ssh/**".into(),
+                "**/.env".into(),
+                "**/.git/**".into(),
+            ],
             denied_commands: vec!["rm -rf /".into(), "sudo *".into()],
             escalation_default: Escalation::HumanApproval,
             tools: Vec::new(),
+            codex_features: Vec::new(),
+            inherit_env: Vec::new(),
+            git_hooks: false,
+            git_signing: false,
+            remote: default_remote(),
         }
     }
 }

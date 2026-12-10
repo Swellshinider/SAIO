@@ -229,6 +229,7 @@ pub(super) fn render_detail(
                             (perms.git.read, locale.text("agents.read")),
                             (perms.git.commit, locale.text("agents.commit")),
                             (perms.git.push, locale.text("agents.push")),
+                            (perms.git.pull_request, locale.text("agents.pull_request")),
                         ],
                         none,
                     ),

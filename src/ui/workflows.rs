@@ -25,11 +25,11 @@ use gpui_kit::*;
 
 use super::{Ctx, error_text, widgets};
 use crate::app::{Mode, ProjectEntry, SaioApp};
-use crate::flow::{self, FlowIssue, PROJECT_CONCURRENCY_CAP, Severity};
+use crate::flow::{self, FlowIssue, Severity};
 use crate::i18n::Locale;
 use crate::model::{
-    AgentProfile, FailureAction, FlowInput, FlowMode, FlowNode, FlowSettings, NodeConfig, NodeKind,
-    READ_ONLY_ROLES, ReworkEdge, SpawnPolicy, WorkflowDefinition, clamp_position,
+    AgentProfile, FailureAction, FlowInput, FlowMode, FlowNode, FlowSettings, MergeMethod,
+    NodeConfig, NodeKind, ReworkEdge, SpawnPolicy, WorkflowDefinition, clamp_position,
 };
 use crate::run::guide;
 use crate::theme::{self, Tone};

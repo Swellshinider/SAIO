@@ -13,10 +13,12 @@ turn.
   newline-delimited protocol messages from standard output and drains standard error
   separately. It reuses the runner's executable lookup, environment allowlist and process
   cleanup in `src/run/process.rs`.
-- Each thread admits one turn at a time, and at most one `Local` turn runs per project. Stop
-  interrupts the turn. If the client cannot confirm the interruption, the session is closed and
-  the turn reconciled.
-- An idle session process is closed after `DEFAULT_IDLE_TIMEOUT` (10 minutes). Sessions open
+- Each thread admits one turn at a time, and at most one `Local` turn runs per project,
+  because `Local` threads share the project checkout. Stop interrupts the turn. If the client
+  cannot confirm the interruption, the session is closed and the turn reconciled.
+- An idle session process is closed after the minutes set in App Settings → Conversations
+  (`ThreadLimits`, default 10, 1 to 1440). The conversation limits apply to every project and
+  reach running conversations at their next check (`ThreadSupervisor::set_limits`). Sessions open
   with `resumable: false`, because no client build is verified for resume (see
   [Verified clients](verified-clients.md#verified-clients)): a lost or closed process is never resumed. The next
   message opens a fresh session, and the conversation stays available in the project.
@@ -40,23 +42,49 @@ write permission defaults to Read-only, any other to Ask.
   inline prompt.
 
 No mode grants anything beyond the profile and the project policy. `src/run/session.rs`
-enforces the fail-closed effect gate (`evaluate_effect`) in every mode: `.saio/` and `.git/`
-metadata writes and deletes, `ToolPolicy::denied_paths`, `ToolPolicy::denied_commands`,
-`git push` from a profile that may not push (`git_push_denied`), network hosts the policy does not allow, and capabilities
-outside the profile are denied at once (`PolicyDenied`), recorded as denied, and never
-prompt. In `Ask`, a one-time approval reply is bound to its live
-`(session_epoch, turn, request_id)` and exact action; stale or replayed replies are rejected
-with `approval_stale`. A reply never grants a session-wide or persistent permission, and
-pending requests are denied before a session shuts down. A profile that may push (`git.push`)
-runs `git push` as the permission mode says: asked in `Ask`, at once in `Auto`. The thread's
-Push and Open pull request buttons are separate operator [Git jobs](git.md#git-and-gh).
+enforces the fail-closed effect gate (`evaluate_effect`) in every mode: writes and deletes
+under `.saio/` (SAIO's own data), `ToolPolicy::denied_paths` (the default policy lists
+`**/.git/**`, so `.git/` metadata is protected until the user removes that entry),
+`ToolPolicy::denied_commands`, a Git action the profile does not give the agent
+(`git_commit_denied`, `git_push_denied`, `git_pr_denied`, `git_read_denied`), network hosts
+the policy does not allow, and capabilities outside the profile are denied at once
+(`PolicyDenied`), recorded as denied, and never prompt. In `Ask`, a one-time approval reply is
+bound to its live `(session_epoch, turn, request_id)` and exact action; stale or replayed
+replies are rejected with `approval_stale`. A reply never grants a session-wide or persistent
+permission, and pending requests are denied before a session shuts down.
+
+- **Nested shells and substitution.** A nested shell (`sh`, `bash`, `zsh`, `dash`, `fish`,
+  `cmd`, `pwsh`, `powershell`; `shell_wrapper_denied`) and command or process substitution
+  (`$(...)`, backticks, `<(...)`, `>(...)`; `denied_command`) are refused only when they could
+  hide something: the policy denies commands, a Git right (read, commit, push, pull request) is
+  not the agent's, or the profile has a guarded shell. Otherwise they run like any command.
+- **Git rights.** Each of Commit, Push and Open pull request is Manual or Autonomous on the
+  profile (`git.commit`, `git.push`, `git.pull_request`), and Git read is a switch. Autonomous
+  lets the agent run `git add` or `git commit`, an unforced `git push`, or `gh pr create` as one
+  plain command, even without `shell_execute`: no expansion, redirection, second command or
+  leading `NAME=value` or wrapper. A forced push is an ordinary shell command. The permission
+  mode still applies: asked in `Ask`, at once in `Auto`. Manual leaves the action to the
+  operator's buttons, which are separate operator [Git jobs](git.md#git-and-gh).
+- **Opaque tool calls.** A tool call SAIO cannot check against the file, command and network
+  rules (a Codex multi-file patch, move or root grant, terminal input, any unmapped tool) asks
+  in `Ask` and is denied in Read-only. In `Auto` an assigned custom tool whose command clears
+  the policy runs, and anything else follows the tool policy's escalation default ("When a
+  request is outside the policy"): allow, deny (`tool_denied`) or ask, which is the default.
+- **Guarded shell.** A profile with "Shell with best-effort rules" (`guarded_shell`) is told
+  in its preamble not to run destructive actions without the operator's approval, and every
+  command SAIO recognizes as destructive asks the operator, in `Auto` as in `Ask`: `rm`, `del`,
+  `erase`, `rmdir`, `rd`, `Remove-Item`, `ri`, `format`, `shred`, `git clean`,
+  `git reset --hard` and `git checkout --`. The match is by program name in each part of the
+  command (split at `;`, `&`, `|` and line breaks), best effort: a wrapper such as `xargs rm` or
+  a script is not seen. The gate does this for both clients.
 
 All streaming fragments, reasoning summaries, tool I/O, diffs, approval descriptions and
 queued follow-up messages pass through boundary-aware redaction and ANSI and bidirectional
 control stripping before storage. Native routing IDs are kept apart from display text. Agent
 messages and expanded reasoning render as [safe Markdown](../security.md#safe-markdown); tool I/O, diffs,
 approvals, errors and operator and queued messages render as plain text. Queued messages are
-bounded to `MAX_QUEUED_MESSAGES` (10) per thread, pop atomically only when a turn is admitted,
+bounded per thread by App Settings → Conversations (default 10, 1 to 100, `queue_full` past
+it), pop atomically only when a turn is admitted,
 and never auto-dispatch after Stop, turn failure, budget exhaustion or crash and restart
 recovery (`Store::interrupt_threads`).
 
@@ -89,44 +117,60 @@ Accounting from client events can arrive after the spending it reports.
 
 A `Worktree` thread works in `.saio/worktrees/<thread>/<thread>`, made and verified with the
 runner's Git layer. The effect gate resolves paths against that folder, so an absolute path inside
-it is judged by its part below the folder (`.git` and `.saio` there stay protected) and any path
+it is judged by its part below the folder (`.saio` there stays protected, and `.git` as the
+denied paths say) and any path
 outside it, the project's own checkout included, is denied. A tree whose registration, `.git`
 file or branch does not match what SAIO saved is refused with `worktree_failed`, and a thread
 that has a branch but no saved checkpoint is never rebuilt blind. Because the folder may then
 hold uncommitted work, the error asks the operator to save what they need before deleting it.
-Archiving runs `git add -A` and a commit (`SAIO <saio@saio.invalid>`, no hooks, no signing) in
+Archiving runs `git add -A` and a commit (`SAIO <saio@saio.invalid>`, no hooks and no signing unless the project's policy turns them on) in
 the tree, so it saves any secret the agent wrote to a file Git does not ignore, takes
 `.gitattributes` filters such as LFS as not applied, turns a nested repository into a link
 without its contents, and then deletes files Git ignores along with the folder. The branch
-stays. A `Local` thread requires an explicit choice and works in the project checkout.
+stays. A `Local` thread requires an explicit choice and works in the project checkout. Its
+Commit (`git add -A` and a commit) and Discard (`git reset --hard` and `git clean -fd`,
+excluding `/.saio/` and keeping ignored files) act on the checkout itself. It has no branch of
+its own, so Merge, Push and Open pull request need a `Worktree` thread
+(`git_action_local_unsupported`).
 
 ## Client adapters
 
 `RealBackend::open_session` starts the native adapters only for the
 [verified client builds](verified-clients.md#verified-clients) (`session_unverified` otherwise, before a worktree
-is made). The client is found and started the way the runner starts it: the PATH lookup, plain
+is made), unless "Allow client builds not verified for conversations" is on in App Settings →
+Conversations (off by default). The client is found and started the way the runner starts it: the PATH lookup, plain
 arguments for a `.cmd` shim, the environment allowlist, and a process-tree kill on shutdown,
 close or crash. Every message goes over stdin. SAIO opens no network listener and no MCP
 server. The wire format alone cannot certify a permission mode, so each adapter checks the
 client's start-up controls before it accepts a turn.
 
 - Claude Code runs with `--restricted`, no setting sources but SAIO's file, no MCP servers and
-  the host permission protocol. Its settings file allows only the read tools, so every write,
+  the host permission protocol. A profile with "Load my client configuration"
+  (`load_user_config`) runs with `--setting-sources=user` instead, without `--restricted`,
+  `--strict-mcp-config` and `--disable-slash-commands`: the user's settings, MCP servers, hooks,
+  rules and commands load, SAIO's settings file sets `defaultMode: default`, and the start-up
+  check accepts MCP servers and `mcp__*` tools. An autonomous Git permission makes Bash
+  available even without general shell access; the effect gate permits only the plain Git
+  actions that permission covers. Its settings file allows only the read tools, so every write,
   command and web request reaches the effect gate as a `can_use_tool` request. Because `Ask` and
   `Auto` launch with the same tool list and settings file while `ThreadSupervisor` evaluates the
   active `permission_mode` on every `can_use_tool` request, `ClaudeSession` reuses the live
   process across `Ask` ↔ `Auto` transitions; any transition to or from `ReadOnly` restarts the
   client with its narrowed or restored tool list.
-- Codex runs `app-server` with the runner's disabled features, a `read-only` or
-  `workspace-write` sandbox with no extra writable roots, `approvalPolicy: "untrusted"` and
+- Codex runs `app-server` with the runner's disabled features (less the policy's "Codex
+  features to keep on"), a `read-only` or `workspace-write` sandbox whose writable roots are the
+  profile's "Extra writable folders", `approvalPolicy: "untrusted"` and
   `approvalsReviewer: "user"`. Every command and file change therefore reaches the gate as an
   approval request, and never goes to Codex's own reviewer agent. Outside Auto, the gate and the
   operator apply the denied commands and paths. In Auto, a policy that denies commands or paths
   refuses the Codex thread (`permission_not_enforceable`), because a disguised command or a read
   would run unasked. Every Codex mode switch starts a fresh session process.
-- Codex input to a running terminal (`writeStdin`) and requests for a writable root grant are
-  declined without asking. A multi-file patch is one opaque request, so it is always asked, even
-  in Auto. Web search, which asks no one, is on only in Auto.
+- Codex input to a running terminal asks as the tool call `codex:write_stdin`, with the input
+  as its summary. A file change that grants a writable root asks with the root it writes under.
+  A multi-file patch or a move is one opaque request. Each of these is an opaque tool call (see
+  above): asked in Ask, settled by the escalation default in Auto. MCP elicitation requests and
+  dynamic tool calls are declined: SAIO has no form for an elicitation and registers no dynamic
+  tools. Web search, which asks no one, is on only in Auto.
 
 ## Attached files, skills, search and export
 
@@ -139,16 +183,18 @@ client's start-up controls before it accepts a turn.
   absolute paths, traversal (`..`), `.git` and `.saio` (`protected_path`),
   `ToolPolicy::denied_paths` (`denied_path`), paths outside `allowed_paths`
   (`path_not_allowed`), directories and any symlink component (`unsafe_path`), missing files
-  (`attachment_not_found`), binary or non-UTF-8 files (`attachment_binary`), and more than 8
-  files (`too_many_attachments`) fail closed before a turn starts or a session opens. Reads are
+  (`attachment_not_found`), binary or non-UTF-8 files (`attachment_binary`), and more files
+  than App Settings → Conversations allows per message (default 8, 1 to 64,
+  `too_many_attachments`, checked when the message is admitted and again when the files are
+  read) fail closed before a turn starts or a session opens. Reads are
   capped at 64 KiB per file, sanitized and redacted to at most 12,000 characters per file and
   32,000 characters total, neutralized against delimiter spoofing with a 128-bit random per-turn
   nonce (`-----BEGIN ATTACHED FILES <nonce>-----` / `-----END ATTACHED FILES <nonce>-----`), and
   labeled as untrusted context data. Raw file contents are never stored in SQLite; only relative
   paths and truncation flags persist on `OperatorMessage`.
 - **[Agent skills](../architecture.md#agent-skills) are bounded, redacted operator guidance
-  (`src/skills.rs`).** SAIO turns off the native clients' skill and settings loaders, so
-  app-wide skills stored in `<config_dir>/saio.db` are resolved and injected by SAIO itself into
+  (`src/skills.rs`).** SAIO turns off the native clients' skill and settings loaders (unless a
+  profile loads the user's client configuration), and app-wide skills stored in `<config_dir>/saio.db` are resolved and injected by SAIO itself into
   both interactive session preambles (`ThreadSupervisor`) and workflow runs (snapshotted in
   `Run.skills` by `prepare_with_guidance`). Every skill name, description and body is sanitized
   (`sanitize_line` / `sanitize_multiline`), passed through `Redactor`, neutralized against
@@ -225,6 +271,8 @@ involved.
   `codex exec --ignore-user-config` and `-c` overrides do not remove them. SAIO sets the
   approval policy, reviewer and sandbox explicitly, but other settings can still change what
   the client does.
-- Sessions open only on Windows. Elsewhere they are refused with `session_unverified`.
+- Without "Allow client builds not verified for conversations", sessions open only on Windows,
+  and elsewhere they are refused with `session_unverified`. With it, the adapters run on builds
+  and platforms whose protocol and controls were not checked.
 - Claude Code reports usage when the turn ends, so a budget is checked after the turn rather
   than during it.

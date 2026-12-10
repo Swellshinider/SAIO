@@ -20,6 +20,11 @@ fn sample() -> AgentInput {
 fn form_round_trips_the_input() {
     let mut input = sample();
     input.permissions.tools = vec!["tests-1".into(), "lint-2".into()];
+    input.permissions.writable_roots = vec!["C:/cache".into(), "/tmp/x".into()];
+    input.permissions.git.pull_request = true;
+    input.permissions.guarded_shell = true;
+    input.permissions.load_user_config = true;
+    input.limits.max_questions = 7;
     input.instruction_ids = vec!["instruction-assigned".into()];
     input.excluded_instruction_ids = vec!["instruction-global".into()];
     assert_eq!(Form::from_input(&input).to_input(), input);
@@ -99,16 +104,6 @@ fn blank_input_prefers_an_enabled_provider() {
     assert_eq!(blank.model_policy.provider, "anthropic");
     assert_eq!(blank.model_policy.model, "claude-opus-5-5");
     assert_eq!(blank_input(&[]).model_policy.provider, "");
-}
-
-#[test]
-fn read_only_roles_with_write_access_conflict() {
-    let mut input = sample();
-    assert!(!read_only_conflict(&input));
-    input.permissions.git.push = true;
-    assert!(read_only_conflict(&input));
-    input.role = "worker".into();
-    assert!(!read_only_conflict(&input));
 }
 
 #[test]

@@ -203,12 +203,19 @@ pub(super) fn after_integration(run: &Run, id: &str) -> bool {
         .any(|n| n.kind == NodeKind::Integration)
 }
 
-/// A writer's changes are kept. A read-only role's are discarded, unless the
-/// node confirms that it may write.
-pub(super) fn writes(profile: &AgentProfile, node: &FlowNode) -> bool {
+/// A profile that may write or delete files has its changes kept, whatever its role.
+/// The rest have theirs discarded.
+pub(super) fn writes(profile: &AgentProfile) -> bool {
     let files = &profile.permissions.filesystem;
-    let read_only_role = READ_ONLY_ROLES.contains(&profile.role.as_str());
-    (files.write || files.delete) && (!read_only_role || node.write_override)
+    files.write || files.delete
+}
+
+/// Questions an instance of `node_id` may ask: its profile's limit.
+pub(super) fn max_questions(run: &Run, node_id: &str) -> u32 {
+    run.flow_node(node_id)
+        .and_then(|node| node.profile_id.as_ref())
+        .and_then(|id| run.profiles.iter().find(|p| &p.id == id))
+        .map_or(0, |profile| profile.limits.max_questions)
 }
 
 /// The profile's name as author, with an address that cannot be a real one.
@@ -237,7 +244,7 @@ pub(super) fn writer_branches(run: &Run, id: &str) -> Vec<String> {
             .profiles
             .iter()
             .find(|p| Some(&p.id) == node.profile_id.as_ref());
-        let writer = node.kind == NodeKind::Agent && profile.is_some_and(|p| writes(p, node));
+        let writer = node.kind == NodeKind::Agent && profile.is_some_and(writes);
         let instances = run.node(&node.id).map_or(0, |n| n.instances);
         if writer {
             branches.extend((0..instances).map(|n| worker_branch(&run.id, &node.id, n)));
@@ -252,12 +259,13 @@ pub(super) fn flow_node(run: &Run, i: usize) -> Result<FlowNode> {
         .ok_or(Error::Validation("flow_invalid"))
 }
 
-/// Most agents at once: the flow's limit, never above the project's.
+/// Most agents at once: the flow's limit, never above the project's, and at least one.
 pub(super) fn concurrency_limit(run: &Run) -> usize {
     run.flow
         .settings
         .max_concurrency
-        .min(PROJECT_CONCURRENCY_CAP) as usize
+        .min(run.budget.max_concurrency)
+        .max(1) as usize
 }
 
 /// Every dependency is done or left out. A dependency that is not in the flow cannot block.

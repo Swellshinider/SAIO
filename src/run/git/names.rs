@@ -20,6 +20,11 @@ pub fn is_safe_branch(branch: &str) -> bool {
     !branch.is_empty() && branch.split('/').all(is_safe_name)
 }
 
+/// A remote name: one safe component, capital letters allowed.
+pub fn is_safe_remote(name: &str) -> bool {
+    is_safe_name(&name.to_ascii_lowercase())
+}
+
 pub(super) fn is_commit_id(id: &str) -> bool {
     matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit())
 }

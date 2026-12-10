@@ -235,6 +235,7 @@
   "runs.code.git_timeout": "Git took too long to answer.",
   "runs.code.git_setup_unsafe": "Git could not be set up safely.",
   "runs.code.remote_failed": "The remote could not be reached or read.",
+  "runs.code.remote_invalid": "The remote set in the project's policy is not a valid remote name.",
   "runs.code.push_failed": "The push failed.",
   "runs.code.pr_failed": "Opening the pull request failed.",
   "runs.code.pr_merge_failed": "Merging the pull request failed.",

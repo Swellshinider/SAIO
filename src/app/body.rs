@@ -131,7 +131,7 @@ impl SaioApp {
             return ui::skills::render(self, window, cx);
         }
         if self.global_view == GlobalView::Settings {
-            return ui::app_settings::render(self, cx);
+            return ui::app_settings::render(self, window, cx);
         }
         if self.global_view == GlobalView::ReleaseNotes {
             return ui::release_notes::render(self, cx);

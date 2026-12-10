@@ -33,8 +33,12 @@ the workflow engine or as guided stages of one conversation. See
   [instructions](../architecture.md#agent-instructions)).
 - Agents run in the app process, each in its own Git worktree under the client's own
   sandbox. A run ends on a local branch unless the workflow has a source control step. How far
-  agents go (pushing, approvals, merging) is configured by the user
-  ([workflow runner](runner.md)).
+  agents go (Git rights, shell, client configuration, approvals, merging, limits) is configured
+  by the user ([workflow runner](runner.md), [agent execution](agent-execution.md#permissions)).
+  SAIO refuses a permission a client cannot hold rather than weaken it, and keeps a few limits
+  of its own: one active run per project, one active Local conversation per project, Merge,
+  push and pull requests only from Worktree conversations, at most 8 rework notes per run, a
+  project budget above zero, and no answer to Codex MCP elicitations or dynamic tool calls.
 
 See the [architecture](../architecture.md) and the [security model](../security.md).
 

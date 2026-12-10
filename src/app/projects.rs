@@ -77,7 +77,10 @@ impl SaioApp {
                 .push(ui::error_text(self.locale, &error), Tone::Danger),
         }
         match threads {
-            Ok(threads) => entry.threads = Some(threads),
+            Ok(threads) => {
+                threads.set_limits(ThreadLimits::from_registry(&self.registry));
+                entry.threads = Some(threads);
+            }
             Err(error) => self
                 .toasts
                 .push(ui::error_text(self.locale, &error), Tone::Danger),

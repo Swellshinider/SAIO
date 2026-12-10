@@ -1,7 +1,7 @@
 use super::*;
 use crate::model::{
-    AgentLimits, AgentPermissions, FilesystemPermissions, GitPermissions, Instructions,
-    ModelPolicy, SecretsMode, Tool,
+    AgentLimits, FilesystemPermissions, GitPermissions, Instructions, ModelPolicy, SecretsMode,
+    Tool,
 };
 use crate::project::tests::Scratch;
 
@@ -34,11 +34,15 @@ fn test_profile(write: bool, delete: bool, shell: bool, net: NetworkMode) -> Age
                 read: true,
                 commit: write,
                 push: false,
+                pull_request: false,
             },
             network: net,
             secrets: SecretsMode::None,
             tools: vec![],
             can_ask: false,
+            guarded_shell: false,
+            load_user_config: false,
+            writable_roots: vec![],
         },
         limits: AgentLimits::default(),
         output_schema: String::new(),
@@ -92,7 +96,7 @@ fn policy_denials_block_before_prompting_in_every_mode() {
                 mode,
                 &dir.0,
             ),
-            EffectDecision::PolicyDenied("protected_path")
+            EffectDecision::PolicyDenied("denied_path")
         );
         assert_eq!(
             evaluate_effect(
@@ -574,6 +578,253 @@ fn worktree_workdir_under_saio_accepts_inner_absolute_paths_and_keeps_protection
     );
     assert_eq!(
         decide(outside(".git/HEAD")),
+        EffectDecision::PolicyDenied("denied_path")
+    );
+}
+
+fn all_git(mut profile: AgentProfile) -> AgentProfile {
+    profile.permissions.git = GitPermissions {
+        read: true,
+        commit: true,
+        push: true,
+        pull_request: true,
+    };
+    profile
+}
+
+fn exec(
+    command: &str,
+    profile: &AgentProfile,
+    policy: &ToolPolicy,
+    mode: PermissionMode,
+) -> EffectDecision {
+    let dir = Scratch::new("sess-exec");
+    let action = ThreadApprovalAction::ExecCommand {
+        command: command.into(),
+    };
+    evaluate_effect(&action, profile, policy, mode, &dir.0)
+}
+
+#[test]
+fn nested_shells_and_substitution_are_refused_only_when_they_could_hide_something() {
+    let open = all_git(test_profile(true, true, true, NetworkMode::Disabled));
+    let no_denies = ToolPolicy {
+        denied_commands: vec![],
+        ..Default::default()
+    };
+    for command in [
+        "sh -c \"echo hi\"",
+        "pwsh -c Get-ChildItem",
+        "echo $(whoami)",
+        "echo `id`",
+    ] {
+        assert_eq!(
+            exec(command, &open, &no_denies, PermissionMode::Auto),
+            EffectDecision::Allow,
+            "{command}"
+        );
+        assert!(matches!(
+            exec(command, &open, &ToolPolicy::default(), PermissionMode::Auto),
+            EffectDecision::PolicyDenied(_)
+        ));
+        let mut guarded = open.clone();
+        guarded.permissions.guarded_shell = true;
+        let mut no_pr = open.clone();
+        no_pr.permissions.git.pull_request = false;
+        for profile in [guarded, no_pr] {
+            assert!(
+                matches!(
+                    exec(command, &profile, &no_denies, PermissionMode::Auto),
+                    EffectDecision::PolicyDenied(_)
+                ),
+                "{command}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_unassigned_tool_call_in_auto_follows_the_escalation_default() {
+    let dir = Scratch::new("sess-escalation");
+    let profile = test_profile(true, true, true, NetworkMode::Disabled);
+    for (escalation, auto) in [
+        (Escalation::AutoAllow, EffectDecision::Allow),
+        (
+            Escalation::AutoDeny,
+            EffectDecision::PolicyDenied("tool_denied"),
+        ),
+        (Escalation::HumanApproval, EffectDecision::Ask),
+    ] {
+        let policy = ToolPolicy {
+            escalation_default: escalation,
+            ..Default::default()
+        };
+        for tool in ["unknown_tool", "codex:apply_patch", "codex:write_stdin"] {
+            let action = ThreadApprovalAction::ToolCall {
+                tool: tool.into(),
+                summary: "a.txt, b.txt".into(),
+            };
+            let decide = |mode| evaluate_effect(&action, &profile, &policy, mode, &dir.0);
+            assert_eq!(decide(PermissionMode::Auto), auto, "{escalation:?} {tool}");
+            assert_eq!(decide(PermissionMode::Ask), EffectDecision::Ask);
+            assert_eq!(
+                decide(PermissionMode::ReadOnly),
+                EffectDecision::PolicyDenied("read_only_mode")
+            );
+        }
+    }
+}
+
+#[test]
+fn a_guarded_shell_asks_before_each_destructive_command_it_recognizes() {
+    for command in [
+        "rm -rf build",
+        "cargo build && del /q out",
+        "Remove-Item -Recurse dist",
+        "ri dist",
+        "rd /s /q dist",
+        "git clean -fdx",
+        "git reset --hard HEAD~1",
+        "git checkout -- src/lib.rs",
+        "/usr/bin/shred secrets.txt",
+    ] {
+        assert!(is_destructive(command), "{command}");
+    }
+    for command in [
+        "cargo test",
+        "git status",
+        "git reset HEAD~1",
+        "git checkout main",
+        "echo rm",
+    ] {
+        assert!(!is_destructive(command), "{command}");
+    }
+
+    let mut profile = test_profile(true, true, true, NetworkMode::Disabled);
+    let policy = ToolPolicy {
+        denied_commands: vec![],
+        ..Default::default()
+    };
+    assert_eq!(
+        exec("rm -rf build", &profile, &policy, PermissionMode::Auto),
+        EffectDecision::Allow
+    );
+    profile.permissions.guarded_shell = true;
+    assert_eq!(
+        exec("rm -rf build", &profile, &policy, PermissionMode::Auto),
+        EffectDecision::Ask
+    );
+    assert_eq!(
+        exec("rm -rf build", &profile, &policy, PermissionMode::Ask),
+        EffectDecision::Ask
+    );
+    assert_eq!(
+        exec("rm -rf build", &profile, &policy, PermissionMode::ReadOnly),
+        EffectDecision::PolicyDenied("read_only_mode")
+    );
+    assert_eq!(
+        exec("cargo test", &profile, &policy, PermissionMode::Auto),
+        EffectDecision::Allow
+    );
+}
+
+#[test]
+fn git_rights_let_an_agent_commit_push_and_open_a_pull_request_without_a_shell() {
+    let profile = all_git(test_profile(true, true, false, NetworkMode::Disabled));
+    let policy = ToolPolicy::default();
+    for command in [
+        "git add -A",
+        "git commit -m \"Add the parser\"",
+        "git push origin saio/branch",
+        "gh pr create --fill",
+    ] {
+        assert_eq!(
+            exec(command, &profile, &policy, PermissionMode::Auto),
+            EffectDecision::Allow,
+            "{command}"
+        );
+        assert_eq!(
+            exec(command, &profile, &policy, PermissionMode::Ask),
+            EffectDecision::Ask
+        );
+    }
+    // A forced push, a second command or anything that can run more is a plain shell command.
+    for command in [
+        "git push --force origin main",
+        "git push -f",
+        "git push --force-with-lease",
+        "git push origin +main",
+        "git push origin :main",
+        "git push --receive-pack=evil",
+        "GIT_SSH_COMMAND=evil git push",
+        "env git push",
+        "git -c core.hooksPath=x commit -m x",
+        "git commit -m \"$(id)\"",
+        "git add . > out.txt",
+        "git status",
+    ] {
+        assert!(
+            matches!(
+                exec(command, &profile, &policy, PermissionMode::Auto),
+                EffectDecision::PolicyDenied(_)
+            ),
+            "{command}"
+        );
+    }
+    let mut manual = profile.clone();
+    manual.permissions.git = GitPermissions {
+        read: true,
+        commit: false,
+        push: false,
+        pull_request: false,
+    };
+    for (command, code) in [
+        ("git commit -m x", "git_commit_denied"),
+        ("git add .", "shell_denied"),
+        ("git push", "git_push_denied"),
+        ("gh pr create --fill", "git_pr_denied"),
+    ] {
+        assert_eq!(
+            exec(command, &manual, &policy, PermissionMode::Auto),
+            EffectDecision::PolicyDenied(code),
+            "{command}"
+        );
+    }
+    // With a shell, a forced push is one more command the thread mode decides.
+    let shell = all_git(test_profile(true, true, true, NetworkMode::Disabled));
+    assert_eq!(
+        exec("git push --force", &shell, &policy, PermissionMode::Auto),
+        EffectDecision::Allow
+    );
+}
+
+#[test]
+fn git_metadata_is_left_to_denied_paths_while_saio_stays_protected() {
+    let dir = Scratch::new("sess-git-meta");
+    let profile = test_profile(true, true, true, NetworkMode::Disabled);
+    let open = ToolPolicy {
+        denied_paths: vec![],
+        ..Default::default()
+    };
+    let decide = |path: &str, policy: &ToolPolicy| {
+        evaluate_effect(
+            &ThreadApprovalAction::WriteFile { path: path.into() },
+            &profile,
+            policy,
+            PermissionMode::Auto,
+            &dir.0,
+        )
+    };
+    assert_eq!(
+        decide(".git/hooks/pre-commit", &open),
+        EffectDecision::Allow
+    );
+    assert_eq!(
+        decide(".git/hooks/pre-commit", &ToolPolicy::default()),
+        EffectDecision::PolicyDenied("denied_path")
+    );
+    assert_eq!(
+        decide(".saio/saio.db", &open),
         EffectDecision::PolicyDenied("protected_path")
     );
 }

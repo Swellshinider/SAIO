@@ -110,6 +110,7 @@ fn a_run_records_the_base_commit_and_branch_and_warns_about_uncommitted_changes(
     let id = rig.prepare(vec![agent("a", &w, &[])], vec![], FlowSettings::default());
     let run = rig.run(&id);
     assert_eq!(run.base_commit, BASE);
+    assert_eq!(run.base_branch, "main");
     assert_eq!(run.branch, format!("saio/{}-{}", run.task.id, id));
     assert_eq!(
         rig.kinds(&id),
@@ -212,19 +213,19 @@ fn every_instance_runs_in_its_own_worktree_and_a_writer_is_committed_as_its_prof
 }
 
 #[test]
-fn a_read_only_role_is_committed_only_when_the_node_confirms_it_may_write() {
+fn any_role_whose_profile_writes_is_committed() {
     let mut rig = Rig::new();
     let mut input = agent_input("Reviewer", "reviewer");
     input.output_schema = "ReviewReport.v1".into();
     input.permissions.filesystem.write = true;
     let p = rig.store().create_agent(input).unwrap().id;
     let reader = worker(rig.store());
-    let mut node = agent("a", &p, &[]);
-    node.write_override = true;
+    // An old document's override is ignored either way.
+    let node = agent("a", &p, &[]);
     let id = rig.start(vec![node, agent("b", &reader, &["a"])], vec![]);
     assert_eq!(rig.run(&id).status, RunStatus::Succeeded);
     let commits = rig.fake.vcs.commits.lock().unwrap().clone();
-    assert_eq!(commits.len(), 1, "only `a` confirmed the override");
+    assert_eq!(commits.len(), 1, "only `a` may write");
     assert!(commits[0].0.ends_with("a-0"));
     assert!(rig.fake.vcs.discards.lock().unwrap()[0].ends_with("b-0"));
 }
@@ -402,8 +403,9 @@ fn a_push_and_a_pull_request_each_ask_for_their_own_approval_even_in_automatic_m
     assert_eq!(created.len(), 1);
     let run = rig.run(&id);
     assert_eq!(created[0].0, run.branch);
-    assert_eq!(created[0].1, "Do it", "the task title, as data");
-    assert!(created[0].2.contains(&id));
+    assert_eq!(created[0].1, "main", "the branch the run started on");
+    assert_eq!(created[0].2, "Do it", "the task title, as data");
+    assert!(created[0].3.contains(&id));
     assert_eq!(run.status, RunStatus::Succeeded);
     let kinds = rig.kinds(&id);
     assert!(kinds.contains(&EventKind::BranchPushed));
@@ -599,14 +601,49 @@ fn a_run_on_a_real_repository_integrates_the_workers_and_leaves_the_project_alon
     git(&["commit", "-q", "-m", "base"]);
     let head = git(&["rev-parse", "HEAD"]);
 
+    let hooks = home.0.join("repo-hooks");
+    fs::create_dir_all(&hooks).unwrap();
+    let marker = home.0.join("workflow-hook");
+    let hook = hooks.join("pre-commit");
+    fs::write(
+        &hook,
+        format!(
+            "#!/bin/sh\necho hook >> '{}'\n",
+            marker.to_string_lossy().replace('\\', "/")
+        ),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    git(&[
+        "config",
+        "core.hooksPath",
+        &hooks.to_string_lossy().replace('\\', "/"),
+    ]);
     let real = super::git::Git::with_hooks(&dir.0, home.0.join("hooks"))
         .with_env("GIT_CONFIG_GLOBAL", home.0.join("gitconfig"))
         .with_env("GIT_CONFIG_SYSTEM", home.0.join("gitconfig-system"))
         .with_env("GIT_CONFIG_NOSYSTEM", "1");
+    let conversation_git = real.clone();
+    let project_root = dir.0.clone();
+    let project_db = project::db_path(&dir.0);
     let fake = Fake {
-        real: Some(Box::new(real)),
-        on_agent: Some(Box::new(|job: &AgentJob| {
+        real: Some(real),
+        on_agent: Some(Box::new(move |job: &AgentJob| {
             fs::write(job.workdir.join(format!("{}.txt", job.node_id)), "work\n").unwrap();
+            // A conversation refreshes with a changed live policy while the agent is running.
+            let store = Store::open(&project_db).unwrap();
+            let mut policy = store.tool_policy().unwrap();
+            policy.git_hooks = true;
+            policy.remote = "conversation".into();
+            store.save_tool_policy(&policy).unwrap();
+            conversation_git
+                .with_policy(&policy)
+                .changes(&project_root, "HEAD")
+                .unwrap();
         })),
         ..Fake::default()
     };
@@ -634,6 +671,12 @@ fn a_run_on_a_real_repository_integrates_the_workers_and_leaves_the_project_alon
         .collect();
     assert_eq!(run.status, RunStatus::Succeeded, "{trail:?}");
     assert_eq!(run.base_commit, head);
+    assert!(!run.tool_policy.git_hooks);
+    assert_eq!(run.tool_policy.remote, "origin");
+    assert!(
+        !marker.exists(),
+        "conversation policy cannot enable the workflow's hooks"
+    );
 
     // The run branch holds both workers' files and the base.
     let files = git(&["ls-tree", "-r", "--name-only", &run.branch]);
@@ -693,6 +736,62 @@ fn a_step_that_skips_approval_publishes_and_merges_with_no_stop() {
             rig.kinds(&id).contains(&EventKind::PullRequestMerged),
             merge
         );
+    }
+}
+
+#[test]
+fn a_step_forces_its_push_and_merges_its_way_only_when_set_to() {
+    for (force, method) in [(false, MergeMethod::Merge), (true, MergeMethod::Rebase)] {
+        let mut rig = Rig::new();
+        let mut policy = rig.store().tool_policy().unwrap();
+        policy.remote = "upstream".into();
+        rig.store().save_tool_policy(&policy).unwrap();
+        let mut nodes = publishing(&rig, true, true);
+        nodes[2].config.force_push = force;
+        nodes[2].config.merge_method = method;
+        let id = rig.start_with(nodes, vec![], automatic());
+        assert_eq!(rig.run(&id).status, RunStatus::Succeeded);
+        let calls = rig.fake.vcs.git_calls.lock().unwrap().clone();
+        assert!(calls.contains(&format!("push:{force}")), "{calls:?}");
+        let merged = format!("merge_pull_request:{}", method.key());
+        assert!(calls.contains(&merged), "{calls:?}");
+        // Git works with the settings of the policy the run started with.
+        assert!(
+            calls.contains(&"configure:upstream".to_owned()),
+            "{calls:?}"
+        );
+    }
+}
+
+#[test]
+fn a_run_started_on_no_branch_opens_its_pull_request_on_the_default_one() {
+    let mut rig = Rig::new();
+    *rig.fake.vcs.current_branch_result.lock().unwrap() = Ok(None);
+    let nodes = publishing(&rig, true, false);
+    let id = rig.start_with(nodes, vec![], automatic());
+    assert_eq!(rig.run(&id).base_branch, "");
+    assert_eq!(rig.fake.vcs.pr_created.lock().unwrap()[0].1, "");
+}
+
+#[test]
+fn publishing_and_start_approvals_expire_when_the_step_says_so() {
+    for hours in [None, Some(2)] {
+        let mut rig = Rig::new();
+        let mut nodes = publishing(&rig, false, false);
+        nodes[2].config.expiry_hours = hours;
+        let id = rig.start_with(nodes, vec![], automatic());
+        let push = pending(&rig, &id);
+        assert_eq!(push.action, ApprovalAction::Push);
+        assert_eq!(push.expires_at.is_some(), hours.is_some());
+
+        let mut rig = Rig::new();
+        let mut nodes = publishing(&rig, true, false);
+        nodes[0].approval_required = true;
+        nodes[0].config.expiry_hours = hours;
+        let id = rig.start_with(nodes, vec![], automatic());
+        let start = pending(&rig, &id);
+        assert_eq!(start.action, ApprovalAction::StartNode);
+        assert_eq!(start.expires_at.is_some(), hours.is_some());
     }
 }
 

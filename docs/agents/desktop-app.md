@@ -160,6 +160,14 @@ The detail and the form lay the sections out in two columns (identity and model,
 limits) with instructions below, and stack them in a narrow window. A change that alters
 something creates a new version. A profile can be disabled or duplicated.
 
+Besides the file, shell, network and tool switches, the permissions hold **Git read** and, for
+each of **Git commit**, **Git push** and **Open pull request**, **Manual** (only the operator
+does it) or **Autonomous** (the agent may do it itself), **Shell with best-effort rules** (a
+guarded shell), **Load my client configuration** and **Extra writable folders (Codex)**, one
+absolute folder per line. The limits hold **Maximum questions per step** (default 3, 1 to 20).
+What each one does is in [Agent execution](agent-execution.md#permissions) and
+[Interactive sessions](../security/sessions.md#permission-modes-and-the-effect-gate).
+
 ### Workflows
 
 Cards that show each workflow's status (Ready, Has warnings, Needs fixes, from the same
@@ -186,14 +194,24 @@ it earlier or later in the list: the position on the canvas does not matter to a
 order does, since the earlier of several ready steps starts first when the agent limit is
 reached.
 
+A source control step's form holds **Ask for approval before push, pull request and merge**,
+**Merge the pull request into its base branch** with its **Merge method** (Merge commit, Squash
+or Rebase), **Force push (with lease)** and **Expires after (hours, 0 = never)** for its
+approvals. The expiry is also offered on a human approval step and on any step set to **Ask
+for approval before this step**.
+
 Issues update as the operator edits. Errors block saving, warnings do not. The card positions
 are saved with the workflow without a new version, and a workflow without saved positions is
 laid out automatically. Copy as Mermaid puts the flow on the clipboard as a flowchart.
 
 ### Limits and tools
 
-The budget and the tool policy (network mode, allowed hosts, denied paths and commands,
-escalation) and the project's custom tools. A tool has a name, a description, one plain command
+The budget (with **Max concurrent agents**, 1 to 64, default 8, and **Max plan items**, 1 to
+256, default 16), the tool policy (network mode, allowed hosts, denied paths and commands,
+escalation), a **Clients** group (**Codex features to keep on** and **Extra environment
+variables for clients**, one name per line), a **Git** group (**Remote**, default `origin`,
+**Run repository Git hooks** and **Sign commits**, both off by default) and the project's
+custom tools. A tool has a name, a description, one plain command
 and an enabled switch. Add a blank tool or one of the examples (`cargo test`, `cargo clippy`,
 `cargo fmt --check`, `git status`, `git diff`, `pnpm test`, `pnpm lint`), edit it, switch it off
 or delete it, and Save checks it with the rest of the policy. A tool is assigned to an agent
@@ -385,6 +403,11 @@ does not depend on the selected project.
   renderer alongside the post-update display checkbox and update actions. Restarting to apply a
   staged update runs through SAIO's close confirmation guard so active runs or turns finish or are
   confirmed before `.saio/lock` is released.
+- **Conversations.** Limits for conversations in every project, persisted per user and
+  applied right away, to running conversations too: **Max queued messages** (default 10, 1 to
+  100), **Max attached files per message** (default 8, 1 to 64), **Close an idle conversation
+  after (minutes)** (default 10, 1 to 1440) and **Allow client builds not verified for
+  conversations** (off by default, see [Verified clients](../security/verified-clients.md#interactive-session-builds)).
 - **Providers.** Enable the providers once for every project. The enabled flag and the client
   check result and version are stored in the app database `<config_dir>/saio.db` (the same
   `Store` type as a project database, opened by `project::app_db_path()`). Switching a

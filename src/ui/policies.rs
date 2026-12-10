@@ -18,6 +18,7 @@ use super::{Ctx, error_text, widgets};
 use crate::app::{Mode, ProjectEntry, SaioApp};
 use crate::defaults::TOOL_EXAMPLES;
 use crate::error::Error;
+use crate::i18n::Locale;
 use crate::model::{Budget, BudgetAction, Escalation, NetworkMode, Tool, ToolPolicy};
 use crate::store::Store;
 use crate::theme::{self, Tone};
@@ -31,6 +32,11 @@ struct PolicyForm {
     denied_commands: String,
     escalation_default: Escalation,
     tools: Vec<Tool>,
+    codex_features: String,
+    inherit_env: String,
+    git_hooks: bool,
+    git_signing: bool,
+    remote: String,
     /// A key for each tool, fixed when the row appears, that names its widgets. Only the
     /// draft has them.
     tool_keys: Vec<u64>,
@@ -54,6 +60,11 @@ impl PolicyForm {
             denied_commands: widgets::join(&policy.denied_commands),
             escalation_default: policy.escalation_default,
             tools: policy.tools.clone(),
+            codex_features: widgets::join(&policy.codex_features),
+            inherit_env: widgets::join(&policy.inherit_env),
+            git_hooks: policy.git_hooks,
+            git_signing: policy.git_signing,
+            remote: policy.remote.clone(),
             tool_keys: (0..policy.tools.len() as u64).collect(),
             next_key: policy.tools.len() as u64,
             example_present: false,
@@ -68,6 +79,11 @@ impl PolicyForm {
             denied_commands: widgets::lines(&self.denied_commands),
             escalation_default: self.escalation_default,
             tools: self.tools.clone(),
+            codex_features: widgets::lines(&self.codex_features),
+            inherit_env: widgets::lines(&self.inherit_env),
+            git_hooks: self.git_hooks,
+            git_signing: self.git_signing,
+            remote: self.remote.trim().to_owned(),
         }
     }
 }
@@ -85,6 +101,8 @@ struct BudgetInputs {
     max_tokens: Entity<InputState>,
     max_minutes: Entity<InputState>,
     threshold: Entity<InputState>,
+    max_concurrency: Entity<InputState>,
+    max_plan_items: Entity<InputState>,
     _subs: Vec<Subscription>,
 }
 
@@ -99,6 +117,9 @@ struct PolicyInputs {
     allowlist: Entity<TextareaState>,
     denied_paths: Entity<TextareaState>,
     denied_commands: Entity<TextareaState>,
+    codex_features: Entity<TextareaState>,
+    inherit_env: Entity<TextareaState>,
+    remote: Entity<InputState>,
     tools: HashMap<u64, ToolRowInputs>,
     _subs: Vec<Subscription>,
 }
@@ -186,6 +207,10 @@ fn ensure_budget_inputs(
     let threshold = cx.new(|cx| {
         InputState::new(window, cx).default_value(b.warning_threshold_percent.to_string())
     });
+    let max_concurrency =
+        cx.new(|cx| InputState::new(window, cx).default_value(b.max_concurrency.to_string()));
+    let max_plan_items =
+        cx.new(|cx| InputState::new(window, cx).default_value(b.max_plan_items.to_string()));
 
     let mut subs = Vec::new();
     {
@@ -298,6 +323,8 @@ fn ensure_budget_inputs(
     bind_u32!(max_runs, max_agent_runs, 1, 1..=u32::MAX);
     bind_u32!(max_minutes, max_runtime_minutes, 5, 1..=u32::MAX);
     bind_u32!(threshold, warning_threshold_percent, 5, 1..=100);
+    bind_u32!(max_concurrency, max_concurrency, 1, 1..=64);
+    bind_u32!(max_plan_items, max_plan_items, 1, 1..=256);
 
     {
         let r = root.to_path_buf();
@@ -361,6 +388,8 @@ fn ensure_budget_inputs(
         max_tokens,
         max_minutes,
         threshold,
+        max_concurrency,
+        max_plan_items,
         _subs: subs,
     });
 }
@@ -382,6 +411,10 @@ fn ensure_policy_inputs(
             cx.new(|cx| TextareaState::new(window, cx).default_value(f.denied_paths));
         let denied_commands =
             cx.new(|cx| TextareaState::new(window, cx).default_value(f.denied_commands));
+        let codex_features =
+            cx.new(|cx| TextareaState::new(window, cx).default_value(f.codex_features));
+        let inherit_env = cx.new(|cx| TextareaState::new(window, cx).default_value(f.inherit_env));
+        let remote = cx.new(|cx| InputState::new(window, cx).default_value(f.remote));
 
         let mut subs = Vec::new();
         macro_rules! bind_area {
@@ -405,11 +438,17 @@ fn ensure_policy_inputs(
         bind_area!(allowlist, allowlist);
         bind_area!(denied_paths, denied_paths);
         bind_area!(denied_commands, denied_commands);
+        bind_area!(codex_features, codex_features);
+        bind_area!(inherit_env, inherit_env);
+        bind_area!(remote, remote);
 
         app.projects[index].screens.policies.policy_inputs = Some(PolicyInputs {
             allowlist,
             denied_paths,
             denied_commands,
+            codex_features,
+            inherit_env,
+            remote,
             tools: HashMap::new(),
             _subs: subs,
         });
@@ -640,6 +679,23 @@ fn render_budget_section(
                     locale.text("policies.on_threshold").to_owned(),
                     None,
                     action_select,
+                    cx,
+                )),
+        )
+        .child(
+            h_flex()
+                .w_full()
+                .gap(px(16.0))
+                .child(widgets::field(
+                    locale.text("policies.max_concurrency").to_owned(),
+                    None,
+                    NumberInput::new(&inputs.max_concurrency).small(),
+                    cx,
+                ))
+                .child(widgets::field(
+                    locale.text("policies.max_plan_items").to_owned(),
+                    None,
+                    NumberInput::new(&inputs.max_plan_items).small(),
                     cx,
                 )),
         )
@@ -1056,6 +1112,7 @@ fn render_policy_section(
             esc_select,
             cx,
         ))
+        .child(clients_and_git(edit, inputs, locale, root, cx))
         .child(div().pt(px(6.0)).child(theme::save_bar(
             "policies-tools-save",
             dirty,
@@ -1122,172 +1179,89 @@ fn render_policy_section(
     )
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::i18n::Locale;
-    use crate::project::{self, CreateRequest, Workspace, tests::Scratch};
-    use crate::ui::Toasts;
-    use core::prelude::v1::test;
-
-    #[test]
-    fn labels_exist_for_every_variant() {
-        for locale in Locale::ALL {
-            let keys = BudgetAction::ALL
-                .map(|a| format!("policies.budget_action.{}", a.key()))
-                .into_iter()
-                .chain(Escalation::ALL.map(|e| format!("policies.escalation.{}", e.key())))
-                .chain(NetworkMode::ALL.map(|m| format!("network.{}", m.key())));
-            for key in keys {
-                assert_ne!(locale.text(&key), key);
-            }
-        }
-    }
-
-    #[test]
-    fn form_and_policy_convert_both_ways() {
-        let policy = ToolPolicy {
-            network_mode: NetworkMode::Allowlist,
-            allowlist: vec!["api.example.com".into(), "*.example.com:443".into()],
-            denied_paths: vec!["**/.env".into()],
-            denied_commands: vec![],
-            escalation_default: Escalation::AutoDeny,
-            tools: vec![Tool {
-                id: "t-1".into(),
-                name: "Tests".into(),
-                description: String::new(),
-                command: "cargo test".into(),
-                enabled: false,
-            }],
-        };
-        let mut form = PolicyForm::from_policy(&policy);
-        assert_eq!(form.allowlist, "api.example.com\n*.example.com:443");
-        assert_eq!(form.to_policy(), policy);
-
-        form.denied_paths = "  a \n\n b  \n".into();
-        form.denied_commands = "sudo *".into();
-        let edited = form.to_policy();
-        assert_eq!(edited.denied_paths, ["a", "b"]);
-        assert_eq!(edited.denied_commands, ["sudo *"]);
-        form.denied_paths = "\n**/.env  \n".into();
-        form.denied_commands = String::new();
-        assert_eq!(form.to_policy(), policy);
-    }
-
-    fn workspace(label: &str) -> (Scratch, Workspace) {
-        let dir = Scratch::new(label);
-        let ws = project::create(
-            &dir.0,
-            CreateRequest {
-                name: "Demo".into(),
-                description: String::new(),
-                copy: None,
-                defaults: false,
-            },
+/// The Clients and Git groups: Codex features kept on, extra environment variables, the remote
+/// and whether SAIO's own Git runs hooks and signs.
+fn clients_and_git(
+    edit: &Edit<ToolPolicy, PolicyForm>,
+    inputs: &PolicyInputs,
+    locale: Locale,
+    root: &Path,
+    cx: &mut Context<SaioApp>,
+) -> Div {
+    let git_check = |id: &'static str, key: &str, checked: bool, set: fn(&mut PolicyForm, bool)| {
+        let r = root.to_path_buf();
+        widgets::checkbox(
+            id,
+            locale.text(key).to_owned(),
+            checked,
+            cx.listener(move |app, next: &bool, _, cx| {
+                if let Some(i) = app.entry_index(&r)
+                    && let Some(edit) = &mut app.projects[i].screens.policies.policy
+                {
+                    set(&mut edit.draft, *next);
+                    cx.notify();
+                }
+            }),
         )
-        .unwrap();
-        (dir, ws)
-    }
-
-    #[test]
-    fn save_writes_valid_drafts_and_keeps_invalid_ones_inline() {
-        let (_dir, ws) = workspace("policies-save");
-        let mut toasts = Toasts::default();
-        let mut cx = Ctx {
-            ws: &ws,
-            locale: Locale::English,
-            toasts: &mut toasts,
-            root: std::path::Path::new(""),
-            runner: None,
-        };
-
-        let saved = ws.store.budget().unwrap();
-        let mut budget = Edit {
-            draft: Budget {
-                max_agent_runs: 3,
-                ..saved.clone()
-            },
-            saved,
-            error: None,
-        };
-        save_budget(&mut budget, &mut cx);
-        assert_eq!(ws.store.budget().unwrap().max_agent_runs, 3);
-        assert_eq!(budget.saved, budget.draft);
-        budget.draft.warning_threshold_percent = 0;
-        save_budget(&mut budget, &mut cx);
-        assert_eq!(budget.error, Some("budget_invalid"));
-        assert_eq!(ws.store.budget().unwrap().warning_threshold_percent, 80);
-
-        let saved = ws.store.tool_policy().unwrap();
-        let mut policy = Edit {
-            draft: PolicyForm::from_policy(&saved),
-            saved,
-            error: None,
-        };
-        policy.draft.denied_paths = "a\na".into();
-        save_policy(&mut policy, &mut cx);
-        assert_eq!(policy.error, Some("policy_invalid"));
-        policy.draft.denied_paths = "a".into();
-        save_policy(&mut policy, &mut cx);
-        assert_eq!(policy.error, None);
-        assert_eq!(ws.store.tool_policy().unwrap().denied_paths, ["a"]);
-    }
-
-    #[test]
-    fn tools_are_saved_with_ids_and_a_bad_one_stays_inline() {
-        let (_dir, ws) = workspace("policies-tools");
-        let mut toasts = Toasts::default();
-        let mut cx = Ctx {
-            ws: &ws,
-            locale: Locale::English,
-            toasts: &mut toasts,
-            root: std::path::Path::new(""),
-            runner: None,
-        };
-        let saved = ws.store.tool_policy().unwrap();
-        let mut edit = Edit {
-            draft: PolicyForm::from_policy(&saved),
-            saved,
-            error: None,
-        };
-        let blank = |name: &str, command: &str| Tool {
-            id: String::new(),
-            name: name.into(),
-            description: String::new(),
-            command: command.into(),
-            enabled: true,
-        };
-        edit.draft.add_tool(blank(" Tests ", "pipe | me"));
-        save_policy(&mut edit, &mut cx);
-        assert_eq!(edit.error, Some("tool_command_invalid"));
-        assert!(ws.store.tool_policy().unwrap().tools.is_empty());
-
-        edit.draft.tools[0].command = "cargo test".into();
-        save_policy(&mut edit, &mut cx);
-        assert_eq!(edit.error, None);
-        let tool = &edit.draft.tools[0];
-        assert_eq!(tool.name, "Tests");
-        assert!(!tool.id.is_empty());
-        assert_eq!(edit.draft.to_policy(), edit.saved);
-        assert_eq!(ws.store.tool_policy().unwrap().tools[0].id, tool.id);
-
-        edit.draft.add_tool(blank("tests", "git status"));
-        save_policy(&mut edit, &mut cx);
-        assert_eq!(edit.error, Some("tool_name_taken"));
-    }
-
-    #[test]
-    fn tool_picker_drops_missing_tool_ids() {
-        let tool = |id: &str, enabled: bool| Tool {
-            id: id.into(),
-            name: format!("Tool {id}"),
-            description: String::new(),
-            command: "git status".into(),
-            enabled,
-        };
-        let tools = [tool("a", true), tool("b", false)];
-        let mut selected = vec!["b".to_owned(), "gone".to_owned()];
-        widgets::prune_missing_tools(&tools, &mut selected);
-        assert_eq!(selected, ["b"]);
-    }
+    };
+    let hooks = git_check(
+        "policies-git-hooks",
+        "policies.git_hooks",
+        edit.draft.git_hooks,
+        |d, on| d.git_hooks = on,
+    );
+    let signing = git_check(
+        "policies-git-signing",
+        "policies.git_signing",
+        edit.draft.git_signing,
+        |d, on| d.git_signing = on,
+    );
+    v_flex()
+        .w_full()
+        .pt(px(6.0))
+        .gap(px(12.0))
+        .child(theme::subheading(
+            locale.text("policies.clients.title").to_owned(),
+            cx,
+        ))
+        .child(
+            h_flex()
+                .w_full()
+                .items_start()
+                .gap(px(16.0))
+                .child(widgets::field(
+                    locale.text("policies.codex_features").to_owned(),
+                    Some(
+                        locale
+                            .text("policies.codex_features_hint")
+                            .to_owned()
+                            .into(),
+                    ),
+                    Textarea::new(&inputs.codex_features).h(px(86.0)),
+                    cx,
+                ))
+                .child(widgets::field(
+                    locale.text("policies.inherit_env").to_owned(),
+                    Some(locale.text("policies.inherit_env_hint").to_owned().into()),
+                    Textarea::new(&inputs.inherit_env).h(px(86.0)),
+                    cx,
+                )),
+        )
+        .child(theme::subheading(
+            locale.text("policies.git.title").to_owned(),
+            cx,
+        ))
+        .child(widgets::field(
+            locale.text("policies.remote").to_owned(),
+            Some(locale.text("policies.remote_hint").to_owned().into()),
+            div()
+                .max_w(px(260.0))
+                .child(Input::new(&inputs.remote).small()),
+            cx,
+        ))
+        .child(hooks)
+        .child(signing)
 }
+
+#[cfg(test)]
+mod tests;

@@ -240,7 +240,16 @@ fn render_flow_inspector(
     let general_and_settings = ed.flow_inputs.as_ref().map(|fi| {
         let mode = ed.form.settings.mode;
         let def_fail = ed.form.settings.default_on_failure;
-        let cap = PROJECT_CONCURRENCY_CAP.to_string();
+        // The project's own limit, which a run applies on top of the flow's.
+        let cap = app
+            .entry_index(root)
+            .and_then(|i| match &app.projects[i].mode {
+                Mode::Project(ws) => ws.store.budget().ok(),
+                _ => None,
+            })
+            .unwrap_or_default()
+            .max_concurrency
+            .to_string();
 
         let h1 = cx.entity().clone();
         let r1 = root.to_path_buf();

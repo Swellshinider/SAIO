@@ -277,11 +277,28 @@ fn settings_default_then_validate() {
     };
     store.save_budget(&budget).unwrap();
     assert_eq!(store.budget().unwrap().max_cost_per_task, 25.0);
-    budget.warning_threshold_percent = 101;
-    assert_eq!(
-        store.save_budget(&budget).unwrap_err(),
-        Error::Validation("budget_invalid")
-    );
+    for bad in [
+        Budget {
+            warning_threshold_percent: 101,
+            ..budget.clone()
+        },
+        Budget {
+            max_concurrency: 0,
+            ..budget.clone()
+        },
+        Budget {
+            max_plan_items: 0,
+            ..budget.clone()
+        },
+    ] {
+        assert_eq!(
+            store.save_budget(&bad).unwrap_err(),
+            Error::Validation("budget_invalid")
+        );
+    }
+    budget.max_concurrency = 1;
+    budget.max_plan_items = 256;
+    store.save_budget(&budget).unwrap();
 
     let mut policy = ToolPolicy {
         allowlist: vec!["api.example.com".into(), "*.example.org:8443".into()],
@@ -307,6 +324,44 @@ fn settings_default_then_validate() {
         store.save_tool_policy(&policy).is_err(),
         "duplicates are rejected"
     );
+}
+
+#[test]
+fn policy_checks_env_names_codex_features_and_remote() {
+    let store = memory();
+    let good = ToolPolicy {
+        inherit_env: vec!["JAVA_HOME".into(), "_X1".into()],
+        codex_features: vec!["hooks".into(), "image_generation2".into()],
+        remote: "my-fork.v2_x".into(),
+        ..ToolPolicy::default()
+    };
+    store.save_tool_policy(&good).unwrap();
+    assert_eq!(store.tool_policy().unwrap().remote, "my-fork.v2_x");
+
+    for env in ["1ABC", "A-B", "A B", "PATH=x"] {
+        let bad = ToolPolicy {
+            inherit_env: vec![env.into()],
+            ..good.clone()
+        };
+        let err = store.save_tool_policy(&bad).unwrap_err();
+        assert_eq!(err, Error::Validation("policy_invalid"), "{env}");
+    }
+    for feature in ["Hooks", "multi-agent", "a b"] {
+        let bad = ToolPolicy {
+            codex_features: vec![feature.into()],
+            ..good.clone()
+        };
+        let err = store.save_tool_policy(&bad).unwrap_err();
+        assert_eq!(err, Error::Validation("policy_invalid"), "{feature}");
+    }
+    for remote in ["", "-u", ".hidden", "a/b", "a b", "o:x"] {
+        let bad = ToolPolicy {
+            remote: remote.into(),
+            ..good.clone()
+        };
+        let err = store.save_tool_policy(&bad).unwrap_err();
+        assert_eq!(err, Error::Validation("remote_invalid"), "{remote}");
+    }
 }
 
 fn tool(name: &str, command: &str) -> Tool {

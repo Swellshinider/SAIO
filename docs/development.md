@@ -83,11 +83,11 @@ turn of that conversation, so it calls the client and uses your subscription lik
 turn. The seeded agents use Claude Code, so enable that provider first.
 
 The default tool policy is strict on purpose (network off, paths such as `/etc/**`,
-`~/.ssh/**` and `**/.env` and commands such as `sudo *` denied). SAIO refuses to start a run
+`~/.ssh/**`, `**/.env` and `**/.git/**` and commands such as `sudo *` denied). SAIO refuses to start a run
 whose client cannot enforce what the profile and the policy ask for, instead of dropping the
 control. So a Claude Code agent without a shell (read and write) runs with the defaults. An
 agent with a shell needs every permission, no denied path and an open network in the
-policy, and Codex cannot enforce denied paths or commands, so it is refused until you empty
+policy (or a guarded shell, whose rules are best effort), and Codex cannot enforce denied paths or commands, so it is refused until you empty
 both lists under Limits and tools. To let a read-only Claude Code agent run a command such as `cargo test`, add it as a tool under
 Limits and tools and tick it in the agent's permissions. The table under
 [Permissions](agents/agent-execution.md#permissions) lists what each client can enforce. The run ends

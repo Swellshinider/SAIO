@@ -114,7 +114,7 @@ pub(super) fn ensure_flow_inputs(
                         ed.form.settings.max_concurrency,
                         action,
                         1,
-                        1..=PROJECT_CONCURRENCY_CAP,
+                        1..=u32::MAX,
                     );
                     ed.form.settings.max_concurrency = next;
                     inp.update(cx, |s, cx| s.set_value(next.to_string(), window, cx));
@@ -165,8 +165,12 @@ pub(super) fn ensure_flow_inputs(
                 if let Some(i) = app.entry_index(&r)
                     && let Some(ed) = app.projects[i].screens.workflows.editing.as_mut()
                 {
-                    let next =
-                        widgets::step_u32(ed.form.settings.max_rework_loops, action, 1, 1..=10);
+                    let next = widgets::step_u32(
+                        ed.form.settings.max_rework_loops,
+                        action,
+                        1,
+                        1..=u32::MAX,
+                    );
                     ed.form.settings.max_rework_loops = next;
                     inp.update(cx, |s, cx| s.set_value(next.to_string(), window, cx));
                     cx.notify();
@@ -446,7 +450,7 @@ pub(super) fn ensure_step_inputs(
         concurrency_cap,
         concurrency_cap,
         1,
-        1..=PROJECT_CONCURRENCY_CAP,
+        1..=u32::MAX,
         |n: &NodeForm| n.node.spawn.concurrency_cap,
         |n: &mut NodeForm, v| n.node.spawn.concurrency_cap = v
     );

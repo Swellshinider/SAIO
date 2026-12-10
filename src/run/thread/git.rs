@@ -5,6 +5,8 @@ use super::*;
 impl Worker {
     pub(super) fn git_action(&mut self, command: ThreadCommand, thread_id: &str) -> Result<()> {
         let mut thread = self.store.thread(thread_id)?;
+        // The project's policy decides hooks, signing and the remote of this Git action.
+        let vcs = self.backend.vcs_with_policy(&self.store.tool_policy()?);
         let read_only = matches!(
             command,
             ThreadCommand::RefreshChanges { .. } | ThreadCommand::LoadDiff { .. }
@@ -27,17 +29,26 @@ impl Worker {
             {
                 return Err(Error::Validation("thread_active"));
             }
-            if thread.location == ExecutionLocation::Local {
+            // A Local thread works in the project checkout: it has changes, not a branch.
+            if thread.location == ExecutionLocation::Local
+                && !matches!(
+                    command,
+                    ThreadCommand::Commit { .. } | ThreadCommand::Discard { .. }
+                )
+            {
                 return Err(Error::Validation("git_action_local_unsupported"));
+            }
+            if thread.location == ExecutionLocation::Local
+                && self.store.has_active_local_thread(Some(thread_id))?
+            {
+                return Err(Error::Validation("local_turn_active"));
             }
         }
         match command {
-            ThreadCommand::RefreshChanges { .. } => self.refresh_changes(&mut thread),
+            ThreadCommand::RefreshChanges { .. } => self.refresh_changes(&mut thread, &*vcs),
             ThreadCommand::LoadDiff { path, .. } => {
-                let (dir, base) = self.changes_target(&mut thread)?;
-                let diff = self
-                    .backend
-                    .vcs()
+                let (dir, base) = self.changes_target(&mut thread, &*vcs)?;
+                let diff = vcs
                     .file_diff(&dir, &base, &path)
                     .map_err(Error::Validation)?;
                 let _ = self.notices.send(ThreadNotice::Diff {
@@ -51,20 +62,18 @@ impl Worker {
                 if message.trim().is_empty() {
                     return Err(Error::Validation("empty_message"));
                 }
-                let (dir, _) = self.changes_target(&mut thread)?;
-                self.backend
-                    .vcs()
-                    .commit_message(
-                        &dir,
-                        &Author {
-                            name: "SAIO".into(),
-                            email: "saio@saio.invalid".into(),
-                        },
-                        &message,
-                    )
-                    .map_err(Error::Validation)?;
+                let (dir, _) = self.changes_target(&mut thread, &*vcs)?;
+                vcs.commit_message(
+                    &dir,
+                    &Author {
+                        name: "SAIO".into(),
+                        email: "saio@saio.invalid".into(),
+                    },
+                    &message,
+                )
+                .map_err(Error::Validation)?;
                 self.emit_changed(thread_id);
-                self.refresh_changes(&mut thread)
+                self.refresh_changes(&mut thread, &*vcs)
             }
             ThreadCommand::Merge { .. } => {
                 let base_branch = thread
@@ -76,43 +85,38 @@ impl Worker {
                 if self.store.has_active_local_thread(None)? {
                     return Err(Error::Validation("local_turn_active"));
                 }
-                let (dir, _) = self.changes_target(&mut thread)?;
+                let (dir, _) = self.changes_target(&mut thread, &*vcs)?;
                 let branch = thread
                     .worktree_branch
                     .as_deref()
                     .ok_or(Error::Validation("worktree_failed"))?;
-                self.backend
-                    .vcs()
-                    .merge_into_base(&dir, branch, &base_branch)
+                vcs.merge_into_base(&dir, branch, &base_branch)
                     .map_err(Error::Validation)?;
                 self.emit_changed(thread_id);
-                self.refresh_changes(&mut thread)
+                self.refresh_changes(&mut thread, &*vcs)
             }
             ThreadCommand::Discard { .. } => {
-                let (dir, _) = self.changes_target(&mut thread)?;
-                self.backend
-                    .vcs()
-                    .discard(&dir)
-                    .map_err(Error::Validation)?;
+                let (dir, _) = self.changes_target(&mut thread, &*vcs)?;
+                vcs.discard(&dir).map_err(Error::Validation)?;
                 self.emit_changed(thread_id);
-                self.refresh_changes(&mut thread)
+                self.refresh_changes(&mut thread, &*vcs)
             }
-            ThreadCommand::RequestGit { action, .. } => self.request_git(&mut thread, action),
+            ThreadCommand::RequestGit { action, .. } => self.request_git(&mut thread, action, vcs),
             ThreadCommand::ApproveGit { request_id, .. } => {
-                self.resolve_git(&thread, &request_id, true)
+                self.resolve_git(&thread, &request_id, true, vcs)
             }
             ThreadCommand::DenyGit { request_id, .. } => {
-                self.resolve_git(&thread, &request_id, false)
+                self.resolve_git(&thread, &request_id, false, vcs)
             }
             _ => unreachable!(),
         }
     }
 
-    fn changes_target(&self, thread: &mut Thread) -> Result<(PathBuf, String)> {
+    fn changes_target(&self, thread: &mut Thread, vcs: &dyn Vcs) -> Result<(PathBuf, String)> {
         if thread.location == ExecutionLocation::Local {
             return Ok((self.root.clone(), "HEAD".into()));
         }
-        let dir = self.ensure_worktree(thread)?;
+        let dir = self.ensure_worktree_with_vcs(thread, vcs)?;
         self.store.save_thread(thread)?;
         let base = thread
             .base_commit
@@ -121,13 +125,9 @@ impl Worker {
         Ok((dir, base))
     }
 
-    fn refresh_changes(&self, thread: &mut Thread) -> Result<()> {
-        let (dir, base) = self.changes_target(thread)?;
-        let changes = self
-            .backend
-            .vcs()
-            .changes(&dir, &base)
-            .map_err(Error::Validation)?;
+    fn refresh_changes(&self, thread: &mut Thread, vcs: &dyn Vcs) -> Result<()> {
+        let (dir, base) = self.changes_target(thread, vcs)?;
+        let changes = vcs.changes(&dir, &base).map_err(Error::Validation)?;
         let _ = self.notices.send(ThreadNotice::Changes {
             thread_id: thread.id.clone(),
             changes,
@@ -135,29 +135,44 @@ impl Worker {
         Ok(())
     }
 
-    fn request_git(&self, thread: &mut Thread, action: GitJobAction) -> Result<()> {
+    /// The operator's Push or Open PR: a job bound to the branch's current head, run at once.
+    fn request_git(
+        &mut self,
+        thread: &mut Thread,
+        action: GitJobAction,
+        vcs: Arc<dyn Vcs>,
+    ) -> Result<()> {
         let (items, _) = self.store.thread_items_lenient(&thread.id)?;
         if items.iter().any(|item| {
             matches!(
                 item.kind,
                 ThreadItemKind::GitJob {
-                    status: GitJobStatus::Pending | GitJobStatus::Approved,
+                    status: GitJobStatus::Approved,
                     ..
                 }
             )
         }) {
             return Err(Error::Validation("invalid_state"));
         }
-        self.changes_target(thread)?;
+        // A job still pending never ran (it waited for a confirmation, or its branch could not be
+        // read): the new click replaces it.
+        for mut item in items {
+            if let ThreadItemKind::GitJob {
+                status: status @ GitJobStatus::Pending,
+                ..
+            } = &mut item.kind
+            {
+                *status = GitJobStatus::Withdrawn;
+                self.store.save_thread_item(&item)?;
+            }
+        }
+        self.changes_target(thread, &*vcs)?;
         let branch = thread
             .worktree_branch
             .clone()
             .ok_or(Error::Validation("worktree_failed"))?;
-        let head = self
-            .backend
-            .vcs()
-            .branch_head(&branch)
-            .map_err(Error::Validation)?;
+        let head = vcs.branch_head(&branch).map_err(Error::Validation)?;
+        let request_id = self.store.new_id("git")?;
         let item = ThreadItem {
             id: self.store.new_id("ti")?,
             thread_id: thread.id.clone(),
@@ -165,7 +180,7 @@ impl Worker {
             seq: self.store.next_thread_seq(&thread.id)?,
             created_at: self.store.now()?,
             kind: ThreadItemKind::GitJob {
-                request_id: self.store.new_id("git")?,
+                request_id: request_id.clone(),
                 action,
                 branch,
                 head,
@@ -175,11 +190,16 @@ impl Worker {
             },
         };
         self.store.save_thread_item(&item)?;
-        self.emit_changed(&thread.id);
-        Ok(())
+        self.resolve_git(thread, &request_id, true, vcs)
     }
 
-    fn resolve_git(&mut self, thread: &Thread, request_id: &str, approved: bool) -> Result<()> {
+    fn resolve_git(
+        &mut self,
+        thread: &Thread,
+        request_id: &str,
+        approved: bool,
+        vcs: Arc<dyn Vcs>,
+    ) -> Result<()> {
         let (items, _) = self.store.thread_items_lenient(&thread.id)?;
         let mut item = items.into_iter().find(|item| matches!(&item.kind,
             ThreadItemKind::GitJob { request_id: id, status: GitJobStatus::Pending, .. } if id == request_id
@@ -207,12 +227,7 @@ impl Worker {
         }
         if thread.worktree_branch.as_deref() != Some(branch.as_str())
             || !crate::run::git::is_safe_branch(branch)
-            || self
-                .backend
-                .vcs()
-                .branch_head(branch)
-                .map_err(Error::Validation)?
-                != *head
+            || vcs.branch_head(branch).map_err(Error::Validation)? != *head
         {
             *status = GitJobStatus::Withdrawn;
             self.store.save_thread_item(&item)?;
@@ -223,13 +238,17 @@ impl Worker {
         let (action, branch, head) = (*action, branch.clone(), head.clone());
         self.store.save_thread_item(&item)?;
         self.emit_changed(&thread.id);
-        let (backend, tx) = (self.backend.clone(), self.tx.clone());
+        let tx = self.tx.clone();
         let thread_id = thread.id.clone();
         let title = sanitize_line(&self.redactor, &thread.title, thread.title.chars().count());
         let body = format!("SAIO thread {} on branch {}.", thread.id, branch);
+        let base = thread
+            .base_branch
+            .clone()
+            .filter(|b| crate::run::git::is_safe_branch(b))
+            .unwrap_or_default();
         let handle = std::thread::spawn(move || {
             let work = std::panic::AssertUnwindSafe(|| {
-                let vcs = backend.vcs();
                 // Recheck on the worker before any remote call as well as at approval.
                 if vcs.branch_head(&branch)? != head {
                     return Err("git_approval_stale");
@@ -241,7 +260,7 @@ impl Worker {
                 match action {
                     GitJobAction::Push => {
                         if !pushed {
-                            vcs.push(&branch)?;
+                            vcs.push(&branch, false)?;
                         }
                     }
                     GitJobAction::PullRequest => {
@@ -252,7 +271,7 @@ impl Worker {
                             if vcs.branch_head(&branch)? != head {
                                 return Err("git_approval_stale");
                             }
-                            vcs.open_pull_request(&branch, &title, &body)?;
+                            vcs.open_pull_request(&branch, &base, &title, &body)?;
                         }
                     }
                 }

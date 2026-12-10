@@ -16,12 +16,13 @@ pub enum EffectDecision {
 /// Evaluates whether `action` may run, must prompt, or must be denied before prompting.
 ///
 /// Order of checks (fail-closed):
-/// 1. Workspace confinement, lexical normalization, symlink verification, protected `.saio`/`.git`
+/// 1. Workspace confinement, lexical normalization, symlink verification, protected `.saio`
 ///    metadata, `ToolPolicy::denied_paths` / `denied_commands` / `network_mode`.
 /// 2. `AgentProfile::permissions` (`filesystem`, `allowed_paths`, `shell_execute`, `git`, `network`,
 ///    assigned custom `tools`).
 /// 3. Thread `PermissionMode` (`ReadOnly` denies all side effects; `Ask` prompts; `Auto` allows
-///    verified in-policy effects while keeping unmapped `ToolCall` actions gated by `Ask`).
+///    verified in-policy effects, asks for destructive commands under `guarded_shell`, and
+///    settles any other `ToolCall` by `ToolPolicy::escalation_default`).
 pub fn evaluate_effect(
     action: &ThreadApprovalAction,
     profile: &AgentProfile,
@@ -53,6 +54,9 @@ pub fn evaluate_effect(
             if let Err(code) = check_exec_command(command, profile, policy) {
                 return EffectDecision::PolicyDenied(code);
             }
+            if p.guarded_shell && mode == PermissionMode::Auto && is_destructive(command) {
+                return EffectDecision::Ask;
+            }
             decide_by_mode(mode)
         }
         ThreadApprovalAction::NetworkAccess { host } => {
@@ -65,17 +69,20 @@ pub fn evaluate_effect(
             if mode == PermissionMode::ReadOnly {
                 return EffectDecision::PolicyDenied("read_only_mode");
             }
-            // Fail closed: an opaque ToolCall cannot be verified against file/net/exec rules,
-            // so even in Auto it still requires explicit operator approval unless it matches an
-            // explicitly assigned custom tool whose command clears policy.
+            // An opaque ToolCall cannot be checked against file/net/exec rules: an assigned
+            // custom tool whose command clears policy runs in Auto, anything else in Auto is
+            // settled by the policy's escalation default, and Ask always asks.
             let assigned_ok = assigned(p, policy).any(|t| {
                 (t.id == *tool || t.name.eq_ignore_ascii_case(tool))
                     && check_exec_command(&t.command, profile, policy).is_ok()
             });
-            if assigned_ok && mode == PermissionMode::Auto {
-                EffectDecision::Allow
-            } else {
-                EffectDecision::Ask
+            match (mode, policy.escalation_default) {
+                (PermissionMode::Auto, _) if assigned_ok => EffectDecision::Allow,
+                (PermissionMode::Auto, Escalation::AutoAllow) => EffectDecision::Allow,
+                (PermissionMode::Auto, Escalation::AutoDeny) => {
+                    EffectDecision::PolicyDenied("tool_denied")
+                }
+                _ => EffectDecision::Ask,
             }
         }
     }
@@ -101,8 +108,16 @@ fn check_exec_command(
     if trimmed.is_empty() || trimmed.contains('\0') {
         return Err("denied_command");
     }
-    // Always block command/process substitution, even if `denied_commands` is empty.
-    if ["$(", "`", "<(", ">("].iter().any(|s| trimmed.contains(s)) {
+    // Command/process substitution and nested shells can hide a denied command, a Git step the
+    // profile may not take, or a destructive one the operator wants to see, so they are refused
+    // only when there is something to hide.
+    let hide = !policy.denied_commands.is_empty()
+        || !p.git.read
+        || !p.git.commit
+        || !p.git.push
+        || !p.git.pull_request
+        || p.guarded_shell;
+    if hide && has_substitution(trimmed) {
         return Err("denied_command");
     }
     if is_denied(trimmed, &policy.denied_commands) {
@@ -127,7 +142,7 @@ fn check_exec_command(
         };
         // Reject nested shell invocations (`sh -c ...`, `cmd /c ...`, `pwsh -c ...`) because they
         // can hide `git push`, `git commit`, or denied commands from static inspection.
-        if SHELL_WRAPPERS.contains(&prog) {
+        if hide && SHELL_WRAPPERS.contains(&prog) {
             return Err("shell_wrapper_denied");
         }
         if prog == "git" {
@@ -156,16 +171,57 @@ fn check_exec_command(
                 return Err("git_read_denied");
             }
         }
+        if let Some(at) = words.iter().position(|w| file_name(w) == "gh")
+            && words[at + 1..].starts_with(&["pr", "create"])
+            && !p.git.pull_request
+        {
+            return Err("git_pr_denied");
+        }
     }
 
     let single_cmd = parts.len() == 1 && !trimmed.contains([';', '&', '|', '\n', '\r', '\'', '"']);
     let collapsed = trimmed.split_whitespace().collect::<Vec<_>>().join(" ");
     let matches_assigned_tool =
         single_cmd && assigned(p, policy).any(|tool| tool.command == collapsed);
-    if !p.shell_execute && !matches_assigned_tool {
+    if !p.shell_execute && !matches_assigned_tool && !git_step_allowed(trimmed, &parts, p) {
         return Err("shell_denied");
     }
     Ok(())
+}
+
+fn has_substitution(command: &str) -> bool {
+    ["$(", "`", "<(", ">("].iter().any(|s| command.contains(s))
+}
+
+/// One plain `git add`, `git commit`, unforced `git push` or `gh pr create` the profile's Git
+/// rights cover, which runs without `shell_execute`. No expansion, redirection or second
+/// command may ride along, and the subcommand comes first so no `-c` option can change it.
+fn git_step_allowed(command: &str, parts: &[String], p: &AgentPermissions) -> bool {
+    if parts.len() != 1 || command.contains(['$', '`', '<', '>', ';', '&', '|', '\n', '\r']) {
+        return false;
+    }
+    let words: Vec<&str> = parts[0].split_whitespace().collect();
+    // `NAME=value` and wrappers such as `env` before the program are not plain.
+    if command.split_whitespace().next().map(file_name).as_deref() != words.first().copied() {
+        return false;
+    }
+    match words.as_slice() {
+        ["git", "add", ..] | ["git", "commit", ..] => p.git.commit,
+        ["git", "push", rest @ ..] => {
+            p.git.push
+                && !rest.iter().any(|w| {
+                    matches!(*w, "-f" | "--force" | "--mirror" | "--delete" | "-d")
+                        || w.starts_with("--force")
+                        || w.starts_with("--receive-pack")
+                        || w.starts_with("--exec")
+                        || w.starts_with('+')
+                        || w.starts_with(':')
+                        || (w.starts_with('-') && !w.starts_with("--") && w.contains('f'))
+                })
+        }
+        ["gh", "pr", "create", ..] => p.git.pull_request,
+        _ => false,
+    }
 }
 
 // ---- Strict host parsing & allowlist matching ------------------------------

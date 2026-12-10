@@ -271,6 +271,8 @@ impl Store {
             if node.kind != NodeKind::SourceControl {
                 node.config.skip_approval = false;
                 node.config.merge_pr = false;
+                node.config.force_push = false;
+                node.config.merge_method = Default::default();
             }
         }
         if input.name.is_empty() {

@@ -15,10 +15,37 @@ impl Git {
             hooks,
             path: None,
             env: Vec::new(),
-            gate: Mutex::new(()),
-            trusted: OnceLock::new(),
-            trees: Mutex::new(HashMap::new()),
+            gate: Arc::new(Mutex::new(())),
+            trusted: Arc::new(OnceLock::new()),
+            trees: Arc::new(Mutex::new(HashMap::new())),
+            settings: Settings::from(&ToolPolicy::default()),
         }
+    }
+
+    /// A job's policy stays fixed while ownership records and Git locks stay shared.
+    pub fn with_policy(&self, policy: &ToolPolicy) -> Self {
+        Self {
+            settings: Settings::from(policy),
+            ..self.clone()
+        }
+    }
+
+    fn settings(&self) -> Settings {
+        self.settings.clone()
+    }
+
+    /// What a commit, merge or push passes so that no hook runs and nothing is signed,
+    /// less what the project's policy allows. `unsigned` is the command's own flag.
+    pub(super) fn plain_flags(&self, unsigned: &'static str) -> Vec<&'static str> {
+        let settings = self.settings();
+        let mut flags = Vec::new();
+        if !settings.hooks {
+            flags.push("--no-verify");
+        }
+        if !settings.signing {
+            flags.push(unsigned);
+        }
+        flags
     }
 
     #[cfg(test)]
@@ -60,39 +87,53 @@ impl Git {
             .find(|candidate| process::is_program(candidate))
     }
 
-    /// The settings that would let the repository run code, overridden. `None`
-    /// when the empty hooks folder is not usable.
-    fn neutral(&self) -> Option<Vec<(String, String)>> {
-        // An empty folder of ours. If anything got into it, git is not run at all.
-        let hooks = &self.hooks;
-        let linked = fs::symlink_metadata(hooks).is_ok_and(|m| m.file_type().is_symlink());
-        if linked || fs::create_dir_all(hooks).is_err() {
-            return None;
-        }
-        if fs::read_dir(hooks).ok()?.next().is_some() {
-            return None;
+    /// The settings that would let the repository run code, overridden, less what the
+    /// project's policy allows: its hooks, and its signing programs. `None` when the
+    /// empty hooks folder is needed and not usable.
+    pub(super) fn neutral(&self) -> Option<Vec<(String, String)>> {
+        let settings = self.settings();
+        let mut pairs = Vec::new();
+        if !settings.hooks {
+            // An empty folder of ours. If anything got into it, git is not run at all.
+            let hooks = &self.hooks;
+            let linked = fs::symlink_metadata(hooks).is_ok_and(|m| m.file_type().is_symlink());
+            if linked || fs::create_dir_all(hooks).is_err() {
+                return None;
+            }
+            if fs::read_dir(hooks).ok()?.next().is_some() {
+                return None;
+            }
+            pairs.push((
+                "core.hooksPath".to_owned(),
+                hooks.to_string_lossy().into_owned(),
+            ));
         }
         let fixed = [
             ("core.fsmonitor", "false"),
             ("protocol.ext.allow", "never"),
+            // Merges never verify signatures.
+            ("merge.verifysignatures", "false"),
+            ("gc.auto", "0"),
+            ("maintenance.auto", "false"),
+        ];
+        // Nothing is signed, and no program may be named for it.
+        let unsigned = [
             ("commit.gpgsign", "false"),
             ("tag.gpgsign", "false"),
             ("push.gpgsign", "false"),
-            // Nothing is ever signed or verified, and no program may be named for it.
-            ("merge.verifysignatures", "false"),
             ("gpg.program", ""),
             ("gpg.openpgp.program", ""),
             ("gpg.x509.program", ""),
             ("gpg.ssh.program", ""),
             ("gpg.ssh.defaultkeycommand", ""),
-            ("gc.auto", "0"),
-            ("maintenance.auto", "false"),
         ];
-        let mut pairs = vec![(
-            "core.hooksPath".to_owned(),
-            hooks.to_string_lossy().into_owned(),
-        )];
-        pairs.extend(fixed.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+        let signing: &[(&str, &str)] = if settings.signing { &[] } else { &unsigned };
+        pairs.extend(
+            fixed
+                .iter()
+                .chain(signing)
+                .map(|(k, v)| (k.to_string(), v.to_string())),
+        );
         Some(pairs)
     }
 
@@ -517,6 +558,25 @@ impl Git {
         Ok(())
     }
 
+    /// The project checkout itself, named exactly as the project is, or the owned worktree
+    /// at `dir`. Anything else is refused, a path that only leads back to the project too.
+    pub(super) fn root_or_tree(&self, dir: &Path) -> Result<(PathBuf, Option<Tree>), Failure> {
+        if dir == self.root {
+            Ok((self.root.clone(), None))
+        } else {
+            Ok((dir.to_path_buf(), Some(self.tree(dir)?)))
+        }
+    }
+
+    /// `git <args>` in the project checkout (`tree` is `None`) or in an owned worktree.
+    pub(super) fn on(&self, dir: &Path, tree: Option<&Tree>, args: &[&str]) -> Option<Done> {
+        let opts = Opts {
+            tree,
+            ..Opts::default()
+        };
+        self.try_git(dir, args, opts).ok()
+    }
+
     pub(super) fn in_tree(
         &self,
         dir: &Path,
@@ -583,18 +643,9 @@ impl Git {
         };
         let message = format!("saio: merge {branch}");
         let reference = format!("refs/heads/{branch}");
-        let args = [
-            "merge",
-            "--no-ff",
-            "--no-edit",
-            "--no-verify",
-            "--no-verify-signatures",
-            "--no-gpg-sign",
-            "--quiet",
-            "-m",
-            &message,
-            &reference,
-        ];
+        let mut args = vec!["merge", "--no-ff", "--no-edit", "--no-verify-signatures"];
+        args.extend(self.plain_flags("--no-gpg-sign"));
+        args.extend(["--quiet", "-m", &message, &reference]);
         let merged = self.in_tree(dir, &tree, &args, Some(&who));
         if merged.is_some_and(|d| d.success()) {
             return Ok(());
@@ -611,26 +662,68 @@ impl Git {
         }
     }
 
-    /// Where `origin` fetches from, or pushes to. The remote is used by its URL,
+    /// Where the policy's remote fetches from, or pushes to. The remote is used by its URL,
     /// and the programs it runs on the other side are named on the command line,
     /// because `remote.<name>.uploadpack`, `receivepack` and `vcs` in the repository's
     /// own configuration would run code, and cannot be overridden by a later setting.
-    /// A URL that names a transport helper (`<helper>::<address>`) is refused.
-    pub(super) fn remote_url(&self, push: bool) -> Option<String> {
+    /// A URL that names a transport helper (`<helper>::<address>`) is refused with
+    /// `failed`, and a remote name that is not safe with `remote_invalid`.
+    pub(super) fn remote_url(&self, push: bool, failed: Failure) -> Result<String, Failure> {
+        let remote = self.settings().remote;
+        if !is_safe_remote(&remote) {
+            return Err("remote_invalid");
+        }
         let mut args = vec!["remote", "get-url"];
         if push {
             args.push("--push");
         }
-        args.extend(["--", REMOTE]);
+        args.extend(["--", &remote]);
         let done = self
             .git(&self.root, &args)
-            .filter(|d| d.success() && !d.truncated)?;
+            .filter(|d| d.success() && !d.truncated)
+            .ok_or(failed)?;
         let url = done.stdout.trim().to_owned();
         let odd = url.is_empty()
             || url.starts_with('-')
             || url.contains("::")
             || url.contains(char::is_control);
-        (!odd).then_some(url)
+        if odd { Err(failed) } else { Ok(url) }
+    }
+
+    /// The commit `branch` is at on the remote, `None` when the remote has no such branch.
+    pub(super) fn remote_tip(&self, branch: &str) -> Result<Option<String>, Failure> {
+        let url = self.remote_url(true, "remote_failed")?;
+        self.remote_tip_at(branch, &url)
+    }
+
+    /// The tip at the exact destination a push will use, including a separate push URL.
+    pub(super) fn remote_tip_at(&self, branch: &str, url: &str) -> Result<Option<String>, Failure> {
+        let reference = format!("refs/heads/{branch}");
+        let args = [
+            "ls-remote",
+            "--exit-code",
+            "--heads",
+            "--upload-pack=git-upload-pack",
+            "--",
+            url,
+            &reference,
+        ];
+        let done = self
+            .git_with(&self.root, &args, None, true)
+            .ok_or("remote_failed")?;
+        match done.code {
+            // Exit 2: reachable, and no such branch.
+            Some(2) => Ok(None),
+            Some(0) if !done.truncated => {
+                // The pattern also matches longer names that end the same way, so
+                // only a line for exactly this ref counts.
+                Ok(done.stdout.lines().find_map(|line| {
+                    let (sha, name) = line.split_once(['\t', ' '])?;
+                    (name.trim() == reference && is_commit_id(sha)).then(|| sha.to_owned())
+                }))
+            }
+            _ => Err("remote_failed"),
+        }
     }
 
     pub(super) fn program_missing(&self, name: &str) -> bool {

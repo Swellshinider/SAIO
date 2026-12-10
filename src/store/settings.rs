@@ -16,7 +16,9 @@ impl Store {
             && budget.max_agent_runs > 0
             && budget.max_total_tokens > 0
             && budget.max_runtime_minutes > 0
-            && (1..=100).contains(&budget.warning_threshold_percent);
+            && (1..=100).contains(&budget.warning_threshold_percent)
+            && budget.max_concurrency > 0
+            && budget.max_plan_items > 0;
         if !valid {
             return Err(Error::Validation("budget_invalid"));
         }
@@ -42,9 +44,17 @@ impl Store {
         };
         let valid = list(&policy.allowlist, is_host)
             && list(&policy.denied_paths, |_| true)
-            && list(&policy.denied_commands, |_| true);
+            && list(&policy.denied_commands, |_| true)
+            && list(&policy.inherit_env, is_env_name)
+            && list(&policy.codex_features, |f| {
+                f.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+            });
         if !valid {
             return Err(Error::Validation("policy_invalid"));
+        }
+        if !is_remote(&policy.remote) {
+            return Err(Error::Validation("remote_invalid"));
         }
         let mut policy = policy.clone();
         self.clean_tools(&mut policy)?;
@@ -106,4 +116,21 @@ impl Store {
         }
         Ok(())
     }
+}
+
+/// A name such as `JAVA_HOME`: letters, digits and `_`, not starting with a digit.
+fn is_env_name(name: &str) -> bool {
+    name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        && !name.starts_with(|c: char| c.is_ascii_digit())
+}
+
+/// A Git remote name such as `origin`: letters, digits, `-`, `_` and `.`, not starting with `-`
+/// or `.`, so it can never read as an option or a relative path.
+fn is_remote(name: &str) -> bool {
+    !name.is_empty()
+        && name.chars().count() <= MAX_ENTRY
+        && !name.starts_with(['-', '.'])
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }

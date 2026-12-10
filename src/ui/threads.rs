@@ -535,7 +535,8 @@ impl State {
         }
     }
 
-    pub(crate) fn add_attachment(&mut self, path: String) -> bool {
+    /// Adds `path` unless the composer already holds `max` files (App Settings).
+    pub(crate) fn add_attachment(&mut self, path: String, max: usize) -> bool {
         let normalized = path.trim().replace('\\', "/");
         let normalized = normalized
             .strip_prefix("./")
@@ -555,7 +556,7 @@ impl State {
         if dup {
             return true;
         }
-        if list.len() >= MAX_ATTACHED_FILES {
+        if list.len() >= max {
             return false;
         }
         list.push(normalized);

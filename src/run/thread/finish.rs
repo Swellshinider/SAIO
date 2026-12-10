@@ -367,6 +367,7 @@ impl Worker {
 
     pub(super) fn tick(&mut self) {
         let now = Instant::now();
+        let idle_timeout = self.limits().idle_timeout;
         let mut timed_out_interrupts = Vec::new();
         let mut timed_out_idle = Vec::new();
         let mut budget_runtime_exceeded = Vec::new();
@@ -380,7 +381,7 @@ impl Worker {
             }
             if live.active_turn.is_none()
                 && let Some(since) = live.idle_since
-                && now.duration_since(since) >= self.idle_timeout
+                && now.duration_since(since) >= idle_timeout
             {
                 timed_out_idle.push(thread_id.clone());
                 continue;

@@ -54,9 +54,11 @@ An anchored bottom composer has Send/Queue/Stop, `Ctrl+Enter` (`Cmd+Enter` on ma
 and:
 
 - `@file` workspace file attachments (inline `@` autocomplete or the **Attach** toolbar button,
-  up to 8 bounded, redacted UTF-8 files per turn shown as removable chips in the composer and
-  read-only chips on messages and queued follow-ups).
-- A persisted FIFO queued-messages panel above the composer (up to 10 sanitized plain-text
+  bounded, redacted UTF-8 files up to the per-message maximum of App Settings → Conversations,
+  default 8, shown as removable chips in the composer and read-only chips on messages and queued
+  follow-ups).
+- A persisted FIFO queued-messages panel above the composer (up to the maximum of App Settings
+  → Conversations, default 10, sanitized plain-text
   follow-up messages with inline Edit, Remove, Clear and manual Send next, auto-dispatching
   after a clean turn and pausing on Stop, failure, budget exhaustion or restart).
 - A **Run workflow** menu (reusing the thread's linked task or creating one from the draft or
@@ -75,9 +77,13 @@ refuses with `base_branch_unknown`.
 The Inspector shows its branch, base commit and folder, and the composer says that uncommitted
 changes in the project are not included.
 
+A `Local` thread works in the project checkout itself and has no branch of its own. One
+`Local` turn runs at a time per project, because they share the checkout.
+
 Threads run on the native `claude` and `codex` clients. A client build that is not among the
 [verified clients](../security/verified-clients.md#verified-clients) is refused with
-`session_unverified`, and the thread then makes no worktree.
+`session_unverified`, and the thread then makes no worktree, unless App Settings →
+Conversations allows client builds not verified for conversations.
 
 ## Changes and Git actions
 
@@ -85,20 +91,29 @@ Threads run on the native `claude` and `codex` clients. A client build that is n
   their change kind and added/removed line counts (`+`/`-`). Selecting a file loads a plain-text
   unified diff; **Refresh** reloads the changes. Worktree diffs compare against the recorded
   base commit, including changes already committed on the thread branch. Local diffs compare the
-  project checkout against `HEAD` and are read-only: no commit, merge, push, PR or discard.
+  project checkout against `HEAD`.
   Diffs are untrusted text, sanitized, redacted and size-capped, with truncation indicated.
 - **Git actions.** An idle, unarchived Worktree thread offers **Commit** with an editable
   multi-line message, **Merge** into its recorded base branch, **Push**, **Open pull request**,
-  and **Discard** with confirmation.
-  - Commit and discard act only on its registered worktree.
-
+  and **Discard** with confirmation. A Local thread offers **Commit** and **Discard**, which act
+  on the project checkout; Merge, Push and Open pull request need a Worktree thread
+  (`git_action_local_unsupported`).
+  - A Worktree thread's commit and discard act only on its registered worktree. A Local
+    discard resets tracked files and removes untracked ones, keeping ignored files and `.saio/`.
+    Local commit and discard wait until every Local turn in the project is idle
+    (`local_turn_active` while another conversation uses the checkout).
   - Merge is refused if the base branch is unknown, the project checkout is dirty, is not on
     that branch, or has a merge or rebase in progress. A conflict aborts the merge and leaves
     the checkout exactly as it was.
-  - Push and Open pull request each require their own one-time approval bound to the thread,
-    branch and current head; a changed head or replay is refused. Both jobs check whether their
-    effect already exists, and push is never forced. They run off the supervisor and UI threads.
-  - Git actions are refused on active, archived or Local threads.
+  - Push and Open pull request run at the operator's click, with no confirmation card. Each is
+    a job bound to the thread, branch and current head, withdrawn if the head moves before the
+    remote call. Both jobs check whether their effect already exists, and push is never forced.
+    Open pull request targets the thread's base branch, or the repository's default branch when
+    it has none. They run off the supervisor and UI threads, with the Git settings of the
+    project's policy captured at the start of the action.
+  - The agent itself commits, pushes or opens a pull request only when its profile sets that
+    action to Autonomous ([Git rights](../security/sessions.md#permission-modes-and-the-effect-gate)).
+  - Git actions are refused on active or archived threads.
 
 ## Archive and restore
 
@@ -209,15 +224,16 @@ it is delimited as untrusted data.
 - Changes lists file kinds and `+`/`-` counts, includes untracked files, and loads sanitized,
   size-capped plain-text unified diffs with a truncation notice. Refresh reloads the list.
   Worktree comparisons use the recorded base commit; Local comparisons use `HEAD` and offer
-  none of the Git actions.
-- Commit accepts an editable multi-line message, and discard requires confirmation. Both
-  validate the registered worktree. Active or archived threads refuse Git actions.
+  only Commit and Discard.
+- Commit accepts an editable multi-line message, and discard requires confirmation. In a
+  Worktree thread both validate the registered worktree. Active or archived threads refuse Git
+  actions.
 - Merge targets the thread's recorded base branch. An unknown base branch, dirty project
   checkout, another checked-out branch or an ongoing merge/rebase refuses it. A conflict is
   aborted and leaves the checkout untouched.
-- Push and Open pull request are separate one-time jobs bound to the thread, branch and head.
-  Stale or replayed approvals run neither job. Each checks for an existing effect, push is never
-  forced, and neither job blocks the supervisor or UI thread.
+- Push and Open pull request are separate jobs bound to the thread, branch and head, run at the
+  operator's click. A head that moves before the remote call withdraws the job. Each checks for
+  an existing effect, push is never forced, and neither job blocks the supervisor or UI thread.
 - The same run appears in the thread and in Runs. Approvals and answers in either view
   update that run and appear in both views.
 - A conversation follows only a linear Agent and HumanApproval workflow that starts with an

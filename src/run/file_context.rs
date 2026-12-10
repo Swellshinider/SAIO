@@ -18,7 +18,7 @@ use super::session::{
     has_protected_segment, has_unsafe_path_char, is_allowed_path, is_denied_path_clean,
     is_link_meta, normal_workdir_slash, open_read_attachment, sanitize_multiline,
 };
-use crate::model::{AgentProfile, FileAttachment, MAX_ATTACHED_FILES, ToolPolicy};
+use crate::model::{AgentProfile, FileAttachment, ToolPolicy};
 
 /// Maximum raw bytes read from disk per attached file.
 pub(crate) const MAX_FILE_BYTES: usize = 64 * 1024;
@@ -161,8 +161,11 @@ pub(crate) fn list_workspace_files(
     WorkspaceFiles { files, truncated }
 }
 
-/// Normalizes and deduplicates requested attachment paths, enforcing `MAX_ATTACHED_FILES`.
-pub(crate) fn normalize_attachment_list(paths: &[String]) -> Result<Vec<String>, &'static str> {
+/// Normalizes and deduplicates requested attachment paths, allowing at most `max` of them.
+pub(crate) fn normalize_attachment_list(
+    paths: &[String],
+    max: usize,
+) -> Result<Vec<String>, &'static str> {
     let mut out = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
     for raw in paths {
@@ -178,7 +181,7 @@ pub(crate) fn normalize_attachment_list(paths: &[String]) -> Result<Vec<String>,
             normalized.clone()
         };
         if seen.insert(key) {
-            if out.len() >= MAX_ATTACHED_FILES {
+            if out.len() >= max {
                 return Err("too_many_attachments");
             }
             out.push(normalized);
@@ -188,13 +191,15 @@ pub(crate) fn normalize_attachment_list(paths: &[String]) -> Result<Vec<String>,
 }
 
 /// Fast lexical + permission pre-check for attachments before creating a Git worktree or storing
-/// a queued follow-up message. Returns the deduplicated clean relative paths.
+/// a queued follow-up message, allowing at most `max` files (the App Settings limit). Returns the
+/// deduplicated clean relative paths.
 pub(crate) fn precheck_attachments(
     paths: &[String],
     profile: &AgentProfile,
     policy: &ToolPolicy,
+    max: usize,
 ) -> Result<Vec<String>, &'static str> {
-    let requested = normalize_attachment_list(paths)?;
+    let requested = normalize_attachment_list(paths, max)?;
     if requested.is_empty() {
         return Ok(Vec::new());
     }
@@ -224,7 +229,7 @@ pub(crate) fn precheck_attachments(
 /// Validates and reads attached files from `workdir`, returning the nonce-delimited prompt block
 /// and the lightweight `FileAttachment` metadata list to persist on `OperatorMessage`.
 ///
-/// Returns `Ok(None)` when `paths` is empty.
+/// Returns `Ok(None)` when `paths` is empty. More than `max` files is `too_many_attachments`.
 pub(crate) fn build_file_context(
     workdir: &Path,
     paths: &[String],
@@ -232,8 +237,9 @@ pub(crate) fn build_file_context(
     policy: &ToolPolicy,
     redactor: &Redactor,
     code: &str,
+    max: usize,
 ) -> Result<Option<(String, Vec<FileAttachment>)>, &'static str> {
-    let requested = precheck_attachments(paths, profile, policy)?;
+    let requested = precheck_attachments(paths, profile, policy, max)?;
     if requested.is_empty() {
         return Ok(None);
     }
@@ -558,14 +564,23 @@ mod tests {
                 &no_read,
                 &policy,
                 &redactor,
-                CODE
+                CODE,
+                8
             ),
             Err("file_read_denied")
         );
 
         // Denied, protected, traversal, absolute, missing, directory, and binary paths are refused.
         assert_eq!(
-            build_file_context(&dir.0, &[".env".into()], &reader, &policy, &redactor, CODE),
+            build_file_context(
+                &dir.0,
+                &[".env".into()],
+                &reader,
+                &policy,
+                &redactor,
+                CODE,
+                8
+            ),
             Err("denied_path")
         );
         assert_eq!(
@@ -575,7 +590,8 @@ mod tests {
                 &reader,
                 &policy,
                 &redactor,
-                CODE
+                CODE,
+                8
             ),
             Err("protected_path")
         );
@@ -586,7 +602,8 @@ mod tests {
                 &reader,
                 &policy,
                 &redactor,
-                CODE
+                CODE,
+                8
             ),
             Err("protected_path")
         );
@@ -597,7 +614,8 @@ mod tests {
                 &reader,
                 &policy,
                 &redactor,
-                CODE
+                CODE,
+                8
             ),
             Err("outside_workspace")
         );
@@ -608,12 +626,21 @@ mod tests {
                 &reader,
                 &policy,
                 &redactor,
-                CODE
+                CODE,
+                8
             ),
             Err("denied_path")
         );
         assert_eq!(
-            build_file_context(&dir.0, &["src".into()], &reader, &policy, &redactor, CODE),
+            build_file_context(
+                &dir.0,
+                &["src".into()],
+                &reader,
+                &policy,
+                &redactor,
+                CODE,
+                8
+            ),
             Err("unsafe_path")
         );
         assert_eq!(
@@ -623,7 +650,8 @@ mod tests {
                 &reader,
                 &policy,
                 &redactor,
-                CODE
+                CODE,
+                8
             ),
             Err("attachment_not_found")
         );
@@ -634,7 +662,8 @@ mod tests {
                 &reader,
                 &policy,
                 &redactor,
-                CODE
+                CODE,
+                8
             ),
             Err("attachment_binary")
         );
@@ -645,7 +674,8 @@ mod tests {
                 &src_only,
                 &policy,
                 &redactor,
-                CODE
+                CODE,
+                8
             ),
             Err("path_not_allowed")
         );
@@ -658,6 +688,7 @@ mod tests {
             &policy,
             &redactor,
             CODE,
+            8,
         )
         .unwrap()
         .unwrap();
@@ -691,6 +722,7 @@ mod tests {
             &policy,
             &redactor,
             CODE,
+            8,
         )
         .unwrap()
         .unwrap();
@@ -698,13 +730,23 @@ mod tests {
         assert!(meta[0].truncated);
         assert!(prompt.contains("File: big.txt (truncated)"));
 
-        // More than MAX_ATTACHED_FILES is refused.
-        let too_many: Vec<String> = (0..=MAX_ATTACHED_FILES)
-            .map(|i| format!("f{i}.txt"))
-            .collect();
+        // More files than the configured limit are refused when the message is admitted.
+        let three: Vec<String> = (0..3).map(|i| format!("f{i}.txt")).collect();
         assert_eq!(
-            build_file_context(&dir.0, &too_many, &reader, &policy, &redactor, CODE),
+            precheck_attachments(&three, &reader, &policy, 2),
             Err("too_many_attachments")
+        );
+        assert_eq!(
+            precheck_attachments(&three, &reader, &policy, 3)
+                .unwrap()
+                .len(),
+            3
+        );
+        // Duplicates count once.
+        let dup = vec!["a.txt".to_owned(), "./a.txt".to_owned()];
+        assert_eq!(
+            precheck_attachments(&dup, &reader, &policy, 1).unwrap(),
+            ["a.txt"]
         );
 
         // Bidi/format characters and overly long paths are refused.
@@ -715,13 +757,14 @@ mod tests {
                 &reader,
                 &policy,
                 &redactor,
-                CODE
+                CODE,
+                8
             ),
             Err("outside_workspace")
         );
         let long_path = format!("{}.rs", "a".repeat(MAX_ATTACHMENT_PATH_CHARS + 5));
         assert_eq!(
-            build_file_context(&dir.0, &[long_path], &reader, &policy, &redactor, CODE),
+            build_file_context(&dir.0, &[long_path], &reader, &policy, &redactor, CODE, 8),
             Err("outside_workspace")
         );
 
@@ -733,7 +776,7 @@ mod tests {
             names.push(name);
         }
         let (multi_prompt, multi_meta) =
-            build_file_context(&dir.0, &names, &reader, &policy, &redactor, CODE)
+            build_file_context(&dir.0, &names, &reader, &policy, &redactor, CODE, 8)
                 .unwrap()
                 .unwrap();
         assert_eq!(multi_meta.len(), 4);
@@ -776,7 +819,8 @@ mod tests {
                 &reader,
                 &policy,
                 &redactor,
-                CODE
+                CODE,
+                8
             ),
             Err("unsafe_path")
         );

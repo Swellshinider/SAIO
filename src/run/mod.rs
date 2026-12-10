@@ -327,19 +327,26 @@ pub trait Vcs: Send + Sync {
     fn discard(&self, dir: &Path) -> std::result::Result<(), Failure>;
     /// The remote has `branch` at the same commit as the local branch.
     fn remote_has(&self, branch: &str) -> std::result::Result<bool, Failure>;
-    fn push(&self, branch: &str) -> std::result::Result<(), Failure>;
+    /// `force` overwrites the remote branch, only if it is still where it was just seen.
+    fn push(&self, branch: &str, force: bool) -> std::result::Result<(), Failure>;
     /// An open pull request exists for `branch`.
     fn pull_request_exists(&self, branch: &str) -> std::result::Result<bool, Failure>;
+    /// An empty `base` targets the repository's default branch.
     fn open_pull_request(
         &self,
         branch: &str,
+        base: &str,
         title: &str,
         body: &str,
     ) -> std::result::Result<(), Failure>;
     /// A pull request of `branch` at its local commit was merged.
     fn pull_request_merged(&self, branch: &str) -> std::result::Result<bool, Failure>;
     /// Merges the pull request of `branch`, only if it is still at the local commit.
-    fn merge_pull_request(&self, branch: &str) -> std::result::Result<(), Failure>;
+    fn merge_pull_request(
+        &self,
+        branch: &str,
+        method: MergeMethod,
+    ) -> std::result::Result<(), Failure>;
     /// Removes the run's worktrees. Branches stay. `current` is asked while no
     /// worktree is being made, and a `false` means the run started again since:
     /// nothing is removed then. Returns whether none is left.
@@ -363,6 +370,8 @@ pub trait Vcs: Send + Sync {
 pub trait Backend: Send + Sync {
     /// Git and `gh` for the project.
     fn vcs(&self) -> &dyn Vcs;
+    /// An independent policy snapshot sharing the project's Git locks and ownership records.
+    fn vcs_with_policy(&self, policy: &ToolPolicy) -> Arc<dyn Vcs>;
     /// A failure carries what the agent spent before it, so the run's budget sees it.
     fn run_agent(&self, job: &AgentJob) -> std::result::Result<AgentResult, AgentFailure>;
     fn session_available(&self, _job: &AgentJob, _id: &str) -> bool {
@@ -847,6 +856,14 @@ pub fn prepare_with_guidance(
 ) -> Result<(Run, Option<String>)> {
     let repo = vcs.inspect().map_err(Error::Validation)?;
     let gh = vcs.gh_available();
+    // The pull request targets the branch the project is on. Detached, or a name Git
+    // could not be given safely, it targets the repository's default branch.
+    let base_branch = vcs
+        .current_branch()
+        .ok()
+        .flatten()
+        .filter(|b| git::is_safe_branch(b))
+        .unwrap_or_default();
     store.atomic(|store| {
         if store.active_run()?.is_some() {
             return Err(Error::Validation("run_active"));
@@ -878,6 +895,9 @@ pub fn prepare_with_guidance(
             if node.kind == NodeKind::SourceControl {
                 if !gh {
                     return Err(Error::Validation("gh_missing"));
+                }
+                if !git::is_safe_remote(&policy.remote) {
+                    return Err(Error::Validation("remote_invalid"));
                 }
                 // The run branch is made by an Integration node. Without one there is
                 // nothing to push, and that must not be found out after the budget is spent.
@@ -940,6 +960,7 @@ pub fn prepare_with_guidance(
             id,
             branch,
             base_commit: repo.head.clone(),
+            base_branch: base_branch.clone(),
             task,
             nodes: flow.nodes.iter().map(|n| NodeState::new(&n.id)).collect(),
             rework_loops: vec![0; flow.rework_edges.len()],

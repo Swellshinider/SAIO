@@ -304,6 +304,7 @@ mod tests {
             tool_policy: ToolPolicy::default(),
             status,
             base_commit: String::new(),
+            base_branch: String::new(),
             branch: String::new(),
             nodes: states,
             rework_loops: vec![],

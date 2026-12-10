@@ -558,6 +558,14 @@ fn codex_has_no_feature_on_that_the_profile_does_not_name() {
         off.iter()
             .all(|f| f.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'))
     );
+    // A feature the policy keeps on is not turned off, and the others still are.
+    let keeping = open().tap(|p| p.codex_features = vec!["hooks".into()]);
+    let kept = disabled(&args(Client::Codex, &codex(|_| {}), &keeping, true).args)
+        .into_iter()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    assert!(!kept.contains(&"hooks".to_owned()));
+    assert_eq!(kept.len(), off.len() - 1);
 }
 
 #[test]
@@ -646,4 +654,23 @@ fn a_model_name_cannot_start_with_a_dash() {
         runnable(Client::ClaudeCode, &reviewer, &ToolPolicy::default()),
         Ok(())
     );
+}
+
+#[test]
+fn the_operators_mcp_servers_are_expected_only_with_their_configuration() {
+    let init = r#"{"type":"system","subtype":"init","permissionMode":"dontAsk","tools":["Read","mcp__x__y"],"mcp_servers":[{"name":"x"}]}"#;
+    let read = |user_config| {
+        let mut events = Events {
+            expect: Some(Expect {
+                mode: "dontAsk",
+                tools: vec!["Read".into()],
+                user_config,
+            }),
+            ..Events::default()
+        };
+        events.line(Client::ClaudeCode, init);
+        events.mismatched()
+    };
+    assert!(read(false));
+    assert!(!read(true));
 }

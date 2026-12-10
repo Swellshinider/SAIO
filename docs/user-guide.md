@@ -31,14 +31,19 @@ For workflow runs, also configure the project's permissions and tool policy:
 2. Open **Limits and tools**, empty **Denied paths** and **Denied commands**, then save.
 
 These settings allow Builder to delete files in its writable workspace and remove the
-project's path and command deny rules. Codex runs commands inside its sandbox even with
-**Shell** off. Read the [client permission limits](agents/agent-execution.md#permissions)
-before changing these controls.
+project's path and command deny rules (including `**/.git/**`). Codex runs commands inside its
+sandbox even with **Shell** off. A Codex agent that may write with the network on must also
+have **Git push** set to **Autonomous**, because its sandbox cannot tell a push from other
+traffic. Adding the project's `.git` folder under **Extra writable folders (Codex)** should let
+a Codex agent commit from its worktree (not verified with a real client). Read the [client permission
+limits](agents/agent-execution.md#permissions) before changing these controls.
 
 ## Conversations
 
-Chat is available on Windows. Click **New conversation**, pick an agent and send your
-request. In the composer you can:
+Chat is available on Windows. On other platforms, or with a client version SAIO has not
+checked, turn on **Allow client builds not verified for conversations** in **Settings →
+Conversations** to try it. Click **New conversation**, pick an agent and send your request.
+In the composer you can:
 
 - attach project files with `@file`;
 - choose which **Skills** and **Instructions** this conversation uses;
@@ -50,15 +55,37 @@ request. In the composer you can:
 | Mode | What happens |
 | --- | --- |
 | **Worktree** (default) | The agent gets its own folder and branch, starting from your last commit. Your uncommitted changes are not included, and your files stay untouched. |
-| **Local** | The agent works directly in your project folder. Changes affect your files immediately. |
+| **Local** | The agent works directly in your project folder. Changes affect your files immediately. One Local conversation works at a time per project. |
 
 ### Review the result
 
 Open the **Changes** tab to see changed files and diffs. In a Worktree conversation you can
 commit, merge into the branch you started from, discard the changes, or push and open a pull
-request. Push and pull request are
-separate actions, each with a confirmation. Local conversations only show the
-changes.
+request. **Push** and **Open pull request** are separate buttons that act as soon as you click
+them; the pull request targets the branch you started from. In a Local conversation you can
+commit or discard the changes in your project folder; discard keeps ignored files.
+
+### What an agent may do
+
+In **Agents**, each profile sets what its agent may do:
+
+- **Git commit**, **Git push** and **Open pull request** are each **Manual** (only you do it,
+  with the buttons) or **Autonomous** (the agent may do it itself, still asking first in Ask
+  mode). **Git read** is a switch.
+- **Shell with best-effort rules** gives the agent a shell even where the client cannot fully
+  hold it to the file, path and network rules. Destructive commands such as `rm` or
+  `git reset --hard` ask you first in a conversation and are denied in a workflow.
+- **Load my client configuration** also loads your own client settings, MCP servers, hooks,
+  rules and commands, which can allow more than the profile.
+- **Extra writable folders (Codex)** lets a Codex sandbox write outside its workspace.
+- **Maximum questions per step** sets how many questions the agent may ask you during a run.
+
+In **Limits and tools**, **When a request is outside the policy** decides what happens in
+Auto mode to an action SAIO cannot check: allow it, deny it, or ask you (the default).
+
+**Settings → Conversations** sets, for every project, how many messages may be queued, how
+many files a message may attach and after how many idle minutes a conversation's client
+closes.
 
 You can search a conversation (`Ctrl+F`), copy its transcript with secrets redacted, archive
 it and restore it.
@@ -77,9 +104,16 @@ conversation and press **Run**. Each agent works in its own Git worktree, and th
 local branch.
 
 To publish a run, add an integration step and a source control step after it in **Workflows**.
-The source control step pushes and opens a pull request, asking before each. In the step you can
-turn the approvals off and have it merge the pull request into the repository's default branch.
-To let an agent push by itself, turn on **Git push** in its profile.
+The source control step pushes and opens a pull request against the branch the run started
+from, asking before each. In the step you can turn the approvals off, set when they expire,
+have it merge the pull request with a **Merge method** (merge commit, squash or rebase), and
+turn on **Force push (with lease)**. To let an agent push by itself, set **Git push** to
+**Autonomous** in its profile.
+
+**Limits and tools** also holds the project's **Max concurrent agents** and **Max plan items**,
+a **Clients** group (**Codex features to keep on**, **Extra environment variables for
+clients**) and a **Git** group: the **Remote** SAIO pushes to (`origin` unless you change it),
+**Run repository Git hooks** and **Sign commits**, both off unless you turn them on.
 
 While it runs you can follow the agents' output, steps, logs and cost, answer their
 questions, approve or request changes, and cancel, resume, retry or skip. Open a run from its
@@ -118,7 +152,7 @@ in progress asks you to confirm.
 ## Settings
 
 **Settings**, at the bottom of the sidebar, holds what applies to every project: theme,
-language (English, Portuguese or Spanish), updates and providers. Each project's `⋯` menu has
+language (English, Portuguese or Spanish), updates, conversation limits and providers. Each project's `⋯` menu has
 **Project settings** for its agents, workflows, limits and tools.
 
 ## Keyboard shortcuts

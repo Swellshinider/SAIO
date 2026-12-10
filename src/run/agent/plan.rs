@@ -42,6 +42,8 @@ pub struct Plan {
 pub struct Expect {
     pub mode: &'static str,
     pub tools: Vec<String>,
+    /// The operator's own client configuration is loaded, so MCP servers may be there.
+    pub user_config: bool,
 }
 
 /// The arguments of one run. Nothing the task or the project says is in them:
@@ -76,6 +78,7 @@ pub fn plan(
         report::schema(name)
     };
     let s = |text: &str| text.to_owned();
+    let user_config = profile.permissions.load_user_config;
     let mut args: Vec<String> = Vec::new();
     let mut plan = Plan {
         args: Vec::new(),
@@ -121,16 +124,25 @@ pub fn plan(
                     tools.as_str(),
                     "--settings",
                     paths.settings,
-                    // No settings but SAIO's: not the user's (allow rules, extra folders, hooks)
-                    // and not the repository's. The empty value is spelled so it is one plain
-                    // argument. The mode comes from SAIO's file, not a flag, so what the client
-                    // reports as its mode shows that the file was read.
-                    "--setting-sources=",
-                    "--strict-mcp-config",
-                    "--disable-slash-commands",
                 ]
                 .map(s),
             );
+            // Without the operator's configuration, no settings but SAIO's: not the user's
+            // (allow rules, extra folders, hooks) and not the repository's. The empty value is
+            // spelled so it is one plain argument. The mode comes from SAIO's file, not a flag,
+            // so what the client reports as its mode shows that the file was read.
+            if user_config {
+                args.push(s("--setting-sources=user"));
+            } else {
+                args.extend(
+                    [
+                        "--setting-sources=",
+                        "--strict-mcp-config",
+                        "--disable-slash-commands",
+                    ]
+                    .map(s),
+                );
+            }
             // A start that may be continued keeps its session, the one place the client writes
             // the conversation outside the project.
             if !ask.keeps_session() {
@@ -151,15 +163,21 @@ pub fn plan(
             if let (true, Some(schema)) = (inline, &schema) {
                 args.extend([s("--json-schema"), schema.to_string()]);
             }
+            let mut deny = controls.deny.clone();
+            // No one is there to ask, so what a guarded shell would destroy is denied.
+            if controls.shell && profile.permissions.guarded_shell {
+                deny.extend(destructive_rules());
+            }
             plan.settings = Some(
                 json!({"permissions": {
-                    "defaultMode": mode, "allow": controls.allow, "deny": controls.deny
+                    "defaultMode": mode, "allow": controls.allow, "deny": deny
                 }})
                 .to_string(),
             );
             plan.expect = Some(Expect {
                 mode,
                 tools: expect_tools,
+                user_config,
             });
         }
         Client::Codex => {
@@ -173,13 +191,14 @@ pub fn plan(
             if ask.resume.is_some() {
                 args.push(s("resume"));
             }
+            args.push(s("--json"));
+            // Without the operator's configuration, the user's (MCP servers among it) and the
+            // repository's rules are not loaded. The sign-in is still found.
+            if !user_config {
+                args.extend(["--ignore-user-config", "--ignore-rules"].map(s));
+            }
             args.extend(
                 [
-                    "--json",
-                    // The user's configuration (MCP servers among it) and the repository's
-                    // rules are not loaded. The sign-in is still found.
-                    "--ignore-user-config",
-                    "--ignore-rules",
                     "--skip-git-repo-check",
                     "-c",
                     "approval_policy=never",
@@ -210,10 +229,34 @@ pub fn plan(
                     s("-c"),
                     s("sandbox_workspace_write.exclude_tmpdir_env_var=true"),
                 ]);
+                let roots: Vec<&str> = profile
+                    .permissions
+                    .writable_roots
+                    .iter()
+                    .map(|root| root.trim())
+                    .filter(|root| !root.is_empty())
+                    .collect();
+                if !roots.is_empty() {
+                    // A TOML array of literal strings, each a plain path a shim can take.
+                    if !roots
+                        .iter()
+                        .all(|root| shim_safe(root) && !root.contains(['[', ']', '\'']))
+                    {
+                        return Err("client_unsafe");
+                    }
+                    let list: Vec<String> = roots.iter().map(|root| format!("'{root}'")).collect();
+                    args.extend([
+                        s("-c"),
+                        format!(
+                            "sandbox_workspace_write.writable_roots=[{}]",
+                            list.join(",")
+                        ),
+                    ]);
+                }
             }
             // What the client can do that no permission of the profile names: browsers, the
             // computer, apps and plugins, hooks, other agents, images, a background daemon.
-            for feature in CODEX_OFF {
+            for feature in &controls.codex_off {
                 args.extend([s("--disable"), s(feature)]);
             }
             if !controls.shell {
@@ -241,10 +284,11 @@ pub fn plan(
 
 /// Whether `arg` is something the batch shim of an npm-installed client can be
 /// given safely. `cmd.exe` reads `& | < > ^ % " ( ) !`, spaces and line breaks
-/// as syntax, so an argument is let through only when it is plain.
+/// as syntax, so an argument is let through only when it is plain. `[ ] '` are plain to it,
+/// and spell a TOML list of literal strings.
 pub fn shim_safe(arg: &str) -> bool {
     !arg.is_empty()
         && arg
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._:/=,+@-".contains(&b))
+            .all(|b| b.is_ascii_alphanumeric() || b"._:/=,+@-[]'".contains(&b))
 }

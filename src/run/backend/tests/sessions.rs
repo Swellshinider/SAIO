@@ -16,6 +16,7 @@ fn session_open(fx: &Fx, profile: AgentProfile) -> SessionOpen {
         location: ExecutionLocation::Worktree,
         workdir: fx.work.clone(),
         idle_timeout: Duration::from_secs(600),
+        allow_unverified: false,
     }
 }
 
@@ -55,6 +56,86 @@ fn a_client_build_not_verified_for_sessions_is_refused() {
     );
     assert!(!session_verified("codex", Some("codex-cli 0.173.0")));
     assert!(!session_verified("claude-code", None));
+}
+
+#[test]
+fn an_unverified_build_starts_when_the_operator_allows_it() {
+    let fx = Fx::new("claude", "say 2.0.1 (Claude Code)\n---\nargv\nexit 0");
+    let (tx, _rx) = std::sync::mpsc::channel();
+    let mut open = session_open(&fx, profile("coder", |_| {}));
+    open.allow_unverified = true;
+    let result = fx.backend.open_session(open, tx);
+    // It is started, and fails only because this fake never answers the handshake.
+    assert_eq!(result.err(), Some("session_closed"));
+    assert!(
+        fx.saw("argv-1.txt")
+            .lines()
+            .any(|a| a == "--setting-sources=")
+    );
+}
+
+#[test]
+fn claude_sessions_offer_gated_bash_for_autonomous_git_without_a_general_shell() {
+    for right in 0..3 {
+        for mode in [
+            PermissionMode::Ask,
+            PermissionMode::Auto,
+            PermissionMode::ReadOnly,
+        ] {
+            let fx = Fx::new(
+                "claude",
+                r#"say 2.1.332 (Claude Code)
+---
+argv
+readline
+say {"type":"control_response","response":{"subtype":"success","request_id":"{id}","response":{}}}
+hang"#,
+            );
+            let profile = profile("coder", |input| {
+                input.permissions.shell_execute = false;
+                input.permissions.git.commit = right == 0;
+                input.permissions.git.push = right == 1;
+                input.permissions.git.pull_request = right == 2;
+            });
+            let controls =
+                agent::controls(Client::ClaudeCode, &profile, &ToolPolicy::default()).unwrap();
+            assert!(!controls.shell, "workflow controls keep Bash off");
+            let mut config = session_open(&fx, profile);
+            config.permission_mode = mode;
+            config.allow_unverified = true;
+            let (tx, _rx) = std::sync::mpsc::channel();
+            let mut session = fx.backend.open_session(config, tx).unwrap();
+            let argv: Vec<String> = fx.saw("argv-1.txt").lines().map(str::to_owned).collect();
+            let tools = argv.iter().position(|arg| arg == "--tools").unwrap();
+            assert_eq!(
+                argv[tools + 1].contains("Bash"),
+                mode != PermissionMode::ReadOnly
+            );
+            let settings: serde_json::Value = serde_json::from_str(
+                &std::fs::read_to_string(
+                    fx.backend
+                        .root
+                        .join(".saio/sessions/th-1/claude-settings.json"),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+            assert!(
+                !settings["permissions"]["allow"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("Bash"))
+            );
+            assert_eq!(
+                settings["permissions"]["ask"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("Bash")),
+                mode != PermissionMode::ReadOnly
+            );
+            session.shutdown();
+        }
+    }
 }
 
 // Sessions are verified on Windows only, and refused elsewhere.

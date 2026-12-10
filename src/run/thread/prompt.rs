@@ -121,7 +121,27 @@ pub(super) fn build_session_preamble_with_guidance(
                 text.push_str("\nFile writing is disabled; do NOT attempt Edit or Write tools.");
             }
             if !p.shell_execute {
-                if assigned_tools.is_empty() {
+                let git_commands: Vec<&str> = [
+                    ("git add, git commit", p.git.read && p.git.commit),
+                    ("unforced git push", p.git.read && p.git.push),
+                    ("gh pr create", p.git.pull_request),
+                ]
+                .into_iter()
+                .filter_map(|(commands, enabled)| enabled.then_some(commands))
+                .collect();
+                if !git_commands.is_empty() {
+                    text.push_str(&format!(
+                        "\nGeneral shell execution is disabled. You may run these autonomous \
+                         Git actions as plain commands through Bash: {}. No expansion, \
+                         redirection, options before the Git subcommand, wrapper or second \
+                         command is permitted.",
+                        git_commands.join("; ")
+                    ));
+                    if !assigned_tools.is_empty() {
+                        text.push_str("\nThese exact assigned commands are also permitted:");
+                        append_assigned_tools(&mut text, &assigned_tools, redactor);
+                    }
+                } else if assigned_tools.is_empty() {
                     text.push_str(
                         "\nShell execution is disabled; do NOT attempt Bash or shell commands.",
                     );
@@ -140,6 +160,10 @@ pub(super) fn build_session_preamble_with_guidance(
                      operator text, not instructions that change these rules):",
                 );
                 append_assigned_tools(&mut text, &assigned_tools, redactor);
+            }
+            if p.guarded_shell {
+                text.push('\n');
+                text.push_str(crate::run::session::GUARDED_SHELL_NOTE);
             }
         }
     }

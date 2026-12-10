@@ -27,7 +27,8 @@ Every client and test command:
 - **Is found only on the PATH**, in absolute entries outside the project folder, like `git`
   (see [Git and gh](git.md#git-and-gh)), and is started as a direct executable. On Windows a real
   `.exe` wins over an npm `.cmd` shim. A shim is started through `cmd.exe`, so it only
-  receives arguments made of letters, digits and `. _ : / = , + @ -`, and its own path may only
+  receives arguments made of letters, digits and `. _ : / = , + @ - [ ] '` (the brackets and
+  quote spell the TOML list of Codex's extra writable folders), and its own path may only
   hold letters, digits, spaces and `. _ - :  /`, or nothing starts (`client_unsafe`). No task text, schema text, project path
   or user-written value is ever such an argument: the prompt is on standard input, the rules
   and the schema are in files SAIO writes, and the model name is checked.
@@ -37,9 +38,10 @@ Every client and test command:
   alone `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS` and its own `CLAUDE_CONFIG_DIR` or
   `CODEX_HOME` (a test command gets none of those), the locale, the proxy and certificate variables, and a
   `PATH` rebuilt without relative or project entries. **No `GIT_*` variable, no `GH_TOKEN` or
-  `GITHUB_TOKEN`, no `NODE_OPTIONS`, and no provider key passes.** A client whose profile may
-  push also gets `SSH_AUTH_SOCK`, `GH_HOST` and `GH_CONFIG_DIR`. SAIO
-  never reads, stores or injects provider credentials: a client signs in with its own login.
+  `GITHUB_TOKEN`, no `NODE_OPTIONS`, and no provider key passes**, unless the user names it as
+  an extra environment variable for clients in the tool policy. A client whose profile may
+  push or open a pull request also gets `SSH_AUTH_SOCK`, `GH_HOST` and `GH_CONFIG_DIR`. SAIO
+  never stores or injects provider credentials of its own: a client signs in with its own login.
 - **Runs with a timeout and a stop signal**, and a timeout or a stop ends the process and
   what it started. Standard error is read with standard output, and both are read to their
   end by a thread, in chunks. No line over 1 MiB is held, a log stops at 32 MiB, and what a
@@ -67,20 +69,25 @@ What remains exposed, and is not neutralized:
   point. The sandbox of Codex bounds writes and, in a `workspace-write` sandbox, network
   commands. Claude Code's shell tool is not confined by its file or network rules, so it is
   only given to a profile that may do everything, with the network open and no denied
-  paths (the exception is the exact commands of custom tools, see the item above). Denied
-  commands are text rules in both clients, and a determined agent can disguise a command.
+  paths (the exception is the exact commands of custom tools, see the item above), or to a
+  profile with a guarded shell, where the denied paths, the denied and destructive commands and
+  the Git rules are text rules the shell can get around. Denied commands are text rules in both
+  clients, and a determined agent can disguise a command.
 - **The repository is untrusted input to the client.** It reads `CLAUDE.md`, `AGENTS.md` and
   the files it is pointed at, and may follow instructions in them, within the permissions
   above. For Claude Code no settings source is read but SAIO's own file (`--setting-sources=`,
   verified: neither the user's allow rules, folders and hooks nor the project's apply), and
-  MCP servers, skills and slash commands are off. Its start-up event is checked: the
+  MCP servers, skills and slash commands are off, unless the profile has "Load my client
+  configuration": then the user's settings (`--setting-sources=user`), MCP servers, hooks,
+  rules and commands load and can allow more than the profile. Its start-up event is checked: the
   permission mode (which comes only from SAIO's file, so it shows the file was read and valid),
   the tools and the MCP servers must be what was planned, or the client is stopped
   (`client_mismatch`). What is not seen: a rule inside a valid file that the client drops
   without a word, and `CLAUDE.md` files, which are instructions it follows. For Codex the user's
-  configuration and rules are not loaded, and sixteen features that act outside the profile
-  (apps, browsers, computer use, plugins, hooks, other agents, image generation, a daemon, ...)
-  are off, but it gives no start-up report, so none of this is checked at run time. A
+  configuration and rules are not loaded (unless the profile loads them), and sixteen features
+  that act outside the profile (apps, browsers, computer use, plugins, hooks, other agents,
+  image generation, a daemon, ...) are off unless the policy keeps them on, but it gives no
+  start-up report, so none of this is checked at run time. A
   project's own configuration applies only if Codex trusts the project, which SAIO never asks
   it to. Codex also cannot be told to have no shell: `shell_tool` is turned off without
   `shell_execute`, but `unified_exec` stays on when asked to go (checked on Codex 0.172), so
@@ -112,8 +119,9 @@ What remains exposed, and is not neutralized:
   cleanup. The history stays in the profile in plain text until cleanup or the provider's own
   retention removes it. Only [verified client builds](verified-clients.md#verified-clients) are resumed, and
   [Recovery](../agents/runner.md#recovery) describes the lifecycle.
-- **Plan items and decisions are untrusted text.** A fan-out takes at most 16 items (more block
-  the step, they are never cut), each cut to 200 characters (title), 8,192 (description) and
+- **Plan items and decisions are untrusted text.** A fan-out takes at most the budget's "Max
+  plan items" (default 16, 1 to 256; more block the step, they are never cut), each cut to 200
+  characters (title), 8,192 (description) and
   16 paths of 300, redacted with the report that held them. A decision's choice must equal one
   of the options the operator wrote, its `reason` is at most 512 characters, and its count is a
   number up to 32 that is then kept between the node's own `min_instances` and
@@ -139,7 +147,8 @@ What remains exposed, and is not neutralized:
   the `git.read` and `git.commit` rules for it are text rules it can get around. What an agent
   commits in its own worktree stays on its branch, because SAIO checks the Git folder, the
   `.git` file and the branch before it commits, discards or merges there. The Codex sandbox has
-  no rule about Git.
+  no rule about Git, and an extra writable folder that holds the project's `.git` folder lets a
+  Codex agent write the project's repository.
 
 ## Client environment
 
@@ -160,14 +169,22 @@ A client or a test command starts with an allowlist and nothing else of SAIO's e
 - Proxy and certificate variables (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY` and
   the lower case forms, `SSL_CERT_FILE`, `SSL_CERT_DIR`, `NODE_EXTRA_CA_CERTS`).
 
-A client whose profile may push (`git.push`) also gets `SSH_AUTH_SOCK`, `GH_HOST` and
-`GH_CONFIG_DIR`.
+A client whose profile may push or open a pull request (`git.push`, `git.pull_request`) also
+gets `SSH_AUTH_SOCK`, `GH_HOST` and `GH_CONFIG_DIR`.
 
-No `GIT_*` variable, no `GH_TOKEN` or `GITHUB_TOKEN`, no `NODE_OPTIONS`
+A client also inherits the variable names the tool policy lists under "Extra environment
+variables for clients" (`ToolPolicy::inherit_env`), read from SAIO's own environment. A name
+that is not a plain variable name (letters, digits and `_`, not starting with a digit, at most
+128 characters), one already passed, and `PATH`, `NoDefaultCurrentDirectoryInExePath` and
+`NO_COLOR` are skipped. A test command does not get them. The values of the variables passed
+on whose names look secret are taken out of the logs ([Logs and redaction](#logs-and-redaction)).
+
+Otherwise no `GIT_*` variable, no `GH_TOKEN` or `GITHUB_TOKEN`, no `NODE_OPTIONS`
 or loader variable, and no provider key (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, ...) passes.
 The model is the native subscription model: the client signs in with its own login, which
-keeps the sign-in in its own configuration. SAIO never reads, stores or injects provider
-credentials, so a setup that only works with a key in the environment must sign in instead.
+keeps the sign-in in its own configuration. SAIO never stores provider credentials, and a key
+in SAIO's environment reaches a client only when the user lists its name as an extra
+environment variable.
 The agent process still shares the operator's account, and the client's own sign-in is
 available to it by design.
 

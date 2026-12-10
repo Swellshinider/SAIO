@@ -26,9 +26,10 @@ use super::session::{
     MAX_TOOL_IO_CHARS, SessionEvent, SessionOpen, SessionTurn, StreamRedactor, default_redactor,
     evaluate_effect, sanitize_line, sanitize_multiline,
 };
-use super::{Author, Backend, Changes, Failure, FileDiff, TreeSpec, Waker};
+use super::{Author, Backend, Changes, Failure, FileDiff, TreeSpec, Vcs, Waker};
 use crate::error::{Error, Result};
 use crate::model::*;
+use crate::project::Registry;
 use crate::providers;
 use crate::store::{Store, clean_thread_title};
 
@@ -47,8 +48,37 @@ use finish::*;
 use guided::*;
 use prompt::*;
 
-/// Close idle interactive sessions after 10 minutes of inactivity.
-pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+/// Conversation limits the user sets in App Settings. `ThreadSupervisor::set_limits` applies new
+/// values to an open project without a restart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ThreadLimits {
+    /// Most follow-up messages a conversation queues (`queue_full` past it).
+    pub max_queued: usize,
+    /// Most files one message attaches (`too_many_attachments` past it).
+    pub max_attachments: usize,
+    /// How long an idle conversation keeps its client session open.
+    pub idle_timeout: Duration,
+    /// Sessions may open on a client build or platform not verified for them.
+    pub allow_unverified: bool,
+}
+
+impl ThreadLimits {
+    pub fn from_registry(registry: &Registry) -> Self {
+        Self {
+            max_queued: registry.max_queued_messages.max(1) as usize,
+            max_attachments: registry.max_attachments.max(1) as usize,
+            idle_timeout: Duration::from_secs(u64::from(registry.idle_timeout_minutes.max(1)) * 60),
+            allow_unverified: registry.allow_unverified_clients,
+        }
+    }
+}
+
+impl Default for ThreadLimits {
+    fn default() -> Self {
+        Self::from_registry(&Registry::default())
+    }
+}
+
 /// Wait briefly for a client to confirm `Stop` before closing the session and reconciling.
 const DEFAULT_INTERRUPT_GRACE: Duration = Duration::from_secs(2);
 /// Supervisor internal poll cadence for active turn timers, interrupt grace and idle checks.
@@ -416,6 +446,7 @@ pub struct ThreadSupervisor {
     /// Thread IDs where `Stop` was sent on the UI thread, visible immediately to `finish_turn`
     /// even if a `TurnCompleted` event was already buffered ahead of `ThreadCommand::Stop`.
     stop_requested: Arc<Mutex<HashSet<String>>>,
+    limits: Arc<Mutex<ThreadLimits>>,
 }
 
 impl ThreadSupervisor {
@@ -430,7 +461,7 @@ impl ThreadSupervisor {
             app_db,
             root,
             backend,
-            DEFAULT_IDLE_TIMEOUT,
+            ThreadLimits::default().idle_timeout,
             DEFAULT_INTERRUPT_GRACE,
         )
     }
@@ -467,6 +498,10 @@ impl ThreadSupervisor {
         let active = Arc::new(AtomicUsize::new(0));
         let closing = Arc::new(AtomicBool::new(false));
         let stop_requested: Arc<Mutex<HashSet<String>>> = Arc::default();
+        let limits = Arc::new(Mutex::new(ThreadLimits {
+            idle_timeout,
+            ..ThreadLimits::default()
+        }));
         let worker = Worker {
             store,
             app_store,
@@ -481,7 +516,7 @@ impl ThreadSupervisor {
             stop_requested: stop_requested.clone(),
             stop_consumed_by_finish: HashSet::new(),
             next_epoch: 1,
-            idle_timeout,
+            limits: limits.clone(),
             interrupt_grace,
             admitting: admitting.clone(),
             active: active.clone(),
@@ -497,7 +532,13 @@ impl ThreadSupervisor {
             active,
             closing,
             stop_requested,
+            limits,
         })
+    }
+
+    /// Applies new conversation limits. Running conversations use them from their next check.
+    pub fn set_limits(&self, limits: ThreadLimits) {
+        *self.limits.lock().unwrap_or_else(|e| e.into_inner()) = limits;
     }
 
     pub fn on_notice(&self, wake: Waker) {
@@ -565,8 +606,15 @@ struct Worker {
     /// `ThreadCommand::Stop` returns `Ok(())` cleanly instead of `invalid_state`.
     stop_consumed_by_finish: HashSet<String>,
     next_epoch: u64,
-    idle_timeout: Duration,
+    /// Shared with `ThreadSupervisor::set_limits`.
+    limits: Arc<Mutex<ThreadLimits>>,
     interrupt_grace: Duration,
     admitting: Arc<AtomicUsize>,
     active: Arc<AtomicUsize>,
+}
+
+impl Worker {
+    fn limits(&self) -> ThreadLimits {
+        *self.limits.lock().unwrap_or_else(|e| e.into_inner())
+    }
 }

@@ -40,7 +40,7 @@ use crate::model::{
 };
 use crate::project::{self, Registry, ThemePreference, Workspace};
 use crate::run::logs;
-use crate::run::thread::{ThreadNotice, ThreadSupervisor};
+use crate::run::thread::{ThreadLimits, ThreadNotice, ThreadSupervisor};
 use crate::run::{Backend, Notice, Runner};
 use crate::store::{SearchOptions, Store, ThreadSearchFilter};
 use crate::theme::{self, Tone};
@@ -472,6 +472,8 @@ pub struct SaioApp {
     pub(crate) app_store: Option<Store>,
     /// Provider checks still running. Providers belong to the app, not to a project.
     pub(crate) providers_ui: ui::providers::State,
+    /// The App Settings conversation limit fields, made on first render.
+    pub(crate) conversation_inputs: Option<ui::app_settings::ConversationInputs>,
     pub(crate) locale: Locale,
     pub(crate) registry: Registry,
     pub(crate) toasts: Toasts,

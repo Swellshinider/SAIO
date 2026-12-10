@@ -76,7 +76,7 @@ fn remote_settings_in_the_repository_run_no_program_on_a_lookup_or_a_push() {
     fs::remove_file(&received).unwrap();
 
     assert_eq!(fx.git.remote_has("saio/t-1-run-1"), Ok(false));
-    fx.git.push("saio/t-1-run-1").unwrap();
+    fx.git.push("saio/t-1-run-1", false).unwrap();
     assert_eq!(fx.git.remote_has("saio/t-1-run-1"), Ok(true));
     assert_eq!(
         fx.sh_in(&remote.0, &["rev-parse", "refs/heads/saio/t-1-run-1"]),
@@ -354,7 +354,7 @@ fn a_remote_branch_is_found_by_its_exact_name_only() {
         1
     );
     assert_eq!(fx.git.remote_has("saio/t-1-run-1"), Ok(false));
-    fx.git.push("saio/t-1-run-1").unwrap();
+    fx.git.push("saio/t-1-run-1", false).unwrap();
     assert_eq!(fx.git.remote_has("saio/t-1-run-1"), Ok(true));
 }
 
@@ -530,15 +530,21 @@ fn a_repository_with_more_settings_than_can_be_checked_is_refused() {
 fn the_remote_is_named_by_its_url_and_a_transport_helper_url_is_refused() {
     let fx = Fx::new("remoteurl");
     let remote = with_remote(&fx);
-    assert_eq!(fx.git.remote_url(false), Some(slashes(&remote.0)));
+    assert_eq!(
+        fx.git.remote_url(false, "remote_failed"),
+        Ok(slashes(&remote.0))
+    );
 
     // A push URL that differs is the one a push goes to.
     let other = Scratch::new("pushremote");
     fx.sh_in(&other.0, &["init", "-q", "--bare", "-b", "main"]);
     fx.sh(&["config", "remote.origin.pushurl", &slashes(&other.0)]);
-    assert_eq!(fx.git.remote_url(true), Some(slashes(&other.0)));
+    assert_eq!(
+        fx.git.remote_url(true, "remote_failed"),
+        Ok(slashes(&other.0))
+    );
     fx.committing("w-0", "w.txt", "w");
-    fx.git.push("saio/run-1/w-0").unwrap();
+    fx.git.push("saio/run-1/w-0", false).unwrap();
     assert!(
         fx.sh_in(&other.0, &["branch", "--list"])
             .contains("saio/run-1/w-0")
@@ -550,9 +556,12 @@ fn the_remote_is_named_by_its_url_and_a_transport_helper_url_is_refused() {
     let ext = format!("ext::sh {helper} %S");
     fx.sh(&["config", "remote.origin.url", &ext]);
     fx.sh(&["config", "--unset", "remote.origin.pushurl"]);
-    assert_eq!(fx.git.remote_url(false), None);
+    assert_eq!(
+        fx.git.remote_url(false, "remote_failed"),
+        Err("remote_failed")
+    );
     assert_eq!(fx.git.remote_has("saio/run-1/w-0"), Err("remote_failed"));
-    assert_eq!(fx.git.push("saio/run-1/w-0"), Err("push_failed"));
+    assert_eq!(fx.git.push("saio/run-1/w-0", false), Err("push_failed"));
     assert!(!ran.exists());
 }
 

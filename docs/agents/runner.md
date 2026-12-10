@@ -42,8 +42,9 @@ checks:
   repository with at least one commit (`not_a_git_repo`). A project in a sub folder of a
   repository is refused, and so is a repository Git itself calls unsafe (`safe.directory`),
   which SAIO never overrides.
-- A workflow with a `SourceControl` node needs `gh` on the PATH (`gh_missing`), and an
-  Integration node before that node (`flow_invalid`), because the run branch is made there.
+- A workflow with a `SourceControl` node needs `gh` on the PATH (`gh_missing`), an
+  Integration node before that node (`flow_invalid`), because the run branch is made there,
+  and a valid remote name in the tool policy (`remote_invalid`).
 - The id of every Agent, TestPipeline and Integration node is a plain name (lowercase
   letters, digits, `.`, `_` and `-`, not starting with `-` or `.`, with no `..`), and so is
   the folder name derived from it, `<node>-<n>` for the highest instance number the node
@@ -54,10 +55,11 @@ checks:
   rules are under [Start refusals](dynamic-nodes.md#start-refusals), and they only look at the
   workflow's graph and profiles, so the Runs screen applies the same ones before it offers the
   workflow.
-- No other run of this project is active. One workflow runs at a time per project, which
-  keeps recovery and the project concurrency cap simple. Concurrency happens inside the run.
+- No other run of this project is active. One workflow runs at a time per project, because
+  the engine follows one run and its recovery. Concurrency happens inside the run.
 
-The run records the base commit (`HEAD` at start), the run branch name
+The run records the base commit (`HEAD` at start), the project's branch at start
+(`base_branch`, empty when `HEAD` is detached or the name is not a safe branch name), the run branch name
 (`saio/<task>-<run>`) and a **snapshot** of the workflow definition and of every agent
 profile it uses. Editing agents or workflows afterwards never changes a run in progress or
 its history, so a run is reproducible from its own record. Uncommitted changes in the project folder do not block the run, because agents
@@ -91,7 +93,7 @@ Each node has its own status: `pending`, `ready`, `running`, `awaiting_approval`
 | Kind | Behavior |
 | --- | --- |
 | Agent | Runs the profile's client in a worktree and validates its report. |
-| HumanApproval | Waits for the operator, with the optional expiry in hours. |
+| HumanApproval | Waits for the operator, with the optional expiry in hours (`expiry_hours`). |
 | TestPipeline | Runs each configured command in the worktree of the upstream work and records a `TestReport`. A command that matches the tool policy's denied commands is not run and blocks the node, see [Denied commands](agent-execution.md#denied-commands). |
 | Join | Succeeds when all dependencies have. |
 | Integration | Builds the run branch from the base commit and merges the worker branches into it. |
@@ -109,9 +111,11 @@ nodes](dynamic-nodes.md#dynamic-nodes).
 ### Scheduling
 
 - A node is ready when every dependency has succeeded or been skipped.
-- At most `max_concurrency` agent instances run at once, never more than the project cap
-  (`flow::PROJECT_CONCURRENCY_CAP`), and a node's own `concurrency_cap` limits its
-  instances. Test commands do not count as agents.
+- At most the flow's `max_concurrency` agent instances run at once, never more than the
+  project budget's "Max concurrent agents" (`Budget::max_concurrency`, default 8, 1 to 64), and
+  at least one. A node's own `concurrency_cap` limits its instances. A flow sets no upper bound
+  of its own on concurrency or rework loops, only a minimum of 1. Test commands do not count as
+  agents.
 - A node with several instances ends when its last instance does. If any failed, the node
   failed and a retry runs it whole.
 - A node's timeout is the lower of its `timeout_seconds` and the profile's
@@ -143,7 +147,8 @@ nodes](dynamic-nodes.md#dynamic-nodes).
     nodes fresh, retries included.
   - What the reviewer asked for is kept on the run (`rework_notes`, the findings as lines of
     `path: message`, the loop number, the reviewing node and the node the run went back to; at
-    most 8 notes of 4 KiB, the oldest dropped), and a reset does not clear it. Every node from
+    most 8 notes of 4 KiB, the oldest dropped, which bounds the prompt), and a reset does not
+    clear it. Every node from
     the rework target on reads the notes in a delimited section of its prompt, newest first and
     at most 32 KiB, on the rounds that follow. A run without the field loads with none.
 - **Deterministic failures.** A failure the same start would only repeat is not retried, and
@@ -169,7 +174,10 @@ An approval records the action, its scope (the run and the node, and the branch 
 pull request or a merge), the operator's decision and the time. The event trail records that it was
 requested with the action as its detail (`start_node`, `gate`, `budget`, `push`,
 `open_pull_request` or `merge_pull_request`). It covers that one action. A retry, a rework loop or a resume that repeats
-the action asks again. An approval that passes its expiry is treated as rejected. An approval
+the action asks again. A human approval gate, a source control step's push, pull request and
+merge approvals, and the approval of a step set to ask before it starts expire after the
+step's `expiry_hours` when it is set. An approval that passes its expiry is treated as
+rejected. An approval
 that is withdrawn (the run ended or was interrupted) is recorded in the event trail.
 
 A rejection blocks the node. The operator can then retry it, which asks again, or cancel the
@@ -227,8 +235,9 @@ instances.
 - **Reopening and retrying.** Reopen and resume an interrupted run to see its pending
   questions. Accepted answers stay in the history through automatic and manual retries
   and are included in fresh prompts. A fresh start after an interruption counts as a new
-  start. Rework clears the history. An instance may ask up to
-  three questions per start, with at most 33 answered questions in its history.
+  start. Rework clears the history. An instance may ask up to its profile's "Maximum
+  questions per step" (`limits.max_questions`, default 3, 1 to 20) per start, with at most 33
+  answered questions in its history.
 - **Provider sessions.** Answering a question uses a fresh prompt built from the saved
   history. [Recovery](#recovery) covers resuming an interrupted client turn.
 
@@ -238,7 +247,8 @@ The project budget applies to the whole run. Every cost, token and run event is 
 against it:
 
 - The cost limit is the lower of the project's `max_cost_per_task` and the flow's own
-  `budget_usd`. Runtime counts only the time something is running, so waiting for the
+  `budget_usd`. Every budget limit and a flow's `budget_usd` must be above zero
+  (`budget_invalid`, or a flow validation error), because zero would block every agent. Runtime counts only the time something is running, so waiting for the
   operator is free.
 - At `warning_threshold_percent` of any limit the run applies `on_threshold`: `warn` records
   an event, `pause_for_approval` holds new nodes until the operator allows more, and `stop`
@@ -303,13 +313,13 @@ after. A node that starts again starts without them.
   Otherwise the node fails with `worktree_failed` and nothing is committed. An agent that
   rewrites its `.git` file, or checks out another branch, cannot move the project's
   branch that way. Git is also told which Git folder to use, whatever the file says.
-- A **writer** is a profile that may write files (`filesystem.write` or `delete`), unless
-  its role is read-only (planner, explorer, reviewer) and the node does not confirm the
-  override. After a writer finishes, the runner commits its changes with the profile's name
-  as author and `<profile-id>@saio.invalid` as email, without hooks or signing, and nothing
-  is committed when nothing changed. The agent itself never needs commit rights. A profile
-  with `git.commit` set does not change this. The changes of every other role are
-  discarded when it finishes.
+- A **writer** is a profile that may write or delete files (`filesystem.write` or
+  `delete`), whatever its role. After a writer finishes, the runner commits its changes with
+  the profile's name as author and `<profile-id>@saio.invalid` as email, with hooks and
+  signing as the run's policy says (off by default), and nothing is committed when nothing
+  changed. The agent itself never needs commit rights. A profile with `git.commit` set does
+  not change this. The changes of every other profile are discarded when it finishes. A
+  node's `write_override` field is accepted and ignored.
 - **Integration** creates the run branch `saio/<task>-<run>` from the base commit, in its own
   worktree, and merges the branches of the writers upstream of it, in flow order and instance
   order, with `--no-ff`. The merge is Git's own three-way text merge whatever merge drivers the
@@ -327,12 +337,14 @@ after. A node that starts again starts without them.
   not rebase, and the work still starts from the base commit.
 - **SourceControl** needs an Integration node before it, because that is what makes the run
   branch, and a workflow without one is refused at start with `flow_invalid`.
-  - The step has two settings, both off by default: **skip approval** (`skip_approval`), so it
-    acts without asking, and **merge** (`merge_pr`), so it also merges its pull request.
+  - The step's settings, all off or default unless set: **skip approval** (`skip_approval`),
+    so it acts without asking; **merge** (`merge_pr`), so it also merges its pull request,
+    with the **merge method** (`merge_method`: `merge`, the default, `squash` or `rebase`);
+    **force push** (`force_push`); and the expiry of its approvals (`expiry_hours`).
   - It first looks at the remote, before any approval: `git ls-remote` for exactly
     `refs/heads/<run branch>` (it counts only at the same commit as the local branch) and, if it
     is there, `gh pr list --head <branch>` for an open pull request. These are read-only, and
-    they contact the remote the repository names as `origin`, see
+    they contact the tool policy's remote (default `origin`), see
     [Security](../security/git.md#git-and-gh).
   - What exists is skipped and recorded as `reconciled`. What is missing is asked for: a
     **push** approval, then the push, then an **open_pull_request** approval, then `gh pr
@@ -341,16 +353,21 @@ after. A node that starts again starts without them.
     Each approval covers its own action and is asked in every approval mode. The approval
     records the branch, and the `approval_requested` event records the action. A step that
     skips approvals does each action as soon as the one before it ends.
-  - The merge is a merge commit into the pull request's base, which is the repository's default
-    branch, whatever branch the run started from. It does not wait for checks that are not
+  - The pull request targets the run's `base_branch` (`gh pr create --base`), or the
+    repository's default branch when the run recorded none. The merge uses the step's merge
+    method into the pull request's base. It does not wait for checks that are not
     required. When GitHub does not merge it (a required check, branch protection, a merge
     queue), the node fails with `pr_merge_failed`, and a retry repeats only the merge. The
     request binds the expected head commit and never schedules auto-merge or joins a queue.
   - A step that merges first asks `gh` whether a pull request was already merged at the local
     commit, so a repeat does nothing even when GitHub deleted the branch.
-  - A push is never forced, and only the remote `origin` is used. The push, the pull request and
-    the merge look again just before they act, so a repeat after an interruption does none
-    twice.
+  - A push is not forced unless the step sets **force push**: then it is
+    `--force-with-lease=refs/heads/<branch>:<commit>`, with the commit at the effective push URL
+    a moment before. An absent branch uses an empty expected commit and must remain absent.
+    The push, the pull request
+    and the merge look again just before they act, so a repeat after an interruption does none
+    twice. Every job of the run uses the Git settings (hooks, signing, remote) of the run's
+    policy snapshot.
   - If the run is cancelled while a push or a pull request is under way and it still reaches the
     remote, the event is recorded (`branch_pushed`, `pull_request_opened` or
     `pull_request_merged`, with the detail `after_stop`) and the run stays cancelled.
@@ -376,8 +393,9 @@ Failures carry codes on the node and in the event trail: `worktree_failed`, `com
 `merge_conflict`, `git_failed`, `remote_failed`, `push_failed`, `pr_failed` and
 `pr_merge_failed`. Starting a
 run can also be refused with `git_missing`, `git_failed`, `git_timeout` (Git did not answer
-in time) and `git_setup_unsafe` (SAIO's empty hooks folder has something in it or is a
-link, or the repository defines more settings than can be checked). The events this adds
+in time), `git_setup_unsafe` (SAIO's empty hooks folder, used while the policy does not run
+the repository's hooks, has something in it or is a link, or the repository defines more
+settings than can be checked) and `remote_invalid`. The events this adds
 are `warning`, `drift`, `reconciled`, `branch_pushed`, `pull_request_opened` and
 `pull_request_merged`, whose details are codes.
 
@@ -495,8 +513,9 @@ each one as `runs.code.<code>`, showing a code it does not know as it is.
 - A workflow with an API provider, an unenforceable permission or a dynamic step that is not
   wired so it can run is refused at start and creates nothing.
 - Read-only profiles cannot change the repository, and a worker without a shell, or on
-  Codex, never writes outside its worktree. Claude Code's shell is not confined, which is
-  why a profile gets it only with every permission.
+  Codex, never writes outside its worktree and the extra writable folders of its profile.
+  Claude Code's shell is not confined, which is why a profile gets it only with every
+  permission or as a guarded shell the user chose.
 - The prompt never appears in a process argument list.
 - A malformed or wrongly versioned report fails its node and never advances the run.
 - Retries and rework loops stop at their configured bounds, and a failed test blocks the
@@ -511,5 +530,5 @@ each one as `runs.code.<code>`, showing a code it does not know as it is.
 ## Out of scope
 
 Docker or other container isolation, API providers, several runs at once in a project,
-rebase or automatic conflict resolution, merging a pull request, external task sources, and
-provider sign-in or quota checks.
+rebase or automatic conflict resolution, external task sources, and provider sign-in or quota
+checks.

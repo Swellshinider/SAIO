@@ -70,9 +70,9 @@ fn spent(cost_usd: f64, tokens: u64) -> Step {
 
 #[derive(Default)]
 struct Fake {
-    vcs: FakeVcs,
+    vcs: Arc<FakeVcs>,
     /// Real Git instead of `vcs`, for the end to end test.
-    real: Option<Box<dyn Vcs>>,
+    real: Option<super::git::Git>,
     /// Runs in an agent's worktree, before the agent ends.
     on_agent: Option<AgentHook>,
     /// Where each job ran: (node id, working directory).
@@ -141,8 +141,22 @@ impl Backend for Fake {
 
     fn vcs(&self) -> &dyn Vcs {
         match &self.real {
-            Some(real) => real.as_ref(),
-            None => &self.vcs,
+            Some(real) => real,
+            None => self.vcs.as_ref(),
+        }
+    }
+
+    fn vcs_with_policy(&self, policy: &ToolPolicy) -> Arc<dyn Vcs> {
+        match &self.real {
+            Some(real) => Arc::new(real.with_policy(policy)),
+            None => {
+                self.vcs
+                    .git_calls
+                    .lock()
+                    .unwrap()
+                    .push(format!("configure:{}", policy.remote));
+                self.vcs.clone()
+            }
         }
     }
 
@@ -314,7 +328,8 @@ struct FakeVcs {
     pushed: AtomicBool,
     pull_request: AtomicBool,
     pushes: AtomicUsize,
-    pr_created: Mutex<Vec<(String, String, String)>>,
+    /// Branch, base, title and body of each pull request opened.
+    pr_created: Mutex<Vec<(String, String, String, String)>>,
     /// The pull request is merged. A merge fails while `merge_fails` is set.
     merged: AtomicBool,
     merge_fails: AtomicBool,
@@ -512,7 +527,8 @@ impl Vcs for FakeVcs {
         Ok(self.pushed.load(Ordering::SeqCst))
     }
 
-    fn push(&self, _: &str) -> std::result::Result<(), Failure> {
+    fn push(&self, _: &str, force: bool) -> std::result::Result<(), Failure> {
+        self.git_calls.lock().unwrap().push(format!("push:{force}"));
         self.push_entered.store(true, Ordering::SeqCst);
         while self.push_hold.load(Ordering::SeqCst) {
             std::thread::sleep(Duration::from_millis(2));
@@ -532,10 +548,11 @@ impl Vcs for FakeVcs {
     fn open_pull_request(
         &self,
         branch: &str,
+        base: &str,
         title: &str,
         body: &str,
     ) -> std::result::Result<(), Failure> {
-        let entry = (branch.to_owned(), title.to_owned(), body.to_owned());
+        let entry = (branch.into(), base.into(), title.into(), body.into());
         self.pr_created.lock().unwrap().push(entry);
         self.pull_request.store(true, Ordering::SeqCst);
         Ok(())
@@ -545,7 +562,11 @@ impl Vcs for FakeVcs {
         Ok(self.merged.load(Ordering::SeqCst))
     }
 
-    fn merge_pull_request(&self, _: &str) -> std::result::Result<(), Failure> {
+    fn merge_pull_request(&self, _: &str, method: MergeMethod) -> std::result::Result<(), Failure> {
+        self.git_calls
+            .lock()
+            .unwrap()
+            .push(format!("merge_pull_request:{}", method.key()));
         if self.merge_fails.load(Ordering::SeqCst) {
             return Err("pr_merge_failed");
         }

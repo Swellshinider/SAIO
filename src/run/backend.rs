@@ -149,12 +149,18 @@ impl RealBackend {
             .unwrap_or_default()
     }
 
-    /// The whole environment of a client (or, without one, of a test command).
-    fn env(&self, client: Option<Client>, push: bool) -> Vec<(OsString, OsString)> {
+    /// The whole environment of a client (or, without one, of a test command), with the
+    /// variables the project's policy adds.
+    fn env(
+        &self,
+        client: Option<Client>,
+        push: bool,
+        names: &[String],
+    ) -> Vec<(OsString, OsString)> {
         let path = self
             .path_var()
             .and_then(|path| process::clean_path(&path, &self.root_key));
-        child_env(&|name| std::env::var_os(name), path, client, push)
+        child_env(&|name| std::env::var_os(name), path, client, push, names)
     }
 
     fn owned_home(&self, provider: &str) -> Option<PathBuf> {
@@ -184,7 +190,7 @@ impl RealBackend {
                 program: &program.path,
                 args: &["--version".into()],
                 dir: program.path.parent()?,
-                env: &self.env(None, false),
+                env: &self.env(None, false, &[]),
                 input: None,
                 merge_stderr: false,
                 timeout: Duration::from_secs(2),
@@ -205,13 +211,18 @@ impl RealBackend {
     }
 }
 
-/// The environment a client or a test command starts with: the allowlist, the
-/// `PATH` rebuilt without the project, and a few variables SAIO sets.
+/// The variables SAIO sets itself, which the policy cannot add.
+const SET: [&str; 3] = ["PATH", "NoDefaultCurrentDirectoryInExePath", "NO_COLOR"];
+
+/// The environment a client or a test command starts with: the allowlist, the variables the
+/// policy names (`ToolPolicy::inherit_env`), the `PATH` rebuilt without the project, and a few
+/// variables SAIO sets. A name that is not a plain variable name is skipped.
 fn child_env(
     lookup: &dyn Fn(&str) -> Option<OsString>,
     path: Option<OsString>,
     client: Option<Client>,
     push: bool,
+    names: &[String],
 ) -> Vec<(OsString, OsString)> {
     let extra: &[&str] = match client {
         Some(Client::ClaudeCode) => &[INHERIT_CLIENT, INHERIT_CLAUDE].concat(),
@@ -219,7 +230,20 @@ fn child_env(
         None => &[],
     };
     let pushing: &[&str] = if push { INHERIT_PUSH } else { &[] };
-    let mut env = process::inherit(&[INHERIT, extra, pushing].concat(), lookup);
+    let mut listed = [INHERIT, extra, pushing].concat();
+    for name in names.iter().map(|name| name.trim()) {
+        let plain = name.len() <= 128
+            && name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+            && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+        let taken = listed
+            .iter()
+            .chain(&SET)
+            .any(|n| n.eq_ignore_ascii_case(name));
+        if plain && !taken {
+            listed.push(name);
+        }
+    }
+    let mut env = process::inherit(&listed, lookup);
     env.extend(path.map(|path| ("PATH".into(), path)));
     env.push(("NoDefaultCurrentDirectoryInExePath".into(), "1".into()));
     env.push(("NO_COLOR".into(), "1".into()));
@@ -393,6 +417,11 @@ fn session_verified(provider: &str, version: Option<&str>) -> bool {
         .any(|(id, prefix)| *id == provider && number.starts_with(prefix))
 }
 
+/// Whether a profile reaches a remote: it may push, or open a pull request.
+fn pushes(profile: &AgentProfile) -> bool {
+    profile.permissions.git.push || profile.permissions.git.pull_request
+}
+
 fn claude_session_id() -> Result<String, Failure> {
     let conn = rusqlite::Connection::open_in_memory().map_err(|_| "log_failed")?;
     conn.query_row(
@@ -407,6 +436,10 @@ fn claude_session_id() -> Result<String, Failure> {
 impl Backend for RealBackend {
     fn vcs(&self) -> &dyn Vcs {
         &self.git
+    }
+
+    fn vcs_with_policy(&self, policy: &crate::model::ToolPolicy) -> Arc<dyn Vcs> {
+        Arc::new(self.git.with_policy(policy))
     }
 
     fn sessions_supported(&self) -> bool {
@@ -426,7 +459,7 @@ impl Backend for RealBackend {
             return Err("client_unsafe");
         }
         let version = self.client_version(&program, &AtomicBool::new(false));
-        if !session_verified(provider, version.as_deref()) {
+        if !config.allow_unverified && !session_verified(provider, version.as_deref()) {
             return Err("session_unverified");
         }
         if config.thread_id.is_empty()
@@ -440,7 +473,11 @@ impl Backend for RealBackend {
         let launch = Launch {
             program: program.path,
             shim: program.shim,
-            env: self.env(Some(client), config.profile.permissions.git.push),
+            env: self.env(
+                Some(client),
+                pushes(&config.profile),
+                &config.policy.inherit_env,
+            ),
             version,
             files: self
                 .root
@@ -551,7 +588,7 @@ impl Backend for RealBackend {
         if resume.is_some_and(|id| home.is_none() || !self.session_available(job, id)) {
             return Err("session_unavailable".into());
         }
-        let mut env = self.env(Some(client), profile.permissions.git.push);
+        let mut env = self.env(Some(client), pushes(profile), &job.policy.inherit_env);
         let fresh_id = if home.is_some() && resume.is_none() && client == Client::ClaudeCode {
             Some(claude_session_id()?)
         } else {
@@ -747,7 +784,7 @@ impl Backend for RealBackend {
                 return Err("command_denied");
             }
         }
-        let env = self.env(None, false);
+        let env = self.env(None, false, &[]);
         let redactor = Arc::new(Redactor::new(secret_values(&env)));
         let started = Instant::now();
         let total = Duration::from_secs(job.timeout_seconds.into());

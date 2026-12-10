@@ -21,10 +21,9 @@ use super::git::{is_safe_name, one_line, tree_name, worker_branch};
 use super::report;
 use super::{
     AgentFailure, AgentJob, AgentResult, Author, Backend, Command, Failure, Finished,
-    MAX_LIMIT_EXTENSION, Msg, Notice, Outcome, QuestionTarget, Remote, TestJob, TreeSpec,
+    MAX_LIMIT_EXTENSION, Msg, Notice, Outcome, QuestionTarget, Remote, TestJob, TreeSpec, Vcs,
 };
 use crate::error::{Error, Result};
-use crate::flow::PROJECT_CONCURRENCY_CAP;
 use crate::model::*;
 use crate::store::{Store, actor};
 
@@ -40,7 +39,8 @@ pub(super) use denylist::{file_name, normalize};
 use graph::{
     add_usage, after_integration, author, blocked_node, budget_left, charge, checkpoint_worktrees,
     concurrency_limit, cumulative_cost, dependencies_done, feedback_for, findings_text, flow_node,
-    live, node_actor, over, pause_instance, spent, upstream_reports, writer_branches, writes,
+    live, max_questions, node_actor, over, pause_instance, spent, upstream_reports,
+    writer_branches, writes,
 };
 pub(super) use graph::{downstream, upstream};
 pub(super) use launch::{Continuation, Launch, execute};
@@ -111,6 +111,7 @@ impl JobKind {
 
 /// One job running on a worker thread.
 struct Flight {
+    vcs: Arc<dyn Vcs>,
     run_id: String,
     node_id: String,
     round: u32,
@@ -936,11 +937,13 @@ impl Engine {
             let (run_id, node_id) = (flight.run_id.clone(), flight.node_id.clone());
             let (round, instance, dispatch) = (flight.round, flight.instance, flight.dispatch);
             let (kind, cancel) = (flight.kind, flight.cancel.clone());
+            let vcs = flight.vcs.clone();
             self.flights.push(flight);
             self.workers.push(thread::spawn(move || {
-                let outcome =
-                    catch_unwind(AssertUnwindSafe(|| execute(&*backend, launch, &cancel)))
-                        .unwrap_or_else(|_| kind.failed("crashed"));
+                let outcome = catch_unwind(AssertUnwindSafe(|| {
+                    execute(&*backend, &*vcs, launch, &cancel)
+                }))
+                .unwrap_or_else(|_| kind.failed("crashed"));
                 let _ = inbox.send(Msg::Finished(Finished {
                     run_id,
                     node_id,
@@ -978,6 +981,7 @@ impl Engine {
         cancel: Arc<AtomicBool>,
     ) -> Flight {
         Flight {
+            vcs: self.backend.vcs_with_policy(&run.tool_policy),
             run_id: run.id.clone(),
             node_id: node_id.to_owned(),
             round,

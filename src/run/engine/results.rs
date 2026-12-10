@@ -53,11 +53,10 @@ impl Engine {
         let index = done.instance as usize;
         match done.outcome {
             Outcome::Agent(Ok(result)) if result.question.is_some() => {
+                let max_questions = max_questions(run, &done.node_id);
                 let state = &mut run.nodes[i];
                 let instance = &mut state.agent_instances[index];
-                if instance.asked >= report::MAX_QUESTIONS
-                    || instance.history.len() >= MAX_ANSWER_HISTORY
-                {
+                if instance.asked >= max_questions || instance.history.len() >= MAX_ANSWER_HISTORY {
                     return self.finish_instance(run, i, index, Some("invalid_report"));
                 }
                 add_usage(instance, result.usage, result.cost_usd);
@@ -283,14 +282,17 @@ impl Engine {
         let launch = match action {
             ApprovalAction::Push => Launch::Push {
                 branch: run.branch.clone(),
+                force: node.config.force_push,
             },
             ApprovalAction::MergePullRequest => Launch::Merge {
                 branch: run.branch.clone(),
+                method: node.config.merge_method,
             },
             _ => {
                 let description: String = run.task.description.chars().take(4000).collect();
                 Launch::PullRequest {
                     branch: run.branch.clone(),
+                    base: run.base_branch.clone(),
                     title: run.task.title.clone(),
                     body: format!("{description}\n\nSAIO run {}", run.id),
                 }

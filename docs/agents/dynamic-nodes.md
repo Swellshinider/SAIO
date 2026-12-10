@@ -7,7 +7,7 @@ The run's node set is fixed. Nothing is added to a run while it runs: a fan-out 
 records its result on its own state, and the Agent nodes after it start more or fewer
 instances (`<node>-<n>`, as ever), or none. So the table of steps, the choice of a step and
 the names of the logs (`<node>-<instance>-<round>`) hold as they are. Instances count against
-`max_agent_runs`, the budget and `max_concurrency`, and a node's `concurrency_cap` still limits
+`max_agent_runs`, the budget and the [concurrency limit](runner.md#scheduling), and a node's `concurrency_cap` still limits
 how many of them run at once, so a node with more instances than its cap runs them in waves.
 
 - **Nearest upstream.** Every rule below reads "the nearest upstream node" of some kind: the
@@ -25,7 +25,8 @@ how many of them run at once, so a node with more instances than its cap runs th
   - Failures block the step at once, whatever its failure action, with no automatic retry:
     `invalid_report` (no report, or one that is not a valid plan), `empty_plan` (a plan with no
     item: a plan that says nothing to do is a planner that failed, not a result) and
-    `too_many_items` (more than 16 items, which are never cut down).
+    `too_many_items` (more items than the project budget's "Max plan items",
+    `Budget::max_plan_items`, default 16, 1 to 256; they are never cut down).
   - On success the step records the items on its state. Each item's title is cut to 200
     characters on one line, its description to 8,192 characters and its paths to 16 paths of 300
     characters.

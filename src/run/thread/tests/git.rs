@@ -39,15 +39,35 @@ fn request_git(
         thread_id: id.into(),
         action,
     });
-    wait("pending git job", || git_items(ws, id).len() == count + 1);
+    wait("git job", || git_items(ws, id).len() == count + 1);
     match &git_items(ws, id).last().unwrap().kind {
-        ThreadItemKind::GitJob {
-            request_id,
-            status: GitJobStatus::Pending,
-            ..
-        } => request_id.clone(),
+        ThreadItemKind::GitJob { request_id, .. } => request_id.clone(),
         other => panic!("unexpected job: {other:?}"),
     }
+}
+
+/// A job saved as an older SAIO left it, waiting for a confirmation that no longer exists.
+fn saved_job(ws: &project::Workspace, id: &str, action: GitJobAction) -> String {
+    let thread = ws.store.thread(id).unwrap();
+    let request_id = ws.store.new_id("git").unwrap();
+    let item = ThreadItem {
+        id: ws.store.new_id("ti").unwrap(),
+        thread_id: id.into(),
+        turn: thread.active_turn,
+        seq: ws.store.next_thread_seq(id).unwrap(),
+        created_at: ws.store.now().unwrap(),
+        kind: ThreadItemKind::GitJob {
+            request_id: request_id.clone(),
+            action,
+            branch: thread.worktree_branch.unwrap(),
+            head: crate::run::fake::BASE.into(),
+            status: GitJobStatus::Pending,
+            decided_at: None,
+            detail: None,
+        },
+    };
+    ws.store.save_thread_item(&item).unwrap();
+    request_id
 }
 
 fn wait_git(ws: &project::Workspace, id: &str, request: &str, wanted: GitJobStatus) -> ThreadItem {
@@ -345,7 +365,13 @@ fn mutating_git_actions_refuse_local_active_and_archived_threads() {
         fake.clone(),
     )
     .unwrap();
-    for command in mutating_git_commands(&local.id) {
+    // A Local thread commits and discards in the checkout, but has no branch to merge or push.
+    for command in mutating_git_commands(&local.id).into_iter().filter(|c| {
+        !matches!(
+            c,
+            ThreadCommand::Commit { .. } | ThreadCommand::Discard { .. }
+        )
+    }) {
         sup.send(command);
         failure_code(&sup, "git_action_local_unsupported");
     }
@@ -413,7 +439,124 @@ fn merge_waits_for_a_local_turn_that_works_in_the_checkout() {
 }
 
 #[test]
-fn git_approvals_are_separate_one_time_jobs_bound_to_the_branch_head() {
+fn local_commit_and_discard_wait_for_another_local_turn() {
+    let (dir, ws, profile) = setup_project("th-git-local-exclusion", true);
+    let fake = scripted_in(&dir);
+    let idle = ws
+        .store
+        .create_thread(create_input(profile.clone(), ExecutionLocation::Local))
+        .unwrap();
+    let active = ws
+        .store
+        .create_thread(create_input(profile, ExecutionLocation::Local))
+        .unwrap();
+    fake.sessions.hold_turn.store(true, Ordering::SeqCst);
+    fake.sessions.push(ScriptedTurn::Hold {
+        confirm_interrupt: true,
+        initial_delta: None,
+    });
+    let sup = ThreadSupervisor::spawn(
+        &project::db_path(&dir.0),
+        &dir.app_db(),
+        &dir.0,
+        fake.clone(),
+    )
+    .unwrap();
+    sup.send(ThreadCommand::SendMessage {
+        thread_id: active.id.clone(),
+        text: "Work locally".into(),
+        attachments: Vec::new(),
+    });
+    wait("other Local turn running", || {
+        ws.store.thread(&active.id).unwrap().status == ThreadStatus::Running
+    });
+    let commands = || {
+        [
+            ThreadCommand::Commit {
+                thread_id: idle.id.clone(),
+                message: "Save".into(),
+            },
+            ThreadCommand::Discard {
+                thread_id: idle.id.clone(),
+            },
+        ]
+    };
+    for command in commands() {
+        sup.send(command);
+        failure_code(&sup, "local_turn_active");
+    }
+    assert!(fake.git.commit_messages.lock().unwrap().is_empty());
+    assert!(
+        !fake
+            .git
+            .git_calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|call| call.starts_with("commit_message:") || call.starts_with("discard:"))
+    );
+    assert_eq!(
+        ws.store.thread(&idle.id).unwrap().status,
+        ThreadStatus::Idle
+    );
+
+    fake.sessions.hold_turn.store(false, Ordering::SeqCst);
+    wait("other Local turn finished", || {
+        ws.store.thread(&active.id).unwrap().status == ThreadStatus::Idle
+    });
+    for command in commands() {
+        sup.send(command);
+        changes_notice(&sup, &idle.id);
+    }
+    let calls = fake.git.git_calls.lock().unwrap();
+    for action in ["commit_message", "discard"] {
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|call| **call == format!("{action}:{}", dir.0.display()))
+                .count(),
+            1,
+            "{action}: {calls:?}"
+        );
+    }
+}
+
+#[test]
+fn commit_and_discard_on_a_local_thread_work_in_the_project_checkout() {
+    let (dir, ws, profile) = setup_project("th-git-local", true);
+    let fake = scripted_in(&dir);
+    let local = ws
+        .store
+        .create_thread(create_input(profile, ExecutionLocation::Local))
+        .unwrap();
+    let sup = ThreadSupervisor::spawn(
+        &project::db_path(&dir.0),
+        &dir.app_db(),
+        &dir.0,
+        fake.clone(),
+    )
+    .unwrap();
+    sup.send(ThreadCommand::Commit {
+        thread_id: local.id.clone(),
+        message: "Save".into(),
+    });
+    changes_notice(&sup, &local.id);
+    sup.send(ThreadCommand::Discard {
+        thread_id: local.id.clone(),
+    });
+    changes_notice(&sup, &local.id);
+    let calls = fake.git.git_calls.lock().unwrap();
+    for call in ["commit_message", "discard"] {
+        assert!(
+            calls.contains(&format!("{call}:{}", dir.0.display())),
+            "{call}: {calls:?}"
+        );
+    }
+    assert!(!calls.iter().any(|c| c.starts_with("merge_into_base:")));
+}
+
+#[test]
+fn push_and_pull_request_run_at_the_operator_click_bound_to_the_branch_head() {
     let (dir, ws, profile) = setup_project("th-git-approval", true);
     let fake = scripted_in(&dir);
     let th = worktree_thread(&ws, profile);
@@ -426,91 +569,45 @@ fn git_approvals_are_separate_one_time_jobs_bound_to_the_branch_head() {
     .unwrap();
     send_and_settle(&sup, &ws, &th.id, "Hello", 1);
     let branch = ws.store.thread(&th.id).unwrap().worktree_branch.unwrap();
-    let request = request_git(&sup, &ws, &th.id, GitJobAction::Push);
-    assert!(
-        ws.store
-            .threads_with_pending_git_job()
-            .unwrap()
-            .contains(&th.id)
-    );
-    assert!(
-        !fake
-            .git
-            .git_calls
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|c| c.starts_with("push:") || c.starts_with("remote_has:"))
-    );
-    sup.send(ThreadCommand::RequestGit {
-        thread_id: th.id.clone(),
-        action: GitJobAction::PullRequest,
-    });
-    failure_code(&sup, "invalid_state");
-    assert_eq!(git_items(&ws, &th.id).len(), 1);
-    sup.send(ThreadCommand::DenyGit {
-        thread_id: th.id.clone(),
-        request_id: request.clone(),
-    });
-    wait_git(&ws, &th.id, &request, GitJobStatus::Denied);
-    assert!(ws.store.threads_with_pending_git_job().unwrap().is_empty());
-    sup.send(ThreadCommand::ApproveGit {
-        thread_id: th.id.clone(),
-        request_id: request,
-    });
-    failure_code(&sup, "git_approval_stale");
-
-    let request = request_git(&sup, &ws, &th.id, GitJobAction::Push);
-    *fake.git.branch_head_result.lock().unwrap() = Ok("new-head".into());
-    sup.send(ThreadCommand::ApproveGit {
-        thread_id: th.id.clone(),
-        request_id: request.clone(),
-    });
-    failure_code(&sup, "git_approval_stale");
-    wait_git(&ws, &th.id, &request, GitJobStatus::Withdrawn);
-    assert!(
-        !fake
-            .git
-            .git_calls
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|c| c.starts_with("push:"))
-    );
-
-    let request = request_git(&sup, &ws, &th.id, GitJobAction::Push);
-    sup.send(ThreadCommand::ApproveGit {
-        thread_id: th.id.clone(),
-        request_id: request.clone(),
-    });
-    wait_git(&ws, &th.id, &request, GitJobStatus::Done);
-    assert_eq!(
+    let pushes = || {
         fake.git
             .git_calls
             .lock()
             .unwrap()
             .iter()
             .filter(|c| **c == format!("push:{branch}"))
-            .count(),
-        1
-    );
-    assert!(fake.git.pull_requests.lock().unwrap().is_empty());
-    sup.send(ThreadCommand::ApproveGit {
-        thread_id: th.id.clone(),
-        request_id: request,
-    });
-    failure_code(&sup, "git_approval_stale");
-    sup.send(ThreadCommand::DenyGit {
-        thread_id: th.id.clone(),
-        request_id: "unknown".into(),
-    });
-    failure_code(&sup, "git_approval_stale");
+            .count()
+    };
 
+    // The click pushes without a confirmation.
+    let request = request_git(&sup, &ws, &th.id, GitJobAction::Push);
+    let item = wait_git(&ws, &th.id, &request, GitJobStatus::Done);
+    assert!(matches!(
+        item.kind,
+        ThreadItemKind::GitJob {
+            decided_at: Some(_),
+            ..
+        }
+    ));
+    assert_eq!(pushes(), 1);
+    assert!(ws.store.threads_with_pending_git_job().unwrap().is_empty());
+    assert!(fake.git.pull_requests.lock().unwrap().is_empty());
+    for command in [
+        ThreadCommand::ApproveGit {
+            thread_id: th.id.clone(),
+            request_id: request,
+        },
+        ThreadCommand::DenyGit {
+            thread_id: th.id.clone(),
+            request_id: "unknown".into(),
+        },
+    ] {
+        sup.send(command);
+        failure_code(&sup, "git_approval_stale");
+    }
+
+    // A pull request needs the branch on the remote.
     let request = request_git(&sup, &ws, &th.id, GitJobAction::PullRequest);
-    sup.send(ThreadCommand::ApproveGit {
-        thread_id: th.id.clone(),
-        request_id: request.clone(),
-    });
     failure_code(&sup, "remote_failed");
     let item = wait_git(&ws, &th.id, &request, GitJobStatus::Failed);
     assert!(
@@ -520,11 +617,6 @@ fn git_approvals_are_separate_one_time_jobs_bound_to_the_branch_head() {
 
     *fake.git.remote_result.lock().unwrap() = Ok(true);
     let request = request_git(&sup, &ws, &th.id, GitJobAction::PullRequest);
-    assert!(fake.git.pull_requests.lock().unwrap().is_empty());
-    sup.send(ThreadCommand::ApproveGit {
-        thread_id: th.id.clone(),
-        request_id: request.clone(),
-    });
     wait_git(&ws, &th.id, &request, GitJobStatus::Done);
     assert_eq!(
         *fake.git.pull_requests.lock().unwrap(),
@@ -537,23 +629,16 @@ fn git_approvals_are_separate_one_time_jobs_bound_to_the_branch_head() {
     *fake.git.pr_exists_result.lock().unwrap() = Ok(true);
     for action in [GitJobAction::Push, GitJobAction::PullRequest] {
         let request = request_git(&sup, &ws, &th.id, action);
-        sup.send(ThreadCommand::ApproveGit {
-            thread_id: th.id.clone(),
-            request_id: request.clone(),
-        });
         wait_git(&ws, &th.id, &request, GitJobStatus::Done);
     }
     assert_eq!(fake.git.pull_requests.lock().unwrap().len(), 1);
-    assert_eq!(
-        fake.git
-            .git_calls
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|c| c.starts_with("push:"))
-            .count(),
-        1
-    );
+    assert_eq!(pushes(), 1);
+
+    // A job an older SAIO left waiting is replaced by the next click.
+    let left = saved_job(&ws, &th.id, GitJobAction::Push);
+    let request = request_git(&sup, &ws, &th.id, GitJobAction::Push);
+    wait_git(&ws, &th.id, &left, GitJobStatus::Withdrawn);
+    wait_git(&ws, &th.id, &request, GitJobStatus::Done);
 }
 
 #[test]
@@ -569,12 +654,8 @@ fn git_workers_keep_the_supervisor_responsive_and_count_as_busy() {
     )
     .unwrap();
     send_and_settle(&sup, &ws, &th.id, "Hello", 1);
-    let request = request_git(&sup, &ws, &th.id, GitJobAction::Push);
     fake.git.hold_remote.store(true, Ordering::SeqCst);
-    sup.send(ThreadCommand::ApproveGit {
-        thread_id: th.id.clone(),
-        request_id: request.clone(),
-    });
+    let request = request_git(&sup, &ws, &th.id, GitJobAction::Push);
     wait("remote call entered", || {
         fake.git
             .git_calls
@@ -662,10 +743,6 @@ fn git_worker_errors_and_panics_are_persisted_as_failure_codes() {
         *fake.git.push_result.lock().unwrap() = Err("push_failed");
         *fake.git.pr_result.lock().unwrap() = Err("pr_failed");
         let request = request_git(&sup, &ws, &th.id, action);
-        sup.send(ThreadCommand::ApproveGit {
-            thread_id: th.id.clone(),
-            request_id: request.clone(),
-        });
         failure_code(&sup, code);
         let item = wait_git(&ws, &th.id, &request, GitJobStatus::Failed);
         assert!(
@@ -704,12 +781,8 @@ fn shutdown_stops_sessions_before_waiting_for_git_and_persists_the_result() {
     wait("other turn running", || {
         ws.store.thread(&other.id).unwrap().status.is_active()
     });
-    let request = request_git(&sup, &ws, &th.id, GitJobAction::Push);
     fake.git.hold_remote.store(true, Ordering::SeqCst);
-    sup.send(ThreadCommand::ApproveGit {
-        thread_id: th.id.clone(),
-        request_id: request.clone(),
-    });
+    let request = request_git(&sup, &ws, &th.id, GitJobAction::Push);
     wait("remote entered", || {
         fake.git
             .git_calls
@@ -748,8 +821,8 @@ fn archive_shutdown_and_startup_withdraw_unfinished_git_jobs() {
     .unwrap();
     send_and_settle(&sup, &ws, &th.id, "Hello", 1);
     send_and_settle(&sup, &ws, &other.id, "Other", 1);
-    let request = request_git(&sup, &ws, &th.id, GitJobAction::Push);
-    let pending = request_git(&sup, &ws, &other.id, GitJobAction::PullRequest);
+    let request = saved_job(&ws, &th.id, GitJobAction::Push);
+    let pending = saved_job(&ws, &other.id, GitJobAction::PullRequest);
     sup.send(ThreadCommand::Archive {
         thread_id: th.id.clone(),
     });

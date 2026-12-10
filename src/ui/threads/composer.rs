@@ -25,8 +25,9 @@ pub(super) fn render_attach_button(
         .threads
         .current_attachments()
         .len();
-    let full = count >= MAX_ATTACHED_FILES;
-    let max_str = MAX_ATTACHED_FILES.to_string();
+    let max = app.registry.max_attachments as usize;
+    let full = count >= max;
+    let max_str = max.to_string();
     let tip = if full {
         locale.format("threads.files.limit_tip", &[("max", max_str.as_str())])
     } else {
@@ -97,6 +98,7 @@ pub(super) fn render_composer_attachments(
     let root = app.projects[index].root.clone();
     let count = attachments.len();
     let show_counter = count >= 5;
+    let max = app.registry.max_attachments;
 
     Some(
         h_flex()
@@ -152,7 +154,7 @@ pub(super) fn render_composer_attachments(
                         .text_xs()
                         .font_family(cx.theme().mono_font_family.clone())
                         .text_color(s.muted)
-                        .child(format!("{count}/{MAX_ATTACHED_FILES}")),
+                        .child(format!("{count}/{max}")),
                 )
             })
             .into_any_element(),

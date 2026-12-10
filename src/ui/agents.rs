@@ -16,7 +16,7 @@ use crate::app::{Mode, ProjectEntry, SaioApp};
 use crate::i18n::Locale;
 use crate::model::{
     AgentInput, AgentLimits, AgentPermissions, Instructions, ModelPolicy, NetworkMode, Provider,
-    READ_ONLY_ROLES, STANDARD_ROLES, SecretsMode, Tool,
+    STANDARD_ROLES, SecretsMode, Tool,
 };
 use crate::providers;
 use crate::theme::{self, Tone};
@@ -54,6 +54,8 @@ struct FormInputs {
     max_runtime: Entity<InputState>,
     max_tool_calls: Entity<InputState>,
     max_instances: Entity<InputState>,
+    max_questions: Entity<InputState>,
+    writable_roots: Entity<TextareaState>,
     schema: Entity<TextareaState>,
     _subs: Vec<Subscription>,
 }
@@ -85,6 +87,7 @@ struct Form {
     instructions: String,
     permissions: AgentPermissions,
     paths: String,
+    writable_roots: String,
     limits: AgentLimits,
     schema: String,
     skill_ids: Vec<String>,
@@ -118,6 +121,7 @@ impl Form {
             instructions: input.instructions.custom.clone().unwrap_or_default(),
             permissions: input.permissions.clone(),
             paths: widgets::join(&input.permissions.filesystem.allowed_paths),
+            writable_roots: widgets::join(&input.permissions.writable_roots),
             limits: input.limits.clone(),
             schema: input.output_schema.clone(),
             skill_ids: input.skill_ids.clone(),
@@ -137,6 +141,7 @@ impl Form {
         let role = self.role_name();
         let mut permissions = self.permissions.clone();
         permissions.filesystem.allowed_paths = widgets::lines(&self.paths);
+        permissions.writable_roots = widgets::lines(&self.writable_roots);
         let preset = self.preset.trim();
         let custom = self.instructions.trim();
         AgentInput {
@@ -213,10 +218,6 @@ fn blank_input(providers: &[Provider]) -> AgentInput {
         instruction_ids: Vec::new(),
         excluded_instruction_ids: Vec::new(),
     }
-}
-
-fn read_only_conflict(input: &AgentInput) -> bool {
-    READ_ONLY_ROLES.contains(&input.role.as_str()) && input.permissions.can_write()
 }
 
 fn short_date(iso: &str) -> String {
