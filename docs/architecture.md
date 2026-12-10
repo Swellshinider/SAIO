@@ -274,7 +274,7 @@ instructions or permissions. SAIO resolves and injects skills itself.
   conversation can include or exclude skills with `Thread::skill_overrides`. Disabling a skill
   turns it off everywhere.
 - **Injection.** `ThreadSupervisor` adds the resolved skills to the session preamble, and a
-  run snapshots them in `Run.skills` when it is prepared (`prepare_with_skills`), so a run
+  run snapshots them in `Run.skills` when it is prepared (`prepare_with_guidance`), so a run
   stays reproducible. The supervisor keeps a SHA-256 fingerprint of the resolved skills on the
   live session and reopens the session, with bounded history, when they change. The block is
   bounded, redacted and delimited, and never grants a permission

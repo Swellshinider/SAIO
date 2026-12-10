@@ -640,7 +640,7 @@ client's start-up controls before it accepts a turn.
   (`src/skills.rs`).** SAIO turns off the native clients' skill and settings loaders, so
   app-wide skills stored in `<config_dir>/saio.db` are resolved and injected by SAIO itself into
   both interactive session preambles (`ThreadSupervisor`) and workflow runs (snapshotted in
-  `Run.skills` by `prepare_with_skills`). Every skill name, description and body is sanitized
+  `Run.skills` by `prepare_with_guidance`). Every skill name, description and body is sanitized
   (`sanitize_line` / `sanitize_multiline`), passed through `Redactor`, neutralized against
   delimiter spoofing with a random 128-bit per-invocation nonce
   (`-----BEGIN AGENT SKILLS <nonce>-----` / `-----END AGENT SKILLS <nonce>-----`), and capped at
