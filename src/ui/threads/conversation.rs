@@ -1,10 +1,10 @@
 //! Active thread view: top bar, search, and the conversation stream pane.
 
 use super::actions::commit_title_edit;
+use super::activity::{self, Search};
 use super::composer::render_reply_dock;
 use super::guide_stage::render_budget_exceeded_banner;
 use super::inspector::render_thread_inspector;
-use super::items::render_thread_item;
 use super::launcher::render_new_thread_launcher;
 use super::*;
 
@@ -686,33 +686,20 @@ fn render_thread_stream_pane(
                 .into_any_element(),
         ));
     } else {
-        for (idx, item) in items.iter().enumerate() {
-            let rendered = render_thread_item(app, index, thread, item, cx);
-            let is_active_match = active_item_idx == Some(idx);
-            let is_match = is_active_match || matches.contains(&idx);
-            if is_active_match {
-                target_scroll_child = Some(scroll_child_count);
-            }
-            if is_match {
-                stream_scroll = stream_scroll.child(wrap_row(
-                    div()
-                        .w_full()
-                        .p(px(6.0))
-                        .rounded(px(theme::CARD_RADIUS))
-                        .border_1()
-                        .border_color(if is_active_match {
-                            s.accent
-                        } else {
-                            s.border_strong
-                        })
-                        .when(is_active_match, |d| d.bg(s.accent_soft))
-                        .child(rendered)
-                        .into_any_element(),
-                ));
-            } else {
+        let search = Search {
+            matches: &matches,
+            active: active_item_idx,
+        };
+        for range in activity::rows(items) {
+            for (item_index, rendered) in
+                activity::render_row(app, index, thread, items, range, &search, cx)
+            {
+                if item_index.is_some() && item_index == active_item_idx {
+                    target_scroll_child = Some(scroll_child_count);
+                }
                 stream_scroll = stream_scroll.child(wrap_row(rendered));
+                scroll_child_count += 1;
             }
-            scroll_child_count += 1;
         }
     }
 

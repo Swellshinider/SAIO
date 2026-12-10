@@ -1,6 +1,7 @@
 //! Screens and shared UI context. Each module owns one area, its catalog files
 //! (`i18n/<locale>/<area>.json`) and its state. The shell in `app.rs` hosts them.
 
+pub(crate) mod activity;
 pub mod agents;
 pub mod app_settings;
 pub mod changes;

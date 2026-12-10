@@ -284,5 +284,19 @@
   "error.instruction_content_required": "Informe o conteúdo da instrução.",
   "error.instruction_content_too_long": "O conteúdo da instrução aceita até 16.000 caracteres.",
   "error.instruction_roles_required": "Selecione pelo menos uma função.",
-  "error.instruction_priority_invalid": "Informe um número inteiro para a prioridade."
+  "error.instruction_priority_invalid": "Informe um número inteiro para a prioridade.",
+  "activity.thinking": "Pensando…",
+  "activity.reasoning": "Raciocínio",
+  "activity.read.one": "{count} leitura",
+  "activity.read.many": "{count} leituras",
+  "activity.search.one": "{count} busca",
+  "activity.search.many": "{count} buscas",
+  "activity.edit.one": "{count} edição",
+  "activity.edit.many": "{count} edições",
+  "activity.command.one": "{count} comando",
+  "activity.command.many": "{count} comandos",
+  "activity.other.one": "{count} ferramenta",
+  "activity.other.many": "{count} ferramentas",
+  "activity.failed.one": "{count} falha",
+  "activity.failed.many": "{count} falhas"
 }

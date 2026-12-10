@@ -284,5 +284,19 @@
   "error.instruction_content_required": "Introduce el contenido de la instrucción.",
   "error.instruction_content_too_long": "El contenido de la instrucción admite hasta 16.000 caracteres.",
   "error.instruction_roles_required": "Selecciona al menos un rol.",
-  "error.instruction_priority_invalid": "Introduce un número entero para la prioridad."
+  "error.instruction_priority_invalid": "Introduce un número entero para la prioridad.",
+  "activity.thinking": "Pensando…",
+  "activity.reasoning": "Razonamiento",
+  "activity.read.one": "{count} lectura",
+  "activity.read.many": "{count} lecturas",
+  "activity.search.one": "{count} búsqueda",
+  "activity.search.many": "{count} búsquedas",
+  "activity.edit.one": "{count} edición",
+  "activity.edit.many": "{count} ediciones",
+  "activity.command.one": "{count} comando",
+  "activity.command.many": "{count} comandos",
+  "activity.other.one": "{count} herramienta",
+  "activity.other.many": "{count} herramientas",
+  "activity.failed.one": "{count} fallo",
+  "activity.failed.many": "{count} fallos"
 }

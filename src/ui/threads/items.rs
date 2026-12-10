@@ -2,25 +2,87 @@
 
 use super::guide_stage::{approval_reason_text, approval_target, render_guide_stage};
 use super::*;
+use crate::ui::activity::OUTPUT_MAX_HEIGHT;
+
+fn render_tool_output(
+    app: &mut SaioApp,
+    index: usize,
+    item: &ThreadItem,
+    output: &str,
+    search_match: bool,
+    cx: &App,
+) -> AnyElement {
+    let state = &mut app.projects[index].screens.threads;
+    let scroll = state
+        .tool_output_scrolls
+        .entry(item.id.clone())
+        .or_default()
+        .clone();
+    if search_match && state.search_scroll_pending {
+        let terms: Vec<_> = state
+            .search_query
+            .split_whitespace()
+            .map(str::to_lowercase)
+            .collect();
+        if let Some(line) = output.split('\n').position(|line| {
+            let lower = line.to_lowercase();
+            terms.iter().any(|term| lower.contains(term))
+        }) {
+            scroll.scroll_to_item(line);
+        }
+    }
+    let s = theme::surfaces(cx);
+    v_flex()
+        .id(SharedString::from(format!(
+            "thread-tool-output-{}",
+            item.id
+        )))
+        .debug_selector({
+            let id = item.id.clone();
+            move || format!("thread-tool-output-{id}")
+        })
+        .w_full()
+        .max_h(px(OUTPUT_MAX_HEIGHT))
+        .relative()
+        .track_scroll(&scroll)
+        .overflow_y_scroll()
+        .p(px(8.0))
+        .rounded(px(6.0))
+        .bg(s.elevated)
+        .text_xs()
+        .text_color(s.secondary)
+        .children(output.split('\n').enumerate().map(|(line, text)| {
+            let selector = format!("thread-tool-output-line-{}-{line}", item.id);
+            div()
+                .w_full()
+                .flex_shrink_0()
+                .debug_selector(move || selector.clone())
+                .child(if text.is_empty() { " " } else { text }.to_owned())
+        }))
+        .vertical_scrollbar(&scroll)
+        .into_any_element()
+}
 
 pub(super) fn render_thread_item(
-    app: &SaioApp,
+    app: &mut SaioApp,
     index: usize,
     thread: &Thread,
     item: &ThreadItem,
+    force_expanded: bool,
     cx: &mut Context<SaioApp>,
 ) -> AnyElement {
     let s = theme::surfaces(cx);
     let locale = app.locale;
     let root = app.projects[index].root.clone();
     let fold_key = item.id.clone();
-    let expanded = app.projects[index]
-        .screens
-        .threads
-        .folds
-        .get(&fold_key)
-        .copied()
-        .unwrap_or(false);
+    let expanded = force_expanded
+        || app.projects[index]
+            .screens
+            .threads
+            .folds
+            .get(&fold_key)
+            .copied()
+            .unwrap_or(false);
 
     match &item.kind {
         ThreadItemKind::OperatorMessage { text, attachments } => h_flex()
@@ -228,11 +290,12 @@ pub(super) fn render_thread_item(
             let r_fold = root.clone();
             let k = fold_key.clone();
             let tool_state = *state;
-            let expanded = tool_call_expanded(
-                &app.projects[index].screens.threads.folds,
-                &fold_key,
-                tool_state,
-            );
+            let expanded = force_expanded
+                || tool_call_expanded(
+                    &app.projects[index].screens.threads.folds,
+                    &fold_key,
+                    tool_state,
+                );
             let tone = match state {
                 ToolItemState::Running => Tone::Info,
                 ToolItemState::Done => Tone::Success,
@@ -250,6 +313,10 @@ pub(super) fn render_thread_item(
                 .child(
                     h_flex()
                         .id(SharedString::from(format!("thread-tool-{}", item.id)))
+                        .debug_selector({
+                            let id = item.id.clone();
+                            move || format!("thread-tool-{id}")
+                        })
                         .w_full()
                         .px(px(12.0))
                         .py(px(8.0))
@@ -315,6 +382,10 @@ pub(super) fn render_thread_item(
                 .when(expanded, |col| {
                     col.child(
                         v_flex()
+                            .debug_selector({
+                                let id = item.id.clone();
+                                move || format!("thread-tool-details-{id}")
+                            })
                             .w_full()
                             .px(px(14.0))
                             .py(px(10.0))
@@ -350,15 +421,14 @@ pub(super) fn render_thread_item(
                                                 locale.text("threads.tool.output").to_owned(),
                                             ),
                                         )
-                                        .child(
-                                            div()
-                                                .p(px(8.0))
-                                                .rounded(px(6.0))
-                                                .bg(s.elevated)
-                                                .text_xs()
-                                                .text_color(s.secondary)
-                                                .child(out),
-                                        ),
+                                        .child(render_tool_output(
+                                            app,
+                                            index,
+                                            item,
+                                            &out,
+                                            force_expanded,
+                                            cx,
+                                        )),
                                 )
                             }),
                     )

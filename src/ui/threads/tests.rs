@@ -647,6 +647,11 @@ fn markdown_agent_message_gate_brief_and_inspector_guide_render(cx: &mut TestApp
             app.projects[0]
                 .screens
                 .threads
+                .folds
+                .insert(format!("thread:{}:activity:ti-reason", shown.id), true);
+            app.projects[0]
+                .screens
+                .threads
                 .set_thread_for_test(shown, items);
             cx.notify();
         })
