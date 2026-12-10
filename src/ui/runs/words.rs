@@ -70,6 +70,7 @@ pub(super) fn event_key(kind: EventKind) -> &'static str {
         EventKind::Reconciled => "reconciled",
         EventKind::BranchPushed => "branch_pushed",
         EventKind::PullRequestOpened => "pull_request_opened",
+        EventKind::PullRequestMerged => "pull_request_merged",
         EventKind::QuestionAsked => "question_asked",
         EventKind::QuestionAnswered => "question_answered",
         EventKind::LimitExtended => "limit_extended",

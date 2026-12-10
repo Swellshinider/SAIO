@@ -315,6 +315,10 @@ struct FakeVcs {
     pull_request: AtomicBool,
     pushes: AtomicUsize,
     pr_created: Mutex<Vec<(String, String, String)>>,
+    /// The pull request is merged. A merge fails while `merge_fails` is set.
+    merged: AtomicBool,
+    merge_fails: AtomicBool,
+    merges: AtomicUsize,
     push_fails: AtomicBool,
     tree_fails: AtomicBool,
     removed: Mutex<Vec<String>>,
@@ -359,6 +363,9 @@ impl Default for FakeVcs {
             pull_request: AtomicBool::default(),
             pushes: AtomicUsize::default(),
             pr_created: Mutex::default(),
+            merged: AtomicBool::default(),
+            merge_fails: AtomicBool::default(),
+            merges: AtomicUsize::default(),
             push_fails: AtomicBool::default(),
             tree_fails: AtomicBool::default(),
             removed: Mutex::default(),
@@ -531,6 +538,20 @@ impl Vcs for FakeVcs {
         let entry = (branch.to_owned(), title.to_owned(), body.to_owned());
         self.pr_created.lock().unwrap().push(entry);
         self.pull_request.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn pull_request_merged(&self, _: &str) -> std::result::Result<bool, Failure> {
+        Ok(self.merged.load(Ordering::SeqCst))
+    }
+
+    fn merge_pull_request(&self, _: &str) -> std::result::Result<(), Failure> {
+        if self.merge_fails.load(Ordering::SeqCst) {
+            return Err("pr_merge_failed");
+        }
+        self.merges.fetch_add(1, Ordering::SeqCst);
+        self.merged.store(true, Ordering::SeqCst);
+        self.pull_request.store(false, Ordering::SeqCst);
         Ok(())
     }
 

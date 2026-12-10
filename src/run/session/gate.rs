@@ -133,7 +133,7 @@ fn check_exec_command(
         if prog == "git" {
             // Inspect subcommand tokens (skipping leading flags such as `-C <dir>`, `--git-dir=...`).
             let sub_words = &words[1..];
-            if sub_words.contains(&"push") {
+            if sub_words.contains(&"push") && !p.git.push {
                 return Err("git_push_denied");
             }
             if sub_words.contains(&"commit") && !p.git.commit {
@@ -146,7 +146,7 @@ fn check_exec_command(
         // Catch `git` appearing after an unrecognized wrapper or option token (e.g., `xargs git push`).
         if let Some(at) = words.iter().position(|w| file_name(w) == "git") {
             let sub = &words[at + 1..];
-            if sub.contains(&"push") {
+            if sub.contains(&"push") && !p.git.push {
                 return Err("git_push_denied");
             }
             if sub.contains(&"commit") && !p.git.commit {

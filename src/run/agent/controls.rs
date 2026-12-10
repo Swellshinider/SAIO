@@ -61,6 +61,11 @@ fn claude_command(entry: &str) -> Option<Vec<String>> {
     })
 }
 
+/// What keeps a profile that may not push from `git push`.
+fn deny_push() -> [String; 2] {
+    ["Bash(git push)".into(), "Bash(git push *)".into()]
+}
+
 /// What `client` can enforce of the profile's permissions and the project's
 /// tool policy, or why it cannot. The table is in `docs/agents/agent-execution.md`.
 pub fn controls(
@@ -73,10 +78,6 @@ pub fn controls(
     // Neither client has a place for credentials, and SAIO has none to give.
     if p.secrets != SecretsMode::None {
         return Err("secrets");
-    }
-    // Pushing is the source control step, behind its own approval.
-    if p.git.push {
-        return Err("git_push");
     }
     // The agent works in its worktree, and a path list inside it is not expressible.
     if !listed(&fs.allowed_paths).all(whole_tree) {
@@ -125,12 +126,11 @@ pub fn controls(
                     if !Tool::command_ok(&tool.command) {
                         return Err("tool_command_invalid");
                     }
-                    // The git rules of a profile bind a tool too. `git push` is the source
-                    // control step's, so no tool takes it.
+                    // The git rules of a profile bind a tool too.
                     let words: Vec<&str> = tool.command.split_whitespace().collect();
                     let git_ok = match words.iter().position(|w| file_name(w) == "git") {
                         None => true,
-                        Some(at) if words[at..].contains(&"push") => false,
+                        Some(at) if words[at..].contains(&"push") => p.git.read && p.git.push,
                         Some(at) if words[at..].contains(&"commit") => p.git.read && p.git.commit,
                         Some(_) => p.git.read,
                     };
@@ -144,9 +144,9 @@ pub fn controls(
                         .deny
                         .extend(claude_command(entry).ok_or("denied_command")?);
                 }
-                controls
-                    .deny
-                    .extend(["Bash(git push)".into(), "Bash(git push *)".into()]);
+                if !p.git.push {
+                    controls.deny.extend(deny_push());
+                }
             } else if shell {
                 // The shell tool is not confined by Claude Code's file or network rules,
                 // so what it may do has to be everything the profile may do.
@@ -168,9 +168,9 @@ pub fn controls(
                         .deny
                         .extend(claude_command(entry).ok_or("denied_command")?);
                 }
-                controls
-                    .deny
-                    .extend(["Bash(git push)".into(), "Bash(git push *)".into()]);
+                if !p.git.push {
+                    controls.deny.extend(deny_push());
+                }
                 // Text rules like the denied commands, which a shell can get around. A commit
                 // in the agent's own worktree stays on its own branch whatever they say.
                 if !p.git.commit {

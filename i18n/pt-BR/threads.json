@@ -84,7 +84,7 @@
   "threads.approval.reason.path_not_allowed": "O caminho está fora dos caminhos permitidos para este perfil de agente.",
   "threads.approval.reason.denied_command": "O comando é bloqueado pela política ou usa expansão de shell proibida.",
   "threads.approval.reason.shell_wrapper_denied": "Invocações aninhadas de shell são bloqueadas pela política.",
-  "threads.approval.reason.git_push_denied": "Git push não é permitido dentro de um turno interativo.",
+  "threads.approval.reason.git_push_denied": "Git push está desabilitado para este perfil de agente.",
   "threads.approval.reason.git_commit_denied": "Git commit está desabilitado para este perfil de agente.",
   "threads.approval.reason.git_read_denied": "O acesso ao Git está desabilitado para este perfil de agente.",
   "threads.approval.reason.shell_denied": "A execução de comandos de shell está desabilitada para este perfil de agente.",

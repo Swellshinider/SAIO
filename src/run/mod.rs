@@ -336,6 +336,10 @@ pub trait Vcs: Send + Sync {
         title: &str,
         body: &str,
     ) -> std::result::Result<(), Failure>;
+    /// A pull request of `branch` at its local commit was merged.
+    fn pull_request_merged(&self, branch: &str) -> std::result::Result<bool, Failure>;
+    /// Merges the pull request of `branch`, only if it is still at the local commit.
+    fn merge_pull_request(&self, branch: &str) -> std::result::Result<(), Failure>;
     /// Removes the run's worktrees. Branches stay. `current` is asked while no
     /// worktree is being made, and a `false` means the run started again since:
     /// nothing is removed then. Returns whether none is left.
@@ -519,6 +523,7 @@ pub enum Outcome {
     Remote(std::result::Result<Remote, Failure>),
     Push(std::result::Result<(), Failure>),
     PullRequest(std::result::Result<(), Failure>),
+    Merge(std::result::Result<(), Failure>),
 }
 
 /// The state of the remote when the source control step reaches it.
@@ -530,6 +535,8 @@ pub struct Remote {
     pub pushed: bool,
     /// An open pull request exists for the run branch.
     pub pull_request: bool,
+    /// The step merges and its pull request already is. Nothing is left to do.
+    pub merged: bool,
 }
 
 /// What the app does when a notice arrives, so a screen shows the result of a command

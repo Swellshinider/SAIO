@@ -146,6 +146,12 @@ pub struct NodeConfig {
     /// Stage instructions a guided thread hands its chat agent (see `run::guide`).
     #[serde(default)]
     pub brief: String,
+    /// A source control step pushes, opens and merges without asking the operator.
+    #[serde(default)]
+    pub skip_approval: bool,
+    /// A source control step merges its pull request into the repository's default branch.
+    #[serde(default)]
+    pub merge_pr: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]

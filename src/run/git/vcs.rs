@@ -580,18 +580,7 @@ impl Vcs for Git {
         if !is_safe_branch(branch) {
             return Err("remote_failed");
         }
-        let local = self
-            .git(
-                &self.root,
-                &[
-                    "rev-parse",
-                    "--verify",
-                    "--quiet",
-                    &format!("refs/heads/{branch}^{{commit}}"),
-                ],
-            )
-            .filter(Done::success)
-            .ok_or("remote_failed")?;
+        let local = self.branch_tip(branch).ok_or("remote_failed")?;
         let reference = format!("refs/heads/{branch}");
         let url = self.remote_url(false).ok_or("remote_failed")?;
         let args = [
@@ -612,7 +601,6 @@ impl Vcs for Git {
             Some(0) if !done.truncated => {
                 // The pattern also matches longer names that end the same way, so
                 // only a line for exactly this ref counts.
-                let local = local.stdout.trim();
                 Ok(done.stdout.lines().any(|line| {
                     line.split_once(['\t', ' '])
                         .is_some_and(|(sha, name)| sha == local && name.trim() == reference)
@@ -663,6 +651,30 @@ impl Vcs for Git {
         match self.gh(&pr_create_args(branch, title), Some(body)) {
             Some(done) if done.success() => Ok(()),
             _ => Err("pr_failed"),
+        }
+    }
+
+    fn pull_request_merged(&self, branch: &str) -> Result<bool, Failure> {
+        if !is_safe_branch(branch) {
+            return Err("pr_failed");
+        }
+        let tip = self.branch_tip(branch).ok_or("pr_failed")?;
+        let done = self
+            .gh(&pr_merged_args(branch), None)
+            .filter(Done::success)
+            .ok_or("pr_failed")?;
+        parse_merged_at(&done.stdout, &tip).ok_or("pr_failed")
+    }
+
+    fn merge_pull_request(&self, branch: &str) -> Result<(), Failure> {
+        if !is_safe_branch(branch) {
+            return Err("pr_merge_failed");
+        }
+        let tip = self.branch_tip(branch).ok_or("pr_merge_failed")?;
+        match self.gh(&pr_merge_args(branch, &tip), None) {
+            // `gh` also succeeds when a merge queue only took it, so it is looked up.
+            Some(done) if done.success() && self.pull_request_merged(branch)? => Ok(()),
+            _ => Err("pr_merge_failed"),
         }
     }
 

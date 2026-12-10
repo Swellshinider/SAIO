@@ -285,7 +285,7 @@ use.
     approval of a run that is running or waiting. The engine checks every command again, so a
     stale click comes back as an error, never as a wrong state.
   - *Approvals.* What is asked (start a step, an approval gate, continue past the budget,
-    push, open a pull request), the step, the branch and the expiry, and what is being
+    push, open a pull request, merge it), the step, the branch and the expiry, and what is being
     approved, before Approve and Reject. A gate or a step that waits shows what the steps it
     depends on produced, looking through a step that produced nothing to the steps behind it
     (as a step's prompt does): their plan items (title, description and paths, up to 16), or
@@ -294,7 +294,7 @@ use.
     first 120 lines). What is left out is counted ("Items not shown", "Reports not shown",
     "The report is cut here"). A step that waits on others which produced nothing says so, and a
     step with nothing before it says nothing. A pull request shows
-    the task title, and a push, a pull request and the budget show the cost so far against
+    the task title, and a push, a pull request, a merge and the budget show the cost so far against
     the cost limit. A step that waits also names its kind and agent. All of it is text an agent
     wrote, so it is plain labels cleaned like the log, never Markdown, a link or a command; a
     description is cut at 2000 characters with a note, and the text scrolls inside the card

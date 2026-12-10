@@ -63,6 +63,11 @@ A run hands a task to a team of agents. Start one from a task, or choose **Workf
 conversation and press **Run**. Each agent works in its own Git worktree, and the run ends on a
 local branch.
 
+To publish a run, add an integration step and a source control step after it in **Workflows**.
+The source control step pushes and opens a pull request, asking before each. In the step you can
+turn the approvals off and have it merge the pull request into the repository's default branch.
+To let an agent push by itself, turn on **Git push** in its profile.
+
 While it runs you can follow the agents' output, steps, logs and cost, answer their
 questions, approve or request changes, and cancel, resume, retry or skip. Open a run from its
 card in the conversation, from the Inbox or from the command palette (`Ctrl+K`).

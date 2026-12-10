@@ -350,6 +350,17 @@ impl Git {
             )
     }
 
+    /// The commit the local `branch` is at. The caller has checked the name.
+    pub(super) fn branch_tip(&self, branch: &str) -> Option<String> {
+        let reference = format!("refs/heads/{branch}^{{commit}}");
+        self.git(
+            &self.root,
+            &["rev-parse", "--verify", "--quiet", &reference],
+        )
+        .filter(Done::success)
+        .map(|done| done.stdout.trim().to_owned())
+    }
+
     pub(super) fn trees_dir(&self) -> PathBuf {
         self.root.join(crate::project::DIR).join("worktrees")
     }

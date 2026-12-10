@@ -20,7 +20,7 @@ already use. SAIO is in **Alpha**.
   commit.
 - [Claude Code](https://claude.com/claude-code) or [Codex](https://openai.com/codex/),
   installed and signed in.
-- [GitHub CLI](https://cli.github.com/) (`gh`), only to open pull requests.
+- [GitHub CLI](https://cli.github.com/) (`gh`), only to open and merge pull requests.
 
 | | Windows x64 | macOS 13+ (Apple Silicon) | Linux x64 |
 | --- | --- | --- | --- |
@@ -65,6 +65,8 @@ The default agents use Claude Code. If you use Codex, change them as described i
 - **Chat with an agent** on a separate copy of your project, check every changed file, then
   commit, merge or open a pull request.
 - **Follow a guided workflow:** plan, approve, build, review.
+- **Decide how far agents go:** push permission is set per agent, and each workflow step sets
+  whether to push, open and merge the pull request with or without your approval.
 - **Hand a task to a team of agents** and follow the run: steps, logs, cost and questions.
 - **Work on several projects** in one window, each with its own tasks.
 - **Reuse skills and instructions** across projects, with token estimates.

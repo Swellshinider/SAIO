@@ -221,7 +221,7 @@ fn a_tool_runs_git_only_as_far_as_the_profile_may() {
             "{command}"
         );
     }
-    // A push is the source control step's.
+    // A push needs the profile's permission.
     for command in ["git push", "git -C . push origin"] {
         assert_eq!(
             refused(claude, &git(true, true), &status(command)),
@@ -229,6 +229,10 @@ fn a_tool_runs_git_only_as_far_as_the_profile_may() {
             "{command}"
         );
     }
+    let pusher = assign(profile(|i| i.permissions.git.push = true), &["t"]);
+    let c = controls(claude, &pusher, &status("git push origin HEAD")).unwrap();
+    assert!(c.allow.contains(&"Bash(git push origin HEAD)".to_owned()));
+    assert!(!c.deny.iter().any(|r| r.starts_with("Bash(git push")));
     assert_eq!(
         runnable(claude, &git(false, false), &status("git status")),
         Err("tool_git_forbidden")

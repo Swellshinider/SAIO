@@ -26,7 +26,7 @@ pub const NODE_STATUSES: [NodeStatus; 10] = [
     NodeStatus::AwaitingResume,
 ];
 
-pub const EVENT_KINDS: [EventKind; 33] = [
+pub const EVENT_KINDS: [EventKind; 34] = [
     EventKind::RunCreated,
     EventKind::RunStarted,
     EventKind::RunResumed,
@@ -54,6 +54,7 @@ pub const EVENT_KINDS: [EventKind; 33] = [
     EventKind::Reconciled,
     EventKind::BranchPushed,
     EventKind::PullRequestOpened,
+    EventKind::PullRequestMerged,
     EventKind::QuestionAsked,
     EventKind::QuestionAnswered,
     EventKind::QuestionDeclined,
@@ -62,17 +63,18 @@ pub const EVENT_KINDS: [EventKind; 33] = [
     EventKind::AgentResumed,
 ];
 
-pub const APPROVAL_ACTIONS: [ApprovalAction; 5] = [
+pub const APPROVAL_ACTIONS: [ApprovalAction; 6] = [
     ApprovalAction::StartNode,
     ApprovalAction::Gate,
     ApprovalAction::Budget,
     ApprovalAction::Push,
     ApprovalAction::OpenPullRequest,
+    ApprovalAction::MergePullRequest,
 ];
 
 /// Every code a run's steps and causes can carry: the failure codes of the backend, the
 /// engine and Git. `every_failure_code_in_the_run_module_is_in_the_list` keeps it whole.
-pub const CODES: [&str; 41] = [
+pub const CODES: [&str; 42] = [
     "timeout",
     "cancelled",
     "limit_exceeded",
@@ -103,6 +105,7 @@ pub const CODES: [&str; 41] = [
     "remote_failed",
     "push_failed",
     "pr_failed",
+    "pr_merge_failed",
     "budget_exceeded",
     "budget_stopped",
     "stalled",
@@ -117,10 +120,11 @@ pub const CODES: [&str; 41] = [
 ];
 
 /// What an event's detail can be, besides a code or a number.
-pub const NOTES: [&str; 5] = [
+pub const NOTES: [&str; 6] = [
     "integration",
     "push",
     "pull_request",
+    "merge",
     "after_stop",
     "uncommitted_changes",
 ];

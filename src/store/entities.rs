@@ -268,6 +268,10 @@ impl Store {
             } else {
                 String::new()
             };
+            if node.kind != NodeKind::SourceControl {
+                node.config.skip_approval = false;
+                node.config.merge_pr = false;
+            }
         }
         if input.name.is_empty() {
             return Err(Error::Validation("name_required"));

@@ -84,7 +84,7 @@
   "threads.approval.reason.path_not_allowed": "Path is outside this agent profile's allowed paths.",
   "threads.approval.reason.denied_command": "Command is blocked by policy or uses forbidden shell expansion.",
   "threads.approval.reason.shell_wrapper_denied": "Nested shell invocations are blocked by policy.",
-  "threads.approval.reason.git_push_denied": "Git push is not allowed inside an interactive turn.",
+  "threads.approval.reason.git_push_denied": "Git push is disabled for this agent profile.",
   "threads.approval.reason.git_commit_denied": "Git commit is disabled for this agent profile.",
   "threads.approval.reason.git_read_denied": "Git access is disabled for this agent profile.",
   "threads.approval.reason.shell_denied": "Shell command execution is disabled for this agent profile.",

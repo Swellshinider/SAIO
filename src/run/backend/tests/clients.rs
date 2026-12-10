@@ -237,6 +237,7 @@ fn the_environment_builder_drops_what_is_not_listed() {
         ("CLAUDE_CONFIG_DIR", "/home/me/.claude"),
         ("CODEX_HOME", "/home/me/.codex"),
         ("HTTPS_PROXY", "http://user:proxy-password@proxy:3128"),
+        ("SSH_AUTH_SOCK", "/tmp/agent.sock"),
     ];
     let lookup = |name: &str| {
         parent
@@ -253,17 +254,23 @@ fn the_environment_builder_drops_what_is_not_listed() {
         &lookup,
         Some("/usr/bin".into()),
         Some(Client::ClaudeCode),
+        false,
     ));
     assert!(claude.contains(&"CLAUDE_CONFIG_DIR".to_owned()));
     assert!(!claude.contains(&"CODEX_HOME".to_owned()));
-    let codex = names(child_env(&lookup, None, Some(Client::Codex)));
+    let codex = names(child_env(&lookup, None, Some(Client::Codex), false));
     assert!(codex.contains(&"CODEX_HOME".to_owned()));
     assert!(!codex.contains(&"CLAUDE_CONFIG_DIR".to_owned()));
     assert!(
         !codex.contains(&"PATH".to_owned()),
         "no PATH when there is none"
     );
-    let plain = names(child_env(&lookup, None, None));
+    let plain = names(child_env(&lookup, None, None, false));
+    // Only a profile that may push reaches the SSH agent, and never a token.
+    assert!(!plain.contains(&"SSH_AUTH_SOCK".to_owned()));
+    let pushing = names(child_env(&lookup, None, Some(Client::ClaudeCode), true));
+    assert!(pushing.contains(&"SSH_AUTH_SOCK".to_owned()));
+    assert!(!pushing.contains(&"GH_TOKEN".to_owned()));
     for kept in [
         "HOME",
         "HTTPS_PROXY",
@@ -288,7 +295,7 @@ fn the_environment_builder_drops_what_is_not_listed() {
         assert!(!plain.contains(&dropped.to_owned()), "{dropped}");
     }
     // A proxy address with a password is a value the log must never hold.
-    let env = child_env(&lookup, None, None);
+    let env = child_env(&lookup, None, None, false);
     assert_eq!(
         secret_values(&env),
         vec!["http://user:proxy-password@proxy:3128".to_owned()]

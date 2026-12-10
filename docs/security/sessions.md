@@ -42,13 +42,14 @@ write permission defaults to Read-only, any other to Ask.
 No mode grants anything beyond the profile and the project policy. `src/run/session.rs`
 enforces the fail-closed effect gate (`evaluate_effect`) in every mode: `.saio/` and `.git/`
 metadata writes and deletes, `ToolPolicy::denied_paths`, `ToolPolicy::denied_commands`,
-`git push` (`git_push_denied`), network hosts the policy does not allow, and capabilities
+`git push` from a profile that may not push (`git_push_denied`), network hosts the policy does not allow, and capabilities
 outside the profile are denied at once (`PolicyDenied`), recorded as denied, and never
 prompt. In `Ask`, a one-time approval reply is bound to its live
 `(session_epoch, turn, request_id)` and exact action; stale or replayed replies are rejected
 with `approval_stale`. A reply never grants a session-wide or persistent permission, and
-pending requests are denied before a session shuts down. Push and pull request creation are
-separate operator [Git jobs](git.md#git-and-gh), never agent effects.
+pending requests are denied before a session shuts down. A profile that may push (`git.push`)
+runs `git push` as the permission mode says: asked in `Ask`, at once in `Auto`. The thread's
+Push and Open pull request buttons are separate operator [Git jobs](git.md#git-and-gh).
 
 All streaming fragments, reasoning summaries, tool I/O, diffs, approval descriptions and
 queued follow-up messages pass through boundary-aware redaction and ANSI and bidirectional

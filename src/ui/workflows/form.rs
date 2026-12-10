@@ -51,7 +51,10 @@ impl FlowForm {
             .iter()
             .map(|form| {
                 let mut node = form.node.clone();
+                let publishes = node.kind == NodeKind::SourceControl;
                 node.config = NodeConfig {
+                    skip_approval: publishes && node.config.skip_approval,
+                    merge_pr: publishes && node.config.merge_pr,
                     expiry_hours: (node.kind == NodeKind::HumanApproval && form.expiry > 0)
                         .then_some(form.expiry),
                     commands: if node.kind == NodeKind::TestPipeline {

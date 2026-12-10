@@ -66,6 +66,8 @@
   "workflows.on_failure": "On failure",
   "workflows.max_retries": "Retries",
   "workflows.approval": "Ask for approval before this step",
+  "workflows.ask_publish": "Ask for approval before push, pull request and merge",
+  "workflows.merge_pr": "Merge the pull request into the default branch",
   "workflows.write_override": "Allow this {role} step to write (override)",
   "workflows.expiry": "Expires after (hours, 0 = never)",
   "workflows.commands": "Commands (one per line)",

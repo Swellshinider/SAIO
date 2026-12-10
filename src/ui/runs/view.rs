@@ -195,7 +195,7 @@ pub(crate) fn build_approval_subject(
     };
 
     match approval.action {
-        ApprovalAction::OpenPullRequest => {
+        ApprovalAction::OpenPullRequest | ApprovalAction::MergePullRequest => {
             let title = logs::plain(&run.task.title);
             view.pr_title = Some(locale.format("runs.approvals.pr_title", &[("title", &title)]));
         }
@@ -287,7 +287,10 @@ pub(crate) fn build_approval_subject(
 
     if matches!(
         approval.action,
-        ApprovalAction::Budget | ApprovalAction::OpenPullRequest | ApprovalAction::Push
+        ApprovalAction::Budget
+            | ApprovalAction::OpenPullRequest
+            | ApprovalAction::Push
+            | ApprovalAction::MergePullRequest
     ) {
         view.budget_used = Some(locale.format(
             "runs.approvals.budget_used",

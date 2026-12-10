@@ -530,7 +530,7 @@ fn a_test_command_gets_no_session_bus_or_runtime_folder() {
             .map(|(_, v)| OsString::from(v))
     };
     let names = |client| -> Vec<String> {
-        child_env(&lookup, None, client)
+        child_env(&lookup, None, client, false)
             .into_iter()
             .map(|(n, _)| n.to_string_lossy().into_owned())
             .collect()

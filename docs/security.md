@@ -112,8 +112,10 @@ container.
 
 ## Approvals
 
-Keep human approval for sensitive effects such as expanding tool access,
-pushing changes and merging a pull request. Record the requested action and
+How far an agent or a workflow goes is the operator's choice. By default a profile may not
+push, and a source control step asks before it pushes, opens a pull request and merges it.
+The operator lets a profile push (`git.push`), sets a step to skip those approvals, and sets
+it to merge. Record the requested action and
 scope, the local operator's decision and the time. An approval covers the
 stated action once. An answer to an agent's question is not an approval: it adds no
 permission, and the agent keeps the controls it started with.

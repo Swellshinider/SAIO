@@ -308,6 +308,26 @@ fn gh_is_asked_with_the_text_as_data() {
     assert_eq!(parse_pull_requests("[]\n"), Some(false));
     assert_eq!(parse_pull_requests("[{\"number\":4}]"), Some(true));
     assert_eq!(parse_pull_requests("no"), None);
+
+    let merge = pr_merge_args("saio/t-1-run-1", "abc");
+    assert_eq!(
+        merge,
+        [
+            "pr",
+            "merge",
+            "saio/t-1-run-1",
+            "--merge",
+            "--match-head-commit",
+            "abc"
+        ]
+    );
+    assert!(pr_merged_args("b").contains(&"merged".to_owned()));
+    let merged = "[{\"headRefOid\":\"abc\"}]";
+    assert_eq!(parse_merged_at(merged, "abc"), Some(true));
+    // A branch that went on after its merge is not merged yet.
+    assert_eq!(parse_merged_at(merged, "def"), Some(false));
+    assert_eq!(parse_merged_at("[]", "abc"), Some(false));
+    assert_eq!(parse_merged_at("no", "abc"), None);
 }
 
 // ---- Cleanup -------------------------------------------------------------------

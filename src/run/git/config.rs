@@ -72,6 +72,37 @@ pub(super) fn pr_list_args(branch: &str) -> Vec<String> {
     .to_vec()
 }
 
+/// The head commits of the merged pull requests of `branch`.
+pub(super) fn pr_merged_args(branch: &str) -> Vec<String> {
+    [
+        "pr",
+        "list",
+        "--head",
+        branch,
+        "--state",
+        "merged",
+        "--json",
+        "headRefOid",
+        "--limit",
+        "20",
+    ]
+    .map(String::from)
+    .to_vec()
+}
+
+/// Whether one of them was merged at `tip`. A branch that went on after a merge was not.
+pub(super) fn parse_merged_at(output: &str, tip: &str) -> Option<bool> {
+    let list: Vec<serde_json::Value> = serde_json::from_str(output.trim()).ok()?;
+    Some(list.iter().any(|pr| pr["headRefOid"] == tip))
+}
+
+/// A merge commit, and only while the pull request is still at `tip`.
+pub(super) fn pr_merge_args(branch: &str, tip: &str) -> Vec<String> {
+    ["pr", "merge", branch, "--merge", "--match-head-commit", tip]
+        .map(String::from)
+        .to_vec()
+}
+
 /// The title is one `--title=` argument, so it can never be read as an option.
 /// The body goes on standard input.
 pub(super) fn pr_create_args(branch: &str, title: &str) -> Vec<String> {

@@ -182,6 +182,34 @@ fn path_traversal_windows_variants_and_allowed_paths_are_enforced() {
 }
 
 #[test]
+fn a_profile_that_may_push_pushes_as_the_thread_mode_says() {
+    let dir = Scratch::new("sess-push");
+    let mut profile = test_profile(true, true, true, NetworkMode::Disabled);
+    profile.permissions.git.push = true;
+    let policy = ToolPolicy {
+        denied_commands: vec![],
+        ..Default::default()
+    };
+    let decide = |command: &str, mode| {
+        let action = ThreadApprovalAction::ExecCommand {
+            command: command.into(),
+        };
+        evaluate_effect(&action, &profile, &policy, mode, &dir.0)
+    };
+    let push = "git push origin main";
+    assert_eq!(decide(push, PermissionMode::Auto), EffectDecision::Allow);
+    assert_eq!(decide(push, PermissionMode::Ask), EffectDecision::Ask);
+    assert!(matches!(
+        decide(push, PermissionMode::ReadOnly),
+        EffectDecision::PolicyDenied(_)
+    ));
+    assert!(matches!(
+        decide("sh -c \"git push\"", PermissionMode::Auto),
+        EffectDecision::PolicyDenied(_)
+    ));
+}
+
+#[test]
 fn command_obfuscation_shell_wrappers_and_opaque_tool_calls_fail_closed() {
     let dir = Scratch::new("sess-cmds");
     let profile = test_profile(true, true, true, NetworkMode::Disabled);
