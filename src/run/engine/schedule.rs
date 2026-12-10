@@ -508,6 +508,7 @@ impl Engine {
         let launch = Launch::Remote {
             branch: run.branch.clone(),
             base: run.base_commit.clone(),
+            merge: node.config.merge_pr,
         };
         self.stage_single(run, node, round, launch);
         Ok(true)

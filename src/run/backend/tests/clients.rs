@@ -1,5 +1,95 @@
 use super::*;
 
+#[test]
+fn pull_request_merges_use_the_immediate_endpoint_and_require_a_confirmed_merge() {
+    for (reply, exit, expected) in [
+        (r#"{"merged":true}"#, 0, Ok(())),
+        (r#"{"merged":false}"#, 0, Err("pr_merge_failed")),
+        (r#"{"status":"enqueued"}"#, 0, Err("pr_merge_failed")),
+        ("not json", 0, Err("pr_merge_failed")),
+        // Required checks or a merge queue refuse the synchronous merge.
+        (
+            r#"{"message":"Method Not Allowed"}"#,
+            1,
+            Err("pr_merge_failed"),
+        ),
+        // A remote head that moved since the lookup cannot be merged.
+        (
+            r#"{"message":"Head branch was modified"}"#,
+            1,
+            Err("pr_merge_failed"),
+        ),
+        (r#"{"merged":true}"#, 1, Err("pr_merge_failed")),
+    ] {
+        let host = if exit == 0 {
+            "github.com"
+        } else {
+            "github.example.com"
+        };
+        let fx = Fx::new(
+            "gh",
+            &format!(
+                "argv\nsay {{\"number\":4,\"url\":\"https://{host}/owner/repo/pull/4\"}}\n---\nargv\nsay {reply}\nexit {exit}"
+            ),
+        );
+        let config = fx.bin.0.join("gitconfig");
+        fs::write(&config, "").unwrap();
+        let hooks = fx.bin.0.join("hooks");
+        fs::create_dir_all(&hooks).unwrap();
+        let path = std::env::var_os("PATH").unwrap();
+        let path = std::env::join_paths(
+            std::iter::once(fx.bin.0.clone()).chain(std::env::split_paths(&path)),
+        )
+        .unwrap();
+        let git = crate::run::git::Git::with_hooks(&fx.root.0, hooks.clone())
+            .with_path(path)
+            .with_env("GIT_CONFIG_GLOBAL", &config)
+            .with_env("GIT_CONFIG_SYSTEM", &config)
+            .with_env("GIT_CONFIG_NOSYSTEM", "1");
+        let branch = "saio/run-1/work";
+        for args in [
+            vec!["init", "-q", "-b", branch],
+            vec!["commit", "-q", "--allow-empty", "-m", "fixture"],
+        ] {
+            let output = Command::new("git")
+                .args(["-c", &format!("core.hooksPath={}", hooks.display())])
+                .args(args)
+                .current_dir(&fx.root.0)
+                .env("GIT_CONFIG_GLOBAL", &config)
+                .env("GIT_CONFIG_SYSTEM", &config)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_AUTHOR_NAME", "Fixture")
+                .env("GIT_AUTHOR_EMAIL", "fixture@example.invalid")
+                .env("GIT_COMMITTER_NAME", "Fixture")
+                .env("GIT_COMMITTER_EMAIL", "fixture@example.invalid")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+        }
+        let tip = git.head().unwrap();
+        assert_eq!(git.merge_pull_request(branch), expected, "{reply}, {exit}");
+        let lookup: Vec<String> = fx.saw("argv-0.txt").lines().map(str::to_owned).collect();
+        assert_eq!(lookup, ["pr", "view", branch, "--json", "number,url"]);
+        let request: Vec<String> = fx.saw("argv-1.txt").lines().map(str::to_owned).collect();
+        assert_eq!(
+            request,
+            [
+                "api",
+                "--hostname",
+                host,
+                "--method",
+                "PUT",
+                "repos/{owner}/{repo}/pulls/4/merge",
+                "--raw-field",
+                "merge_method=merge",
+                "--raw-field",
+                &format!("sha={tip}")
+            ]
+        );
+        assert_eq!(fx.saw("calls.txt"), "2");
+    }
+}
+
 // ---- Running a client -------------------------------------------------------------------
 
 #[test]
@@ -237,6 +327,7 @@ fn the_environment_builder_drops_what_is_not_listed() {
         ("CLAUDE_CONFIG_DIR", "/home/me/.claude"),
         ("CODEX_HOME", "/home/me/.codex"),
         ("HTTPS_PROXY", "http://user:proxy-password@proxy:3128"),
+        ("SSH_AUTH_SOCK", "/tmp/agent.sock"),
     ];
     let lookup = |name: &str| {
         parent
@@ -253,17 +344,23 @@ fn the_environment_builder_drops_what_is_not_listed() {
         &lookup,
         Some("/usr/bin".into()),
         Some(Client::ClaudeCode),
+        false,
     ));
     assert!(claude.contains(&"CLAUDE_CONFIG_DIR".to_owned()));
     assert!(!claude.contains(&"CODEX_HOME".to_owned()));
-    let codex = names(child_env(&lookup, None, Some(Client::Codex)));
+    let codex = names(child_env(&lookup, None, Some(Client::Codex), false));
     assert!(codex.contains(&"CODEX_HOME".to_owned()));
     assert!(!codex.contains(&"CLAUDE_CONFIG_DIR".to_owned()));
     assert!(
         !codex.contains(&"PATH".to_owned()),
         "no PATH when there is none"
     );
-    let plain = names(child_env(&lookup, None, None));
+    let plain = names(child_env(&lookup, None, None, false));
+    // Only a profile that may push reaches the SSH agent, and never a token.
+    assert!(!plain.contains(&"SSH_AUTH_SOCK".to_owned()));
+    let pushing = names(child_env(&lookup, None, Some(Client::ClaudeCode), true));
+    assert!(pushing.contains(&"SSH_AUTH_SOCK".to_owned()));
+    assert!(!pushing.contains(&"GH_TOKEN".to_owned()));
     for kept in [
         "HOME",
         "HTTPS_PROXY",
@@ -288,7 +385,7 @@ fn the_environment_builder_drops_what_is_not_listed() {
         assert!(!plain.contains(&dropped.to_owned()), "{dropped}");
     }
     // A proxy address with a password is a value the log must never hold.
-    let env = child_env(&lookup, None, None);
+    let env = child_env(&lookup, None, None, false);
     assert_eq!(
         secret_values(&env),
         vec!["http://user:proxy-password@proxy:3128".to_owned()]

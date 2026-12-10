@@ -27,7 +27,8 @@ mod names;
 mod vcs;
 
 use config::{
-    config_args, is_helper_key, parse_pull_requests, pr_create_args, pr_list_args, repo_pairs,
+    config_args, is_helper_key, parse_merge_target, parse_merged_at, parse_pull_requests,
+    pr_create_args, pr_list_args, pr_merge_args, pr_merge_lookup_args, pr_merged_args, repo_pairs,
     safe_driver,
 };
 use names::is_commit_id;

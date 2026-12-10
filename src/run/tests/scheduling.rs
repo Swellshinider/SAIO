@@ -126,7 +126,6 @@ fn a_run_is_refused_when_the_client_cannot_enforce_a_permission() {
     for edit in [
         (&|i: &mut crate::model::AgentInput| i.permissions.secrets = SecretsMode::Selected)
             as &dyn Fn(&mut crate::model::AgentInput),
-        &|i| i.permissions.git.push = true,
         &|i| i.permissions.filesystem.allowed_paths = vec!["src/**".into()],
         &|i| i.permissions.network = NetworkMode::Allowlist,
         // The shell tool is not confined, so it needs a profile that may do anything.

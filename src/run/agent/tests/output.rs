@@ -603,11 +603,16 @@ fn git_permissions_are_enforced_where_they_can_be_and_refused_where_they_cannot(
     );
     assert!(controls(Client::Codex, &codex_git(true, false), &open()).is_ok());
     assert!(controls(Client::Codex, &codex_git(true, true), &open()).is_ok());
-    // Pushing is refused for both, whatever else the profile says.
-    for client in [Client::ClaudeCode, Client::Codex] {
-        let pusher = codex(|i| i.permissions.git.push = true);
-        assert_eq!(refused(client, &pusher, &open()), "git_push");
-    }
+    // A profile that may push is not held from it, on either client.
+    let c = controls(
+        Client::ClaudeCode,
+        &shell_profile_with(|p| p.git.push = true),
+        &open(),
+    )
+    .unwrap();
+    assert!(!c.deny.iter().any(|r| r.contains("git push")));
+    let pusher = codex(|i| i.permissions.git.push = true);
+    assert!(controls(Client::Codex, &pusher, &open()).is_ok());
 }
 
 fn shell_profile_with(edit: impl FnOnce(&mut crate::model::AgentPermissions)) -> AgentProfile {

@@ -91,6 +91,7 @@ enum JobKind {
     Remote,
     Push,
     PullRequest,
+    Merge,
 }
 
 impl JobKind {
@@ -103,6 +104,7 @@ impl JobKind {
             Self::Remote => Outcome::Remote(Err(code)),
             Self::Push => Outcome::Push(Err(code)),
             Self::PullRequest => Outcome::PullRequest(Err(code)),
+            Self::Merge => Outcome::Merge(Err(code)),
         }
     }
 }
@@ -785,6 +787,7 @@ impl Engine {
             let kind = match done.outcome {
                 Outcome::Push(Ok(())) => EventKind::BranchPushed,
                 Outcome::PullRequest(Ok(())) => EventKind::PullRequestOpened,
+                Outcome::Merge(Ok(())) => EventKind::PullRequestMerged,
                 _ => return Ok(()),
             };
             let node = Some(done.node_id.as_str());

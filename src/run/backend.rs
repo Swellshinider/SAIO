@@ -88,6 +88,9 @@ const INHERIT_CLIENT: &[&str] = &["XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"]
 
 const INHERIT_CLAUDE: &[&str] = &["CLAUDE_CONFIG_DIR", "CLAUDE_CODE_GIT_BASH_PATH"];
 const INHERIT_CODEX: &[&str] = &["CODEX_HOME"];
+/// What a client whose profile may push also gets: the SSH agent, and where `gh` finds its
+/// host and settings. Never a token.
+const INHERIT_PUSH: &[&str] = &["SSH_AUTH_SOCK", "GH_HOST", "GH_CONFIG_DIR"];
 
 /// The most of a test command's output kept, and the longest command text in a report.
 const EXCERPT: usize = 4096;
@@ -147,11 +150,11 @@ impl RealBackend {
     }
 
     /// The whole environment of a client (or, without one, of a test command).
-    fn env(&self, client: Option<Client>) -> Vec<(OsString, OsString)> {
+    fn env(&self, client: Option<Client>, push: bool) -> Vec<(OsString, OsString)> {
         let path = self
             .path_var()
             .and_then(|path| process::clean_path(&path, &self.root_key));
-        child_env(&|name| std::env::var_os(name), path, client)
+        child_env(&|name| std::env::var_os(name), path, client, push)
     }
 
     fn owned_home(&self, provider: &str) -> Option<PathBuf> {
@@ -181,7 +184,7 @@ impl RealBackend {
                 program: &program.path,
                 args: &["--version".into()],
                 dir: program.path.parent()?,
-                env: &self.env(None),
+                env: &self.env(None, false),
                 input: None,
                 merge_stderr: false,
                 timeout: Duration::from_secs(2),
@@ -208,13 +211,15 @@ fn child_env(
     lookup: &dyn Fn(&str) -> Option<OsString>,
     path: Option<OsString>,
     client: Option<Client>,
+    push: bool,
 ) -> Vec<(OsString, OsString)> {
     let extra: &[&str] = match client {
         Some(Client::ClaudeCode) => &[INHERIT_CLIENT, INHERIT_CLAUDE].concat(),
         Some(Client::Codex) => &[INHERIT_CLIENT, INHERIT_CODEX].concat(),
         None => &[],
     };
-    let mut env = process::inherit(&[INHERIT, extra].concat(), lookup);
+    let pushing: &[&str] = if push { INHERIT_PUSH } else { &[] };
+    let mut env = process::inherit(&[INHERIT, extra, pushing].concat(), lookup);
     env.extend(path.map(|path| ("PATH".into(), path)));
     env.push(("NoDefaultCurrentDirectoryInExePath".into(), "1".into()));
     env.push(("NO_COLOR".into(), "1".into()));
@@ -435,7 +440,7 @@ impl Backend for RealBackend {
         let launch = Launch {
             program: program.path,
             shim: program.shim,
-            env: self.env(Some(client)),
+            env: self.env(Some(client), config.profile.permissions.git.push),
             version,
             files: self
                 .root
@@ -546,7 +551,7 @@ impl Backend for RealBackend {
         if resume.is_some_and(|id| home.is_none() || !self.session_available(job, id)) {
             return Err("session_unavailable".into());
         }
-        let mut env = self.env(Some(client));
+        let mut env = self.env(Some(client), profile.permissions.git.push);
         let fresh_id = if home.is_some() && resume.is_none() && client == Client::ClaudeCode {
             Some(claude_session_id()?)
         } else {
@@ -742,7 +747,7 @@ impl Backend for RealBackend {
                 return Err("command_denied");
             }
         }
-        let env = self.env(None);
+        let env = self.env(None, false);
         let redactor = Arc::new(Redactor::new(secret_values(&env)));
         let started = Instant::now();
         let total = Duration::from_secs(job.timeout_seconds.into());

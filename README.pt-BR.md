@@ -21,7 +21,7 @@ tarefa a ele, usando o cliente do Claude Code ou do Codex que você já usa. O S
   um commit.
 - [Claude Code](https://claude.com/claude-code) ou [Codex](https://openai.com/codex/),
   instalado e com a sua conta conectada.
-- [GitHub CLI](https://cli.github.com/) (`gh`), apenas para abrir pull requests.
+- [GitHub CLI](https://cli.github.com/) (`gh`), apenas para abrir pull requests e fazer merge deles.
 
 | | Windows x64 | macOS 13+ (Apple Silicon) | Linux x64 |
 | --- | --- | --- | --- |
@@ -66,6 +66,9 @@ Os agentes padrão usam o Claude Code. Se você usa o Codex, troque-os como expl
 - **Conversar com um agente** em uma cópia separada do seu projeto, conferir cada arquivo
   alterado e então fazer commit, merge ou abrir um pull request.
 - **Seguir um fluxo de trabalho guiado:** planejar, aprovar, construir, revisar.
+- **Definir até onde os agentes vão:** a permissão de push é definida por agente, e cada etapa
+  do fluxo de trabalho define se faz push, abre e faz merge do pull request com ou sem a sua
+  aprovação.
 - **Entregar uma tarefa a uma equipe de agentes** e acompanhar a execução: etapas, logs, custo
   e perguntas.
 - **Trabalhar em vários projetos** em uma só janela, cada um com as próprias tarefas.

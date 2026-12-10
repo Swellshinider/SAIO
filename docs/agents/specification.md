@@ -32,7 +32,8 @@ the workflow engine or as guided stages of one conversation. See
   ([providers](../architecture.md#providers), [agent skills](../architecture.md#agent-skills),
   [instructions](../architecture.md#agent-instructions)).
 - Agents run in the app process, each in its own Git worktree under the client's own
-  sandbox. A run ends on a local branch, and pushing needs an approval
+  sandbox. A run ends on a local branch unless the workflow has a source control step. How far
+  agents go (pushing, approvals, merging) is configured by the user
   ([workflow runner](runner.md)).
 
 See the [architecture](../architecture.md) and the [security model](../security.md).

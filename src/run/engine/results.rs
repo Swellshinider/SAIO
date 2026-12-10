@@ -134,7 +134,8 @@ impl Engine {
             | Outcome::Integration(Err(code))
             | Outcome::Remote(Err(code))
             | Outcome::Push(Err(code))
-            | Outcome::PullRequest(Err(code)) => {
+            | Outcome::PullRequest(Err(code))
+            | Outcome::Merge(Err(code)) => {
                 let state = &mut run.nodes[i];
                 state.failure = Some(code.to_owned());
                 state.finished += 1;
@@ -155,6 +156,14 @@ impl Engine {
             Outcome::PullRequest(Ok(())) => {
                 let node = Some(done.node_id.as_str());
                 self.event(run, Actor::System, EventKind::PullRequestOpened, node, None)?;
+                if flow_node(run, i)?.config.merge_pr {
+                    return self.ask(run, i, ApprovalAction::MergePullRequest);
+                }
+                run.nodes[i].finished += 1;
+            }
+            Outcome::Merge(Ok(())) => {
+                let node = Some(done.node_id.as_str());
+                self.event(run, Actor::System, EventKind::PullRequestMerged, node, None)?;
                 run.nodes[i].finished += 1;
             }
         }
@@ -239,6 +248,7 @@ impl Engine {
         for (done, what) in [
             (remote.pushed, "push"),
             (remote.pull_request, "pull_request"),
+            (remote.merged, "merge"),
         ] {
             if done {
                 let kind = EventKind::Reconciled;
@@ -249,23 +259,32 @@ impl Engine {
             self.ask(run, i, ApprovalAction::Push)
         } else if !remote.pull_request {
             self.ask(run, i, ApprovalAction::OpenPullRequest)
+        } else if !remote.merged && flow_node(run, i)?.config.merge_pr {
+            self.ask(run, i, ApprovalAction::MergePullRequest)
         } else {
             run.nodes[i].finished += 1;
             self.node_succeeded(run, i)
         }
     }
 
-    /// Waits for the operator before an external effect. This is asked in every mode.
+    /// Waits for the operator before an external effect, in every mode, unless the step
+    /// is set to go ahead on its own.
     fn ask(&mut self, run: &mut Run, i: usize, action: ApprovalAction) -> Result<()> {
-        let expiry = flow_node(run, i)?.config.expiry_hours;
-        self.request_node_approval(run, i, action, expiry)
+        let config = flow_node(run, i)?.config;
+        if config.skip_approval {
+            return self.start_effect(run, i, action);
+        }
+        self.request_node_approval(run, i, action, config.expiry_hours)
     }
 
-    /// The operator approved a push or a pull request: do just that.
+    /// Does just the one effect: a push, a pull request or its merge.
     fn start_effect(&mut self, run: &mut Run, i: usize, action: ApprovalAction) -> Result<()> {
         let node = flow_node(run, i)?;
         let launch = match action {
             ApprovalAction::Push => Launch::Push {
+                branch: run.branch.clone(),
+            },
+            ApprovalAction::MergePullRequest => Launch::Merge {
                 branch: run.branch.clone(),
             },
             _ => {
@@ -398,7 +417,9 @@ impl Engine {
             action,
             branch: matches!(
                 action,
-                ApprovalAction::Push | ApprovalAction::OpenPullRequest
+                ApprovalAction::Push
+                    | ApprovalAction::OpenPullRequest
+                    | ApprovalAction::MergePullRequest
             )
             .then(|| run.branch.clone()),
             status: ApprovalStatus::Pending,
@@ -496,9 +517,9 @@ impl Engine {
                     None,
                 )
             }
-            ApprovalAction::Push | ApprovalAction::OpenPullRequest => {
-                self.start_effect(run, i, approval.action)
-            }
+            ApprovalAction::Push
+            | ApprovalAction::OpenPullRequest
+            | ApprovalAction::MergePullRequest => self.start_effect(run, i, approval.action),
             _ => {
                 run.nodes[i].cleared = true;
                 run.nodes[i].status = NodeStatus::Ready;

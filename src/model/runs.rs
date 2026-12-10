@@ -430,6 +430,7 @@ pub enum EventKind {
     Reconciled,
     BranchPushed,
     PullRequestOpened,
+    PullRequestMerged,
     /// An agent asked the operator a question. The question itself is on the node.
     QuestionAsked,
     QuestionAnswered,
@@ -460,10 +461,12 @@ pub enum ApprovalAction {
     Gate,
     /// Keep going after the budget threshold.
     Budget,
-    /// Push the run branch. Asked in every approval mode.
+    /// Push the run branch. Asked unless the step skips approvals.
     Push,
-    /// Open the pull request. Asked in every approval mode, apart from the push.
+    /// Open the pull request. Asked unless the step skips approvals, apart from the push.
     OpenPullRequest,
+    /// Merge the pull request. Asked unless the step skips approvals, apart from the others.
+    MergePullRequest,
 }
 
 impl ApprovalAction {
@@ -475,6 +478,7 @@ impl ApprovalAction {
             Self::Budget => "budget",
             Self::Push => "push",
             Self::OpenPullRequest => "open_pull_request",
+            Self::MergePullRequest => "merge_pull_request",
         }
     }
 }

@@ -204,8 +204,9 @@ Git never runs inside the engine's transaction. A job is a worker thread that ma
 agent's worktree, runs the agent and commits (or discards) its changes, and an Integration
 or SourceControl node is a job too. It reports back through the same `Finished` message as
 an agent, and the engine records what it found (a drift event, what the remote already has)
-in a transaction of its own. Pushing and opening a pull request are separate jobs the engine
-starts only after the operator approved that one action. Cleanup runs on a thread
+in a transaction of its own. Pushing, opening a pull request and merging it are separate jobs,
+each started once the operator approved that one action, or at once when the step skips
+approvals. Cleanup runs on a thread
 and retains worktrees needed for recovery. Every branch stays. A job changes only a worktree
 that passes the [Git ownership checks](security/git.md#git-and-gh).
 

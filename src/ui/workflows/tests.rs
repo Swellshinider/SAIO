@@ -240,3 +240,25 @@ fn guided_template_is_valid_and_guided_ready() {
     let ids: Vec<&str> = stages.iter().map(|s| s.node_id.as_str()).collect();
     assert_eq!(ids, ["plan", "approve_plan", "build", "review"]);
 }
+
+#[test]
+fn only_a_source_control_step_keeps_its_publishing_settings() {
+    // A flow saved without the settings asks for approval and does not merge.
+    let old = r#"{"expiry_hours":null,"commands":[],"options":[]}"#;
+    let config: NodeConfig = serde_json::from_str(old).unwrap();
+    assert!(!config.skip_approval && !config.merge_pr);
+
+    let mut form = sample();
+    for kind in [NodeKind::SourceControl, NodeKind::Join] {
+        let step = &mut form.nodes[0].node;
+        step.kind = kind;
+        step.config.skip_approval = true;
+        step.config.merge_pr = true;
+        let saved = form.to_input().nodes[0].config.clone();
+        let publishes = kind == NodeKind::SourceControl;
+        assert_eq!(
+            (saved.skip_approval, saved.merge_pr),
+            (publishes, publishes)
+        );
+    }
+}

@@ -20,7 +20,7 @@ tarea, usando el cliente de Claude Code o de Codex que ya usas. SAIO está en **
   un commit.
 - [Claude Code](https://claude.com/claude-code) o [Codex](https://openai.com/codex/),
   instalado y con la sesión iniciada.
-- [GitHub CLI](https://cli.github.com/) (`gh`), solo para abrir pull requests.
+- [GitHub CLI](https://cli.github.com/) (`gh`), solo para abrir pull requests y hacer merge de ellos.
 
 | | Windows x64 | macOS 13+ (Apple Silicon) | Linux x64 |
 | --- | --- | --- | --- |
@@ -65,6 +65,9 @@ Los agentes predeterminados usan Claude Code. Si usas Codex, cámbialos como se 
 - **Conversar con un agente** sobre una copia aparte de tu proyecto, revisar cada archivo
   modificado y luego hacer commit, merge o abrir un pull request.
 - **Seguir un flujo de trabajo guiado:** planificar, aprobar, construir, revisar.
+- **Decidir hasta dónde llegan los agentes:** el permiso de push se define por agente, y cada
+  paso del flujo de trabajo define si hace push, abre y hace merge del pull request con o sin
+  tu aprobación.
 - **Encargar una tarea a un equipo de agentes** y seguir la ejecución: pasos, registros, costo
   y preguntas.
 - **Trabajar en varios proyectos** en una sola ventana, cada uno con sus propias tareas.

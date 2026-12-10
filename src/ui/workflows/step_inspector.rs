@@ -284,6 +284,8 @@ pub(super) fn render_step_inspector(
 
     let r_appr = root.to_path_buf();
     let r_ovr = root.to_path_buf();
+    let r_ask = root.to_path_buf();
+    let r_merge = root.to_path_buf();
 
     let card = theme::card(cx)
         .w_full()
@@ -437,6 +439,38 @@ pub(super) fn render_step_inspector(
                 None,
                 NumberInput::new(&si.expiry).small(),
                 cx,
+            ))
+        })
+        .when(node.kind == NodeKind::SourceControl, |col| {
+            col.child(widgets::checkbox(
+                "wf-step-ask-publish",
+                loc.text("workflows.ask_publish").to_owned(),
+                !node.config.skip_approval,
+                cx.listener(move |app, next: &bool, _, cx| {
+                    if let Some(i) = app.entry_index(&r_ask)
+                        && let Some(ed) = app.projects[i].screens.workflows.editing.as_mut()
+                        && let Some(cur) = ed.selected.clone()
+                        && let Some(n) = ed.form.nodes.iter_mut().find(|n| n.node.id == cur)
+                    {
+                        n.node.config.skip_approval = !*next;
+                        cx.notify();
+                    }
+                }),
+            ))
+            .child(widgets::checkbox(
+                "wf-step-merge",
+                loc.text("workflows.merge_pr").to_owned(),
+                node.config.merge_pr,
+                cx.listener(move |app, next: &bool, _, cx| {
+                    if let Some(i) = app.entry_index(&r_merge)
+                        && let Some(ed) = app.projects[i].screens.workflows.editing.as_mut()
+                        && let Some(cur) = ed.selected.clone()
+                        && let Some(n) = ed.form.nodes.iter_mut().find(|n| n.node.id == cur)
+                    {
+                        n.node.config.merge_pr = *next;
+                        cx.notify();
+                    }
+                }),
             ))
         })
         .child(deps_block)

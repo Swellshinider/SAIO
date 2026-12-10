@@ -50,9 +50,12 @@ Dynamic nodes (fan-out, decision, spawn policies) run in `src/run/dynamic.rs`, a
   Errors are machine-readable codes translated as `error.<code>`. `cargo test`
   checks that the catalogs match.
 - Use cargo for development commands, see the [development guide](docs/development.md).
+- SAIO imposes no behaviour restriction of its own: what agents and workflows may do is each
+  user's configuration. The working rules in this file (review before committing, approval to
+  push or open a pull request) bind whoever develops SAIO and are not product behaviour.
 - Real execution must persist workflow state per project. Runtime and tool
   boundaries enforce the [security rules](docs/security.md), including isolated
-  workspaces, one-time approvals, bounded retries, versioned machine-readable
+  workspaces, one-time approvals the user may turn off, bounded retries, versioned machine-readable
   artifacts and redacted logs. No automated check requires paid provider calls.
 
 ## Agent guardrails

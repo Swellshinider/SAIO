@@ -153,11 +153,6 @@ fn what_no_client_can_express_is_refused_for_both() {
             "secrets",
         ),
         (
-            profile(|i| i.permissions.git.push = true),
-            open(),
-            "git_push",
-        ),
-        (
             profile(|i| i.permissions.filesystem.allowed_paths = vec!["src/**".into()]),
             open(),
             "allowed_paths",

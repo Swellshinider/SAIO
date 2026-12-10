@@ -95,7 +95,7 @@ Each node has its own status: `pending`, `ready`, `running`, `awaiting_approval`
 | TestPipeline | Runs each configured command in the worktree of the upstream work and records a `TestReport`. A command that matches the tool policy's denied commands is not run and blocks the node, see [Denied commands](agent-execution.md#denied-commands). |
 | Join | Succeeds when all dependencies have. |
 | Integration | Builds the run branch from the base commit and merges the worker branches into it. |
-| SourceControl | Pushes the run branch and opens a pull request with `gh`, each after its own approval. |
+| SourceControl | Pushes the run branch, opens a pull request with `gh` and, when set to, merges it. Each asks for its own approval unless the step skips approvals. |
 | DynamicFanout | Reads the plan of the planner before it, validates it and records its items on the node, in order. It starts no agent and ends at once, like Join. |
 | OrchestratorDecision | Reads the decision of the orchestrator before it, checks it against its options and records the choice (and a count). It starts no agent and ends at once. |
 
@@ -159,15 +159,16 @@ nodes](dynamic-nodes.md#dynamic-nodes).
   gave up on its job.
 - **Approval mode.** In `manual` mode the operator approves before every Agent and TestPipeline node starts. In
   `recommended` and `automatic` mode only configured gates ask: `HumanApproval` nodes and
-  nodes with `approval_required`. In every mode, automatic included, pushing and opening a
-  pull request each need their own approval (`push` and `open_pull_request`).
+  nodes with `approval_required`. A source control step asks in every mode, automatic included,
+  for each of `push`, `open_pull_request` and `merge_pull_request`, unless the step skips
+  approvals (`skip_approval`).
 
 ## Approvals
 
-An approval records the action, its scope (the run and the node, and the branch for a push or a
-pull request), the operator's decision and the time. The event trail records that it was
-requested with the action as its detail (`start_node`, `gate`, `budget`, `push` or
-`open_pull_request`). It covers that one action. A retry, a rework loop or a resume that repeats
+An approval records the action, its scope (the run and the node, and the branch for a push, a
+pull request or a merge), the operator's decision and the time. The event trail records that it was
+requested with the action as its detail (`start_node`, `gate`, `budget`, `push`,
+`open_pull_request` or `merge_pull_request`). It covers that one action. A retry, a rework loop or a resume that repeats
 the action asks again. An approval that passes its expiry is treated as rejected. An approval
 that is withdrawn (the run ended or was interrupted) is recorded in the event trail.
 
@@ -326,6 +327,8 @@ after. A node that starts again starts without them.
   not rebase, and the work still starts from the base commit.
 - **SourceControl** needs an Integration node before it, because that is what makes the run
   branch, and a workflow without one is refused at start with `flow_invalid`.
+  - The step has two settings, both off by default: **skip approval** (`skip_approval`), so it
+    acts without asking, and **merge** (`merge_pr`), so it also merges its pull request.
   - It first looks at the remote, before any approval: `git ls-remote` for exactly
     `refs/heads/<run branch>` (it counts only at the same commit as the local branch) and, if it
     is there, `gh pr list --head <branch>` for an open pull request. These are read-only, and
@@ -333,13 +336,24 @@ after. A node that starts again starts without them.
     [Security](../security/git.md#git-and-gh).
   - What exists is skipped and recorded as `reconciled`. What is missing is asked for: a
     **push** approval, then the push, then an **open_pull_request** approval, then `gh pr
-    create`. Each approval covers its own action and both are asked in every approval mode. The
-    approval records the branch, and the `approval_requested` event records the action.
-  - A push is never forced, and only the remote `origin` is used. The push and the pull request
-    look again just before they act, so a repeat after an interruption does neither twice.
+    create`, then, for a step that merges, a **merge_pull_request** approval and a synchronous
+    merge request through `gh api`.
+    Each approval covers its own action and is asked in every approval mode. The approval
+    records the branch, and the `approval_requested` event records the action. A step that
+    skips approvals does each action as soon as the one before it ends.
+  - The merge is a merge commit into the pull request's base, which is the repository's default
+    branch, whatever branch the run started from. It does not wait for checks that are not
+    required. When GitHub does not merge it (a required check, branch protection, a merge
+    queue), the node fails with `pr_merge_failed`, and a retry repeats only the merge. The
+    request binds the expected head commit and never schedules auto-merge or joins a queue.
+  - A step that merges first asks `gh` whether a pull request was already merged at the local
+    commit, so a repeat does nothing even when GitHub deleted the branch.
+  - A push is never forced, and only the remote `origin` is used. The push, the pull request and
+    the merge look again just before they act, so a repeat after an interruption does none
+    twice.
   - If the run is cancelled while a push or a pull request is under way and it still reaches the
-    remote, the event is recorded (`branch_pushed` or `pull_request_opened`, with the detail
-    `after_stop`) and the run stays cancelled.
+    remote, the event is recorded (`branch_pushed`, `pull_request_opened` or
+    `pull_request_merged`, with the detail `after_stop`) and the run stays cancelled.
 - When a run ends or is interrupted, cleanup keeps worktrees required by pending questions
   and recoverable sessions. The engine retries for a few seconds when a stopped process
   still holds a file and stops retrying as soon as the run is live again. A link is
@@ -359,12 +373,13 @@ minute per question. The app never calls it on the UI thread:
 [`Runner::start`](desktop-app.md#starting-from-the-app) does it on a worker.
 
 Failures carry codes on the node and in the event trail: `worktree_failed`, `commit_failed`,
-`merge_conflict`, `git_failed`, `remote_failed`, `push_failed` and `pr_failed`. Starting a
+`merge_conflict`, `git_failed`, `remote_failed`, `push_failed`, `pr_failed` and
+`pr_merge_failed`. Starting a
 run can also be refused with `git_missing`, `git_failed`, `git_timeout` (Git did not answer
 in time) and `git_setup_unsafe` (SAIO's empty hooks folder has something in it or is a
 link, or the repository defines more settings than can be checked). The events this adds
-are `warning`, `drift`, `reconciled`, `branch_pushed` and `pull_request_opened`, whose
-details are codes.
+are `warning`, `drift`, `reconciled`, `branch_pushed`, `pull_request_opened` and
+`pull_request_merged`, whose details are codes.
 
 ## Recovery
 
@@ -401,7 +416,7 @@ details are codes.
   without a recorded session and checkpoint, and every client build not enabled for recovery
   (which runs in ephemeral mode), restarts fresh on resume. Pending
   questions keep their saved answer history and worktree checkpoints. External effects
-  are reconciled before repeating a push or pull request. Only one run can be active
+  are reconciled before repeating a push, pull request or merge. Only one run can be active
   per project. Project open sweeps abandoned resources while protecting saved recovery
   state and worktrees associated with a run that resumes meanwhile.
 

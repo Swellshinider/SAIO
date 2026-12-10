@@ -672,6 +672,15 @@ impl Vcs for ScriptedGit {
         *self.pr_result.lock().unwrap()
     }
 
+    // Threads never merge a pull request: only a workflow step does.
+    fn pull_request_merged(&self, _: &str) -> Result<bool, Failure> {
+        Ok(false)
+    }
+
+    fn merge_pull_request(&self, _: &str) -> Result<(), Failure> {
+        Err("pr_merge_failed")
+    }
+
     fn remove_worktrees(&self, run_id: &str, _: &dyn Fn() -> bool) -> bool {
         let until = Instant::now() + Duration::from_secs(30);
         while self.hold_remove.load(Ordering::SeqCst) && Instant::now() < until {

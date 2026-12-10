@@ -37,7 +37,8 @@ Every client and test command:
   alone `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS` and its own `CLAUDE_CONFIG_DIR` or
   `CODEX_HOME` (a test command gets none of those), the locale, the proxy and certificate variables, and a
   `PATH` rebuilt without relative or project entries. **No `GIT_*` variable, no `GH_TOKEN` or
-  `GITHUB_TOKEN`, no `SSH_AUTH_SOCK`, no `NODE_OPTIONS`, and no provider key passes.** SAIO
+  `GITHUB_TOKEN`, no `NODE_OPTIONS`, and no provider key passes.** A client whose profile may
+  push also gets `SSH_AUTH_SOCK`, `GH_HOST` and `GH_CONFIG_DIR`. SAIO
   never reads, stores or injects provider credentials: a client signs in with its own login.
 - **Runs with a timeout and a stop signal**, and a timeout or a stop ends the process and
   what it started. Standard error is read with standard output, and both are read to their
@@ -159,7 +160,10 @@ A client or a test command starts with an allowlist and nothing else of SAIO's e
 - Proxy and certificate variables (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY` and
   the lower case forms, `SSL_CERT_FILE`, `SSL_CERT_DIR`, `NODE_EXTRA_CA_CERTS`).
 
-No `GIT_*` variable, no `GH_TOKEN` or `GITHUB_TOKEN`, no `SSH_AUTH_SOCK`, no `NODE_OPTIONS`
+A client whose profile may push (`git.push`) also gets `SSH_AUTH_SOCK`, `GH_HOST` and
+`GH_CONFIG_DIR`.
+
+No `GIT_*` variable, no `GH_TOKEN` or `GITHUB_TOKEN`, no `NODE_OPTIONS`
 or loader variable, and no provider key (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, ...) passes.
 The model is the native subscription model: the client signs in with its own login, which
 keeps the sign-in in its own configuration. SAIO never reads, stores or injects provider

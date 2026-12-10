@@ -56,6 +56,7 @@ fn every_failure_code_in_the_run_module_is_in_the_list() {
         "integration",
         "push",
         "pull_request",
+        "merge",
         "uncommitted_changes",
         "invalid_state",
         "run_active",

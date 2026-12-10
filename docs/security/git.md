@@ -23,10 +23,13 @@ caller's thread, for up to a minute per question, so a screen must call it off i
 | `git branch -d -- <branch>` | A thread's worktree was made and its start failed | A branch name that passed the name check, then `--` | Never `-D`: a branch with unmerged work stays. Run after the tree is removed. |
 | `git remote get-url [--push] -- origin` | Source control or a thread Git job | Fixed | Reads the repository's configuration. |
 | `git ls-remote --exit-code --heads --upload-pack=git-upload-pack -- <url> refs/heads/<branch>` | Source control, reconciliation or a thread Git job | The run or thread branch | Read only. Network. |
-| `git push --no-verify --no-signed --receive-pack=git-receive-pack -- <url> <ref>:<ref>` | After that action's push approval | The approved run or thread branch | Never forced. Network. |
+| `git push --no-verify --no-signed --receive-pack=git-receive-pack -- <url> <ref>:<ref>` | After that action's push approval, or at once when the step skips approvals | The run or thread branch | Never forced. Network. |
 | `git config --system\|--global --includes --get-regexp` and `--get-all` | Before a network call | `credential.*helper` and `core.sshCommand` | Reads the operator's own files, never the repository's. |
 | `gh pr list --head <branch> --state open --json number` | Source control, reconciliation or a thread PR job | The run or thread branch | Read only. Network. |
-| `gh pr create --head <branch> --title=<title> --body-file -` | After that action's pull request approval | The title is one `--title=` argument and the body goes on standard input | Network. Separate approval from push. |
+| `gh pr create --head <branch> --title=<title> --body-file -` | After that action's pull request approval, or at once when the step skips approvals | The title is one `--title=` argument and the body goes on standard input | Network. Separate approval from push. |
+| `gh pr list --head <branch> --state merged --json headRefOid` | A source control step set to merge | The run branch | Read only. Network. Only a pull request merged at the local commit counts. |
+| `gh pr view <branch> --json number,url` | Before a source-control merge | The run branch | Read only. Looks up the PR number and its GitHub host. Network. |
+| `gh api --hostname <host> --method PUT repos/{owner}/{repo}/pulls/<number>/merge --raw-field merge_method=merge --raw-field sha=<sha>` | After that action's merge approval, or at once when the step skips approvals | The PR number and host looked up for the run branch and its local commit | The synchronous endpoint merges into the PR's base only at the expected commit. It respects branch protection and refuses a required merge queue without scheduling a merge. Network. |
 
 Thread Git actions require an idle, unarchived Worktree thread. Local threads expose only
 read-only Changes against `HEAD`. Commit and discard operate only on a registered thread
@@ -43,8 +46,8 @@ nothing, and a changed head requires a new request (`git_approval_stale`). An ap
 consumed once, never reused for the other action. The approved job checks whether the remote
 already has that head or the PR already exists before acting, so retries do not duplicate the
 effect. Push is never forced. Push and `gh` run on their own workers, off the supervisor and
-UI threads. These are operator jobs, separate from the agent-turn effect gate: `git_push_denied`
-still denies an agent's push before any prompt, in every permission mode.
+UI threads. These are operator jobs, separate from the agent-turn effect gate, which lets an
+agent push only when its profile may (`git_push_denied` otherwise).
 
 Changes paths and diff text are untrusted. Git output is bounded by `OUTPUT_LIMIT`, then
 sanitized with the agent file-diff helpers (`sanitize_multiline`/`strip_unsafe`) and redacted;
@@ -137,7 +140,8 @@ What remains exposed, and is not neutralized:
   names, and, with `http.proxy`, through a proxy it names, or turn off `http.sslVerify`. They
   carry only the branch name and the operator's own credentials for that host. That is the
   same exposure as running `git fetch` in the repository, and the push still needs the
-  operator's approval. `gh pr list` also asks the repository host.
+  operator's approval unless the step skips approvals. `gh pr list` also asks the repository
+  host.
 - `core.alternateRefsCommand`, `core.gitProxy`, `core.pager`, `core.editor` and other
   settings that name programs but are used only by commands SAIO does not run, or only for
   protocols it does not allow, are not blanked.

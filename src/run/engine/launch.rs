@@ -24,6 +24,7 @@ pub(in crate::run) enum Launch {
     Remote {
         branch: String,
         base: String,
+        merge: bool,
     },
     Push {
         branch: String,
@@ -32,6 +33,9 @@ pub(in crate::run) enum Launch {
         branch: String,
         title: String,
         body: String,
+    },
+    Merge {
+        branch: String,
     },
 }
 
@@ -51,6 +55,7 @@ impl Launch {
             Self::Remote { .. } => JobKind::Remote,
             Self::Push { .. } => JobKind::Push,
             Self::PullRequest { .. } => JobKind::PullRequest,
+            Self::Merge { .. } => JobKind::Merge,
         }
     }
 }
@@ -200,14 +205,21 @@ pub(in crate::run) fn execute(
             vcs.worktree(&tree)?;
             Ok(drift)
         })()),
-        Launch::Remote { branch, base } => Outcome::Remote((|| {
+        Launch::Remote {
+            branch,
+            base,
+            merge,
+        } => Outcome::Remote((|| {
             let drift = moved(&base)?;
-            let pushed = vcs.remote_has(&branch)?;
-            let pull_request = pushed && vcs.pull_request_exists(&branch)?;
+            // Asked first: GitHub may delete a merged branch, which would look unpushed.
+            let merged = merge && vcs.pull_request_merged(&branch)?;
+            let pushed = merged || vcs.remote_has(&branch)?;
+            let pull_request = merged || (pushed && vcs.pull_request_exists(&branch)?);
             Ok(Remote {
                 drift,
                 pushed,
                 pull_request,
+                merged,
             })
         })()),
         Launch::Push { branch } => Outcome::Push((|| {
@@ -230,6 +242,15 @@ pub(in crate::run) fn execute(
             }
             if !vcs.pull_request_exists(&branch)? {
                 vcs.open_pull_request(&branch, &title, &body)?;
+            }
+            Ok(())
+        })()),
+        Launch::Merge { branch } => Outcome::Merge((|| {
+            if stopped() {
+                return Err("cancelled");
+            }
+            if !vcs.pull_request_merged(&branch)? {
+                vcs.merge_pull_request(&branch)?;
             }
             Ok(())
         })()),

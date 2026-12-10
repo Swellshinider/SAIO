@@ -66,6 +66,8 @@
   "workflows.on_failure": "En caso de fallo",
   "workflows.max_retries": "Reintentos",
   "workflows.approval": "Pedir aprobación antes de este paso",
+  "workflows.ask_publish": "Pedir aprobación antes del push, el pull request y el merge",
+  "workflows.merge_pr": "Hacer merge del pull request en la rama predeterminada",
   "workflows.write_override": "Permitir que este paso de {role} escriba (excepción)",
   "workflows.expiry": "Caduca después de (horas, 0 = nunca)",
   "workflows.commands": "Comandos (uno por línea)",

@@ -174,6 +174,7 @@
   "error.merge_base_moved": "El proyecto debe estar en la rama base de la conversación, sin ninguna fusión ni rebase en curso, para fusionar los cambios.",
   "error.push_failed": "No se pudo enviar la rama al repositorio remoto. Comprueba el acceso al remoto e inténtalo de nuevo.",
   "error.pr_failed": "No se pudo abrir el pull request. Comprueba el acceso al repositorio e inténtalo de nuevo.",
+  "error.pr_merge_failed": "No se pudo hacer merge del pull request. Comprueba en GitHub las comprobaciones obligatorias, la protección de la rama y la configuración de merge e inténtalo de nuevo.",
   "error.remote_failed": "No se pudo consultar el repositorio remoto. Comprueba el acceso al remoto e inténtalo de nuevo.",
   "error.git_action_local_unsupported": "Esta acción de Git solo está disponible para conversaciones en Worktree. Las conversaciones locales solo permiten consultar los cambios.",
   "error.git_approval_stale": "Esta aprobación de Git ya no es válida. Solicita una nueva aprobación para la rama y el commit actuales.",

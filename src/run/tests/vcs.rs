@@ -668,3 +668,88 @@ fn a_run_on_a_real_repository_integrates_the_workers_and_leaves_the_project_alon
     let branches = git(&["branch", "--list", "saio/*", "--format=%(refname:short)"]);
     assert_eq!(branches.lines().count(), 3, "{branches}");
 }
+
+/// [`shipping`], with how the source control step is set.
+fn publishing(rig: &Rig, skip_approval: bool, merge_pr: bool) -> Vec<FlowNode> {
+    let mut nodes = shipping(rig);
+    nodes[2].config.skip_approval = skip_approval;
+    nodes[2].config.merge_pr = merge_pr;
+    nodes
+}
+
+#[test]
+fn a_step_that_skips_approval_publishes_and_merges_with_no_stop() {
+    for merge in [false, true] {
+        let mut rig = Rig::new();
+        let nodes = publishing(&rig, true, merge);
+        let id = rig.start_with(nodes, vec![], automatic());
+        assert_eq!(rig.run(&id).status, RunStatus::Succeeded);
+        assert!(rig.store().approvals(&id).unwrap().is_empty());
+        let vcs = &rig.fake.vcs;
+        assert_eq!(vcs.pushes.load(Ordering::SeqCst), 1);
+        assert_eq!(vcs.pr_created.lock().unwrap().len(), 1);
+        assert_eq!(vcs.merges.load(Ordering::SeqCst), usize::from(merge));
+        assert_eq!(
+            rig.kinds(&id).contains(&EventKind::PullRequestMerged),
+            merge
+        );
+    }
+}
+
+#[test]
+fn a_merge_asks_for_its_own_approval() {
+    let mut rig = Rig::new();
+    let nodes = publishing(&rig, false, true);
+    let id = rig.start_with(nodes, vec![], automatic());
+    for action in [
+        ApprovalAction::Push,
+        ApprovalAction::OpenPullRequest,
+        ApprovalAction::MergePullRequest,
+    ] {
+        let approval = pending(&rig, &id);
+        assert_eq!(approval.action, action);
+        assert_eq!(approval.branch, Some(rig.run(&id).branch));
+        assert_eq!(rig.fake.vcs.merges.load(Ordering::SeqCst), 0);
+        rig.send(Command::Approve(approval.id));
+    }
+    assert_eq!(rig.run(&id).status, RunStatus::Succeeded);
+    assert_eq!(rig.fake.vcs.merges.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_merged_pull_request_is_not_published_again_when_its_branch_is_gone() {
+    let mut rig = Rig::new();
+    let nodes = publishing(&rig, false, true);
+    rig.fake.vcs.merged.store(true, Ordering::SeqCst);
+    let id = rig.start_with(nodes, vec![], automatic());
+    assert_eq!(rig.run(&id).status, RunStatus::Succeeded);
+    assert!(rig.store().approvals(&id).unwrap().is_empty());
+    assert_eq!(rig.fake.vcs.pushes.load(Ordering::SeqCst), 0);
+    assert!(rig.fake.vcs.pr_created.lock().unwrap().is_empty());
+    assert_eq!(
+        detail_of(&rig, &id, EventKind::Reconciled),
+        ["push", "pull_request", "merge"].map(|d| Some(d.to_owned()))
+    );
+}
+
+#[test]
+fn a_failed_merge_blocks_the_step_and_a_retry_only_merges() {
+    let mut rig = Rig::new();
+    let nodes = publishing(&rig, true, true);
+    rig.fake.vcs.merge_fails.store(true, Ordering::SeqCst);
+    let id = rig.start_with(nodes, vec![], automatic());
+    let step = rig.node(&id, "ship");
+    assert_eq!(step.status, NodeStatus::Blocked);
+    assert_eq!(step.failure.as_deref(), Some("pr_merge_failed"));
+
+    rig.fake.vcs.merge_fails.store(false, Ordering::SeqCst);
+    rig.send(Command::Retry {
+        run: id.clone(),
+        node: "ship".into(),
+    });
+    assert_eq!(rig.run(&id).status, RunStatus::Succeeded);
+    let vcs = &rig.fake.vcs;
+    assert_eq!(vcs.pushes.load(Ordering::SeqCst), 1);
+    assert_eq!(vcs.pr_created.lock().unwrap().len(), 1);
+    assert_eq!(vcs.merges.load(Ordering::SeqCst), 1);
+}
