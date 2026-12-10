@@ -169,7 +169,9 @@ branches and the release process are in [docs/releasing.md](releasing.md).
 
 - **Regenerate icons** (zero external Python dependencies): `python scripts/generate-icons.py`
   updates `assets/icons/saio-{128,256,512}.png`, `saio.ico` and `saio.icns` from the vector design
-  in `assets/icons/saio.svg`.
+  in `assets/icons/saio.svg`. The transparent SVG contains solid-color paths with absolute
+  `M`, `L`, `Q` and `Z` commands. The READMEs and the in-app brand emblem use the same SVG.
+  Run `python -B scripts/test_generate_icons.py` to check transparency and packaged icons.
 - **Windows**: `cargo build --release --locked` then `pwsh ./scripts/package-windows.ps1` produces
   `dist/saio-<ver>-x86_64-pc-windows-msvc.zip` and, when Inno Setup 6 (`ISCC.exe`) is installed,
   `dist/saio-<ver>-x86_64-setup.exe` (supporting both per-user and global installation).

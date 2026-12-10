@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/icons/saio.svg" alt="Logotipo de SAIO" width="160" height="160">
+</p>
+
 <h1 align="center">Super AI Orchestrator (SAIO)</h1>
 
 SAIO es una herramienta local de flujos de trabajo con IA para desarrolladores

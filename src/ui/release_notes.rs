@@ -3,6 +3,8 @@
 //! Release notes fetched from GitHub Releases are untrusted Markdown and always render through
 //! SAIO's safe Markdown renderer (`crate::ui::markdown::render`).
 
+use std::sync::{Arc, LazyLock};
+
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{Disableable, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
@@ -16,79 +18,20 @@ use crate::update::{
     is_allowed_release_page_url,
 };
 
-/// Clean geometric SAIO emblem rendered natively in GPUI, matching `assets/icons/saio.svg`.
-pub fn brand_emblem(size_px: f32, _cx: &App) -> Div {
-    let radius = (size_px * 0.22).round();
-    let ring = (size_px * 0.44).round();
-    let core = (size_px * 0.20).round();
-    let node = (size_px * 0.16).round();
-    let pad = (size_px * 0.14).round();
+static BRAND_EMBLEM: LazyLock<Arc<Image>> = LazyLock::new(|| {
+    Arc::new(Image::from_bytes(
+        ImageFormat::Svg,
+        include_bytes!("../../assets/icons/saio.svg").to_vec(),
+    ))
+});
 
+/// The shared vector emblem is embedded so packaged apps need no external asset path.
+pub fn brand_emblem(size_px: f32, _cx: &App) -> Div {
     div()
         .w(px(size_px))
         .h(px(size_px))
         .flex_shrink_0()
-        .relative()
-        .rounded(px(radius))
-        .bg(rgb(0x181B22))
-        .border_1()
-        .border_color(rgb(0x2F3645))
-        .flex()
-        .items_center()
-        .justify_center()
-        // Top workflow node
-        .child(
-            div()
-                .absolute()
-                .top(px(pad))
-                .left(px((size_px - node) * 0.5))
-                .w(px(node))
-                .h(px(node))
-                .rounded_full()
-                .bg(rgb(0x6BA0FF)),
-        )
-        // Bottom-left workflow node
-        .child(
-            div()
-                .absolute()
-                .bottom(px(pad))
-                .left(px(pad))
-                .w(px(node))
-                .h(px(node))
-                .rounded_full()
-                .bg(rgb(0x4E82EE)),
-        )
-        // Bottom-right workflow node
-        .child(
-            div()
-                .absolute()
-                .bottom(px(pad))
-                .right(px(pad))
-                .w(px(node))
-                .h(px(node))
-                .rounded_full()
-                .bg(rgb(0x4E82EE)),
-        )
-        // Central orchestrator hub
-        .child(
-            div()
-                .w(px(ring))
-                .h(px(ring))
-                .rounded_full()
-                .bg(rgb(0xE8EEF9))
-                .border_2()
-                .border_color(rgb(0x3E74E6))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(
-                    div()
-                        .w(px(core))
-                        .h(px(core))
-                        .rounded_full()
-                        .bg(rgb(0x3E74E6)),
-                ),
-        )
+        .child(img(BRAND_EMBLEM.clone()).w_full().h_full())
 }
 
 pub fn render(app: &mut SaioApp, cx: &mut Context<SaioApp>) -> AnyElement {

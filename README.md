@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/icons/saio.svg" alt="SAIO logo" width="160" height="160">
+</p>
+
 <h1 align="center">Super AI Orchestrator (SAIO)</h1>
 
 SAIO is a local AI workflow tool for solo developers. Open project folders in a native
