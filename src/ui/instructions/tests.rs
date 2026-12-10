@@ -1,0 +1,78 @@
+use super::*;
+use crate::app::{BackendFactory, GlobalView};
+use crate::i18n::Locale;
+use crate::project::{Registry, ThemePreference, tests::Scratch};
+use crate::run::fake::{Scripted, ready_app_db_at};
+use core::prelude::v1::test;
+use gpui_kit::TestAppContext;
+use gpui_kit::component::Root;
+use std::sync::Arc;
+
+#[gpui_kit::test]
+fn instruction_views_render_across_locales_and_themes(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        theme::install(ThemePreference::Dark, cx);
+        crate::app::bind_keys(cx);
+    });
+    let dir = Scratch::new("ui-instructions");
+    let app_db = ready_app_db_at(&dir.0);
+    let store = crate::store::Store::open_app(&app_db).unwrap();
+    let item = store
+        .create_instruction(AgentInstructionInput {
+            name: "Focused changes".into(),
+            description: "Keep changes small.".into(),
+            content: "## Rules\nPreserve unrelated work.".into(),
+            activation: SkillActivation::Global,
+            priority: 0,
+        })
+        .unwrap();
+    let fake = Arc::new(Scripted::default());
+    let factory: BackendFactory = Arc::new(move |_| fake.clone());
+    let app = cx.new(|cx| {
+        SaioApp::new_for_test(
+            dir.0.clone(),
+            None,
+            Locale::English,
+            Registry::default(),
+            factory,
+            app_db,
+            cx,
+        )
+    });
+    let (_window, visual) = cx.add_window_view(|window, cx| Root::new(app.clone(), window, cx));
+    for locale in Locale::ALL {
+        for preference in [ThemePreference::Dark, ThemePreference::Light] {
+            visual.update(|window, cx| {
+                app.update(cx, |app, cx| {
+                    app.set_locale(locale);
+                    app.set_theme(preference, Some(window), cx);
+                    app.open_instructions(cx);
+                    app.instructions_ui.open_list();
+                })
+            });
+            visual.run_until_parked();
+            assert_eq!(
+                visual.update(|_, cx| app.read(cx).global_view),
+                GlobalView::Instructions
+            );
+            for view in 0..4 {
+                visual.update(|_, cx| {
+                    app.update(cx, |app, cx| {
+                        match view {
+                            0 => app.instructions_ui.open_detail(item.id.clone()),
+                            1 => app.instructions_ui.open_edit(&item),
+                            2 => app.instructions_ui.form.preview = true,
+                            _ => {
+                                app.instructions_ui.open_detail(item.id.clone());
+                                app.instructions_ui.confirm_delete = true;
+                            }
+                        }
+                        cx.notify();
+                    })
+                });
+                visual.run_until_parked();
+            }
+        }
+    }
+}

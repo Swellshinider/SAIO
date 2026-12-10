@@ -20,6 +20,7 @@ fn threads_crud_controls_archive_lenient_listing_and_crash_recovery() {
             location: ExecutionLocation::Worktree,
             task_id: None,
             skill_overrides: Default::default(),
+            instruction_overrides: Default::default(),
         })
         .unwrap();
     assert_eq!(th_ro.permission_mode, PermissionMode::ReadOnly);
@@ -41,6 +42,7 @@ fn threads_crud_controls_archive_lenient_listing_and_crash_recovery() {
             location: ExecutionLocation::Local,
             task_id: None,
             skill_overrides: Default::default(),
+            instruction_overrides: Default::default(),
         })
         .unwrap();
     assert_eq!(th_rw.permission_mode, PermissionMode::Ask);
@@ -208,6 +210,7 @@ fn crash_recovery_pauses_a_running_guide_and_its_stage_card() {
             location: ExecutionLocation::Local,
             task_id: None,
             skill_overrides: Default::default(),
+            instruction_overrides: Default::default(),
         })
         .unwrap();
     let stage = GuideStage {
@@ -289,6 +292,7 @@ fn threads_for_task_lists_only_non_archived_linked_threads() {
             location: ExecutionLocation::Worktree,
             task_id: Some(task_a.id.clone()),
             skill_overrides: Default::default(),
+            instruction_overrides: Default::default(),
         })
         .unwrap();
     let th_a2 = store
@@ -300,6 +304,7 @@ fn threads_for_task_lists_only_non_archived_linked_threads() {
             location: ExecutionLocation::Worktree,
             task_id: Some(task_a.id.clone()),
             skill_overrides: Default::default(),
+            instruction_overrides: Default::default(),
         })
         .unwrap();
     store.archive_thread(&th_a2.id).unwrap();
@@ -312,6 +317,7 @@ fn threads_for_task_lists_only_non_archived_linked_threads() {
             location: ExecutionLocation::Worktree,
             task_id: Some(task_b.id.clone()),
             skill_overrides: Default::default(),
+            instruction_overrides: Default::default(),
         })
         .unwrap();
 
@@ -333,6 +339,7 @@ fn queued_messages_backward_compat_preserved_on_interrupt_and_cleared_on_archive
             location: ExecutionLocation::Worktree,
             task_id: None,
             skill_overrides: Default::default(),
+            instruction_overrides: Default::default(),
         })
         .unwrap();
     assert!(th.queued_messages.is_empty());
@@ -387,6 +394,7 @@ fn unarchive_restores_idle_or_budget_exceeded_and_refuses_active_threads() {
             location: ExecutionLocation::Worktree,
             task_id: None,
             skill_overrides: Default::default(),
+            instruction_overrides: Default::default(),
         })
         .unwrap();
 
@@ -457,6 +465,7 @@ fn search_project_matches_threads_messages_tasks_runs_and_redacts_snippets() {
             location: ExecutionLocation::Local,
             task_id: Some(task.id.clone()),
             skill_overrides: Default::default(),
+            instruction_overrides: Default::default(),
         })
         .unwrap();
     let archived_th = store
@@ -468,6 +477,7 @@ fn search_project_matches_threads_messages_tasks_runs_and_redacts_snippets() {
             location: ExecutionLocation::Local,
             task_id: None,
             skill_overrides: Default::default(),
+            instruction_overrides: Default::default(),
         })
         .unwrap();
     store
@@ -548,6 +558,7 @@ fn search_handles_expanding_unicode_snippets_non_ascii_prefilter_and_archived_li
             location: ExecutionLocation::Local,
             task_id: None,
             skill_overrides: Default::default(),
+            instruction_overrides: Default::default(),
         })
         .unwrap();
     let expanding = format!("{} needle AÇÃO", "İ".repeat(130));
@@ -594,6 +605,7 @@ fn search_handles_expanding_unicode_snippets_non_ascii_prefilter_and_archived_li
             location: ExecutionLocation::Local,
             task_id: None,
             skill_overrides: Default::default(),
+            instruction_overrides: Default::default(),
         })
         .unwrap();
     store.archive_thread(&old_archived.id).unwrap();
@@ -607,6 +619,7 @@ fn search_handles_expanding_unicode_snippets_non_ascii_prefilter_and_archived_li
                 location: ExecutionLocation::Local,
                 task_id: None,
                 skill_overrides: Default::default(),
+                instruction_overrides: Default::default(),
             })
             .unwrap();
     }

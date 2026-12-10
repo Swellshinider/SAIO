@@ -49,7 +49,7 @@ Consulta la [guía de desarrollo local](docs/development.md) para ejecutarlo sin
 - **`.deb` de Linux**: ejecuta `sudo apt remove saio`.
 - **Instalación con Cargo**: ejecuta `cargo uninstall saio`.
 
-Los datos de un proyecto están en su carpeta `.saio/` — elimina esa carpeta para borrarlos. SAIO también guarda pequeños archivos por usuario con tus proyectos recientes, idioma, tema, preferencias de actualización y diseño de la barra lateral, la lista de proyectos abiertos y la selección, actualizaciones preparadas y la base de datos de la app `saio.db` con tus proveedores habilitados y habilidades globales de agentes, en el directorio de configuración de la plataforma (o en `SAIO_CONFIG_DIR`).
+Los datos de un proyecto están en su carpeta `.saio/` — elimina esa carpeta para borrarlos. SAIO también guarda pequeños archivos por usuario con tus proyectos recientes, idioma, tema, preferencias de actualización y diseño de la barra lateral, la lista de proyectos abiertos y la selección, actualizaciones preparadas y la base de datos de la app `saio.db` con tus proveedores habilitados, habilidades globales de agentes e instrucciones reutilizables, en el directorio de configuración de la plataforma (o en `SAIO_CONFIG_DIR`).
 
 ## Uso
 
@@ -62,11 +62,11 @@ que abriste antes.
 
 La barra lateral prioriza el chat, con un encabezado compacto que incluye los botones **Filtrar** y
 **Buscar** (`Ctrl+Shift+F` / `Cmd+Shift+F`), enlaces superiores a **Nueva conversación**, **Añadir
-proyecto**, **Bandeja de entrada** y **Habilidades**, una lista plana de **Proyectos** (con un menú `⋯` en cada fila de proyecto
+proyecto**, **Bandeja de entrada**, **Habilidades** e **Instrucciones**, una lista plana de **Proyectos** (con un menú `⋯` en cada fila de proyecto
 para abrir su tablero de Tareas, el stream de Ejecuciones, la Configuración del proyecto, Nueva
 conversación o Cerrar proyecto) y una sección desplegable de **Recientes** debajo, acotada al
 proyecto seleccionado o a todos los proyectos abiertos, con filtros de estado/archivadas y búsqueda
-en vivo en los mensajes. Pulsa `Ctrl+K` (`Cmd+K` en macOS) para buscar comandos, proyectos, habilidades globales,
+en vivo en los mensajes. Pulsa `Ctrl+K` (`Cmd+K` en macOS) para buscar comandos, proyectos, habilidades e instrucciones globales,
 conversaciones (incluidas las conversaciones archivadas y fragmentos de mensajes), tareas y
 ejecuciones en todos los espacios de trabajo abiertos. Un compositor unificado **Nueva
 conversación** conversa con un perfil de agente — opcionalmente prellenado y editable a partir de
@@ -81,7 +81,14 @@ archivadas. **Habilidades** gestiona instrucciones reutilizables en toda la app 
 todos los proyectos (`Global`, `Por rol` o `Asignada` por perfil de agente, además de anulaciones
 por conversación), con un panel visual de huella de tokens (barra apilada, simulador de impacto por
 rol/agente, presupuesto flexible configurable de tokens y medición en tiempo real en el editor),
-plantillas iniciales opcionales e importación/exportación portátil de `SKILL.md`. La **Bandeja de entrada** reúne aprobaciones pendientes, preguntas de agentes y
+plantillas iniciales opcionales e importación/exportación portátil de `SKILL.md`.
+**Instrucciones** gestiona una biblioteca separada de orientaciones personalizadas para toda la app,
+con activación global, por rol y por agente, anulaciones por conversación, vista previa de Markdown
+y estimaciones de tokens en vivo. Los perfiles pueden conservar su propio texto personalizado,
+que tiene prioridad sobre Instrucciones; Instrucciones tienen prioridad sobre Habilidades. Los
+permisos y las aprobaciones del runtime limitan todas las orientaciones. Las ejecuciones conservan
+una copia fija, y las conversaciones recargan las orientaciones modificadas antes del siguiente turno.
+La **Bandeja de entrada** reúne aprobaciones pendientes, preguntas de agentes y
 conversaciones y ejecuciones recientes y archivadas con búsqueda en todos los espacios de trabajo
 abiertos, con filtro por proyecto y restauración directa en la lista. En Ejecuciones puedes seguir
 el stream del agente, pasos, registros, costo y aprobaciones, responder preguntas, cancelar,

@@ -55,6 +55,7 @@ pub(super) fn render_thread_inspector(
                 .cloned()
         });
         let all_skills = app.skills().unwrap_or_default();
+        let all_instructions = app.instructions().unwrap_or_default();
         let skill_budget = app.skill_budget();
         render_thread_overview(
             thread,
@@ -62,6 +63,7 @@ pub(super) fn render_thread_inspector(
             policy.as_ref(),
             linked_task.as_ref(),
             &all_skills,
+            &all_instructions,
             &skill_budget,
             &app.projects[index].root,
             locale,

@@ -20,7 +20,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 impl Error {
     /// Every code `code()` can return. The catalog check uses it so no error goes untranslated.
     #[cfg(test)]
-    pub const ALL_CODES: [&'static str; 89] = [
+    pub const ALL_CODES: [&'static str; 95] = [
         "not_found",
         "locked",
         "already_initialized",
@@ -29,6 +29,12 @@ impl Error {
         "unsupported_schema",
         "path_invalid",
         "name_required",
+        "instruction_name_required",
+        "instruction_name_too_long",
+        "instruction_content_required",
+        "instruction_content_too_long",
+        "instruction_roles_required",
+        "instruction_priority_invalid",
         "title_required",
         "role_required",
         "model_required",

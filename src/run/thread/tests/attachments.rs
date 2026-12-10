@@ -29,6 +29,7 @@ fn start_thread_and_send_message_attach_files_without_persisting_contents() {
             location: ExecutionLocation::Local,
             task_id: None,
             skill_overrides: Default::default(),
+            instruction_overrides: Default::default(),
         },
         text: "Explain src/main.rs".into(),
         attachments: vec!["src/main.rs".into()],
@@ -113,6 +114,7 @@ fn failed_attachment_admission_leaves_no_orphan_and_restores_draft() {
             location: ExecutionLocation::Local,
             task_id: None,
             skill_overrides: Default::default(),
+            instruction_overrides: Default::default(),
         },
         text: "Read env".into(),
         attachments: vec![".env".into()],
@@ -165,6 +167,7 @@ fn queued_message_with_attachments_dispatches_and_list_files_and_history_work() 
             location: ExecutionLocation::Local,
             task_id: None,
             skill_overrides: Default::default(),
+            instruction_overrides: Default::default(),
         })
         .unwrap();
     let sup = ThreadSupervisor::spawn(
@@ -273,6 +276,7 @@ fn unarchive_worktree_thread_resumes_branch_on_next_turn() {
             location: ExecutionLocation::Worktree,
             task_id: None,
             skill_overrides: Default::default(),
+            instruction_overrides: Default::default(),
         })
         .unwrap();
     let sup = ThreadSupervisor::spawn(
@@ -375,6 +379,7 @@ fn global_skills_inject_into_preamble_and_reopen_session_on_override_change() {
             location: ExecutionLocation::Local,
             task_id: None,
             skill_overrides: ThreadSkillOverrides::default(),
+            instruction_overrides: Default::default(),
         })
         .unwrap();
     let sup =

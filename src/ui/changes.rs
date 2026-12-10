@@ -788,6 +788,7 @@ mod tests {
                 location: ExecutionLocation::Worktree,
                 task_id: None,
                 skill_overrides: Default::default(),
+                instruction_overrides: Default::default(),
             })
             .unwrap();
         thread.worktree_branch = Some("saio/test/test".into());

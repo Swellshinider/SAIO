@@ -17,6 +17,7 @@ impl SaioApp {
         let locale = self.locale;
         let selected_root = self.selected.clone();
         let in_inbox = self.global_view == GlobalView::Inbox;
+        let in_instructions = self.global_view == GlobalView::Instructions;
         let in_skills = self.global_view == GlobalView::Skills;
         let in_global = self.global_view != GlobalView::Project;
         let skills_badge = self.skills().ok().and_then(|list| {
@@ -435,6 +436,59 @@ impl SaioApp {
                     .when_some(skills_badge, |row, label| {
                         row.child(theme::mono_chip(label, cx))
                     }),
+            )
+            .child(
+                h_flex()
+                    .id("sidebar-instructions")
+                    .w_full()
+                    .h(px(32.0))
+                    .px(px(10.0))
+                    .rounded(px(theme::WIDGET_RADIUS))
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .cursor_pointer()
+                    .bg(if in_instructions {
+                        s.active_row
+                    } else {
+                        hsla(0.0, 0.0, 0.0, 0.0)
+                    })
+                    .hover(|st| {
+                        st.bg(if in_instructions {
+                            s.active_row
+                        } else {
+                            s.hover
+                        })
+                    })
+                    .on_click(cx.listener(|app, _, _, cx| {
+                        app.open_instructions(cx);
+                    }))
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(
+                                Icon::new(theme::icon::SKILLS)
+                                    .xsmall()
+                                    .text_color(if in_instructions { s.text } else { s.secondary }),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_sm()
+                                    .font_weight(if in_instructions {
+                                        FontWeight::MEDIUM
+                                    } else {
+                                        FontWeight::NORMAL
+                                    })
+                                    .text_color(if in_instructions { s.text } else { s.secondary })
+                                    .truncate()
+                                    .child(locale.text("instructions.title").to_owned()),
+                            ),
+                    ),
             );
 
         // 2. Scrollable Claude/Codex middle area: expandable Projects + collapsible Recents.

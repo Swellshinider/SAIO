@@ -264,6 +264,7 @@ fn multi_turn_streaming_tools_files_and_secret_redaction() {
             location: ExecutionLocation::Worktree,
             task_id: None,
             skill_overrides: Default::default(),
+            instruction_overrides: Default::default(),
         })
         .unwrap();
 
@@ -357,6 +358,7 @@ fn start_thread_failure_leaves_no_orphan_thread_and_returns_restore_text() {
             location: ExecutionLocation::Worktree,
             task_id: None,
             skill_overrides: Default::default(),
+            instruction_overrides: Default::default(),
         },
         text: "Keep my prompt!".into(),
         attachments: Vec::new(),
@@ -433,6 +435,7 @@ fn ask_mode_approval_deny_stale_and_policy_denial_without_prompt() {
             location: ExecutionLocation::Worktree,
             task_id: None,
             skill_overrides: Default::default(),
+            instruction_overrides: Default::default(),
         })
         .unwrap();
     let sup = ThreadSupervisor::spawn(
@@ -532,6 +535,7 @@ fn stop_confirmed_and_unconfirmed_reconciles_thread_and_keeps_it_usable() {
             location: ExecutionLocation::Worktree,
             task_id: None,
             skill_overrides: Default::default(),
+            instruction_overrides: Default::default(),
         })
         .unwrap();
     let sup = ThreadSupervisor::spawn(
@@ -610,6 +614,7 @@ fn local_turn_limit_idle_timeout_budget_extension_and_shutdown_withdraws_pending
             location: ExecutionLocation::Local,
             task_id: None,
             skill_overrides: Default::default(),
+            instruction_overrides: Default::default(),
         })
         .unwrap();
     let th_b = ws
@@ -622,6 +627,7 @@ fn local_turn_limit_idle_timeout_budget_extension_and_shutdown_withdraws_pending
             location: ExecutionLocation::Local,
             task_id: None,
             skill_overrides: Default::default(),
+            instruction_overrides: Default::default(),
         })
         .unwrap();
 
@@ -759,6 +765,7 @@ fn start_thread_rename_controls_permission_change_and_archive_via_supervisor() {
             location: ExecutionLocation::Worktree,
             task_id: None,
             skill_overrides: Default::default(),
+            instruction_overrides: Default::default(),
         },
         text: "  \u{1b}[31mFirst turn\u{1b}[0m  ".into(),
         attachments: Vec::new(),
@@ -867,6 +874,7 @@ fn session_closed_mid_turn_cleans_up_streaming_tools_and_pending_approvals() {
             location: ExecutionLocation::Worktree,
             task_id: None,
             skill_overrides: Default::default(),
+            instruction_overrides: Default::default(),
         })
         .unwrap();
     let sup =
@@ -944,6 +952,7 @@ fn pause_for_approval_budget_warning_blocks_thread_on_warning_dimension() {
             location: ExecutionLocation::Worktree,
             task_id: None,
             skill_overrides: Default::default(),
+            instruction_overrides: Default::default(),
         })
         .unwrap();
     let sup =

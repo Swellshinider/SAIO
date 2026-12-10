@@ -89,6 +89,8 @@ struct Form {
     schema: String,
     skill_ids: Vec<String>,
     excluded_skill_ids: Vec<String>,
+    instruction_ids: Vec<String>,
+    excluded_instruction_ids: Vec<String>,
 }
 
 impl Default for Form {
@@ -120,6 +122,8 @@ impl Form {
             schema: input.output_schema.clone(),
             skill_ids: input.skill_ids.clone(),
             excluded_skill_ids: input.excluded_skill_ids.clone(),
+            instruction_ids: input.instruction_ids.clone(),
+            excluded_instruction_ids: input.excluded_instruction_ids.clone(),
         }
     }
 
@@ -157,6 +161,8 @@ impl Form {
             output_schema: self.schema.clone(),
             skill_ids: self.skill_ids.clone(),
             excluded_skill_ids: self.excluded_skill_ids.clone(),
+            instruction_ids: self.instruction_ids.clone(),
+            excluded_instruction_ids: self.excluded_instruction_ids.clone(),
         }
     }
 
@@ -204,6 +210,8 @@ fn blank_input(providers: &[Provider]) -> AgentInput {
         output_schema: String::new(),
         skill_ids: Vec::new(),
         excluded_skill_ids: Vec::new(),
+        instruction_ids: Vec::new(),
+        excluded_instruction_ids: Vec::new(),
     }
 }
 

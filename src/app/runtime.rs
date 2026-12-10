@@ -200,6 +200,14 @@ impl SaioApp {
             .providers()
     }
 
+    pub(crate) fn instructions(&self) -> crate::error::Result<Vec<crate::model::AgentInstruction>> {
+        self.app_store
+            .as_ref()
+            .ok_or(Error::Validation("app_db_unavailable"))?
+            .instructions_lenient()
+            .map(|(list, _)| list)
+    }
+
     /// The app-wide global agent skills.
     pub(crate) fn skills(&self) -> crate::error::Result<Vec<Skill>> {
         self.app_store

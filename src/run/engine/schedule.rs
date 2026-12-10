@@ -400,6 +400,10 @@ impl Engine {
                     tools: assigned(&profile.permissions, &run.tool_policy).collect(),
                     asking,
                     skills: resolved_skills,
+                    instructions: crate::instructions::resolve_run_instructions(
+                        &run.instructions,
+                        &profile,
+                    ),
                 },
             );
             agent::append_question_history(&mut prompt, &history);

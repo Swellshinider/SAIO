@@ -510,6 +510,8 @@ mod tests {
             output_schema: schema.into(),
             skill_ids: vec![],
             excluded_skill_ids: vec![],
+            instruction_ids: Default::default(),
+            excluded_instruction_ids: Default::default(),
             updated_at: String::new(),
             versions: vec![],
         }
@@ -827,6 +829,7 @@ mod tests {
             flow,
             profiles: profiles(),
             skills: vec![],
+            instructions: vec![],
             budget: Budget::default(),
             tool_policy: ToolPolicy::default(),
             status: RunStatus::Running,

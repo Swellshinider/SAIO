@@ -141,6 +141,7 @@ pub(crate) enum GlobalView {
     Project,
     Inbox,
     Skills,
+    Instructions,
     Settings,
     ReleaseNotes,
 }
@@ -463,6 +464,7 @@ pub struct SaioApp {
     pub(crate) global_view: GlobalView,
     pub(crate) inbox: ui::inbox::State,
     pub(crate) skills_ui: ui::skills::State,
+    pub(crate) instructions_ui: ui::instructions::State,
     pub(crate) backend: BackendFactory,
     /// The app-wide database that holds the provider settings.
     pub(crate) app_db: PathBuf,

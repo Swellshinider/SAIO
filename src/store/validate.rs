@@ -50,6 +50,11 @@ pub(super) fn clean_agent(mut input: AgentInput) -> Result<AgentInput> {
     input
         .skill_ids
         .retain(|id| !input.excluded_skill_ids.contains(id));
+    input.instruction_ids = dedup_trimmed(input.instruction_ids);
+    input.excluded_instruction_ids = dedup_trimmed(input.excluded_instruction_ids);
+    input
+        .instruction_ids
+        .retain(|id| !input.excluded_instruction_ids.contains(id));
     if input.name.is_empty() {
         return Err(Error::Validation("name_required"));
     }

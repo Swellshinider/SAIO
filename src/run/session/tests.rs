@@ -44,6 +44,8 @@ fn test_profile(write: bool, delete: bool, shell: bool, net: NetworkMode) -> Age
         output_schema: String::new(),
         skill_ids: vec![],
         excluded_skill_ids: vec![],
+        instruction_ids: Default::default(),
+        excluded_instruction_ids: Default::default(),
         updated_at: "2026-01-01T00:00:00Z".into(),
         versions: vec![],
     }

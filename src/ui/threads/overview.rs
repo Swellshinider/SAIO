@@ -10,6 +10,7 @@ pub(super) fn render_thread_overview(
     policy: Option<&ToolPolicy>,
     linked_task: Option<&Task>,
     all_skills: &[Skill],
+    all_instructions: &[crate::model::AgentInstruction],
     skill_budget: &SkillBudgetConfig,
     root: &Path,
     locale: Locale,
@@ -222,6 +223,16 @@ pub(super) fn render_thread_overview(
                 }),
         )
         .when_some(skills_card, |col, card| col.child(card))
+        .when_some(profile, |col, profile| {
+            let resolved = crate::instructions::resolve_instructions(
+                all_instructions,
+                profile,
+                Some(&thread.instruction_overrides),
+            );
+            col.child(crate::ui::instructions::resolved_card(
+                &resolved, locale, cx,
+            ))
+        })
         .when_some(thread.guide.as_ref(), |col, guide| {
             let g_tone = match guide.status {
                 GuideStatus::Running => Tone::Info,

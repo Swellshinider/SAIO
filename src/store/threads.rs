@@ -40,6 +40,7 @@ impl Store {
             location: input.location,
             permission_mode,
             skill_overrides: clean_skill_overrides(input.skill_overrides),
+            instruction_overrides: clean_skill_overrides(input.instruction_overrides),
             task_id: input.task_id,
             status: ThreadStatus::Idle,
             active_turn: 0,
@@ -229,6 +230,24 @@ impl Store {
             return Err(Error::Validation("thread_active"));
         }
         thread.skill_overrides = clean_skill_overrides(overrides);
+        thread.updated_at = self.now()?;
+        self.save_thread(&thread)?;
+        Ok(thread)
+    }
+
+    pub fn update_thread_instructions(
+        &self,
+        id: &str,
+        overrides: ThreadSkillOverrides,
+    ) -> Result<Thread> {
+        let mut thread = self.thread(id)?;
+        if thread.archived {
+            return Err(Error::Validation("thread_archived"));
+        }
+        if thread.status.is_active() {
+            return Err(Error::Validation("thread_active"));
+        }
+        thread.instruction_overrides = clean_skill_overrides(overrides);
         thread.updated_at = self.now()?;
         self.save_thread(&thread)?;
         Ok(thread)

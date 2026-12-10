@@ -60,6 +60,7 @@ impl SaioApp {
         self.palette.invalidate_input();
         self.sidebar_search_input = None;
         self.inbox.invalidate_inputs();
+        self.instructions_ui.invalidate_inputs();
         for entry in &mut self.projects {
             entry.screens.threads.invalidate_inputs();
             entry.refresh_summary(locale);
@@ -367,6 +368,18 @@ impl SaioApp {
             }
             PaletteAction::OpenInbox => {
                 self.global_view = GlobalView::Inbox;
+            }
+            PaletteAction::OpenInstructions => {
+                self.instructions_ui.open_list();
+                self.open_instructions(cx);
+            }
+            PaletteAction::NewInstruction => {
+                self.instructions_ui.open_new();
+                self.open_instructions(cx);
+            }
+            PaletteAction::OpenInstruction(id) => {
+                self.instructions_ui.open_detail(id);
+                self.open_instructions(cx);
             }
             PaletteAction::OpenSkills => {
                 self.global_view = GlobalView::Skills;

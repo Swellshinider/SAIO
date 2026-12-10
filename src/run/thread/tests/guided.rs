@@ -35,6 +35,7 @@ fn guide_thread(ws: &project::Workspace, profile_id: &str) -> Thread {
             location: ExecutionLocation::Local,
             task_id: None,
             skill_overrides: Default::default(),
+            instruction_overrides: Default::default(),
         })
         .unwrap()
 }
@@ -171,6 +172,7 @@ fn start_guided_creates_a_guided_thread_and_an_empty_text_uses_only_the_stage_pr
             location: ExecutionLocation::Local,
             task_id: None,
             skill_overrides: Default::default(),
+            instruction_overrides: Default::default(),
         },
         flow_id,
         text: String::new(),

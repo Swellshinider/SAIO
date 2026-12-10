@@ -330,6 +330,11 @@ pub(super) fn render_detail(
     let all_skills = app.skills().unwrap_or_default();
     let skill_budget = app.skill_budget();
     let overhead = crate::skills::profile_prompt_overhead(&agent, &all_skills, None);
+    let resolved_instructions = crate::instructions::resolve_instructions(
+        &app.instructions().unwrap_or_default(),
+        &agent,
+        None,
+    );
     let target = skill_budget.target_tokens_per_agent.max(1);
     let bar_denom = (target.max(overhead.skills_tokens) as f32).max(1.0);
     let skill_segments: Vec<(f32, Hsla)> = overhead
@@ -351,7 +356,7 @@ pub(super) fn render_detail(
         Some(
             locale
                 .format(
-                    "agents.skills_overhead",
+                    "instructions.overhead",
                     &[
                         (
                             "base",
@@ -362,8 +367,16 @@ pub(super) fn render_detail(
                             &crate::skills::format_tokens(overhead.skills_tokens),
                         ),
                         (
+                            "instructions",
+                            &crate::skills::format_tokens(resolved_instructions.total_tokens),
+                        ),
+                        (
                             "total",
-                            &crate::skills::format_tokens(overhead.total_tokens),
+                            &crate::skills::format_tokens(
+                                overhead
+                                    .total_tokens
+                                    .saturating_add(resolved_instructions.total_tokens),
+                            ),
                         ),
                     ],
                 )
@@ -562,6 +575,11 @@ pub(super) fn render_detail(
         ))
         .child(instructions_card)
         .child(skills_card)
+        .child(crate::ui::instructions::resolved_card(
+            &resolved_instructions,
+            locale,
+            cx,
+        ))
         .child(two_columns(wide, schema_card, versions_card));
 
     theme::page(

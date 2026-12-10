@@ -64,6 +64,7 @@ pub struct Dynamic<'a> {
     pub asking: bool,
     /// Global skills resolved from the run's immutable snapshot for this profile.
     pub skills: crate::skills::ResolvedSkills,
+    pub instructions: crate::skills::ResolvedSkills,
 }
 
 /// A code for the markers of one prompt: 128 bits from the standard library's randomly keyed
@@ -180,6 +181,14 @@ pub fn prompt(
         if !custom.is_empty() {
             out.push_str(&format!("\n{custom}\n"));
         }
+    }
+    out.push_str("\nFollow SAIO runtime rules first, then the profile's custom instructions, then custom instructions from the library, then skills.\n");
+    if let Some(block) = crate::instructions::format_instructions_block(
+        &dynamic.instructions,
+        &crate::run::session::default_redactor(),
+        &dynamic.nonce.map_or_else(nonce, str::to_owned),
+    ) {
+        out.push_str(&format!("\n{block}\n"));
     }
     if !dynamic.skills.items.is_empty() {
         let code = dynamic.nonce.map_or_else(nonce, str::to_owned);

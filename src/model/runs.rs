@@ -330,6 +330,8 @@ pub struct Run {
     /// Immutable snapshot of active global skills resolved when this run started.
     #[serde(default)]
     pub skills: Vec<SkillSnapshot>,
+    #[serde(default)]
+    pub instructions: Vec<InstructionSnapshot>,
     pub budget: Budget,
     pub tool_policy: ToolPolicy,
     pub status: RunStatus,

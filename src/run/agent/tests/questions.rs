@@ -264,3 +264,42 @@ fn prompt_includes_resolved_global_skills_with_nonce_delimiters() {
     assert!(text.contains("Always minimize diff footprint."));
     assert!(text.contains("-----END AGENT SKILLS abc123-----"));
 }
+
+#[test]
+fn prompt_places_library_instructions_before_skills_and_explains_precedence() {
+    let p = profile(|i| i.instructions.custom = Some("PROFILE_GUIDANCE".into()));
+    let resolved = |name: &str| crate::skills::ResolvedSkills {
+        items: vec![crate::skills::ResolvedSkill {
+            id: name.into(),
+            name: name.into(),
+            description: String::new(),
+            content: format!("{name}_BODY"),
+            version: 1,
+            priority: 0,
+            source: crate::skills::SkillSource::Global,
+            estimated_tokens: 10,
+        }],
+        total_tokens: 10,
+        omitted_count: 0,
+    };
+    let text = prompt(
+        &task(),
+        &p,
+        &[],
+        &[],
+        &Dynamic {
+            nonce: Some("test-guidance"),
+            instructions: resolved("LIBRARY_GUIDANCE"),
+            skills: resolved("SKILL_GUIDANCE"),
+            ..Dynamic::default()
+        },
+    );
+    assert!(text.find("PROFILE_GUIDANCE").unwrap() < text.find("LIBRARY_GUIDANCE_BODY").unwrap());
+    assert!(
+        text.find("LIBRARY_GUIDANCE_BODY").unwrap() < text.find("SKILL_GUIDANCE_BODY").unwrap()
+    );
+    assert!(
+        text.contains("Follow SAIO runtime rules first, then the profile's custom instructions")
+    );
+    assert!(text.contains("test-guidance"));
+}

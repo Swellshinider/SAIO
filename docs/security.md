@@ -648,6 +648,14 @@ client's start-up controls before it accepts a turn.
   are labeled as operator guidance and never expand permissions, tools, sandbox, or approval
   boundaries. Importing `SKILL.md` files from disk rejects symlinks, non-regular files, non-UTF-8
   content, and files larger than 128 KiB.
+- **[Agent instructions](architecture.md#agent-instructions) use the same bounded operator
+  guidance protections as skills.** Names, descriptions and bodies are sanitized, redacted and
+  protected against delimiter spoofing with a random per-invocation nonce in
+  `BEGIN AGENT INSTRUCTIONS` / `END AGENT INSTRUCTIONS` markers. The independent instruction
+  block allows up to 16 items, 16,000 characters per body and 32,000 characters total, with
+  omitted items reported. Instructions do not expand permissions or approve actions. Their
+  effective fingerprint refreshes conversation sessions before the next turn; immutable
+  `Run.instructions` snapshots preserve retry and resume behavior.
 - **Local search snippets and Markdown transcript export are bounded, sanitized and redacted.**
   `Store::search_project` scans bounded SQLite slices (`MAX_SEARCH_ITEM_SCAN = 500`,
   `MAX_SEARCH_RUN_SCAN = 200`, `MAX_SEARCH_QUERY_CHARS = 200`), skips corrupt JSON rows, and

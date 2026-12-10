@@ -61,7 +61,7 @@ validation run in one process.
 The shell is chat first. The sidebar lists each open project with its conversations (the
 English UI says "conversation" for what the code calls a thread), a collapsible **Recents**
 section across the open projects, and links to **New conversation**, **Add project**,
-**Inbox** and **Skills**. Tasks, Runs and Project settings (Agents, Workflows, Limits and
+**Inbox**, **Skills** and **Instructions**. Tasks, Runs and Project settings (Agents, Workflows, Limits and
 tools) open from the project row's `⋯` menu and from the command palette. App Settings
 (Appearance, Updates and Providers) is global and opens from **Settings** in the sidebar
 footer, the rail and the command palette. The [desktop app specification](agents/desktop-app.md)
@@ -113,6 +113,7 @@ src/project.rs    .saio/ directory, lock, copy-from, recent projects, the app da
 src/defaults.rs   the default agents and workflows (including the guided one) a new project starts with
 src/providers.rs  provider catalog and the client check
 src/skills.rs     app-wide agent skills: deterministic local token estimator, hybrid activation resolution, bounded prompt injection, SKILL.md import/export, starter templates
+src/instructions.rs app-wide instruction resolution, immutable snapshots and bounded prompt formatting, reusing skill activation and token estimation
 src/i18n.rs       catalogs; the text lives in i18n/<language>/<area>.json
 src/theme.rs      palette, styles, icons and layout helpers (form widgets are in src/ui/widgets.rs)
 ```
@@ -160,7 +161,7 @@ selection, cached release notes (`release-notes.json`), and staged verified upda
 The same directory holds the app database, `<config_dir>/saio.db`, opened with the same
 `Store` type and the same WAL mode and schema version rules as a project database. It holds
 the provider configuration (enabled flag, client check result and version) and app-wide agent
-skills (`kind = "skill"`) plus their soft token budget preferences (`kind = "settings"`,
+skills (`kind = "skill"`), reusable instructions (`kind = "instruction"`) and soft skill token budget preferences (`kind = "settings"`,
 `id = "skill_budget"`, see [Agent skills](#agent-skills)). The
 config directory is `SAIO_CONFIG_DIR`, else `%APPDATA%\SAIO` on Windows,
 `~/Library/Application Support/SAIO` on macOS and `$XDG_CONFIG_HOME/saio` elsewhere. The
@@ -282,6 +283,27 @@ instructions or permissions. SAIO resolves and injects skills itself.
   conversation, and the Skills view compares the total with a soft budget. These are
   estimates, separate from the billed usage reported in `ThreadUsage` and `RunTotals`.
 - **Files.** `SKILL.md` import and export, and optional starter templates.
+
+## Agent instructions
+
+**Instructions** is a separate app-wide library of reusable operator guidance, stored as
+`AgentInstruction` documents in the app database. An instruction has a name, optional
+description, Markdown content, activation rule, priority, enabled state and version history.
+Activation follows the same global, role-based, profile assignment and conversation override
+rules as [agent skills](#agent-skills), with independent selections and limits.
+
+The Instructions view supports search, filters, editing, duplication, enable/disable and
+confirmed deletion, with Markdown preview and live token estimates. Agent profiles select or
+exclude instructions, and conversation composers can override the inherited selection. The
+Inspector shows the effective instructions, their source and their estimated tokens separately
+from Skills. Estimates use the same deterministic local estimator as Skills.
+
+`ThreadSupervisor` resolves instructions before a turn and reopens the session with bounded
+history when its effective instruction fingerprint changes. Runs store immutable snapshots in
+`Run.instructions` during preparation and use them for retry and resume. Guided conversations
+use the conversation profile throughout their stages. The prompt declares this guidance order:
+runtime rules, the profile's custom text, library Instructions, then Skills. The runtime enforces
+permissions independently of this textual guidance ([security rules](security.md#interactive-sessions)).
 
 ## Agent execution
 

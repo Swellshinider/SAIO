@@ -354,6 +354,7 @@ fn prepare_with_atomically_links_or_creates_thread_and_rolls_back_on_failure() {
             location: ExecutionLocation::Worktree,
             task_id: None,
             skill_overrides: Default::default(),
+            instruction_overrides: Default::default(),
         })
         .unwrap();
     unlinked.status = ThreadStatus::Running;

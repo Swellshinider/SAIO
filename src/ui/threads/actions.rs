@@ -113,6 +113,11 @@ pub(crate) fn send_new_thread(
             location,
             task_id,
             skill_overrides,
+            instruction_overrides: app.projects[index]
+                .screens
+                .threads
+                .draft_instruction_overrides
+                .clone(),
         };
         supervisor.send(match guide_flow {
             Some(flow_id) => ThreadCommand::StartGuided {

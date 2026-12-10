@@ -14,6 +14,7 @@ use crate::store::tests::{agent_input, memory, task_input};
 
 mod approvals;
 mod dynamic_nodes;
+mod instructions;
 mod limits;
 mod questions;
 mod regressions;

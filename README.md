@@ -48,7 +48,7 @@ See the [local development guide](docs/development.md) to run it without install
 - **Linux `.deb`**: run `sudo apt remove saio`.
 - **Cargo install**: run `cargo uninstall saio`.
 
-A project's data lives in its `.saio/` folder — delete that folder to remove it. SAIO also keeps small per-user files with your recent projects, language, theme, update preferences and sidebar layout, the open project list and selection, staged updates, and the app database `saio.db` with your enabled providers and global agent skills, in the platform config directory (or `SAIO_CONFIG_DIR`).
+A project's data lives in its `.saio/` folder — delete that folder to remove it. SAIO also keeps small per-user files with your recent projects, language, theme, update preferences and sidebar layout, the open project list and selection, staged updates, and the app database `saio.db` with your enabled providers, global agent skills and reusable instructions, in the platform config directory (or `SAIO_CONFIG_DIR`).
 
 ## Usage
 
@@ -59,11 +59,11 @@ for quick navigation, project switching and actions.
 For a new project, the setup can copy selected settings from a project you opened before.
 
 The sidebar is chat first, with a compact header holding **Filter** and **Search** triggers
-(`Ctrl+Shift+F` / `Cmd+Shift+F`), top links to **New conversation**, **Add project**, **Inbox**
-and **Skills**, a flat **Projects** list (with a `⋯` menu on each project row to open its Tasks board, Runs stream,
+(`Ctrl+Shift+F` / `Cmd+Shift+F`), top links to **New conversation**, **Add project**, **Inbox**,
+**Skills** and **Instructions**, a flat **Projects** list (with a `⋯` menu on each project row to open its Tasks board, Runs stream,
 Project settings, New conversation or Close project), and a collapsible **Recents** section below
 scoped to the selected project or all open projects with status/archived filtering and live
-message search. Press `Ctrl+K` (`Cmd+K` on macOS) to search commands, projects, global skills, conversations
+message search. Press `Ctrl+K` (`Cmd+K` on macOS) to search commands, projects, global skills and instructions, conversations
 (including archived threads and message snippets), tasks and runs across all open workspaces. A unified **New conversation**
 composer chats with an agent profile — optionally pre-filled and editable from an existing task,
 with `@file` project file context attachments, per-conversation **Skills** overrides with live token totals, `Ctrl+Enter` (`Cmd+Enter` on macOS) sending, and
@@ -76,6 +76,12 @@ transcript copying, and restoring archived conversations.
 or `Assigned` per agent profile, plus per-conversation overrides), with a visual token footprint
 dashboard (stacked bar, per-role/agent impact simulator, configurable soft token budget, and
 real-time editor metering), optional starter templates, and portable `SKILL.md` import/export.
+**Instructions** manages a separate app-wide library of custom guidance, with global,
+role-based and per-agent activation, per-conversation overrides, Markdown preview and live
+token estimates. Profiles can keep their own custom text, which takes precedence over
+Instructions; Instructions take precedence over Skills. Runtime permissions and approvals
+bound all guidance. Runs keep a fixed snapshot, and conversations reload changed guidance
+before their next turn.
 **Inbox** gathers pending approvals, agent questions, and searchable recent and archived
 conversations and runs across all open workspaces, with project filtering and inline restore. In Runs you can follow the agent stream, steps, logs, cost and approvals,
 answer questions, cancel, resume, retry or skip.

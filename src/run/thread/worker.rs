@@ -266,6 +266,23 @@ impl Worker {
                     Err(err) => self.emit_failed(Some(&thread_id), err, None),
                 }
             }
+            ThreadCommand::UpdateInstructions {
+                thread_id,
+                overrides,
+            } => {
+                if self
+                    .sessions
+                    .get(&thread_id)
+                    .is_some_and(|s| s.active_turn.is_some())
+                {
+                    self.emit_failed(Some(&thread_id), Error::Validation("thread_active"), None);
+                    return;
+                }
+                match self.store.update_thread_instructions(&thread_id, overrides) {
+                    Ok(_) => self.emit_changed(&thread_id),
+                    Err(err) => self.emit_failed(Some(&thread_id), err, None),
+                }
+            }
             ThreadCommand::Stop { thread_id } => {
                 if let Err(err) = self.stop_turn(&thread_id) {
                     self.emit_failed(Some(&thread_id), err, None);

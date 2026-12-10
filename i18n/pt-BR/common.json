@@ -269,5 +269,11 @@
   "update.status.up_to_date": "Atualizado",
   "update.status.available": "Atualização {version} disponível",
   "update.status.ready": "Pronto para instalar {version}",
-  "update.status.manual": "{version} pronto para instalação manual"
+  "update.status.manual": "{version} pronto para instalação manual",
+  "error.instruction_name_required": "Informe um nome para a instrução.",
+  "error.instruction_name_too_long": "O nome da instrução aceita até 120 caracteres.",
+  "error.instruction_content_required": "Informe o conteúdo da instrução.",
+  "error.instruction_content_too_long": "O conteúdo da instrução aceita até 16.000 caracteres.",
+  "error.instruction_roles_required": "Selecione pelo menos uma função.",
+  "error.instruction_priority_invalid": "Informe um número inteiro para a prioridade."
 }

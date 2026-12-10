@@ -46,7 +46,9 @@ rules cover client verification and live permissions.
   `<config_dir>/saio.db` and shared across every project
   ([providers](../architecture.md#providers), [agent skills](../architecture.md#agent-skills)).
   Agents may assign or opt out of global skills and conversations may apply per-thread skill
-  overrides; workflow runs snapshot resolved skills at start time.
+  overrides; workflow runs snapshot resolved skills at start time. The separate app-wide
+  [Instructions library](../architecture.md#agent-instructions) has the same activation scopes,
+  independent conversation overrides and immutable run snapshots.
 - Agents run in the app process, each in its own Git worktree under the client's own
   sandbox. A run ends on a local branch, and pushing needs an approval
   ([workflow runner](runner.md)).

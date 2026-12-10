@@ -6,6 +6,11 @@ impl SaioApp {
         cx.notify();
     }
 
+    pub(crate) fn open_instructions(&mut self, cx: &mut Context<Self>) {
+        self.global_view = GlobalView::Instructions;
+        cx.notify();
+    }
+
     pub(crate) fn open_skills(&mut self, cx: &mut Context<Self>) {
         self.global_view = GlobalView::Skills;
         cx.notify();

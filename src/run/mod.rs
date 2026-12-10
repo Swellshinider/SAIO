@@ -672,11 +672,16 @@ impl Runner {
                     .skills_lenient()
                     .map(|(list, _)| list)
                     .unwrap_or_default();
-                let (run, thread_id) = prepare_with_skills(
+                let global_instructions = app_store
+                    .instructions_lenient()
+                    .map(|(list, _)| list)
+                    .unwrap_or_default();
+                let (run, thread_id) = prepare_with_guidance(
                     &store,
                     backend.vcs(),
                     &provider_list,
                     &global_skills,
+                    &global_instructions,
                     task,
                     &flow_id,
                     target,
@@ -792,11 +797,35 @@ pub fn prepare_with(
     )
 }
 
+#[cfg(test)]
 pub fn prepare_with_skills(
     store: &Store,
     vcs: &dyn Vcs,
     provider_list: &[Provider],
     global_skills: &[Skill],
+    task_source: RunTaskSource,
+    flow_id: &str,
+    thread_target: Option<RunThreadTarget>,
+) -> Result<(Run, Option<String>)> {
+    prepare_with_guidance(
+        store,
+        vcs,
+        provider_list,
+        global_skills,
+        &[],
+        task_source,
+        flow_id,
+        thread_target,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn prepare_with_guidance(
+    store: &Store,
+    vcs: &dyn Vcs,
+    provider_list: &[Provider],
+    global_skills: &[Skill],
+    global_instructions: &[AgentInstruction],
     task_source: RunTaskSource,
     flow_id: &str,
     thread_target: Option<RunThreadTarget>,
@@ -891,6 +920,7 @@ pub fn prepare_with_skills(
         let id = store.new_id("run")?;
         let branch = git::run_branch(&task.id, &id).ok_or(Error::Validation("invalid_state"))?;
         let skills = crate::skills::snapshot_for_run(global_skills, &profiles);
+        let instructions = crate::instructions::snapshot_for_run(global_instructions, &profiles);
         let run = Run {
             id,
             branch,
@@ -902,6 +932,7 @@ pub fn prepare_with_skills(
             flow,
             profiles,
             skills,
+            instructions,
             budget: store.budget()?,
             tool_policy: policy,
             status: RunStatus::Queued,
@@ -966,6 +997,7 @@ pub fn prepare_with_skills(
                         location,
                         task_id: Some(run.task.id.clone()),
                         skill_overrides: ThreadSkillOverrides::default(),
+                        instruction_overrides: Default::default(),
                     },
                 )?;
                 store.save_thread(&thread)?;

@@ -26,7 +26,7 @@ macro_rules! area {
 }
 
 /// Order matches `Locale::index`: English, Brazilian Portuguese, Spanish.
-const AREAS: [(&str, [&str; 3]); 10] = [
+const AREAS: [(&str, [&str; 3]); 11] = [
     area!("common"),
     area!("setup"),
     area!("tasks"),
@@ -37,6 +37,7 @@ const AREAS: [(&str, [&str; 3]); 10] = [
     area!("runs"),
     area!("threads"),
     area!("skills"),
+    area!("instructions"),
 ];
 
 type Catalog = HashMap<String, String>;

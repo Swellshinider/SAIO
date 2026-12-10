@@ -128,6 +128,7 @@ fn queued_messages_auto_dispatch_in_fifo_order_with_edit_remove_redaction_and_li
             location: ExecutionLocation::Worktree,
             task_id: None,
             skill_overrides: Default::default(),
+            instruction_overrides: Default::default(),
         })
         .unwrap();
 
@@ -294,6 +295,7 @@ fn queued_messages_pause_on_stop_failure_budget_and_preserve_item_on_failed_disp
             location: ExecutionLocation::Local,
             task_id: None,
             skill_overrides: Default::default(),
+            instruction_overrides: Default::default(),
         })
         .unwrap();
     // Allow 3 turns initially so we can test Stop, Fail, and BudgetExceeded in sequence.
@@ -343,6 +345,7 @@ fn queued_messages_pause_on_stop_failure_budget_and_preserve_item_on_failed_disp
             location: ExecutionLocation::Local,
             task_id: None,
             skill_overrides: Default::default(),
+            instruction_overrides: Default::default(),
         })
         .unwrap();
     fake.sessions.push(ScriptedTurn::Hold {
@@ -520,6 +523,7 @@ fn stop_racing_turn_completed_pauses_queue_and_edge_cases_hold() {
             location: ExecutionLocation::Local,
             task_id: None,
             skill_overrides: Default::default(),
+            instruction_overrides: Default::default(),
         })
         .unwrap();
 
@@ -634,6 +638,7 @@ fn stop_racing_turn_completed_pauses_queue_and_edge_cases_hold() {
             location: ExecutionLocation::Local,
             task_id: None,
             skill_overrides: Default::default(),
+            instruction_overrides: Default::default(),
         })
         .unwrap();
     fake.sessions.hold_turn.store(true, Ordering::SeqCst);
@@ -670,6 +675,7 @@ fn stop_racing_turn_completed_pauses_queue_and_edge_cases_hold() {
             location: ExecutionLocation::Local,
             task_id: None,
             skill_overrides: Default::default(),
+            instruction_overrides: Default::default(),
         })
         .unwrap();
     sup.send(ThreadCommand::QueueMessage {

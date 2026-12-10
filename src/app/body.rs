@@ -124,6 +124,9 @@ impl SaioApp {
         if self.global_view == GlobalView::Inbox {
             return ui::inbox::render(self, window, cx);
         }
+        if self.global_view == GlobalView::Instructions {
+            return ui::instructions::render(self, window, cx);
+        }
         if self.global_view == GlobalView::Skills {
             return ui::skills::render(self, window, cx);
         }

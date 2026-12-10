@@ -137,6 +137,7 @@ impl SaioApp {
             global_view: GlobalView::Project,
             inbox: ui::inbox::State::default(),
             skills_ui: ui::skills::State::default(),
+            instructions_ui: ui::instructions::State::default(),
             backend,
             app_db,
             app_store,

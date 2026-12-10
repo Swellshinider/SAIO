@@ -44,6 +44,8 @@ fn profile(
         output_schema: schema.into(),
         skill_ids: Vec::new(),
         excluded_skill_ids: Vec::new(),
+        instruction_ids: Vec::new(),
+        excluded_instruction_ids: Vec::new(),
     }
 }
 

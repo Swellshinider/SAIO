@@ -41,6 +41,8 @@ pub fn agent_input(name: &str, role: &str) -> AgentInput {
         output_schema: "ManagerAnalysis.v1".into(),
         skill_ids: Vec::new(),
         excluded_skill_ids: Vec::new(),
+        instruction_ids: Vec::new(),
+        excluded_instruction_ids: Vec::new(),
     }
 }
 

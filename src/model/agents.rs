@@ -208,6 +208,10 @@ pub struct AgentProfile {
     /// Ids of inherited global or role-matched skills opted out for this profile.
     #[serde(default)]
     pub excluded_skill_ids: Vec<String>,
+    #[serde(default)]
+    pub instruction_ids: Vec<String>,
+    #[serde(default)]
+    pub excluded_instruction_ids: Vec<String>,
     pub updated_at: Iso8601,
     pub versions: Vec<AgentVersion>,
 }
@@ -225,6 +229,8 @@ pub struct AgentInput {
     pub output_schema: String,
     pub skill_ids: Vec<String>,
     pub excluded_skill_ids: Vec<String>,
+    pub instruction_ids: Vec<String>,
+    pub excluded_instruction_ids: Vec<String>,
 }
 
 impl AgentInput {
@@ -240,6 +246,8 @@ impl AgentInput {
             output_schema: profile.output_schema.clone(),
             skill_ids: profile.skill_ids.clone(),
             excluded_skill_ids: profile.excluded_skill_ids.clone(),
+            instruction_ids: profile.instruction_ids.clone(),
+            excluded_instruction_ids: profile.excluded_instruction_ids.clone(),
         }
     }
 }

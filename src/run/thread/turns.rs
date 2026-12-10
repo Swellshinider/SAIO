@@ -67,6 +67,9 @@ impl Worker {
         };
         let resolved_skills = self.resolve_thread_skills(&profile, &thread.skill_overrides);
         let skills_fp = crate::skills::fingerprint(&resolved_skills);
+        let resolved_instructions =
+            self.resolve_thread_instructions(&profile, &thread.instruction_overrides);
+        let instructions_fp = crate::skills::fingerprint(&resolved_instructions);
         let mut live = match self.open_live_session(
             &thread_id,
             &profile,
@@ -76,6 +79,7 @@ impl Worker {
             location,
             workdir,
             skills_fp,
+            instructions_fp,
         ) {
             Ok(live) => live,
             Err(err) => {
@@ -140,11 +144,12 @@ impl Worker {
         }
 
         live.start_turn_state(1, permission_mode);
-        let preamble = build_session_preamble_with_skills(
+        let preamble = build_session_preamble_with_guidance(
             &profile,
             &policy,
             permission_mode,
             &resolved_skills,
+            &resolved_instructions,
             &self.redactor,
         );
         let first_turn_text = match file_block {
@@ -441,6 +446,9 @@ impl Worker {
 
         let resolved_skills = self.resolve_thread_skills(&profile, &thread.skill_overrides);
         let skills_fp = crate::skills::fingerprint(&resolved_skills);
+        let resolved_instructions =
+            self.resolve_thread_instructions(&profile, &thread.instruction_overrides);
+        let instructions_fp = crate::skills::fingerprint(&resolved_instructions);
         // Reuse existing live session only if profile, policy, model override, resolved skills,
         // and permission mode match (or the live session supports switching modes in place).
         let needs_new_session = match self.sessions.get(thread_id) {
@@ -449,6 +457,7 @@ impl Worker {
                     || live.policy != policy
                     || live.model_override != thread.model_override
                     || live.skills_fingerprint != skills_fp
+                    || live.instructions_fingerprint != instructions_fp
                     || (live.permission_mode != thread.permission_mode
                         && !live
                             .session
@@ -469,6 +478,7 @@ impl Worker {
                 thread.location,
                 workdir,
                 skills_fp,
+                instructions_fp,
             )?;
             self.sessions.insert(thread_id.to_owned(), live);
         }
@@ -498,11 +508,12 @@ impl Worker {
             });
             format!(
                 "{}\n\n{message}",
-                build_session_preamble_with_skills(
+                build_session_preamble_with_guidance(
                     &profile,
                     &policy,
                     thread.permission_mode,
                     &resolved_skills,
+                    &resolved_instructions,
                     &self.redactor
                 )
             )
