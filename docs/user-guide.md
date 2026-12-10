@@ -19,8 +19,21 @@ You can also start SAIO from a terminal: `saio` restores your last projects, and
 
 ### Use Codex instead of Claude Code
 
-The default agents (Planner, Builder and Reviewer) use Claude Code. To change them, open the
-project's `⋯` menu, then **Project settings → Agents**.
+The default agents (Planner, Builder and Reviewer) use Claude Code. Open the project's `⋯`
+menu, then **Project settings → Agents**. Edit each agent, set **Provider** to **Codex** and
+**Model** to `default` (the client's default model), then save.
+
+For workflow runs, also configure the project's permissions and tool policy:
+
+1. In **Agents**, edit Builder and enable **Delete files** alongside **Write files**, then
+   save. Codex's patch tool can delete files, so a profile that allows writing must also
+   allow deletion.
+2. Open **Limits and tools**, empty **Denied paths** and **Denied commands**, then save.
+
+These settings allow Builder to delete files in its writable workspace and remove the
+project's path and command deny rules. Codex runs commands inside its sandbox even with
+**Shell** off. Read the [client permission limits](agents/agent-execution.md#permissions)
+before changing these controls.
 
 ## Conversations
 
