@@ -245,7 +245,7 @@ pub struct ThreadSessionRef {
     pub session_id: String,
     #[serde(default)]
     pub client_version: Option<String>,
-    /// True only for combinations explicitly verified (see `docs/security.md#verified-clients`).
+    /// True only for combinations explicitly verified (see `docs/security/verified-clients.md#verified-clients`).
     #[serde(default)]
     pub resumable: bool,
 }

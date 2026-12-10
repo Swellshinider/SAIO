@@ -1,0 +1,122 @@
+# User guide
+
+How to work with SAIO day to day. [Install it](installation.md) first. On macOS, read `Ctrl`
+in this guide as `Cmd`.
+
+## Set up your first project
+
+1. Click **Add project** and choose a folder. It must be the top level of a Git repository
+   with at least one commit.
+2. On **Set up SAIO in this folder**, type a **Name**. You can copy settings from another
+   project: agent profiles, workflows, budget limits and tool policy.
+3. Click **Create**. SAIO makes a `.saio/` folder that Git ignores.
+4. Open **Settings → Providers** and enable the client you use. This applies to every
+   project. **Test** shows **Client answers** when the client is installed; it does not check
+   that you are signed in.
+
+You can also start SAIO from a terminal: `saio` restores your last projects, and
+`saio <folder>` opens that folder alone.
+
+### Use Codex instead of Claude Code
+
+The default agents (Planner, Builder and Reviewer) use Claude Code. To change them, open the
+project's `⋯` menu, then **Project settings → Agents**.
+
+## Conversations
+
+Chat is available on Windows. Click **New conversation**, pick an agent and send your
+request. In the composer you can:
+
+- attach project files with `@file`;
+- choose which **Skills** and **Instructions** this conversation uses;
+- queue follow-up messages while the agent is working;
+- start from an existing task.
+
+### Choose where the agent works
+
+| Mode | What happens |
+| --- | --- |
+| **Worktree** (default) | The agent gets its own folder and branch, starting from your last commit. Your uncommitted changes are not included, and your files stay untouched. |
+| **Local** | The agent works directly in your project folder. Changes affect your files immediately. |
+
+### Review the result
+
+Open the **Changes** tab to see changed files and diffs. In a Worktree conversation you can
+commit, merge into the branch you started from, discard the changes, or push and open a pull
+request. Push and pull request are
+separate actions, each with a confirmation. Local conversations only show the
+changes.
+
+You can search a conversation (`Ctrl+F`), copy its transcript with secrets redacted, archive
+it and restore it.
+
+## Guided workflows
+
+A guided workflow takes one conversation through fixed steps, such as the default
+**Guided: plan, approve, build, review**. Each step appears as a card. At an approval step,
+approve to continue or **Request changes** to send your comments back for a revised plan. You
+can pause, or cancel and return to a normal chat. You can edit the steps in **Workflows**.
+
+## Workflow runs
+
+A run hands a task to a team of agents. Start one from a task, or choose **Workflow** in a new
+conversation and press **Run**. Each agent works in its own Git worktree, and the run ends on a
+local branch.
+
+While it runs you can follow the agents' output, steps, logs and cost, answer their
+questions, approve or request changes, and cancel, resume, retry or skip. Open a run from its
+card in the conversation, from the Inbox or from the command palette (`Ctrl+K`).
+
+## Tasks
+
+Each project has a Tasks board: open the project's `⋯` menu, then **Tasks**.
+
+## Skills and Instructions
+
+Both are shared by all your projects and are in the sidebar.
+
+- **Skills** are reusable abilities. Apply one to every agent, to a role or to chosen agents.
+  A token dashboard shows what they cost, and you can import and export `SKILL.md` files.
+- **Instructions** are your own guidance, with the same targeting, a preview and token
+  estimates.
+
+When they disagree, an agent profile's own text wins over Instructions, and Instructions win
+over Skills. Permissions and approvals apply to all of them.
+
+## Inbox and search
+
+- **Inbox** gathers approvals, agent questions, and recent and archived conversations and
+  runs from every open project.
+- The command palette (`Ctrl+K`) finds commands, projects, conversations, tasks, runs,
+  skills and instructions.
+- **Recents** in the sidebar lists conversations, with filters and message search.
+
+## Several projects at once
+
+Add as many projects as you like. Runs and conversations keep going when you switch between
+them. A project open in another window appears locked. Closing a project or window with work
+in progress asks you to confirm.
+
+## Settings
+
+**Settings**, at the bottom of the sidebar, holds what applies to every project: theme,
+language (English, Portuguese or Spanish), updates and providers. Each project's `⋯` menu has
+**Project settings** for its agents, workflows, limits and tools.
+
+## Keyboard shortcuts
+
+| Shortcut | Action |
+| --- | --- |
+| `Ctrl+K` | Command palette |
+| `Ctrl+B` | Show or fold the sidebar |
+| `Ctrl+\` | Show or hide the inspector panel |
+| `Ctrl+F` | Find in conversation |
+| `Ctrl+Shift+F` | Search the sidebar |
+| `Ctrl+Enter` | Send |
+| `Esc` | Close the open panel or dialog |
+
+## Going further
+
+- [What agents may do](security.md): permissions, approvals and safety limits.
+- [Desktop app behavior](agents/desktop-app.md) and [workflow runner](agents/runner.md): the
+  detailed specifications.

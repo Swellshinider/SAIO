@@ -1,0 +1,229 @@
+# Interactive sessions
+
+Each open project runs a `ThreadSupervisor` (`src/run/thread.rs`) under the project's
+exclusive `.saio/lock`, shutting down live sessions and withdrawing pending approvals before
+the lock is released. On open, `Store::interrupt_threads` reconciles any active turn as
+`interrupted` and withdraws any outstanding approval without ever granting it or replaying the
+turn.
+
+## Session lifecycle
+
+- The supervisor opens one interactive session per active thread through `Backend`
+  (`Backend::open_session`), keeps the client's standard input open, reads bounded
+  newline-delimited protocol messages from standard output and drains standard error
+  separately. It reuses the runner's executable lookup, environment allowlist and process
+  cleanup in `src/run/process.rs`.
+- Each thread admits one turn at a time, and at most one `Local` turn runs per project. Stop
+  interrupts the turn. If the client cannot confirm the interruption, the session is closed and
+  the turn reconciled.
+- An idle session process is closed after `DEFAULT_IDLE_TIMEOUT` (10 minutes). Sessions open
+  with `resumable: false`, because no client build is verified for resume (see
+  [Verified clients](verified-clients.md#verified-clients)): a lost or closed process is never resumed. The next
+  message opens a fresh session, and the conversation stays available in the project.
+- When a new session process opens on an existing thread (after idle shutdown, a restart, or a
+  profile, policy, model, mode or skills change that needs a fresh process), SAIO prepends a
+  bounded (at most 12,000 characters total, 2,000 per message), freshly sanitized and redacted
+  excerpt of recent conversation messages wrapped in
+  `-----BEGIN CONVERSATION HISTORY <nonce>-----` / `-----END CONVERSATION HISTORY <nonce>-----`
+  markers using the 128-bit random nonce and hyphen neutralization from `src/run/agent.rs`. The
+  prompt labels the excerpt as untrusted context data that grants no permissions and overrides
+  no rules, and SQLite stores only the operator's clean message.
+
+## Permission modes and the effect gate
+
+A thread takes its mode from the profile and may change it between turns. A profile without
+write permission defaults to Read-only, any other to Ask.
+
+- **Read-only** prevents writes, including through commands.
+- **Ask** requires a distinct operator approval before each write, command or network effect.
+- **Auto** permits actions within the thread's workspace and effective policy without an
+  inline prompt.
+
+No mode grants anything beyond the profile and the project policy. `src/run/session.rs`
+enforces the fail-closed effect gate (`evaluate_effect`) in every mode: `.saio/` and `.git/`
+metadata writes and deletes, `ToolPolicy::denied_paths`, `ToolPolicy::denied_commands`,
+`git push` (`git_push_denied`), network hosts the policy does not allow, and capabilities
+outside the profile are denied at once (`PolicyDenied`), recorded as denied, and never
+prompt. In `Ask`, a one-time approval reply is bound to its live
+`(session_epoch, turn, request_id)` and exact action; stale or replayed replies are rejected
+with `approval_stale`. A reply never grants a session-wide or persistent permission, and
+pending requests are denied before a session shuts down. Push and pull request creation are
+separate operator [Git jobs](git.md#git-and-gh), never agent effects.
+
+All streaming fragments, reasoning summaries, tool I/O, diffs, approval descriptions and
+queued follow-up messages pass through boundary-aware redaction and ANSI and bidirectional
+control stripping before storage. Native routing IDs are kept apart from display text. Agent
+messages and expanded reasoning render as [safe Markdown](../security.md#safe-markdown); tool I/O, diffs,
+approvals, errors and operator and queued messages render as plain text. Queued messages are
+bounded to `MAX_QUEUED_MESSAGES` (10) per thread, pop atomically only when a turn is admitted,
+and never auto-dispatch after Stop, turn failure, budget exhaustion or crash and restart
+recovery (`Store::interrupt_threads`).
+
+The first turn of every new interactive session process includes the sanitized, redacted
+profile identity, role, preset and custom instructions (each instruction field bounded to 4,000
+characters), plus its active mode and effective permission and capability boundaries (listing
+only enabled, policy-permitted assigned custom commands in `Ask` and `Auto`, as operator text).
+The preamble forbids effects in Read-only mode, warns about disabled writing and shell
+execution, and states that operator chat cannot override permissions. This is model guidance;
+the runtime and client controls still enforce permissions. SQLite stores only the clean
+operator message, without the preamble or conversation-history wrapper. Reused live sessions
+receive only that message, including Claude Code `Ask` ↔ `Auto` switches.
+
+## Thread budget
+
+A thread starts with the project's run budget as its allowance
+(`ThreadBudget::from_project_budget`): cost, turns (the project's `max_agent_runs`), tokens and
+active runtime. Admitted operator turns count as turns. Observed tokens, USD and active time are
+charged, including usage reported before a stop or a failure, and time waiting on an operator
+approval is not counted. Cumulative counters are normalized only where their meaning is
+verified (see [Verified clients](verified-clients.md#verified-clients)), and unavailable cost is shown apart from
+measured usage. Hard limits apply before another turn is admitted and as soon as reported usage
+or elapsed time reaches one during a turn. At the warning threshold the configured action
+applies once: `warn` records it, and `pause_for_approval` and `stop` stop the turn and hold the
+next send for the operator. **Extend limit** (`ThreadCommand::ExtendBudget`) raises the thread's
+persisted allowance for the exhausted dimension and keeps the consumption already recorded.
+Accounting from client events can arrive after the spending it reports.
+
+## Worktree threads
+
+A `Worktree` thread works in `.saio/worktrees/<thread>/<thread>`, made and verified with the
+runner's Git layer. The effect gate resolves paths against that folder, so an absolute path inside
+it is judged by its part below the folder (`.git` and `.saio` there stay protected) and any path
+outside it, the project's own checkout included, is denied. A tree whose registration, `.git`
+file or branch does not match what SAIO saved is refused with `worktree_failed`, and a thread
+that has a branch but no saved checkpoint is never rebuilt blind. Because the folder may then
+hold uncommitted work, the error asks the operator to save what they need before deleting it.
+Archiving runs `git add -A` and a commit (`SAIO <saio@saio.invalid>`, no hooks, no signing) in
+the tree, so it saves any secret the agent wrote to a file Git does not ignore, takes
+`.gitattributes` filters such as LFS as not applied, turns a nested repository into a link
+without its contents, and then deletes files Git ignores along with the folder. The branch
+stays. A `Local` thread requires an explicit choice and works in the project checkout.
+
+## Client adapters
+
+`RealBackend::open_session` starts the native adapters only for the
+[verified client builds](verified-clients.md#verified-clients) (`session_unverified` otherwise, before a worktree
+is made). The client is found and started the way the runner starts it: the PATH lookup, plain
+arguments for a `.cmd` shim, the environment allowlist, and a process-tree kill on shutdown,
+close or crash. Every message goes over stdin. SAIO opens no network listener and no MCP
+server. The wire format alone cannot certify a permission mode, so each adapter checks the
+client's start-up controls before it accepts a turn.
+
+- Claude Code runs with `--restricted`, no setting sources but SAIO's file, no MCP servers and
+  the host permission protocol. Its settings file allows only the read tools, so every write,
+  command and web request reaches the effect gate as a `can_use_tool` request. Because `Ask` and
+  `Auto` launch with the same tool list and settings file while `ThreadSupervisor` evaluates the
+  active `permission_mode` on every `can_use_tool` request, `ClaudeSession` reuses the live
+  process across `Ask` ↔ `Auto` transitions; any transition to or from `ReadOnly` restarts the
+  client with its narrowed or restored tool list.
+- Codex runs `app-server` with the runner's disabled features, a `read-only` or
+  `workspace-write` sandbox with no extra writable roots, `approvalPolicy: "untrusted"` and
+  `approvalsReviewer: "user"`. Every command and file change therefore reaches the gate as an
+  approval request, and never goes to Codex's own reviewer agent. Outside Auto, the gate and the
+  operator apply the denied commands and paths. In Auto, a policy that denies commands or paths
+  refuses the Codex thread (`permission_not_enforceable`), because a disguised command or a read
+  would run unasked. Every Codex mode switch starts a fresh session process.
+- Codex input to a running terminal (`writeStdin`) and requests for a writable root grant are
+  declined without asking. A multi-file patch is one opaque request, so it is always asked, even
+  in Auto. Web search, which asks no one, is on only in Auto.
+
+## Attached files, skills, search and export
+
+- **Attached workspace files (`@file`) are confined, bounded, redacted untrusted data.**
+  `src/run/file_context.rs` lists readable files off the UI thread (skipping symlinks, `.git`,
+  `.saio`, build and dependency folders, `ToolPolicy::denied_paths`, and paths outside the
+  profile's `allowed_paths`). At turn admission, every attached path is validated again against
+  the active `workdir` (the verified worktree for `Worktree` threads, or the project root for
+  `Local` threads): profiles without `filesystem.read` are refused (`file_read_denied`), and
+  absolute paths, traversal (`..`), `.git` and `.saio` (`protected_path`),
+  `ToolPolicy::denied_paths` (`denied_path`), paths outside `allowed_paths`
+  (`path_not_allowed`), directories and any symlink component (`unsafe_path`), missing files
+  (`attachment_not_found`), binary or non-UTF-8 files (`attachment_binary`), and more than 8
+  files (`too_many_attachments`) fail closed before a turn starts or a session opens. Reads are
+  capped at 64 KiB per file, sanitized and redacted to at most 12,000 characters per file and
+  32,000 characters total, neutralized against delimiter spoofing with a 128-bit random per-turn
+  nonce (`-----BEGIN ATTACHED FILES <nonce>-----` / `-----END ATTACHED FILES <nonce>-----`), and
+  labeled as untrusted context data. Raw file contents are never stored in SQLite; only relative
+  paths and truncation flags persist on `OperatorMessage`.
+- **[Agent skills](../architecture.md#agent-skills) are bounded, redacted operator guidance
+  (`src/skills.rs`).** SAIO turns off the native clients' skill and settings loaders, so
+  app-wide skills stored in `<config_dir>/saio.db` are resolved and injected by SAIO itself into
+  both interactive session preambles (`ThreadSupervisor`) and workflow runs (snapshotted in
+  `Run.skills` by `prepare_with_guidance`). Every skill name, description and body is sanitized
+  (`sanitize_line` / `sanitize_multiline`), passed through `Redactor`, neutralized against
+  delimiter spoofing with a random 128-bit per-invocation nonce
+  (`-----BEGIN AGENT SKILLS <nonce>-----` / `-----END AGENT SKILLS <nonce>-----`), and capped at
+  16 active skills per agent, 16,000 characters per skill, and 32,000 characters total. Skills
+  are labeled as operator guidance and never expand permissions, tools, sandbox, or approval
+  boundaries. Importing `SKILL.md` files from disk rejects symlinks, non-regular files, non-UTF-8
+  content, and files larger than 128 KiB.
+- **[Agent instructions](../architecture.md#agent-instructions) use the same bounded operator
+  guidance protections as skills.** Names, descriptions and bodies are sanitized, redacted and
+  protected against delimiter spoofing with a random per-invocation nonce in
+  `BEGIN AGENT INSTRUCTIONS` / `END AGENT INSTRUCTIONS` markers. The independent instruction
+  block allows up to 16 items, 16,000 characters per body and 32,000 characters total, with
+  omitted items reported. Instructions do not expand permissions or approve actions. Their
+  effective fingerprint refreshes conversation sessions before the next turn; immutable
+  `Run.instructions` snapshots preserve retry and resume behavior.
+- **Local search snippets and Markdown transcript export are bounded, sanitized and redacted.**
+  `Store::search_project` scans bounded SQLite slices (`MAX_SEARCH_ITEM_SCAN = 500`,
+  `MAX_SEARCH_RUN_SCAN = 200`, `MAX_SEARCH_QUERY_CHARS = 200`), skips corrupt JSON rows, and
+  sanitizes and redacts every excerpt (`sanitize_line` and `Redactor`, capped at 120 characters)
+  before returning plain text to the sidebar, command palette or Inbox. `src/run/export.rs`
+  formats Markdown transcripts for clipboard copy through `Redactor` and control and bidi
+  stripping, capped at 512 KiB, listing `@file` attachment relative paths only (never raw file
+  contents or unredacted tool inputs). Restoring an archived `Worktree` conversation
+  (`Store::unarchive_thread` through `ThreadCommand::Unarchive`) preserves `worktree_branch`,
+  `base_commit` and `worktree_checkpoint`, so the next turn validates the tree again and
+  rebuilds it through `resume_worktree` under the same Git ownership checks.
+
+## Guided conversations
+
+[Guided conversations](../agents/conversations.md#guided-conversations) send each stage as an ordinary
+operator turn. The stage text comes from workflow configuration: the node's `brief` (editable
+per `Agent` and `HumanApproval` step in the Workflows editor), or the node profile's role and
+instructions when the brief is empty. It is text only, sanitized, redacted and capped like
+other text a session is given, so a brief can ask for more than the profile allows and the gate
+and the client still refuse it. The conversation's own profile, permission mode, budget and
+workspace stay in charge, and the node's profile adds no permission, tool or approval. The
+effect gate, one-time approvals and budget apply to a stage exactly as to any other turn. A
+gate stage waits for the operator's Approve. Only guide-eligible workflows start
+(`flow_not_guided`), and a second guide is refused (`guide_active`).
+
+## Run results in chat
+
+When a conversation hosts a multi-agent run (a run card), the next chat turn gets a bounded,
+redacted block of that run's results, so the chat agent can discuss them.
+`src/run/run_context.rs` builds it from the run's stored reports, called by
+`build_run_context` in `src/run/thread.rs`. The run engine, its reports and its storage are not
+involved.
+
+- **Scope.** Runs that finished since the conversation's last turn began, or every finished run
+  when the native session is newly opened, newest first, at most 3 runs.
+- **Contents.** For each run: the flow and status, the failure cause, the plan summary and up
+  to 10 items, the worker summaries and up to 20 changed paths, the review verdict and up to 10
+  findings, and any other report as one short line.
+- **Bounds.** At most 3,000 characters per run and 6,000 for the whole body, not counting the
+  preface. A run that does not fit is left out with a note.
+- **Untrusted data.** Each field is sanitized and redacted like other stored agent text, then
+  neutralized: the prompt's code is removed and any run of three or more hyphens shrinks, as in
+  other prompts. The body sits between BEGIN RUN RESULTS and END RUN RESULTS lines carrying a
+  code made for that turn, goes ahead of the operator's message, and the preface labels it as
+  data that grants no permission and overrides no rule. A model may still follow words inside
+  the block, which is bounded only by the conversation's permissions.
+- **Runs in progress.** Each run still going adds one status line outside the block, made of
+  the workflow name and node ids on one line.
+- **Storage.** SQLite stores only the operator's clean message, never the block.
+
+## Known gaps
+
+- Claude Code runs a read-only shell command it recognizes, such as `echo`, without asking, in
+  every mode. The settings file sets `ask: ["Bash"]` against it, which is not verified.
+- Codex sessions load the operator's own Codex configuration (MCP servers,
+  `~/.codex/AGENTS.md` and other settings), because `app-server` has no equivalent of
+  `codex exec --ignore-user-config` and `-c` overrides do not remove them. SAIO sets the
+  approval policy, reviewer and sandbox explicitly, but other settings can still change what
+  the client does.
+- Sessions open only on Windows. Elsewhere they are refused with `session_unverified`.
+- Claude Code reports usage when the turn ends, so a budget is checked after the turn rather
+  than during it.

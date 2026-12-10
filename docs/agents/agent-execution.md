@@ -1,0 +1,266 @@
+# Agent execution
+
+How the [workflow runner](runner.md) starts agents and test commands. The security constraints
+on those processes are in [Agent clients and test
+commands](../security/agent-processes.md#agent-clients-and-test-commands).
+
+The runtime, not the client, owns the limits. A profile's permissions and the project tool
+policy are translated into the client's own controls, and anything the client cannot
+express is refused at start with `permission_not_enforceable`, instead of being dropped.
+
+## Prompt
+
+The prompt holds the task title, description and acceptance criteria, the profile's
+instructions, its snapshotted [library instructions](../architecture.md#agent-instructions) and
+skills, the plan item of a `per_plan_item` instance, the options of an agent that a decision
+step reads, the commands of the [custom tools](#custom-tools) the profile is assigned (name,
+command and a description cut to 300 characters, as the operator's text), the reports of the
+steps before it, what reviewers asked for at earlier reworks and the report to return. The plan
+item is between BEGIN and END lines with a code made for that prompt, and text in the item
+cannot close it (see [Untrusted agent text](dynamic-nodes.md#untrusted-agent-text)). An agent
+that may ask is also told how to ask (see [Questions](runner.md#questions)).
+
+It is sent on standard input, never as an argument, so no task text reaches a shell command
+line. It is at most 256 KiB.
+
+**Working directory.** The agent's worktree. Read-only roles get a worktree too and their
+changes are discarded.
+
+## Claude Code
+
+Headless print mode with streamed JSON output (`-p --output-format stream-json --verbose`), the
+exact tools of the profile (`--tools`), `acceptEdits` for a profile that may write and `dontAsk`
+for the rest, `--permission-prompts none` so nothing waits for an answer that no one can give
+(an agent that may [ask](runner.md#questions) does so in its report), and the remaining run
+budget as `--max-budget-usd`. The rules (allow and deny) and the permission mode go in a
+settings file SAIO writes, so no rule text is on the command line.
+
+No settings source is read besides it: `--setting-sources=` with an empty value excludes the
+user's settings (allow rules, extra folders, hooks) and the repository's, and
+`--strict-mcp-config` and `--disable-slash-commands` drop MCP servers, skills and commands (the
+client's start-up event reports the effect). `CLAUDE.md` files are still read, as instructions.
+
+**Checked at start-up.** The mode is not on the command line, only in SAIO's file, so the
+`permissionMode` in the client's first event shows that the file was read and valid (print mode
+ignores a settings file that fails validation). That event must also list no tool outside the
+plan (the structured output tool aside) and no MCP server, or the client is stopped with
+`client_mismatch`, and one that never sends it fails the same way. A rule that is wrong while
+the file is valid is dropped by the client without a word, which this cannot see: SAIO writes
+only rules it built from checked text.
+
+## Codex
+
+`exec --json` with `--sandbox read-only` or `workspace-write`, `approval_policy=never`, the
+network and web search from the network mode, and neither the user's configuration (so its MCP
+servers) nor the repository's rules loaded (`--ignore-user-config`, `--ignore-rules`). The
+sign-in is still found through `CODEX_HOME`.
+
+Sixteen features that could act outside the profile are turned off with `--disable` (`apps`,
+`browser_use`, `browser_use_external`, `browser_use_full_cdp_access`, `computer_use`,
+`in_app_browser`, `in_app_local_automation`, `plugins`, `plugin_sharing`, `remote_plugin`,
+`hooks`, `multi_agent`, `image_generation`, `skill_mcp_dependency_install`, `tool_suggest`,
+`daemon_auto_start`). These are feature names of Codex 0.172 (`codex features list`), and a client that does not know
+one of them fails to start.
+
+Codex gives no start-up report to check against, so none of this is verified at run time. It
+cannot be told to have no shell
+([why](../security/agent-processes.md#agent-clients-and-test-commands)), so commands can run
+inside the sandbox whatever the profile says, which the sandbox and not the profile bounds. A
+project's own Codex configuration applies only if Codex trusts the project, which SAIO never
+asks it to.
+
+## Limits and cost
+
+- **Limits.** `timeout_seconds` is enforced by the backend, and a stop or a timeout ends the
+  client and everything it started. `max_turns` and `max_tool_calls` are counted from the
+  event stream, and a client that goes over is stopped with `limit_exceeded`. Claude Code
+  writes one `assistant` line per content block, all with the id of their message, so a
+  turn is a distinct message id and a tool call a distinct tool use id. A Codex item completes
+  once, and a turn is a completed `agent_message` item and a call a completed command, file
+  change, tool or search item, each counted once by its id.
+- **Extending a limit.** A limit stop keeps the instance's work (a writer's is committed to its
+  worker branch, any other stays in its worktree) and blocks the node at once, whatever its
+  failure action.
+  - On the blocked node the operator can **Extend limit** by 1 to 10,000 (50 unless changed).
+    Only the stopped instances start again, on that work, each with that many more turns and
+    tool calls: what it used beyond its limit is not held against it, and the extension is not
+    counted against `max_agent_runs`.
+  - It is a fresh client, given the task again and told to continue from the changes in its
+    worktree. The rest of its time and USD allowance carries over.
+  - If another instance of the node failed for a different reason, the node takes that failure
+    and only a retry is offered. A limit stop that kept no work offers only a retry.
+- **Cost.** A client that reports its cost and tokens is trusted for them.
+  - Claude Code gives `total_cost_usd` and `usage` (input, output and cache creation tokens are
+    counted, cache reads are not). Codex gives tokens only (input and output).
+  - A failure carries them too: the same figures when the client got as far as its result (a
+    report that did not fit, a non-zero exit), and otherwise, for Claude Code, the tokens its
+    messages used so far and no cost, because the cost only comes with the result.
+  - A client stopped by a timeout, a stop or a limit before then has spent more than SAIO can
+    see, and `--max-budget-usd` is what caps it.
+- **Failure codes.** `timeout`, `cancelled`, `limit_exceeded`, `client_failed` (a non-zero
+  exit, an error result, a failed turn, or no result), `budget_exceeded` (the client's own
+  cost cap), `invalid_report`, `client_missing` (not on the PATH), `client_unsafe` (an
+  argument or the shim's path could not be passed safely), `client_mismatch` (its start-up
+  event did not show what SAIO asked for), `log_failed` (the log folder is a link or cannot
+  be made), `worktree_failed` and `permission_not_enforceable` (checked again when the agent
+  starts).
+
+## Permissions
+
+What each client can enforce, and so what a run is refused for. Anything marked refused ends
+in `permission_not_enforceable` at the start of a run.
+
+| Asks for | Claude Code | Codex |
+| --- | --- | --- |
+| Read (`filesystem.read`) | `Read`, `Grep` and `Glob`. Off: none of them. | Cannot be withheld. Off: refused. |
+| Write (`filesystem.write`) | `Edit` and `Write`, with `acceptEdits`. | `workspace-write` sandbox, without `/tmp` and `$TMPDIR`. Off: `read-only`. |
+| Delete (`filesystem.delete`) | No tool deletes a file, so off holds without a shell. | The patch tool deletes. Write without delete is refused. |
+| Shell (`shell_execute`) | The `Bash` tool, only when the profile may also read, write and delete, the network is open and the policy denies no path (a shell is not confined by the file or network rules). Else refused. No `Bash` without it, except the exact commands of assigned tools (see the Tools row). | Cannot be taken away ([why](../security/agent-processes.md#agent-clients-and-test-commands)), so commands run inside the sandbox whatever the profile says. The sandbox, not the profile, bounds them. |
+| Denied commands | Deny rules `Bash(<command>)` and `Bash(<command> *)`, and `git push`. An entry with a parenthesis is refused. They are text rules, and a shell can get around them. | No rules. Refused when the profile has the shell. |
+| Tools (`permissions.tools`) | `Bash` joins the tool list and the start-up check, with one exact allow rule `Bash(<command>)` per assigned and enabled tool and no `*` form, and the deny rules for denied commands and `git push` stay. `dontAsk` refuses everything else. A profile that already has the shell is unchanged. A profile that can write is refused (`tool_runs_written_code`), and so is a tool that runs `git push`, or `git` at all when the profile may not read Git, or `git commit` when it may not commit (`tool_git_forbidden`). | Cannot allow a list of commands. A tool counts as `shell_execute`, so the shell is left on and the shell refusals apply (any denied path, and denied commands). No restriction beyond the sandbox is enforced. |
+| Denied paths | `Read(<path>)` and `Edit(<path>)` deny rules, for the tools the profile has. `/x` is written `//x`. An entry with `(`, `)`, `\` or `:` is refused. With the shell, refused. | No rules, and reads reach the whole disk. Refused when any is set. |
+| Allowed paths | Only the whole worktree (`**`, `**/*`, `./**` or none). Anything else is refused. | The same. |
+| Network | Web tools only when the profile and the policy are both `unrestricted`. `allowlist` and `restricted` cannot be enforced and are refused. Either `disabled`: off. | `web_search` and the sandbox's network access follow the same rule. A `read-only` sandbox never has network commands. |
+| Secrets | `selected` and `runtime_injected` are refused. SAIO has no secret store. | The same. |
+| Git push | Refused. The source control step pushes, after an approval. | The same. |
+| Git read (`git.read`) | Without the shell there is no way to run Git, so there is nothing to hold. With it, off adds the text rules `Bash(git)` and `Bash(git *)`, which a shell can get around. | Refused when off: its commands run whatever `shell_execute` says, and the sandbox has no rule about Git. |
+| Git commit (`git.commit`) | As for read: with the shell, off adds `Bash(git commit)` and `Bash(git commit *)`. On changes nothing, because the runner commits a writer's work itself. | Nothing to enforce: the sandbox keeps a read-only profile from committing, and a commit in the agent's own worktree stays on its own branch. |
+| Questions (`can_ask`) | A continuation receives the saved answers in its prompt. | A continuation receives the saved answers in its prompt. See [Questions](runner.md#questions). |
+| MCP servers | None: `--strict-mcp-config` with no config, checked in the client's start-up event. | The user's configuration is not loaded. A project's own applies only if Codex trusts the project, which SAIO never asks. Not verified at run time. |
+| Other features | Skills, slash commands, hooks and plugins of the repository and the user are not loaded. | Sixteen features that act outside the profile are turned off (see Codex above). |
+
+A profile with no tool at all (Claude Code without read, write, shell, web or a custom tool) is
+refused.
+
+The default tool policy denies paths and commands, so a Codex agent is refused until the
+operator empties both lists, and a Claude Code agent with the shell is refused until the policy
+denies no path and the network is open. That is deliberate: the alternative is a control that
+does not hold. Model fallbacks are not used.
+
+A commit in the agent's own worktree cannot leave it: the worktree is on its own branch, and
+before SAIO commits, discards or merges there it checks that the Git folder, the `.git` file
+and the branch are the ones it made, or the node fails with `worktree_failed`. The agent can
+still commit as often as it likes on that branch. What it cannot be held from, with an
+unconfined Claude Code shell, is running Git on the project itself, which is why that shell
+needs every permission.
+
+## Custom tools
+
+A tool is one exact shell command the operator wrote, `Tool { id, name, description, command,
+enabled }`, kept in the tool policy (`ToolPolicy.tools`) and assigned to agent profiles by id
+(`AgentPermissions.tools`). A run's snapshot of the policy therefore carries its tools, and
+copy-from carries them with the tool policy; copying agents without the tool policy drops their
+tool ids, so no profile points at a tool that is not there. A tool has no arguments, working
+directory, environment or timeout of its own, because neither client can enforce them for one
+command: Claude Code can allow one exact command per rule, and Codex has no rule for commands at
+all.
+
+The store accepts a command of 1 to 200 characters made only of ASCII letters and digits, spaces
+and `_ . / : = , + @ % -` (an allowlist, so no shell syntax, glob, quote, control or invisible
+character gets through and the string a client matches is the command that runs), with runs of
+spaces made one, that does not match the policy's denied commands (`tool_command_denied`, also
+when a denied entry is added that hits a tool). The store checks this with the runner's own
+matcher (`is_denied` in `src/run/engine/denylist.rs`), so a tool is judged the way a test
+command and a shell rule are. The store also refuses to remove a tool an agent lists
+(`tool_in_use`) or to save an agent with a tool the project does not have (`tool_unknown`).
+
+A disabled tool is not granted and is not in the prompt.
+
+When a run is started, every assigned, enabled tool is checked against the policy the run will
+carry, with the profile: a match with a denied command is refused with `tool_denied`, a writer
+on Claude Code without the shell with `tool_runs_written_code` (it could write code and run it
+through `cargo test`, around the denied paths and the network rule), a Git command the profile
+may not run with `tool_git_forbidden`, and a stored command that is not plain (a
+document edited by hand) with `tool_command_invalid`. These four are shown as they are, and
+every other refusal as `permission_not_enforceable`. The backend runs the same checks again
+when the agent is launched, and there any refusal ends the node as
+`permission_not_enforceable`, because that is the one code a node failure carries for this.
+
+Neither client confines what a tool command itself does, so the operator is trusting the
+commands they add: [what remains
+exposed](../security/agent-processes.md#agent-clients-and-test-commands).
+
+## Environment
+
+A client or a test command starts with the [environment
+allowlist](../security/agent-processes.md#client-environment) and nothing else of SAIO's
+environment. No provider key passes: the client signs in with its own login.
+
+## Starting the client
+
+The client is found only on the PATH (absolute entries outside the project, never the
+project folder or the current directory) and started as a direct executable, with the
+agent's worktree as its working directory. A start that fails because the program is busy
+for a moment (an update writing it, a scanner holding it) is tried again for up to two
+seconds, and any other failure to start is `client_failed`.
+
+On Windows an npm-installed client is a `.cmd` shim, and starting a `.cmd` goes through
+`cmd.exe`, whose quoting cannot be trusted with arbitrary text. So a real `.exe` anywhere on the
+PATH is preferred, and only if there is none is the shim used. Then every argument and the
+shim's own path must be made of plain characters, listed under [Agent clients and test
+commands](../security/agent-processes.md#agent-clients-and-test-commands), or nothing is started
+and the node fails with `client_unsafe`. The arguments are always fixed flags, a checked model
+name, a number and the names of files SAIO writes under `.saio/runs/<run>/`, which the client is
+given as a path relative to its worktree (`../../../runs/<run>/<file>`), so no project path,
+task text or schema text is ever an argument of a shim. The schema Claude Code takes inline
+(`--json-schema`) is therefore left out for a shim: the prompt still carries it, and the report
+is validated all the same. The shim is not resolved to the script behind it, because that cannot
+be verified.
+
+## Logs
+
+Output (standard output and standard error together) is written line by line to
+`.saio/runs/<run>/<node>-<instance>-<round>.jsonl` as it streams, next to the settings and
+schema files of that start, and an event's detail stays a code, never output. [Logs and
+redaction](../security/agent-processes.md#logs-and-redaction) owns how each line is redacted and
+bounded, the log size cap, and what the redactor does and does not catch.
+
+## Test commands
+
+The commands of a `TestPipeline` are written by the operator in the workflow and checked
+against the tool policy's denied commands first. They run **without a shell**, one after the
+other, in the node's worktree, with the environment allowlist above, until the first one
+fails (the rest are counted in `not_run`).
+
+- A command is split into words, with single and double quotes grouping words and nothing
+  expanded. A command that needs a shell to mean what it says is refused with
+  `command_unsupported`, before any command of the node runs: `|`, `&`, `;`, `<`, `>`, `(`,
+  `)`, `$`, a backtick, a line break, an unterminated quote, or `NAME=value` before the
+  program.
+- The program is a bare name found on the PATH only (`command_missing` otherwise, also for
+  a name with a path separator). On Windows a `.exe` wins over a `.cmd` shim such as `npm`,
+  and a shim only gets plain arguments (the same characters as above, so no quoted space).
+- The node's `timeout_seconds` covers all the commands. A timeout or a stop ends the command
+  and what it started (`timeout`, `cancelled`).
+- Each command's result keeps the last 4 KiB of its output (standard error included),
+  redacted, and its text redacted and cut at 200 characters, in the `TestReport.v1` stored on
+  the node (at most 64 KiB, outputs dropped if it would be more).
+- The commands run the repository's own test suite, so they run its code with the operator's
+  rights and without a sandbox. See
+  [Security](../security/agent-processes.md#agent-clients-and-test-commands).
+
+## Denied commands
+
+A `TestPipeline` command is checked against the tool policy's denied commands before it runs.
+The command is split at `;`, `&`, `|` and line breaks. In each part, leading `NAME=value` words
+and wrappers such as `env` are skipped, the program is reduced to its plain name, and quotes and
+extra spaces are ignored.
+
+The plain name is the file name in lower case, without trailing dots and spaces (Windows ignores
+them) and without `.exe`, `.cmd`, `.bat` or `.com` (it runs those without being asked), on every
+platform, so the policy fails closed wherever it is read. The entries are read the same way, so
+`SUDO *`, `sudo.exe *` and `Sudo.Cmd *` are one entry, and `npm.cmd publish` is denied by `npm
+publish`. A part is denied when it equals an entry, continues it after a space, or starts with
+an entry that ends in `*`.
+
+The backend checks again the program it found on the PATH and its arguments (`command_denied`),
+because that is what runs. Command or
+process substitution (`$(...)`, backticks) hides what runs, so a policy with denied
+commands refuses it.
+
+This is text matching, not a shell parser, and a determined author can still disguise a
+command. The client's sandbox is the barrier that holds for an agent, see
+[Agent execution](#agent-execution). A test command is in no sandbox at all, see
+[Test commands](#test-commands). The event trail records the position of a denied
+command, never its text, because a command may carry a secret. Names that only look like
+another (a lookalike letter) are not caught.

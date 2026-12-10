@@ -9,46 +9,28 @@ projects together.
 
 ## The app
 
-A native Rust desktop app. `saio` restores the last project list and selection, and
-`saio <path>` opens just the named project. The app stores each project's data in
-`.saio/`, and lets the developer manage tasks, agent profiles, workflow definitions,
-budget and tool policy (with custom command tools assigned to agents) per project, enable
-providers and agent skills once for the whole app, and run a workflow on a task with Claude
-Code or Codex, including workflows with dynamic nodes (a fan-out over a plan, a decision, and
-per-item, orchestrated and conditional agents). The
-[desktop app specification](desktop-app.md) defines behavior and acceptance criteria.
+A native Rust desktop app that stores each project's data in `.saio/`. The developer manages
+tasks, agent profiles, workflows, budget and tool policy per project, enables providers and
+agent skills once for the whole app, and runs work with Claude Code or Codex. The
+[desktop app specification](desktop-app.md) covers launch and the screens.
 
 ## Conversations
 
-The main view is a multi-turn conversation with a native agent. A project can have several
-threads (shown as conversations), with or without tasks. The operator follows streaming
-messages, tool activity, changes and usage in the thread, and approves individual effects
-there. There are two ways to run a workflow: the workflow engine runs orchestrated
-[runs](runner.md), and [guided conversations](runner.md#guided-conversations) walk one
-conversation through a linear workflow of agent and approval stages, which the same chat agent
-runs one turn at a time. Runs started from a thread are also available in Runs, with the same
-approvals and questions in both views, and the next chat turn sees a bounded, redacted summary
-of their results.
-
-The [desktop app specification](desktop-app.md#workspace) describes the conversation screens
-and their acceptance checks, and the [interactive sessions](../security.md#interactive-sessions)
-rules cover client verification and live permissions.
+The main view is a multi-turn conversation with a native agent, and workflows run either on
+the workflow engine or as guided stages of one conversation. See
+[Conversations](conversations.md).
 
 ## Decisions
 
 - One local operator and exclusive ownership of each open project's data directory. A window
   may own several projects ([process model](../architecture.md#process-model)).
-- The UI is native GPUI + GPUI Component (`gpui-kit`). There is no browser, WebView or
-  local server ([stack and UI](../architecture.md#stack-and-ui)).
-- Project configuration (agents, workflows, budget and tool policy) starts from defaults or
-  from settings copied from another project. Each copy changes independently.
-- Providers and global agent skills are app-wide: stored in the per-user app database
-  `<config_dir>/saio.db` and shared across every project
-  ([providers](../architecture.md#providers), [agent skills](../architecture.md#agent-skills)).
-  Agents may assign or opt out of global skills and conversations may apply per-thread skill
-  overrides; workflow runs snapshot resolved skills at start time. The separate app-wide
-  [Instructions library](../architecture.md#agent-instructions) has the same activation scopes,
-  independent conversation overrides and immutable run snapshots.
+- The UI is native GPUI + GPUI Component (`gpui-kit`), with no browser, WebView or local
+  server ([stack and UI](../architecture.md#stack-and-ui)).
+- Project configuration starts from defaults or from a copy of another project's settings,
+  and each copy changes independently ([setup](desktop-app.md#setup)).
+- Providers, agent skills and instructions are app-wide, stored in `<config_dir>/saio.db`
+  ([providers](../architecture.md#providers), [agent skills](../architecture.md#agent-skills),
+  [instructions](../architecture.md#agent-instructions)).
 - Agents run in the app process, each in its own Git worktree under the client's own
   sandbox. A run ends on a local branch, and pushing needs an approval
   ([workflow runner](runner.md)).
@@ -66,8 +48,11 @@ See the [architecture](../architecture.md) and the [security model](../security.
 
 | Specification | Covers |
 | --- | --- |
-| [Desktop app](desktop-app.md) | Launch, setup, the workspace screens and App Settings. |
-| [Workflow runner](runner.md) | Runs, dynamic nodes and spawn policies, guided conversations and run results in chat. |
+| [Desktop app](desktop-app.md) | Launch, setup, shell and sidebar, Inbox, command palette, tasks, the Runs screen, agents, workflows, limits and tools, skills, instructions and App Settings. |
+| [Conversations](conversations.md) | Composer, thread view, worktrees, changes and Git actions, archive, guided conversations and run results in chat. |
+| [Workflow runner](runner.md) | Starting and following runs, node kinds, scheduling, approvals, questions, budget, reports, Git, recovery and storage. |
+| [Dynamic nodes](dynamic-nodes.md) | Fan-out, decisions, spawn policies and untrusted agent text. |
+| [Agent execution](agent-execution.md) | Prompt, Claude Code and Codex, limits, permissions, custom tools, environment, logs, test and denied commands. |
 
 ## Open questions
 

@@ -1,7 +1,7 @@
 # Versioning and releases
 
-How SAIO is versioned, packaged, branched, released and rolled back. The local packaging
-commands are in the [development guide](development.md#packaging-and-releases).
+How SAIO is versioned, packaged, released and rolled back. Working branches and commit
+conventions are in [CONTRIBUTING.md](../CONTRIBUTING.md).
 
 ## Versions
 
@@ -18,9 +18,9 @@ needs a second edit.
 | rc | `0.1.0-rc.1` | `v0.1.0-rc.1` | Pre-release |
 | stable | `0.1.0` | `v0.1.0` | Latest (after approval) |
 
-- The exact form is `MAJOR.MINOR.PATCH` with an optional `-(dev|alpha|beta|rc).N`
-  (N starts at 1). The release workflow rejects anything else, and stable versions never
-  carry a suffix.
+- The exact form is `MAJOR.MINOR.PATCH` with an optional `-(dev|alpha|beta|rc).N`, where
+  every number is written without leading zeros. The release workflow rejects anything else,
+  and stable versions never carry a suffix.
 - Stages rank `dev < alpha < beta < rc < stable` for the same `MAJOR.MINOR.PATCH`. Plain
   SemVer would sort `dev` after `rc`, so the updater ranks the stage first.
 - While the major version is `0`, a breaking change bumps `MINOR`; afterwards it bumps
@@ -48,8 +48,6 @@ Every release builds these from one tag, on Windows, macOS and Linux:
   with `winresource` (a build-only dependency).
 - Windows release builds use the GUI subsystem, so a Start Menu launch opens no console; the
   binary attaches to the parent console only to print CLI output or a startup error.
-- The icons in `assets/icons/` are generated from `assets/icons/saio.svg` by
-  `scripts/generate-icons.py`.
 - Every release ships `SHA256SUMS.txt`, `saio-update-manifest.json` and GitHub SLSA build
   provenance attestations (`actions/attest-build-provenance`). The binaries are unsigned, so
   Windows SmartScreen and macOS Gatekeeper may ask for confirmation on first launch.
@@ -57,39 +55,49 @@ Every release builds these from one tag, on Windows, macOS and Linux:
 The [auto-update rules](security.md#auto-updates-and-packaged-releases) say how the app checks,
 verifies and applies these packages.
 
+### Local packaging
+
+The release workflow builds the release artifacts (see [Cutting a release](#cutting-a-release)),
+and the local scripts build the same packages:
+
+- **Regenerate icons** (zero external Python dependencies): `python scripts/generate-icons.py`
+  updates `assets/icons/saio-{128,256,512}.png`, `saio.ico` and `saio.icns` from the vector design
+  in `assets/icons/saio.svg`. The transparent SVG contains solid-color paths with absolute
+  `M`, `L`, `Q` and `Z` commands. The READMEs and the in-app brand emblem use the same SVG.
+  The Windows ICO fits the logo to its canvas with uniform scaling and transparent gaps;
+  PNG and ICNS assets keep the SVG canvas margins.
+  Run `python -B scripts/test_generate_icons.py` to check transparency and packaged icons.
+- **Windows**: `cargo build --release --locked` then `pwsh ./scripts/package-windows.ps1` produces
+  `dist/saio-<ver>-x86_64-pc-windows-msvc.zip` and, when Inno Setup 6 (`ISCC.exe`) is installed,
+  `dist/saio-<ver>-x86_64-setup.exe` (supporting both per-user and global installation).
+- **macOS (Apple Silicon)**: `cargo build --release --locked` then `bash ./scripts/package-macos.sh`
+  produces `dist/SAIO-<ver>-aarch64.dmg` (`SAIO.app` + `/Applications` link) and
+  `dist/saio-<ver>-aarch64-apple-darwin.tar.gz`.
+- **Linux (x64)**: `cargo build --release --locked` then `bash ./scripts/package-linux.sh` produces
+  `dist/saio_<ver>_amd64.deb` and `dist/saio-<ver>-x86_64-unknown-linux-gnu.tar.gz`.
+
 ## Branches
 
 | Branch | Lifetime | Purpose |
 | --- | --- | --- |
 | `main` | permanent | Stable releases only. Every commit on it is a released or about-to-be-released stable version. |
 | `develop` | permanent | Default branch. Ongoing integration; dev and alpha tags are cut here. |
-| `feature/*` | short | New functionality, from and back to `develop`. |
-| `fix/*` | short | Bug fixes, from and back to `develop`. |
 | `release/X.Y` | short | Stabilizes `X.Y.0` (beta, rc, final version bump), from `develop`, merged into `main`. |
 | `hotfix/X.Y.Z` | short | Urgent fix of a stable release, from `main`, merged into `main`. |
 
-`docs/`, `refactor/`, `test/`, `chore/` and `ci/` branches behave like `feature/*`. Short
-branches are deleted when their pull request merges.
-
-- Feature and fix PRs into `develop` are **squash-merged**, so the PR title becomes the
-  commit.
 - `release/*` and `hotfix/*` PRs into `main`, and the back-merge of `main` into `develop`,
   use a **merge commit**, so the history the release notes read stays intact.
 - The `PR policy` check refuses any PR into `main` that does not come from `release/*` or
   `hotfix/*`.
 
-## Conventional Commits
+## Release notes
 
-Commit subjects and PR titles use [Conventional Commits](https://www.conventionalcommits.org/):
-`type(scope): summary`, with `type` one of `feat`, `fix`, `perf`, `docs`, `refactor`,
-`test`, `chore`, `ci`, `build`, `security` or `revert`. Mark a breaking change with `!`
-(`feat(store)!: ...`) or a `BREAKING CHANGE:` footer. The `PR policy` check enforces the
-title format.
-
-Release notes are generated from these commits by [git-cliff](https://git-cliff.org/)
-(`orhun/git-cliff-action`, pinned by commit, CI only) with [`cliff.toml`](../cliff.toml): breaking changes first, then Features, Bug fixes,
-Performance, Security and Documentation. Other types are left out unless breaking. The
-GitHub Releases are the changelog; there is no `CHANGELOG.md` to keep in sync.
+Release notes are generated from the
+[Conventional Commits](../CONTRIBUTING.md#commits-and-pull-requests) subjects by
+[git-cliff](https://git-cliff.org/) (`orhun/git-cliff-action`, pinned by commit, CI only) with
+[`cliff.toml`](../cliff.toml): breaking changes first, then Features, Bug fixes, Performance,
+Security and Documentation. Other types are left out unless breaking. The GitHub Releases are
+the changelog.
 
 ## Cutting a release
 
@@ -145,8 +153,8 @@ Only fixes land on the release branch (PRs from `fix/*` into `release/0.1`). Bum
    gh release edit vX.Y.0 --draft=false --latest
    ```
 
-   Nothing reaches users until this step. The Draft is the approval gate because GitHub
-   environment required reviewers need a public repository or GitHub Enterprise.
+   Nothing reaches users until this step. The Draft is the approval gate; it needs no GitHub
+   environment, whose required reviewers need a public repository or GitHub Enterprise.
 4. Merge `main` back into `develop` (merge commit) and delete `release/X.Y`. Bump `develop`
    to the next pre-release (for example `X.(Y+1).0-alpha.1`) when work on it starts.
 
@@ -209,5 +217,5 @@ These are configured once on GitHub:
   request with the `CI` checks and `PR policy` green. `main` accepts merge commits only;
   `develop` accepts squash and merge commits. Repository admins may bypass them for
   emergencies.
-- Ruleset on `refs/tags/v*`: no update or deletion, no bypass.
-- Immutable Releases enabled.
+- The tag ruleset (no bypass) and Immutable Releases described under
+  [Immutability](#immutability).

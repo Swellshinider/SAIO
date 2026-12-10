@@ -1,6 +1,6 @@
 //! The Claude Code and Codex adapters, without the process: what permissions
 //! each client can enforce, the command line, the prompt, and how a client's
-//! JSON event stream becomes a result. See `docs/agents/runner.md`.
+//! JSON event stream becomes a result. See `docs/agents/agent-execution.md`.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};

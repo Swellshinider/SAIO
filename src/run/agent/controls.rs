@@ -62,7 +62,7 @@ fn claude_command(entry: &str) -> Option<Vec<String>> {
 }
 
 /// What `client` can enforce of the profile's permissions and the project's
-/// tool policy, or why it cannot. The table is in `docs/agents/runner.md`.
+/// tool policy, or why it cannot. The table is in `docs/agents/agent-execution.md`.
 pub fn controls(
     client: Client,
     profile: &AgentProfile,
