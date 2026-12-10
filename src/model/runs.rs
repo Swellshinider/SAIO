@@ -326,6 +326,7 @@ pub struct PlanRevision {
     pub target: String,
     pub round: u32,
     pub feedback: String,
+    /// The target's latest result, which its next start revises.
     pub previous_reports: Vec<String>,
 }
 

@@ -104,9 +104,8 @@ impl Worker {
                     self.emit_changed(thread_id);
                     return Ok(());
                 }
-                let text = guide.revision.clone().unwrap_or_default();
                 guide.status = GuideStatus::Running;
-                self.send_message_inner(thread_id, &text, &[], None, Some(guide))
+                self.send_message_inner(thread_id, "", &[], None, Some(guide))
             }
             GuideAction::Cancel => {
                 // The operator stops a running stage first, which pauses the guide.
@@ -172,10 +171,15 @@ pub(super) fn stage_message(cleaned: &str, stage: Option<&ThreadGuide>) -> Strin
         guide.current,
         guide.stages.len(),
     );
-    if cleaned.is_empty() {
+    // Continuing a revision sends its feedback again without posting it again.
+    let said = match &guide.revision {
+        Some(feedback) if cleaned.is_empty() => feedback,
+        _ => cleaned,
+    };
+    if said.is_empty() {
         prompt
     } else {
-        format!("{cleaned}\n\n{prompt}")
+        format!("{said}\n\n{prompt}")
     }
 }
 

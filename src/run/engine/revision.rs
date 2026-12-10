@@ -52,7 +52,15 @@ impl Engine {
             if let Some(j) = run.node_index(&id) {
                 self.cancel_flights(&run.id, Some(&id));
                 self.withdraw_approvals(run, Some(&id))?;
-                run.nodes[j].reset();
+                // Answers carry over, except for plan items: the new plan has other items.
+                let per_item = run
+                    .flow_node(&id)
+                    .is_some_and(|n| n.spawn.policy == SpawnPolicy::PerPlanItem);
+                if per_item {
+                    run.nodes[j].reset();
+                } else {
+                    run.nodes[j].reset_for_retry();
+                }
             }
         }
         self.event(

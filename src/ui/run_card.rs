@@ -484,13 +484,14 @@ pub(crate) fn render(
         card = card.child(block);
     }
     card = card.child(super::plan_revision::render_history(app, run, cx));
-    for node in run
-        .nodes
-        .iter()
-        .filter(|n| n.failure.as_deref() == Some("approval_rejected"))
-    {
+    // A pending gate has its form inside its approval block.
+    for node in run.nodes.iter().filter(|n| {
+        n.failure.as_deref() == Some("approval_rejected")
+            && crate::run::revision::can_request(run, &n.node_id)
+    }) {
         card = card.child(
             v_flex()
+                .debug_selector(|| "run-card-rejected-gate".into())
                 .w_full()
                 .gap(px(6.0))
                 .child(

@@ -632,5 +632,59 @@ mod tests {
                 }
             }
         }
+
+        // A cancelled run, with a rejected gate and a rejected step that is not a gate.
+        let mut ended = run.clone();
+        ended.status = RunStatus::Cancelled;
+        for node in ended
+            .nodes
+            .iter_mut()
+            .filter(|n| n.node_id == "gate" || n.node_id == "a")
+        {
+            node.status = NodeStatus::Blocked;
+            node.failure = Some("approval_rejected".into());
+            node.approval_id = None;
+        }
+        let mut run_item = item.clone();
+        run_item.kind = ThreadItemKind::RunCard {
+            run_id: run.id.clone(),
+        };
+        visual_cx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                if let crate::app::Mode::Project(ws) = &app.projects[0].mode {
+                    ws.store.save_run(&ended).unwrap();
+                }
+                let mut shown_thread = thread.clone();
+                shown_thread.guide = None;
+                let threads = &mut app.projects[0].screens.threads;
+                threads.set_thread_for_test(shown_thread, vec![run_item.clone()]);
+                threads
+                    .cached_runs
+                    .insert(run.id.clone(), (ended.clone(), vec![]));
+                cx.notify();
+            })
+        });
+        visual_cx.run_until_parked();
+        visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            visual_cx.debug_bounds("run-card-rejected-gate").is_none(),
+            "no empty step label"
+        );
+        visual_cx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                app.projects[0].tab = crate::app::Tab::Runs;
+                let runs = &mut app.projects[0].screens.runs;
+                runs.select_run(run.id.clone());
+                runs.select_node_for_test("gate");
+                runs.set_center_tab_for_test(1);
+                cx.notify();
+            })
+        });
+        visual_cx.run_until_parked();
+        visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            visual_cx.debug_bounds("runs-gate-hint").is_none(),
+            "an ended run has no actions to point at"
+        );
     }
 }

@@ -277,6 +277,10 @@ whose dependents contain no integration or source-control effect that has starte
 
 The runner records the feedback and previous reports, invalidates the pending approval, and
 restarts the selected agent and its dependent steps. Independent branches keep their progress.
+The restarted agents keep the answers the operator gave to their questions, except per-plan-item
+steps, whose items come from the new plan. Every later start of the revised agent gets the
+requests and its latest successful result, with its own 64 KiB of the prompt and a notice if
+the result is cut.
 The revised result waits for another approval before dependent work continues. A rejected
 approval keeps its recorded decision when the operator requests changes. Costs accumulate across
 revisions, and the run's permissions and budget apply to every start. Manual revisions do not use
@@ -976,7 +980,8 @@ guide's state does not allow.
   the guide waits for approval again after the revision. Costs and conversation limits continue
   to apply. A failed or interrupted revision pauses at its agent stage, where Continue retries
   it. `ThreadGuide.revision` keeps the redacted feedback until the stage advances or the guide
-  ends, so Continue reapplies the full comment after reopening. A guide without that field has
+  ends, so Continue sends the full comment to the agent again, also after reopening, without
+  posting it a second time. A guide without that field has
   no pending revision feedback. Approval is bound to the current gate card, so an earlier card
   cannot approve a revised plan. The gate cannot be approved while the revision runs.
 - Stop, an interrupt, a budget limit or a failure pauses a running guide, and so does reopening

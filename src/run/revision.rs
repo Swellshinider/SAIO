@@ -38,11 +38,7 @@ pub fn targets(run: &Run, gate: &str) -> Vec<String> {
                     let effect = run.flow_node(id).is_some_and(|n| {
                         matches!(n.kind, NodeKind::Integration | NodeKind::SourceControl)
                     });
-                    !effect
-                        || run.node(id).is_some_and(|state| {
-                            state.launched == 0
-                                && matches!(state.status, NodeStatus::Pending | NodeStatus::Ready)
-                        })
+                    !effect || run.node(id).is_some_and(|state| state.launched == 0)
                 })
         })
         .map(|node| node.id.clone())

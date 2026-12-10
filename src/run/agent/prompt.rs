@@ -265,12 +265,17 @@ pub fn prompt(
             context.push_str(&entry);
         }
         context.push_str("\nPrevious result to revise:\n");
+        // Its own room, so that the requests never push part of a report out.
+        let mut room = report::MAX_REPORT_BYTES;
         for report in &dynamic.revisions[0].previous_reports {
             let safe = neutralised(report, &code);
-            context.push_str(cut(&safe, MAX_FEEDBACK.saturating_sub(context.len())));
-            if context.len() >= MAX_FEEDBACK - 4 {
+            let part = cut(&safe, room);
+            context.push_str(part);
+            if part.len() < safe.len() {
+                context.push_str("\n(the rest of the previous result was left out)");
                 break;
             }
+            room -= part.len();
         }
         out.push_str(&format!(
             "\n# Plan revision\n\nRevise your previous result to address the operator's requests, newest first. \

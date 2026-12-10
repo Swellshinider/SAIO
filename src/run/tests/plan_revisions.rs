@@ -59,7 +59,7 @@ fn plan_revisions_wait_for_fresh_approval_and_preserve_context_and_cost() {
     let run = rig.run(&id);
     assert_eq!(run.plan_revisions[0].feedback, "ADD-TESTS");
     assert!((run.totals.cost_usd - 0.3).abs() < 0.0001);
-    assert_eq!(run.plan_revisions[0].previous_reports, ["FIRST-PLAN"]);
+    assert_eq!(run.plan_revisions[0].previous_reports, ["SECOND-PLAN"]);
     assert!(rig.kinds(&id).contains(&EventKind::PlanChangesRequested));
     assert_eq!(rig.node(&id, "build").status, NodeStatus::Pending);
 
@@ -162,10 +162,18 @@ fn plan_revisions_select_a_target_preserve_independent_branches_and_refuse_effec
     let mut effect = plain("ship", NodeKind::SourceControl, &["b"]);
     effect.profile_id = None;
     run.flow.nodes.push(effect);
-    let mut state = NodeState::new("ship");
+    run.nodes.push(NodeState::new("ship"));
+    for status in [NodeStatus::Skipped, NodeStatus::AwaitingApproval] {
+        run.nodes.last_mut().unwrap().status = status;
+        assert_eq!(
+            revision::targets(&run, "gate"),
+            ["a", "b"],
+            "an effect that never started: {status:?}"
+        );
+    }
+    let state = run.nodes.last_mut().unwrap();
     state.status = NodeStatus::Succeeded;
     state.launched = 1;
-    run.nodes.push(state);
     assert_eq!(revision::targets(&run, "gate"), ["a"]);
     let mut json = serde_json::to_value(&run).unwrap();
     json.as_object_mut().unwrap().remove("plan_revisions");
@@ -267,4 +275,70 @@ fn plan_revisions_recompute_fanout_from_the_revised_plan() {
     assert_eq!(rig.node(&id, "fan").items[0].title, "SECOND");
     assert!(rig.node(&id, "fan").round > before);
     assert_eq!(rig.node(&id, "gate").status, NodeStatus::AwaitingApproval);
+}
+
+#[test]
+fn plan_revisions_keep_the_answers_the_operator_gave_the_planner() {
+    let mut rig = Rig::new();
+    let mut input = agent_input("Asker", "worker");
+    input.permissions.can_ask = true;
+    let p = rig.store().create_agent(input).unwrap().id;
+    rig.fake.script(
+        "plan",
+        vec![
+            questions::asks("Which database?"),
+            plan("FIRST-PLAN", 0.0),
+            plan("SECOND-PLAN", 0.0),
+        ],
+    );
+    let id = rig.start(
+        vec![
+            agent("plan", &p, &[]),
+            plain("gate", NodeKind::HumanApproval, &["plan"]),
+        ],
+        vec![],
+    );
+    rig.send(questions::answer(&rig, &id, "plan", "USE-SQLITE"));
+    rig.send(request(&rig, &id, "Add tests"));
+    assert!(rig.failure().is_none());
+    let prompt = prompts_of(&rig, "plan").pop().unwrap();
+    assert!(prompt.contains("Add tests") && prompt.contains("USE-SQLITE"));
+}
+
+#[test]
+fn plan_revisions_revise_the_latest_result_when_the_planner_starts_again() {
+    let mut rig = Rig::new();
+    let p = worker(rig.store());
+    rig.fake.script(
+        "plan",
+        vec![
+            plan("FIRST-PLAN", 0.0),
+            plan("SECOND-PLAN", 0.0),
+            plan("THIRD-PLAN", 0.0),
+        ],
+    );
+    rig.fake.script(
+        "review",
+        vec![
+            asking(&[("src/a.rs", "FINDING")]),
+            verdict(Verdict::Approved),
+        ],
+    );
+    let id = rig.start(
+        vec![
+            agent("plan", &p, &[]),
+            plain("gate", NodeKind::HumanApproval, &["plan"]),
+            agent("review", &p, &["gate"]),
+        ],
+        vec![rework("review", "plan", 2)],
+    );
+    rig.send(request(&rig, &id, "Add tests"));
+    rig.send(Command::Approve(pending(&rig, &id).id));
+    let prompt = prompts_of(&rig, "plan").pop().unwrap();
+    assert_eq!(prompts_of(&rig, "plan").len(), 3);
+    assert!(prompt.contains("SECOND-PLAN"), "the approved plan");
+    assert!(
+        !prompt.contains("FIRST-PLAN"),
+        "the plan that was sent back"
+    );
 }

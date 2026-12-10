@@ -209,6 +209,11 @@ impl Engine {
         }
         run.nodes[i].status = NodeStatus::Succeeded;
         let id = run.nodes[i].node_id.clone();
+        // A later start of a revised step builds on this result, not on the one sent back.
+        let reports = run.nodes[i].reports.clone();
+        if let Some(revision) = run.plan_revisions.iter_mut().rfind(|r| r.target == id) {
+            revision.previous_reports = reports;
+        }
         let by = node_actor(run, i);
         self.event(run, by, EventKind::NodeSucceeded, Some(&id), None)
     }

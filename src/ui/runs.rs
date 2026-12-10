@@ -244,6 +244,12 @@ impl State {
     }
 
     #[cfg(test)]
+    pub fn select_node_for_test(&mut self, node: &str) {
+        self.node = Some(node.to_owned());
+        self.stale = true;
+    }
+
+    #[cfg(test)]
     pub fn center_tab_is_agent(&self) -> bool {
         self.tab == Tab::Agent
     }

@@ -299,6 +299,15 @@ fn interrupted_revision_keeps_full_feedback_across_reopening_and_side_chat() {
     wait("continued revision waits for approval", || {
         settled(&ws, &thread.id, GuideStatus::Waiting)
     });
+    let (items, _) = ws.store.thread_items_lenient(&thread.id).unwrap();
+    let posted = items.iter().filter(|item| {
+        matches!(&item.kind, ThreadItemKind::OperatorMessage { text, .. } if text == feedback.trim())
+    });
+    assert_eq!(
+        posted.count(),
+        1,
+        "Continue does not post the feedback again"
+    );
     let turns = fake.sessions.received_turns.lock().unwrap();
     assert!(turns.last().unwrap().text.starts_with(feedback.trim()));
     assert!(turns.last().unwrap().text.contains("Stage 1/4: Plan"));
