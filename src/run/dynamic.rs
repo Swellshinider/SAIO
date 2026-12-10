@@ -1,5 +1,5 @@
 //! The dynamic nodes: what a `DynamicFanout`, an `OrchestratorDecision` and the spawn
-//! policies read, decide and refuse. See `docs/agents/runner.md`.
+//! policies read, decide and refuse. See `docs/agents/dynamic-nodes.md`.
 //!
 //! The run's node set never changes. A fan-out records the items of a plan on its own
 //! state and a decision records its choice, and the agent nodes that follow them run more

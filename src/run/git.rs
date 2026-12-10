@@ -1,5 +1,5 @@
 //! The real Git and `gh` for the runner. See `docs/agents/runner.md` and
-//! `docs/security.md`.
+//! `docs/security/git.md`.
 //!
 //! The project folder and its Git configuration are untrusted: a repository can
 //! carry hooks and settings that run programs. So `git` and `gh` are found only

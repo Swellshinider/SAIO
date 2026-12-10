@@ -54,17 +54,6 @@ impl SaioApp {
             }
         }
 
-        let toggle_icon = if self.sidebar_open {
-            theme::icon::SIDEBAR_CLOSE
-        } else {
-            theme::icon::SIDEBAR_OPEN
-        };
-        let toggle_tip = locale.text(if self.sidebar_open {
-            "nav.collapse"
-        } else {
-            "nav.expand"
-        });
-
         let shortcut_label = if cfg!(target_os = "macos") {
             "⌘K"
         } else {
@@ -85,21 +74,9 @@ impl SaioApp {
                             .gap(px(8.0))
                             .min_w_0()
                             .child(
-                                Button::new("titlebar-sidebar-toggle")
-                                    .debug_selector(|| "titlebar-sidebar-toggle".into())
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(toggle_icon)
-                                    .tooltip(toggle_tip.to_owned())
-                                    .occlude()
-                                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                                        window.prevent_default();
-                                        cx.stop_propagation();
-                                    })
-                                    .on_click(cx.listener(|app, _, _, cx| {
-                                        app.set_sidebar_open(!app.sidebar_open);
-                                        cx.notify();
-                                    })),
+                                ui::release_notes::brand_emblem(24.0, cx)
+                                    .id("titlebar-logo")
+                                    .debug_selector(|| "titlebar-logo".into()),
                             )
                             .child(crumb),
                     )

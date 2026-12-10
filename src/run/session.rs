@@ -1,6 +1,6 @@
 //! Interactive session boundary, policy/permission gate, and stream sanitization.
 //!
-//! See `docs/security.md#interactive-sessions`.
+//! See `docs/security/sessions.md#interactive-sessions`.
 //! All side effects requested by an interactive agent pass through `evaluate_effect`
 //! before any approval prompt is shown or any action is authorized. Every fragment
 //! of text is redacted (including across chunk boundaries and multiline PEM blocks)

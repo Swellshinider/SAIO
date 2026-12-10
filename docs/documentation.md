@@ -19,6 +19,25 @@ code comments, commit messages and pull request descriptions.
 A pull request description is the one place that explains what changed and why. Everything
 else describes the result.
 
+## Owning docs
+
+Each topic has one owning doc.
+
+| Topic | Owning doc |
+| --- | --- |
+| Installing SAIO | [installation.md](installation.md) |
+| Using SAIO | [user-guide.md](user-guide.md) |
+| Launch, setup, screens and settings UI | [agents/desktop-app.md](agents/desktop-app.md) |
+| Conversation behaviour, guided workflows, run results in chat | [agents/conversations.md](agents/conversations.md) |
+| Run engine | [agents/runner.md](agents/runner.md) |
+| Dynamic nodes | [agents/dynamic-nodes.md](agents/dynamic-nodes.md) |
+| Agent prompt, client arguments, permissions, custom tools, environment, logs, test commands | [agents/agent-execution.md](agents/agent-execution.md) |
+| Security rules | [security.md](security.md) and [security/](security/) |
+| Implementation internals | [architecture.md](architecture.md) |
+| Versions, packaging and releases | [releasing.md](releasing.md) |
+| Development commands and tests | [development.md](development.md) |
+| Branches and commits | [CONTRIBUTING.md](../CONTRIBUTING.md) |
+
 ## Forbidden
 
 1. **Change narrative**: "removed", "no longer", "used to", "previously", "now X" (meaning
@@ -84,7 +103,7 @@ a change". Read for both.
 - Keep the meaning of every rule. Never delete a security rule: rewrite it in the present
   tense instead.
 - Keep file, folder, tool, setting and error-code names exactly as they are.
-- One topic has one owning doc. Other docs link to it with a sentence of context instead of
+- One topic has one [owning doc](#owning-docs). Other docs link to it with a sentence of context instead of
   repeating it.
 
 ## Final checklist
