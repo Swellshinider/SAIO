@@ -96,11 +96,41 @@ pub(super) fn parse_merged_at(output: &str, tip: &str) -> Option<bool> {
     Some(list.iter().any(|pr| pr["headRefOid"] == tip))
 }
 
-/// A merge commit, and only while the pull request is still at `tip`.
-pub(super) fn pr_merge_args(branch: &str, tip: &str) -> Vec<String> {
-    ["pr", "merge", branch, "--merge", "--match-head-commit", tip]
+pub(super) fn pr_merge_lookup_args(branch: &str) -> Vec<String> {
+    ["pr", "view", branch, "--json", "number,url"]
         .map(String::from)
         .to_vec()
+}
+
+pub(super) fn parse_merge_target(output: &str) -> Option<(u64, String)> {
+    let pr: serde_json::Value = serde_json::from_str(output.trim()).ok()?;
+    let number = pr["number"].as_u64().filter(|number| *number > 0)?;
+    let url = pr["url"].as_str()?.strip_prefix("https://")?;
+    let (host, _) = url.split_once('/')?;
+    if host.is_empty()
+        || !host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':'))
+    {
+        return None;
+    }
+    Some((number, host.to_owned()))
+}
+
+/// The synchronous endpoint refuses a merge queue instead of scheduling a later merge.
+pub(super) fn pr_merge_args(number: u64, host: &str, tip: &str) -> Vec<String> {
+    vec![
+        "api".into(),
+        "--hostname".into(),
+        host.into(),
+        "--method".into(),
+        "PUT".into(),
+        format!("repos/{{owner}}/{{repo}}/pulls/{number}/merge"),
+        "--raw-field".into(),
+        "merge_method=merge".into(),
+        "--raw-field".into(),
+        format!("sha={tip}"),
+    ]
 }
 
 /// The title is one `--title=` argument, so it can never be read as an option.

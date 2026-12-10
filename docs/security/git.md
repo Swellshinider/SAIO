@@ -28,7 +28,8 @@ caller's thread, for up to a minute per question, so a screen must call it off i
 | `gh pr list --head <branch> --state open --json number` | Source control, reconciliation or a thread PR job | The run or thread branch | Read only. Network. |
 | `gh pr create --head <branch> --title=<title> --body-file -` | After that action's pull request approval, or at once when the step skips approvals | The title is one `--title=` argument and the body goes on standard input | Network. Separate approval from push. |
 | `gh pr list --head <branch> --state merged --json headRefOid` | A source control step set to merge | The run branch | Read only. Network. Only a pull request merged at the local commit counts. |
-| `gh pr merge <branch> --merge --match-head-commit <sha>` | After that action's merge approval, or at once when the step skips approvals | The run branch and its local commit | Merges into the pull request's base, the repository's default branch. GitHub's branch protection applies. Network. |
+| `gh pr view <branch> --json number,url` | Before a source-control merge | The run branch | Read only. Looks up the PR number and its GitHub host. Network. |
+| `gh api --hostname <host> --method PUT repos/{owner}/{repo}/pulls/<number>/merge --raw-field merge_method=merge --raw-field sha=<sha>` | After that action's merge approval, or at once when the step skips approvals | The PR number and host looked up for the run branch and its local commit | The synchronous endpoint merges into the PR's base only at the expected commit. It respects branch protection and refuses a required merge queue without scheduling a merge. Network. |
 
 Thread Git actions require an idle, unarchived Worktree thread. Local threads expose only
 read-only Changes against `HEAD`. Commit and discard operate only on a registered thread

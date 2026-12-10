@@ -309,18 +309,40 @@ fn gh_is_asked_with_the_text_as_data() {
     assert_eq!(parse_pull_requests("[{\"number\":4}]"), Some(true));
     assert_eq!(parse_pull_requests("no"), None);
 
-    let merge = pr_merge_args("saio/t-1-run-1", "abc");
+    let merge = pr_merge_args(4, "github.example.com", "abc");
     assert_eq!(
         merge,
         [
-            "pr",
-            "merge",
-            "saio/t-1-run-1",
-            "--merge",
-            "--match-head-commit",
-            "abc"
+            "api",
+            "--hostname",
+            "github.example.com",
+            "--method",
+            "PUT",
+            "repos/{owner}/{repo}/pulls/4/merge",
+            "--raw-field",
+            "merge_method=merge",
+            "--raw-field",
+            "sha=abc"
         ]
     );
+    assert_eq!(
+        parse_merge_target(r#"{"number":4,"url":"https://github.example.com/o/r/pull/4"}"#),
+        Some((4, "github.example.com".into()))
+    );
+    for bad in [
+        "[]",
+        "no",
+        "{}",
+        r#"{"number":0,"url":"https://github.com/o/r/pull/4"}"#,
+        r#"{"number":-1,"url":"https://github.com/o/r/pull/4"}"#,
+        r#"{"number":"4","url":"https://github.com/o/r/pull/4"}"#,
+        r#"{"number":4}"#,
+        r#"{"number":4,"url":"http://github.com/o/r/pull/4"}"#,
+        r#"{"number":4,"url":"https:///o/r/pull/4"}"#,
+        r#"{"number":4,"url":"https://user@github.com/o/r/pull/4"}"#,
+    ] {
+        assert_eq!(parse_merge_target(bad), None, "{bad}");
+    }
     assert!(pr_merged_args("b").contains(&"merged".to_owned()));
     let merged = "[{\"headRefOid\":\"abc\"}]";
     assert_eq!(parse_merged_at(merged, "abc"), Some(true));

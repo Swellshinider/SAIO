@@ -671,9 +671,20 @@ impl Vcs for Git {
             return Err("pr_merge_failed");
         }
         let tip = self.branch_tip(branch).ok_or("pr_merge_failed")?;
-        match self.gh(&pr_merge_args(branch, &tip), None) {
-            // `gh` also succeeds when a merge queue only took it, so it is looked up.
-            Some(done) if done.success() && self.pull_request_merged(branch)? => Ok(()),
+        let (pull_request, host) = self
+            .gh(&pr_merge_lookup_args(branch), None)
+            .filter(|done| done.success() && !done.truncated)
+            .and_then(|done| parse_merge_target(&done.stdout))
+            .ok_or("pr_merge_failed")?;
+        match self.gh(&pr_merge_args(pull_request, &host, &tip), None) {
+            Some(done)
+                if done.success()
+                    && !done.truncated
+                    && serde_json::from_str::<serde_json::Value>(&done.stdout)
+                        .is_ok_and(|reply| reply["merged"] == true) =>
+            {
+                Ok(())
+            }
             _ => Err("pr_merge_failed"),
         }
     }

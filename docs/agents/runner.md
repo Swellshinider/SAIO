@@ -336,14 +336,16 @@ after. A node that starts again starts without them.
     [Security](../security/git.md#git-and-gh).
   - What exists is skipped and recorded as `reconciled`. What is missing is asked for: a
     **push** approval, then the push, then an **open_pull_request** approval, then `gh pr
-    create`, then, for a step that merges, a **merge_pull_request** approval and `gh pr merge`.
+    create`, then, for a step that merges, a **merge_pull_request** approval and a synchronous
+    merge request through `gh api`.
     Each approval covers its own action and is asked in every approval mode. The approval
     records the branch, and the `approval_requested` event records the action. A step that
     skips approvals does each action as soon as the one before it ends.
   - The merge is a merge commit into the pull request's base, which is the repository's default
     branch, whatever branch the run started from. It does not wait for checks that are not
     required. When GitHub does not merge it (a required check, branch protection, a merge
-    queue), the node fails with `pr_merge_failed`, and a retry repeats only the merge.
+    queue), the node fails with `pr_merge_failed`, and a retry repeats only the merge. The
+    request binds the expected head commit and never schedules auto-merge or joins a queue.
   - A step that merges first asks `gh` whether a pull request was already merged at the local
     commit, so a repeat does nothing even when GitHub deleted the branch.
   - A push is never forced, and only the remote `origin` is used. The push, the pull request and
