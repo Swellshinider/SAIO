@@ -210,8 +210,10 @@ fn a_thread_commit_preserves_multiline_text_and_reports_nothing_to_commit() {
     assert_eq!(fx.git.commit_message(&dir, &who, "again"), Ok(false));
     assert_eq!(fx.sh_in(&dir, &["rev-parse", "HEAD"]), committed);
     assert_eq!(fx.head(), before);
+    // The project checkout itself commits too (a local conversation), not a path to it.
+    let around = fx.root.0.join(".saio").join("..");
     assert_eq!(
-        fx.git.commit_message(&fx.root.0, &who, "no"),
+        fx.git.commit_message(&around, &who, "no"),
         Err("worktree_failed")
     );
     fs::write(dir.join("message.txt"), "more\n").unwrap();

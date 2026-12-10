@@ -44,35 +44,48 @@ pub(super) fn open(
     if !agent::safe_model(model) {
         return Err("model_required");
     }
-    let controls = agent::controls(Client::ClaudeCode, &config.profile, &config.policy)
+    let mut controls = agent::controls(Client::ClaudeCode, &config.profile, &config.policy)
         .map_err(|_| "permission_not_enforceable")?;
+    let git = &config.profile.permissions.git;
+    // Interactive Bash always asks the effect gate, which admits only the profile's
+    // plain Git actions when general shell execution is off.
+    controls.shell |= (git.read && (git.commit || git.push)) || git.pull_request;
     let tools = tools(&controls, config.permission_mode);
     if tools.is_empty() {
         return Err("permission_not_enforceable");
     }
     let settings = launch.files.join("claude-settings.json");
+    let user_config = config.profile.permissions.load_user_config;
     // Relative to the workdir, so a project path with a space still passes a shim.
     let args = args(
         model,
         &relative_to(&settings, &config.workdir).replace('\\', "/"),
         &tools.join(","),
+        user_config,
     );
     // A shim goes through `cmd.exe`: only plain arguments, or nothing runs.
     if launch.shim && !args.iter().all(|arg| agent::shim_safe(arg)) {
         return Err("client_unsafe");
     }
     std::fs::create_dir_all(&launch.files)
-        .and_then(|()| std::fs::write(&settings, settings_json(&tools, &controls.deny)))
+        .and_then(|()| {
+            std::fs::write(
+                &settings,
+                settings_json(&tools, &controls.deny, user_config),
+            )
+        })
         .map_err(|_| "storage")?;
 
     let args: Vec<OsString> = args.into_iter().map(OsString::from).collect();
     let (wire, output) = session_wire::spawn(&launch.program, &args, &config.workdir, &launch.env)?;
-    let state = Arc::new(Mutex::new(State::new(
+    let mut state = State::new(
         config.workdir.clone(),
         config.profile.model_policy.provider.clone(),
         launch.version.clone(),
         tools,
-    )));
+    );
+    state.user_config = user_config;
+    let state = Arc::new(Mutex::new(state));
     let (ready_tx, ready_rx) = mpsc::channel();
     let mut ready = Some(ready_tx);
     let (line_state, line_wire, line_events) = (state.clone(), wire.clone(), events.clone());
@@ -145,19 +158,24 @@ fn tools(controls: &Controls, mode: PermissionMode) -> Vec<&'static str> {
 }
 
 /// The settings file. Only the readers are allowed outright: everything else reaches
-/// `can_use_tool`, also in Auto mode, so SAIO's gate decides. No `defaultMode`.
-fn settings_json(tools: &[&str], deny: &[String]) -> String {
+/// `can_use_tool`, also in Auto mode, so SAIO's gate decides. No `defaultMode`, unless the
+/// operator's own settings are loaded: then SAIO's file sets the mode it checks for.
+fn settings_json(tools: &[&str], deny: &[String], user_config: bool) -> String {
     let allow: Vec<&str> = tools
         .iter()
         .copied()
         .filter(|t| READ_TOOLS.contains(t))
         .collect();
     let ask: Vec<&str> = tools.iter().copied().filter(|t| *t == "Bash").collect();
-    json!({"permissions": {"allow": allow, "deny": deny, "ask": ask}}).to_string()
+    let mut permissions = json!({"allow": allow, "deny": deny, "ask": ask});
+    if user_config {
+        permissions["defaultMode"] = json!("default");
+    }
+    json!({ "permissions": permissions }).to_string()
 }
 
-fn args(model: &str, settings: &str, tools: &str) -> Vec<String> {
-    [
+fn args(model: &str, settings: &str, tools: &str, user_config: bool) -> Vec<String> {
+    let mut args: Vec<&str> = vec![
         "-p",
         "--input-format",
         "stream-json",
@@ -167,11 +185,20 @@ fn args(model: &str, settings: &str, tools: &str) -> Vec<String> {
         "--include-partial-messages",
         "--permission-prompt-tool",
         "stdio",
-        "--restricted",
-        // No settings but SAIO's. The empty value is spelled so it is one plain argument.
-        "--setting-sources=",
-        "--strict-mcp-config",
-        "--disable-slash-commands",
+    ];
+    // Without the operator's configuration, no settings but SAIO's. The empty value is
+    // spelled so it is one plain argument.
+    if user_config {
+        args.push("--setting-sources=user");
+    } else {
+        args.extend([
+            "--restricted",
+            "--setting-sources=",
+            "--strict-mcp-config",
+            "--disable-slash-commands",
+        ]);
+    }
+    args.extend([
         "--no-session-persistence",
         "--model",
         model,
@@ -179,9 +206,8 @@ fn args(model: &str, settings: &str, tools: &str) -> Vec<String> {
         settings,
         "--tools",
         tools,
-    ]
-    .map(str::to_owned)
-    .to_vec()
+    ]);
+    args.into_iter().map(str::to_owned).collect()
 }
 
 fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
@@ -208,6 +234,8 @@ struct State {
     provider: String,
     version: Option<String>,
     tools: Vec<&'static str>,
+    /// The operator's own configuration is loaded, so MCP servers and their tools may be there.
+    user_config: bool,
     started: bool,
     turn: Option<u32>,
     interrupting: bool,
@@ -233,6 +261,7 @@ impl State {
             provider,
             version,
             tools,
+            user_config: false,
             started: false,
             turn: None,
             interrupting: false,
@@ -264,11 +293,13 @@ impl State {
     /// Sent at the start of every turn. The client must run with exactly what was asked.
     fn on_init(&mut self, v: &Value) -> Vec<Out> {
         let tools_ok = v["tools"].as_array().is_some_and(|tools| {
-            tools
-                .iter()
-                .all(|t| t.as_str().is_some_and(|t| self.tools.contains(&t)))
+            tools.iter().all(|t| {
+                t.as_str().is_some_and(|t| {
+                    self.tools.contains(&t) || (self.user_config && t.starts_with("mcp__"))
+                })
+            })
         });
-        let mcp_ok = v["mcp_servers"].as_array().is_some_and(Vec::is_empty);
+        let mcp_ok = self.user_config || v["mcp_servers"].as_array().is_some_and(Vec::is_empty);
         if !tools_ok || !mcp_ok || v["permissionMode"] != "default" {
             self.closed = true;
             return vec![
@@ -764,6 +795,7 @@ mod tests {
             web,
             allow: vec!["Bash".into(), "WebFetch".into()],
             deny: vec!["Bash(git push)".into()],
+            codex_off: Vec::new(),
         }
     }
 
@@ -797,14 +829,18 @@ mod tests {
     fn settings_allow_only_readers_and_ask_for_bash() {
         let all = controls(true, true, true, true);
         let tools = tools(&all, PermissionMode::Auto);
-        let settings: Value = serde_json::from_str(&settings_json(&tools, &all.deny)).unwrap();
+        let settings: Value =
+            serde_json::from_str(&settings_json(&tools, &all.deny, false)).unwrap();
         assert_eq!(
             settings,
             json!({"permissions": {"allow": ["Read", "Grep", "Glob"],
                 "deny": ["Bash(git push)"], "ask": ["Bash"]}})
         );
-        let readers: Value = serde_json::from_str(&settings_json(&READ_TOOLS, &[])).unwrap();
+        let readers: Value = serde_json::from_str(&settings_json(&READ_TOOLS, &[], false)).unwrap();
         assert_eq!(readers["permissions"]["ask"], json!([]));
+        // With the operator's settings loaded, SAIO's file still sets the mode it checks for.
+        let user: Value = serde_json::from_str(&settings_json(&READ_TOOLS, &[], true)).unwrap();
+        assert_eq!(user["permissions"]["defaultMode"], "default");
     }
 
     #[test]
@@ -825,6 +861,7 @@ mod tests {
             "claude-haiku-4-5",
             "C:/p/.saio/sessions/t1/claude-settings.json",
             "Read,Grep,Glob",
+            false,
         );
         assert!(args.iter().all(|arg| agent::shim_safe(arg)));
         for flag in [
@@ -832,6 +869,8 @@ mod tests {
             "--include-partial-messages",
             "--no-session-persistence",
             "--setting-sources=",
+            "--strict-mcp-config",
+            "--disable-slash-commands",
         ] {
             assert!(args.iter().any(|a| a == flag), "{flag}");
         }
@@ -840,6 +879,19 @@ mod tests {
             .position(|a| a == "--permission-prompt-tool")
             .unwrap();
         assert_eq!(args[at + 1], "stdio");
+        // The operator's own configuration: their settings, MCP servers and commands load.
+        let user = super::args("m", "s.json", "Read", true);
+        assert!(user.iter().all(|arg| agent::shim_safe(arg)));
+        assert!(user.iter().any(|a| a == "--setting-sources=user"));
+        assert!(user.iter().any(|a| a == "--settings"));
+        for gone in [
+            "--restricted",
+            "--setting-sources=",
+            "--strict-mcp-config",
+            "--disable-slash-commands",
+        ] {
+            assert!(!user.iter().any(|a| a == gone), "{gone}");
+        }
     }
 
     #[test]
@@ -874,6 +926,16 @@ mod tests {
             );
             assert!(s.on_end(Some(1), "").is_empty());
         }
+        // With the operator's configuration, their MCP servers and tools are expected.
+        let mut s = state();
+        s.user_config = true;
+        let mcp = INIT
+            .replace(r#""mcp_servers":[]"#, r#""mcp_servers":[{"name":"x"}]"#)
+            .replace(r#""Write"]"#, r#""Write","mcp__x__y"]"#);
+        assert!(matches!(
+            &events(line(&mut s, &mcp))[..],
+            [SessionEvent::Started { .. }]
+        ));
     }
 
     #[test]

@@ -248,17 +248,35 @@ fn only_a_source_control_step_keeps_its_publishing_settings() {
     let config: NodeConfig = serde_json::from_str(old).unwrap();
     assert!(!config.skip_approval && !config.merge_pr);
 
+    assert!(!config.force_push);
+    assert_eq!(config.merge_method, MergeMethod::Merge);
+
     let mut form = sample();
     for kind in [NodeKind::SourceControl, NodeKind::Join] {
+        form.nodes[0].expiry = 6;
         let step = &mut form.nodes[0].node;
         step.kind = kind;
+        step.approval_required = false;
         step.config.skip_approval = true;
         step.config.merge_pr = true;
+        step.config.force_push = true;
+        step.config.merge_method = MergeMethod::Squash;
         let saved = form.to_input().nodes[0].config.clone();
         let publishes = kind == NodeKind::SourceControl;
         assert_eq!(
-            (saved.skip_approval, saved.merge_pr),
-            (publishes, publishes)
+            (saved.skip_approval, saved.merge_pr, saved.force_push),
+            (publishes, publishes, publishes)
         );
+        let method = if publishes {
+            MergeMethod::Squash
+        } else {
+            MergeMethod::Merge
+        };
+        assert_eq!(saved.merge_method, method);
+        // Its publishing approvals can expire. A join asks for nothing, so its expiry goes.
+        assert_eq!(saved.expiry_hours, publishes.then_some(6));
     }
+    // Any step that asks before it starts keeps its expiry.
+    form.nodes[0].node.approval_required = true;
+    assert_eq!(form.to_input().nodes[0].config.expiry_hours, Some(6));
 }

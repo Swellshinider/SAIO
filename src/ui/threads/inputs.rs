@@ -384,9 +384,9 @@ pub(super) fn pick_file_from_picker(
     if !app.projects[index]
         .screens
         .threads
-        .add_attachment(path.clone())
+        .add_attachment(path.clone(), app.registry.max_attachments as usize)
     {
-        let max_str = MAX_ATTACHED_FILES.to_string();
+        let max_str = app.registry.max_attachments.to_string();
         app.toasts.push(
             app.locale
                 .format("threads.files.limit_tip", &[("max", max_str.as_str())]),

@@ -247,3 +247,109 @@ fn instances_started_at_once_each_get_their_worktree() {
     let listed = fx.sh(&["worktree", "list", "--porcelain"]);
     assert_eq!(listed.matches("worktree ").count(), 7, "{listed}");
 }
+
+#[test]
+fn the_policy_may_let_the_repository_hooks_and_signing_apply() {
+    let mut fx = Fx::new("trusted");
+    let keys = |git: &Git| -> Vec<String> {
+        git.neutral()
+            .unwrap()
+            .into_iter()
+            .map(|(key, _)| key)
+            .collect()
+    };
+    let defaults = keys(&fx.git);
+    for key in ["core.hooksPath", "commit.gpgsign", "gpg.program"] {
+        assert!(defaults.iter().any(|k| k == key), "{key}");
+    }
+    assert_eq!(
+        fx.git.plain_flags("--no-gpg-sign"),
+        ["--no-verify", "--no-gpg-sign"]
+    );
+
+    let mut policy = crate::model::ToolPolicy {
+        git_hooks: true,
+        ..Default::default()
+    };
+    fx.git = fx.git.with_policy(&policy);
+    let hooked = keys(&fx.git);
+    assert!(!hooked.iter().any(|k| k == "core.hooksPath"));
+    assert!(hooked.iter().any(|k| k == "commit.gpgsign"));
+    assert_eq!(fx.git.plain_flags("--no-gpg-sign"), ["--no-gpg-sign"]);
+    // The empty folder no longer matters: SAIO does not point Git at it.
+    fs::write(fx.home.0.join("hooks").join("pre-commit"), "x").unwrap();
+    fx.git.inspect().unwrap();
+
+    // The repository's own hook runs on a commit.
+    let hooks = fx.home.0.join("repo-hooks");
+    fs::create_dir_all(&hooks).unwrap();
+    let marker = fx.marker("hook");
+    let hook = hooks.join("pre-commit");
+    let body = format!("#!/bin/sh\necho x >> \"{}\"\nexit 0\n", slashes(&marker));
+    fs::write(&hook, body).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    fx.sh(&["config", "core.hooksPath", &slashes(&hooks)]);
+    let work = fx.worker("w-0");
+    fs::write(work.join("new.txt"), "n").unwrap();
+    let who = Author {
+        name: "W".into(),
+        email: "w@saio.invalid".into(),
+    };
+    fx.git.commit(&work, &who, "work").unwrap();
+    assert!(marker.is_file(), "the repository's hook ran");
+
+    policy.git_signing = true;
+    fx.git = fx.git.with_policy(&policy);
+    let signed = keys(&fx.git);
+    for key in ["commit.gpgsign", "gpg.program", "gpg.ssh.program"] {
+        assert!(!signed.iter().any(|k| k == key), "{key}");
+    }
+    assert!(signed.iter().any(|k| k == "merge.verifysignatures"));
+    assert!(fx.git.plain_flags("--no-signed").is_empty());
+}
+
+#[test]
+fn policy_handles_keep_independent_settings_and_share_worktree_ownership() {
+    let fx = Fx::new("policy-handles");
+    let run = fx.git.with_policy(&ToolPolicy::default());
+    let conversation = fx.git.with_policy(&ToolPolicy {
+        git_hooks: true,
+        git_signing: true,
+        remote: "upstream".into(),
+        ..Default::default()
+    });
+    let spec = fx.spec("w-0", Some("saio/run-1/w-0"), &[]);
+    let work = run.worktree(&spec).unwrap();
+    // Another handle recognizes the original worktree registration and uses the same lock.
+    assert_eq!(
+        conversation.checkpoint_worktree(&work),
+        run.checkpoint_worktree(&work)
+    );
+    assert!(Arc::ptr_eq(&run.gate, &conversation.gate));
+    assert!(Arc::ptr_eq(&run.trees, &conversation.trees));
+    assert_eq!(run.settings.remote, "origin");
+    assert_eq!(conversation.settings.remote, "upstream");
+    assert_eq!(
+        run.plain_flags("--no-gpg-sign"),
+        ["--no-verify", "--no-gpg-sign"]
+    );
+    assert!(conversation.plain_flags("--no-gpg-sign").is_empty());
+    assert!(
+        run.neutral()
+            .unwrap()
+            .iter()
+            .any(|(key, _)| key == "core.hooksPath")
+    );
+    assert!(
+        !conversation
+            .neutral()
+            .unwrap()
+            .iter()
+            .any(|(key, _)| key == "core.hooksPath")
+    );
+    assert_eq!(fx.git.settings.remote, "origin");
+}

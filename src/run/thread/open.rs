@@ -74,6 +74,7 @@ impl Worker {
         let epoch = self.next_epoch;
         self.next_epoch += 1;
         let (ev_tx, ev_rx) = mpsc::channel();
+        let limits = self.limits();
         let config = SessionOpen {
             thread_id: thread_id.to_owned(),
             profile: profile.clone(),
@@ -82,7 +83,8 @@ impl Worker {
             permission_mode,
             location,
             workdir: workdir.clone(),
-            idle_timeout: self.idle_timeout,
+            idle_timeout: limits.idle_timeout,
+            allow_unverified: limits.allow_unverified,
         };
         let session = self
             .backend
@@ -139,7 +141,15 @@ impl Worker {
     /// ponytail: Git runs on the supervisor's thread, so a slow checkout delays every thread
     /// of the project. Move it to a worker if that is noticed.
     pub(super) fn ensure_worktree(&self, thread: &mut Thread) -> Result<PathBuf> {
-        let vcs = self.backend.vcs();
+        let vcs = self.backend.vcs_with_policy(&self.store.tool_policy()?);
+        self.ensure_worktree_with_vcs(thread, &*vcs)
+    }
+
+    pub(super) fn ensure_worktree_with_vcs(
+        &self,
+        thread: &mut Thread,
+        vcs: &dyn Vcs,
+    ) -> Result<PathBuf> {
         if thread.worktree_branch.is_none() {
             let base = vcs.inspect().map_err(Error::Validation)?.head;
             let base_branch = vcs
@@ -207,7 +217,7 @@ impl Worker {
         else {
             return Err(Error::Validation("worktree_failed"));
         };
-        let vcs = self.backend.vcs();
+        let vcs = self.backend.vcs_with_policy(&self.store.tool_policy()?);
         let dir = vcs
             .resume_worktree(&tree_spec(&thread.id, base), Some(checkpoint))
             .map_err(Error::Validation)?;

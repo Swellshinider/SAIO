@@ -71,7 +71,8 @@ fn a_job_told_to_stop_before_its_thread_runs_makes_no_worktree() {
         commit: None,
         continuation: None,
     };
-    let outcome = engine::execute(&*rig.fake, launch, &stopped);
+    let vcs = rig.fake.vcs_with_policy(&run.tool_policy);
+    let outcome = engine::execute(&*rig.fake, &*vcs, launch, &stopped);
     assert!(matches!(outcome, Outcome::Agent(Err(f)) if f.code == "cancelled"));
     let tests = engine::Launch::Tests {
         job: TestJob {
@@ -85,7 +86,7 @@ fn a_job_told_to_stop_before_its_thread_runs_makes_no_worktree() {
         },
         tree,
     };
-    let outcome = engine::execute(&*rig.fake, tests, &stopped);
+    let outcome = engine::execute(&*rig.fake, &*vcs, tests, &stopped);
     assert!(matches!(outcome, Outcome::Tests(Err("cancelled"))));
     assert!(rig.fake.vcs.trees.lock().unwrap().is_empty());
     assert!(rig.fake.launched().is_empty());

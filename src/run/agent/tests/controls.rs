@@ -285,3 +285,79 @@ fn model_names_are_plain() {
         assert!(!safe_model(bad), "{bad:?}");
     }
 }
+
+#[test]
+fn a_guarded_shell_runs_where_the_client_cannot_hold_it_to_the_rules() {
+    let claude = Client::ClaudeCode;
+    // A reader with a shell, no network and denied paths: refused, unless guarded.
+    let reader = profile(|i| i.permissions.shell_execute = true);
+    let policy = ToolPolicy::default();
+    assert_eq!(refused(claude, &reader, &policy), "shell_writes");
+    let mut guarded = reader.clone();
+    guarded.permissions.guarded_shell = true;
+    let c = controls(claude, &guarded, &policy).unwrap();
+    assert!(c.shell && !c.write && !c.web);
+    assert!(c.allow.contains(&"Bash".to_owned()));
+    // The policy's paths and commands, and the Git rules, stay text rules.
+    for rule in [
+        "Read(//etc/**)",
+        "Bash(sudo *)",
+        "Bash(git push *)",
+        "Bash(gh pr create *)",
+    ] {
+        assert!(c.deny.contains(&rule.to_owned()), "{rule}: {:?}", c.deny);
+    }
+    // A writer whose tools could run what it writes.
+    let tool = Tool {
+        id: "t".into(),
+        name: "Test".into(),
+        description: String::new(),
+        command: "cargo test".into(),
+        enabled: true,
+    };
+    let with_tool = |guarded_shell| {
+        let mut p = profile(|i| i.permissions.filesystem.write = true);
+        p.permissions.tools = vec!["t".into()];
+        p.permissions.guarded_shell = guarded_shell;
+        p
+    };
+    let tools = open().tap(|p| p.tools = vec![tool.clone()]);
+    assert_eq!(
+        refused(claude, &with_tool(false), &tools),
+        "tool_runs_written_code"
+    );
+    assert!(controls(claude, &with_tool(true), &tools).is_ok());
+    // Codex's refusals are its limits, a guard changes none of them.
+    let mut blind = profile(|i| i.permissions.filesystem.read = false);
+    blind.permissions.guarded_shell = true;
+    assert_eq!(refused(Client::Codex, &blind, &open()), "no_read");
+}
+
+#[test]
+fn codex_cannot_be_kept_from_pushing_once_its_commands_reach_the_network() {
+    let codex = Client::Codex;
+    let writer = |push: bool| {
+        profile(|i| {
+            let p = &mut i.permissions;
+            p.filesystem.write = true;
+            p.filesystem.delete = true;
+            p.network = NetworkMode::Unrestricted;
+            p.git.push = push;
+        })
+    };
+    assert_eq!(refused(codex, &writer(false), &open()), "git_push");
+    assert!(controls(codex, &writer(true), &open()).is_ok());
+    // No network, or a read-only sandbox: commands cannot reach a remote.
+    let offline = open().tap(|p| p.network_mode = NetworkMode::Disabled);
+    assert!(controls(codex, &writer(false), &offline).is_ok());
+    let reader = profile(|i| i.permissions.network = NetworkMode::Unrestricted);
+    assert!(controls(codex, &reader, &open()).is_ok());
+}
+
+#[test]
+fn codex_turns_off_only_the_features_the_policy_does_not_keep() {
+    let keeping = open().tap(|p| p.codex_features = vec!["hooks".into(), "unknown".into()]);
+    let c = controls(Client::Codex, &profile(|_| {}), &keeping).unwrap();
+    assert!(!c.codex_off.contains(&"hooks"));
+    assert_eq!(c.codex_off.len(), CODEX_OFF.len() - 1);
+}

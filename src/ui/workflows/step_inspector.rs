@@ -64,7 +64,6 @@ pub(super) fn render_step_inspector(
                                     n.node.kind = k;
                                     if k != NodeKind::Agent {
                                         n.node.profile_id = None;
-                                        n.node.write_override = false;
                                     }
                                     cx.notify();
                                 }
@@ -127,7 +126,6 @@ pub(super) fn render_step_inspector(
                                                 ed.form.nodes.iter_mut().find(|n| n.node.id == cur)
                                         {
                                             n.node.profile_id = Some(aid.clone());
-                                            n.node.write_override = false;
                                             cx.notify();
                                         }
                                     });
@@ -272,19 +270,48 @@ pub(super) fn render_step_inspector(
             }),
         ));
 
-    // Read-only override role check.
-    let ro_role = node
-        .profile_id
-        .as_ref()
-        .filter(|_| node.kind == NodeKind::Agent)
-        .and_then(|id| agents.iter().find(|a| a.id == *id))
-        .map(|a| a.role.as_str())
-        .filter(|role| READ_ONLY_ROLES.contains(role))
-        .map(str::to_owned);
+    // How a source control step merges its pull request.
+    let h_method = cx.entity().clone();
+    let r_method = root.to_path_buf();
+    let cur_method = node.config.merge_method;
+    let method_select = Button::new("wf-step-merge-method")
+        .secondary()
+        .small()
+        .label(
+            loc.text(&format!("workflows.merge_method.{}", cur_method.key()))
+                .to_owned(),
+        )
+        .dropdown_caret(true)
+        .dropdown_menu(move |mut menu, _, _| {
+            for method in MergeMethod::ALL {
+                let h = h_method.clone();
+                let r = r_method.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(
+                        loc.text(&format!("workflows.merge_method.{}", method.key()))
+                            .to_owned(),
+                    )
+                    .checked(cur_method == method)
+                    .on_click(move |_, _, cx| {
+                        h.update(cx, |app, cx| {
+                            if let Some(i) = app.entry_index(&r)
+                                && let Some(ed) = app.projects[i].screens.workflows.editing.as_mut()
+                                && let Some(cur) = ed.selected.clone()
+                                && let Some(n) = ed.form.nodes.iter_mut().find(|n| n.node.id == cur)
+                            {
+                                n.node.config.merge_method = method;
+                                cx.notify();
+                            }
+                        });
+                    }),
+                );
+            }
+            menu
+        });
 
     let r_appr = root.to_path_buf();
-    let r_ovr = root.to_path_buf();
     let r_ask = root.to_path_buf();
+    let r_force = root.to_path_buf();
     let r_merge = root.to_path_buf();
 
     let card = theme::card(cx)
@@ -433,7 +460,7 @@ pub(super) fn render_step_inspector(
                     cx,
                 )),
         )
-        .when(node.kind == NodeKind::HumanApproval, |col| {
+        .when(expires(node), |col| {
             col.child(widgets::field(
                 loc.text("workflows.expiry").to_owned(),
                 None,
@@ -458,6 +485,21 @@ pub(super) fn render_step_inspector(
                 }),
             ))
             .child(widgets::checkbox(
+                "wf-step-force-push",
+                loc.text("workflows.force_push").to_owned(),
+                node.config.force_push,
+                cx.listener(move |app, next: &bool, _, cx| {
+                    if let Some(i) = app.entry_index(&r_force)
+                        && let Some(ed) = app.projects[i].screens.workflows.editing.as_mut()
+                        && let Some(cur) = ed.selected.clone()
+                        && let Some(n) = ed.form.nodes.iter_mut().find(|n| n.node.id == cur)
+                    {
+                        n.node.config.force_push = *next;
+                        cx.notify();
+                    }
+                }),
+            ))
+            .child(widgets::checkbox(
                 "wf-step-merge",
                 loc.text("workflows.merge_pr").to_owned(),
                 node.config.merge_pr,
@@ -472,6 +514,14 @@ pub(super) fn render_step_inspector(
                     }
                 }),
             ))
+            .when(node.config.merge_pr, |col| {
+                col.child(widgets::field(
+                    loc.text("workflows.merge_method").to_owned(),
+                    None,
+                    method_select,
+                    cx,
+                ))
+            })
         })
         .child(deps_block)
         .child(widgets::checkbox(
@@ -489,23 +539,6 @@ pub(super) fn render_step_inspector(
                 }
             }),
         ))
-        .when_some(ro_role, |col, role| {
-            col.child(widgets::checkbox(
-                "wf-step-override",
-                loc.format("workflows.write_override", &[("role", &role)]),
-                node.write_override,
-                cx.listener(move |app, next: &bool, _, cx| {
-                    if let Some(i) = app.entry_index(&r_ovr)
-                        && let Some(ed) = app.projects[i].screens.workflows.editing.as_mut()
-                        && let Some(cur) = ed.selected.clone()
-                        && let Some(n) = ed.form.nodes.iter_mut().find(|n| n.node.id == cur)
-                    {
-                        n.node.write_override = *next;
-                        cx.notify();
-                    }
-                }),
-            ))
-        })
         .when(
             matches!(node.kind, NodeKind::Agent | NodeKind::HumanApproval),
             |col| {

@@ -240,3 +240,34 @@ fn a_tool_runs_git_only_as_far_as_the_profile_may() {
     // Other programs are not Git.
     assert!(controls(claude, &git(false, false), &status("cargo test")).is_ok());
 }
+
+#[test]
+fn a_pull_request_tool_respects_manual_and_autonomous_permissions() {
+    for command in [
+        "gh pr create --fill",
+        "/usr/bin/gh pr create",
+        "GH.exe pr create",
+        "env gh pr create --fill",
+        "gh --repo owner/project pr create --fill",
+    ] {
+        let policy = with_tools(ToolPolicy::default(), vec![tool("pr", command)]);
+        let mut profile = assign(profile(|_| {}), &["pr"]);
+        assert_eq!(
+            refused(Client::ClaudeCode, &profile, &policy),
+            "tool_git_forbidden",
+            "{command}"
+        );
+        profile.permissions.git.pull_request = true;
+        let controls = controls(Client::ClaudeCode, &profile, &policy).unwrap();
+        assert!(controls.allow.contains(&format!("Bash({command})")));
+    }
+    let policy = with_tools(ToolPolicy::default(), vec![tool("pr", "gh pr view")]);
+    assert!(
+        controls(
+            Client::ClaudeCode,
+            &assign(profile(|_| {}), &["pr"]),
+            &policy
+        )
+        .is_ok()
+    );
+}

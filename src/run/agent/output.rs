@@ -131,8 +131,9 @@ impl Events {
     }
 
     /// The start-up event: the permission mode that SAIO's settings file gave, no tool the
-    /// plan did not name (the structured output tool aside) and no MCP server. A client that
-    /// says otherwise did not apply what SAIO asked, and is stopped.
+    /// plan did not name (the structured output tool aside) and no MCP server, unless the
+    /// operator's own configuration is loaded. A client that says otherwise did not apply what
+    /// SAIO asked, and is stopped.
     fn init(&mut self, event: &Value) {
         self.init_seen = true;
         self.start_session(event["session_id"].as_str());
@@ -142,13 +143,17 @@ impl Events {
         let mode = event["permissionMode"].as_str() == Some(expect.mode);
         let tools = event["tools"].as_array().is_some_and(|tools| {
             tools.iter().all(|t| {
-                t.as_str()
-                    .is_some_and(|t| t == "StructuredOutput" || expect.tools.iter().any(|e| e == t))
+                t.as_str().is_some_and(|t| {
+                    t == "StructuredOutput"
+                        || expect.tools.iter().any(|e| e == t)
+                        || (expect.user_config && t.starts_with("mcp__"))
+                })
             })
         });
-        let mcp = event["mcp_servers"]
-            .as_array()
-            .is_some_and(|servers| servers.is_empty());
+        let mcp = expect.user_config
+            || event["mcp_servers"]
+                .as_array()
+                .is_some_and(|servers| servers.is_empty());
         self.mismatch |= !(mode && tools && mcp);
     }
 

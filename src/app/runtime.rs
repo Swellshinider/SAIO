@@ -135,6 +135,18 @@ impl SaioApp {
         self.registry.save();
     }
 
+    /// Changes the conversation limits, saves them and applies them to every open project.
+    pub(crate) fn set_conversation_limits(&mut self, change: impl FnOnce(&mut Registry)) {
+        change(&mut self.registry);
+        self.registry.save();
+        let limits = ThreadLimits::from_registry(&self.registry);
+        for entry in &self.projects {
+            if let Some(threads) = &entry.threads {
+                threads.set_limits(limits);
+            }
+        }
+    }
+
     pub(crate) fn request_restart_to_update(&mut self, cx: &mut Context<Self>) {
         let Some(staged) = self.update_state.staged().cloned() else {
             return;

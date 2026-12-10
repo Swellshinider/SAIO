@@ -86,6 +86,34 @@ fn session_preamble_capabilities_respect_profile_policy_and_read_only_mode() {
 }
 
 #[test]
+fn session_preamble_describes_autonomous_git_without_a_general_shell() {
+    let store = crate::store::tests::memory();
+    let mut profile = store
+        .create_agent(agent_input("Builder", "worker"))
+        .unwrap();
+    profile.permissions.shell_execute = false;
+    let redactor = default_redactor();
+    let policy = ToolPolicy::default();
+    for (right, command) in [
+        (0, "git add, git commit"),
+        (1, "unforced git push"),
+        (2, "gh pr create"),
+    ] {
+        profile.permissions.git.commit = right == 0;
+        profile.permissions.git.push = right == 1;
+        profile.permissions.git.pull_request = right == 2;
+        for mode in [PermissionMode::Ask, PermissionMode::Auto] {
+            let text = build_session_preamble(&profile, &policy, mode, &redactor);
+            assert!(text.contains(command), "{text}");
+            assert!(text.contains("as plain commands through Bash"));
+            assert!(!text.contains("do NOT attempt Bash or shell commands"));
+        }
+        let text = build_session_preamble(&profile, &policy, PermissionMode::ReadOnly, &redactor);
+        assert!(!text.contains("as plain commands through Bash"));
+    }
+}
+
+#[test]
 fn session_preamble_honors_assigned_custom_commands_without_contradiction() {
     let store = crate::store::tests::memory();
     let mut input = agent_input("Reviewer", "reviewer");
@@ -991,4 +1019,37 @@ fn pause_for_approval_budget_warning_blocks_thread_on_warning_dimension() {
         ws.store.thread(&thread.id).unwrap().status,
         ThreadStatus::BudgetExceeded
     );
+}
+
+#[test]
+fn settings_limits_apply_to_a_running_supervisor() {
+    let (dir, ws, profile_id) = setup_project("th-limits", true);
+    let fake = scripted_in(&dir);
+    let sup = ThreadSupervisor::spawn(
+        &project::db_path(&dir.0),
+        &dir.app_db(),
+        &dir.0,
+        fake.clone(),
+    )
+    .unwrap();
+    let thread = worktree_thread(&ws, profile_id);
+    send_and_settle(&sup, &ws, &thread.id, "First turn", 1);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(fake.sessions.shut_down.load(Ordering::SeqCst), 0);
+
+    sup.set_limits(ThreadLimits {
+        max_attachments: 1,
+        idle_timeout: Duration::from_millis(100),
+        ..ThreadLimits::default()
+    });
+    wait("idle session closes under the new timeout", || {
+        fake.sessions.shut_down.load(Ordering::SeqCst) >= 1
+    });
+
+    sup.send(ThreadCommand::SendMessage {
+        thread_id: thread.id.clone(),
+        text: "Two files".into(),
+        attachments: vec!["a.txt".into(), "b.txt".into()],
+    });
+    failure_code(&sup, "too_many_attachments");
 }

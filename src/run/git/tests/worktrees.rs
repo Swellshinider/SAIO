@@ -105,7 +105,7 @@ fn commit_and_discard_only_work_inside_the_worktrees_folder() {
         fx.git.commit(&fx.root.0, &who, "no"),
         Err("worktree_failed")
     );
-    assert_eq!(fx.git.discard(&fx.root.0), Err("worktree_failed"));
+    // `discard` takes the project checkout itself (a local conversation), see `repo.rs`.
     let sneaky = fx
         .root
         .0
@@ -233,14 +233,14 @@ fn the_run_branch_is_pushed_and_found_again_by_reconciliation() {
     fx.git.worktree(&spec).unwrap();
 
     assert_eq!(fx.git.remote_has("saio/t-1-run-1"), Ok(false));
-    fx.git.push("saio/t-1-run-1").unwrap();
+    fx.git.push("saio/t-1-run-1", false).unwrap();
     assert_eq!(fx.git.remote_has("saio/t-1-run-1"), Ok(true));
     assert_eq!(
         fx.sh_in(&remote.0, &["rev-parse", "refs/heads/saio/t-1-run-1"]),
         fx.sh(&["rev-parse", "refs/heads/saio/t-1-run-1"])
     );
     // Pushing the same thing again changes nothing and is not an error.
-    fx.git.push("saio/t-1-run-1").unwrap();
+    fx.git.push("saio/t-1-run-1", false).unwrap();
 
     // The branch moved locally, so the remote no longer has this commit.
     let dir = fx.root.0.join(".saio/worktrees/run-1/merge-0");
@@ -254,11 +254,11 @@ fn the_run_branch_is_pushed_and_found_again_by_reconciliation() {
 }
 
 #[test]
-fn a_push_is_never_forced() {
+fn a_push_is_forced_only_when_asked_and_only_over_what_was_seen() {
     let fx = Fx::new("noforce");
     let remote = with_remote(&fx);
     let dir = fx.committing("w-0", "w.txt", "w");
-    fx.git.push("saio/run-1/w-0").unwrap();
+    fx.git.push("saio/run-1/w-0", false).unwrap();
     let pushed = fx.sh_in(&remote.0, &["rev-parse", "refs/heads/saio/run-1/w-0"]);
     // The local branch is rewritten, so it no longer descends from what the remote has.
     fx.sh_in(&dir, &["reset", "-q", "--hard", "HEAD~1"]);
@@ -268,9 +268,162 @@ fn a_push_is_never_forced() {
         email: "x@saio.invalid".into(),
     };
     fx.git.commit(&dir, &who, "diverged").unwrap();
-    assert_eq!(fx.git.push("saio/run-1/w-0"), Err("push_failed"));
+    assert_eq!(fx.git.push("saio/run-1/w-0", false), Err("push_failed"));
     let after = fx.sh_in(&remote.0, &["rev-parse", "refs/heads/saio/run-1/w-0"]);
     assert_eq!(after, pushed, "the remote branch was not overwritten");
+
+    // Forced, it is overwritten with a lease on the commit just seen there.
+    fx.git.push("saio/run-1/w-0", true).unwrap();
+    assert_eq!(
+        fx.sh_in(&remote.0, &["rev-parse", "refs/heads/saio/run-1/w-0"]),
+        fx.sh(&["rev-parse", "refs/heads/saio/run-1/w-0"])
+    );
+    // A missing branch is created with a lease that expects it to remain absent.
+    fx.sh(&["branch", "saio/run-1/new", "saio/run-1/w-0"]);
+    fx.git.push("saio/run-1/new", true).unwrap();
+    assert_eq!(fx.git.remote_has("saio/run-1/new"), Ok(true));
+}
+
+#[test]
+fn force_push_and_reconciliation_use_the_push_url_instead_of_the_fetch_url() {
+    let fx = Fx::new("push-url");
+    let fetch = with_remote(&fx);
+    let push = Scratch::new("push-destination");
+    fx.sh_in(&push.0, &["init", "-q", "--bare", "-b", "main"]);
+    let branch = "saio/run-1/w-0";
+    let reference = format!("refs/heads/{branch}");
+    let dir = fx.committing("w-0", "w.txt", "w");
+    fx.sh(&["push", &slashes(&fetch.0), &format!("{branch}:{reference}")]);
+    let fetch_tip = fx.sh_in(&fetch.0, &["rev-parse", &reference]);
+    assert_eq!(fx.git.remote_has(branch), Ok(true));
+
+    fx.sh(&["config", "remote.origin.pushurl", &slashes(&push.0)]);
+    assert_eq!(fx.git.remote_has(branch), Ok(false));
+    fx.git.push(branch, true).unwrap();
+    assert_eq!(fx.git.remote_has(branch), Ok(true));
+    fs::write(dir.join("push-only.txt"), "only at the push destination").unwrap();
+    fx.sh_in(&dir, &["add", "-A"]);
+    fx.sh_in(&dir, &["commit", "-q", "-m", "push destination tip"]);
+    fx.git.push(branch, false).unwrap();
+    fx.sh_in(&dir, &["reset", "-q", "--hard", "HEAD~2"]);
+    fs::write(dir.join("other.txt"), "different history").unwrap();
+    fx.git
+        .commit(
+            &dir,
+            &Author {
+                name: "Worker".into(),
+                email: "worker@saio.invalid".into(),
+            },
+            "diverged",
+        )
+        .unwrap();
+    fx.git.push(branch, true).unwrap();
+    let local_tip = fx.sh(&["rev-parse", &reference]);
+    assert_ne!(local_tip, fetch_tip);
+    assert_eq!(fx.sh_in(&push.0, &["rev-parse", &reference]), local_tip);
+    assert_eq!(fx.sh_in(&fetch.0, &["rev-parse", &reference]), fetch_tip);
+    assert_eq!(fx.git.remote_has(branch), Ok(true));
+}
+
+#[test]
+fn force_push_rejects_a_destination_that_moves_after_the_probe_even_if_it_was_absent() {
+    let bin = Scratch::new("push-race-git");
+    let source = bin.0.join("wrapper.rs");
+    fs::write(
+        &source,
+        r#"
+use std::io::Write;
+use std::process::Command;
+fn main() {
+    let real = std::env::var_os("SAIO_TEST_REAL_GIT").unwrap();
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let out = Command::new(&real).args(&args).output().unwrap();
+    if args.iter().any(|arg| arg == "ls-remote") && matches!(out.status.code(), Some(0 | 2)) {
+        let remote = std::env::var_os("SAIO_TEST_PUSH_REPO").unwrap();
+        let reference = std::env::var_os("SAIO_TEST_PUSH_REF").unwrap();
+        let moved = std::env::var_os("SAIO_TEST_PUSH_MOVED").unwrap();
+        assert!(Command::new(&real).arg("--git-dir").arg(remote)
+            .arg("update-ref").arg(reference).arg(moved).status().unwrap().success());
+    }
+    std::io::stdout().write_all(&out.stdout).unwrap();
+    std::io::stderr().write_all(&out.stderr).unwrap();
+    std::process::exit(out.status.code().unwrap_or(1));
+}
+"#,
+    )
+    .unwrap();
+    let executable = bin.0.join(if cfg!(windows) { "git.exe" } else { "git" });
+    let rustc = std::env::var_os("CARGO").map(PathBuf::from).map_or_else(
+        || PathBuf::from("rustc"),
+        |cargo| cargo.with_file_name("rustc"),
+    );
+    let built = Command::new(rustc)
+        .args(["--edition", "2021", "-o"])
+        .arg(&executable)
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+
+    for initially_present in [true, false] {
+        let mut fx = Fx::new("push-race");
+        let remote = with_remote(&fx);
+        let base = fx.head();
+        let branch = "saio/run-1/w-0";
+        let reference = format!("refs/heads/{branch}");
+        let dir = fx.committing("w-0", "w.txt", "first");
+        let moved = fx.sh_in(&dir, &["rev-parse", "HEAD"]);
+        fs::write(dir.join("later.txt"), "desired").unwrap();
+        fx.sh_in(&dir, &["add", "-A"]);
+        fx.sh_in(&dir, &["commit", "-q", "-m", "desired tip"]);
+        fx.sh(&["push", "origin", &format!("{branch}:refs/heads/seed")]);
+        if initially_present {
+            fx.sh_in(&remote.0, &["update-ref", &reference, &base]);
+        }
+        let real = fx.git.find("git").unwrap();
+        let mut paths = vec![bin.0.clone()];
+        paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
+        fx.git = fx
+            .git
+            .with_path(std::env::join_paths(paths).unwrap())
+            .with_env("SAIO_TEST_REAL_GIT", real)
+            .with_env("SAIO_TEST_PUSH_REPO", &remote.0)
+            .with_env("SAIO_TEST_PUSH_REF", &reference)
+            .with_env("SAIO_TEST_PUSH_MOVED", &moved);
+        assert_eq!(fx.git.push(branch, true), Err("push_failed"));
+        assert_eq!(fx.sh_in(&remote.0, &["rev-parse", &reference]), moved);
+    }
+}
+
+#[test]
+fn the_policy_names_the_remote_and_a_bad_name_is_refused() {
+    let mut fx = Fx::new("remote");
+    with_remote(&fx);
+    let upstream = Scratch::new("upstream");
+    fx.sh_in(&upstream.0, &["init", "-q", "--bare", "-b", "main"]);
+    fx.sh(&["remote", "add", "Upstream", &slashes(&upstream.0)]);
+    fx.committing("w-0", "w.txt", "w");
+    let mut policy = crate::model::ToolPolicy {
+        remote: "Upstream".into(),
+        ..Default::default()
+    };
+    fx.git = fx.git.with_policy(&policy);
+    fx.git.push("saio/run-1/w-0", false).unwrap();
+    assert_eq!(
+        fx.sh_in(&upstream.0, &["rev-parse", "refs/heads/saio/run-1/w-0"]),
+        fx.sh(&["rev-parse", "refs/heads/saio/run-1/w-0"])
+    );
+    for bad in ["", "-x", "a/b", "..", "a b"] {
+        policy.remote = bad.into();
+        fx.git = fx.git.with_policy(&policy);
+        assert_eq!(fx.git.remote_has("saio/run-1/w-0"), Err("remote_invalid"));
+        assert_eq!(fx.git.push("saio/run-1/w-0", false), Err("remote_invalid"));
+        assert_eq!(fx.git.push("saio/run-1/w-0", true), Err("remote_invalid"));
+    }
 }
 
 #[test]
@@ -278,8 +431,8 @@ fn a_missing_remote_is_a_failure_with_a_code() {
     let fx = Fx::new("noremote");
     fx.committing("w-0", "w.txt", "w");
     assert_eq!(fx.git.remote_has("saio/run-1/w-0"), Err("remote_failed"));
-    assert_eq!(fx.git.push("saio/run-1/w-0"), Err("push_failed"));
-    assert_eq!(fx.git.push("saio/run-1/never"), Err("push_failed"));
+    assert_eq!(fx.git.push("saio/run-1/w-0", false), Err("push_failed"));
+    assert_eq!(fx.git.push("saio/run-1/never", false), Err("push_failed"));
     assert_eq!(fx.git.remote_has("saio/run-1/never"), Err("remote_failed"));
 }
 
@@ -300,16 +453,19 @@ fn gh_is_asked_with_the_text_as_data() {
             "1"
         ]
     );
-    let args = pr_create_args("saio/t-1-run-1", "--web\nFix $(rm -rf /) `x` & more");
+    let args = pr_create_args("saio/t-1-run-1", "", "--web\nFix $(rm -rf /) `x` & more");
     assert_eq!(args.len(), 7);
     assert_eq!(args[4], "--title=--web Fix $(rm -rf /) `x` & more");
     assert_eq!(&args[5..], ["--body-file", "-"]);
-    assert_eq!(pr_create_args("b", "  ")[4], "--title=SAIO run");
+    assert_eq!(pr_create_args("b", "", "  ")[4], "--title=SAIO run");
+    // A known base is the target; without one the repository's default is.
+    let based = pr_create_args("b", "develop", "t");
+    assert_eq!(&based[5..], ["--body-file", "-", "--base=develop"]);
     assert_eq!(parse_pull_requests("[]\n"), Some(false));
     assert_eq!(parse_pull_requests("[{\"number\":4}]"), Some(true));
     assert_eq!(parse_pull_requests("no"), None);
 
-    let merge = pr_merge_args(4, "github.example.com", "abc");
+    let merge = pr_merge_args(4, "github.example.com", "abc", MergeMethod::Merge);
     assert_eq!(
         merge,
         [
@@ -325,6 +481,10 @@ fn gh_is_asked_with_the_text_as_data() {
             "sha=abc"
         ]
     );
+    for method in MergeMethod::ALL {
+        let args = pr_merge_args(4, "h", "abc", method);
+        assert_eq!(args[7], format!("merge_method={}", method.key()));
+    }
     assert_eq!(
         parse_merge_target(r#"{"number":4,"url":"https://github.example.com/o/r/pull/4"}"#),
         Some((4, "github.example.com".into()))

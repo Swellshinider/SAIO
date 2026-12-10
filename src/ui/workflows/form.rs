@@ -4,6 +4,12 @@ use super::*;
 
 // ---- Form model (pure) -----------------------------------------------------
 
+/// Whether a step of this kind can carry an approval that expires: a human approval, a
+/// source control step's publishing approvals, or any step that asks before it starts.
+pub(super) fn expires(node: &FlowNode) -> bool {
+    matches!(node.kind, NodeKind::HumanApproval | NodeKind::SourceControl) || node.approval_required
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct NodeForm {
     pub(super) node: FlowNode,
@@ -55,8 +61,13 @@ impl FlowForm {
                 node.config = NodeConfig {
                     skip_approval: publishes && node.config.skip_approval,
                     merge_pr: publishes && node.config.merge_pr,
-                    expiry_hours: (node.kind == NodeKind::HumanApproval && form.expiry > 0)
-                        .then_some(form.expiry),
+                    force_push: publishes && node.config.force_push,
+                    merge_method: if publishes {
+                        node.config.merge_method
+                    } else {
+                        MergeMethod::default()
+                    },
+                    expiry_hours: (expires(&node) && form.expiry > 0).then_some(form.expiry),
                     commands: if node.kind == NodeKind::TestPipeline {
                         widgets::lines(&form.commands)
                     } else {

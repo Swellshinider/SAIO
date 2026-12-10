@@ -55,7 +55,8 @@ pub enum Verdict {
     ChangesRequested,
 }
 
-/// The most plan items a `DynamicFanout` node records.
+/// The most plan items the Runs view lists for one node. The project's
+/// `Budget::max_plan_items` bounds what a `DynamicFanout` node accepts.
 pub const MAX_PLAN_ITEMS: usize = 16;
 
 /// One item of a plan, as a `DynamicFanout` node recorded it: untrusted text, cut to bounds,
@@ -349,6 +350,10 @@ pub struct Run {
     /// `HEAD` of the project when the run started. Agents work from this commit.
     #[serde(default)]
     pub base_commit: String,
+    /// The branch the project was on when the run started; its pull request targets it.
+    /// Empty when the project was on no branch, and then the repository default is used.
+    #[serde(default)]
+    pub base_branch: String,
     /// The run branch, `saio/<task>-<run>`, which integration creates.
     #[serde(default)]
     pub branch: String,

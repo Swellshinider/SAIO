@@ -77,10 +77,13 @@ fn a_hostile_ref_or_path_is_refused_before_git_runs() {
             .join("escape")
             .exists()
     );
-    assert_eq!(fx.git.push("--force"), Err("push_failed"));
+    assert_eq!(fx.git.push("--force", false), Err("push_failed"));
     assert_eq!(fx.git.remote_has("-x"), Err("remote_failed"));
     assert_eq!(fx.git.pull_request_exists("-x"), Err("pr_failed"));
-    assert_eq!(fx.git.open_pull_request("-x", "t", "b"), Err("pr_failed"));
+    assert_eq!(
+        fx.git.open_pull_request("-x", "", "t", "b"),
+        Err("pr_failed")
+    );
 }
 
 // ---- Finding git and gh ------------------------------------------------------
@@ -182,4 +185,45 @@ fn a_folder_that_is_not_a_repository_with_a_commit_is_refused() {
         .with_env("GIT_CONFIG_GLOBAL", parent.home.0.join("gitconfig"))
         .with_env("GIT_CONFIG_NOSYSTEM", "1");
     assert_eq!(nested.inspect(), Err("not_a_git_repo"));
+}
+
+#[test]
+fn a_local_conversation_commits_and_discards_on_the_project_checkout_only() {
+    let fx = Fx::new("rootwork");
+    let who = Author {
+        name: "SAIO".into(),
+        email: "saio@saio.invalid".into(),
+    };
+    fs::write(fx.root.0.join("new.txt"), "n").unwrap();
+    fs::write(fx.root.0.join(".saio").join("data.db"), "d").unwrap();
+    assert_eq!(
+        fx.git.commit_message(&fx.root.0, &who, "local work"),
+        Ok(true)
+    );
+    assert_eq!(fx.sh(&["log", "-1", "--format=%s"]), "local work");
+    assert_eq!(fx.sh(&["status", "--porcelain"]), "", "`.saio` stays out");
+    assert_eq!(fx.git.commit_message(&fx.root.0, &who, "again"), Ok(false));
+
+    fs::write(fx.root.0.join("a.txt"), "edited\n").unwrap();
+    fs::write(fx.root.0.join("junk.txt"), "j").unwrap();
+    fx.git.discard(&fx.root.0).unwrap();
+    assert_eq!(
+        fs::read_to_string(fx.root.0.join("a.txt")).unwrap(),
+        "base\n"
+    );
+    assert!(!fx.root.0.join("junk.txt").exists());
+    assert!(fx.root.0.join(".saio").join("data.db").is_file());
+
+    // Any other folder is neither the checkout nor a worktree of SAIO's.
+    let sub = fx.root.0.join("sub");
+    fs::create_dir_all(&sub).unwrap();
+    let outside = Scratch::new("outside");
+    for dir in [&sub, &outside.0] {
+        assert_eq!(
+            fx.git.commit_message(dir, &who, "x"),
+            Err("worktree_failed")
+        );
+        assert_eq!(fx.git.discard(dir), Err("worktree_failed"));
+    }
+    assert!(sub.is_dir());
 }

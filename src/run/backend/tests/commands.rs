@@ -227,6 +227,8 @@ fn only_plain_arguments_pass_for_a_shim() {
         "../../../runs/run-1/a-0-1.claude.json",
         "1.5",
         "-",
+        // A TOML list of literal strings: `cmd.exe` gives `[ ] '` no meaning.
+        "sandbox_workspace_write.writable_roots=['C:/cache','/tmp/x']",
     ] {
         assert!(agent::shim_safe(good), "{good}");
     }
@@ -245,7 +247,6 @@ fn only_plain_arguments_pass_for_a_shim() {
         "(x)",
         "!x!",
         "a;b",
-        "a'b",
         "a`b",
         "$x",
         "{\"a\":1}",

@@ -10,8 +10,10 @@ the procedures. Record the sanitized evidence for a build here before enabling i
 
 `SESSION_VERIFIED` in `src/run/backend.rs` enables Claude Code `2.1.*` and Codex `0.172.*`,
 matched by major and minor version, on Windows only. Any other build or platform is refused
-with `session_unverified` before a worktree is made. On Linux and macOS the clients run
-commands through another shell, and their list of commands safe to run unasked may differ.
+with `session_unverified` before a worktree is made, unless the user turns on "Allow client
+builds not verified for conversations" in App Settings → Conversations (off by default). On
+Linux and macOS the clients run commands through another shell, and their list of commands
+safe to run unasked may differ.
 
 The evidence: on Windows x64, Claude Code 2.1.332 (`claude-haiku-4-5`) and codex-cli 0.172.0
 (`gpt-5.6-luna`), each with the operator's own sign-in, ran three short turns on one process in
@@ -23,7 +25,9 @@ then a third turn. The protocol shapes the adapters depend on:
 - Arguments: `-p --input-format stream-json --output-format stream-json --verbose
   --include-partial-messages --permission-prompt-tool stdio --restricted --setting-sources=
   --strict-mcp-config --disable-slash-commands --no-session-persistence`, plus the model, the
-  tool list and a settings file under `.saio/sessions/<thread>/`.
+  tool list and a settings file under `.saio/sessions/<thread>/`. A profile that loads the
+  user's client configuration replaces `--restricted --setting-sources= --strict-mcp-config
+  --disable-slash-commands` with `--setting-sources=user`, which was not part of this check.
 - The settings file allows only the read tools, keeps the profile's deny rules and sets
   `ask: ["Bash"]`. Writes, commands and web access therefore arrive as `can_use_tool` control
   requests, and SAIO's effect gate decides them in every mode, Auto included.
@@ -39,19 +43,22 @@ then a third turn. The protocol shapes the adapters depend on:
 
 **Codex** (`src/run/session_codex.rs`)
 
-- Starts as `app-server` with every `CODEX_OFF` feature disabled. Then: `initialize`, then
+- Starts as `app-server` with every `CODEX_OFF` feature the policy does not keep on disabled.
+  Then: `initialize`, then
   `initialized`, then `thread/start` with the workdir, the model, the sandbox (`read-only` or
   `workspace-write`), `approvalPolicy: "untrusted"` and `ephemeral: true`.
 - With `untrusted`, every command and every file change arrives as an approval request, even
   `git branch`. SAIO's gate decides each one.
 - `approvalsReviewer: "user"` is set on the thread and on every turn, so the operator's Codex
   configuration cannot route requests to Codex's own reviewer agent.
-- Input to a running terminal (`kind: writeStdin`) and `grantRoot` requests, which would widen
-  the sandbox for the rest of the session, are declined without asking.
+- Input to a running terminal (`kind: writeStdin`) and `grantRoot` requests, which widen the
+  sandbox for the rest of the session, arrive as approval requests. SAIO asks them as opaque
+  tool calls (`codex:write_stdin`, or a file change with the root it writes under).
 - A file-change request names only its item. The matching `item/started` arrives first and
   carries the paths and diff.
 - Commands arrive wrapped in the client's shell (`pwsh.exe -Command '…'` on Windows). Only that
-  exact form is unwrapped for the gate; any other wrapper is denied as `shell_wrapper_denied`.
+  exact form is unwrapped for the gate; any other wrapper reaches the gate as a nested shell
+  (`shell_wrapper_denied` when the gate refuses nested shells).
 - `turn/interrupt` ends the turn as `interrupted`, and the next `turn/start` works.
 - `thread/tokenUsage/updated` carries a cumulative `total` and a `last` that can repeat, so
   usage is counted from the change in `total`. Codex reports no cost.
@@ -88,8 +95,8 @@ What is known about the clients:
 
 ## Verify a client build for conversations
 
-Threads open only on the client builds in `SESSION_VERIFIED` (`src/run/backend.rs`), listed
-with their evidence under [Verified clients](#interactive-session-builds). To add a
+Without the App Settings switch for unverified builds, threads open only on the client builds
+in `SESSION_VERIFIED` (`src/run/backend.rs`), listed with their evidence under [Verified clients](#interactive-session-builds). To add a
 build, repeat these checks by hand, in a scratch Git repository. The checks call the installed client with your sign-in and
 cost a little, so get approval for the specific calls first.
 

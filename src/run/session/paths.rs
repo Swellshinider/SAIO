@@ -43,7 +43,7 @@ pub(super) fn check_file_path(
         // A worktree lives under `.saio/`, so only the part below the workdir can be protected.
         match strip_workdir_prefix(&abs_clean, &work_clean) {
             Some(rel) => rel,
-            None if has_protected_segment(&abs_clean) => return Err("protected_path"),
+            None if has_saio_segment(&abs_clean) => return Err("protected_path"),
             None => return Err("outside_workspace"),
         }
     } else {
@@ -51,7 +51,7 @@ pub(super) fn check_file_path(
         if is_denied_path_clean(&rel, &policy.denied_paths) {
             return Err("denied_path");
         }
-        if has_protected_segment(&rel) {
+        if has_saio_segment(&rel) {
             return Err("protected_path");
         }
         // Reject ANY `..` segment even when lexical collapsing stays inside the workspace,
@@ -66,7 +66,7 @@ pub(super) fn check_file_path(
     if rel_clean.is_empty() {
         return Err("outside_workspace");
     }
-    if has_protected_segment(&rel_clean) {
+    if has_saio_segment(&rel_clean) {
         return Err("protected_path");
     }
     if is_denied_path_clean(&rel_clean, &policy.denied_paths) {
@@ -83,7 +83,7 @@ pub(super) fn check_file_path(
         return Err("denied_path");
     }
 
-    // Verify no existing path component is a symlink escaping `workdir` or pointing into `.git`/`.saio`.
+    // Verify no existing path component is a symlink escaping `workdir` or pointing into `.saio`.
     check_symlinks_inside_workdir(workdir, &rel_clean, &policy.denied_paths)?;
 
     // Enforce `profile.permissions.filesystem.allowed_paths` fail-closed.
@@ -391,11 +391,19 @@ fn strip_workdir_prefix(abs_clean: &str, work_clean: &str) -> Option<String> {
     Some(rest)
 }
 
+/// `.saio` or `.git`: an attached file never comes from either.
 pub(crate) fn has_protected_segment(clean_path: &str) -> bool {
-    clean_path.split('/').any(|seg| {
-        let s = clean_segment(seg);
-        s.eq_ignore_ascii_case(".saio") || s.eq_ignore_ascii_case(".git")
-    })
+    has_saio_segment(clean_path)
+        || clean_path
+            .split('/')
+            .any(|seg| clean_segment(seg).eq_ignore_ascii_case(".git"))
+}
+
+/// `.saio`, which an agent never writes or deletes. `.git` is left to `denied_paths`.
+fn has_saio_segment(clean_path: &str) -> bool {
+    clean_path
+        .split('/')
+        .any(|seg| clean_segment(seg).eq_ignore_ascii_case(".saio"))
 }
 
 pub(crate) fn is_link_meta(meta: &fs::Metadata) -> bool {
@@ -433,14 +441,14 @@ fn check_symlinks_inside_workdir(
             let target_slash =
                 clean_absolute_lexical(&target_norm.to_string_lossy().replace('\\', "/"));
             // The target is inside the workdir (checked above), so only its relative part is
-            // checked for `.git`/`.saio`: a worktree's own path contains `.saio`.
+            // checked for `.saio`: a worktree's own path contains `.saio`.
             if is_denied_path_clean(&target_slash, denied_paths) {
                 return Err("denied_path");
             }
             // Check relative target segments against denied_paths too.
             if let Ok(rel_target) = target_norm.strip_prefix(&work_real) {
                 let rel_str = rel_target.to_string_lossy().replace('\\', "/");
-                if has_protected_segment(&rel_str) {
+                if has_saio_segment(&rel_str) {
                     return Err("protected_path");
                 }
                 if is_denied_path_clean(&rel_str, denied_paths) {

@@ -118,6 +118,12 @@ fn queued_messages_auto_dispatch_in_fifo_order_with_edit_remove_redaction_and_li
         fake.clone(),
     )
     .unwrap();
+    // The queue length comes from App Settings.
+    let max_queued = 5;
+    sup.set_limits(ThreadLimits {
+        max_queued,
+        ..ThreadLimits::default()
+    });
     let thread = ws
         .store
         .create_thread(ThreadCreate {
@@ -201,8 +207,8 @@ fn queued_messages_auto_dispatch_in_fifo_order_with_edit_remove_redaction_and_li
     let drop_id = saved.queued_messages[1].id.clone();
     let edit_id = saved.queued_messages[2].id.clone();
 
-    // Fill up to MAX_QUEUED_MESSAGES, then verify MAX_QUEUED_MESSAGES + 1 fails with `queue_full`.
-    for idx in 3..MAX_QUEUED_MESSAGES {
+    // Fill up to the configured limit, then verify one more fails with `queue_full`.
+    for idx in 3..max_queued {
         sup.send(ThreadCommand::QueueMessage {
             thread_id: thread.id.clone(),
             text: format!("Extra {idx}"),
@@ -211,7 +217,7 @@ fn queued_messages_auto_dispatch_in_fifo_order_with_edit_remove_redaction_and_li
         });
     }
     wait("queue reaches max", || {
-        ws.store.thread(&thread.id).unwrap().queued_messages.len() == MAX_QUEUED_MESSAGES
+        ws.store.thread(&thread.id).unwrap().queued_messages.len() == max_queued
     });
     // Drain prior notices before asserting the `queue_full` failure.
     for _ in sup.notices() {}

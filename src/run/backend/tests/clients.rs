@@ -50,6 +50,12 @@ fn pull_request_merges_use_the_immediate_endpoint_and_require_a_confirmed_merge(
         for args in [
             vec!["init", "-q", "-b", branch],
             vec!["commit", "-q", "--allow-empty", "-m", "fixture"],
+            vec![
+                "remote",
+                "add",
+                "origin",
+                &format!("https://{host}/owner/repo.git"),
+            ],
         ] {
             let output = Command::new("git")
                 .args(["-c", &format!("core.hooksPath={}", hooks.display())])
@@ -67,7 +73,8 @@ fn pull_request_merges_use_the_immediate_endpoint_and_require_a_confirmed_merge(
             assert!(output.status.success(), "{output:?}");
         }
         let tip = git.head().unwrap();
-        assert_eq!(git.merge_pull_request(branch), expected, "{reply}, {exit}");
+        let merged = git.merge_pull_request(branch, crate::model::MergeMethod::Merge);
+        assert_eq!(merged, expected, "{reply}, {exit}");
         let lookup: Vec<String> = fx.saw("argv-0.txt").lines().map(str::to_owned).collect();
         assert_eq!(lookup, ["pr", "view", branch, "--json", "number,url"]);
         let request: Vec<String> = fx.saw("argv-1.txt").lines().map(str::to_owned).collect();
@@ -345,20 +352,27 @@ fn the_environment_builder_drops_what_is_not_listed() {
         Some("/usr/bin".into()),
         Some(Client::ClaudeCode),
         false,
+        &[],
     ));
     assert!(claude.contains(&"CLAUDE_CONFIG_DIR".to_owned()));
     assert!(!claude.contains(&"CODEX_HOME".to_owned()));
-    let codex = names(child_env(&lookup, None, Some(Client::Codex), false));
+    let codex = names(child_env(&lookup, None, Some(Client::Codex), false, &[]));
     assert!(codex.contains(&"CODEX_HOME".to_owned()));
     assert!(!codex.contains(&"CLAUDE_CONFIG_DIR".to_owned()));
     assert!(
         !codex.contains(&"PATH".to_owned()),
         "no PATH when there is none"
     );
-    let plain = names(child_env(&lookup, None, None, false));
+    let plain = names(child_env(&lookup, None, None, false, &[]));
     // Only a profile that may push reaches the SSH agent, and never a token.
     assert!(!plain.contains(&"SSH_AUTH_SOCK".to_owned()));
-    let pushing = names(child_env(&lookup, None, Some(Client::ClaudeCode), true));
+    let pushing = names(child_env(
+        &lookup,
+        None,
+        Some(Client::ClaudeCode),
+        true,
+        &[],
+    ));
     assert!(pushing.contains(&"SSH_AUTH_SOCK".to_owned()));
     assert!(!pushing.contains(&"GH_TOKEN".to_owned()));
     for kept in [
@@ -385,11 +399,61 @@ fn the_environment_builder_drops_what_is_not_listed() {
         assert!(!plain.contains(&dropped.to_owned()), "{dropped}");
     }
     // A proxy address with a password is a value the log must never hold.
-    let env = child_env(&lookup, None, None, false);
+    let env = child_env(&lookup, None, None, false, &[]);
     assert_eq!(
         secret_values(&env),
         vec!["http://user:proxy-password@proxy:3128".to_owned()]
     );
+}
+
+#[test]
+fn the_policy_adds_variables_by_name_and_a_secret_one_is_still_redacted() {
+    let parent = [
+        ("HOME", "/h"),
+        ("JAVA_HOME", "/opt/java"),
+        ("MY_API_TOKEN", "canary-token-value"),
+        ("PATH", "/project/bin"),
+        ("SSH_AUTH_SOCK", "/tmp/agent.sock"),
+    ];
+    let lookup = |name: &str| {
+        parent
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, v)| OsString::from(v))
+    };
+    let names: Vec<String> = [
+        "JAVA_HOME",
+        " MY_API_TOKEN ",
+        "PATH",
+        "home",
+        "A B",
+        "1X",
+        "UNSET",
+    ]
+    .map(String::from)
+    .to_vec();
+    let env = child_env(&lookup, None, Some(Client::Codex), false, &names);
+    let got: Vec<String> = env
+        .iter()
+        .map(|(n, _)| n.to_string_lossy().into_owned())
+        .collect();
+    assert!(got.contains(&"JAVA_HOME".to_owned()));
+    assert!(got.contains(&"MY_API_TOKEN".to_owned()));
+    // SAIO's own PATH stays, a listed name is not doubled, and what is not a name is skipped.
+    assert!(!got.contains(&"PATH".to_owned()));
+    assert_eq!(
+        got.iter()
+            .filter(|n| n.eq_ignore_ascii_case("HOME"))
+            .count(),
+        1
+    );
+    assert!(!got.iter().any(|n| n == "A B" || n == "1X" || n == "UNSET"));
+    assert!(secret_values(&env).contains(&"canary-token-value".to_owned()));
+    // A profile that may only open a pull request still reaches the remote.
+    let mut pr = profile("coder", |_| {});
+    assert!(!pushes(&pr));
+    pr.permissions.git.pull_request = true;
+    assert!(pushes(&pr));
 }
 
 #[test]

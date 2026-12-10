@@ -106,16 +106,24 @@ resources and process lifetime. Deny host filesystem and Docker socket access
 by default. The runner isolates with a worktree per agent instance and the
 client's own sandbox and permission controls, which the runner configures from
 the profile and the tool policy. A permission the client cannot enforce is
-refused when the run starts and is never silently dropped. Container isolation
+refused when the run starts and is never silently dropped. The one exception is a profile
+the user gives a guarded shell ("Shell with best-effort rules"), where the file, path and Git
+rules the shell could get around become text rules, and destructive commands are denied to
+Claude Code in a workflow and asked of the operator in a conversation. Container isolation
 is out of scope: it would need Docker and a way to sign the client in inside the
 container.
 
 ## Approvals
 
-How far an agent or a workflow goes is the operator's choice. By default a profile may not
-push, and a source control step asks before it pushes, opens a pull request and merges it.
-The operator lets a profile push (`git.push`), sets a step to skip those approvals, and sets
-it to merge. Record the requested action and
+How far an agent or a workflow goes is the operator's choice. SAIO imposes no behaviour
+restriction of its own beyond what a client cannot hold and a few accepted limits; the rest
+is each user's configuration. By default a profile leaves commit, push and pull requests to
+the operator (Manual), and a source control step asks before it pushes, opens a pull request
+and merges it. The operator sets each Git action of a profile to Autonomous, sets a step to
+skip those approvals, to merge with a chosen method and to force push with a lease, and
+chooses in the tool policy whether SAIO's own Git runs the repository's hooks and signs
+commits. A conversation's Push and Open pull request buttons act at the operator's click.
+Record the requested action and
 scope, the local operator's decision and the time. An approval covers the
 stated action once. An answer to an agent's question is not an approval: it adds no
 permission, and the agent keeps the controls it started with.

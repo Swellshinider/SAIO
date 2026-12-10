@@ -24,6 +24,7 @@ mod prompt;
 
 #[cfg(test)]
 pub use controls::Refusal;
+use controls::destructive_rules;
 pub(super) use controls::session_uuid;
 pub use controls::{Controls, controls, needs_review_report, runnable, safe_model, safe_session};
 pub use output::Lines;
@@ -73,6 +74,13 @@ pub(super) const CODEX_OFF: [&str; 16] = [
     "tool_suggest",
     "daemon_auto_start",
 ];
+
+/// The features of `CODEX_OFF` the policy does not keep on (`ToolPolicy::codex_features`).
+pub(crate) fn codex_off(policy: &ToolPolicy) -> impl Iterator<Item = &'static str> + '_ {
+    CODEX_OFF
+        .into_iter()
+        .filter(|f| !policy.codex_features.iter().any(|k| k == f))
+}
 
 /// Roles whose verdict gates the run. They have to answer with a `ReviewReport`.
 const REVIEW_ROLES: [&str; 2] = ["reviewer", "review_synthesizer"];

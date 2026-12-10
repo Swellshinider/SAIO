@@ -17,6 +17,8 @@ pub struct Controls {
     /// Permission rules the client reads from a settings file (Claude Code).
     pub allow: Vec<String>,
     pub deny: Vec<String>,
+    /// Codex features turned off, out of `CODEX_OFF` (the policy may keep some on).
+    pub codex_off: Vec<&'static str>,
 }
 
 fn whole_tree(path: &str) -> bool {
@@ -66,6 +68,31 @@ fn deny_push() -> [String; 2] {
     ["Bash(git push)".into(), "Bash(git push *)".into()]
 }
 
+/// Commands that delete or throw work away. A guarded shell in a workflow is denied them,
+/// as text rules a shell can get around.
+const DESTRUCTIVE: [&str; 12] = [
+    "rm",
+    "del",
+    "erase",
+    "rmdir",
+    "rd",
+    "Remove-Item",
+    "ri",
+    "git clean",
+    "git reset --hard",
+    "git checkout --",
+    "format",
+    "shred",
+];
+
+/// The Claude Code deny rules for `DESTRUCTIVE`.
+pub(super) fn destructive_rules() -> Vec<String> {
+    DESTRUCTIVE
+        .iter()
+        .flat_map(|cmd| claude_command(cmd).unwrap_or_default())
+        .collect()
+}
+
 /// What `client` can enforce of the profile's permissions and the project's
 /// tool policy, or why it cannot. The table is in `docs/agents/agent-execution.md`.
 pub fn controls(
@@ -110,7 +137,10 @@ pub fn controls(
         web,
         allow: Vec::new(),
         deny: Vec::new(),
+        codex_off: codex_off(policy).collect(),
     };
+    // A guarded shell runs even where the client cannot hold it to the profile's rules.
+    let guarded = p.guarded_shell;
     match client {
         Client::ClaudeCode => {
             if !(read || write || shell || web) {
@@ -119,7 +149,7 @@ pub fn controls(
             if shell && !own_shell {
                 // Only the exact commands of the tools. The agent could write code and run it
                 // through one of them, around every path and network rule, so a writer is refused.
-                if write {
+                if write && !guarded {
                     return Err("tool_runs_written_code");
                 }
                 for tool in &tools {
@@ -134,7 +164,14 @@ pub fn controls(
                         Some(at) if words[at..].contains(&"commit") => p.git.read && p.git.commit,
                         Some(_) => p.git.read,
                     };
-                    if !git_ok {
+                    let pr_ok = !words.iter().enumerate().any(|(at, word)| {
+                        file_name(word) == "gh"
+                            && words[at + 1..]
+                                .windows(2)
+                                .any(|pair| pair == ["pr", "create"])
+                            && !p.git.pull_request
+                    });
+                    if !git_ok || !pr_ok {
                         return Err("tool_git_forbidden");
                     }
                     controls.allow.push(format!("Bash({})", tool.command));
@@ -149,18 +186,21 @@ pub fn controls(
                 }
             } else if shell {
                 // The shell tool is not confined by Claude Code's file or network rules,
-                // so what it may do has to be everything the profile may do.
-                if !write || !delete {
-                    return Err("shell_writes");
-                }
-                if !read {
-                    return Err("shell_reads");
-                }
-                if !web {
-                    return Err("shell_network");
-                }
-                if listed(&policy.denied_paths).next().is_some() {
-                    return Err("shell_paths");
+                // so what it may do has to be everything the profile may do, unless the
+                // profile takes a guarded shell, held only by the text rules below.
+                if !guarded {
+                    if !write || !delete {
+                        return Err("shell_writes");
+                    }
+                    if !read {
+                        return Err("shell_reads");
+                    }
+                    if !web {
+                        return Err("shell_network");
+                    }
+                    if listed(&policy.denied_paths).next().is_some() {
+                        return Err("shell_paths");
+                    }
                 }
                 controls.allow.push("Bash".into());
                 for entry in listed(&policy.denied_commands) {
@@ -170,6 +210,11 @@ pub fn controls(
                 }
                 if !p.git.push {
                     controls.deny.extend(deny_push());
+                }
+                if !p.git.pull_request {
+                    controls
+                        .deny
+                        .extend(["Bash(gh pr create)".into(), "Bash(gh pr create *)".into()]);
                 }
                 // Text rules like the denied commands, which a shell can get around. A commit
                 // in the agent's own worktree stays on its own branch whatever they say.
@@ -218,6 +263,11 @@ pub fn controls(
             // no say about Git: a profile that may not read Git cannot be held to it.
             if !p.git.read {
                 return Err("git_read");
+            }
+            // Commands reach the network only from a writable sandbox, and nothing there
+            // tells a push from any other connection.
+            if write && web && !p.git.push {
+                return Err("git_push");
             }
         }
     }

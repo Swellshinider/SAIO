@@ -29,7 +29,8 @@ impl Worker {
         if !self.backend.sessions_supported() {
             return Err(Error::Validation("session_unsupported"));
         }
-        file_context::precheck_attachments(raw_attachments, &profile, &policy)
+        let max = self.limits().max_attachments;
+        file_context::precheck_attachments(raw_attachments, &profile, &policy, max)
             .map_err(Error::Validation)?;
 
         // Open the interactive session BEFORE creating any DB record so failures such as
@@ -57,6 +58,7 @@ impl Worker {
             &policy,
             &self.redactor,
             &agent::nonce(),
+            max,
         ) {
             Ok(Some((block, meta))) => (Some(block), meta),
             Ok(None) => (None, Vec::new()),
@@ -212,7 +214,8 @@ impl Worker {
         } else {
             let profile = self.store.agent(&thread.profile_id)?;
             let policy = self.store.tool_policy()?;
-            file_context::precheck_attachments(raw_attachments, &profile, &policy)
+            let max = self.limits().max_attachments;
+            file_context::precheck_attachments(raw_attachments, &profile, &policy, max)
                 .map_err(Error::Validation)?
         };
         let is_busy = thread.status.is_active()
@@ -240,12 +243,13 @@ impl Worker {
             return self.send_message_inner(thread_id, raw_text, &attachments, None, None);
         }
 
+        let max_queued = self.limits().max_queued;
         self.store.atomic(|store| {
             let mut thread = store.thread(thread_id)?;
             if thread.archived {
                 return Err(Error::Validation("thread_archived"));
             }
-            if thread.queued_messages.len() >= MAX_QUEUED_MESSAGES {
+            if thread.queued_messages.len() >= max_queued {
                 return Err(Error::Validation("queue_full"));
             }
             let now = store.now()?;
@@ -437,6 +441,7 @@ impl Worker {
             &policy,
             &self.redactor,
             &agent::nonce(),
+            self.limits().max_attachments,
         )
         .map_err(Error::Validation)?
         {

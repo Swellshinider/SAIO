@@ -28,14 +28,18 @@ pub(in crate::run) enum Launch {
     },
     Push {
         branch: String,
+        force: bool,
     },
     PullRequest {
         branch: String,
+        /// The branch it targets, empty for the repository's default.
+        base: String,
         title: String,
         body: String,
     },
     Merge {
         branch: String,
+        method: MergeMethod,
     },
 }
 
@@ -63,10 +67,10 @@ impl Launch {
 /// Runs one job to its outcome.
 pub(in crate::run) fn execute(
     backend: &dyn Backend,
+    vcs: &dyn Vcs,
     launch: Launch,
     cancel: &AtomicBool,
 ) -> Outcome {
-    let vcs = backend.vcs();
     let moved = |base: &str| -> std::result::Result<bool, Failure> {
         Ok(!base.is_empty() && vcs.head()? != base)
     };
@@ -222,18 +226,19 @@ pub(in crate::run) fn execute(
                 merged,
             })
         })()),
-        Launch::Push { branch } => Outcome::Push((|| {
+        Launch::Push { branch, force } => Outcome::Push((|| {
             if stopped() {
                 return Err("cancelled");
             }
             // Repeating it after an interruption must not push twice.
             if !vcs.remote_has(&branch)? {
-                vcs.push(&branch)?;
+                vcs.push(&branch, force)?;
             }
             Ok(())
         })()),
         Launch::PullRequest {
             branch,
+            base,
             title,
             body,
         } => Outcome::PullRequest((|| {
@@ -241,16 +246,16 @@ pub(in crate::run) fn execute(
                 return Err("cancelled");
             }
             if !vcs.pull_request_exists(&branch)? {
-                vcs.open_pull_request(&branch, &title, &body)?;
+                vcs.open_pull_request(&branch, &base, &title, &body)?;
             }
             Ok(())
         })()),
-        Launch::Merge { branch } => Outcome::Merge((|| {
+        Launch::Merge { branch, method } => Outcome::Merge((|| {
             if stopped() {
                 return Err("cancelled");
             }
             if !vcs.pull_request_merged(&branch)? {
-                vcs.merge_pull_request(&branch)?;
+                vcs.merge_pull_request(&branch, method)?;
             }
             Ok(())
         })()),

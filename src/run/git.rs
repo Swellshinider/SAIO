@@ -19,7 +19,7 @@ use std::time::Duration;
 use super::process::{self, End, Spec, normal};
 use super::session::{default_redactor, sanitize_line, sanitize_multiline};
 use super::{Author, ChangedFile, Changes, Failure, FileDiff, Merged, Repo, TreeSpec, Vcs};
-use crate::model::FileChangeKind;
+use crate::model::{FileChangeKind, MergeMethod, ToolPolicy};
 
 mod config;
 mod exec;
@@ -32,10 +32,9 @@ use config::{
     safe_driver,
 };
 use names::is_commit_id;
-pub use names::{is_safe_branch, is_safe_name, one_line, run_branch, tree_name, worker_branch};
-
-/// The one remote SAIO pushes to.
-const REMOTE: &str = "origin";
+pub use names::{
+    is_safe_branch, is_safe_name, is_safe_remote, one_line, run_branch, tree_name, worker_branch,
+};
 
 /// Git's well-known empty tree. Attributes are read from it instead of the
 /// repository, so `.gitattributes` cannot attach a filter program to a file.
@@ -223,7 +222,29 @@ struct Trusted {
     ssh: Option<String>,
 }
 
+/// What the project's policy lets SAIO's own Git do, from `ToolPolicy`.
+#[derive(Clone)]
+struct Settings {
+    /// The repository's hooks run, and nothing passes `--no-verify`.
+    hooks: bool,
+    /// The repository's signing configuration applies.
+    signing: bool,
+    /// The remote pushed to and asked, by name.
+    remote: String,
+}
+
+impl From<&ToolPolicy> for Settings {
+    fn from(policy: &ToolPolicy) -> Self {
+        Self {
+            hooks: policy.git_hooks,
+            signing: policy.git_signing,
+            remote: policy.remote.clone(),
+        }
+    }
+}
+
 /// Git and `gh` for the project at `root`.
+#[derive(Clone)]
 pub struct Git {
     root: PathBuf,
     /// `root` as `normal` makes it.
@@ -235,10 +256,12 @@ pub struct Git {
     /// Added to every process. Tests use it to ignore the machine's own configuration.
     env: Vec<(OsString, OsString)>,
     /// Worktrees and branches change one at a time, so two jobs never race on Git's locks.
-    gate: Mutex<()>,
-    trusted: OnceLock<Trusted>,
+    gate: Arc<Mutex<()>>,
+    trusted: Arc<OnceLock<Trusted>>,
     /// The worktrees made and not yet removed, by `normal` path.
-    trees: Mutex<HashMap<PathBuf, Tree>>,
+    trees: Arc<Mutex<HashMap<PathBuf, Tree>>>,
+    /// Fixed for this handle. The defaults run no hook and sign nothing.
+    settings: Settings,
 }
 
 /// The settings and variables every `git` starts with.

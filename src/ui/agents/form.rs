@@ -85,6 +85,10 @@ fn ensure_form_inputs(
         cx.new(|cx| InputState::new(window, cx).default_value(f.limits.max_tool_calls.to_string()));
     let max_instances =
         cx.new(|cx| InputState::new(window, cx).default_value(f.limits.max_instances.to_string()));
+    let max_questions =
+        cx.new(|cx| InputState::new(window, cx).default_value(f.limits.max_questions.to_string()));
+    let writable_roots =
+        cx.new(|cx| TextareaState::new(window, cx).default_value(f.writable_roots.clone()));
     let schema = cx.new(|cx| TextareaState::new(window, cx).default_value(f.schema.clone()));
 
     let mut subs = Vec::new();
@@ -112,10 +116,11 @@ fn ensure_form_inputs(
     bind_str!(preset, preset);
     bind_str!(instructions, instructions);
     bind_str!(paths, paths);
+    bind_str!(writable_roots, writable_roots);
     bind_str!(schema, schema);
 
     macro_rules! bind_lim {
-        ($inp:expr, $field:ident, $step:expr) => {{
+        ($inp:expr, $field:ident, $step:expr, $range:expr) => {{
             let r = root.clone();
             subs.push(cx.subscribe_in(
                 &$inp,
@@ -159,7 +164,7 @@ fn ensure_form_inputs(
                     let NumberInputEvent::Step(action) = *ev;
                     if let Some(i) = app.entry_index(&r) {
                         let cur = app.projects[i].screens.agents.form.limits.$field;
-                        let next = widgets::step_u32(cur, action, $step, 1..=1_000_000);
+                        let next = widgets::step_u32(cur, action, $step, $range);
                         app.projects[i].screens.agents.form.limits.$field = next;
                         inp.update(cx, |s, cx| s.set_value(next.to_string(), window, cx));
                         cx.notify();
@@ -168,10 +173,11 @@ fn ensure_form_inputs(
             ));
         }};
     }
-    bind_lim!(max_turns, max_turns, 5);
-    bind_lim!(max_runtime, max_runtime_seconds, 60);
-    bind_lim!(max_tool_calls, max_tool_calls, 10);
-    bind_lim!(max_instances, max_instances, 1);
+    bind_lim!(max_turns, max_turns, 5, 1..=1_000_000);
+    bind_lim!(max_runtime, max_runtime_seconds, 60, 1..=1_000_000);
+    bind_lim!(max_tool_calls, max_tool_calls, 10, 1..=1_000_000);
+    bind_lim!(max_instances, max_instances, 1, 1..=1_000_000);
+    bind_lim!(max_questions, max_questions, 1, 1..=20);
 
     app.projects[index].screens.agents.inputs = Some(FormInputs {
         name,
@@ -186,6 +192,8 @@ fn ensure_form_inputs(
         max_runtime,
         max_tool_calls,
         max_instances,
+        max_questions,
+        writable_roots,
         schema,
         _subs: subs,
     });
@@ -222,7 +230,6 @@ pub(super) fn render_form(
     let role_idx = f.role;
     let current_provider = f.provider.clone();
     let perms = f.permissions.clone();
-    let conflict = read_only_conflict(&f.to_input());
 
     let title = locale
         .text(if edit.is_some() {
@@ -536,29 +543,118 @@ pub(super) fn render_form(
                     |p: &mut AgentPermissions, v| p.git.read = v
                 )))
                 .child(div().flex_1().child(perm_switch!(
-                    "perm-git-commit",
-                    "agents.git_commit",
-                    perms.git.commit,
-                    |p: &mut AgentPermissions, v| p.git.commit = v
-                ))),
-        )
-        .child(
-            h_flex()
-                .w_full()
-                .gap(px(16.0))
-                .child(div().flex_1().child(perm_switch!(
-                    "perm-git-push",
-                    "agents.git_push",
-                    perms.git.push,
-                    |p: &mut AgentPermissions, v| p.git.push = v
-                )))
-                .child(div().flex_1().child(perm_switch!(
                     "perm-can-ask",
                     "agents.can_ask",
                     perms.can_ask,
                     |p: &mut AgentPermissions, v| p.can_ask = v
                 ))),
         );
+
+    // Commit, push and pull request: Manual (the operator does it) or Autonomous (the agent).
+    macro_rules! git_mode {
+        ($id:expr, $key:expr, $val:expr, $set:expr) => {{
+            let h = cx.entity().clone();
+            let r = root.clone();
+            let mode = |on: bool| {
+                if on {
+                    "agents.git_autonomous"
+                } else {
+                    "agents.git_manual"
+                }
+            };
+            let select = Button::new($id)
+                .secondary()
+                .small()
+                .label(locale.text(mode($val)).to_owned())
+                .dropdown_caret(true)
+                .dropdown_menu(move |mut menu, _, _| {
+                    for on in [false, true] {
+                        let (h, r) = (h.clone(), r.clone());
+                        menu = menu.item(
+                            PopupMenuItem::new(locale.text(mode(on)).to_owned())
+                                .checked($val == on)
+                                .on_click(move |_, _, cx| {
+                                    h.update(cx, |app, cx| {
+                                        if let Some(i) = app.entry_index(&r) {
+                                            let p = &mut app.projects[i].screens.agents.form;
+                                            ($set)(&mut p.permissions, on);
+                                            cx.notify();
+                                        }
+                                    });
+                                }),
+                        );
+                    }
+                    menu
+                });
+            widgets::field(locale.text($key).to_owned(), None, select, cx)
+        }};
+    }
+    let git_modes = h_flex()
+        .w_full()
+        .gap(px(12.0))
+        .child(git_mode!(
+            "agent-git-commit",
+            "agents.git_commit",
+            perms.git.commit,
+            |p: &mut AgentPermissions, v| p.git.commit = v
+        ))
+        .child(git_mode!(
+            "agent-git-push",
+            "agents.git_push",
+            perms.git.push,
+            |p: &mut AgentPermissions, v| p.git.push = v
+        ))
+        .child(git_mode!(
+            "agent-git-pr",
+            "agents.git_pull_request",
+            perms.git.pull_request,
+            |p: &mut AgentPermissions, v| p.git.pull_request = v
+        ));
+
+    // A checkbox with what it means underneath.
+    macro_rules! perm_check {
+        ($id:expr, $key:expr, $hint:expr, $val:expr, $set:expr) => {{
+            let r = root.clone();
+            v_flex()
+                .w_full()
+                .gap(px(4.0))
+                .child(widgets::checkbox(
+                    $id,
+                    locale.text($key).to_owned(),
+                    $val,
+                    cx.listener(move |app, next: &bool, _, cx| {
+                        if let Some(i) = app.entry_index(&r) {
+                            ($set)(&mut app.projects[i].screens.agents.form.permissions, *next);
+                            cx.notify();
+                        }
+                    }),
+                ))
+                .child(
+                    div()
+                        .max_w(px(theme::TEXT_WIDTH))
+                        .text_xs()
+                        .text_color(s.muted)
+                        .child(locale.text($hint).to_owned()),
+                )
+        }};
+    }
+    let client_checks = v_flex()
+        .w_full()
+        .gap(px(8.0))
+        .child(perm_check!(
+            "perm-guarded-shell",
+            "agents.guarded_shell",
+            "agents.guarded_shell_hint",
+            perms.guarded_shell,
+            |p: &mut AgentPermissions, v| p.guarded_shell = v
+        ))
+        .child(perm_check!(
+            "perm-user-config",
+            "agents.load_user_config",
+            "agents.load_user_config_hint",
+            perms.load_user_config,
+            |p: &mut AgentPermissions, v| p.load_user_config = v
+        ));
 
     let app_h3 = cx.entity().clone();
     let r_tools = root.clone();
@@ -656,11 +752,19 @@ pub(super) fn render_form(
             .w_full()
             .gap(px(12.0))
             .child(switches)
+            .child(git_modes)
+            .child(client_checks)
             .child(tools_picker)
             .child(widgets::field(
                 locale.text("agents.paths_hint").to_owned(),
                 None,
                 Textarea::new(&inputs.paths).h(px(72.0)),
+                cx,
+            ))
+            .child(widgets::field(
+                locale.text("agents.writable_roots").to_owned(),
+                Some(locale.text("agents.writable_roots_hint").to_owned().into()),
+                Textarea::new(&inputs.writable_roots).h(px(56.0)),
                 cx,
             ))
             .child(
@@ -679,14 +783,7 @@ pub(super) fn render_form(
                         sec_select,
                         cx,
                     )),
-            )
-            .when(conflict, |col| {
-                col.child(theme::notice(
-                    Tone::Warning,
-                    locale.text("agents.read_only_warning").to_owned(),
-                    cx,
-                ))
-            }),
+            ),
         cx,
     );
 
@@ -729,7 +826,13 @@ pub(super) fn render_form(
                         NumberInput::new(&inputs.max_instances).small(),
                         cx,
                     )),
-            ),
+            )
+            .child(widgets::field(
+                locale.text("agents.max_questions").to_owned(),
+                None,
+                NumberInput::new(&inputs.max_questions).small(),
+                cx,
+            )),
         cx,
     );
 

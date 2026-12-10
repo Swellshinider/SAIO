@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use super::Failure;
-use super::agent::{self, CODEX_OFF, Client, Controls};
+use super::agent::{self, Client, Controls};
 use super::session::{
     ApprovalReply, InteractiveSession, SessionEvent, SessionOpen, SessionTurn, default_redactor,
     sanitize_multiline,
@@ -62,7 +62,7 @@ pub(super) fn open(
     let controls = agent::controls(Client::Codex, &config.profile, &policy)
         .map_err(|_| "permission_not_enforceable")?;
     let mut args = vec![OsString::from("app-server")];
-    for feature in CODEX_OFF {
+    for feature in agent::codex_off(&config.policy) {
         args.extend([OsString::from("--disable"), feature.into()]);
     }
     if launch.shim
@@ -173,7 +173,7 @@ impl CodexSession {
                 // A web search asks no one, so it is only on when nothing needs asking.
                 "web_search": if controls.web && config.permission_mode == PermissionMode::Auto { "live" } else { "disabled" },
                 "sandbox_workspace_write": {
-                    "writable_roots": [],
+                    "writable_roots": config.profile.permissions.writable_roots,
                     "network_access": controls.web,
                     "exclude_slash_tmp": true,
                     "exclude_tmpdir_env_var": true,
@@ -659,17 +659,21 @@ impl State {
         else {
             return vec![Out::Send(decision(&id, false))];
         };
-        // Input to a running terminal (`writeStdin`) is code no rule can judge, and a root grant
-        // would widen the sandbox for the rest of the session: both are refused unasked.
+        // Input to a running terminal (`writeStdin`) is text no rule can judge, so it is one opaque
+        // tool call the operator (or the policy's escalation default) settles.
         let command_kind = params["kind"].as_str().unwrap_or("command");
-        if (method == "item/commandExecution/requestApproval" && command_kind != "command")
-            || params["grantRoot"]
-                .as_str()
-                .is_some_and(|root| !root.is_empty())
+        let (action, summary) = if method == "item/commandExecution/requestApproval"
+            && command_kind != "command"
         {
-            return vec![Out::Send(decision(&id, false))];
-        }
-        let (action, summary) = if method == "item/commandExecution/requestApproval" {
+            let input = params["command"].as_str().unwrap_or_default().to_owned();
+            (
+                ThreadApprovalAction::ToolCall {
+                    tool: "codex:write_stdin".into(),
+                    summary: input.clone(),
+                },
+                input,
+            )
+        } else if method == "item/commandExecution/requestApproval" {
             match params["networkApprovalContext"]["host"]
                 .as_str()
                 .filter(|host| !host.is_empty())
@@ -696,7 +700,8 @@ impl State {
                 .and_then(|item| turn.changes.get(item))
                 .map(Vec::as_slice)
                 .unwrap_or_default();
-            let action = self.file_action(changes, params["grantRoot"].as_str());
+            let grant_root = params["grantRoot"].as_str().filter(|root| !root.is_empty());
+            let action = self.file_action(changes, grant_root);
             (action, self.paths(changes))
         };
         let description = params["reason"]
@@ -730,14 +735,15 @@ impl State {
                 _ => {}
             }
         }
-        // ponytail: one action per request, so a multi-file patch, a move or a root grant
-        // always prompts the operator, even in Auto; split it per path if that gets noisy.
+        // ponytail: one action per request, so a multi-file patch, a move or a root grant is
+        // one tool call that asks, or in Auto follows the policy's escalation default; split it
+        // per path if that gets noisy.
         let mut summary = self.paths(changes);
         if let Some(root) = grant_root {
             summary = format!("{summary} (writes under {root})");
         }
         ThreadApprovalAction::ToolCall {
-            // Not a name an operator's custom tool can have, so Auto never lets it through.
+            // Not a name an operator's custom tool can have, so no assigned tool lets it through.
             tool: "codex:apply_patch".into(),
             summary,
         }
@@ -1220,21 +1226,37 @@ mod tests {
             json!({"itemId": "g", "grantRoot": r"C:\"}),
         );
         grant["id"] = json!(21);
-        let out = feed(&mut state, grant);
-        assert!(
-            matches!(out.as_slice(), [Out::Send(reply)] if reply["result"]["decision"] == "decline"),
-            "a root grant is refused unasked: {out:?}"
+        assert_eq!(
+            approval(&mut state, grant).1,
+            ThreadApprovalAction::ToolCall {
+                tool: "codex:apply_patch".into(),
+                summary: r"a.txt (writes under C:\)".into(),
+            },
+            "a root grant asks with the root it writes under"
         );
-        // So is input to a terminal that is already running.
+        // Input to a terminal that is already running asks as one opaque tool call.
         let mut stdin = note(
             "item/commandExecution/requestApproval",
             json!({"itemId": "x", "kind": "writeStdin", "command": "print(1)"}),
         );
         stdin["id"] = json!(22);
-        let out = feed(&mut state, stdin);
-        assert!(
-            matches!(out.as_slice(), [Out::Send(reply)] if reply["result"]["decision"] == "decline"),
-            "{out:?}"
+        let (request_id, action, description) = approval(&mut state, stdin);
+        assert_eq!(
+            action,
+            ThreadApprovalAction::ToolCall {
+                tool: "codex:write_stdin".into(),
+                summary: "print(1)".into(),
+            }
+        );
+        assert_eq!(description, "print(1)");
+        assert_eq!(
+            state.respond(&ApprovalReply {
+                request_id,
+                turn: 3,
+                approved: true,
+                reason: None,
+            }),
+            Some(json!({"id": 22, "result": {"decision": "accept"}}))
         );
     }
 

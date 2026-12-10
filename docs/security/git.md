@@ -4,7 +4,10 @@ The project folder and its Git configuration are untrusted: a copied repository 
 hooks, a file system monitor, filters, merge drivers, remote programs and settings that
 run programs. The runner starts these processes only through `src/run/git.rs`, from worker
 threads and never inside a database transaction (starting a run, `prepare`, asks Git on its
-caller's thread, for up to a minute per question, so a screen must call it off its UI thread):
+caller's thread, for up to a minute per question, so a screen must call it off its UI thread).
+`--no-verify` is passed and `core.hooksPath` set (see below) unless the policy's "Run
+repository Git hooks" is on, and `--no-gpg-sign` and `--no-signed` are passed unless its "Sign
+commits" is on; `--no-verify-signatures` is always passed:
 
 | Process | When | Arguments | Constraints |
 | --- | --- | --- | --- |
@@ -16,38 +19,44 @@ caller's thread, for up to a minute per question, so a screen must call it off i
 | `git config --show-scope --includes --list --name-only` | Before a command that could reach what the repository defines | Fixed | Reads the repository's configuration (its file, what it includes, the worktree's), runs nothing. |
 | `git worktree add`, `list`, `prune` | Making and removing a worktree | Branch and folder names that passed the name check, then `--` | Only under `.saio/worktrees/<run>/` or `.saio/worktrees/<thread>/`. One at a time. |
 | `git add -A`, `diff-index`, `commit --no-verify --no-gpg-sign -m <text>` | After a writer finishes | The text is one argument | Only inside a worktree SAIO made and has checked. The author is the profile and `<id>@saio.invalid`. |
-| `git add -A`, `diff-index`, `commit --no-verify --no-gpg-sign --file -` | Operator Commit in a Worktree thread | Editable multi-line message on standard input | Only in the registered worktree after identity checks. No shell, editor, hooks or signing. No commit when nothing changed. |
-| `git reset --hard`, `git clean -ffdxq` | After a read-only role finishes, or confirmed thread Discard | Fixed | Only inside a worktree SAIO made and has checked. Never the project checkout. |
+| `git add -A`, `diff-index`, `commit --no-verify --no-gpg-sign --file -` | Operator Commit in a thread | Editable multi-line message on standard input | In a Worktree thread only in the registered worktree after identity checks; in a Local thread the project checkout. No shell or editor. No commit when nothing changed. |
+| `git reset --hard`, `git clean -ffdxq` | After an agent whose profile may not write or delete finishes, or confirmed Discard in a Worktree thread | Fixed | Only inside a worktree SAIO made and has checked. |
+| `git reset --hard`, `git clean -fdq --exclude=/.saio/` | Confirmed Discard in a Local thread | Fixed | The project checkout. Ignored files, nested repositories and `.saio/` stay. |
 | `git merge --no-ff --no-verify --no-verify-signatures --no-gpg-sign` | Integration, and the tree of a test pipeline | A full `refs/heads/...` name | Only inside a worktree SAIO made and has checked. A conflict is aborted. |
 | `git merge --no-ff --no-verify --no-verify-signatures --no-gpg-sign`, `git merge --abort` | Operator Merge of a thread into its recorded base branch | Checked thread branch; fixed abort arguments | Project checkout only when on `base_branch`, clean and not mid-merge or rebase. A conflict aborts and leaves the checkout exactly as it was. |
 | `git branch -d -- <branch>` | A thread's worktree was made and its start failed | A branch name that passed the name check, then `--` | Never `-D`: a branch with unmerged work stays. Run after the tree is removed. |
-| `git remote get-url [--push] -- origin` | Source control or a thread Git job | Fixed | Reads the repository's configuration. |
+| `git remote get-url [--push] -- <remote>` | Source control or a thread Git job | The policy's remote (default `origin`), one safe name component (`remote_invalid` otherwise) | Reads the repository's configuration. |
 | `git ls-remote --exit-code --heads --upload-pack=git-upload-pack -- <url> refs/heads/<branch>` | Source control, reconciliation or a thread Git job | The run or thread branch | Read only. Network. |
-| `git push --no-verify --no-signed --receive-pack=git-receive-pack -- <url> <ref>:<ref>` | After that action's push approval, or at once when the step skips approvals | The run or thread branch | Never forced. Network. |
+| `git push --no-verify --no-signed [--force-with-lease=refs/heads/<branch>:<sha>] --receive-pack=git-receive-pack -- <url> <ref>:<ref>` | After that action's push approval, at once when the step skips approvals, or at the operator's Push in a thread | The run or thread branch | Unforced, unless the source control step sets Force push: then with a lease on the commit at the effective push URL. An absent branch uses an empty expected commit and must remain absent. A thread push is never forced. Network. |
 | `git config --system\|--global --includes --get-regexp` and `--get-all` | Before a network call | `credential.*helper` and `core.sshCommand` | Reads the operator's own files, never the repository's. |
 | `gh pr list --head <branch> --state open --json number` | Source control, reconciliation or a thread PR job | The run or thread branch | Read only. Network. |
-| `gh pr create --head <branch> --title=<title> --body-file -` | After that action's pull request approval, or at once when the step skips approvals | The title is one `--title=` argument and the body goes on standard input | Network. Separate approval from push. |
+| `gh pr create --head <branch> [--base=<base>] --title=<title> --body-file -` | After that action's pull request approval, at once when the step skips approvals, or at the operator's Open pull request in a thread | The title is one `--title=` argument and the body goes on standard input. The base is the run's or thread's recorded base branch, left out when there is none (the repository's default branch) | Network. Separate approval from push. `GH_REPO` selects the repository from the policy remote's effective push URL. |
 | `gh pr list --head <branch> --state merged --json headRefOid` | A source control step set to merge | The run branch | Read only. Network. Only a pull request merged at the local commit counts. |
 | `gh pr view <branch> --json number,url` | Before a source-control merge | The run branch | Read only. Looks up the PR number and its GitHub host. Network. |
-| `gh api --hostname <host> --method PUT repos/{owner}/{repo}/pulls/<number>/merge --raw-field merge_method=merge --raw-field sha=<sha>` | After that action's merge approval, or at once when the step skips approvals | The PR number and host looked up for the run branch and its local commit | The synchronous endpoint merges into the PR's base only at the expected commit. It respects branch protection and refuses a required merge queue without scheduling a merge. Network. |
+| `gh api --hostname <host> --method PUT repos/{owner}/{repo}/pulls/<number>/merge --raw-field merge_method=<method> --raw-field sha=<sha>` | After that action's merge approval, or at once when the step skips approvals | The PR number and host looked up for the run branch and its local commit, and the step's merge method (`merge`, `squash` or `rebase`) | The synchronous endpoint merges into the PR's base only at the expected commit. It respects branch protection and refuses a required merge queue without scheduling a merge. Network. |
 
-Thread Git actions require an idle, unarchived Worktree thread. Local threads expose only
-read-only Changes against `HEAD`. Commit and discard operate only on a registered thread
-worktree after the tree and identity checks. Discard requires confirmation. Merge is the
-explicit exception that writes to the project checkout: it requires the recorded `base_branch`
+Thread Git actions require an idle, unarchived thread. In a Worktree thread commit and discard
+operate only on the registered worktree after the tree and identity checks. A Local thread has
+no branch of its own: its commit and discard act on the project checkout, and Merge, Push and
+Open pull request are refused (`git_action_local_unsupported`). Discard requires confirmation.
+Local commit and discard are refused with `local_turn_active` while another Local conversation
+has an active turn in the project checkout.
+Merge writes to the project checkout: it requires the recorded `base_branch`
 to be known and validated with `is_safe_branch`, the checkout to be on that branch and clean,
 and no merge or rebase in progress. Otherwise it refuses with `base_branch_unknown`,
 `merge_base_dirty` or `merge_base_moved`; a conflict is aborted with the checkout unchanged.
 
-An operator requests Push and Open pull request separately. Each creates a persisted `GitJob`
-for one action, bound to its thread, branch and the head SHA at request time. Only approval of
-that pending request permits its job; a denied, withdrawn, stale or replayed request grants
-nothing, and a changed head requires a new request (`git_approval_stale`). An approval is
-consumed once, never reused for the other action. The approved job checks whether the remote
-already has that head or the PR already exists before acting, so retries do not duplicate the
-effect. Push is never forced. Push and `gh` run on their own workers, off the supervisor and
-UI threads. These are operator jobs, separate from the agent-turn effect gate, which lets an
-agent push only when its profile may (`git_push_denied` otherwise).
+An operator clicks Push and Open pull request separately, and the job runs at once, with no
+confirmation card. Each click creates a persisted `GitJob` for one action, bound to its
+thread, branch and the head SHA at click time, and withdraws a job still pending from an
+earlier click. A head that moves before the remote call withdraws the job
+(`git_approval_stale`), and a new click is needed. The job checks whether the remote already
+has that head or the PR already exists before acting, so retries do not duplicate the effect.
+Push is never forced. Push and `gh` run on their own workers, off the supervisor and UI
+threads, with the Git settings (hooks, signing, remote) of the project's current policy. These
+are operator jobs, separate from the agent-turn effect gate, which lets an agent commit, push
+or open a pull request only when its profile sets that action to Autonomous
+(`git_commit_denied`, `git_push_denied`, `git_pr_denied` otherwise).
 
 Changes paths and diff text are untrusted. Git output is bounded by `OUTPUT_LIMIT`, then
 sanitized with the agent file-diff helpers (`sanitize_multiline`/`strip_unsafe`) and redacted;
@@ -82,16 +91,24 @@ Every one of them:
   sanitized and redacted text.
 - **Runs with a timeout** and, on Windows, kills the process tree.
 - **Has the code-running settings overridden**, for every command that could reach them:
-  - `core.hooksPath` points at an empty folder SAIO owns (if anything is found in it, or it
-    is a link, Git is not started, and starting a run fails with `git_setup_unsafe`),
-    `core.fsmonitor=false`, `protocol.ext.allow=never`,
+  - Always: `core.fsmonitor=false`, `protocol.ext.allow=never`,
     `GIT_ALLOW_PROTOCOL=file:https:http:ssh` (no `ext::` and no `git://` with its proxy
-    command), `commit.gpgsign`, `tag.gpgsign` and `push.gpgsign` off, `gc.auto=0` and
-    `maintenance.auto=false`. Hooks are also skipped with `--no-verify`.
-  - **Signatures are never checked.** `merge.verifySignatures=false` (and
-    `--no-verify-signatures`), `gpg.program`, `gpg.openpgp.program`, `gpg.x509.program`,
-    `gpg.ssh.program` and `gpg.ssh.defaultKeyCommand` are blank, so a commit that carries a
-    forged `gpgsig` header cannot make Git start the repository's program.
+    command), `merge.verifySignatures=false` (and `--no-verify-signatures`), `gc.auto=0` and
+    `maintenance.auto=false`.
+  - **Hooks**, unless the policy's "Run repository Git hooks" is on: `core.hooksPath` points
+    at an empty folder SAIO owns (if anything is found in it, or it is a link, Git is not
+    started, and starting a run fails with `git_setup_unsafe`), and commit, merge and push
+    pass `--no-verify`. With it on, the repository's hooks run with the operator's rights.
+  - **Signing**, unless the policy's "Sign commits" is on: `commit.gpgsign`, `tag.gpgsign`
+    and `push.gpgsign` are off, `gpg.program`, `gpg.openpgp.program`, `gpg.x509.program`,
+    `gpg.ssh.program` and `gpg.ssh.defaultKeyCommand` are blank, and commit, merge and push
+    pass `--no-gpg-sign` or `--no-signed`, so a commit that carries a forged `gpgsig` header
+    cannot make Git start the repository's program. With it on, the repository's signing
+    configuration, and the program it names, applies.
+  - Every job of a run uses an immutable handle with the Git settings of the run's policy
+    snapshot, including commits after an agent finishes. A conversation's Git action captures
+    the project's current policy in its own handle. Handles share locks and worktree ownership;
+    a policy change or another action cannot change a job's settings.
   - **Attributes** are read from the empty tree (`GIT_ATTR_SOURCE`, Git 2.40 and later), so
     a `.gitattributes` in the repository cannot attach a filter or a merge driver to a file.
     `$GIT_DIR/info/attributes` is still read, so the repository's own configuration is
@@ -101,7 +118,10 @@ Every one of them:
     `git merge-file`, the same three-way text merge Git does itself. A blank driver would
     not do: Git cannot start it and reports a conflict on every merge. If the repository
     defines more settings than the output limit, Git is not run for that command.
-  - **Remotes** are used by URL, as `git remote get-url` gives it (the push URL for a push),
+  - **Remotes.** SAIO pushes to and asks the policy's remote (`ToolPolicy::remote`, default
+    `origin`), whose name must be one safe name component, capitals allowed, or the start of
+    a run and the network calls are refused with `remote_invalid`. It is used by URL, as
+    `git remote get-url --push` gives it, for lookups, leases and pushes,
     and `--upload-pack` and `--receive-pack` name Git's own programs. The repository's
     `remote.<name>.uploadpack`, `receivepack` and `vcs` would run a program on a lookup or a
     push, and cannot be overridden by a later setting, so the remote is not used by name. A
@@ -115,6 +135,10 @@ Every one of them:
     repository's own configuration names is not used, so a push to such a remote fails
     with `push_failed`.
   - `gh` gets the same settings through `GIT_CONFIG_COUNT` for the `git` it starts.
+    All PR queries, creation and merges set `GH_REPO` and `GH_HOST` from the policy remote's
+    effective push URL. HTTPS, HTTP and SSH repository URLs are accepted, with transport
+    credentials excluded from these selectors. A missing remote or a URL that cannot identify
+    a GitHub repository fails before `gh` starts.
 - **Gets only checked names.** Run, node and task ids, and generated branch components, are
   lowercase letters, digits, `.`, `_` and `-`, not starting with `-` or `.`, with no `..`, no `.lock` ending
   and at most 64 characters (a node's worktree name `<node>-<n>` as well), are passed after
@@ -132,9 +156,9 @@ Every one of them:
 
 What remains exposed, and is not neutralized:
 
-- **Reconciliation contacts the repository's `origin` before the push is approved**: a
+- **Reconciliation contacts the policy's remote before the push is approved**: a
   read-only `ls-remote` and `gh pr list`. The URL is the repository's own choice
-  (`remote.origin.url`, `pushurl`, and any `url.<base>.insteadOf` or `pushInsteadOf`),
+  (`remote.<name>.url`, `pushurl`, and any `url.<base>.insteadOf` or `pushInsteadOf`),
   restricted to the `file`, `https`, `http` and `ssh` protocols and never a transport
   helper. A hostile repository can therefore make SAIO send those two lookups to a host it
   names, and, with `http.proxy`, through a proxy it names, or turn off `http.sslVerify`. They

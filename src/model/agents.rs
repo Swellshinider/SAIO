@@ -18,9 +18,6 @@ pub const STANDARD_ROLES: [&str; 10] = [
     "review_synthesizer",
 ];
 
-/// Roles that stay read-only unless a flow node confirms an override.
-pub const READ_ONLY_ROLES: [&str; 3] = ["planner", "explorer", "reviewer"];
-
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum NetworkMode {
@@ -79,8 +76,13 @@ pub struct FilesystemPermissions {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct GitPermissions {
     pub read: bool,
+    /// The agent may commit on its own ("autonomous"); off, only the operator commits ("manual").
     pub commit: bool,
+    /// The agent may push on its own; off, only the operator pushes.
     pub push: bool,
+    /// The agent may open a pull request on its own; off, only the operator opens one.
+    #[serde(default)]
+    pub pull_request: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -97,6 +99,17 @@ pub struct AgentPermissions {
     /// client session, once it is answered. Off unless the profile says so.
     #[serde(default)]
     pub can_ask: bool,
+    /// The shell runs even where the client cannot hold it to the file and network rules:
+    /// destructive commands SAIO recognizes ask the operator in a conversation and are denied
+    /// in a workflow, and the agent is told to ask before anything destructive.
+    #[serde(default)]
+    pub guarded_shell: bool,
+    /// The client loads the operator's own settings, MCP servers, hooks, rules and commands.
+    #[serde(default)]
+    pub load_user_config: bool,
+    /// Extra folders a Codex sandbox may write, beside the worktree.
+    #[serde(default)]
+    pub writable_roots: Vec<String>,
 }
 
 impl AgentPermissions {
@@ -114,11 +127,15 @@ impl AgentPermissions {
                 read: true,
                 commit: false,
                 push: false,
+                pull_request: false,
             },
             network: NetworkMode::Disabled,
             secrets: SecretsMode::None,
             tools: Vec::new(),
             can_ask: false,
+            guarded_shell: false,
+            load_user_config: false,
+            writable_roots: Vec::new(),
         }
     }
 
@@ -134,6 +151,13 @@ pub struct AgentLimits {
     pub max_tool_calls: u32,
     /// Most parallel instances a flow may run for this profile.
     pub max_instances: u32,
+    /// Questions a step of this agent may ask the operator before it must report.
+    #[serde(default = "default_max_questions")]
+    pub max_questions: u32,
+}
+
+fn default_max_questions() -> u32 {
+    3
 }
 
 impl Default for AgentLimits {
@@ -143,6 +167,7 @@ impl Default for AgentLimits {
             max_runtime_seconds: 1800,
             max_tool_calls: 200,
             max_instances: 1,
+            max_questions: default_max_questions(),
         }
     }
 }

@@ -234,6 +234,7 @@
   "runs.code.git_timeout": "O Git demorou demais para responder.",
   "runs.code.git_setup_unsafe": "Não foi possível configurar o Git com segurança.",
   "runs.code.remote_failed": "Não foi possível acessar ou ler o remoto.",
+  "runs.code.remote_invalid": "O remoto definido na política do projeto não é um nome de remoto válido.",
   "runs.code.push_failed": "O push falhou.",
   "runs.code.pr_failed": "Falha ao abrir o pull request.",
   "runs.code.pr_merge_failed": "Falha ao fazer o merge do pull request.",

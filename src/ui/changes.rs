@@ -26,7 +26,6 @@ pub(crate) enum Act {
     ConfirmDiscard,
     CancelDiscard,
     Request(GitJobAction),
-    Decide { request_id: String, approve: bool },
 }
 
 impl Act {
@@ -165,7 +164,10 @@ fn block_reason(
     snapshot: &Snapshot,
     action: &Act,
 ) -> Option<&'static str> {
-    if thread.location == ExecutionLocation::Local {
+    // A Local thread commits and discards in the project checkout; it has no branch of its own.
+    if thread.location == ExecutionLocation::Local
+        && !matches!(action, Act::Commit | Act::Discard | Act::ConfirmDiscard)
+    {
         return Some("error.git_action_local_unsupported");
     }
     if thread.archived {
@@ -177,14 +179,15 @@ fn block_reason(
     if snapshot.pending.is_some() {
         return Some("threads.git.pending");
     }
-    let deciding = match action {
-        Act::Decide { request_id, .. } => Some(request_id.as_str()),
-        _ => None,
-    };
-    if items.iter().any(|item| matches!(&item.kind,
-        ThreadItemKind::GitJob { request_id, status: GitJobStatus::Pending | GitJobStatus::Approved, .. }
-            if Some(request_id.as_str()) != deciding))
-    {
+    if items.iter().any(|item| {
+        matches!(
+            item.kind,
+            ThreadItemKind::GitJob {
+                status: GitJobStatus::Approved,
+                ..
+            }
+        )
+    }) {
         return Some("threads.git.pending");
     }
     match action {
@@ -192,12 +195,6 @@ fn block_reason(
         Act::Merge if thread.base_branch.is_none() => Some("error.base_branch_unknown"),
         Act::Request(GitJobAction::PullRequest) if !pr_ready(thread, items) => {
             Some("threads.git.push_first")
-        }
-        Act::Decide { request_id, .. }
-            if !items.iter().any(|item| matches!(&item.kind,
-                ThreadItemKind::GitJob { request_id: id, status: GitJobStatus::Pending, .. } if id == request_id)) =>
-        {
-            Some("error.git_approval_stale")
         }
         _ => None,
     }
@@ -284,20 +281,6 @@ pub(crate) fn act(app: &mut SaioApp, index: usize, action: Act, cx: &mut Context
                     thread_id: thread.id.clone(),
                     action: *action,
                 },
-                Act::Decide {
-                    request_id,
-                    approve: true,
-                } => ThreadCommand::ApproveGit {
-                    thread_id: thread.id.clone(),
-                    request_id: request_id.clone(),
-                },
-                Act::Decide {
-                    request_id,
-                    approve: false,
-                } => ThreadCommand::DenyGit {
-                    thread_id: thread.id.clone(),
-                    request_id: request_id.clone(),
-                },
                 _ => unreachable!(),
             };
             snapshot.pending = Some(action);
@@ -374,16 +357,16 @@ fn action_button(
         .into_any_element()
 }
 
+/// A Push or Open PR job the operator started, with its status.
 pub(crate) fn render_job(
     app: &SaioApp,
-    index: usize,
-    thread: &Thread,
+    _index: usize,
+    _thread: &Thread,
     item: &ThreadItem,
-    surface: &str,
+    _surface: &str,
     cx: &mut Context<SaioApp>,
 ) -> AnyElement {
     let ThreadItemKind::GitJob {
-        request_id,
         action,
         branch,
         status,
@@ -407,20 +390,6 @@ pub(crate) fn render_job(
         GitJobStatus::Failed => ("threads.git.status.failed", Tone::Danger),
         GitJobStatus::Withdrawn => ("threads.git.status.withdrawn", Tone::Neutral),
     };
-    let fallback = Snapshot::default();
-    let snapshot = app.projects[index]
-        .screens
-        .threads
-        .changes
-        .snapshots
-        .get(&thread.id)
-        .unwrap_or(&fallback);
-    let items = app.projects[index]
-        .screens
-        .threads
-        .changes_data()
-        .map(|(_, items)| items)
-        .unwrap_or(&[]);
     let mut card = v_flex()
         .w_full()
         .min_w_0()
@@ -454,39 +423,6 @@ pub(crate) fn render_job(
             detail.clone()
         };
         card = card.child(div().text_xs().text_color(s.secondary).child(text));
-    }
-    if *status == GitJobStatus::Pending {
-        let key = match action {
-            GitJobAction::Push => "threads.git.confirm_push",
-            GitJobAction::PullRequest => "threads.git.confirm_pull_request",
-        };
-        card = card.child(
-            div()
-                .text_xs()
-                .text_color(s.secondary)
-                .child(locale.format(key, &[("branch", branch)])),
-        );
-        for approve in [true, false] {
-            let action = Act::Decide {
-                request_id: request_id.clone(),
-                approve,
-            };
-            card = card.child(action_button(
-                app,
-                index,
-                format!("git-{surface}-{}-{approve}", item.id),
-                locale
-                    .text(if approve {
-                        "threads.git.approve"
-                    } else {
-                        "threads.git.deny"
-                    })
-                    .to_owned(),
-                block_reason(thread, items, snapshot, &action),
-                action,
-                cx,
-            ));
-        }
     }
     card.into_any_element()
 }
@@ -543,9 +479,7 @@ pub(crate) fn render(
     window: &mut Window,
     cx: &mut Context<SaioApp>,
 ) -> AnyElement {
-    if thread.location == ExecutionLocation::Worktree {
-        ensure_input(app, index, &thread.id, window, cx);
-    }
+    ensure_input(app, index, &thread.id, window, cx);
     let s = theme::surfaces(cx);
     let locale = app.locale;
     let state = &app.projects[index].screens.threads.changes;
@@ -675,15 +609,14 @@ pub(crate) fn render(
                 .child(locale.text("threads.changes.loading").to_owned()),
         );
     }
-    if thread.location == ExecutionLocation::Local {
-        return body
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(s.muted)
-                    .child(locale.text("threads.changes.local_note").to_owned()),
-            )
-            .into_any_element();
+    let local = thread.location == ExecutionLocation::Local;
+    if local {
+        body = body.child(
+            div()
+                .text_xs()
+                .text_color(s.muted)
+                .child(locale.text("threads.changes.local_note").to_owned()),
+        );
     }
     if let Some((input, _)) = &state.input {
         body = body.child(super::widgets::field(
@@ -723,6 +656,10 @@ pub(crate) fn render(
             Act::Discard,
         ),
     ] {
+        // A Local thread has no branch to merge, push or open a pull request for.
+        if local && !matches!(action, Act::Commit | Act::Discard) {
+            continue;
+        }
         body = body.child(action_button(
             app,
             index,
@@ -850,7 +787,9 @@ mod tests {
             thread.location = ExecutionLocation::Local;
             assert_eq!(
                 block_reason(&thread, &[], &snapshot, &action),
-                Some("error.git_action_local_unsupported")
+                (!matches!(action, Act::Commit | Act::Discard))
+                    .then_some("error.git_action_local_unsupported"),
+                "{action:?} on a Local thread"
             );
             thread.location = ExecutionLocation::Worktree;
             thread.archived = true;
@@ -880,19 +819,13 @@ mod tests {
         assert_eq!(block_reason(&thread, &pushed, &snapshot, &pr), None);
         thread.worktree_branch = Some("different-branch".into());
         assert!(block_reason(&thread, &pushed, &snapshot, &pr).is_some());
+        // A running job blocks the next action; one left pending never ran, and the next click
+        // replaces it.
         for status in [GitJobStatus::Pending, GitJobStatus::Approved] {
             let items = vec![job(&thread, GitJobAction::Push, status)];
             assert_eq!(
-                block_reason(&thread, &items, &snapshot, &Act::Merge),
-                Some("threads.git.pending")
-            );
-            let decide = Act::Decide {
-                request_id: "request-1".into(),
-                approve: true,
-            };
-            assert_eq!(
-                block_reason(&thread, &items, &snapshot, &decide).is_none(),
-                status == GitJobStatus::Pending
+                block_reason(&thread, &items, &snapshot, &Act::Discard),
+                (status == GitJobStatus::Approved).then_some("threads.git.pending")
             );
         }
     }
@@ -1121,81 +1054,69 @@ mod tests {
                         action: GitJobAction::PullRequest
                     })
                 );
-                for approve in [true, false] {
-                    app.projects[0].screens.threads.changes.changed(&thread.id);
-                    app.projects[0].screens.threads.set_thread_for_test(
-                        thread.clone(),
-                        vec![job(&thread, GitJobAction::Push, GitJobStatus::Pending)],
-                    );
-                    act(
-                        app,
-                        0,
-                        Act::Decide {
-                            request_id: "request-1".into(),
-                            approve,
-                        },
-                        cx,
-                    );
-                    let command = if approve {
-                        ThreadCommand::ApproveGit {
-                            thread_id: thread.id.clone(),
-                            request_id: "request-1".into(),
-                        }
-                    } else {
-                        ThreadCommand::DenyGit {
-                            thread_id: thread.id.clone(),
-                            request_id: "request-1".into(),
-                        }
-                    };
-                    assert_eq!(
-                        app.projects[0].screens.threads.changes.sent.last(),
-                        Some(&command)
-                    );
-                }
+                // A Local thread commits and discards in the project checkout, and nothing else.
+                let mut local = thread.clone();
+                local.location = ExecutionLocation::Local;
+                app.projects[0]
+                    .screens
+                    .threads
+                    .set_thread_for_test(local.clone(), vec![]);
+                app.projects[0].screens.threads.changes = State::default();
+                app.projects[0]
+                    .screens
+                    .threads
+                    .changes
+                    .snapshots
+                    .entry(local.id.clone())
+                    .or_default()
+                    .message = "Local work".into();
+                act(app, 0, Act::Commit, cx);
+                assert_eq!(
+                    app.projects[0].screens.threads.changes.sent.last(),
+                    Some(&ThreadCommand::Commit {
+                        thread_id: local.id.clone(),
+                        message: "Local work".into()
+                    })
+                );
+                app.projects[0]
+                    .screens
+                    .threads
+                    .changes
+                    .on_changes(&local.id, Changes::default());
+                let before = app.projects[0].screens.threads.changes.sent.len();
+                act(app, 0, Act::Merge, cx);
+                act(app, 0, Act::Request(GitJobAction::Push), cx);
+                assert_eq!(app.projects[0].screens.threads.changes.sent.len(), before);
+                act(app, 0, Act::Discard, cx);
+                act(app, 0, Act::ConfirmDiscard, cx);
+                assert_eq!(
+                    app.projects[0].screens.threads.changes.sent.last(),
+                    Some(&ThreadCommand::Discard {
+                        thread_id: local.id.clone()
+                    })
+                );
             })
         });
 
-        for approve in [true, false] {
-            visual_cx.update(|window, cx| {
-                app.update(cx, |app, cx| {
-                    app.projects[0].screens.threads.set_thread_for_test(
-                        thread.clone(),
-                        vec![job(&thread, GitJobAction::Push, GitJobStatus::Pending)],
-                    );
-                    app.projects[0].screens.threads.changes = State::default();
-                    window.focus(&app.focus_handle(), cx);
-                    cx.notify();
-                })
-            });
-            visual_cx.run_until_parked();
-            visual_cx.update(|window, cx| window.draw(cx).clear(cx));
-            let id = if approve {
-                "git-stream-Push-Pending-true"
-            } else {
-                "git-stream-Push-Pending-false"
-            };
-            let bounds = visual_cx
-                .debug_bounds(id)
-                .expect("pending GitJob decision button");
-            visual_cx.simulate_mouse_down(bounds.center(), MouseButton::Left, Modifiers::default());
-            visual_cx.simulate_mouse_up(bounds.center(), MouseButton::Left, Modifiers::default());
-            app.read_with(visual_cx, |app, _| {
-                let expected = if approve {
-                    ThreadCommand::ApproveGit {
-                        thread_id: thread.id.clone(),
-                        request_id: "request-1".into(),
-                    }
-                } else {
-                    ThreadCommand::DenyGit {
-                        thread_id: thread.id.clone(),
-                        request_id: "request-1".into(),
-                    }
-                };
-                assert_eq!(
-                    app.projects[0].screens.threads.changes.sent.last(),
-                    Some(&expected)
+        // A job card shows its status and asks nothing: the operator's click already ran it.
+        visual_cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                app.projects[0].screens.threads.set_thread_for_test(
+                    thread.clone(),
+                    vec![job(&thread, GitJobAction::Push, GitJobStatus::Pending)],
                 );
-            });
+                app.projects[0].screens.threads.changes = State::default();
+                window.focus(&app.focus_handle(), cx);
+                cx.notify();
+            })
+        });
+        visual_cx.run_until_parked();
+        visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+        for id in [
+            "git-stream-Push-Pending-true",
+            "git-stream-Push-Pending-false",
+        ] {
+            assert!(visual_cx.debug_bounds(id).is_none(), "{id}");
         }
     }
 }

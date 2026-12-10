@@ -184,6 +184,9 @@ pub fn prompt(
         }
     }
     out.push_str("\nFollow SAIO runtime rules first, then the profile's custom instructions, then custom instructions from the library, then skills.\n");
+    if profile.permissions.guarded_shell {
+        out.push_str("\nYour shell is only partly held to the rules. Do not run anything destructive (deleting files or folders, `git clean`, `git reset --hard`, `git checkout --`, formatting a disk, force pushes). If the task needs such an action, do not run it: describe it in your report so the operator can do it.\n");
+    }
     if let Some(block) = crate::instructions::format_instructions_block(
         &dynamic.instructions,
         &crate::run::session::default_redactor(),

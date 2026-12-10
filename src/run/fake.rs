@@ -380,7 +380,7 @@ impl InteractiveSession for FakeInteractiveSession {
 
 #[derive(Default)]
 pub struct Scripted {
-    pub git: ScriptedGit,
+    pub git: Arc<ScriptedGit>,
     /// Nodes whose agent fails with this code.
     pub failing: Mutex<HashMap<String, Failure>>,
     /// Per-node queued agent outcomes (used by UI tests that need questions or custom reports).
@@ -644,11 +644,12 @@ impl Vcs for ScriptedGit {
         *self.remote_result.lock().unwrap()
     }
 
-    fn push(&self, branch: &str) -> Result<(), Failure> {
+    fn push(&self, branch: &str, force: bool) -> Result<(), Failure> {
+        let forced = if force { ":force" } else { "" };
         self.git_calls
             .lock()
             .unwrap()
-            .push(format!("push:{branch}"));
+            .push(format!("push:{branch}{forced}"));
         *self.push_result.lock().unwrap()
     }
 
@@ -660,11 +661,18 @@ impl Vcs for ScriptedGit {
         *self.pr_exists_result.lock().unwrap()
     }
 
-    fn open_pull_request(&self, branch: &str, title: &str, body: &str) -> Result<(), Failure> {
+    fn open_pull_request(
+        &self,
+        branch: &str,
+        base: &str,
+        title: &str,
+        body: &str,
+    ) -> Result<(), Failure> {
         self.git_calls
             .lock()
             .unwrap()
             .push(format!("open_pull_request:{branch}"));
+        self.note(format!("pull_request_base:{base}"));
         self.pull_requests
             .lock()
             .unwrap()
@@ -677,7 +685,7 @@ impl Vcs for ScriptedGit {
         Ok(false)
     }
 
-    fn merge_pull_request(&self, _: &str) -> Result<(), Failure> {
+    fn merge_pull_request(&self, _: &str, _: MergeMethod) -> Result<(), Failure> {
         Err("pr_merge_failed")
     }
 
@@ -699,7 +707,11 @@ impl Vcs for ScriptedGit {
 
 impl Backend for Scripted {
     fn vcs(&self) -> &dyn Vcs {
-        &self.git
+        self.git.as_ref()
+    }
+
+    fn vcs_with_policy(&self, _: &ToolPolicy) -> Arc<dyn Vcs> {
+        self.git.clone()
     }
 
     fn run_agent(&self, job: &AgentJob) -> Result<AgentResult, AgentFailure> {
@@ -1119,7 +1131,7 @@ mod runner_tests {
         let seed = seeded("resume-admitting", one_agent);
         let fake = Scripted::shared();
         let store = &seed.ws.store;
-        let run = crate::run::prepare(store, &fake.git, &seed.task, &seed.flow).unwrap();
+        let run = crate::run::prepare(store, fake.git.as_ref(), &seed.task, &seed.flow).unwrap();
         store.interrupt_runs().unwrap();
         let runner =
             Runner::spawn(&project::db_path(&seed.dir.0), &seed.app_db, fake.clone()).unwrap();
@@ -1142,7 +1154,7 @@ mod runner_tests {
         let seed = seeded("begin-closing", one_agent);
         let fake = Scripted::shared();
         let store = &seed.ws.store;
-        let run = crate::run::prepare(store, &fake.git, &seed.task, &seed.flow).unwrap();
+        let run = crate::run::prepare(store, fake.git.as_ref(), &seed.task, &seed.flow).unwrap();
         let (tx, rx) = mpsc::channel();
         let (notices, _) = mpsc::channel();
         let engine_store = Store::open(&project::db_path(&seed.dir.0)).unwrap();
@@ -1189,7 +1201,7 @@ mod runner_tests {
         let seed = seeded("sweep", one_agent);
         let store = &seed.ws.store;
         let fake = Scripted::shared();
-        let left = crate::run::prepare(store, &fake.git, &seed.task, &seed.flow).unwrap();
+        let left = crate::run::prepare(store, fake.git.as_ref(), &seed.task, &seed.flow).unwrap();
         store.interrupt_runs().unwrap();
         let mut done = store.run(&left.id).unwrap();
         done.id = "run-finished".into();

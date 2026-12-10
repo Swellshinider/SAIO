@@ -30,8 +30,6 @@ pub const MAX_DECISION_REASON: usize = 512;
 /// the operator may give, which is refused past it.
 pub const MAX_QUESTION: usize = 1000;
 pub const MAX_ANSWER: usize = 4000;
-/// The most questions one start of a node may ask. After them the agent must report.
-pub const MAX_QUESTIONS: u32 = 3;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -242,11 +242,12 @@ fn render_reply_action_buttons(
         .is_empty();
     let has_sup = app.projects[index].threads.is_some();
     let send_disabled = active || budget_blocked || draft_empty || !has_sup;
-    let queue_full = thread.queued_messages.len() >= MAX_QUEUED_MESSAGES;
+    let max_queued = app.registry.max_queued_messages as usize;
+    let queue_full = thread.queued_messages.len() >= max_queued;
     let has_queued = !thread.queued_messages.is_empty();
     let queue_disabled = draft_empty || queue_full || !has_sup;
     let full_tip = queue_full.then(|| {
-        let max_str = MAX_QUEUED_MESSAGES.to_string();
+        let max_str = max_queued.to_string();
         locale.format("threads.queue.full_tip", &[("max", max_str.as_str())])
     });
 

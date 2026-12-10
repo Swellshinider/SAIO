@@ -241,21 +241,24 @@ fn an_answer_continues_on_the_branch_the_question_saved_the_work_to() {
 }
 
 #[test]
-fn the_questions_of_a_step_are_limited_and_the_last_answer_is_told_so() {
+fn the_questions_of_a_step_are_limited_by_its_profile_and_the_last_answer_is_told_so() {
     let mut rig = Rig::new();
-    let p = asker(rig.store());
-    let asked = (0..report::MAX_QUESTIONS).map(|n| asks(&format!("Q{n}")));
+    let mut input = agent_input("Asker", "worker");
+    input.permissions.can_ask = true;
+    input.limits.max_questions = 2;
+    let p = rig.store().create_agent(input).unwrap().id;
+    let asked = (0..2).map(|n| asks(&format!("Q{n}")));
     rig.fake
         .script("a", asked.chain(std::iter::once(ok())).collect());
     let id = rig.start(vec![agent("a", &p, &[])], vec![]);
-    for n in 0..report::MAX_QUESTIONS {
+    for n in 0..2 {
         assert_eq!(rig.node(&id, "a").status, NodeStatus::AwaitingAnswer, "{n}");
         rig.send(answer(&rig, &id, "a", "Go on"));
     }
     assert_eq!(rig.run(&id).status, RunStatus::Succeeded);
     let flags: Vec<bool> = started(&rig, "a").iter().map(|s| s.0).collect();
-    assert_eq!(flags, [true, true, true, false], "no fourth question");
-    assert!(prompts_of(&rig, "a")[3].contains("may not ask again"));
+    assert_eq!(flags, [true, true, false], "no third question");
+    assert!(prompts_of(&rig, "a")[2].contains("may not ask again"));
 }
 
 #[test]

@@ -152,6 +152,34 @@ pub struct NodeConfig {
     /// A source control step merges its pull request into the repository's default branch.
     #[serde(default)]
     pub merge_pr: bool,
+    /// A source control step pushes with `--force-with-lease` against the remote tip it saw.
+    #[serde(default)]
+    pub force_push: bool,
+    /// How a source control step merges its pull request.
+    #[serde(default)]
+    pub merge_method: MergeMethod,
+}
+
+/// How `gh` merges a pull request.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum MergeMethod {
+    #[default]
+    Merge,
+    Squash,
+    Rebase,
+}
+
+impl MergeMethod {
+    pub const ALL: [MergeMethod; 3] = [Self::Merge, Self::Squash, Self::Rebase];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Merge => "merge",
+            Self::Squash => "squash",
+            Self::Rebase => "rebase",
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -166,7 +194,8 @@ pub struct FlowNode {
     pub timeout_seconds: u32,
     pub on_failure: OnFailure,
     pub approval_required: bool,
-    /// The operator confirmed that this read-only role may write.
+    /// Ignored: kept so older documents still load. Whether a step's changes are kept
+    /// depends only on its profile's file permissions.
     pub write_override: bool,
     pub config: NodeConfig,
 }

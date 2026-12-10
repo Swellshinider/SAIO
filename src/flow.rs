@@ -3,10 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::model::{AgentProfile, FlowInput, NodeKind, READ_ONLY_ROLES};
-
-/// Most agents a project lets run at the same time. A flow's own limit may be lower.
-pub const PROJECT_CONCURRENCY_CAP: u32 = 8;
+use crate::model::{AgentProfile, FlowInput, NodeKind};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Severity {
@@ -22,10 +19,8 @@ pub enum IssueCode {
     NoTerminal,
     /// A rework edge is out of bounds or does not point at an ancestor.
     ReworkUnbounded,
-    /// Instances that can start in one stage exceed the flow limit or the project cap.
+    /// Instances that can start in one stage exceed the flow limit.
     ConcurrencyExceeded,
-    /// A read-only role has a profile that can write, without a confirmed override.
-    ReadOnlyViolation,
     /// The flow has more than one connected component.
     Disconnected,
     /// A worker is not preceded by a planner and a human approval gate.
@@ -41,12 +36,11 @@ pub enum IssueCode {
 
 impl IssueCode {
     #[cfg(test)]
-    pub const ALL: [IssueCode; 11] = [
+    pub const ALL: [IssueCode; 10] = [
         Self::Cycle,
         Self::NoTerminal,
         Self::ReworkUnbounded,
         Self::ConcurrencyExceeded,
-        Self::ReadOnlyViolation,
         Self::Disconnected,
         Self::WorkerWithoutPlan,
         Self::MissingProfile,
@@ -61,7 +55,6 @@ impl IssueCode {
             Self::NoTerminal => "no_terminal",
             Self::ReworkUnbounded => "rework_unbounded",
             Self::ConcurrencyExceeded => "concurrency_exceeded",
-            Self::ReadOnlyViolation => "read_only_violation",
             Self::Disconnected => "disconnected",
             Self::WorkerWithoutPlan => "worker_without_plan",
             Self::MissingProfile => "missing_profile",
@@ -103,7 +96,7 @@ pub fn validate(flow: &FlowInput, profiles: &[AgentProfile]) -> Vec<FlowIssue> {
     if nodes.is_empty() {
         add(IssueCode::EmptyFlow, Severity::Error, None, vec![]);
     }
-    if !(1..=10).contains(&settings.max_rework_loops) {
+    if settings.max_rework_loops < 1 {
         add(
             IssueCode::InvalidSettings,
             Severity::Error,
@@ -111,7 +104,8 @@ pub fn validate(flow: &FlowInput, profiles: &[AgentProfile]) -> Vec<FlowIssue> {
             vec![("field", "max_rework_loops".into())],
         );
     }
-    if !(1..=PROJECT_CONCURRENCY_CAP).contains(&settings.max_concurrency) {
+    // The project's own limit (`Budget::max_concurrency`) applies when a run starts agents.
+    if settings.max_concurrency < 1 {
         add(
             IssueCode::InvalidSettings,
             Severity::Error,
@@ -270,7 +264,7 @@ pub fn validate(flow: &FlowInput, profiles: &[AgentProfile]) -> Vec<FlowIssue> {
             None => totals.push((s, &node.id, node.spawn.max_instances)),
         }
     }
-    let limit = settings.max_concurrency.min(PROJECT_CONCURRENCY_CAP);
+    let limit = settings.max_concurrency;
     for (s, node_id, total) in totals {
         if total > limit {
             add(
@@ -326,22 +320,6 @@ pub fn validate(flow: &FlowInput, profiles: &[AgentProfile]) -> Vec<FlowIssue> {
             .as_deref()
             .filter(|_| node.kind == NodeKind::Agent)
             .and_then(|id| profiles_by_id.get(id).copied());
-
-        if let Some(profile) = profile
-            && READ_ONLY_ROLES.contains(&profile.role.as_str())
-            && !node.write_override
-            && profile.permissions.can_write()
-        {
-            add(
-                IssueCode::ReadOnlyViolation,
-                Severity::Error,
-                Some(&node.id),
-                vec![
-                    ("role", profile.role.clone()),
-                    ("profile", profile.id.clone()),
-                ],
-            );
-        }
 
         if node.kind == NodeKind::Agent {
             match profile {
@@ -549,18 +527,10 @@ mod tests {
     }
 
     #[test]
-    fn read_only_roles_cannot_write_without_override() {
+    fn any_role_may_have_a_profile_that_writes() {
         let profiles = [profile("p", "planner", true)];
-        let mut node = agent("a", "p", &[]);
-        assert!(
-            codes(&validate(&flow(vec![node.clone()], vec![]), &profiles))
-                .contains(&IssueCode::ReadOnlyViolation)
-        );
-        node.write_override = true;
-        assert!(
-            !codes(&validate(&flow(vec![node], vec![]), &profiles))
-                .contains(&IssueCode::ReadOnlyViolation)
-        );
+        let issues = validate(&flow(vec![agent("a", "p", &[])], vec![]), &profiles);
+        assert!(!has_errors(&issues), "{issues:?}");
     }
 
     #[test]
@@ -612,7 +582,10 @@ mod tests {
     #[test]
     fn invalid_settings_are_errors() {
         let mut f = flow(vec![FlowNode::new("j", NodeKind::Join)], vec![]);
-        f.settings.max_rework_loops = 11;
+        f.settings.max_rework_loops = 50;
+        f.settings.max_concurrency = 40;
+        assert!(validate(&f, &[]).is_empty(), "no upper bound of their own");
+        f.settings.max_rework_loops = 0;
         f.settings.max_concurrency = 0;
         f.settings.budget_usd = 0.0;
         let issues = validate(&f, &[]);

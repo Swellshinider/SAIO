@@ -51,7 +51,8 @@ fn claude_code_is_started_read_only_with_its_own_controls() {
         p.expect,
         Some(Expect {
             mode: "dontAsk",
-            tools: vec!["Read".into(), "Grep".into(), "Glob".into()]
+            tools: vec!["Read".into(), "Grep".into(), "Glob".into()],
+            user_config: false,
         })
     );
     assert_eq!(value(a, "--permission-prompts"), Some("none"));
@@ -170,6 +171,7 @@ fn codex_is_started_with_a_sandbox_and_no_prompts() {
         i.permissions.filesystem.write = true;
         i.permissions.filesystem.delete = true;
         i.permissions.shell_execute = true;
+        i.permissions.git.push = true;
         i.model_policy.model = "gpt-5.1".into();
         i.output_schema = "WorkerReport.v1".into();
     });
@@ -241,6 +243,7 @@ fn nothing_in_the_arguments_is_more_than_plain_text_for_a_shim() {
                 web: bits & 8 != 0,
                 allow: vec!["Bash".into()],
                 deny: vec!["Bash(sudo *)".into()],
+                codex_off: CODEX_OFF.to_vec(),
             };
             for schema in [
                 "",
@@ -281,6 +284,7 @@ fn a_model_name_that_is_not_plain_is_refused_whatever_the_client_is() {
                 web: false,
                 allow: vec![],
                 deny: vec![],
+                codex_off: CODEX_OFF.to_vec(),
             };
             for inline in [true, false] {
                 let result = plan(client, &c, &p, None, &paths(), inline, Ask::default());
@@ -288,4 +292,111 @@ fn a_model_name_that_is_not_plain_is_refused_whatever_the_client_is() {
             }
         }
     }
+}
+
+#[test]
+fn the_operators_own_configuration_loads_only_when_the_profile_says_so() {
+    let mine = |client| {
+        let mut p = if client == Client::Codex {
+            codex(|_| {})
+        } else {
+            profile(|_| {})
+        };
+        p.permissions.load_user_config = true;
+        p
+    };
+    // Claude Code reads the user's settings, MCP servers and commands, and still SAIO's file.
+    let p = args(
+        Client::ClaudeCode,
+        &mine(Client::ClaudeCode),
+        &ToolPolicy::default(),
+        false,
+    );
+    assert!(p.args.contains(&"--setting-sources=user".to_owned()));
+    assert_eq!(value(&p.args, "--settings"), Some(paths().settings));
+    for gone in [
+        "--setting-sources=",
+        "--strict-mcp-config",
+        "--disable-slash-commands",
+    ] {
+        assert!(!p.args.contains(&gone.to_owned()), "{gone}");
+    }
+    assert!(p.expect.unwrap().user_config);
+    // Codex reads the user's configuration and the repository's rules.
+    let a = args(Client::Codex, &mine(Client::Codex), &open(), false).args;
+    for gone in ["--ignore-user-config", "--ignore-rules"] {
+        assert!(!a.contains(&gone.to_owned()), "{gone}");
+    }
+    assert!(a.iter().all(|arg| shim_safe(arg)));
+}
+
+#[test]
+fn codex_writes_extra_folders_only_when_they_are_plain() {
+    let writer = |roots: &[&str]| {
+        let mut p = codex(|i| {
+            i.permissions.filesystem.write = true;
+            i.permissions.filesystem.delete = true;
+            i.permissions.git.push = true;
+        });
+        p.permissions.writable_roots = roots.iter().map(|r| (*r).to_owned()).collect();
+        p
+    };
+    let a = args(
+        Client::Codex,
+        &writer(&["C:/cache", " /tmp/x ", ""]),
+        &open(),
+        false,
+    )
+    .args;
+    let roots = "sandbox_workspace_write.writable_roots=['C:/cache','/tmp/x']";
+    assert!(a.contains(&roots.to_owned()), "{a:?}");
+    assert!(shim_safe(roots));
+    // None: no setting at all.
+    let a = args(Client::Codex, &writer(&[]), &open(), false).args;
+    assert!(!a.iter().any(|x| x.contains("writable_roots")));
+    for bad in ["C:\\cache", "a b", "x'y", "a]b", "%TEMP%", "a&b"] {
+        let p = writer(&[bad]);
+        let c = controls(Client::Codex, &p, &open()).unwrap();
+        let result = plan(Client::Codex, &c, &p, None, &paths(), false, Ask::default());
+        assert_eq!(result.unwrap_err(), "client_unsafe", "{bad:?}");
+    }
+}
+
+#[test]
+fn a_guarded_shell_in_a_workflow_is_denied_destructive_commands() {
+    let guarded = profile(|i| {
+        i.permissions.shell_execute = true;
+        i.permissions.guarded_shell = true;
+    });
+    let p = args(Client::ClaudeCode, &guarded, &ToolPolicy::default(), false);
+    assert_eq!(value(&p.args, "--tools"), Some("Read,Grep,Glob,Bash"));
+    let settings: serde_json::Value = serde_json::from_str(p.settings.as_ref().unwrap()).unwrap();
+    let deny: Vec<&str> = settings["permissions"]["deny"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|r| r.as_str())
+        .collect();
+    for rule in [
+        "Bash(rm)",
+        "Bash(rm *)",
+        "Bash(Remove-Item *)",
+        "Bash(git reset --hard *)",
+        "Bash(git clean *)",
+        "Bash(git checkout -- *)",
+        "Bash(git push *)",
+        "Read(//etc/**)",
+    ] {
+        assert!(deny.contains(&rule), "{rule}: {deny:?}");
+    }
+    // Without the guard nothing of the kind is added.
+    let plain = args(Client::ClaudeCode, &shell_profile(), &open(), false);
+    let settings: serde_json::Value =
+        serde_json::from_str(plain.settings.as_ref().unwrap()).unwrap();
+    assert!(
+        !settings["permissions"]["deny"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!("Bash(rm *)"))
+    );
 }

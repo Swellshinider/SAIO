@@ -189,16 +189,17 @@ impl Vcs for Git {
 
     fn commit_message(&self, dir: &Path, author: &Author, message: &str) -> Result<bool, Failure> {
         let _gate = self.lock();
-        let tree = self.tree(dir)?;
+        let (dir, tree) = self.root_or_tree(dir)?;
+        let (dir, tree) = (dir.as_path(), tree.as_ref());
         if !self
-            .in_tree(dir, &tree, &["add", "-A"], None)
+            .on(dir, tree, &["add", "-A"])
             .is_some_and(|d| d.success())
         {
             return Err("commit_failed");
         }
-        let staged = self.in_tree(
+        let staged = self.on(
             dir,
-            &tree,
+            tree,
             &[
                 "diff-index",
                 "--no-ext-diff",
@@ -208,7 +209,6 @@ impl Vcs for Git {
                 "HEAD",
                 "--",
             ],
-            None,
         );
         match staged.and_then(|d| d.code) {
             Some(0) => return Ok(false),
@@ -217,24 +217,16 @@ impl Vcs for Git {
         }
         let message = sanitize_multiline(&default_redactor(), message, 4000);
         let opts = Opts {
-            tree: Some(&tree),
+            tree,
             identity: Some(author),
             input: Some(&message),
             ..Opts::default()
         };
+        let mut args = vec!["commit"];
+        args.extend(self.plain_flags("--no-gpg-sign"));
+        args.extend(["--quiet", "-F", "-"]);
         let done = self
-            .try_git(
-                dir,
-                &[
-                    "commit",
-                    "--no-verify",
-                    "--no-gpg-sign",
-                    "--quiet",
-                    "-F",
-                    "-",
-                ],
-                opts,
-            )
+            .try_git(dir, &args, opts)
             .map_err(|_| "commit_failed")?;
         if done.success() {
             Ok(true)
@@ -349,25 +341,17 @@ impl Vcs for Git {
             email: "saio@saio.invalid".into(),
         };
         let message = format!("saio: merge {branch}");
-        let merged = self.git_with(
-            &self.root,
-            &[
-                "merge",
-                "--no-ff",
-                "--no-edit",
-                "--no-overwrite-ignore",
-                "--strategy=ort",
-                "--no-verify",
-                "--no-verify-signatures",
-                "--no-gpg-sign",
-                "--quiet",
-                "-m",
-                &message,
-                &reference,
-            ],
-            Some(&who),
-            false,
-        );
+        let mut args = vec![
+            "merge",
+            "--no-ff",
+            "--no-edit",
+            "--no-overwrite-ignore",
+            "--strategy=ort",
+            "--no-verify-signatures",
+        ];
+        args.extend(self.plain_flags("--no-gpg-sign"));
+        args.extend(["--quiet", "-m", &message, &reference]);
+        let merged = self.git_with(&self.root, &args, Some(&who), false);
         if merged.is_some_and(|d| d.success()) {
             return Ok(Merged::Done { head: self.head()? });
         }
@@ -551,14 +535,9 @@ impl Vcs for Git {
             _ => return Err("commit_failed"),
         }
         let message = one_line(message, 200);
-        let args = [
-            "commit",
-            "--no-verify",
-            "--no-gpg-sign",
-            "--quiet",
-            "-m",
-            &message,
-        ];
+        let mut args = vec!["commit"];
+        args.extend(self.plain_flags("--no-gpg-sign"));
+        args.extend(["--quiet", "-m", &message]);
         match run(&args, Some(author)) {
             Some(done) if done.success() => Ok(()),
             _ => Err("commit_failed"),
@@ -566,9 +545,17 @@ impl Vcs for Git {
     }
 
     fn discard(&self, dir: &Path) -> Result<(), Failure> {
-        let tree = self.tree(dir)?;
-        let reset = self.in_tree(dir, &tree, &["reset", "--hard", "--quiet", "HEAD"], None);
-        let clean = self.in_tree(dir, &tree, &["clean", "-ffdxq"], None);
+        let (dir, tree) = self.root_or_tree(dir)?;
+        let (dir, tree) = (dir.as_path(), tree.as_ref());
+        // A worktree of SAIO's loses everything. The project checkout keeps its ignored
+        // files, nested repositories and `.saio`.
+        let clean: &[&str] = if tree.is_some() {
+            &["clean", "-ffdxq"]
+        } else {
+            &["clean", "-fdq", "--exclude=/.saio/"]
+        };
+        let reset = self.on(dir, tree, &["reset", "--hard", "--quiet", "HEAD"]);
+        let clean = self.on(dir, tree, clean);
         if reset.is_some_and(|d| d.success()) && clean.is_some_and(|d| d.success()) {
             Ok(())
         } else {
@@ -581,52 +568,41 @@ impl Vcs for Git {
             return Err("remote_failed");
         }
         let local = self.branch_tip(branch).ok_or("remote_failed")?;
-        let reference = format!("refs/heads/{branch}");
-        let url = self.remote_url(false).ok_or("remote_failed")?;
-        let args = [
-            "ls-remote",
-            "--exit-code",
-            "--heads",
-            "--upload-pack=git-upload-pack",
-            "--",
-            &url,
-            &reference,
-        ];
-        let done = self
-            .git_with(&self.root, &args, None, true)
-            .ok_or("remote_failed")?;
-        match done.code {
-            // Exit 2: reachable, and no such branch.
-            Some(2) => Ok(false),
-            Some(0) if !done.truncated => {
-                // The pattern also matches longer names that end the same way, so
-                // only a line for exactly this ref counts.
-                Ok(done.stdout.lines().any(|line| {
-                    line.split_once(['\t', ' '])
-                        .is_some_and(|(sha, name)| sha == local && name.trim() == reference)
-                }))
-            }
-            _ => Err("remote_failed"),
-        }
+        Ok(self.remote_tip(branch)?.is_some_and(|tip| tip == local))
     }
 
-    fn push(&self, branch: &str) -> Result<(), Failure> {
+    fn push(&self, branch: &str, force: bool) -> Result<(), Failure> {
         if !is_safe_branch(branch) || !self.has_branch(branch) {
             return Err("push_failed");
         }
-        // Never forced: a remote branch that moved on is refused, not overwritten.
+        // Unless the step says otherwise, a remote branch that moved on is refused, not
+        // overwritten. Forced, it is overwritten only if it is still where it was just seen.
+        let url = self.remote_url(true, "push_failed")?;
+        let lease = if force {
+            let tip = self
+                .remote_tip_at(branch, &url)
+                .map_err(|code| match code {
+                    "remote_invalid" => code,
+                    _ => "push_failed",
+                })?;
+            Some(format!(
+                "--force-with-lease=refs/heads/{branch}:{}",
+                tip.unwrap_or_default()
+            ))
+        } else {
+            None
+        };
         let refspec = format!("refs/heads/{branch}:refs/heads/{branch}");
-        let url = self.remote_url(true).ok_or("push_failed")?;
-        let args = [
-            "push",
-            "--no-verify",
-            "--no-signed",
+        let mut args = vec!["push"];
+        args.extend(self.plain_flags("--no-signed"));
+        args.extend(lease.as_deref());
+        args.extend([
             "--receive-pack=git-receive-pack",
             "--no-recurse-submodules",
             "--",
             &url,
             &refspec,
-        ];
+        ]);
         match self.git_with(&self.root, &args, None, true) {
             Some(done) if done.success() => Ok(()),
             _ => Err("push_failed"),
@@ -644,11 +620,17 @@ impl Vcs for Git {
         parse_pull_requests(&done.stdout).ok_or("pr_failed")
     }
 
-    fn open_pull_request(&self, branch: &str, title: &str, body: &str) -> Result<(), Failure> {
-        if !is_safe_branch(branch) {
+    fn open_pull_request(
+        &self,
+        branch: &str,
+        base: &str,
+        title: &str,
+        body: &str,
+    ) -> Result<(), Failure> {
+        if !is_safe_branch(branch) || !(base.is_empty() || is_safe_branch(base)) {
             return Err("pr_failed");
         }
-        match self.gh(&pr_create_args(branch, title), Some(body)) {
+        match self.gh(&pr_create_args(branch, base, title), Some(body)) {
             Some(done) if done.success() => Ok(()),
             _ => Err("pr_failed"),
         }
@@ -666,7 +648,7 @@ impl Vcs for Git {
         parse_merged_at(&done.stdout, &tip).ok_or("pr_failed")
     }
 
-    fn merge_pull_request(&self, branch: &str) -> Result<(), Failure> {
+    fn merge_pull_request(&self, branch: &str, method: MergeMethod) -> Result<(), Failure> {
         if !is_safe_branch(branch) {
             return Err("pr_merge_failed");
         }
@@ -676,7 +658,7 @@ impl Vcs for Git {
             .filter(|done| done.success() && !done.truncated)
             .and_then(|done| parse_merge_target(&done.stdout))
             .ok_or("pr_merge_failed")?;
-        match self.gh(&pr_merge_args(pull_request, &host, &tip), None) {
+        match self.gh(&pr_merge_args(pull_request, &host, &tip, method), None) {
             Some(done)
                 if done.success()
                     && !done.truncated

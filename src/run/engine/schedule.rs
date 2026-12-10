@@ -322,7 +322,7 @@ impl Engine {
             }
             let instance = index as u32;
             let asking = profile.permissions.can_ask
-                && progress.asked < report::MAX_QUESTIONS
+                && progress.asked < profile.limits.max_questions
                 && progress.history.len() < MAX_ANSWER_HISTORY;
             let recover_work =
                 answered || progress.checkpoint.is_some() || progress.resume_worktree;
@@ -374,7 +374,7 @@ impl Engine {
                 base: run.base_commit.clone(),
                 merge: Vec::new(),
             };
-            let commit = writes(&profile, &node).then(|| author(&profile));
+            let commit = writes(&profile).then(|| author(&profile));
             // A plan item goes to its own instance, which is not shown the others, and an
             // agent that a decision reads is told what it may choose.
             let items = dynamic::items_of(run, &node);

@@ -11,6 +11,7 @@ use super::*;
 use crate::project::tests::Scratch;
 
 mod hostile;
+mod remotes;
 mod repo;
 mod review;
 mod threads;

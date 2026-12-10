@@ -1,7 +1,10 @@
-//! Global App Settings: Appearance (theme and language), Updates, and Providers. It does not
-//! depend on the selected project.
+//! Global App Settings: Appearance (theme and language), Updates, Conversations and Providers.
+//! It does not depend on the selected project.
+
+use std::ops::RangeInclusive;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::input::{InputEvent, InputState, NumberInput, NumberInputEvent};
 use gpui_kit::component::{Disableable, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -9,14 +12,26 @@ use gpui_kit::*;
 use super::{providers, widgets};
 use crate::app::SaioApp;
 use crate::i18n::Locale;
-use crate::project::ThemePreference;
+use crate::project::{Registry, ThemePreference};
 use crate::theme::{self, Tone};
 use crate::update::{self, UpdateState};
 
-pub fn render(app: &mut SaioApp, cx: &mut Context<SaioApp>) -> AnyElement {
+/// The number fields of the Conversations section, made on first render.
+pub struct ConversationInputs {
+    queued: Entity<InputState>,
+    attachments: Entity<InputState>,
+    idle: Entity<InputState>,
+    _subs: Vec<Subscription>,
+}
+
+/// One conversation limit in the `Registry`.
+type Limit = fn(&mut Registry) -> &mut u32;
+
+pub fn render(app: &mut SaioApp, window: &mut Window, cx: &mut Context<SaioApp>) -> AnyElement {
     let locale = app.locale;
     let appearance = appearance(app, cx);
     let updates = updates(app, cx);
+    let conversations = conversations(app, window, cx);
     let providers = providers::render(app, cx);
 
     let body = v_flex()
@@ -37,6 +52,17 @@ pub fn render(app: &mut SaioApp, cx: &mut Context<SaioApp>) -> AnyElement {
             locale.text("app_settings.updates").to_owned(),
             Some(locale.text("app_settings.updates_hint").to_owned().into()),
             updates,
+            cx,
+        ))
+        .child(theme::section(
+            locale.text("app_settings.conversations").to_owned(),
+            Some(
+                locale
+                    .text("app_settings.conversations_hint")
+                    .to_owned()
+                    .into(),
+            ),
+            conversations,
             cx,
         ))
         .child(theme::section(
@@ -269,4 +295,127 @@ fn appearance(app: &SaioApp, cx: &mut Context<SaioApp>) -> Div {
         .gap(px(12.0))
         .child(row(locale.text("header.theme")).child(themes))
         .child(row(locale.text("header.language")).child(languages))
+}
+
+fn conversations(app: &mut SaioApp, window: &mut Window, cx: &mut Context<SaioApp>) -> Div {
+    if app.conversation_inputs.is_none() {
+        let reg = &app.registry;
+        let mut subs = Vec::new();
+        let mut number = |value: u32, limit: Limit, step: u32, range: RangeInclusive<u32>| {
+            let input = cx.new(|cx| InputState::new(window, cx).default_value(value.to_string()));
+            subs.extend(bind_limit(&input, limit, step, range, window, cx));
+            input
+        };
+        let queued = number(
+            reg.max_queued_messages,
+            |r| &mut r.max_queued_messages,
+            1,
+            1..=100,
+        );
+        let attachments = number(reg.max_attachments, |r| &mut r.max_attachments, 1, 1..=64);
+        let idle = number(
+            reg.idle_timeout_minutes,
+            |r| &mut r.idle_timeout_minutes,
+            5,
+            1..=1440,
+        );
+        app.conversation_inputs = Some(ConversationInputs {
+            queued,
+            attachments,
+            idle,
+            _subs: subs,
+        });
+    }
+    let Some(inputs) = &app.conversation_inputs else {
+        return div();
+    };
+    let s = theme::surfaces(cx);
+    let locale = app.locale;
+    let field = |key: &str, input: &Entity<InputState>, cx: &mut Context<SaioApp>| {
+        widgets::field(
+            locale.text(key).to_owned(),
+            None,
+            NumberInput::new(input).small(),
+            cx,
+        )
+    };
+    let numbers = h_flex()
+        .w_full()
+        .gap(px(16.0))
+        .child(field("app_settings.max_queued", &inputs.queued, cx))
+        .child(field(
+            "app_settings.max_attachments",
+            &inputs.attachments,
+            cx,
+        ))
+        .child(field("app_settings.idle_minutes", &inputs.idle, cx));
+
+    v_flex()
+        .w_full()
+        .gap(px(12.0))
+        .child(numbers)
+        .child(widgets::checkbox(
+            "app-allow-unverified",
+            locale.text("app_settings.allow_unverified").to_owned(),
+            app.registry.allow_unverified_clients,
+            cx.listener(|app, checked: &bool, _, cx| {
+                let checked = *checked;
+                app.set_conversation_limits(|r| r.allow_unverified_clients = checked);
+                cx.notify();
+            }),
+        ))
+        .child(
+            div()
+                .max_w(px(theme::TEXT_WIDTH))
+                .text_xs()
+                .text_color(s.muted)
+                .child(locale.text("app_settings.allow_unverified_hint").to_owned()),
+        )
+}
+
+/// Saves a typed value inside `range` and steps with the arrows. Leaving the field shows the
+/// saved value again, so an empty or out-of-range entry is never kept.
+fn bind_limit(
+    input: &Entity<InputState>,
+    limit: Limit,
+    step: u32,
+    range: RangeInclusive<u32>,
+    window: &mut Window,
+    cx: &mut Context<SaioApp>,
+) -> [Subscription; 2] {
+    let typed = range.clone();
+    [
+        cx.subscribe_in(
+            input,
+            window,
+            move |app, inp, ev: &InputEvent, window, cx| match ev {
+                InputEvent::Change => {
+                    if let Ok(v) = inp.read(cx).value().trim().parse::<u32>()
+                        && typed.contains(&v)
+                        && *limit(&mut app.registry) != v
+                    {
+                        app.set_conversation_limits(|r| *limit(r) = v);
+                        cx.notify();
+                    }
+                }
+                InputEvent::Blur => {
+                    let saved = limit(&mut app.registry).to_string();
+                    inp.update(cx, |s, cx| s.set_value(saved, window, cx));
+                }
+                _ => {}
+            },
+        ),
+        cx.subscribe_in(
+            input,
+            window,
+            move |app, inp, ev: &NumberInputEvent, window, cx| {
+                let NumberInputEvent::Step(action) = *ev;
+                let next =
+                    widgets::step_u32(*limit(&mut app.registry), action, step, range.clone());
+                app.set_conversation_limits(|r| *limit(r) = next);
+                inp.update(cx, |s, cx| s.set_value(next.to_string(), window, cx));
+                cx.notify();
+            },
+        ),
+    ]
 }

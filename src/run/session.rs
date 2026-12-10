@@ -15,8 +15,9 @@ use super::engine::{file_name, is_denied, normalize as normalize_cmd};
 use super::process::normal;
 use super::redact::Redactor;
 use crate::model::{
-    AgentProfile, ExecutionLocation, FileChangeKind, NetworkMode, PermissionMode,
-    ThreadApprovalAction, ThreadSessionRef, ThreadUsage, ToolItemState, ToolPolicy, assigned,
+    AgentPermissions, AgentProfile, Escalation, ExecutionLocation, FileChangeKind, NetworkMode,
+    PermissionMode, ThreadApprovalAction, ThreadSessionRef, ThreadUsage, ToolItemState, ToolPolicy,
+    assigned,
 };
 
 mod gate;
@@ -56,6 +57,46 @@ const SHELL_WRAPPERS: [&str; 8] = [
     "powershell",
 ];
 
+/// What an agent with `AgentPermissions::guarded_shell` is told in a conversation.
+pub(crate) const GUARDED_SHELL_NOTE: &str = "Guarded shell: do NOT run destructive actions \
+    (deleting files, discarding changes) without the operator's approval. SAIO asks the operator \
+    for each destructive command it recognizes.";
+
+/// Programs that delete files or wipe a disk, by the name `normalize_cmd` gives them.
+const DESTRUCTIVE: [&str; 9] = [
+    "rm",
+    "del",
+    "erase",
+    "rmdir",
+    "rd",
+    "remove-item",
+    "ri",
+    "format",
+    "shred",
+];
+
+/// Whether a part of `command` deletes files or discards changes: one of `DESTRUCTIVE`,
+/// `git clean`, `git reset --hard` or `git checkout --`.
+// ponytail: matches the program of each `;`, `&`, `|` part by name, so a wrapper (`xargs rm`)
+// or a script slips by; `guarded_shell` also refuses nested shells and substitution.
+pub(crate) fn is_destructive(command: &str) -> bool {
+    command
+        .split([';', '&', '|', '\n', '\r'])
+        .map(normalize_cmd)
+        .any(|part| {
+            let words: Vec<&str> = part.split_whitespace().collect();
+            match words.as_slice() {
+                [prog, ..] if DESTRUCTIVE.contains(prog) => true,
+                ["git", rest @ ..] => {
+                    rest.contains(&"clean")
+                        || (rest.contains(&"reset") && rest.contains(&"--hard"))
+                        || (rest.contains(&"checkout") && rest.contains(&"--"))
+                }
+                _ => false,
+            }
+        })
+}
+
 /// Configuration handed to `Backend::open_session` to start one long-lived session.
 /// Fields are read by client adapters and scripted test sessions.
 #[allow(dead_code)]
@@ -69,6 +110,8 @@ pub struct SessionOpen {
     pub location: ExecutionLocation,
     pub workdir: PathBuf,
     pub idle_timeout: Duration,
+    /// Open even on a client build or platform not verified for sessions (App Settings).
+    pub allow_unverified: bool,
 }
 
 /// One operator turn dispatched into an already-open `InteractiveSession`.

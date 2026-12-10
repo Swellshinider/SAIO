@@ -23,8 +23,13 @@ that may ask is also told how to ask (see [Questions](runner.md#questions)).
 It is sent on standard input, never as an argument, so no task text reaches a shell command
 line. It is at most 256 KiB.
 
-**Working directory.** The agent's worktree. Read-only roles get a worktree too and their
-changes are discarded.
+**Working directory.** The agent's worktree. Every agent gets one, and the changes of a
+profile that may neither write nor delete files are discarded, whatever its role.
+
+**Guarded shell.** A profile with "Shell with best-effort rules" (`guarded_shell`) is told in
+its prompt not to run anything destructive (deleting files or folders, `git clean`,
+`git reset --hard`, `git checkout --`, formatting a disk, force pushes) and to describe such an
+action in its report for the operator instead.
 
 ## Claude Code
 
@@ -39,11 +44,16 @@ No settings source is read besides it: `--setting-sources=` with an empty value 
 user's settings (allow rules, extra folders, hooks) and the repository's, and
 `--strict-mcp-config` and `--disable-slash-commands` drop MCP servers, skills and commands (the
 client's start-up event reports the effect). `CLAUDE.md` files are still read, as instructions.
+A profile with "Load my client configuration" (`load_user_config`) runs with
+`--setting-sources=user` and without `--strict-mcp-config` and `--disable-slash-commands`, so
+the user's settings, MCP servers, hooks, rules and commands load and can allow more than the
+profile. SAIO's `--settings` file is still read.
 
 **Checked at start-up.** The mode is not on the command line, only in SAIO's file, so the
 `permissionMode` in the client's first event shows that the file was read and valid (print mode
 ignores a settings file that fails validation). That event must also list no tool outside the
-plan (the structured output tool aside) and no MCP server, or the client is stopped with
+plan (the structured output tool aside) and no MCP server (with the user's configuration
+loaded, MCP servers and `mcp__*` tools are accepted), or the client is stopped with
 `client_mismatch`, and one that never sends it fails the same way. A rule that is wrong while
 the file is valid is dropped by the client without a word, which this cannot see: SAIO writes
 only rules it built from checked text.
@@ -52,15 +62,23 @@ only rules it built from checked text.
 
 `exec --json` with `--sandbox read-only` or `workspace-write`, `approval_policy=never`, the
 network and web search from the network mode, and neither the user's configuration (so its MCP
-servers) nor the repository's rules loaded (`--ignore-user-config`, `--ignore-rules`). The
-sign-in is still found through `CODEX_HOME`.
+servers) nor the repository's rules loaded (`--ignore-user-config`, `--ignore-rules`), unless
+the profile loads the user's client configuration, which drops both flags. The sign-in is
+still found through `CODEX_HOME`.
 
-Sixteen features that could act outside the profile are turned off with `--disable` (`apps`,
-`browser_use`, `browser_use_external`, `browser_use_full_cdp_access`, `computer_use`,
-`in_app_browser`, `in_app_local_automation`, `plugins`, `plugin_sharing`, `remote_plugin`,
-`hooks`, `multi_agent`, `image_generation`, `skill_mcp_dependency_install`, `tool_suggest`,
-`daemon_auto_start`). These are feature names of Codex 0.172 (`codex features list`), and a client that does not know
-one of them fails to start.
+A `workspace-write` sandbox also writes the profile's "Extra writable folders"
+(`writable_roots`), passed as `-c sandbox_workspace_write.writable_roots=['<folder>',...]`. Each
+must be a plain path (letters, digits and `. _ : / = , + @ -`, with no space, backslash, quote
+or bracket), or the start is refused with `client_unsafe`. Adding the project's `.git` folder
+lets a Codex agent commit from its worktree, which is not verified with a real client.
+
+Sixteen features that could act outside the profile (`CODEX_OFF`: `apps`, `browser_use`,
+`browser_use_external`, `browser_use_full_cdp_access`, `computer_use`, `in_app_browser`,
+`in_app_local_automation`, `plugins`, `plugin_sharing`, `remote_plugin`, `hooks`,
+`multi_agent`, `image_generation`, `skill_mcp_dependency_install`, `tool_suggest`,
+`daemon_auto_start`) are turned off with `--disable`, except those the tool policy lists under
+"Codex features to keep on" (`ToolPolicy::codex_features`). These are feature names of Codex
+0.172 (`codex features list`), and a client that does not know one of them fails to start.
 
 Codex gives no start-up report to check against, so none of this is verified at run time. It
 cannot be told to have no shell
@@ -108,41 +126,47 @@ asks it to.
 ## Permissions
 
 What each client can enforce, and so what a run is refused for. Anything marked refused ends
-in `permission_not_enforceable` at the start of a run.
+in `permission_not_enforceable` at the start of a run. SAIO refuses a permission a client
+cannot hold rather than weaken it silently; a guarded shell is the one place the user chooses
+text rules instead.
 
 | Asks for | Claude Code | Codex |
 | --- | --- | --- |
 | Read (`filesystem.read`) | `Read`, `Grep` and `Glob`. Off: none of them. | Cannot be withheld. Off: refused. |
-| Write (`filesystem.write`) | `Edit` and `Write`, with `acceptEdits`. | `workspace-write` sandbox, without `/tmp` and `$TMPDIR`. Off: `read-only`. |
+| Write (`filesystem.write`) | `Edit` and `Write`, with `acceptEdits`. | `workspace-write` sandbox, without `/tmp` and `$TMPDIR`, plus the profile's extra writable folders. Off: `read-only`. |
 | Delete (`filesystem.delete`) | No tool deletes a file, so off holds without a shell. | The patch tool deletes. Write without delete is refused. |
-| Shell (`shell_execute`) | The `Bash` tool, only when the profile may also read, write and delete, the network is open and the policy denies no path (a shell is not confined by the file or network rules). Else refused. No `Bash` without it, except the exact commands of assigned tools (see the Tools row). | Cannot be taken away ([why](../security/agent-processes.md#agent-clients-and-test-commands)), so commands run inside the sandbox whatever the profile says. The sandbox, not the profile, bounds them. |
+| Shell (`shell_execute`) | The `Bash` tool, only when the profile may also read, write and delete, the network is open and the policy denies no path (a shell is not confined by the file or network rules). Else refused, unless the profile has a guarded shell (see the Guarded shell row). No `Bash` without it, except the exact commands of assigned tools (see the Tools row). | Cannot be taken away ([why](../security/agent-processes.md#agent-clients-and-test-commands)), so commands run inside the sandbox whatever the profile says. The sandbox, not the profile, bounds them. |
+| Guarded shell (`guarded_shell`) | The `Bash` tool even where the Shell row would refuse it, and the Tools row's writer refusal is lifted. The denied commands, the denied paths (as `Read` and `Edit` rules) and the Git rules stay, as text rules a shell can get around, and deny rules for `rm`, `del`, `erase`, `rmdir`, `rd`, `Remove-Item`, `ri`, `git clean`, `git reset --hard`, `git checkout --`, `format` and `shred` (`Bash(<command>)` and `Bash(<command> *)`) are added. The prompt asks the agent to report what it would need instead. | Changes no refusal and adds no rule; the prompt asks the same. |
 | Denied commands | Deny rules `Bash(<command>)` and `Bash(<command> *)`, and `git push` when the profile may not push. An entry with a parenthesis is refused. They are text rules, and a shell can get around them. | No rules. Refused when the profile has the shell. |
 | Tools (`permissions.tools`) | `Bash` joins the tool list and the start-up check, with one exact allow rule `Bash(<command>)` per assigned and enabled tool and no `*` form, and the deny rules for denied commands stay, and for `git push` when the profile may not push. `dontAsk` refuses everything else. A profile that already has the shell is unchanged. A profile that can write is refused (`tool_runs_written_code`), and so is a tool that runs `git push` when the profile may not push, or `git` at all when the profile may not read Git, or `git commit` when it may not commit (`tool_git_forbidden`). | Cannot allow a list of commands. A tool counts as `shell_execute`, so the shell is left on and the shell refusals apply (any denied path, and denied commands). No restriction beyond the sandbox is enforced. |
-| Denied paths | `Read(<path>)` and `Edit(<path>)` deny rules, for the tools the profile has. `/x` is written `//x`. An entry with `(`, `)`, `\` or `:` is refused. With the shell, refused. | No rules, and reads reach the whole disk. Refused when any is set. |
+| Denied paths | `Read(<path>)` and `Edit(<path>)` deny rules, for the tools the profile has. `/x` is written `//x`. An entry with `(`, `)`, `\` or `:` is refused. With the shell, refused, unless it is a guarded shell. | No rules, and reads reach the whole disk. Refused when any is set. |
 | Allowed paths | Only the whole worktree (`**`, `**/*`, `./**` or none). Anything else is refused. | The same. |
 | Network | Web tools only when the profile and the policy are both `unrestricted`. `allowlist` and `restricted` cannot be enforced and are refused. Either `disabled`: off. | `web_search` and the sandbox's network access follow the same rule. A `read-only` sandbox never has network commands. |
 | Secrets | `selected` and `runtime_injected` are refused. SAIO has no secret store. | The same. |
-| Git push (`git.push`) | On: `git push` runs like any other command. Off: the shell and tools get the text rules `Bash(git push)` and `Bash(git push *)`, which a shell can get around. | The sandbox has no rule about push: with the network on, off is not held. |
+| Git push (`git.push`) | Autonomous: `git push` runs like any other command. Manual: the shell and tools get the text rules `Bash(git push)` and `Bash(git push *)`, which a shell can get around. | The sandbox has no rule about push, so a profile that may write with the network on and may not push is refused. |
+| Open pull request (`git.pull_request`) | Manual: the shell gets the text rules `Bash(gh pr create)` and `Bash(gh pr create *)`. | No rule. A client whose profile may push or open a pull request gets the push environment ([Client environment](../security/agent-processes.md#client-environment)). |
 | Git read (`git.read`) | Without the shell there is no way to run Git, so there is nothing to hold. With it, off adds the text rules `Bash(git)` and `Bash(git *)`, which a shell can get around. | Refused when off: its commands run whatever `shell_execute` says, and the sandbox has no rule about Git. |
-| Git commit (`git.commit`) | As for read: with the shell, off adds `Bash(git commit)` and `Bash(git commit *)`. On changes nothing, because the runner commits a writer's work itself. | Nothing to enforce: the sandbox keeps a read-only profile from committing, and a commit in the agent's own worktree stays on its own branch. |
+| Git commit (`git.commit`) | As for read: with the shell, Manual adds `Bash(git commit)` and `Bash(git commit *)`. Autonomous changes nothing, because the runner commits a writer's work itself. | Nothing to enforce: the sandbox keeps a read-only profile from committing, and a commit in the agent's own worktree stays on its own branch. |
 | Questions (`can_ask`) | A continuation receives the saved answers in its prompt. | A continuation receives the saved answers in its prompt. See [Questions](runner.md#questions). |
-| MCP servers | None: `--strict-mcp-config` with no config, checked in the client's start-up event. | The user's configuration is not loaded. A project's own applies only if Codex trusts the project, which SAIO never asks. Not verified at run time. |
-| Other features | Skills, slash commands, hooks and plugins of the repository and the user are not loaded. | Sixteen features that act outside the profile are turned off (see Codex above). |
+| MCP servers | None: `--strict-mcp-config` with no config, checked in the client's start-up event. With the user's client configuration loaded, theirs. | The user's configuration is not loaded unless the profile loads it. A project's own applies only if Codex trusts the project, which SAIO never asks. Not verified at run time. |
+| Other features | Skills, slash commands, hooks and plugins of the repository and the user are not loaded, unless the profile loads the user's client configuration. | Sixteen features that act outside the profile are turned off unless the policy keeps them on (see Codex above). |
 
 A profile with no tool at all (Claude Code without read, write, shell, web or a custom tool) is
 refused.
 
-The default tool policy denies paths and commands, so a Codex agent is refused until the
-operator empties both lists, and a Claude Code agent with the shell is refused until the policy
-denies no path and the network is open. That is deliberate: the alternative is a control that
-does not hold. Model fallbacks are not used.
+The default tool policy denies `/etc/**`, `~/.ssh/**`, `**/.env` and `**/.git/**`, and the
+commands `rm -rf /` and `sudo *`, with the network disabled. The user edits or empties these
+lists in Limits and tools. With them, a Codex agent is refused until both lists are empty, and
+a Claude Code agent with the shell is refused until the policy denies no path and the network
+is open, unless it has a guarded shell. Allowlist and restricted network, allowed-path lists and
+secrets are refused on both clients. Model fallbacks are not used.
 
 A commit in the agent's own worktree cannot leave it: the worktree is on its own branch, and
 before SAIO commits, discards or merges there it checks that the Git folder, the `.git` file
 and the branch are the ones it made, or the node fails with `worktree_failed`. The agent can
 still commit as often as it likes on that branch. What it cannot be held from, with an
 unconfined Claude Code shell, is running Git on the project itself, which is why that shell
-needs every permission.
+needs every permission unless the user takes a guarded shell.
 
 ## Custom tools
 
@@ -168,9 +192,10 @@ A disabled tool is not granted and is not in the prompt.
 
 When a run is started, every assigned, enabled tool is checked against the policy the run will
 carry, with the profile: a match with a denied command is refused with `tool_denied`, a writer
-on Claude Code without the shell with `tool_runs_written_code` (it could write code and run it
-through `cargo test`, around the denied paths and the network rule), a Git command the profile
-may not run with `tool_git_forbidden`, and a stored command that is not plain (a
+on Claude Code without the shell or a guarded shell with `tool_runs_written_code` (it could
+write code and run it through `cargo test`, around the denied paths and the network rule), a Git command the profile
+may not run, including `gh pr create` when pull requests are Manual, with `tool_git_forbidden`,
+and a stored command that is not plain (a
 document edited by hand) with `tool_command_invalid`. These four are shown as they are, and
 every other refusal as `permission_not_enforceable`. The backend runs the same checks again
 when the agent is launched, and there any refusal ends the node as
@@ -184,7 +209,9 @@ exposed](../security/agent-processes.md#agent-clients-and-test-commands).
 
 A client or a test command starts with the [environment
 allowlist](../security/agent-processes.md#client-environment) and nothing else of SAIO's
-environment. No provider key passes: the client signs in with its own login.
+environment. A client also gets the variables the tool policy names under "Extra environment
+variables for clients" (`ToolPolicy::inherit_env`), read from SAIO's own environment. No
+provider key passes unless the user names it there: the client signs in with its own login.
 
 ## Starting the client
 

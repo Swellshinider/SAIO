@@ -430,8 +430,8 @@ fn report_of<'a>(run: &'a Run, source: Option<&FlowNode>) -> Option<&'a str> {
 
 /// The items of the plan the fan-out `node` reads, validated and cut to bounds. Fails with
 /// `invalid_report` when there is no valid `PlanReport.v1`, `empty_plan` for a plan with no
-/// item, and `too_many_items` for more than `MAX_PLAN_ITEMS`. A planner that ran several
-/// instances is read at its first report.
+/// item, and `too_many_items` for more than the project's `Budget::max_plan_items`. A
+/// planner that ran several instances is read at its first report.
 pub fn plan_items(run: &Run, node: &FlowNode) -> Result<Vec<WorkItem>, &'static str> {
     let source = plan_source(&run.flow.nodes, &run.profiles, &node.id);
     let text = report_of(run, source).ok_or("invalid_report")?;
@@ -441,7 +441,7 @@ pub fn plan_items(run: &Run, node: &FlowNode) -> Result<Vec<WorkItem>, &'static 
     if plan.items.is_empty() {
         return Err("empty_plan");
     }
-    if plan.items.len() > MAX_PLAN_ITEMS {
+    if plan.items.len() > run.budget.max_plan_items as usize {
         return Err("too_many_items");
     }
     Ok(plan
@@ -834,6 +834,7 @@ mod tests {
             tool_policy: ToolPolicy::default(),
             status: RunStatus::Running,
             base_commit: String::new(),
+            base_branch: String::new(),
             branch: String::new(),
             nodes: states,
             rework_loops: vec![],
@@ -891,6 +892,11 @@ mod tests {
         assert_eq!(plan_items(&run, fan), Err("too_many_items"));
         state(&mut run, "plan").reports = vec![plan_with(MAX_PLAN_ITEMS)];
         assert_eq!(plan_items(&run, fan).unwrap().len(), MAX_PLAN_ITEMS);
+        // The project sets the bound.
+        run.budget.max_plan_items = 3;
+        assert_eq!(plan_items(&run, fan), Err("too_many_items"));
+        state(&mut run, "plan").reports = vec![plan_with(3)];
+        assert_eq!(plan_items(&run, fan).unwrap().len(), 3);
 
         // What a plan item holds is cut, and kept in one line where it is a name.
         let long = "x".repeat(MAX_DESCRIPTION + 50);

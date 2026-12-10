@@ -250,12 +250,6 @@ pub struct ThreadSessionRef {
     pub resumable: bool,
 }
 
-/// Maximum follow-up messages queued on a single thread.
-pub const MAX_QUEUED_MESSAGES: usize = 10;
-
-/// Maximum project files attached to a single interactive message or queued follow-up.
-pub const MAX_ATTACHED_FILES: usize = 8;
-
 /// Metadata persisted on an `OperatorMessage` for an attached workspace file.
 /// Raw file contents are never stored in SQLite.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]

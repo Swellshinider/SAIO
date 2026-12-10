@@ -680,15 +680,18 @@ fn queued_messages_render_across_states_locales_themes_and_respect_close_guard(
         app.projects[0].sidebar_threads[0].id.clone()
     });
 
-    // Queue all MAX_QUEUED_MESSAGES (10) follow-up messages while active to exercise bounded
-    // scrolling, full-queue state, and tight debug stack budgets; verify close guard is engaged.
+    // Queue as many follow-up messages as App Settings allow (set while the project is open)
+    // to exercise bounded scrolling, full-queue state, and tight debug stack budgets; verify
+    // close guard is engaged.
+    let max_queued = 6;
     visual_cx.update(|window, cx| {
             app.update(cx, |app, cx| {
+                app.set_conversation_limits(|r| r.max_queued_messages = max_queued as u32);
                 app.projects[0]
                     .screens
                     .threads
                     .select_thread(thread_id.clone());
-                for idx in 1..=crate::model::MAX_QUEUED_MESSAGES {
+                for idx in 1..=max_queued {
                     app.projects[0]
                         .screens
                         .threads
@@ -699,19 +702,19 @@ fn queued_messages_render_across_states_locales_themes_and_respect_close_guard(
                 }
             });
         });
-    pump_until(&app, visual_cx, "10 queued messages persisted", |app| {
+    pump_until(&app, visual_cx, "all queued messages persisted", |app| {
         let Mode::Project(ws) = &app.projects[0].mode else {
             return false;
         };
         ws.store
             .thread(&thread_id)
-            .is_ok_and(|th| th.queued_messages.len() == crate::model::MAX_QUEUED_MESSAGES)
+            .is_ok_and(|th| th.queued_messages.len() == max_queued)
     });
     app.read_with(visual_cx, |app, _| {
         assert!(app.projects[0].thread_in_progress());
     });
 
-    // Render active queue (full 10 items) + inline edit across all locales and both themes.
+    // Render active queue (full queue) + inline edit across all locales and both themes.
     let first_qid = app.read_with(visual_cx, |app, _| {
         let Mode::Project(ws) = &app.projects[0].mode else {
             unreachable!()
@@ -749,7 +752,7 @@ fn queued_messages_render_across_states_locales_themes_and_respect_close_guard(
         });
     });
 
-    // Stop the turn: queue pauses (all 10 items preserved), and close guard MUST NOT fire.
+    // Stop the turn: queue pauses (all items preserved), and close guard MUST NOT fire.
     visual_cx.update(|_, cx| {
         app.update(cx, |app, cx| {
             app.projects[0]
@@ -771,8 +774,7 @@ fn queued_messages_render_across_states_locales_themes_and_respect_close_guard(
                 return false;
             };
             ws.store.thread(&thread_id).is_ok_and(|th| {
-                th.status == ThreadStatus::Interrupted
-                    && th.queued_messages.len() == crate::model::MAX_QUEUED_MESSAGES
+                th.status == ThreadStatus::Interrupted && th.queued_messages.len() == max_queued
             }) && !app.projects[0].thread_in_progress()
         },
     );
