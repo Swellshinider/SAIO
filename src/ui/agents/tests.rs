@@ -20,6 +20,8 @@ fn sample() -> AgentInput {
 fn form_round_trips_the_input() {
     let mut input = sample();
     input.permissions.tools = vec!["tests-1".into(), "lint-2".into()];
+    input.instruction_ids = vec!["instruction-assigned".into()];
+    input.excluded_instruction_ids = vec!["instruction-global".into()];
     assert_eq!(Form::from_input(&input).to_input(), input);
 }
 

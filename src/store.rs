@@ -17,6 +17,7 @@ use crate::model::*;
 use crate::providers;
 
 mod entities;
+mod instructions;
 mod runs;
 mod search;
 mod settings;
@@ -37,6 +38,7 @@ pub const AGENT: &str = "agent";
 pub const FLOW: &str = "flow";
 pub const PROVIDER: &str = "provider";
 pub const SKILL: &str = "skill";
+pub const INSTRUCTION: &str = "instruction";
 pub const SETTINGS: &str = "settings";
 pub const RUN: &str = "run";
 pub const RUN_EVENT: &str = "run_event";

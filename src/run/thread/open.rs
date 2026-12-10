@@ -44,6 +44,20 @@ impl Worker {
         crate::skills::resolve_skills(&all, profile, Some(overrides))
     }
 
+    pub(super) fn resolve_thread_instructions(
+        &self,
+        profile: &AgentProfile,
+        overrides: &ThreadSkillOverrides,
+    ) -> crate::skills::ResolvedSkills {
+        let all = self
+            .app_store
+            .as_ref()
+            .and_then(|s| s.instructions_lenient().ok())
+            .map(|(list, _)| list)
+            .unwrap_or_default();
+        crate::instructions::resolve_instructions(&all, profile, Some(overrides))
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn open_live_session(
         &mut self,
@@ -55,6 +69,7 @@ impl Worker {
         location: ExecutionLocation,
         workdir: PathBuf,
         skills_fingerprint: String,
+        instructions_fingerprint: String,
     ) -> Result<LiveSession> {
         let epoch = self.next_epoch;
         self.next_epoch += 1;
@@ -98,6 +113,7 @@ impl Worker {
             permission_mode,
             model_override,
             skills_fingerprint,
+            instructions_fingerprint,
             active_turn: None,
             active_segment_started: None,
             turn_active_elapsed: Duration::ZERO,

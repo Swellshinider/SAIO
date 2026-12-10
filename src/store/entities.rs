@@ -94,6 +94,8 @@ impl Store {
             output_schema: input.output_schema,
             skill_ids: input.skill_ids,
             excluded_skill_ids: input.excluded_skill_ids,
+            instruction_ids: input.instruction_ids,
+            excluded_instruction_ids: input.excluded_instruction_ids,
             updated_at: now.clone(),
             versions: vec![AgentVersion {
                 version: 1,
@@ -123,6 +125,8 @@ impl Store {
         profile.output_schema = input.output_schema;
         profile.skill_ids = input.skill_ids;
         profile.excluded_skill_ids = input.excluded_skill_ids;
+        profile.instruction_ids = input.instruction_ids;
+        profile.excluded_instruction_ids = input.excluded_instruction_ids;
         self.bump_agent(&mut profile, AgentChange::Edited)?;
         self.put(AGENT, id, &profile)?;
         Ok(profile)

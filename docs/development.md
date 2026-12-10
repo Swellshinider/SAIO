@@ -183,7 +183,7 @@ under `src/ui/` with a `State` and a `render` function called from `src/app.rs`.
 screen (threads, tasks, runs, settings, setup) takes
 `(app: &mut SaioApp, index: usize, window: &mut Window, cx: &mut Context<SaioApp>)`, where
 `index` selects the open project. An app-level screen takes no index: `ui::inbox`,
-`ui::skills` and the command palette take `(app, window, cx)`, and `ui::app_settings`,
+`ui::skills`, `ui::instructions` and the command palette take `(app, window, cx)`, and `ui::app_settings`,
 `ui::providers` and `ui::release_notes` take `(app, cx)`.
 Screens use `Store` for data and never open the database themselves. The one worker that
 does is `Runner::start`, which prepares a run off the UI thread with its own connection.

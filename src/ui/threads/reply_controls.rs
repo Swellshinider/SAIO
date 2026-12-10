@@ -5,6 +5,7 @@ use super::composer::{render_attach_button, render_char_limit_hint, render_compo
 use super::guide_stage::guide_is_active;
 use super::inputs::primary_enter_label;
 use super::inspector::render_reply_skills_selector;
+use super::instructions_context::render_reply_instructions_selector;
 use super::*;
 
 #[inline(never)]
@@ -354,6 +355,7 @@ pub(super) fn render_reply_composer_card(
     let attachments_bar = render_composer_attachments(app, index, cx);
     let char_hint = render_char_limit_hint(draft_len, locale, cx);
     let perm_selector = render_reply_perm_selector(app, index, thread, cx);
+    let instructions_selector = render_reply_instructions_selector(app, index, thread, cx);
     let skills_selector = render_reply_skills_selector(app, index, thread, cx);
     let workflow_selector = render_reply_workflow_selector(app, index, thread, cx);
     let guide_selector = render_reply_guide_selector(app, index, thread, cx);
@@ -396,6 +398,7 @@ pub(super) fn render_reply_composer_card(
                         .child(attach_btn)
                         .child(perm_selector)
                         .children(skills_selector)
+                        .children(instructions_selector)
                         .child(workflow_selector)
                         .children(guide_selector),
                 )

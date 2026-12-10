@@ -1169,6 +1169,8 @@ mod tests {
             output_schema: String::new(),
             skill_ids: assigned.iter().map(|s| (*s).into()).collect(),
             excluded_skill_ids: excluded.iter().map(|s| (*s).into()).collect(),
+            instruction_ids: Vec::new(),
+            excluded_instruction_ids: Vec::new(),
             updated_at: "2026-12-09T00:00:00Z".into(),
             versions: Vec::new(),
         }

@@ -45,6 +45,7 @@ mod conversation;
 mod guide_stage;
 mod inputs;
 mod inspector;
+mod instructions_context;
 mod items;
 mod launcher;
 mod overview;
@@ -146,6 +147,7 @@ pub struct State {
     selected_guide: Option<String>,
     /// Per-conversation global skill overrides for a brand-new thread before turn 1.
     draft_skill_overrides: ThreadSkillOverrides,
+    draft_instruction_overrides: ThreadSkillOverrides,
     /// Per-thread draft text in the active thread's bottom reply dock.
     reply_drafts: HashMap<String, String>,
     /// Per-thread attached workspace file paths in the active thread's bottom reply dock.
@@ -224,6 +226,7 @@ impl Default for State {
             selected_flow: None,
             selected_guide: None,
             draft_skill_overrides: ThreadSkillOverrides::default(),
+            draft_instruction_overrides: ThreadSkillOverrides::default(),
             reply_drafts: HashMap::new(),
             reply_attachments: HashMap::new(),
             file_picker: FilePickerState::default(),
@@ -294,6 +297,7 @@ impl State {
         self.composer_mode = ComposerMode::Chat;
         self.selected_task = None;
         self.draft_skill_overrides.clear();
+        self.draft_instruction_overrides.clear();
         self.editing_title = false;
         self.search_open = false;
         self.search_query.clear();

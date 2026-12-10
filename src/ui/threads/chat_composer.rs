@@ -9,6 +9,7 @@ use super::inputs::{
     resolved_profile,
 };
 use super::inspector::render_new_skills_selector;
+use super::instructions_context::render_new_instructions_selector;
 use super::*;
 
 pub(super) fn render_chat_launcher_composer(
@@ -460,6 +461,9 @@ pub(super) fn render_chat_launcher_composer(
     );
     let attachments_bar = render_composer_attachments(app, index, cx);
     let file_picker_popover = render_file_picker_popover(app, index, cx);
+    let instructions_selector = picked
+        .as_ref()
+        .map(|prof| render_new_instructions_selector(app, index, prof, cx));
     let skills_selector = picked
         .as_ref()
         .map(|prof| render_new_skills_selector(app, index, prof, cx));
@@ -651,6 +655,7 @@ pub(super) fn render_chat_launcher_composer(
                                 .child(perm_selector)
                                 .child(loc_selector)
                                 .children(skills_selector)
+                                .children(instructions_selector)
                                 .children(guide_selector),
                         )
                         .child(

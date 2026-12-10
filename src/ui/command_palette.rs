@@ -23,6 +23,9 @@ pub enum PaletteAction {
     JumpAttention(PathBuf),
     OpenInbox,
     OpenSkills,
+    OpenInstructions,
+    NewInstruction,
+    OpenInstruction(String),
     NewSkill,
     ImportSkill,
     OpenSkill(String),
@@ -224,6 +227,39 @@ pub fn build_items(app: &SaioApp) -> Vec<PaletteItem> {
         pre_matched: false,
         action: PaletteAction::ImportSkill,
     });
+    for (label, action) in [
+        ("instructions.title", PaletteAction::OpenInstructions),
+        ("instructions.new", PaletteAction::NewInstruction),
+    ] {
+        items.push(PaletteItem {
+            group: "nav.palette.group.actions",
+            label: t(label),
+            detail: None,
+            keywords: format!("{} instructions custom rules agents", t(label)),
+            icon: theme::icon::SKILLS,
+            shortcut: None,
+            active: false,
+            attention: false,
+            pre_matched: false,
+            action,
+        });
+    }
+    if let Ok(list) = app.instructions() {
+        for item in list {
+            items.push(PaletteItem {
+                group: "instructions.palette_group",
+                label: item.name.clone(),
+                detail: Some(item.description),
+                keywords: format!("{} instructions", item.name),
+                icon: theme::icon::SKILLS,
+                shortcut: None,
+                active: false,
+                attention: false,
+                pre_matched: false,
+                action: PaletteAction::OpenInstruction(item.id),
+            });
+        }
+    }
     if let Ok(skill_list) = app.skills() {
         for sk in skill_list {
             let stats = crate::skills::stats_for_skill(&sk);

@@ -366,6 +366,7 @@ policy are translated into the client's own controls, and anything the client ca
 express is refused at start with `permission_not_enforceable`, instead of being dropped.
 
 - **Prompt.** Task title, description and acceptance criteria, the profile's instructions,
+  its snapshotted [library instructions](../architecture.md#agent-instructions) and skills,
   the plan item of a `per_plan_item` instance, the options of an agent that a decision step
   reads, the commands of the [custom tools](#custom-tools) the profile is assigned (name,
   command and a description cut to 300 characters, as the operator's text), the reports of the

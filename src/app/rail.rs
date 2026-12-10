@@ -5,6 +5,7 @@ impl SaioApp {
         let s = theme::surfaces(cx);
         let locale = self.locale;
         let in_inbox = self.global_view == GlobalView::Inbox;
+        let in_instructions = self.global_view == GlobalView::Instructions;
         let in_skills = self.global_view == GlobalView::Skills;
         let in_global = self.global_view != GlobalView::Project;
         let (fleet_running, fleet_attention) = self.fleet_summary();
@@ -113,6 +114,17 @@ impl SaioApp {
                     .when(in_skills, |b| b.bg(s.active_row).text_color(s.text))
                     .on_click(cx.listener(|app, _, _, cx| {
                         app.open_skills(cx);
+                    })),
+            )
+            .child(
+                Button::new("rail-instructions")
+                    .ghost()
+                    .icon(theme::icon::SKILLS)
+                    .tooltip(locale.text("instructions.title").to_owned())
+                    .selected(in_instructions)
+                    .when(in_instructions, |b| b.bg(s.active_row).text_color(s.text))
+                    .on_click(cx.listener(|app, _, _, cx| {
+                        app.open_instructions(cx);
                     })),
             )
             .child(

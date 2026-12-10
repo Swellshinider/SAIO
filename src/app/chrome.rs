@@ -21,6 +21,10 @@ impl SaioApp {
         let mut crumb = Breadcrumb::new().child(BreadcrumbItem::new("SAIO"));
         if self.global_view == GlobalView::Inbox {
             crumb = crumb.child(BreadcrumbItem::new(locale.text("nav.inbox").to_owned()));
+        } else if self.global_view == GlobalView::Instructions {
+            crumb = crumb.child(BreadcrumbItem::new(
+                locale.text("instructions.title").to_owned(),
+            ));
         } else if self.global_view == GlobalView::Skills {
             crumb = crumb.child(BreadcrumbItem::new(locale.text("nav.skills").to_owned()));
         } else if self.global_view == GlobalView::Settings {

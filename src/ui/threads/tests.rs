@@ -74,6 +74,8 @@ fn format_profile_capabilities_lists_active_permissions_and_enabled_tools() {
         output_schema: String::new(),
         skill_ids: vec![],
         excluded_skill_ids: vec![],
+        instruction_ids: Vec::new(),
+        excluded_instruction_ids: Vec::new(),
         enabled: true,
         version: 1,
         versions: vec![],
@@ -229,6 +231,7 @@ fn cancel_confirm_survives_run_changed_ticks_until_uncancellable() {
         flow: flow.clone(),
         profiles: vec![],
         skills: vec![],
+        instructions: vec![],
         budget: Budget::default(),
         tool_policy: ToolPolicy::default(),
         status,
@@ -297,6 +300,7 @@ fn queue_edit_reconciles_on_dispatch_and_dismisses_on_escape() {
             location: ExecutionLocation::Worktree,
             task_id: None,
             skill_overrides: Default::default(),
+            instruction_overrides: Default::default(),
         })
         .unwrap();
     thread.queued_messages.push(QueuedMessage {
@@ -356,6 +360,7 @@ fn guided_launcher_picker_and_stage_cards_render_with_their_buttons(cx: &mut Tes
             location: ExecutionLocation::Local,
             task_id: None,
             skill_overrides: Default::default(),
+            instruction_overrides: Default::default(),
         })
         .unwrap();
     let root = seed.dir.0.clone();
@@ -509,6 +514,7 @@ fn markdown_agent_message_gate_brief_and_inspector_guide_render(cx: &mut TestApp
             location: ExecutionLocation::Local,
             task_id: None,
             skill_overrides: Default::default(),
+            instruction_overrides: Default::default(),
         })
         .unwrap();
     let mut shown = thread.clone();
@@ -665,6 +671,7 @@ fn composer_file_picker_chips_and_operator_attachments_render(cx: &mut TestAppCo
             location: ExecutionLocation::Local,
             task_id: None,
             skill_overrides: Default::default(),
+            instruction_overrides: Default::default(),
         })
         .unwrap();
     let fake = Scripted::shared();

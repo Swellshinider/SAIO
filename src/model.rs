@@ -2,6 +2,7 @@
 
 mod agents;
 mod flows;
+mod instructions;
 mod providers;
 mod runs;
 mod skills;
@@ -9,6 +10,7 @@ mod threads;
 
 pub use agents::*;
 pub use flows::*;
+pub use instructions::*;
 pub use providers::*;
 pub use runs::*;
 pub use skills::*;

@@ -84,6 +84,14 @@ missing source shows an error and creates nothing. Tasks and credentials are nev
   import/export. Agent profiles (Settings → Agents) display combined prompt token overhead and let
   the operator assign or opt out of global skills; conversations expose a quick **Skills** override
   menu in the composer and list active skills with token weights in the Inspector.
+- **Instructions.** A global library alongside Skills, with search, activation/state filters,
+  create/edit/duplicate actions, enable/disable and confirmed deletion. Each entry has a name,
+  optional description, Markdown content, activation and priority, with live token estimates
+  and safe preview. Profiles can assign or exclude instructions; composers support per-conversation
+  overrides and resetting to the profile selection. The Inspector lists effective instructions,
+  their source and token subtotal separately from Skills. The profile's custom text takes
+  precedence over Instructions, and Instructions over Skills; runtime permissions bound all guidance.
+  ![Conversation with active instructions and a changed verification marker](../images/instructions.png)
 - **Inbox.** A cross-project feed aggregating pending run and thread approvals, unanswered agent
   questions, recoverable interrupted sessions, and recent or archived threads and runs across all
   open workspaces, with category filters (`All`, `Needs attention`, `Active`, `Recent`, `Archived`),

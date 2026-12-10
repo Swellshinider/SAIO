@@ -337,6 +337,8 @@ pub struct Thread {
     #[serde(default)]
     pub skill_overrides: ThreadSkillOverrides,
     #[serde(default)]
+    pub instruction_overrides: ThreadSkillOverrides,
+    #[serde(default)]
     pub task_id: Option<String>,
     #[serde(default)]
     pub status: ThreadStatus,
@@ -389,6 +391,7 @@ pub struct ThreadCreate {
     pub location: ExecutionLocation,
     pub task_id: Option<String>,
     pub skill_overrides: ThreadSkillOverrides,
+    pub instruction_overrides: ThreadSkillOverrides,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]

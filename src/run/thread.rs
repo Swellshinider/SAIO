@@ -147,6 +147,10 @@ pub enum ThreadCommand {
         thread_id: String,
         overrides: ThreadSkillOverrides,
     },
+    UpdateInstructions {
+        thread_id: String,
+        overrides: ThreadSkillOverrides,
+    },
     Stop {
         thread_id: String,
     },
@@ -300,6 +304,7 @@ struct LiveSession {
     model_override: Option<String>,
     /// Deterministic fingerprint of resolved global skills when this session process opened.
     skills_fingerprint: String,
+    instructions_fingerprint: String,
     /// Active turn number if a turn is currently in progress.
     active_turn: Option<u32>,
     /// Active runtime accumulator (paused while awaiting operator approval).

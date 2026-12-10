@@ -5,6 +5,7 @@ mod defaults;
 mod error;
 mod flow;
 mod i18n;
+mod instructions;
 mod model;
 mod project;
 mod providers;

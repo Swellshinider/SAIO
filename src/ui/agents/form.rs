@@ -2,6 +2,58 @@
 
 use super::*;
 
+fn render_instruction_assignments(app: &SaioApp, index: usize, cx: &mut Context<SaioApp>) -> Div {
+    let locale = app.locale;
+    let root = app.projects[index].root.clone();
+    let form = &app.projects[index].screens.agents.form;
+    let mut body = v_flex().w_full().gap(px(8.0));
+    match app.instructions() {
+        Err(err) => body = body.child(theme::notice(Tone::Danger, error_text(locale, &err), cx)),
+        Ok(items) => {
+            for (idx, item) in items.into_iter().filter(|item| item.enabled).enumerate() {
+                let inherited =
+                    crate::skills::activation_matches_role(&item.activation, &form.role_name())
+                        .is_some();
+                let active = !form.excluded_instruction_ids.contains(&item.id)
+                    && (inherited || form.instruction_ids.contains(&item.id));
+                let stats =
+                    crate::skills::skill_token_stats(&item.name, &item.description, &item.content);
+                let label = format!(
+                    "{} ({} tok)",
+                    item.name,
+                    crate::skills::format_tokens(stats.total_tokens)
+                );
+                let id = item.id;
+                let root = root.clone();
+                body = body.child(widgets::checkbox(
+                    ("agent-instruction", idx),
+                    label,
+                    active,
+                    cx.listener(move |app, checked: &bool, _, cx| {
+                        if let Some(index) = app.entry_index(&root) {
+                            let form = &mut app.projects[index].screens.agents.form;
+                            form.instruction_ids.retain(|entry| entry != &id);
+                            form.excluded_instruction_ids.retain(|entry| entry != &id);
+                            if *checked && !inherited {
+                                form.instruction_ids.push(id.clone());
+                            } else if !*checked && inherited {
+                                form.excluded_instruction_ids.push(id.clone());
+                            }
+                            cx.notify();
+                        }
+                    }),
+                ));
+            }
+        }
+    }
+    theme::section(
+        locale.text("instructions.title").to_owned(),
+        Some(locale.text("instructions.profile_hint").to_owned().into()),
+        body,
+        cx,
+    )
+}
+
 fn ensure_form_inputs(
     app: &mut SaioApp,
     index: usize,
@@ -719,10 +771,18 @@ pub(super) fn render_form(
         output_schema: draft_input.output_schema.clone(),
         skill_ids: draft_input.skill_ids.clone(),
         excluded_skill_ids: draft_input.excluded_skill_ids.clone(),
+        instruction_ids: draft_input.instruction_ids.clone(),
+        excluded_instruction_ids: draft_input.excluded_instruction_ids.clone(),
         updated_at: String::new(),
         versions: Vec::new(),
     };
     let draft_overhead = crate::skills::profile_prompt_overhead(&draft_profile, &all_skills, None);
+    let reusable_tokens = crate::instructions::resolve_instructions(
+        &app.instructions().unwrap_or_default(),
+        &draft_profile,
+        None,
+    )
+    .total_tokens;
     let target = skill_budget.target_tokens_per_agent.max(1);
     let bar_denom = (target.max(draft_overhead.skills_tokens) as f32).max(1.0);
     let form_segments: Vec<(f32, Hsla)> = draft_overhead
@@ -761,7 +821,7 @@ pub(super) fn render_form(
         Some(
             locale
                 .format(
-                    "agents.skills_overhead",
+                    "instructions.overhead",
                     &[
                         (
                             "base",
@@ -772,8 +832,14 @@ pub(super) fn render_form(
                             &crate::skills::format_tokens(draft_overhead.skills_tokens),
                         ),
                         (
+                            "instructions",
+                            &crate::skills::format_tokens(reusable_tokens),
+                        ),
+                        (
                             "total",
-                            &crate::skills::format_tokens(draft_overhead.total_tokens),
+                            &crate::skills::format_tokens(
+                                draft_overhead.total_tokens.saturating_add(reusable_tokens),
+                            ),
                         ),
                     ],
                 )
@@ -908,6 +974,8 @@ pub(super) fn render_form(
         cx,
     );
 
+    let reusable_instructions_section = render_instruction_assignments(app, index, cx);
+
     let schema_section = theme::section(
         locale.text("agents.output_schema").to_owned(),
         None,
@@ -944,6 +1012,7 @@ pub(super) fn render_form(
         ))
         .child(instructions_section)
         .child(skills_section)
+        .child(reusable_instructions_section)
         .child(schema_section);
 
     theme::page(title, subtitle, Some(actions), body, cx).into_any_element()

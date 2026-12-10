@@ -49,7 +49,7 @@ Consulte o [guia de desenvolvimento local](docs/development.md) para executá-lo
 - **`.deb` do Linux**: execute `sudo apt remove saio`.
 - **Instalação via Cargo**: execute `cargo uninstall saio`.
 
-Os dados de um projeto ficam na pasta `.saio/` dele — exclua essa pasta para removê-los. O SAIO também mantém pequenos arquivos por usuário com seus projetos recentes, idioma, tema, preferências de atualização e layout da barra lateral, a lista de projetos abertos e a seleção, atualizações preparadas e o banco de dados do app `saio.db` com seus provedores habilitados e habilidades globais de agentes, no diretório de configuração da plataforma (ou em `SAIO_CONFIG_DIR`).
+Os dados de um projeto ficam na pasta `.saio/` dele — exclua essa pasta para removê-los. O SAIO também mantém pequenos arquivos por usuário com seus projetos recentes, idioma, tema, preferências de atualização e layout da barra lateral, a lista de projetos abertos e a seleção, atualizações preparadas e o banco de dados do app `saio.db` com seus provedores habilitados, habilidades globais de agentes e instruções reutilizáveis, no diretório de configuração da plataforma (ou em `SAIO_CONFIG_DIR`).
 
 ## Uso
 
@@ -61,11 +61,11 @@ configuração inicial pode copiar opções selecionadas de um projeto que você
 
 A barra lateral prioriza o chat, com um cabeçalho compacto trazendo os botões **Filtrar** e
 **Buscar** (`Ctrl+Shift+F` / `Cmd+Shift+F`), links no topo para **Nova conversa**, **Adicionar
-projeto**, **Caixa de entrada** e **Habilidades**, uma lista plana de **Projetos** (com um menu `⋯` em cada linha de projeto para abrir o
+projeto**, **Caixa de entrada**, **Habilidades** e **Instruções**, uma lista plana de **Projetos** (com um menu `⋯` em cada linha de projeto para abrir o
 quadro de Tarefas, o stream de Execuções, as Configurações do projeto, Nova conversa ou Fechar
 projeto) e uma seção recolhível **Recentes** logo abaixo, filtrável pelo projeto selecionado ou por
 todos os projetos abertos, com filtros de status/arquivadas e busca ao vivo nas mensagens. Pressione
-`Ctrl+K` (`Cmd+K` no macOS) para buscar comandos, projetos, habilidades globais, conversas (incluindo conversas
+`Ctrl+K` (`Cmd+K` no macOS) para buscar comandos, projetos, habilidades e instruções globais, conversas (incluindo conversas
 arquivadas e trechos de mensagens), tarefas e execuções em todos os espaços de trabalho abertos. Um
 compositor unificado **Nova conversa** conversa com um perfil de agente — opcionalmente
 pré-preenchido e editável a partir de uma tarefa existente, com anexos `@file` de contexto de
@@ -79,7 +79,14 @@ restauração de conversas arquivadas. **Habilidades** gerencia instruções reu
 compartilhadas entre todos os projetos (`Global`, `Por função` ou `Atribuída` por perfil de agente,
 além de substituições por conversa), com um painel visual de impacto de tokens (barra empilhada,
 simulador de impacto por função/agente, orçamento flexível configurável de tokens e medição em tempo
-real no editor), modelos iniciais opcionais e importação/exportação portátil de `SKILL.md`. A **Caixa de entrada** reúne aprovações pendentes, perguntas
+real no editor), modelos iniciais opcionais e importação/exportação portátil de `SKILL.md`.
+**Instruções** gerencia uma biblioteca separada de orientações personalizadas para todo o app,
+com ativação global, por função e por agente, substituições por conversa, prévia Markdown e
+estimativas de tokens ao vivo. Os perfis podem manter seu próprio texto personalizado, que tem
+precedência sobre Instruções; Instruções têm precedência sobre Habilidades. As permissões e
+aprovações do runtime limitam todas as orientações. As execuções mantêm uma cópia fixa, e as
+conversas recarregam orientações alteradas antes do próximo turno.
+A **Caixa de entrada** reúne aprovações pendentes, perguntas
 de agentes e conversas e execuções recentes e arquivadas pesquisáveis em todos os espaços de
 trabalho abertos, com filtro por projeto e restauração direta na lista. Em Execuções, você pode
 acompanhar o stream do agente, etapas, logs, custo e aprovações, responder a perguntas, cancelar,
