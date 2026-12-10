@@ -50,9 +50,19 @@ def read_design() -> tuple[tuple[int, ...], list[list[tuple[float, float]]]]:
     return tuple(color), polygons
 
 
-def render_rgba(size: int) -> bytes:
+def render_rgba(size: int, *, fit_to_canvas: bool = False) -> bytes:
     """Rasterize the SVG paths on a 4x4 sample grid, preserving transparent gaps."""
     color, polygons = read_design()
+    if fit_to_canvas:
+        xs, ys = zip(*(point for polygon in polygons for point in polygon))
+        width, height = max(xs) - min(xs), max(ys) - min(ys)
+        extent = max(width, height)
+        left = min(xs) - (extent - width) / 2
+        top = min(ys) - (extent - height) / 2
+        polygons = [
+            [((x - left) * 512 / extent, (y - top) * 512 / extent) for x, y in polygon]
+            for polygon in polygons
+        ]
     samples = 4
     scale = 512 / (size * samples)
     edges = [(a, b) for points in polygons for a, b in zip(points, points[1:])]
@@ -83,8 +93,8 @@ def png_chunk(chunk_type: bytes, data: bytes) -> bytes:
     return struct.pack(">I", len(data)) + chunk_type + data + struct.pack(">I", crc)
 
 
-def encode_png(size: int) -> bytes:
-    raw = render_rgba(size)
+def encode_png(size: int, *, fit_to_canvas: bool = False) -> bytes:
+    raw = render_rgba(size, fit_to_canvas=fit_to_canvas)
     ihdr = struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0)
     idat = zlib.compress(raw, level=9)
     return (
@@ -127,7 +137,9 @@ def main() -> None:
     for size in (128, 256, 512):
         (OUT_DIR / f"saio-{size}.png").write_bytes(pngs[size])
 
-    ico_bytes = encode_ico([(s, pngs[s]) for s in (16, 32, 48, 64, 128, 256)])
+    ico_bytes = encode_ico([
+        (s, encode_png(s, fit_to_canvas=True)) for s in (16, 32, 48, 64, 128, 256)
+    ])
     (OUT_DIR / "saio.ico").write_bytes(ico_bytes)
 
     icns_bytes = encode_icns(

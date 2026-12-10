@@ -17,7 +17,7 @@ real and local.
   database, a lock file and a `.gitignore` containing `*`.
 - Each project open in another process appears locked. Its entry offers retry and can be
   removed from the sidebar. The lock stays held until the project's workers finish.
-- The custom integrated title bar shows the sidebar toggle, context breadcrumb, global Command
+- The custom integrated title bar shows the SAIO logo, context breadcrumb, global Command
   Palette trigger (`Ctrl+K` / `Cmd+K`), live Fleet Status badge when runs are active or
   waiting for attention, and — when a newer GitHub Release is available, downloading, or ready —
   a compact VS Code-style **Update** pill button whose hover card displays the SAIO emblem,
@@ -45,13 +45,15 @@ real and local.
   pagination. A pinned footer holds **Settings** (the global [App Settings](#app-settings)). The project settings hold Agents, Workflows and Limits and tools.
   Selecting a different project leaves its runs, threads and screen state in place.
   Closing a project removes it from the saved list and keeps it in the recent list for setup.
-- The sidebar folds to a narrow icon rail (`56` points) with the toggle in the title bar or
-  `Ctrl+B` / `Cmd+B` (labels become tooltips), or drag its handle to resize it between 200 and
-  420 points. Whether it is folded, how wide it is, and whether **Recents** is collapsed — along
+- The sidebar folds to a narrow icon rail (`56` points) with a compact icon button above the
+  **Settings** footer divider, or with `Ctrl+B` / `Cmd+B` (labels become tooltips). Drag its
+  handle to resize it between 200 and 420 points. Whether it is folded, how wide it is, and
+  whether **Recents** is collapsed — along
   with the Runs right-hand inspector panel state (`Ctrl+\` / `Cmd+\`) — are kept per user, with the
   recent projects, theme and language. The rail has Inbox, Search, a project switcher, the open
   project's New conversation, Tasks and Runs, and a pinned **Settings** button that opens App
-  Settings. The rail has no project-settings button: use the `⋯` menu or the command palette.
+  Settings. Its expand button sits above the **Settings** divider. The rail has no
+  project-settings button: use the `⋯` menu or the command palette.
 - Screens share one visual language (`src/theme.rs`, built on GPUI + `gpui-component` and Lucide
   SVG icons): calm charcoal/alabaster neutral surfaces in custom SAIO Dark and SAIO Light themes,
   neutral pill selections, quiet hairline borders, one soft cobalt accent, centered reading

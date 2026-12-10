@@ -285,20 +285,32 @@ fn titlebar_controls_handle_clicks_and_restore_shortcut_focus(cx: &mut TestAppCo
         vcx.update(|window, cx| window.draw(cx).clear(cx));
     };
 
-    // Sidebar collapse/expand button in TitleBar must toggle sidebar_open both ways.
-    let toggle_at = visual_cx
-        .debug_bounds("titlebar-sidebar-toggle")
-        .expect("sidebar toggle is rendered")
-        .center();
+    // The logo stays in the title bar; the sidebar control sits above Settings in both layouts.
+    let logo = visual_cx
+        .debug_bounds("titlebar-logo")
+        .expect("SAIO logo is rendered in the title bar");
+    assert!(visual_cx.debug_bounds("titlebar-sidebar-toggle").is_none());
+    let toggle = visual_cx
+        .debug_bounds("sidebar-toggle")
+        .expect("sidebar footer toggle is rendered");
+    let settings = visual_cx
+        .debug_bounds("sidebar-settings")
+        .expect("Settings is pinned below the sidebar toggle");
+    assert!(logo.bottom() < toggle.top());
+    assert!(toggle.bottom() <= settings.top());
     assert!(app.read_with(visual_cx, |app, _| app.sidebar_open));
-    click_with_drift(visual_cx, toggle_at);
+    click_with_drift(visual_cx, toggle.center());
     assert!(!app.read_with(visual_cx, |app, _| app.sidebar_open));
 
-    let toggle_at = visual_cx
-        .debug_bounds("titlebar-sidebar-toggle")
-        .expect("sidebar toggle stays rendered when folded")
-        .center();
-    click_with_drift(visual_cx, toggle_at);
+    assert!(visual_cx.debug_bounds("titlebar-logo").is_some());
+    let toggle = visual_cx
+        .debug_bounds("sidebar-toggle")
+        .expect("expand toggle stays available in the folded rail");
+    let settings = visual_cx
+        .debug_bounds("rail-settings")
+        .expect("Settings is pinned below the rail toggle");
+    assert!(toggle.bottom() <= settings.top());
+    click_with_drift(visual_cx, toggle.center());
     assert!(app.read_with(visual_cx, |app, _| app.sidebar_open));
 
     // TitleBar Command Palette search trigger must open the palette cleanly.

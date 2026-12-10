@@ -171,6 +171,8 @@ branches and the release process are in [docs/releasing.md](releasing.md).
   updates `assets/icons/saio-{128,256,512}.png`, `saio.ico` and `saio.icns` from the vector design
   in `assets/icons/saio.svg`. The transparent SVG contains solid-color paths with absolute
   `M`, `L`, `Q` and `Z` commands. The READMEs and the in-app brand emblem use the same SVG.
+  The Windows ICO fits the logo to its canvas with uniform scaling and transparent gaps;
+  PNG and ICNS assets keep the SVG canvas margins.
   Run `python -B scripts/test_generate_icons.py` to check transparency and packaged icons.
 - **Windows**: `cargo build --release --locked` then `pwsh ./scripts/package-windows.ps1` produces
   `dist/saio-<ver>-x86_64-pc-windows-msvc.zip` and, when Inno Setup 6 (`ISCC.exe`) is installed,

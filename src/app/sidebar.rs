@@ -1,6 +1,32 @@
 use super::*;
 
 impl SaioApp {
+    pub(super) fn sidebar_toggle_button(&self, cx: &mut Context<Self>) -> Button {
+        Button::new("sidebar-toggle")
+            .debug_selector(|| "sidebar-toggle".into())
+            .ghost()
+            .xsmall()
+            .text_color(theme::surfaces(cx).muted)
+            .icon(if self.sidebar_open {
+                theme::icon::SIDEBAR_CLOSE
+            } else {
+                theme::icon::SIDEBAR_OPEN
+            })
+            .tooltip(
+                self.locale
+                    .text(if self.sidebar_open {
+                        "nav.collapse"
+                    } else {
+                        "nav.expand"
+                    })
+                    .to_owned(),
+            )
+            .on_click(cx.listener(|app, _, _, cx| {
+                app.set_sidebar_open(!app.sidebar_open);
+                cx.notify();
+            }))
+    }
+
     pub(super) fn render_sidebar_expanded(
         &mut self,
         window: &mut Window,
@@ -1256,6 +1282,7 @@ impl SaioApp {
             .child(
                 h_flex()
                     .id("sidebar-settings")
+                    .debug_selector(|| "sidebar-settings".into())
                     .w_full()
                     .h(px(32.0))
                     .px(px(10.0))
@@ -1332,6 +1359,13 @@ impl SaioApp {
                             .child(recents_header)
                             .child(recents_body),
                     ),
+            )
+            .child(
+                h_flex()
+                    .w_full()
+                    .px(px(14.0))
+                    .py(px(4.0))
+                    .child(self.sidebar_toggle_button(cx)),
             )
             .child(footer)
             .into_any_element()

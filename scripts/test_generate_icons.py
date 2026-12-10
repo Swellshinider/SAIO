@@ -43,6 +43,24 @@ class IconTests(unittest.TestCase):
                 self.assertEqual((assets / f"saio-{size}.png").read_bytes(),
                                  icons["encode_png"](size))
 
+    def test_windows_logo_fills_canvas_without_stretching(self):
+        _, polygons = icons["read_design"]()
+        xs, ys = zip(*(point for polygon in polygons for point in polygon))
+        aspect = (max(xs) - min(xs)) / (max(ys) - min(ys))
+        for size in (16, 32, 48, 64, 128, 256):
+            with self.subTest(size=size):
+                raw = icons["render_rgba"](size, fit_to_canvas=True)
+                stride = size * 4 + 1
+                visible = [(x, y) for y in range(size) for x in range(size)
+                           if raw[y * stride + 1 + x * 4 + 3]]
+                px, py = zip(*visible)
+                width = max(px) - min(px) + 1
+                height = max(py) - min(py) + 1
+                self.assertGreaterEqual(max(width, height), size - 1)
+                self.assertAlmostEqual(width / height, aspect, delta=2 / size)
+                self.assertLessEqual(abs(min(px) - (size - 1 - max(px))), 1)
+                self.assertLessEqual(abs(min(py) - (size - 1 - max(py))), 1)
+
     def test_windows_icon_contains_all_sizes(self):
         data = (assets / "saio.ico").read_bytes()
         self.assertEqual(struct.unpack_from("<HHH", data), (0, 1, 6))
@@ -50,7 +68,8 @@ class IconTests(unittest.TestCase):
             width, height, _, _, planes, depth, length, offset = struct.unpack_from(
                 "<BBBBHHII", data, 6 + i * 16)
             self.assertEqual((width, height, planes, depth), (size % 256, size % 256, 1, 32))
-            self.assertEqual(data[offset:offset + length], icons["encode_png"](size))
+            self.assertEqual(data[offset:offset + length],
+                             icons["encode_png"](size, fit_to_canvas=True))
 
     def test_macos_icon_contains_all_sizes(self):
         data = (assets / "saio.icns").read_bytes()

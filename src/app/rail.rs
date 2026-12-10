@@ -251,17 +251,22 @@ impl SaioApp {
         }
 
         let settings_selected = self.global_view == GlobalView::Settings;
-        rail = rail.child(div().flex_1()).child(
-            Button::new("rail-settings")
-                .ghost()
-                .icon(theme::icon::SETTINGS)
-                .tooltip(locale.text("nav.settings").to_owned())
-                .selected(settings_selected)
-                .when(settings_selected, |b| b.bg(s.active_row).text_color(s.text))
-                .on_click(cx.listener(|app, _, _, cx| {
-                    app.open_app_settings(cx);
-                })),
-        );
+        rail = rail
+            .child(div().flex_1())
+            .child(self.sidebar_toggle_button(cx))
+            .child(divider())
+            .child(
+                Button::new("rail-settings")
+                    .debug_selector(|| "rail-settings".into())
+                    .ghost()
+                    .icon(theme::icon::SETTINGS)
+                    .tooltip(locale.text("nav.settings").to_owned())
+                    .selected(settings_selected)
+                    .when(settings_selected, |b| b.bg(s.active_row).text_color(s.text))
+                    .on_click(cx.listener(|app, _, _, cx| {
+                        app.open_app_settings(cx);
+                    })),
+            );
 
         rail.into_any_element()
     }
