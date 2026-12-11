@@ -23,9 +23,7 @@ impl Store {
             Some(t) if !t.is_empty() => (t, false),
             _ => (String::new(), true),
         };
-        let permission_mode = input
-            .permission_mode
-            .unwrap_or_else(|| PermissionMode::default_for(&profile));
+        let permission_mode = PermissionMode::default_for(&profile);
         let budget = ThreadBudget::from_project_budget(&self.budget()?);
         let now = self.now()?;
         Ok(Thread {
@@ -194,12 +192,11 @@ impl Store {
         Ok(thread)
     }
 
-    /// Updates between-turn controls (optional model override and permission mode).
+    /// Updates the model between turns, keeping permissions bound to the agent profile.
     pub fn update_thread_controls(
         &self,
         id: &str,
         model_override: Option<String>,
-        permission_mode: PermissionMode,
     ) -> Result<Thread> {
         let model_override = clean_model_override(model_override)?;
         let mut thread = self.thread(id)?;
@@ -210,7 +207,7 @@ impl Store {
             return Err(Error::Validation("thread_active"));
         }
         thread.model_override = model_override;
-        thread.permission_mode = permission_mode;
+        thread.permission_mode = PermissionMode::default_for(&self.agent(&thread.profile_id)?);
         thread.updated_at = self.now()?;
         self.save_thread(&thread)?;
         Ok(thread)

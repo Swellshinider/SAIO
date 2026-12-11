@@ -29,11 +29,7 @@
   "instructions.duplicate_name": "{name} (cópia)",
   "instructions.delete_confirm": "Excluir esta instrução da biblioteca? Execuções existentes mantêm sua cópia fixa.",
   "instructions.palette_group": "Instruções",
-  "instructions.manage": "Gerenciar instruções",
   "instructions.none_active": "Nenhuma instrução ativa.",
-  "instructions.none_available": "Nenhuma instrução ativada disponível.",
-  "instructions.selector": "Instruções · {count} · {tokens} tok",
-  "instructions.reset": "Restaurar padrões do perfil",
   "instructions.omitted": "{count} instrução(ões) omitida(s) pelos limites de contexto.",
   "instructions.profile_hint": "Instruções globais e por função são herdadas. Desmarque para excluir ou selecione instruções adicionais."
 }

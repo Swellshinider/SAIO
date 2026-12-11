@@ -354,6 +354,53 @@ fn conversations(app: &mut SaioApp, window: &mut Window, cx: &mut Context<SaioAp
         .w_full()
         .gap(px(12.0))
         .child(numbers)
+        .child(widgets::field(
+            locale.text("app_settings.send_shortcut").to_owned(),
+            None,
+            h_flex()
+                .flex_wrap()
+                .gap(px(6.0))
+                .children([true, false].into_iter().map(|send_with_enter| {
+                    let shortcut = if cfg!(target_os = "macos") {
+                        "Cmd+Enter"
+                    } else {
+                        "Ctrl+Enter"
+                    };
+                    Button::new(if send_with_enter {
+                        "app-send-enter"
+                    } else {
+                        "app-send-modified-enter"
+                    })
+                    .debug_selector(move || {
+                        if send_with_enter {
+                            "app-send-enter".into()
+                        } else {
+                            "app-send-modified-enter".into()
+                        }
+                    })
+                    .small()
+                    .label(locale.format(
+                        if send_with_enter {
+                            "app_settings.send_enter"
+                        } else {
+                            "app_settings.send_modified_enter"
+                        },
+                        &[("shortcut", shortcut)],
+                    ))
+                    .when(app.registry.send_with_enter == send_with_enter, |b| {
+                        b.primary()
+                    })
+                    .when(app.registry.send_with_enter != send_with_enter, |b| {
+                        b.secondary()
+                    })
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        app.registry.send_with_enter = send_with_enter;
+                        app.registry.save();
+                        cx.notify();
+                    }))
+                })),
+            cx,
+        ))
         .child(widgets::checkbox(
             "app-allow-unverified",
             locale.text("app_settings.allow_unverified").to_owned(),

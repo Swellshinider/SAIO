@@ -43,12 +43,24 @@ limits](agents/agent-execution.md#permissions) before changing these controls.
 Chat is available on Windows. On other platforms, or with a client version SAIO has not
 checked, turn on **Allow client builds not verified for conversations** in **Settings →
 Conversations** to try it. Click **New conversation**, pick an agent and send your request.
+The project heading and composer are centered in the workspace. The toolbar orders the
+controls as model, agent and Local/Worktree; in an existing conversation, its agent and
+workspace are fixed. Hover over the workspace control or an option to read how it works.
+
 In the composer you can:
 
 - attach project files with `@file`;
-- choose which **Skills** and **Instructions** this conversation uses;
+- type `/` to add **Skills** to the context or toggle **Instructions** on and off, including
+  instructions inherited from the agent; the selected skill's description appears in a tooltip
+  when using the mouse or arrow keys;
+- remove a skill you added with the button on its chip;
 - queue follow-up messages while the agent is working;
 - start from an existing task.
+
+`Enter` sends your message. `Ctrl+Enter` (`Cmd+Enter` on macOS) or `Shift+Enter` adds a line.
+You can invert Enter and Ctrl/Cmd+Enter under **Settings → Conversations**. The send icon's
+tooltip shows the current action and shortcuts. When autocomplete is open, Enter selects its
+highlighted item.
 
 ### Choose where the agent works
 
@@ -70,8 +82,8 @@ commit or discard the changes in your project folder; discard keeps ignored file
 In **Agents**, each profile sets what its agent may do:
 
 - **Git commit**, **Git push** and **Open pull request** are each **Manual** (only you do it,
-  with the buttons) or **Autonomous** (the agent may do it itself, still asking first in Ask
-  mode). **Git read** is a switch.
+  with the buttons) or **Autonomous** (the agent may do it itself within the project policy).
+  **Git read** is a switch.
 - **Shell with best-effort rules** gives the agent a shell even where the client cannot fully
   hold it to the file, path and network rules. Destructive commands such as `rm` or
   `git reset --hard` ask you first in a conversation and are denied in a workflow.
@@ -80,12 +92,15 @@ In **Agents**, each profile sets what its agent may do:
 - **Extra writable folders (Codex)** lets a Codex sandbox write outside its workspace.
 - **Maximum questions per step** sets how many questions the agent may ask you during a run.
 
-In **Limits and tools**, **When a request is outside the policy** decides what happens in
+The conversation follows its agent profile. A profile without file-write, file-delete, Git
+commit or Git push permission is read-only. A Claude Code profile with any of them runs in Auto
+mode within its profile and the project policy, and a Codex one runs in Ask mode, which asks
+you before each write, command or network action. In **Limits and tools**, **When a request is outside the policy** decides what happens in
 Auto mode to an action SAIO cannot check: allow it, deny it, or ask you (the default).
 
 **Settings → Conversations** sets, for every project, how many messages may be queued, how
 many files a message may attach and after how many idle minutes a conversation's client
-closes.
+closes, along with the shortcut for sending messages.
 
 You can search a conversation (`Ctrl+F`), copy its transcript with secrets redacted, archive
 it and restore it.
@@ -138,7 +153,8 @@ over Skills. Permissions and approvals apply to all of them.
 ## Inbox and search
 
 - **Inbox** gathers approvals, agent questions, and recent and archived conversations and
-  runs from every open project.
+  runs from every open project. Its **All** filter also lists open tasks, respecting the project
+  scope and search. Select a task to start a linked conversation with its content pre-filled.
 - The command palette (`Ctrl+K`) finds commands, projects, conversations, tasks, runs,
   skills and instructions.
 - **Recents** in the sidebar lists conversations, with filters and message search.
@@ -164,7 +180,9 @@ language (English, Portuguese or Spanish), updates, conversation limits and prov
 | `Ctrl+\` | Show or hide the inspector panel |
 | `Ctrl+F` | Find in conversation |
 | `Ctrl+Shift+F` | Search the sidebar |
-| `Ctrl+Enter` | Send |
+| `Enter` | Send (configurable in Settings → Conversations) |
+| `Ctrl+Enter` / `Cmd+Enter` | Add a line (configurable in Settings → Conversations) |
+| `Shift+Enter` | Add a line |
 | `Esc` | Close the open panel or dialog |
 
 ## Going further

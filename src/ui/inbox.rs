@@ -986,7 +986,77 @@ pub fn render(app: &mut SaioApp, window: &mut Window, cx: &mut Context<SaioApp>)
         );
     }
 
-    if !show_attention && !show_threads && !show_runs {
+    let tasks: Vec<_> = app
+        .projects
+        .iter()
+        .filter(|e| matches!(e.mode, Mode::Project(_)))
+        .filter(|e| project_filter.as_ref().is_none_or(|p| p == &e.root))
+        .flat_map(|e| {
+            e.inbox_tasks
+                .iter()
+                .map(move |task| (e.root.clone(), e.name(), task.clone()))
+        })
+        .filter(|(_, project, task)| {
+            let query = query.to_lowercase();
+            query.is_empty()
+                || project.to_lowercase().contains(&query)
+                || task.title.to_lowercase().contains(&query)
+                || task.description.to_lowercase().contains(&query)
+        })
+        .collect();
+    let show_tasks = filter == Filter::All && !tasks.is_empty();
+    if show_tasks {
+        let mut list = v_flex().w_full().gap(px(6.0));
+        for (idx, (root, project, task)) in tasks.into_iter().enumerate() {
+            list = list.child(
+                h_flex()
+                    .id(("inbox-open-task", idx))
+                    .debug_selector(move || format!("inbox-open-task-{idx}"))
+                    .w_full()
+                    .px(px(16.0))
+                    .py(px(12.0))
+                    .rounded(px(theme::CARD_RADIUS))
+                    .bg(s.surface)
+                    .border_1()
+                    .border_color(s.border)
+                    .items_center()
+                    .gap(px(10.0))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(s.hover))
+                    .child(
+                        Icon::new(theme::icon::CHECK_CIRCLE)
+                            .small()
+                            .text_color(s.muted),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_sm()
+                            .text_color(s.text)
+                            .child(task.title.clone()),
+                    )
+                    .child(div().text_xs().text_color(s.muted).child(project))
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        app.open_thread_from_task(root.clone(), task.clone(), cx)
+                    })),
+            );
+        }
+        content = content.child(
+            v_flex()
+                .w_full()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(s.text)
+                        .child(locale.text("nav.inbox.open_tasks").to_owned()),
+                )
+                .child(list),
+        );
+    }
+    if !show_attention && !show_threads && !show_runs && !show_tasks {
         let cta: Option<AnyElement> = if let Some(root) = fallback_root {
             Some(
                 Button::new("inbox-empty-new-thread")
@@ -1034,3 +1104,7 @@ pub fn render(app: &mut SaioApp, window: &mut Window, cx: &mut Context<SaioApp>)
         .child(div().h(px(20.0)))
         .into_any_element()
 }
+
+#[cfg(test)]
+#[path = "inbox_tests.rs"]
+mod tests;

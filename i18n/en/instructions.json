@@ -28,11 +28,7 @@
   "instructions.duplicate_name": "{name} (copy)",
   "instructions.delete_confirm": "Delete this instruction from the library? Existing runs keep their snapshot.",
   "instructions.palette_group": "Instructions",
-  "instructions.manage": "Manage Instructions",
   "instructions.none_active": "No active instructions.",
-  "instructions.none_available": "No enabled instructions available.",
-  "instructions.selector": "Instructions · {count} · {tokens} tok",
-  "instructions.reset": "Reset to profile defaults",
   "instructions.omitted": "{count} instruction(s) omitted by context limits.",
   "instructions.profile_hint": "Global and role instructions are inherited. Uncheck to exclude, or select additional instructions.",
   "instructions.overhead": "Profile {base} + Instructions {instructions} + Skills {skills} = {total} tok"

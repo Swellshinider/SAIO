@@ -26,6 +26,7 @@ impl ProjectEntry {
             sidebar_runs: Vec::new(),
             sidebar_total_runs: 0,
             sidebar_open_tasks: 0,
+            inbox_tasks: Vec::new(),
             sidebar_runs_limit: SIDEBAR_RUNS_PAGE,
             attention_items: Vec::new(),
             admitting: false,
@@ -97,6 +98,7 @@ impl ProjectEntry {
             self.sidebar_runs.clear();
             self.sidebar_total_runs = 0;
             self.sidebar_open_tasks = 0;
+            self.inbox_tasks.clear();
             self.attention_items.clear();
             return;
         };
@@ -165,9 +167,9 @@ impl ProjectEntry {
                 .map(|list| {
                     list.into_iter()
                         .filter(|t| t.status != TaskStatus::Done)
-                        .count()
+                        .collect::<Vec<_>>()
                 })
-                .unwrap_or(0);
+                .unwrap_or_default();
             let active_res = store.active_run();
             let active_live = active_res.as_ref().map_or(true, Option::is_some);
             let active = active_res.ok().flatten();
@@ -223,7 +225,8 @@ impl ProjectEntry {
         self.run_live = run_live;
         self.thread_live = thread_live;
         self.live = run_live || thread_live;
-        self.sidebar_open_tasks = open_tasks;
+        self.sidebar_open_tasks = open_tasks.len();
+        self.inbox_tasks = open_tasks;
         self.sidebar_total_runs = recent.total;
         self.sidebar_total_threads = total_live_threads;
         self.sidebar_total_archived_threads = total_archived_threads;

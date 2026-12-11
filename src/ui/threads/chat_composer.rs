@@ -1,16 +1,13 @@
 //! Chat composer card of the New Thread launcher.
 
 use super::composer::{
-    render_attach_button, render_char_limit_hint, render_composer_attachments,
-    render_file_picker_popover,
+    confirm_picker_selection, handle_composer_key, handle_enter_action, move_picker_selection,
+    render_char_limit_hint, render_composer_attachments, render_file_picker_popover,
 };
-use super::inputs::{
-    confirm_selected_file, is_primary_enter, primary_enter_label, profile_block_reason,
-    resolved_profile,
-};
-use super::inspector::render_new_skills_selector;
-use super::instructions_context::render_new_instructions_selector;
+use super::context_picker::{render_context_picker, render_context_summary};
+use super::inputs::{profile_block_reason, resolved_profile, send_tooltip};
 use super::*;
+use gpui_kit::component::tooltip::Tooltip;
 
 pub(super) fn render_chat_launcher_composer(
     app: &mut SaioApp,
@@ -42,15 +39,9 @@ pub(super) fn render_chat_launcher_composer(
     if let Some(ref p) = picked {
         app.projects[index].screens.threads.selected_profile = Some(p.id.clone());
     }
-    let effective_mode = app.projects[index]
-        .screens
-        .threads
-        .permission_mode
-        .unwrap_or_else(|| {
-            picked
-                .as_ref()
-                .map_or(PermissionMode::Ask, PermissionMode::default_for)
-        });
+    let effective_mode = picked
+        .as_ref()
+        .map_or(PermissionMode::ReadOnly, PermissionMode::default_for);
     let location = app.projects[index].screens.threads.location;
     let model_override = app.projects[index].screens.threads.model_override.clone();
     let prompt_ready = !app.projects[index].screens.threads.prompt.trim().is_empty();
@@ -97,9 +88,9 @@ pub(super) fn render_chat_launcher_composer(
     let current_pid = picked.as_ref().map(|p| p.id.clone());
     let app_for_agent = cx.entity().clone();
     let root_for_agent = root.clone();
-    let agent_items: Vec<(String, String, PermissionMode)> = agents
+    let agent_items: Vec<(String, String)> = agents
         .iter()
-        .map(|a| (a.id.clone(), a.name.clone(), PermissionMode::default_for(a)))
+        .map(|a| (a.id.clone(), a.name.clone()))
         .collect();
     let none_label = locale.text("common.none").to_owned();
 
@@ -113,11 +104,10 @@ pub(super) fn render_chat_launcher_composer(
             if agent_items.is_empty() {
                 return menu.label(none_label.clone());
             }
-            for (aid, name, default_mode) in &agent_items {
+            for (aid, name) in &agent_items {
                 let h = app_for_agent.clone();
                 let r = root_for_agent.clone();
                 let id = aid.clone();
-                let dm = *default_mode;
                 menu = menu.item(
                     PopupMenuItem::new(name.clone())
                         .checked(current_pid.as_deref() == Some(aid.as_str()))
@@ -127,7 +117,6 @@ pub(super) fn render_chat_launcher_composer(
                                     app.projects[i].screens.threads.selected_profile =
                                         Some(id.clone());
                                     app.projects[i].screens.threads.model_override = None;
-                                    app.projects[i].screens.threads.permission_mode = Some(dm);
                                     app.projects[i].screens.threads.file_picker.loaded_for = None;
                                     cx.notify();
                                 }
@@ -167,6 +156,7 @@ pub(super) fn render_chat_launcher_composer(
     );
 
     let model_selector = Button::new("thread-composer-model")
+        .debug_selector(|| "thread-composer-model".into())
         .ghost()
         .xsmall()
         .icon(theme::icon::PROVIDER)
@@ -208,41 +198,6 @@ pub(super) fn render_chat_launcher_composer(
             menu
         });
 
-    // Permission mode selector
-    let perm_label = locale
-        .text(&format!("threads.permission.{}", effective_mode.key()))
-        .to_owned();
-    let app_for_perm = cx.entity().clone();
-    let root_for_perm = root.clone();
-    let perm_selector = Button::new("thread-composer-perm")
-        .ghost()
-        .xsmall()
-        .icon(theme::icon::POLICY)
-        .label(perm_label)
-        .dropdown_caret(true)
-        .dropdown_menu(move |mut menu, _, _| {
-            for pm in PermissionMode::ALL {
-                let h = app_for_perm.clone();
-                let r = root_for_perm.clone();
-                let label = locale
-                    .text(&format!("threads.permission.{}", pm.key()))
-                    .to_owned();
-                menu = menu.item(
-                    PopupMenuItem::new(label)
-                        .checked(effective_mode == pm)
-                        .on_click(move |_, _, cx| {
-                            h.update(cx, |app, cx| {
-                                if let Some(i) = app.entry_index(&r) {
-                                    app.projects[i].screens.threads.permission_mode = Some(pm);
-                                    cx.notify();
-                                }
-                            });
-                        }),
-                );
-            }
-            menu
-        });
-
     // Location selector (Worktree default, Local explicit)
     let loc_label = locale
         .text(&format!("threads.location.{}", location.key()))
@@ -262,16 +217,33 @@ pub(super) fn render_chat_launcher_composer(
                 let label = locale
                     .text(&format!("threads.location.{}", loc.key()))
                     .to_owned();
-                menu = menu.item(PopupMenuItem::new(label).checked(location == loc).on_click(
-                    move |_, _, cx| {
+                let tip = locale
+                    .text(match loc {
+                        ExecutionLocation::Local => "threads.location.local_warning",
+                        ExecutionLocation::Worktree => "threads.location.worktree_note",
+                    })
+                    .to_owned();
+                menu = menu.item(
+                    PopupMenuItem::element({
+                        let label = label.clone();
+                        move |_, _| {
+                            let tip = tip.clone();
+                            div().id(loc.key()).w_full().child(label.clone()).tooltip(
+                                move |window, cx| Tooltip::new(tip.clone()).build(window, cx),
+                            )
+                        }
+                    })
+                    .accessibility_label(label)
+                    .checked(location == loc)
+                    .on_click(move |_, _, cx| {
                         h.update(cx, |app, cx| {
                             if let Some(i) = app.entry_index(&r) {
                                 app.projects[i].screens.threads.location = loc;
                                 cx.notify();
                             }
                         });
-                    },
-                ));
+                    }),
+                );
             }
             menu
         });
@@ -358,18 +330,24 @@ pub(super) fn render_chat_launcher_composer(
     });
 
     let root_send = root.clone();
-    let mut send_button = Button::new("thread-composer-send")
+    let mut send_tip = send_tooltip(
+        locale,
+        app.registry.send_with_enter,
+        locale.text("threads.send"),
+    );
+    if let Some(reason) = &blocked_tip {
+        send_tip.push('\n');
+        send_tip.push_str(reason);
+    }
+    let send_button = Button::new("thread-composer-send")
         .primary()
         .small()
         .icon(theme::icon::ARROW_UP)
-        .label(locale.text("threads.send").to_owned())
+        .tooltip(send_tip)
         .disabled(blocked_tip.is_some())
         .on_click(cx.listener(move |app, _, window, cx| {
             send_new_thread(app, &root_send, Some(window), cx);
         }));
-    if let Some(tip) = blocked_tip {
-        send_button = send_button.tooltip(tip);
-    }
 
     let linked_task_obj = app.projects[index]
         .screens
@@ -452,21 +430,10 @@ pub(super) fn render_chat_launcher_composer(
         .as_ref()
         .map(|(e, _)| e.clone());
     let prompt_len = app.projects[index].screens.threads.prompt.chars().count();
-    let attach_btn = render_attach_button(
-        app,
-        index,
-        "thread-composer-attach",
-        pending_start || !has_supervisor,
-        cx,
-    );
     let attachments_bar = render_composer_attachments(app, index, cx);
     let file_picker_popover = render_file_picker_popover(app, index, cx);
-    let instructions_selector = picked
-        .as_ref()
-        .map(|prof| render_new_instructions_selector(app, index, prof, cx));
-    let skills_selector = picked
-        .as_ref()
-        .map(|prof| render_new_skills_selector(app, index, prof, cx));
+    let context_picker = render_context_picker(app, index, cx);
+    let context_summary = render_context_summary(app, index, cx);
     let char_hint = render_char_limit_hint(prompt_len, locale, cx);
 
     let shell_disabled_hint = should_show_shell_disabled_hint(picked.as_ref(), effective_mode)
@@ -507,117 +474,43 @@ pub(super) fn render_chat_launcher_composer(
         .w_full()
         .gap(px(8.0))
         .capture_action(cx.listener(move |app, _: &MoveDown, _, cx| {
-            if let Some(i) = app.entry_index(&r_down)
-                && app.projects[i].screens.threads.file_picker.open
-            {
-                let count = app.projects[i]
-                    .screens
-                    .threads
-                    .filtered_picker_files()
-                    .len();
-                app.projects[i]
-                    .screens
-                    .threads
-                    .file_picker
-                    .move_selection(1, count);
-                cx.stop_propagation();
-                cx.notify();
+            if let Some(i) = app.entry_index(&r_down) {
+                move_picker_selection(app, i, 1, cx);
             }
         }))
         .capture_action(cx.listener(move |app, _: &MoveUp, _, cx| {
-            if let Some(i) = app.entry_index(&r_up)
-                && app.projects[i].screens.threads.file_picker.open
-            {
-                let count = app.projects[i]
-                    .screens
-                    .threads
-                    .filtered_picker_files()
-                    .len();
-                app.projects[i]
-                    .screens
-                    .threads
-                    .file_picker
-                    .move_selection(-1, count);
-                cx.stop_propagation();
-                cx.notify();
+            if let Some(i) = app.entry_index(&r_up) {
+                move_picker_selection(app, i, -1, cx);
             }
         }))
-        .capture_action(cx.listener(move |app, _: &InputEnter, window, cx| {
-            if let Some(i) = app.entry_index(&r_enter)
-                && app.projects[i].screens.threads.file_picker.open
-                && confirm_selected_file(app, &r_enter, Some(window), cx)
-            {
-                cx.stop_propagation();
+        .capture_action(cx.listener(move |app, action: &InputEnter, window, cx| {
+            if let Some(i) = app.entry_index(&r_enter) {
+                handle_enter_action(app, i, action.secondary, action.shift, window, cx);
             }
         }))
         .capture_action(cx.listener(move |app, _: &IndentInline, window, cx| {
-            if let Some(i) = app.entry_index(&r_tab)
-                && app.projects[i].screens.threads.file_picker.open
-                && confirm_selected_file(app, &r_tab, Some(window), cx)
-            {
-                cx.stop_propagation();
+            if let Some(i) = app.entry_index(&r_tab) {
+                confirm_picker_selection(app, i, window, cx);
             }
         }))
         .capture_action(cx.listener(move |app, _: &SubmitComposer, window, cx| {
-            if let Some(i) = app.entry_index(&r_submit)
-                && !app.projects[i].screens.threads.file_picker.open
-            {
-                send_new_thread(app, &r_submit, Some(window), cx);
-                cx.stop_propagation();
+            if let Some(i) = app.entry_index(&r_submit) {
+                handle_enter_action(app, i, true, false, window, cx);
             }
         }))
         .capture_key_down(cx.listener(move |app, event: &KeyDownEvent, window, cx| {
-            let Some(i) = app.entry_index(&r_key) else {
-                return;
-            };
-            if app.projects[i].screens.threads.file_picker.open {
-                let count = app.projects[i]
-                    .screens
-                    .threads
-                    .filtered_picker_files()
-                    .len();
-                let unmodified = !event.keystroke.modifiers.modified();
-                match event.keystroke.key.as_str() {
-                    "down" if unmodified => {
-                        app.projects[i]
-                            .screens
-                            .threads
-                            .file_picker
-                            .move_selection(1, count);
-                        window.prevent_default();
-                        cx.stop_propagation();
-                        cx.notify();
-                    }
-                    "up" if unmodified => {
-                        app.projects[i]
-                            .screens
-                            .threads
-                            .file_picker
-                            .move_selection(-1, count);
-                        window.prevent_default();
-                        cx.stop_propagation();
-                        cx.notify();
-                    }
-                    "enter" | "tab"
-                        if unmodified && confirm_selected_file(app, &r_key, Some(window), cx) =>
-                    {
-                        window.prevent_default();
-                        cx.stop_propagation();
-                    }
-                    _ => {}
-                }
-            } else if is_primary_enter(event) {
-                send_new_thread(app, &r_key, Some(window), cx);
-                window.prevent_default();
-                cx.stop_propagation();
+            if let Some(i) = app.entry_index(&r_key) {
+                handle_composer_key(app, i, event, window, cx);
             }
         }))
         .when_some(file_picker_popover, |col, pop| col.child(pop))
+        .when_some(context_picker, |col, pop| col.child(pop))
         .child(
             theme::composer_card(cx)
                 .overflow_hidden()
                 .when_some(linked_banner, |card, banner| card.child(banner))
                 .when_some(attachments_bar, |card, bar| card.child(bar))
+                .when_some(context_summary, |card, summary| card.child(summary))
                 .child(
                     div()
                         .w_full()
@@ -649,13 +542,9 @@ pub(super) fn render_chat_launcher_composer(
                                 .flex_wrap()
                                 .gap(px(4.0))
                                 .min_w_0()
-                                .child(attach_btn)
-                                .child(agent_selector)
                                 .child(model_selector)
-                                .child(perm_selector)
+                                .child(agent_selector)
                                 .child(loc_selector)
-                                .children(skills_selector)
-                                .children(instructions_selector)
                                 .children(guide_selector),
                         )
                         .child(
@@ -664,7 +553,6 @@ pub(super) fn render_chat_launcher_composer(
                                 .gap(px(6.0))
                                 .flex_shrink_0()
                                 .when_some(char_hint, |row, hint| row.child(hint))
-                                .child(Kbd::label(primary_enter_label()))
                                 .child(send_button),
                         ),
                 ),

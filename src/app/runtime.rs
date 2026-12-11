@@ -285,7 +285,7 @@ impl SaioApp {
                 if let Ok(raw) = std::fs::read_to_string(path) {
                     let fname = path.file_stem().and_then(|s| s.to_str()).map(str::to_owned);
                     self.skills_ui.set_imported_file(fname, raw);
-                    self.global_view = GlobalView::Skills;
+                    self.open_skills(cx);
                 }
             }
             Err(err) => {

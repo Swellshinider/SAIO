@@ -12,7 +12,6 @@ fn thread_changes_notices_route_and_idle_git_jobs_need_attention(cx: &mut TestAp
             profile_id: seed.profile.clone(),
             title: Some("Git approval".into()),
             model_override: None,
-            permission_mode: None,
             location: ExecutionLocation::Worktree,
             task_id: None,
             skill_overrides: Default::default(),
@@ -88,7 +87,7 @@ fn threads_end_to_end_inbox_fleet_concurrent_projects_and_close_guards(cx: &mut 
     let fake = Scripted::shared();
     let seed_a = seeded("threads-e2e-a", flow_nodes);
     let seed_b = seeded("threads-e2e-b", flow_nodes);
-    // Make project A's worker writable so Ask prompts for a file write.
+    // Project A permits writing; opaque actions still ask through the project policy.
     let mut edit_a =
         crate::model::AgentInput::from_profile(&seed_a.ws.store.agent(&seed_a.profile).unwrap());
     edit_a.permissions.filesystem.write = true;
@@ -103,8 +102,9 @@ fn threads_end_to_end_inbox_fleet_concurrent_projects_and_close_guards(cx: &mut 
 
     fake.sessions.push(ScriptedTurn::RequestApproval {
         request_id: "req-e2e".into(),
-        action: ThreadApprovalAction::WriteFile {
-            path: "src/lib.rs".into(),
+        action: ThreadApprovalAction::ToolCall {
+            tool: "unmapped".into(),
+            summary: "Review the requested edit".into(),
         },
         description: "Modify src/lib.rs".into(),
         after_approve: "Done updating src/lib.rs.".into(),
@@ -144,14 +144,10 @@ fn threads_end_to_end_inbox_fleet_concurrent_projects_and_close_guards(cx: &mut 
         root.view().clone().downcast::<SaioApp>().unwrap()
     });
 
-    // 1. Send a new thread turn in Project A (pauses at Ask approval) and concurrently
+    // 1. Send a new thread turn in Project A (pauses at policy approval) and concurrently
     //    start a running turn in Project B.
     visual_cx.update(|window, cx| {
         app.update(cx, |app, cx| {
-            app.projects[0]
-                .screens
-                .threads
-                .set_permission_mode_for_test(PermissionMode::Ask);
             app.projects[0]
                 .screens
                 .threads
@@ -194,6 +190,15 @@ fn threads_end_to_end_inbox_fleet_concurrent_projects_and_close_guards(cx: &mut 
     });
     let thread_b = app.read_with(visual_cx, |app, _| {
         app.projects[1].sidebar_threads[0].id.clone()
+    });
+    app.read_with(visual_cx, |app, _| {
+        let Mode::Project(ws) = &app.projects[0].mode else {
+            unreachable!()
+        };
+        assert_eq!(
+            ws.store.thread(&thread_a).unwrap().permission_mode,
+            PermissionMode::Auto
+        );
     });
 
     // Verify per-kind liveness: active threads do NOT mark `run_live`, so workflow launch
@@ -328,6 +333,14 @@ fn threads_end_to_end_inbox_fleet_concurrent_projects_and_close_guards(cx: &mut 
             assert!(!app.work_in_progress());
         });
     });
+    assert!(
+        fake.sessions
+            .replies
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|reply| { reply.request_id == "req-e2e" && reply.approved })
+    );
 }
 
 #[gpui_kit::test]
@@ -615,7 +628,7 @@ fn phase4_task_to_thread_and_live_run_card_syncs_with_runs(cx: &mut TestAppConte
 fn queued_messages_render_across_states_locales_themes_and_respect_close_guard(
     cx: &mut TestAppContext,
 ) {
-    use crate::model::{ExecutionLocation, PermissionMode, ThreadStatus};
+    use crate::model::{ExecutionLocation, ThreadStatus};
     use crate::run::fake::ScriptedTurn;
     use crate::run::thread::ThreadCommand;
 
@@ -654,10 +667,6 @@ fn queued_messages_render_across_states_locales_themes_and_respect_close_guard(
     // Start a held turn on a Worktree thread.
     visual_cx.update(|window, cx| {
         app.update(cx, |app, cx| {
-            app.projects[0]
-                .screens
-                .threads
-                .set_permission_mode_for_test(PermissionMode::Ask);
             app.projects[0]
                 .screens
                 .threads

@@ -721,7 +721,6 @@ mod tests {
                 profile_id: profile.into(),
                 title: Some("Changes fixture".into()),
                 model_override: None,
-                permission_mode: None,
                 location: ExecutionLocation::Worktree,
                 task_id: None,
                 skill_overrides: Default::default(),

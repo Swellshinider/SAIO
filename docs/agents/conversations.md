@@ -15,21 +15,25 @@ verification and live permissions.
 
 ## New conversation
 
-**New conversation** is the main workspace view, which the code calls Threads & Chat: a centered
-composer with three modes, **Chat**, **Workflow** and **Guided**.
+**New conversation** is the main workspace view, which the code calls Threads & Chat: a
+composer centered horizontally and vertically in the available area, with three modes,
+**Chat**, **Workflow** and **Guided**. The view contains the project heading and composer;
+the [Inbox](desktop-app.md#inbox) gathers project activity and open tasks.
 
 The project path above the composer uses `~` for the operator's home directory.
 
-- **Chat** mode: choose an agent profile, optional model override, permission mode `Read-only` /
-  `Ask` / `Auto`, and workspace `Worktree` / `Local` with local checkout warning, optionally
-  pre-filled and linked from an existing task with editable title, description and acceptance
-  criteria.
+- **Chat** mode: choose a model, agent profile and workspace `Worktree` / `Local`, in that
+  toolbar order. Hover over each option in the workspace menu for a tooltip explaining its effects.
+  The draft is optionally pre-filled and linked from an existing task with editable title,
+  description and acceptance criteria.
 - **Workflow** mode: type a prompt to create a new task and start a workflow, or pick an
   existing task and workflow, opening a linked thread with an embedded live run card.
 - **Guided** mode: pick a guided workflow with a one-line stage preview and an optional first
   message, opening a conversation that follows it.
 
-Below the composer are shortcuts to recent conversations, recent runs and open tasks.
+The profile determines permissions. One without file-write, file-delete, Git commit or Git push
+permission uses `Read-only`. One with any of them uses `Ask` on Codex and `Auto` on Claude Code,
+within the profile and project policy.
 
 ## Thread view
 
@@ -66,13 +70,27 @@ when active, any linked task with a jump to Tasks, and budget meters.
 
 ## Composer
 
-An anchored bottom composer has Send/Queue/Stop, `Ctrl+Enter` (`Cmd+Enter` on macOS) submission,
-and:
+An anchored bottom composer has Send/Queue/Stop and a toolbar ordered model, agent and workspace.
+The model can be changed while the conversation is idle; the agent and workspace identify the
+conversation's fixed choices.
 
-- `@file` workspace file attachments (inline `@` autocomplete or the **Attach** toolbar button,
+`Enter` sends by default, `Ctrl+Enter` (`Cmd+Enter` on macOS) adds a line, and `Shift+Enter`
+adds a line. App Settings → Conversations can invert the Enter and Ctrl/Cmd+Enter actions
+for every project. The send button shows an icon, with the current action and both shortcuts
+in its tooltip. A selected autocomplete item takes precedence over sending.
+
+The composer supports:
+
+- `@file` workspace file attachments (inline `@` autocomplete,
   bounded, redacted UTF-8 files up to the per-message maximum of App Settings → Conversations,
   default 8, shown as removable chips in the composer and read-only chips on messages and queued
   follow-ups).
+- `/` context autocomplete, grouped into Skills and Instructions. Picking a skill adds it
+  once to the conversation context; its selected entry shows the description in a tooltip on
+  mouse hover or keyboard navigation. Instructions show explicit enabled/disabled states and
+  toggle the conversation's effective selection, including inherited instructions. Context
+  changes wait until execution is idle. Only skills explicitly selected in the conversation
+  appear as chips above the message field, each with a remove button while execution is idle.
 - A persisted FIFO queued-messages panel above the composer (up to the maximum of App Settings
   → Conversations, default 10, sanitized plain-text
   follow-up messages with inline Edit, Remove, Clear and manual Send next, auto-dispatching
@@ -90,8 +108,8 @@ The thread also records the project's checked-out branch as `base_branch` when t
 first made; a detached HEAD, or a thread stored without the field, has none, and Merge then
 refuses with `base_branch_unknown`.
 
-The Inspector shows its branch, base commit and folder, and the composer says that uncommitted
-changes in the project are not included.
+The Inspector shows its branch, base commit and folder. The workspace tooltip explains that
+uncommitted changes in the project are not included.
 
 A `Local` thread works in the project checkout itself and has no branch of its own. One
 `Local` turn runs at a time per project, because they share the checkout.

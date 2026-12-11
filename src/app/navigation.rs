@@ -7,11 +7,17 @@ impl SaioApp {
     }
 
     pub(crate) fn open_instructions(&mut self, cx: &mut Context<Self>) {
+        for entry in &mut self.projects {
+            entry.screens.threads.context_changed();
+        }
         self.global_view = GlobalView::Instructions;
         cx.notify();
     }
 
     pub(crate) fn open_skills(&mut self, cx: &mut Context<Self>) {
+        for entry in &mut self.projects {
+            entry.screens.threads.context_changed();
+        }
         self.global_view = GlobalView::Skills;
         cx.notify();
     }

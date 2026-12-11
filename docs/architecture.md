@@ -280,7 +280,7 @@ configuration" option and the adapter's capabilities (see
 - **Activation.** An enabled skill is `Global` (on unless a profile opts out), `ByRole { roles }`
   (on for a matching role, compared without case, unless the profile opts out) or `Assigned`
   (on when listed in `AgentProfile::skill_ids`). Profiles opt out with `excluded_skill_ids`. A
-  conversation can include or exclude skills with `Thread::skill_overrides`. Disabling a skill
+  conversation adds skills with `Thread::skill_overrides`. Disabling a skill
   turns it off everywhere.
 - **Injection.** `ThreadSupervisor` adds the resolved skills to the session preamble, and a
   run snapshots them in `Run.skills` when it is prepared (`prepare_with_guidance`), so a run
@@ -417,8 +417,7 @@ bounded, redacted block of that run's results, built by `src/run/run_context.rs`
 involved. [Run results in chat](security/sessions.md#run-results-in-chat) owns the contents and
 limits.
 
-Operators can also attach workspace text files to a turn (`@file` inline autocomplete or the
-**Attach** button in the composer). `ThreadSupervisor` lists candidate files off the UI thread
+Operators can also attach workspace text files to a turn (`@file` inline autocomplete). `ThreadSupervisor` lists candidate files off the UI thread
 (`ThreadCommand::ListFiles` → `ThreadNotice::Files`) and resolves attached files at turn
 dispatch through `src/run/file_context.rs` against the active `workdir`. Only lightweight
 `FileAttachment` metadata (`path`, `truncated`) persists on `OperatorMessage` (and `attachments`

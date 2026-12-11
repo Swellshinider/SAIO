@@ -920,7 +920,6 @@ mod tests {
                     profile_id: seed.profile.clone(),
                     title: None,
                     model_override: None,
-                    permission_mode: Some(PermissionMode::ReadOnly),
                     location: ExecutionLocation::Worktree,
                     task_id: None,
                     skill_overrides: Default::default(),

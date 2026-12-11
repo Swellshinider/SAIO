@@ -16,6 +16,7 @@ pub enum PermissionMode {
 }
 
 impl PermissionMode {
+    #[cfg(test)]
     pub const ALL: [Self; 3] = [Self::ReadOnly, Self::Ask, Self::Auto];
 
     pub const fn key(self) -> &'static str {
@@ -26,12 +27,15 @@ impl PermissionMode {
         }
     }
 
-    /// Profiles without write permission default to `ReadOnly`, others to `Ask`.
+    /// Profiles without write permission use `ReadOnly`, others use `Auto`, except Codex,
+    /// which uses `Ask`: it cannot enforce the policy's denied paths and commands in `Auto`.
     pub fn default_for(profile: &AgentProfile) -> Self {
-        if profile.permissions.can_write() {
+        if !profile.permissions.can_write() {
+            Self::ReadOnly
+        } else if profile.model_policy.provider == "codex" {
             Self::Ask
         } else {
-            Self::ReadOnly
+            Self::Auto
         }
     }
 }
@@ -384,7 +388,6 @@ pub struct ThreadCreate {
     pub profile_id: String,
     pub title: Option<String>,
     pub model_override: Option<String>,
-    pub permission_mode: Option<PermissionMode>,
     pub location: ExecutionLocation,
     pub task_id: Option<String>,
     pub skill_overrides: ThreadSkillOverrides,

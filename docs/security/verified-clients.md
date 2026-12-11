@@ -101,11 +101,11 @@ build, repeat these checks by hand, in a scratch Git repository. The checks call
 cost a little, so get approval for the specific calls first.
 
 - Use the cheapest model and at most three short turns.
-- In Ask mode, require a write that arrives as a permission request and is approved, a command
+- With a profile that may write, require a write that arrives as a permission request and is approved, a command
   that is denied, Stop during a turn, and a turn after the Stop.
 - Generate the Codex protocol schema with
   `codex app-server generate-json-schema --out <scratch>`. This makes no calls.
-- In Ask mode, also include an effect the policy denies before any prompt, and use actual file
+- Also include an effect the policy denies before any prompt, and use actual file
   and network markers to show that the mode held. Check that subprocesses, hooks, MCP
   configuration and the client's own permission escalation cannot get around the controls.
 - Record the sanitized request and response shapes, exit outcomes, version and observed usage

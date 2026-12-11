@@ -231,7 +231,6 @@ impl Worker {
             ThreadCommand::UpdateControls {
                 thread_id,
                 model_override,
-                permission_mode,
             } => {
                 if self
                     .sessions
@@ -243,7 +242,7 @@ impl Worker {
                 }
                 match self
                     .store
-                    .update_thread_controls(&thread_id, model_override, permission_mode)
+                    .update_thread_controls(&thread_id, model_override)
                 {
                     Ok(_) => self.emit_changed(&thread_id),
                     Err(err) => self.emit_failed(Some(&thread_id), err, None),

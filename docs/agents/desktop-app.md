@@ -101,17 +101,18 @@ weight meters, a split editor with real-time token metering and safe Markdown pr
 starter templates, and portable `SKILL.md` import/export.
 
 Agent profiles (Settings → Agents) display combined prompt token overhead and let the operator
-assign or opt out of global skills; conversations expose a quick **Skills** override menu in the
-composer and list active skills with token weights in the Inspector.
+assign or opt out of global skills; conversations add skills through `/` autocomplete in the
+composer and list active skills with token weights in the Inspector. A selected skill's tooltip
+shows its description for mouse and keyboard navigation.
 
 ### Instructions
 
 A global library alongside Skills, with search, activation/state filters, create/edit/duplicate
 actions, enable/disable and confirmed deletion. Each entry has a name, optional description,
 Markdown content, activation and priority, with live token estimates and safe preview. Profiles
-can assign or exclude instructions; composers support per-conversation overrides and resetting
-to the profile selection. The Inspector lists effective instructions, their source and token
-subtotal separately from Skills. Runtime permissions bound all guidance, and the order of
+can assign or exclude instructions; composers toggle per-conversation overrides through `/`
+autocomplete, with explicit enabled/disabled states. The Inspector lists effective instructions,
+their source and token subtotal separately from Skills. Runtime permissions bound all guidance, and the order of
 precedence is in [agent instructions](../architecture.md#agent-instructions).
 
 ![Conversation with active instructions and a changed verification marker](../images/instructions.png)
@@ -123,6 +124,10 @@ recoverable interrupted sessions, and recent or archived threads and runs across
 workspaces, with category filters (`All`, `Needs attention`, `Active`, `Recent`, `Archived`), a
 search input (matching titles, runs and message snippets), a project scope picker, inline
 **Restore** for archived conversations, and direct jump to each thread or run.
+
+The **All** filter also shows open tasks from the selected project scope. The search input
+filters their titles and descriptions. Selecting a task opens New conversation with its content
+pre-filled and the task linked.
 
 ### Command palette
 
@@ -269,7 +274,7 @@ use.
   started. A refusal from `prepare` or the engine is a toast and stays on the screen until
   dismissed.
 - **Which run is shown.** The run opened from elsewhere, otherwise the newest. A run is opened
-  from **Recent runs** in the New conversation view (the newest four), the Inbox, the command
+  from the Inbox, the command
   palette or a run card in a conversation. A project without runs shows an empty state. Only the
   newest 50 runs are read, and a run older than those is read by its id. A run record that
   cannot be read is left out and counted in one standing notice, never a toast per frame; a read
@@ -409,8 +414,10 @@ does not depend on the selected project.
   renderer alongside the post-update display checkbox and update actions. Restarting to apply a
   staged update runs through SAIO's close confirmation guard so active runs or turns finish or are
   confirmed before `.saio/lock` is released.
-- **Conversations.** Limits for conversations in every project, persisted per user and
-  applied right away, to running conversations too: **Max queued messages** (default 10, 1 to
+- **Conversations.** Conversation preferences in every project, persisted per user and
+  applied right away, to running conversations too: **Send message shortcut** (`Enter` sends
+  and `Ctrl+Enter` / `Cmd+Enter` adds a line by default, with an option to invert them),
+  **Max queued messages** (default 10, 1 to
   100), **Max attached files per message** (default 8, 1 to 64), **Close an idle conversation
   after (minutes)** (default 10, 1 to 1440) and **Allow client builds not verified for
   conversations** (off by default, see [Verified clients](../security/verified-clients.md#interactive-session-builds)).

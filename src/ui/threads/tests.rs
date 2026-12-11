@@ -1,4 +1,4 @@
-use super::inputs::{open_manual_file_picker, sync_inline_mention};
+use super::inputs::sync_inline_mention;
 use super::queue::queued_preview;
 use super::*;
 use core::prelude::v1::test;
@@ -298,7 +298,6 @@ fn queue_edit_reconciles_on_dispatch_and_dismisses_on_escape() {
             profile_id: agent.id,
             title: Some("Queue UI".into()),
             model_override: None,
-            permission_mode: None,
             location: ExecutionLocation::Worktree,
             task_id: None,
             skill_overrides: Default::default(),
@@ -358,7 +357,6 @@ fn guided_launcher_picker_and_stage_cards_render_with_their_buttons(cx: &mut Tes
             profile_id: seed.profile.clone(),
             title: Some("Guided".into()),
             model_override: None,
-            permission_mode: None,
             location: ExecutionLocation::Local,
             task_id: None,
             skill_overrides: Default::default(),
@@ -529,7 +527,6 @@ fn markdown_agent_message_gate_brief_and_inspector_guide_render(cx: &mut TestApp
             profile_id: seed.profile.clone(),
             title: Some("Markdown & Guide".into()),
             model_override: None,
-            permission_mode: Some(PermissionMode::Ask),
             location: ExecutionLocation::Local,
             task_id: None,
             skill_overrides: Default::default(),
@@ -692,7 +689,6 @@ fn composer_file_picker_chips_and_operator_attachments_render(cx: &mut TestAppCo
             profile_id: seed.profile.clone(),
             title: Some("File Context UI".into()),
             model_override: None,
-            permission_mode: Some(PermissionMode::ReadOnly),
             location: ExecutionLocation::Local,
             task_id: None,
             skill_overrides: Default::default(),
@@ -723,9 +719,9 @@ fn composer_file_picker_chips_and_operator_attachments_render(cx: &mut TestAppCo
         vcx.update(|window, cx| window.draw(cx).clear(cx));
     };
 
-    // 1. Launcher composer: Attach button visible, inline @ mention opens picker, pick adds chip.
+    // Inline @ mention opens the picker and selecting a file adds a chip.
     draw(visual_cx);
-    assert!(visual_cx.debug_bounds("thread-composer-attach").is_some());
+    assert!(visual_cx.debug_bounds("thread-composer-attach").is_none());
     assert!(visual_cx.debug_bounds("composer-file-picker").is_none());
     assert!(visual_cx.debug_bounds("composer-attachments-bar").is_none());
 
@@ -786,10 +782,11 @@ fn composer_file_picker_chips_and_operator_attachments_render(cx: &mut TestAppCo
         );
     });
 
-    // Manual picker opens and Escape dismisses it cleanly while keeping focus on the composer.
+    // Escape dismisses inline file suggestions and keeps focus on the composer.
     visual_cx.update(|_, cx| {
         app.update(cx, |app, cx| {
-            open_manual_file_picker(app, &root, cx);
+            app.projects[0].screens.threads.prompt = "Explain @".into();
+            sync_inline_mention(app, 0, "Explain @", cx);
         })
     });
     draw(visual_cx);
@@ -810,7 +807,7 @@ fn composer_file_picker_chips_and_operator_attachments_render(cx: &mut TestAppCo
         );
     });
 
-    // Real Ctrl+Enter (Cmd+Enter on macOS) submits the focused composer.
+    // The modified Enter inserts a newline by default; plain Enter submits.
     let primary_enter = if cfg!(target_os = "macos") {
         "cmd-enter"
     } else {
@@ -819,13 +816,20 @@ fn composer_file_picker_chips_and_operator_attachments_render(cx: &mut TestAppCo
     visual_cx.simulate_keystrokes(primary_enter);
     draw(visual_cx);
     visual_cx.update(|_, cx| {
+        let state = &app.read(cx).projects[0].screens.threads;
+        assert!(!state.pending_start);
+        assert!(state.prompt.contains('\n'));
+    });
+    visual_cx.simulate_keystrokes("enter");
+    draw(visual_cx);
+    visual_cx.update(|_, cx| {
         assert!(
             app.read(cx).projects[0].screens.threads.pending_start,
-            "Ctrl+Enter / Cmd+Enter must submit the composer"
+            "Enter must submit the composer"
         );
     });
 
-    // 2. Open thread view: OperatorMessage attachment chips + reply dock attach button render
+    // 2. Open thread view: OperatorMessage attachment chips render
     // across all 3 locales and both themes.
     let op_item = ThreadItem {
         id: "ti-op-att".into(),
@@ -862,7 +866,7 @@ fn composer_file_picker_chips_and_operator_attachments_render(cx: &mut TestAppCo
                 })
             });
             draw(visual_cx);
-            assert!(visual_cx.debug_bounds("thread-reply-attach").is_some());
+            assert!(visual_cx.debug_bounds("thread-reply-attach").is_none());
             assert!(
                 visual_cx
                     .debug_bounds("thread-op-attachments-ti-op-att")
