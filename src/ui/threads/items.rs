@@ -66,7 +66,7 @@ fn render_tool_output(
                 .child(if text.is_empty() { " " } else { text }.to_owned())
         }));
     // The scrollbar sits outside the scrolled area, and `ScrollBounce` keeps the wheel
-    // from also moving the conversation while the output can still scroll.
+    // over overflowing output from also moving the conversation, as in Runs.
     div()
         .w_full()
         .relative()
