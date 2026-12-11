@@ -4,6 +4,12 @@ use super::actions::commit_title_edit;
 use super::*;
 
 pub(crate) fn ensure_data(app: &mut SaioApp, index: usize) {
+    if app.projects[index].screens.threads.cached_skills.is_none() {
+        let skills = app.skills().unwrap_or_default();
+        let instructions = app.instructions().unwrap_or_default();
+        app.projects[index].screens.threads.cached_skills = Some(skills);
+        app.projects[index].screens.threads.cached_instructions = Some(instructions);
+    }
     let state = &app.projects[index].screens.threads;
     let needs_agents = state.cached_agents.is_none();
     let needs_policy = state.cached_policy.is_none();
@@ -212,53 +218,6 @@ pub(super) fn ensure_reply_input(
     app.projects[index].screens.threads.reply_input = Some((entity, sub));
 }
 
-pub(super) fn ensure_file_picker_input(
-    app: &mut SaioApp,
-    index: usize,
-    window: &mut Window,
-    cx: &mut Context<SaioApp>,
-) {
-    let picker = &app.projects[index].screens.threads.file_picker;
-    if !picker.open || picker.mode != Some(PickerMode::Manual) {
-        app.projects[index].screens.threads.file_picker.search_input = None;
-        return;
-    }
-    if picker.search_input.is_some() {
-        return;
-    }
-    let root = app.projects[index].root.clone();
-    let placeholder = app
-        .locale
-        .text("threads.files.search_placeholder")
-        .to_owned();
-    let initial = picker.query.clone();
-    let entity = cx.new(|cx| {
-        InputState::new(window, cx)
-            .placeholder(placeholder)
-            .default_value(initial)
-    });
-    let sub = cx.subscribe_in(
-        &entity,
-        window,
-        move |app, input, ev: &InputEvent, window, cx| match ev {
-            InputEvent::Change => {
-                if let Some(i) = app.entry_index(&root) {
-                    app.projects[i].screens.threads.file_picker.query =
-                        input.read(cx).value().to_string();
-                    app.projects[i].screens.threads.file_picker.selected = 0;
-                    cx.notify();
-                }
-            }
-            InputEvent::PressEnter { .. } => {
-                confirm_selected_file(app, &root, Some(window), cx);
-            }
-            _ => {}
-        },
-    );
-    entity.update(cx, |state, cx| state.focus(window, cx));
-    app.projects[index].screens.threads.file_picker.search_input = Some((entity, sub));
-}
-
 pub(super) fn request_workspace_files(
     app: &mut SaioApp,
     index: usize,
@@ -305,6 +264,7 @@ pub(super) fn sync_inline_mention(
     text: &str,
     cx: &mut Context<SaioApp>,
 ) {
+    context_picker::sync(app, index, text);
     let target = app.projects[index].screens.threads.selected.clone();
     if let Some((start, query)) = file_context::active_mention(text) {
         if app.projects[index]
@@ -323,7 +283,6 @@ pub(super) fn sync_inline_mention(
         picker.mode = Some(PickerMode::InlineMention { start });
         picker.query = query.to_owned();
         picker.selected = 0;
-        picker.search_input = None;
         request_workspace_files(app, index, false, cx);
     } else {
         let picker = &mut app.projects[index].screens.threads.file_picker;
@@ -332,32 +291,6 @@ pub(super) fn sync_inline_mention(
             picker.close(target, false);
         }
     }
-}
-
-pub(super) fn open_manual_file_picker(app: &mut SaioApp, root: &Path, cx: &mut Context<SaioApp>) {
-    let Some(index) = app.entry_index(root) else {
-        return;
-    };
-    let target = app.projects[index].screens.threads.selected.clone();
-    let already_manual = app.projects[index].screens.threads.file_picker.open
-        && app.projects[index].screens.threads.file_picker.mode == Some(PickerMode::Manual);
-    if already_manual {
-        app.projects[index]
-            .screens
-            .threads
-            .file_picker
-            .close(target, false);
-        cx.notify();
-        return;
-    }
-    let picker = &mut app.projects[index].screens.threads.file_picker;
-    picker.open = true;
-    picker.mode = Some(PickerMode::Manual);
-    picker.query.clear();
-    picker.selected = 0;
-    picker.search_input = None;
-    request_workspace_files(app, index, false, cx);
-    cx.notify();
 }
 
 pub(crate) fn focus_active_composer(
@@ -515,14 +448,6 @@ pub(super) fn is_primary_enter(event: &KeyDownEvent) -> bool {
         }
 }
 
-pub(super) fn primary_enter_label() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "⌘↵"
-    } else {
-        "Ctrl+↵"
-    }
-}
-
 pub(super) fn ensure_title_input(
     app: &mut SaioApp,
     index: usize,
@@ -625,4 +550,90 @@ pub(super) fn profile_block_reason(
 ) -> Option<String> {
     providers::not_ready(providers_list, &profile.model_policy.provider)
         .map(|code| locale.text(&format!("error.{code}")).to_owned())
+}
+
+/// The shortcut preference belongs to the composer, never to other multiline forms.
+pub(super) fn handle_composer_enter(
+    app: &mut SaioApp,
+    index: usize,
+    event: &KeyDownEvent,
+    window: &mut Window,
+    cx: &mut Context<SaioApp>,
+) -> bool {
+    let key = &event.keystroke;
+    if key.key != "enter" || key.modifiers.alt {
+        return false;
+    }
+    let modified = is_primary_enter(event);
+    let plain = !key.modifiers.modified();
+    let newline = key.modifiers.shift
+        || (app.registry.send_with_enter && modified)
+        || (!app.registry.send_with_enter && plain);
+    if !newline && !plain && !modified {
+        return false;
+    }
+    let state = &app.projects[index].screens.threads;
+    if state.editing_queue.is_some() {
+        return false;
+    }
+    let input = if state.selected.is_some() {
+        &state.reply_input
+    } else {
+        &state.prompt_input
+    };
+    if !input
+        .as_ref()
+        .is_some_and(|(input, _)| input.read(cx).focus_handle(cx).is_focused(window))
+    {
+        return false;
+    }
+    if input
+        .as_ref()
+        .is_some_and(|(input, _)| input.read(cx).is_composing())
+    {
+        return false;
+    }
+    if newline {
+        let input = if state.selected.is_some() {
+            &state.reply_input
+        } else {
+            &state.prompt_input
+        };
+        if let Some((input, _)) = input {
+            input.update(cx, |s, cx| s.replace_text_in_range(None, "\n", window, cx));
+        }
+    } else if !state.file_picker.open && !context_picker::context_open(app, index) {
+        let root = app.projects[index].root.clone();
+        if let Some((thread, _, _)) = &state.cached_thread {
+            if thread.status.is_active() {
+                queue_reply(app, &root, true, Some(window), cx);
+            } else if thread.status != ThreadStatus::BudgetExceeded {
+                actions::send_reply(app, &root, Some(window), cx);
+            }
+        } else if state.composer_mode == ComposerMode::Workflow {
+            launch_from_composer(app, &root, Some(window), cx);
+        } else {
+            send_new_thread(app, &root, Some(window), cx);
+        }
+    }
+    window.prevent_default();
+    cx.stop_propagation();
+    true
+}
+
+pub(super) fn send_tooltip(locale: Locale, send_with_enter: bool, action: &str) -> String {
+    let modified = if cfg!(target_os = "macos") {
+        "Cmd+Enter"
+    } else {
+        "Ctrl+Enter"
+    };
+    let (send, newline) = if send_with_enter {
+        ("Enter", modified)
+    } else {
+        (modified, "Enter")
+    };
+    locale.format(
+        "threads.send_tooltip",
+        &[("action", action), ("send", send), ("newline", newline)],
+    )
 }

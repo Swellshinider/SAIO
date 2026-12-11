@@ -416,7 +416,6 @@ mod tests {
                 profile_id: seed.profile.clone(),
                 title: Some("Plan".into()),
                 model_override: None,
-                permission_mode: None,
                 location: ExecutionLocation::Local,
                 task_id: None,
                 skill_overrides: Default::default(),

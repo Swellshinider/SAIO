@@ -247,21 +247,7 @@ fn approvals_are_judged_against_the_worktree_not_the_project_folder() {
     )
     .unwrap();
 
-    sup.send(ThreadCommand::SendMessage {
-        thread_id: thread.id.clone(),
-        text: "Inside".into(),
-        attachments: Vec::new(),
-    });
-    wait("inside path asks the operator", || {
-        ws.store.thread(&thread.id).unwrap().status == ThreadStatus::AwaitingApproval
-    });
-    sup.send(ThreadCommand::Deny {
-        thread_id: thread.id.clone(),
-        request_id: "req-in".into(),
-    });
-    wait("turn 1 ends", || {
-        ws.store.thread(&thread.id).unwrap().status == ThreadStatus::Idle
-    });
+    send_and_settle(&sup, &ws, &thread.id, "Inside", 1);
 
     send_and_settle(&sup, &ws, &thread.id, "Outside", 2);
     let (items, _) = ws.store.thread_items_lenient(&thread.id).unwrap();
@@ -273,7 +259,15 @@ fn approvals_are_judged_against_the_worktree_not_the_project_folder() {
             _ => None,
         })
     };
-    assert_eq!(status("req-in"), Some(ThreadApprovalStatus::Denied));
+    assert_eq!(status("req-in"), None);
+    assert!(
+        fake.sessions
+            .replies
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|reply| reply.request_id == "req-in" && reply.approved)
+    );
     assert_eq!(status("req-out"), Some(ThreadApprovalStatus::PolicyDenied));
 }
 

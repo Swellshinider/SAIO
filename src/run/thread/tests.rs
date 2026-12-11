@@ -38,7 +38,6 @@ fn create_input(profile_id: String, location: ExecutionLocation) -> ThreadCreate
         profile_id,
         title: None,
         model_override: None,
-        permission_mode: Some(PermissionMode::Auto),
         location,
         task_id: None,
         skill_overrides: Default::default(),

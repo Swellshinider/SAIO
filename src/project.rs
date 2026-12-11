@@ -370,6 +370,9 @@ pub struct Registry {
     /// Minutes an idle conversation keeps its client open.
     #[serde(default = "default_idle_minutes")]
     pub idle_timeout_minutes: u32,
+    /// Enter sends conversation messages; the primary modifier inserts a newline.
+    #[serde(default = "default_true")]
+    pub send_with_enter: bool,
     /// Where `save` writes. Only `load` sets it, so a default registry never touches the disk.
     #[serde(skip)]
     file: Option<PathBuf>,
@@ -395,6 +398,7 @@ impl Default for Registry {
             max_queued_messages: default_max_queued(),
             max_attachments: default_max_attachments(),
             idle_timeout_minutes: default_idle_minutes(),
+            send_with_enter: true,
             file: None,
         }
     }
@@ -1089,6 +1093,7 @@ pub(crate) mod tests {
         fs::write(&file, r#"{"projects":[],"locale":"en"}"#).unwrap();
         let loaded = Registry::load_from(&file);
         assert_eq!(loaded.theme, ThemePreference::System);
+        assert!(loaded.send_with_enter);
         assert!(loaded.check_updates_on_startup);
         assert!(loaded.show_release_notes_after_update);
         assert_eq!(loaded.last_seen_version, None);
@@ -1096,6 +1101,7 @@ pub(crate) mod tests {
         for pref in ThemePreference::ALL {
             let reg = Registry {
                 theme: pref,
+                send_with_enter: false,
                 check_updates_on_startup: false,
                 show_release_notes_after_update: false,
                 last_seen_version: Some("0.1.0".to_owned()),
@@ -1104,6 +1110,7 @@ pub(crate) mod tests {
             reg.save_to(&file).unwrap();
             let round = Registry::load_from(&file);
             assert_eq!(round.theme, pref);
+            assert!(!round.send_with_enter);
             assert!(!round.check_updates_on_startup);
             assert!(!round.show_release_notes_after_update);
             assert_eq!(round.last_seen_version.as_deref(), Some("0.1.0"));

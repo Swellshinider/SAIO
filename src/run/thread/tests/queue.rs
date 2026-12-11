@@ -1,12 +1,9 @@
 use super::*;
 
 #[test]
-fn ask_auto_mode_switch_reuses_live_session_while_read_only_restarts() {
-    let (dir, ws, profile_id) = setup_project("th-mode-switch-reuse", true);
+fn conversation_mode_follows_profile_and_refreshes_legacy_modes_between_turns() {
+    let (dir, ws, profile_id) = setup_project("th-profile-mode", true);
     let fake = scripted_in(&dir);
-    fake.sessions
-        .supports_ask_auto_switch
-        .store(true, Ordering::SeqCst);
     let sup = ThreadSupervisor::spawn(
         &project::db_path(&dir.0),
         &dir.app_db(),
@@ -15,96 +12,122 @@ fn ask_auto_mode_switch_reuses_live_session_while_read_only_restarts() {
     )
     .unwrap();
 
-    let mut thread = worktree_thread(&ws, profile_id);
+    let mut thread = worktree_thread(&ws, profile_id.clone());
     thread.permission_mode = PermissionMode::Ask;
     ws.store.save_thread(&thread).unwrap();
-
-    // Turn 1 in Ask opens session 1.
-    send_and_settle(&sup, &ws, &thread.id, "Turn one in Ask", 1);
-    assert_eq!(fake.sessions.opened.load(Ordering::SeqCst), 1);
-
-    // Switch Ask -> Auto: live session is reused without reopening or duplicating history,
-    // and Auto mode takes effect immediately for the turn's approval gate.
-    sup.send(ThreadCommand::UpdateControls {
-        thread_id: thread.id.clone(),
-        model_override: None,
-        permission_mode: PermissionMode::Auto,
-    });
-    wait("mode updated to Auto", || {
-        ws.store.thread(&thread.id).unwrap().permission_mode == PermissionMode::Auto
-    });
     fake.sessions.push(ScriptedTurn::RequestApproval {
-        request_id: "req-auto-1".into(),
+        request_id: "req-auto".into(),
         action: ThreadApprovalAction::WriteFile {
             path: "src/app.rs".into(),
         },
-        description: "Write in Auto".into(),
-        after_approve: "Auto approved".into(),
+        description: "Write within profile permissions".into(),
+        after_approve: "Written".into(),
         after_deny: "Denied".into(),
         usage: ThreadUsage::default(),
     });
-    send_and_settle(&sup, &ws, &thread.id, "Turn two in Auto", 2);
-    assert_eq!(fake.sessions.opened.load(Ordering::SeqCst), 1);
-    {
-        let turns = fake.sessions.received_turns.lock().unwrap();
-        assert_eq!(turns[1].text, "Turn two in Auto");
-        assert_eq!(turns[1].permission_mode, PermissionMode::Auto);
-    }
+    send_and_settle(&sup, &ws, &thread.id, "Allowed write", 1);
+    assert_eq!(
+        ws.store.thread(&thread.id).unwrap().permission_mode,
+        PermissionMode::Auto
+    );
     assert!(
         fake.sessions
             .replies
             .lock()
             .unwrap()
             .iter()
-            .any(|r| r.request_id == "req-auto-1" && r.approved)
+            .any(|r| r.request_id == "req-auto" && r.approved)
     );
 
-    // Switch Auto -> Ask: also reuses session 1.
-    sup.send(ThreadCommand::UpdateControls {
-        thread_id: thread.id.clone(),
-        model_override: None,
-        permission_mode: PermissionMode::Ask,
+    let profile = ws.store.agent(&profile_id).unwrap();
+    let mut input = AgentInput::from_profile(&profile);
+    input.permissions.filesystem.write = false;
+    input.permissions.filesystem.delete = false;
+    input.permissions.shell_execute = false;
+    ws.store.update_agent(&profile_id, input).unwrap();
+    fake.sessions.push(ScriptedTurn::RequestApproval {
+        request_id: "req-read-only".into(),
+        action: ThreadApprovalAction::WriteFile {
+            path: "src/app.rs".into(),
+        },
+        description: "Write outside profile permissions".into(),
+        after_approve: "Written".into(),
+        after_deny: "Denied".into(),
+        usage: ThreadUsage::default(),
     });
-    wait("mode updated back to Ask", || {
-        ws.store.thread(&thread.id).unwrap().permission_mode == PermissionMode::Ask
-    });
-    send_and_settle(&sup, &ws, &thread.id, "Turn three back in Ask", 3);
-    assert_eq!(fake.sessions.opened.load(Ordering::SeqCst), 1);
+    send_and_settle(&sup, &ws, &thread.id, "Read only", 2);
     assert_eq!(
-        fake.sessions.received_turns.lock().unwrap()[2].text,
-        "Turn three back in Ask"
+        ws.store.thread(&thread.id).unwrap().permission_mode,
+        PermissionMode::ReadOnly
     );
-
-    // Switch Ask -> ReadOnly: MUST restart session and carry prior conversation history.
-    sup.send(ThreadCommand::UpdateControls {
-        thread_id: thread.id.clone(),
-        model_override: None,
-        permission_mode: PermissionMode::ReadOnly,
-    });
-    wait("mode updated to ReadOnly", || {
-        ws.store.thread(&thread.id).unwrap().permission_mode == PermissionMode::ReadOnly
-    });
-    send_and_settle(&sup, &ws, &thread.id, "Turn four in ReadOnly", 4);
     assert_eq!(fake.sessions.opened.load(Ordering::SeqCst), 2);
-    assert_eq!(fake.sessions.shut_down.load(Ordering::SeqCst), 1);
-    {
-        let turns = fake.sessions.received_turns.lock().unwrap();
-        assert!(turns[0].text.contains("Permission mode: Ask"));
-        assert!(turns[3].text.starts_with("# Session context\n"));
-        assert!(turns[3].text.contains("Permission mode: Read-only"));
-        assert!(
-            turns[3]
-                .text
-                .contains("do NOT attempt to edit, write, or delete files or run shell commands")
-        );
-        assert!(turns[3].text.contains("-----BEGIN CONVERSATION HISTORY "));
-        assert!(turns[3].text.contains("Operator: Turn three back in Ask"));
-        assert!(
-            turns[3]
-                .text
-                .ends_with("New operator message:\nTurn four in ReadOnly")
-        );
-    }
+    assert!(
+        fake.sessions
+            .replies
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r.request_id == "req-read-only" && !r.approved)
+    );
+    let turns = fake.sessions.received_turns.lock().unwrap();
+    assert_eq!(turns[0].permission_mode, PermissionMode::Auto);
+    assert_eq!(turns[1].permission_mode, PermissionMode::ReadOnly);
+    assert!(turns[1].text.contains("-----BEGIN CONVERSATION HISTORY "));
+}
+
+#[test]
+fn profile_changes_apply_to_queued_turns_without_changing_the_running_turn() {
+    let (dir, ws, profile_id) = setup_project("queued-profile-mode", true);
+    let fake = scripted_in(&dir);
+    fake.sessions.hold_turn.store(true, Ordering::SeqCst);
+    fake.sessions.push(ScriptedTurn::Hold {
+        confirm_interrupt: true,
+        initial_delta: None,
+    });
+    let sup = ThreadSupervisor::spawn(
+        &project::db_path(&dir.0),
+        &dir.app_db(),
+        &dir.0,
+        fake.clone(),
+    )
+    .unwrap();
+    let thread = worktree_thread(&ws, profile_id.clone());
+    sup.send(ThreadCommand::SendMessage {
+        thread_id: thread.id.clone(),
+        text: "Running with write permission".into(),
+        attachments: Vec::new(),
+    });
+    wait("first turn runs", || {
+        ws.store.thread(&thread.id).unwrap().status == ThreadStatus::Running
+    });
+    let mut input = AgentInput::from_profile(&ws.store.agent(&profile_id).unwrap());
+    input.permissions.filesystem.write = false;
+    input.permissions.filesystem.delete = false;
+    input.permissions.shell_execute = false;
+    ws.store.update_agent(&profile_id, input).unwrap();
+    sup.send(ThreadCommand::QueueMessage {
+        thread_id: thread.id.clone(),
+        text: "Next turn reads only".into(),
+        attachments: Vec::new(),
+        auto_send_if_idle: true,
+    });
+    wait("follow-up queued", || {
+        ws.store.thread(&thread.id).unwrap().queued_messages.len() == 1
+    });
+    assert_eq!(
+        ws.store.thread(&thread.id).unwrap().permission_mode,
+        PermissionMode::Auto
+    );
+    fake.sessions.hold_turn.store(false, Ordering::SeqCst);
+    wait("queued turn completes", || {
+        let thread = ws.store.thread(&thread.id).unwrap();
+        thread.active_turn == 2 && thread.status == ThreadStatus::Idle
+    });
+    let thread = ws.store.thread(&thread.id).unwrap();
+    assert_eq!(thread.permission_mode, PermissionMode::ReadOnly);
+    let turns = fake.sessions.received_turns.lock().unwrap();
+    assert_eq!(turns[0].permission_mode, PermissionMode::Auto);
+    assert_eq!(turns[1].permission_mode, PermissionMode::ReadOnly);
 }
 
 #[test]
@@ -130,7 +153,6 @@ fn queued_messages_auto_dispatch_in_fifo_order_with_edit_remove_redaction_and_li
             profile_id,
             title: Some("Queue FIFO".into()),
             model_override: None,
-            permission_mode: Some(PermissionMode::Ask),
             location: ExecutionLocation::Worktree,
             task_id: None,
             skill_overrides: Default::default(),
@@ -141,8 +163,9 @@ fn queued_messages_auto_dispatch_in_fifo_order_with_edit_remove_redaction_and_li
     // Turn 1 waits on an inline approval so the thread stays active while we manipulate the queue.
     fake.sessions.push(ScriptedTurn::RequestApproval {
         request_id: "req-hold-1".into(),
-        action: ThreadApprovalAction::WriteFile {
-            path: "src/lib.rs".into(),
+        action: ThreadApprovalAction::ToolCall {
+            tool: "unmapped".into(),
+            summary: "Review an opaque effect".into(),
         },
         description: "Write lib.rs".into(),
         after_approve: "Turn 1 done".into(),
@@ -297,7 +320,6 @@ fn queued_messages_pause_on_stop_failure_budget_and_preserve_item_on_failed_disp
             profile_id: profile_id.clone(),
             title: Some("Pause tests".into()),
             model_override: None,
-            permission_mode: Some(PermissionMode::Ask),
             location: ExecutionLocation::Local,
             task_id: None,
             skill_overrides: Default::default(),
@@ -347,7 +369,6 @@ fn queued_messages_pause_on_stop_failure_budget_and_preserve_item_on_failed_disp
             profile_id,
             title: Some("Other local".into()),
             model_override: None,
-            permission_mode: Some(PermissionMode::Ask),
             location: ExecutionLocation::Local,
             task_id: None,
             skill_overrides: Default::default(),
@@ -525,7 +546,6 @@ fn stop_racing_turn_completed_pauses_queue_and_edge_cases_hold() {
             profile_id: profile_id.clone(),
             title: Some("Stop race".into()),
             model_override: None,
-            permission_mode: Some(PermissionMode::Ask),
             location: ExecutionLocation::Local,
             task_id: None,
             skill_overrides: Default::default(),
@@ -640,7 +660,6 @@ fn stop_racing_turn_completed_pauses_queue_and_edge_cases_hold() {
             profile_id,
             title: Some("Holding local".into()),
             model_override: None,
-            permission_mode: Some(PermissionMode::Ask),
             location: ExecutionLocation::Local,
             task_id: None,
             skill_overrides: Default::default(),
@@ -677,7 +696,6 @@ fn stop_racing_turn_completed_pauses_queue_and_edge_cases_hold() {
             profile_id: thread.profile_id.clone(),
             title: Some("Fresh local".into()),
             model_override: None,
-            permission_mode: Some(PermissionMode::Ask),
             location: ExecutionLocation::Local,
             task_id: None,
             skill_overrides: Default::default(),

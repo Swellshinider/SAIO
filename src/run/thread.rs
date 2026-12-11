@@ -173,7 +173,6 @@ pub enum ThreadCommand {
     UpdateControls {
         thread_id: String,
         model_override: Option<String>,
-        permission_mode: PermissionMode,
     },
     UpdateSkills {
         thread_id: String,

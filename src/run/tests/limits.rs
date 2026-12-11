@@ -350,7 +350,6 @@ fn prepare_with_atomically_links_or_creates_thread_and_rolls_back_on_failure() {
             profile_id: profile.clone(),
             title: Some("Existing chat".into()),
             model_override: None,
-            permission_mode: None,
             location: ExecutionLocation::Worktree,
             task_id: None,
             skill_overrides: Default::default(),

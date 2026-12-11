@@ -1030,7 +1030,6 @@ pub fn prepare_with_guidance(
                         profile_id,
                         title: title.or_else(|| Some(run.task.title.clone())),
                         model_override: None,
-                        permission_mode: None,
                         location,
                         task_id: Some(run.task.id.clone()),
                         skill_overrides: ThreadSkillOverrides::default(),

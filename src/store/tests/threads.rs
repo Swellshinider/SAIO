@@ -16,7 +16,6 @@ fn threads_crud_controls_archive_lenient_listing_and_crash_recovery() {
             profile_id: ro_agent.id.clone(),
             title: None,
             model_override: None,
-            permission_mode: None,
             location: ExecutionLocation::Worktree,
             task_id: None,
             skill_overrides: Default::default(),
@@ -38,21 +37,23 @@ fn threads_crud_controls_archive_lenient_listing_and_crash_recovery() {
             profile_id: rw_agent.id.clone(),
             title: Some("  Fix parser\u{1b}[31m  ".into()),
             model_override: Some("opus".into()),
-            permission_mode: None,
             location: ExecutionLocation::Local,
             task_id: None,
             skill_overrides: Default::default(),
             instruction_overrides: Default::default(),
         })
         .unwrap();
-    assert_eq!(th_rw.permission_mode, PermissionMode::Ask);
+    assert_eq!(th_rw.permission_mode, PermissionMode::Auto);
     assert_eq!(th_rw.title, "Fix parser");
     assert_eq!(th_rw.effective_model(), "opus");
+    let mut legacy = serde_json::to_value(&th_rw).unwrap();
+    legacy["permission_mode"] = serde_json::json!("ask");
+    let restored: Thread = serde_json::from_value(legacy).unwrap();
+    assert_eq!(restored.permission_mode, PermissionMode::Ask);
+    store.save_thread(&restored).unwrap();
 
     // Between-turn control updates work while Idle.
-    th_rw = store
-        .update_thread_controls(&th_rw.id, None, PermissionMode::Auto)
-        .unwrap();
+    th_rw = store.update_thread_controls(&th_rw.id, None).unwrap();
     assert_eq!(th_rw.permission_mode, PermissionMode::Auto);
     assert_eq!(th_rw.effective_model(), "sonnet");
 
@@ -74,9 +75,7 @@ fn threads_crud_controls_archive_lenient_listing_and_crash_recovery() {
 
     // Controls and archive are refused while active.
     assert_eq!(
-        store
-            .update_thread_controls(&th_rw.id, None, PermissionMode::Ask)
-            .unwrap_err(),
+        store.update_thread_controls(&th_rw.id, None).unwrap_err(),
         Error::Validation("thread_active")
     );
     assert_eq!(
@@ -206,7 +205,6 @@ fn crash_recovery_pauses_a_running_guide_and_its_stage_card() {
             profile_id: agent.id,
             title: None,
             model_override: None,
-            permission_mode: None,
             location: ExecutionLocation::Local,
             task_id: None,
             skill_overrides: Default::default(),
@@ -290,7 +288,6 @@ fn threads_for_task_lists_only_non_archived_linked_threads() {
             profile_id: agent.id.clone(),
             title: Some("First A".into()),
             model_override: None,
-            permission_mode: None,
             location: ExecutionLocation::Worktree,
             task_id: Some(task_a.id.clone()),
             skill_overrides: Default::default(),
@@ -302,7 +299,6 @@ fn threads_for_task_lists_only_non_archived_linked_threads() {
             profile_id: agent.id.clone(),
             title: Some("Archived A".into()),
             model_override: None,
-            permission_mode: None,
             location: ExecutionLocation::Worktree,
             task_id: Some(task_a.id.clone()),
             skill_overrides: Default::default(),
@@ -315,7 +311,6 @@ fn threads_for_task_lists_only_non_archived_linked_threads() {
             profile_id: agent.id,
             title: Some("For B".into()),
             model_override: None,
-            permission_mode: None,
             location: ExecutionLocation::Worktree,
             task_id: Some(task_b.id.clone()),
             skill_overrides: Default::default(),
@@ -337,7 +332,6 @@ fn queued_messages_backward_compat_preserved_on_interrupt_and_cleared_on_archive
             profile_id: agent.id,
             title: Some("Queued thread".into()),
             model_override: None,
-            permission_mode: None,
             location: ExecutionLocation::Worktree,
             task_id: None,
             skill_overrides: Default::default(),
@@ -392,7 +386,6 @@ fn unarchive_restores_idle_or_budget_exceeded_and_refuses_active_threads() {
             profile_id: agent.id,
             title: Some("Restorable".into()),
             model_override: None,
-            permission_mode: None,
             location: ExecutionLocation::Worktree,
             task_id: None,
             skill_overrides: Default::default(),
@@ -463,7 +456,6 @@ fn search_project_matches_threads_messages_tasks_runs_and_redacts_snippets() {
             profile_id: agent.id.clone(),
             title: Some("Sidebar redesign".into()),
             model_override: None,
-            permission_mode: None,
             location: ExecutionLocation::Local,
             task_id: Some(task.id.clone()),
             skill_overrides: Default::default(),
@@ -475,7 +467,6 @@ fn search_project_matches_threads_messages_tasks_runs_and_redacts_snippets() {
             profile_id: agent.id,
             title: Some("Old billing discussion".into()),
             model_override: None,
-            permission_mode: None,
             location: ExecutionLocation::Local,
             task_id: None,
             skill_overrides: Default::default(),
@@ -556,7 +547,6 @@ fn search_handles_expanding_unicode_snippets_non_ascii_prefilter_and_archived_li
             profile_id: agent.id.clone(),
             title: Some("Unicode test".into()),
             model_override: None,
-            permission_mode: None,
             location: ExecutionLocation::Local,
             task_id: None,
             skill_overrides: Default::default(),
@@ -603,7 +593,6 @@ fn search_handles_expanding_unicode_snippets_non_ascii_prefilter_and_archived_li
             profile_id: agent.id.clone(),
             title: Some("Shared keyword archived".into()),
             model_override: None,
-            permission_mode: None,
             location: ExecutionLocation::Local,
             task_id: None,
             skill_overrides: Default::default(),
@@ -617,7 +606,6 @@ fn search_handles_expanding_unicode_snippets_non_ascii_prefilter_and_archived_li
                 profile_id: agent.id.clone(),
                 title: Some(format!("Shared keyword live {idx}")),
                 model_override: None,
-                permission_mode: None,
                 location: ExecutionLocation::Local,
                 task_id: None,
                 skill_overrides: Default::default(),

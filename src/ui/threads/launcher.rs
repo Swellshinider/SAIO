@@ -1,7 +1,8 @@
 //! New Thread / Quick Workflow launcher and its workflow composer.
 
 use super::chat_composer::render_chat_launcher_composer;
-use super::inputs::{is_primary_enter, primary_enter_label};
+use super::composer::{handle_composer_key, handle_enter_action};
+use super::inputs::send_tooltip;
 use super::*;
 
 // ---- New Thread / Quick Workflow Launcher ----------------------------------
@@ -55,6 +56,7 @@ pub(super) fn render_new_thread_launcher(
                 let r = root.clone();
                 h_flex()
                     .id(SharedString::from(format!("threads-composer-mode-{m:?}")))
+                    .debug_selector(move || format!("threads-composer-mode-{m:?}"))
                     .px(px(10.0))
                     .py(px(5.0))
                     .rounded(px(6.0))
@@ -73,6 +75,7 @@ pub(super) fn render_new_thread_launcher(
                             && app.projects[i].screens.threads.composer_mode != m
                         {
                             app.projects[i].screens.threads.composer_mode = m;
+                            app.projects[i].screens.threads.context_picker = Default::default();
                             app.projects[i].screens.threads.prompt_input = None;
                             if m == ComposerMode::Workflow {
                                 app.projects[i]
@@ -110,274 +113,8 @@ pub(super) fn render_new_thread_launcher(
         ComposerMode::Workflow => render_workflow_launcher_composer(app, index, cx),
     };
 
-    let local_warning = (mode != ComposerMode::Workflow).then(|| {
-        match app.projects[index].screens.threads.location {
-            ExecutionLocation::Local => theme::notice(
-                Tone::Warning,
-                locale.text("threads.location.local_warning").to_owned(),
-                cx,
-            ),
-            ExecutionLocation::Worktree => theme::notice(
-                Tone::Info,
-                locale.text("threads.location.worktree_note").to_owned(),
-                cx,
-            ),
-        }
-    });
-
-    let recent_threads = app.projects[index].sidebar_threads.clone();
-    let recent_runs = app.projects[index].sidebar_runs.clone();
-    let startable_tasks: Vec<Task> = app.projects[index]
-        .screens
-        .threads
-        .cached_tasks
-        .as_deref()
-        .unwrap_or(&[])
-        .iter()
-        .filter(|t| runs::startable(t))
-        .cloned()
-        .collect();
-
-    let threads_col = v_flex()
-        .flex_1()
-        .min_w_0()
-        .gap(px(8.0))
-        .child(
-            div()
-                .text_xs()
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(s.muted)
-                .child(locale.text("threads.recent").to_owned()),
-        )
-        .when(recent_threads.is_empty(), |col| {
-            col.child(
-                div()
-                    .text_xs()
-                    .text_color(s.muted)
-                    .child(locale.text("threads.none_yet").to_owned()),
-            )
-        })
-        .children(
-            recent_threads
-                .into_iter()
-                .take(4)
-                .enumerate()
-                .map(|(idx, th)| {
-                    let r_open = root.clone();
-                    let tid = th.id.clone();
-                    let tone = thread_tone(th.status);
-                    let indicator: AnyElement = if th.status == ThreadStatus::Running {
-                        Spinner::new().xsmall().into_any_element()
-                    } else {
-                        theme::status_dot(tone, cx).into_any_element()
-                    };
-                    let title = if th.title.is_empty() {
-                        locale.text("threads.untitled").to_owned()
-                    } else {
-                        th.title
-                    };
-                    h_flex()
-                        .id(("launcher-recent-thread", idx))
-                        .w_full()
-                        .px(px(12.0))
-                        .py(px(10.0))
-                        .rounded(px(theme::WIDGET_RADIUS))
-                        .bg(s.surface)
-                        .border_1()
-                        .border_color(s.border)
-                        .hover(|st| st.bg(s.hover))
-                        .cursor_pointer()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(8.0))
-                        .on_click(cx.listener(move |app, _, _, cx| {
-                            app.open_thread(r_open.clone(), tid.clone(), cx);
-                        }))
-                        .child(
-                            h_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .items_center()
-                                .gap(px(8.0))
-                                .child(indicator)
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .text_xs()
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(s.text)
-                                        .truncate()
-                                        .child(title),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(s.muted)
-                                .flex_shrink_0()
-                                .child(th.profile_name),
-                        )
-                }),
-        );
-
-    let r_board = root.clone();
-    let tasks_col = v_flex()
-        .flex_1()
-        .min_w_0()
-        .gap(px(8.0))
-        .child(
-            h_flex()
-                .w_full()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .text_xs()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(s.muted)
-                        .child(locale.text("threads.open_tasks").to_owned()),
-                )
-                .child(
-                    Button::new("threads-view-board")
-                        .ghost()
-                        .xsmall()
-                        .label(locale.text("threads.view_board").to_owned())
-                        .on_click(cx.listener(move |app, _, _, cx| {
-                            if let Some(i) = app.entry_index(&r_board) {
-                                app.projects[i].tab = Tab::Tasks;
-                                cx.notify();
-                            }
-                        })),
-                ),
-        )
-        .when(startable_tasks.is_empty(), |col| {
-            col.child(
-                div()
-                    .text_xs()
-                    .text_color(s.muted)
-                    .child(locale.text("threads.no_open_tasks").to_owned()),
-            )
-        })
-        .children(
-            startable_tasks
-                .into_iter()
-                .take(4)
-                .enumerate()
-                .map(|(idx, task)| {
-                    let r_pick = root.clone();
-                    let task_click = task.clone();
-                    let dot_tone = match task.status {
-                        TaskStatus::Open => Tone::Neutral,
-                        TaskStatus::InProgress => Tone::Info,
-                        TaskStatus::Blocked => Tone::Danger,
-                        TaskStatus::Done => Tone::Success,
-                    };
-                    h_flex()
-                        .id(("launcher-open-task", idx))
-                        .w_full()
-                        .px(px(12.0))
-                        .py(px(10.0))
-                        .rounded(px(theme::WIDGET_RADIUS))
-                        .bg(s.surface)
-                        .border_1()
-                        .border_color(s.border)
-                        .hover(|st| st.bg(s.hover))
-                        .cursor_pointer()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(8.0))
-                        .on_click(cx.listener(move |app, _, _, cx| {
-                            let locale = app.locale;
-                            if let Some(i) = app.entry_index(&r_pick) {
-                                if app.projects[i].screens.threads.composer_mode
-                                    != ComposerMode::Workflow
-                                {
-                                    app.projects[i]
-                                        .screens
-                                        .threads
-                                        .open_from_task(&task_click, locale);
-                                } else {
-                                    app.projects[i]
-                                        .screens
-                                        .threads
-                                        .load_task(task_click.id.clone());
-                                }
-                                cx.notify();
-                            }
-                        }))
-                        .child(
-                            h_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .items_center()
-                                .gap(px(8.0))
-                                .child(theme::status_dot(dot_tone, cx))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .text_xs()
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(s.text)
-                                        .truncate()
-                                        .child(task.title),
-                                ),
-                        )
-                        .child(Icon::new(theme::icon::PLUS).xsmall().text_color(s.muted))
-                }),
-        );
-
-    let runs_col = (!recent_runs.is_empty()).then(|| {
-        v_flex()
-            .w_full()
-            .gap(px(8.0))
-            .child(
-                div()
-                    .text_xs()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(s.muted)
-                    .child(locale.text("threads.recent_runs").to_owned()),
-            )
-            .child(
-                h_flex().w_full().flex_wrap().gap(px(8.0)).children(
-                    recent_runs
-                        .into_iter()
-                        .take(4)
-                        .enumerate()
-                        .map(|(idx, run)| {
-                            let r_run = root.clone();
-                            let rid = run.id.clone();
-                            let tone = runs::run_tone(run.status);
-                            h_flex()
-                                .id(("launcher-recent-run", idx))
-                                .px(px(10.0))
-                                .py(px(7.0))
-                                .rounded(px(theme::WIDGET_RADIUS))
-                                .bg(s.surface)
-                                .border_1()
-                                .border_color(s.border)
-                                .hover(|st| st.bg(s.hover))
-                                .cursor_pointer()
-                                .items_center()
-                                .gap(px(8.0))
-                                .on_click(cx.listener(move |app, _, _, cx| {
-                                    app.open_run(r_run.clone(), rid.clone(), cx);
-                                }))
-                                .child(theme::status_dot(tone, cx))
-                                .child(div().text_xs().text_color(s.text).child(run.task_title))
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(s.muted)
-                                        .child(runs::format_money(run.cost_usd)),
-                                )
-                        }),
-                ),
-            )
-    });
-
     v_flex()
+        .debug_selector(|| "new-conversation-screen".into())
         .size_full()
         .overflow_y_scrollbar()
         .items_center()
@@ -387,11 +124,15 @@ pub(super) fn render_new_thread_launcher(
             v_flex()
                 .w_full()
                 .max_w(px(760.0))
+                .debug_selector(|| "new-conversation-container".into())
+                .my_auto()
                 .gap(px(18.0))
+                .flex_shrink_0()
                 .child(
                     h_flex()
                         .w_full()
                         .items_end()
+                        .flex_wrap()
                         .justify_between()
                         .gap(px(12.0))
                         .child(
@@ -408,21 +149,8 @@ pub(super) fn render_new_thread_launcher(
                         )
                         .child(mode_switch),
                 )
-                .child(composer_card)
-                .when_some(local_warning, |col, warn| col.child(warn))
-                .child(
-                    div().pt(px(8.0)).child(
-                        h_flex()
-                            .w_full()
-                            .items_start()
-                            .gap(px(20.0))
-                            .child(threads_col)
-                            .child(tasks_col),
-                    ),
-                )
-                .when_some(runs_col, |col, r| col.child(r)),
+                .child(composer_card),
         )
-        .child(div().h(px(24.0)))
         .into_any_element()
 }
 
@@ -595,18 +323,25 @@ fn render_workflow_launcher_composer(
         });
 
     let root_launch = root.clone();
-    let mut run_button = Button::new("thread-workflow-start")
+    let mut run_tip = send_tooltip(
+        locale,
+        app.registry.send_with_enter,
+        locale.text("threads.workflow.start"),
+    );
+    if let Some(reason) = &blocked_tip {
+        run_tip.push('\n');
+        run_tip.push_str(reason);
+    }
+    let run_button = Button::new("thread-workflow-start")
         .primary()
         .small()
         .icon(theme::icon::ARROW_UP)
         .label(locale.text("threads.workflow.start").to_owned())
+        .tooltip(run_tip)
         .disabled(blocked_tip.is_some())
         .on_click(cx.listener(move |app, _, window, cx| {
             launch_from_composer(app, &root_launch, Some(window), cx);
         }));
-    if let Some(tip) = blocked_tip {
-        run_button = run_button.tooltip(tip);
-    }
 
     let prompt_input = app.projects[index]
         .screens
@@ -678,20 +413,25 @@ fn render_workflow_launcher_composer(
         div().into_any_element()
     };
 
+    let r_wf_enter = root.clone();
     let r_wf_submit = root.clone();
     let r_wf_key = root.clone();
     let mut stack = v_flex()
         .w_full()
         .gap(px(10.0))
+        .capture_action(cx.listener(move |app, action: &InputEnter, window, cx| {
+            if let Some(i) = app.entry_index(&r_wf_enter) {
+                handle_enter_action(app, i, action.secondary, action.shift, window, cx);
+            }
+        }))
         .capture_action(cx.listener(move |app, _: &SubmitComposer, window, cx| {
-            launch_from_composer(app, &r_wf_submit, Some(window), cx);
-            cx.stop_propagation();
+            if let Some(i) = app.entry_index(&r_wf_submit) {
+                handle_enter_action(app, i, true, false, window, cx);
+            }
         }))
         .capture_key_down(cx.listener(move |app, event: &KeyDownEvent, window, cx| {
-            if is_primary_enter(event) {
-                launch_from_composer(app, &r_wf_key, Some(window), cx);
-                window.prevent_default();
-                cx.stop_propagation();
+            if let Some(i) = app.entry_index(&r_wf_key) {
+                handle_composer_key(app, i, event, window, cx);
             }
         }))
         .child(
@@ -721,7 +461,6 @@ fn render_workflow_launcher_composer(
                                 .items_center()
                                 .gap(px(6.0))
                                 .flex_shrink_0()
-                                .child(Kbd::label(primary_enter_label()))
                                 .child(run_button),
                         ),
                 ),

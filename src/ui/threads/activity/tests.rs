@@ -107,7 +107,6 @@ fn groups_reveal_search_results_and_preserve_folds_in_all_languages_and_themes(
             profile_id: seed.profile.clone(),
             title: Some("Activity".into()),
             model_override: None,
-            permission_mode: Some(PermissionMode::Ask),
             location: ExecutionLocation::Worktree,
             task_id: None,
             skill_overrides: Default::default(),

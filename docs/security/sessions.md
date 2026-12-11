@@ -33,8 +33,10 @@ turn.
 
 ## Permission modes and the effect gate
 
-A thread takes its mode from the profile and may change it between turns. A profile without
-write permission defaults to Read-only, any other to Ask.
+A conversation derives its execution mode from its current agent profile before each turn.
+A profile without write permission uses Read-only; a profile with write permission uses Auto.
+The mode stays fixed for the active turn, and a stored mode is refreshed when the next turn
+starts. The composer changes the model between turns; permissions belong to the agent profile.
 
 - **Read-only** prevents writes, including through commands.
 - **Ask** requires a distinct operator approval before each write, command or network effect.

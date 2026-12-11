@@ -288,7 +288,6 @@ fn multi_turn_streaming_tools_files_and_secret_redaction() {
             profile_id,
             title: None,
             model_override: None,
-            permission_mode: Some(PermissionMode::Ask),
             location: ExecutionLocation::Worktree,
             task_id: None,
             skill_overrides: Default::default(),
@@ -382,7 +381,6 @@ fn start_thread_failure_leaves_no_orphan_thread_and_returns_restore_text() {
             profile_id,
             title: None,
             model_override: None,
-            permission_mode: Some(PermissionMode::Ask),
             location: ExecutionLocation::Worktree,
             task_id: None,
             skill_overrides: Default::default(),
@@ -418,7 +416,7 @@ fn start_thread_failure_leaves_no_orphan_thread_and_returns_restore_text() {
 }
 
 #[test]
-fn ask_mode_approval_deny_stale_and_policy_denial_without_prompt() {
+fn policy_escalation_approval_stale_reply_and_path_denial() {
     let (dir, ws, profile_id) = setup_project("th-approvals", true);
     let fake = scripted_in(&dir);
 
@@ -437,11 +435,12 @@ fn ask_mode_approval_deny_stale_and_policy_denial_without_prompt() {
             ..ThreadUsage::default()
         },
     });
-    // Turn 2: Allowed path in Ask prompts once and resumes on Approve.
+    // Turn 2: An opaque action follows the policy escalation and resumes on Approve.
     fake.sessions.push(ScriptedTurn::RequestApproval {
         request_id: "req-ok".into(),
-        action: ThreadApprovalAction::WriteFile {
-            path: "src/main.rs".into(),
+        action: ThreadApprovalAction::ToolCall {
+            tool: "unmapped".into(),
+            summary: "Review the requested edit".into(),
         },
         description: "Update main.rs".into(),
         after_approve: "Updated src/main.rs.".into(),
@@ -459,7 +458,6 @@ fn ask_mode_approval_deny_stale_and_policy_denial_without_prompt() {
             profile_id,
             title: Some("Approvals".into()),
             model_override: None,
-            permission_mode: Some(PermissionMode::Ask),
             location: ExecutionLocation::Worktree,
             task_id: None,
             skill_overrides: Default::default(),
@@ -559,7 +557,6 @@ fn stop_confirmed_and_unconfirmed_reconciles_thread_and_keeps_it_usable() {
             profile_id,
             title: Some("Stop test".into()),
             model_override: None,
-            permission_mode: Some(PermissionMode::Ask),
             location: ExecutionLocation::Worktree,
             task_id: None,
             skill_overrides: Default::default(),
@@ -638,7 +635,6 @@ fn local_turn_limit_idle_timeout_budget_extension_and_shutdown_withdraws_pending
             profile_id: profile_id.clone(),
             title: Some("Local A".into()),
             model_override: None,
-            permission_mode: Some(PermissionMode::Ask),
             location: ExecutionLocation::Local,
             task_id: None,
             skill_overrides: Default::default(),
@@ -651,7 +647,6 @@ fn local_turn_limit_idle_timeout_budget_extension_and_shutdown_withdraws_pending
             profile_id,
             title: Some("Local B".into()),
             model_override: None,
-            permission_mode: Some(PermissionMode::Ask),
             location: ExecutionLocation::Local,
             task_id: None,
             skill_overrides: Default::default(),
@@ -713,8 +708,9 @@ fn local_turn_limit_idle_timeout_budget_extension_and_shutdown_withdraws_pending
 
     fake.sessions.push(ScriptedTurn::RequestApproval {
         request_id: "req-shutdown".into(),
-        action: ThreadApprovalAction::WriteFile {
-            path: "README.md".into(),
+        action: ThreadApprovalAction::ToolCall {
+            tool: "unmapped".into(),
+            summary: "Review an opaque effect".into(),
         },
         description: "Edit README".into(),
         after_approve: "done".into(),
@@ -772,7 +768,7 @@ fn reconcile_turn_usage_never_double_counts_or_drops_runtime() {
 }
 
 #[test]
-fn start_thread_rename_controls_permission_change_and_archive_via_supervisor() {
+fn start_thread_rename_model_change_and_archive_via_supervisor() {
     let (dir, ws, profile_id) = setup_project("th-sup-cmds", true);
     let profile = ws.store.agent(&profile_id).unwrap();
     let fake = scripted_in(&dir);
@@ -789,7 +785,6 @@ fn start_thread_rename_controls_permission_change_and_archive_via_supervisor() {
             profile_id,
             title: None,
             model_override: None,
-            permission_mode: Some(PermissionMode::Ask),
             location: ExecutionLocation::Worktree,
             task_id: None,
             skill_overrides: Default::default(),
@@ -821,7 +816,7 @@ fn start_thread_rename_controls_permission_change_and_archive_via_supervisor() {
             build_session_preamble(
                 &profile,
                 &ws.store.tool_policy().unwrap(),
-                PermissionMode::Ask,
+                PermissionMode::Auto,
                 &default_redactor(),
             )
         )
@@ -845,14 +840,13 @@ fn start_thread_rename_controls_permission_change_and_archive_via_supervisor() {
         ws.store.thread(&tid).unwrap().title == "Renamed via worker"
     });
 
-    // Switch permission mode between turns -> next turn must open a fresh session.
+    // A model change between turns opens a fresh session.
     sup.send(ThreadCommand::UpdateControls {
         thread_id: tid.clone(),
-        model_override: None,
-        permission_mode: PermissionMode::Auto,
+        model_override: Some("opus".into()),
     });
-    wait("permission updated", || {
-        ws.store.thread(&tid).unwrap().permission_mode == PermissionMode::Auto
+    wait("model updated", || {
+        ws.store.thread(&tid).unwrap().model_override.as_deref() == Some("opus")
     });
 
     sup.send(ThreadCommand::SendMessage {
@@ -888,8 +882,9 @@ fn session_closed_mid_turn_cleans_up_streaming_tools_and_pending_approvals() {
     fake.sessions.push(ScriptedTurn::CrashMidTurn {
         delta: "Partial answer".into(),
         request_id: "req-crash".into(),
-        action: ThreadApprovalAction::WriteFile {
-            path: "src/lib.rs".into(),
+        action: ThreadApprovalAction::ToolCall {
+            tool: "unmapped".into(),
+            summary: "Review an opaque effect".into(),
         },
     });
     let thread = ws
@@ -898,7 +893,6 @@ fn session_closed_mid_turn_cleans_up_streaming_tools_and_pending_approvals() {
             profile_id,
             title: Some("Crash test".into()),
             model_override: None,
-            permission_mode: Some(PermissionMode::Ask),
             location: ExecutionLocation::Worktree,
             task_id: None,
             skill_overrides: Default::default(),
@@ -976,7 +970,6 @@ fn pause_for_approval_budget_warning_blocks_thread_on_warning_dimension() {
             profile_id,
             title: Some("Budget warn".into()),
             model_override: None,
-            permission_mode: Some(PermissionMode::Ask),
             location: ExecutionLocation::Worktree,
             task_id: None,
             skill_overrides: Default::default(),

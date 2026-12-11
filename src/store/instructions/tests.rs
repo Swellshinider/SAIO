@@ -132,7 +132,6 @@ fn profile_and_conversation_overrides_are_normalized_and_backward_compatible() {
             profile_id: profile.id,
             title: None,
             model_override: None,
-            permission_mode: None,
             location: ExecutionLocation::Local,
             task_id: None,
             skill_overrides: ThreadSkillOverrides::default(),

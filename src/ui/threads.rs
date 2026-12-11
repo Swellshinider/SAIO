@@ -42,6 +42,9 @@ mod actions;
 mod activity;
 mod chat_composer;
 mod composer;
+#[cfg(test)]
+mod composer_tests;
+mod context_picker;
 mod conversation;
 mod guide_stage;
 mod inputs;
@@ -62,8 +65,8 @@ use conversation::render_thread_view;
 pub(crate) use conversation::toggle_thread_search;
 pub(crate) use inputs::focus_active_composer;
 use inputs::{
-    ensure_data, ensure_file_picker_input, ensure_prompt_input, ensure_queue_edit_input,
-    ensure_reply_input, ensure_split, ensure_title_input,
+    ensure_data, ensure_prompt_input, ensure_queue_edit_input, ensure_reply_input, ensure_split,
+    ensure_title_input,
 };
 use launcher::render_new_thread_launcher;
 
@@ -80,8 +83,6 @@ pub enum ComposerMode {
 enum PickerMode {
     /// Driven by an inline `@query` token inside the composer textarea.
     InlineMention { start: usize },
-    /// Opened explicitly from the composer toolbar Attach file button.
-    Manual,
 }
 
 #[derive(Default)]
@@ -99,7 +100,6 @@ struct FilePickerState {
     selected: usize,
     /// Prevents immediately re-opening an inline `@` mention dismissed with Escape.
     dismissed_mention: Option<(Option<String>, usize)>,
-    search_input: Option<(Entity<InputState>, Subscription)>,
 }
 
 impl FilePickerState {
@@ -120,7 +120,6 @@ impl FilePickerState {
         self.mode = None;
         self.query.clear();
         self.selected = 0;
-        self.search_input = None;
     }
 }
 
@@ -139,7 +138,6 @@ pub struct State {
     prompt_attachments: Vec<String>,
     selected_profile: Option<String>,
     model_override: Option<String>,
-    permission_mode: Option<PermissionMode>,
     location: ExecutionLocation,
     /// `None` creates a new task from `prompt`; `Some(id)` runs an existing task (Workflow mode).
     selected_task: Option<String>,
@@ -153,8 +151,11 @@ pub struct State {
     reply_drafts: HashMap<String, String>,
     /// Per-thread attached workspace file paths in the active thread's bottom reply dock.
     reply_attachments: HashMap<String, Vec<String>>,
-    /// State for the inline `@file` autocomplete and manual file picker popover.
+    /// State for the inline `@file` autocomplete.
     file_picker: FilePickerState,
+    context_picker: context_picker::ContextPicker,
+    cached_skills: Option<Vec<Skill>>,
+    cached_instructions: Option<Vec<AgentInstruction>>,
     /// Prevents duplicate `StartThread` dispatches while the worker is opening the session.
     pending_start: bool,
     /// Inline title editing state for the active thread header.
@@ -222,7 +223,6 @@ impl Default for State {
             prompt_attachments: Vec::new(),
             selected_profile: None,
             model_override: None,
-            permission_mode: None,
             location: ExecutionLocation::Worktree,
             selected_task: None,
             selected_flow: None,
@@ -232,6 +232,9 @@ impl Default for State {
             reply_drafts: HashMap::new(),
             reply_attachments: HashMap::new(),
             file_picker: FilePickerState::default(),
+            context_picker: Default::default(),
+            cached_skills: None,
+            cached_instructions: None,
             pending_start: false,
             editing_title: false,
             title_draft: String::new(),
@@ -275,6 +278,11 @@ impl Default for State {
 
 impl State {
     /// A provider changed: the next frame reloads them.
+    pub fn context_changed(&mut self) {
+        self.cached_skills = None;
+        self.cached_instructions = None;
+    }
+
     pub fn providers_changed(&mut self) {
         self.cached_providers = None;
     }
@@ -282,6 +290,8 @@ impl State {
     pub fn refresh(&mut self) {
         self.stale = true;
         self.cached_agents = None;
+        self.cached_skills = None;
+        self.cached_instructions = None;
         self.cached_policy = None;
         self.cached_providers = None;
         self.cached_tasks = None;
@@ -297,6 +307,7 @@ impl State {
     pub fn open_new(&mut self) {
         self.changes.clear_view();
         self.selected = None;
+        self.context_picker = Default::default();
         self.composer_mode = ComposerMode::Chat;
         self.selected_task = None;
         self.draft_skill_overrides.clear();
@@ -346,6 +357,7 @@ impl State {
             self.changes.clear_view();
             self.tool_output_scrolls.clear();
             self.selected = Some(thread_id);
+            self.context_picker = Default::default();
             self.editing_title = false;
             self.search_open = false;
             self.search_query.clear();
@@ -368,6 +380,8 @@ impl State {
         }
         self.cached_thread = None;
         self.cached_agents = None;
+        self.cached_skills = None;
+        self.cached_instructions = None;
         self.cached_policy = None;
         self.cached_runs.clear();
         self.stale = true;
@@ -487,7 +501,7 @@ impl State {
     }
 
     pub fn file_picker_open(&self) -> bool {
-        self.file_picker.open
+        self.file_picker.open || self.context_picker.start.is_some()
     }
 
     pub fn restore_failed_draft(
@@ -611,6 +625,7 @@ impl State {
         self.problem = Some(format!("error.{code}"));
     }
 
+    #[cfg(test)]
     pub fn load_task(&mut self, task_id: String) {
         self.selected_task = Some(task_id);
         self.composer_mode = ComposerMode::Workflow;
@@ -624,12 +639,14 @@ impl State {
         self.title_input = None;
         self.search_input = None;
         self.queue_edit_input = None;
-        self.file_picker.search_input = None;
         self.run_answer_inputs.clear();
     }
 
     pub fn dismiss_overlay(&mut self) -> bool {
-        if self.file_picker.open {
+        if self.context_picker.start.is_some() {
+            self.context_picker.dismiss();
+            true
+        } else if self.file_picker.open {
             let target = self.selected.clone();
             self.file_picker.close(target, true);
             true
@@ -714,11 +731,6 @@ impl State {
         if let Some(id) = self.selected.clone() {
             self.reply_drafts.insert(id, text.into());
         }
-    }
-
-    #[cfg(test)]
-    pub fn set_permission_mode_for_test(&mut self, mode: PermissionMode) {
-        self.permission_mode = Some(mode);
     }
 }
 
@@ -865,7 +877,6 @@ pub fn render(
 
     if app.projects[index].screens.threads.selected.is_some() {
         ensure_reply_input(app, index, window, cx);
-        ensure_file_picker_input(app, index, window, cx);
         ensure_title_input(app, index, window, cx);
         ensure_queue_edit_input(app, index, window, cx);
         ensure_split(app, index, cx);
@@ -873,7 +884,6 @@ pub fn render(
         render_thread_view(app, index, window, cx)
     } else {
         ensure_prompt_input(app, index, window, cx);
-        ensure_file_picker_input(app, index, window, cx);
         render_new_thread_launcher(app, index, window, cx)
     }
 }

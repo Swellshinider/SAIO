@@ -298,5 +298,9 @@
   "update.status.up_to_date": "Up to date",
   "update.status.available": "Update {version} available",
   "update.status.ready": "Ready to install {version}",
-  "update.status.manual": "{version} ready for manual install"
+  "update.status.manual": "{version} ready for manual install",
+  "app_settings.send_shortcut": "Send message shortcut",
+  "app_settings.send_enter": "Enter sends; {shortcut} adds a line",
+  "app_settings.send_modified_enter": "{shortcut} sends; Enter adds a line",
+  "nav.inbox.open_tasks": "Open tasks"
 }

@@ -394,6 +394,7 @@ pub(crate) struct ProjectEntry {
     pub sidebar_runs: Vec<SidebarRun>,
     pub sidebar_total_runs: usize,
     pub sidebar_open_tasks: usize,
+    pub inbox_tasks: Vec<crate::model::Task>,
     pub sidebar_runs_limit: usize,
     /// Cached pending approvals, agent questions and recoverable sessions for Inbox.
     pub attention_items: Vec<AttentionItem>,

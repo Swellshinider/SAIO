@@ -45,7 +45,6 @@ fn the_stream_reveals_matches_and_follows_the_end_only_from_the_end(cx: &mut Tes
             profile_id: seed.profile.clone(),
             title: Some("Scroll".into()),
             model_override: None,
-            permission_mode: Some(PermissionMode::Ask),
             location: ExecutionLocation::Worktree,
             task_id: None,
             skill_overrides: Default::default(),

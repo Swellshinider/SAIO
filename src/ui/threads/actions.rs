@@ -72,11 +72,6 @@ pub(crate) fn send_new_thread(
     }
 
     let model_override = app.projects[index].screens.threads.model_override.clone();
-    let permission_mode = app.projects[index]
-        .screens
-        .threads
-        .permission_mode
-        .unwrap_or_else(|| PermissionMode::default_for(&profile));
     let location = app.projects[index].screens.threads.location;
     let task_id = app.projects[index]
         .screens
@@ -109,7 +104,6 @@ pub(crate) fn send_new_thread(
             profile_id: profile.id,
             title: None,
             model_override,
-            permission_mode: Some(permission_mode),
             location,
             task_id,
             skill_overrides,

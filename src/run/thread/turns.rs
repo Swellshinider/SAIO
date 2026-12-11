@@ -21,9 +21,7 @@ impl Worker {
         }
         let (profile, policy) =
             self.validate_runnable_profile(&input.profile_id, input.model_override.as_deref())?;
-        let permission_mode = input
-            .permission_mode
-            .unwrap_or_else(|| PermissionMode::default_for(&profile));
+        let permission_mode = PermissionMode::default_for(&profile);
         // Before anything is made on disk: check session support and static attachment rules so
         // an unsupported backend or denied/malformed attachment never creates and discards a tree.
         if !self.backend.sessions_supported() {
@@ -407,6 +405,7 @@ impl Worker {
 
         let (profile, policy) =
             self.validate_runnable_profile(&thread.profile_id, thread.model_override.as_deref())?;
+        thread.permission_mode = PermissionMode::default_for(&profile);
         if !self.backend.sessions_supported() {
             return Err(Error::Validation("session_unsupported"));
         }
@@ -533,6 +532,7 @@ impl Worker {
             // Reload inside the transaction so concurrent `Runner::start_for_thread` updates
             // (`task_id`, `RunCard` seq) are never clobbered by a stale `Thread` snapshot.
             let mut thread = store.thread(thread_id)?;
+            thread.permission_mode = PermissionMode::default_for(&profile);
             if thread.archived {
                 return Err(Error::Validation("thread_archived"));
             }

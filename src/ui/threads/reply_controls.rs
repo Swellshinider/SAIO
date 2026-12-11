@@ -1,67 +1,63 @@
 //! Reply composer selectors, action buttons, and composer card.
 
 use super::actions::{send_reply, start_guide_in_thread};
-use super::composer::{render_attach_button, render_char_limit_hint, render_composer_attachments};
+use super::composer::{render_char_limit_hint, render_composer_attachments};
+use super::context_picker::render_context_summary;
 use super::guide_stage::guide_is_active;
-use super::inputs::primary_enter_label;
-use super::inspector::render_reply_skills_selector;
-use super::instructions_context::render_reply_instructions_selector;
+use super::inputs::send_tooltip;
 use super::*;
 
 #[inline(never)]
-fn render_reply_perm_selector(
+fn render_reply_model_selector(
     app: &SaioApp,
     index: usize,
     thread: &Thread,
     cx: &mut Context<SaioApp>,
 ) -> AnyElement {
     let locale = app.locale;
-    let active = thread.status.is_active();
-    let current_mode = thread.permission_mode;
     let current_override = thread.model_override.clone();
-    let tid_perm = thread.id.clone();
-    let app_for_perm = cx.entity().clone();
-    let root_for_perm = app.projects[index].root.clone();
-
-    Button::new("thread-reply-perm")
+    let mut models = vec![(
+        locale.format(
+            "threads.composer.model_profile",
+            &[("model", &thread.profile_model)],
+        ),
+        None,
+    )];
+    models.extend(
+        providers::models_for(&thread.provider_id)
+            .into_iter()
+            .map(|model| (model.name.to_owned(), Some(model.name.to_owned()))),
+    );
+    let handle = cx.entity().clone();
+    let root = app.projects[index].root.clone();
+    let thread_id = thread.id.clone();
+    Button::new("thread-reply-model")
+        .debug_selector(|| "thread-reply-model".into())
         .ghost()
         .xsmall()
-        .icon(theme::icon::POLICY)
-        .label(
-            locale
-                .text(&format!("threads.permission.{}", current_mode.key()))
-                .to_owned(),
-        )
+        .icon(theme::icon::PROVIDER)
+        .label(thread.effective_model().to_owned())
         .dropdown_caret(true)
-        .disabled(active)
+        .disabled(thread.status.is_active() || app.projects[index].threads.is_none())
         .dropdown_menu(move |mut menu, _, _| {
-            for pm in PermissionMode::ALL {
-                let h = app_for_perm.clone();
-                let r = root_for_perm.clone();
-                let tid = tid_perm.clone();
-                let ov = current_override.clone();
-                let label = locale
-                    .text(&format!("threads.permission.{}", pm.key()))
-                    .to_owned();
+            for (label, model) in &models {
+                let h = handle.clone();
+                let r = root.clone();
+                let tid = thread_id.clone();
+                let selected = model.clone();
                 menu = menu.item(
-                    PopupMenuItem::new(label)
-                        .checked(current_mode == pm)
+                    PopupMenuItem::new(label.clone())
+                        .checked(current_override == *model)
                         .on_click(move |_, _, cx| {
                             h.update(cx, |app, cx| {
-                                if let Some(i) = app.entry_index(&r) {
-                                    if let Some(sup) = &app.projects[i].threads {
-                                        sup.send(ThreadCommand::UpdateControls {
-                                            thread_id: tid.clone(),
-                                            model_override: ov.clone(),
-                                            permission_mode: pm,
-                                        });
-                                        app.schedule_poll_if_needed(cx);
-                                    } else {
-                                        app.toasts.push(
-                                            app.locale.text("threads.unavailable"),
-                                            Tone::Danger,
-                                        );
-                                    }
+                                if let Some(i) = app.entry_index(&r)
+                                    && let Some(sup) = &app.projects[i].threads
+                                {
+                                    sup.send(ThreadCommand::UpdateControls {
+                                        thread_id: tid.clone(),
+                                        model_override: selected.clone(),
+                                    });
+                                    app.schedule_poll_if_needed(cx);
                                     cx.notify();
                                 }
                             });
@@ -258,13 +254,24 @@ fn render_reply_action_buttons(
             .primary()
             .small()
             .icon(theme::icon::ARROW_UP)
-            .label(locale.text("threads.queue.add").to_owned())
+            .tooltip(send_tooltip(
+                locale,
+                app.registry.send_with_enter,
+                locale.text("threads.queue.add"),
+            ))
             .disabled(queue_disabled)
             .on_click(cx.listener(move |app, _, window, cx| {
                 queue_reply(app, &r_queue, true, Some(window), cx);
             }));
         if let Some(tip) = full_tip {
-            queue_btn = queue_btn.tooltip(tip);
+            queue_btn = queue_btn.tooltip(format!(
+                "{}\n{tip}",
+                send_tooltip(
+                    locale,
+                    app.registry.send_with_enter,
+                    locale.text("threads.queue.add")
+                )
+            ));
         }
         let stop_btn = Button::new("thread-stop")
             .danger()
@@ -290,11 +297,29 @@ fn render_reply_action_buttons(
     }
 
     let r_send = root.clone();
+    let mut send_tip = send_tooltip(
+        locale,
+        app.registry.send_with_enter,
+        locale.text("threads.send"),
+    );
+    let blocked_key = if !has_sup {
+        Some("threads.unavailable")
+    } else if budget_blocked {
+        Some("threads.queue.paused_budget")
+    } else if draft_empty {
+        Some("error.empty_message")
+    } else {
+        None
+    };
+    if let Some(key) = blocked_key {
+        send_tip.push('\n');
+        send_tip.push_str(locale.text(key));
+    }
     let send_btn = Button::new("thread-send-reply")
         .primary()
         .small()
         .icon(theme::icon::ARROW_UP)
-        .label(locale.text("threads.send").to_owned())
+        .tooltip(send_tip)
         .disabled(send_disabled)
         .on_click(cx.listener(move |app, _, window, cx| {
             send_reply(app, &r_send, Some(window), cx);
@@ -345,19 +370,57 @@ pub(super) fn render_reply_composer_card(
         .current_reply_draft()
         .chars()
         .count();
-    let has_sup = app.projects[index].threads.is_some();
-    let attach_btn = render_attach_button(
-        app,
-        index,
-        "thread-reply-attach",
-        thread.archived || !has_sup,
-        cx,
-    );
     let attachments_bar = render_composer_attachments(app, index, cx);
+    let context_summary = render_context_summary(app, index, cx);
     let char_hint = render_char_limit_hint(draft_len, locale, cx);
-    let perm_selector = render_reply_perm_selector(app, index, thread, cx);
-    let instructions_selector = render_reply_instructions_selector(app, index, thread, cx);
-    let skills_selector = render_reply_skills_selector(app, index, thread, cx);
+    let model_selector = render_reply_model_selector(app, index, thread, cx);
+    let profile = app.projects[index]
+        .screens
+        .threads
+        .cached_agents
+        .as_deref()
+        .unwrap_or(&[])
+        .iter()
+        .find(|p| p.id == thread.profile_id);
+    let agent_tip = profile
+        .map(|profile| {
+            let capabilities = format_profile_capabilities(
+                profile,
+                app.projects[index].screens.threads.cached_policy.as_ref(),
+                locale,
+            );
+            if profile.description.is_empty() {
+                capabilities
+            } else {
+                format!("{}\n{capabilities}", profile.description)
+            }
+        })
+        .unwrap_or_else(|| thread.profile_name.clone());
+    let agent_indicator = Button::new("thread-reply-agent")
+        .debug_selector(|| "thread-reply-agent".into())
+        .ghost()
+        .xsmall()
+        .icon(theme::icon::ROBOT)
+        .label(thread.profile_name.clone())
+        .tooltip(agent_tip);
+    let location_indicator = Button::new("thread-reply-location")
+        .debug_selector(|| "thread-reply-location".into())
+        .ghost()
+        .xsmall()
+        .icon(theme::icon::FOLDER)
+        .label(
+            locale
+                .text(&format!("threads.location.{}", thread.location.key()))
+                .to_owned(),
+        )
+        .tooltip(
+            locale
+                .text(match thread.location {
+                    ExecutionLocation::Local => "threads.location.local_warning",
+                    ExecutionLocation::Worktree => "threads.location.worktree_note",
+                })
+                .to_owned(),
+        );
     let workflow_selector = render_reply_workflow_selector(app, index, thread, cx);
     let guide_selector = render_reply_guide_selector(app, index, thread, cx);
     let action_btn = render_reply_action_buttons(app, index, thread, cx);
@@ -365,6 +428,7 @@ pub(super) fn render_reply_composer_card(
     theme::composer_card(cx)
         .overflow_hidden()
         .when_some(attachments_bar, |card, bar| card.child(bar))
+        .when_some(context_summary, |card, summary| card.child(summary))
         .child(
             div()
                 .w_full()
@@ -396,10 +460,9 @@ pub(super) fn render_reply_composer_card(
                         .flex_wrap()
                         .gap(px(4.0))
                         .min_w_0()
-                        .child(attach_btn)
-                        .child(perm_selector)
-                        .children(skills_selector)
-                        .children(instructions_selector)
+                        .child(model_selector)
+                        .child(agent_indicator)
+                        .child(location_indicator)
                         .child(workflow_selector)
                         .children(guide_selector),
                 )
@@ -409,7 +472,6 @@ pub(super) fn render_reply_composer_card(
                         .gap(px(6.0))
                         .flex_shrink_0()
                         .when_some(char_hint, |row, hint| row.child(hint))
-                        .child(Kbd::label(primary_enter_label()))
                         .child(action_btn),
                 ),
         )
