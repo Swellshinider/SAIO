@@ -2,6 +2,8 @@
 
 use super::*;
 
+mod activity;
+
 // ---- Shared log/transcript header & test results ---------------------------
 
 struct LogHeadResult {
@@ -316,13 +318,14 @@ pub(super) fn render_agent_stream(
     cx: &mut Context<SaioApp>,
 ) -> AnyElement {
     let s = theme::surfaces(cx);
-    let (node_opt, has_tail, tail_cut, files_empty) = {
+    let (node_opt, has_tail, tail_cut, files_empty, shown_file) = {
         let data = app.projects[index].screens.runs.data.as_ref().unwrap();
         (
             data.node.clone(),
             data.log.tail.is_some(),
             data.log.tail.as_ref().is_some_and(|t| t.cut),
             data.log.files.is_empty(),
+            data.log.shown.clone(),
         )
     };
 
@@ -347,7 +350,8 @@ pub(super) fn render_agent_stream(
             .child(locale.text("runs.stream.gate_hint").to_owned())
             .into_any_element();
     }
-    let running = node_state.is_some_and(|n| n.status == NodeStatus::Running);
+    let running = node_state
+        .is_some_and(|node| activity::owner_running(run.status, node, shown_file.as_ref()));
 
     let mut explained = false;
     if let Some(code) = node_state.and_then(|n| n.failure.as_ref()) {
@@ -440,14 +444,27 @@ pub(super) fn render_agent_stream(
         .shown
         .as_ref()
         .map_or((0, 0), |f| (f.round, f.instance));
-    let last = data.log.chat.len().saturating_sub(1);
-
-    for (i, entry) in data.log.chat.iter().enumerate() {
+    let chat = &data.log.chat;
+    let attempt_running = activity::attempt_running(chat, running);
+    let mut group_live = false;
+    let mut i = 0;
+    while i < chat.len() {
         let key = format!("run:{}:chat:{node}:{round}:{instance}:{i}", run.id);
-        let live = running && i == last;
-        feed = feed.child(render_chat_entry(runs, entry, &key, live, root, locale, cx));
+        if activity::is_activity(&chat[i]) {
+            let group = activity::group(chat, i, attempt_running);
+            group_live |= group.live;
+            feed = feed.child(activity::render_group(
+                runs, chat, &group, &key, root, locale, cx,
+            ));
+            i = group.end;
+        } else {
+            feed = feed.child(render_chat_entry(
+                runs, &chat[i], &key, false, root, locale, cx,
+            ));
+            i += 1;
+        }
     }
-    if running {
+    if attempt_running && !group_live {
         feed = feed.child(
             h_flex()
                 .items_center()
@@ -708,12 +725,14 @@ fn render_tool_row(
             this.child(render_chat_block(
                 locale.text("runs.chat.input"),
                 &tool.input,
+                None,
                 cx,
             ))
             .when_some(tool.output.as_ref(), |this, output| {
                 this.child(render_chat_block(
                     locale.text("runs.chat.output"),
                     output,
+                    Some(fold_key),
                     cx,
                 ))
             })
@@ -721,25 +740,43 @@ fn render_tool_row(
         .into_any_element()
 }
 
-fn render_chat_block(title: &str, text: &str, cx: &App) -> AnyElement {
+fn render_chat_block(title: &str, text: &str, output_key: Option<&str>, cx: &App) -> AnyElement {
     let s = theme::surfaces(cx);
+    let block = div()
+        .w_full()
+        .p(px(10.0))
+        .rounded(px(theme::WIDGET_RADIUS))
+        .bg(s.elevated)
+        .border_1()
+        .border_color(s.border)
+        .font_family(cx.theme().mono_font_family.clone())
+        .text_xs()
+        .text_color(s.secondary)
+        .child(text.to_owned());
+    let block = if let Some(key) = output_key {
+        let viewport_selector = format!("runs-tool-output-{key}");
+        let content_selector = format!("runs-tool-output-content-{key}");
+        let height = px(crate::ui::activity::OUTPUT_MAX_HEIGHT);
+        div()
+            .w_full()
+            .max_h(height)
+            .debug_selector(move || viewport_selector.clone())
+            .child(
+                block
+                    .max_h(height)
+                    .debug_selector(move || content_selector.clone())
+                    .overflow_y_scrollbar()
+                    .id(SharedString::from(format!("run-tool-output-{key}"))),
+            )
+            .into_any_element()
+    } else {
+        block.into_any_element()
+    };
     v_flex()
         .w_full()
         .gap(px(4.0))
         .child(div().text_xs().text_color(s.muted).child(title.to_owned()))
-        .child(
-            div()
-                .w_full()
-                .p(px(10.0))
-                .rounded(px(theme::WIDGET_RADIUS))
-                .bg(s.elevated)
-                .border_1()
-                .border_color(s.border)
-                .font_family(cx.theme().mono_font_family.clone())
-                .text_xs()
-                .text_color(s.secondary)
-                .child(text.to_owned()),
-        )
+        .child(block)
         .into_any_element()
 }
 
@@ -790,6 +827,7 @@ pub(super) fn render_log_tab(
     for line in lines {
         content = content.child(div().w_full().child(line.clone()));
     }
+    let content = content.debug_selector(|| "runs-log-content".into());
 
     let scroll = runs.log_scroll.clone();
     v_flex()
@@ -806,13 +844,20 @@ pub(super) fn render_log_tab(
                 .border_1()
                 .border_color(s.border)
                 .child(
-                    div()
-                        .id("runs-log-scroll")
-                        .w_full()
-                        .max_h(px(600.0))
-                        .track_scroll(&scroll)
-                        .overflow_y_scrollbar()
-                        .child(content),
+                    widgets::scroll_area(
+                        "runs-log-bounce",
+                        &scroll,
+                        div()
+                            .id("runs-log-scroll")
+                            .w_full()
+                            .max_h(px(600.0))
+                            .track_scroll(&scroll)
+                            .overflow_y_scroll()
+                            .lock_scroll_axis()
+                            .child(content),
+                    )
+                    .debug_selector(|| "runs-log".into())
+                    .w_full(),
                 ),
         )
         .into_any_element()

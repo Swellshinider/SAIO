@@ -18,6 +18,8 @@ verification and live permissions.
 **New conversation** is the main workspace view, which the code calls Threads & Chat: a centered
 composer with three modes, **Chat**, **Workflow** and **Guided**.
 
+The project path above the composer uses `~` for the operator's home directory.
+
 - **Chat** mode: choose an agent profile, optional model override, permission mode `Read-only` /
   `Ask` / `Auto`, and workspace `Worktree` / `Local` with local checkout warning, optionally
   pre-filled and linked from an existing task with editable title, description and acceptance
@@ -44,6 +46,20 @@ Opening a thread shows:
   inline approvals with policy denial reasons, live embedded workflow run cards synced with Runs
   for status, approvals, agent questions, cancel and resume, errors, turn usage and budget-limit
   extension).
+
+Consecutive reasoning and tool calls within a turn share one expandable activity line between
+messages. It shows **Thinking…** while active, then counts of reads, searches, edits, commands
+and other tools. Counts represent tool calls, including failed calls, rather than distinct files
+or commands within a shell invocation. Expanding the line reveals the original ordered items
+and their details. Failures appear in the summary and open the group unless the operator has
+explicitly folded it. A completed or interrupted turn ends its activity indicator.
+Expanded tool outputs grow to at most 320px high and scroll vertically to show longer output.
+
+Find in conversation opens the group and detail containing the selected match and scrolls to
+that item. Searching does not change the operator's saved folds.
+
+Opening a thread with an active turn shows its latest output. New output is followed while the
+stream is scrolled to the end; scrolling up keeps the reading position.
 
 A collapsible right-hand Inspector shows conversation metadata, guided workflow stage progress
 when active, any linked task with a jump to Tasks, and budget meters.

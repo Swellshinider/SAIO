@@ -47,4 +47,5 @@ fn fake_factory(fake: &Arc<Scripted>) -> crate::app::BackendFactory {
 mod labels;
 mod presentation;
 mod screen;
+mod scroll;
 mod store;

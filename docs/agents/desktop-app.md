@@ -249,7 +249,7 @@ was sent.
 Opened from the `⋯` menu (**Project options**, **Runs**) on the project's row in the sidebar,
 from the rail, or from the command palette. It starts workflows and follows one run at a time: a
 header, a strip of step selectors above a centered agent stream (inline approvals with plan and
-report previews, collapsible thinking and tool-call rows, and a reply dock anchored at the
+report previews, expandable activity summaries, and a reply dock anchored at the
 bottom for agent questions), and a collapsible, resizable right-hand **Inspector** (`Ctrl+\` /
 `Cmd+\`). A workflow with dynamic steps (a fan-out, a decision, per-item or conditional agents)
 runs too. A run needs `git` on the PATH and the `claude` or `codex` client the workflow's agents
@@ -331,10 +331,16 @@ use.
     are shown as plain text, cut short, with the same cleaning as the log. The instances of a
     step are the finished and total count in its row, and each has its own log.
   - *Activity.* The same file read as a chat (`src/run/transcript.rs`), the way the clients draw
-    it: what the agent said as text, its thinking folded under "Thinking", and one row for each
-    tool call with a state (running, done or failed, as a word and a color), its name, what it
-    works on, and its input and output behind a fold. It follows the end while the step runs,
-    and a fold that was opened stays open when the screen refreshes. It reads Claude Code's
+    it: what the agent said as text, with consecutive thinking and tool calls grouped under
+    one expandable activity summary between messages. The summary shows "Thinking…" while
+    active, then counts of reads, searches, edits, commands and other tools. Counts represent
+    calls, including failed calls. A failure is visible in the summary and opens the group
+    unless the operator has explicitly folded it. Expanded groups show the original ordered
+    items, including tool names, states, targets and folded input and output. Tool outputs grow
+    to at most 320px high and scroll vertically to show longer output. A finished attempt
+    ends its activity indicator even if a tool has no result. While the step runs it opens at the
+    end and follows new output while scrolled to the end, so scrolling up keeps the reading
+    position, and a fold that was opened stays open when the screen refreshes. It reads Claude Code's
     `stream-json` events and Codex's `exec --json` items (a Codex item that starts and then
     completes is one row). A line that is not an event is shown as text. A cut line that starts
     like an event (`{"type":"`) shows as one note instead of half-written JSON, and a tool it

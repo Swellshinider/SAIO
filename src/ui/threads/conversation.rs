@@ -1,12 +1,13 @@
 //! Active thread view: top bar, search, and the conversation stream pane.
 
 use super::actions::commit_title_edit;
+use super::activity::{self, Search};
 use super::composer::render_reply_dock;
 use super::guide_stage::render_budget_exceeded_banner;
 use super::inspector::render_thread_inspector;
-use super::items::render_thread_item;
 use super::launcher::render_new_thread_launcher;
 use super::*;
+use gpui_kit::component::InteractiveElementExt as _;
 
 // ---- Active Thread Conversation View ---------------------------------------
 
@@ -609,7 +610,8 @@ fn render_thread_stream_pane(
         .min_h_0()
         .w_full()
         .track_scroll(&scroll_handle)
-        .overflow_y_scrollbar()
+        .overflow_y_scroll()
+        .lock_scroll_axis()
         .items_center()
         .px(px(28.0))
         .py(px(24.0))
@@ -617,6 +619,7 @@ fn render_thread_stream_pane(
     let mut scroll_child_count = 0usize;
     let wrap_row = |child: AnyElement| {
         div()
+            .flex_shrink_0()
             .w_full()
             .max_w(px(theme::STREAM_MAX_WIDTH))
             .child(child)
@@ -686,33 +689,20 @@ fn render_thread_stream_pane(
                 .into_any_element(),
         ));
     } else {
-        for (idx, item) in items.iter().enumerate() {
-            let rendered = render_thread_item(app, index, thread, item, cx);
-            let is_active_match = active_item_idx == Some(idx);
-            let is_match = is_active_match || matches.contains(&idx);
-            if is_active_match {
-                target_scroll_child = Some(scroll_child_count);
-            }
-            if is_match {
-                stream_scroll = stream_scroll.child(wrap_row(
-                    div()
-                        .w_full()
-                        .p(px(6.0))
-                        .rounded(px(theme::CARD_RADIUS))
-                        .border_1()
-                        .border_color(if is_active_match {
-                            s.accent
-                        } else {
-                            s.border_strong
-                        })
-                        .when(is_active_match, |d| d.bg(s.accent_soft))
-                        .child(rendered)
-                        .into_any_element(),
-                ));
-            } else {
+        let search = Search {
+            matches: &matches,
+            active: active_item_idx,
+        };
+        for range in activity::rows(items) {
+            for (item_index, rendered) in
+                activity::render_row(app, index, thread, items, range, &search, cx)
+            {
+                if item_index.is_some() && item_index == active_item_idx {
+                    target_scroll_child = Some(scroll_child_count);
+                }
                 stream_scroll = stream_scroll.child(wrap_row(rendered));
+                scroll_child_count += 1;
             }
-            scroll_child_count += 1;
         }
     }
 
@@ -724,7 +714,7 @@ fn render_thread_stream_pane(
         )));
     }
 
-    stream_scroll = stream_scroll.child(div().h(px(24.0)));
+    stream_scroll = stream_scroll.child(div().flex_shrink_0().h(px(24.0)));
 
     if app.projects[index].screens.threads.search_scroll_pending {
         app.projects[index].screens.threads.search_scroll_pending = false;
@@ -738,7 +728,13 @@ fn render_thread_stream_pane(
     v_flex()
         .size_full()
         .when_some(search_bar, |col, bar| col.child(bar))
-        .child(stream_scroll)
+        .child(
+            widgets::scroll_area("thread-stream-bounce", &scroll_handle, stream_scroll)
+                .debug_selector(|| "thread-stream".into())
+                .flex_1()
+                .min_h_0()
+                .w_full(),
+        )
         .child(dock)
         .into_any_element()
 }

@@ -106,7 +106,14 @@ pub(crate) fn ensure_data(app: &mut SaioApp, index: usize) {
     if needs_thread {
         if let Some((thread, items, skipped, runs_map, active_run)) = fetched.5 {
             let count = items.len();
-            if thread.status.is_active() && count > state.last_item_count {
+            // A thread being opened follows its turn; later, new output is followed only
+            // from the end, which includes the blank tail under the last row.
+            let follow = if state.last_item_count == 0 {
+                thread.status.is_active()
+            } else {
+                widgets::at_end(&state.scroll)
+            };
+            if follow {
                 state.scroll.scroll_to_bottom();
             }
             state.last_item_count = count;

@@ -6,6 +6,14 @@ use super::*;
 
 // ---- New Thread / Quick Workflow Launcher ----------------------------------
 
+fn project_path_label(root: &Path, home: Option<&Path>) -> String {
+    match home.and_then(|home| root.strip_prefix(home).ok()) {
+        Some(relative) if relative.as_os_str().is_empty() => "~".into(),
+        Some(relative) => Path::new("~").join(relative).display().to_string(),
+        None => root.display().to_string(),
+    }
+}
+
 pub(super) fn render_new_thread_launcher(
     app: &mut SaioApp,
     index: usize,
@@ -16,7 +24,7 @@ pub(super) fn render_new_thread_launcher(
     let locale = app.locale;
     let root = app.projects[index].root.clone();
     let project_name = app.projects[index].name();
-    let project_path = root.display().to_string();
+    let project_path = project_path_label(&root, std::env::home_dir().as_deref());
     let mode = app.projects[index].screens.threads.composer_mode;
 
     let mode_switch = h_flex()
@@ -763,4 +771,38 @@ fn render_workflow_launcher_composer(
     }
 
     stack.into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::project_path_label;
+    use std::path::Path;
+
+    #[test]
+    fn project_path_abbreviates_only_the_home_directory_prefix() {
+        let home = Path::new("C:/Users/operator");
+        let project = home.join("Projects").join("SAIO");
+        assert_eq!(
+            project_path_label(&project, Some(home)),
+            Path::new("~")
+                .join("Projects")
+                .join("SAIO")
+                .display()
+                .to_string()
+        );
+        assert_eq!(project_path_label(home, Some(home)), "~");
+        for root in [
+            Path::new("C:/Users/operator-other/SAIO"),
+            Path::new("D:/Projects/SAIO"),
+        ] {
+            assert_eq!(
+                project_path_label(root, Some(home)),
+                root.display().to_string()
+            );
+        }
+        assert_eq!(
+            project_path_label(&project, None),
+            project.display().to_string()
+        );
+    }
 }

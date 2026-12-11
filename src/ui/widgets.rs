@@ -2,8 +2,10 @@
 
 use std::ops::RangeInclusive;
 
+use gpui_kit::base::ScrollBounce;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::StepAction;
+use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Sizable, v_flex};
 use gpui_kit::prelude::FluentBuilder;
@@ -12,6 +14,22 @@ use gpui_kit::*;
 use crate::i18n::Locale;
 use crate::model::Tool;
 use crate::theme;
+
+/// `area` scrolled by a handle the caller keeps, with its scrollbar. `overflow_y_scrollbar`
+/// scrolls on a handle of its own, so it cannot be driven from outside. `area` sets
+/// `track_scroll(handle)` and `overflow_y_scroll()`.
+pub fn scroll_area(id: impl Into<ElementId>, handle: &ScrollHandle, area: impl IntoElement) -> Div {
+    v_flex()
+        .relative()
+        .child(ScrollBounce::new(id, handle, area))
+        .vertical_scrollbar(handle)
+}
+
+/// Whether the area sits at its end, so new output may be followed. The slack covers the
+/// blank tail under the last row.
+pub fn at_end(handle: &ScrollHandle) -> bool {
+    handle.offset().y <= px(48.0) - handle.max_offset().y
+}
 
 /// A labelled form field with an optional small muted hint underneath.
 pub fn field(

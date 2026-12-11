@@ -26,7 +26,7 @@ use gpui_kit::component::{Disableable, Icon, ResizableState, Sizable, h_flex, v_
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use super::{changes, error_text, markdown, run_card, runs};
+use super::{changes, error_text, markdown, run_card, runs, widgets};
 use crate::app::{INSPECTOR_RANGE, Mode, ProjectEntry, SaioApp, SettingsTab, SubmitComposer, Tab};
 use crate::i18n::Locale;
 use crate::model::{Priority, Task, *};
@@ -39,6 +39,7 @@ use crate::run::{RunTaskSource, RunThreadTarget, Runner};
 use crate::theme::{self, Tone};
 
 mod actions;
+mod activity;
 mod chat_composer;
 mod composer;
 mod conversation;
@@ -172,6 +173,7 @@ pub struct State {
     problem: Option<String>,
     /// Collapsible disclosure state for reasoning, tool calls, diffs, and inline run previews.
     pub(crate) folds: HashMap<String, bool>,
+    tool_output_scrolls: HashMap<String, ScrollHandle>,
     /// Cached store snapshots (reloaded on `stale`, never queried per frame).
     stale: bool,
     cached_agents: Option<Vec<AgentProfile>>,
@@ -242,6 +244,7 @@ impl Default for State {
             confirm_archive: false,
             problem: None,
             folds: HashMap::new(),
+            tool_output_scrolls: HashMap::new(),
             stale: true,
             cached_agents: None,
             cached_policy: None,
@@ -341,6 +344,7 @@ impl State {
     pub fn select_thread(&mut self, thread_id: String) {
         if self.selected.as_deref() != Some(thread_id.as_str()) {
             self.changes.clear_view();
+            self.tool_output_scrolls.clear();
             self.selected = Some(thread_id);
             self.editing_title = false;
             self.search_open = false;
@@ -874,5 +878,7 @@ pub fn render(
     }
 }
 
+#[cfg(test)]
+mod scroll_tests;
 #[cfg(test)]
 mod tests;
