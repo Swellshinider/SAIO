@@ -26,7 +26,7 @@ macro_rules! area {
 }
 
 /// Order matches `Locale::index`: English, Brazilian Portuguese, Spanish.
-const AREAS: [(&str, [&str; 3]); 11] = [
+const AREAS: [(&str, [&str; 3]); 12] = [
     area!("common"),
     area!("setup"),
     area!("tasks"),
@@ -38,6 +38,7 @@ const AREAS: [(&str, [&str; 3]); 11] = [
     area!("threads"),
     area!("skills"),
     area!("instructions"),
+    area!("memory"),
 ];
 
 type Catalog = HashMap<String, String>;
@@ -215,7 +216,7 @@ mod tests {
     /// `format!` are covered by their own enum tests.
     #[test]
     fn every_literal_key_in_the_source_exists() {
-        const PREFIXES: [&str; 16] = [
+        const PREFIXES: [&str; 17] = [
             "app",
             "nav",
             "settings",
@@ -232,6 +233,7 @@ mod tests {
             "providers",
             "runs",
             "threads",
+            "memory",
         ];
         let is_key = |text: &str| {
             let mut parts = text.split('.');

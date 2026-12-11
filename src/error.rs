@@ -20,7 +20,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 impl Error {
     /// Every code `code()` can return. The catalog check uses it so no error goes untranslated.
     #[cfg(test)]
-    pub const ALL_CODES: [&'static str; 96] = [
+    pub const ALL_CODES: [&'static str; 101] = [
         "not_found",
         "locked",
         "already_initialized",
@@ -117,6 +117,11 @@ impl Error {
         "update_unsupported_platform",
         "update_apply_failed",
         "update_unsafe_url",
+        "memory_id_invalid",
+        "memory_id_taken",
+        "memory_text_required",
+        "memory_text_too_long",
+        "memory_full",
     ];
 
     pub fn code(&self) -> &'static str {

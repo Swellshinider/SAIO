@@ -131,8 +131,8 @@ impl Events {
     }
 
     /// The start-up event: the permission mode that SAIO's settings file gave, no tool the
-    /// plan did not name (the structured output tool aside) and no MCP server, unless the
-    /// operator's own configuration is loaded. A client that says otherwise did not apply what
+    /// plan did not name (the structured output tool aside) and no MCP server (the memory
+    /// tool's aside, when it is on), unless the operator's own configuration is loaded. A client that says otherwise did not apply what
     /// SAIO asked, and is stopped.
     fn init(&mut self, event: &Value) {
         self.init_seen = true;
@@ -146,14 +146,13 @@ impl Events {
                 t.as_str().is_some_and(|t| {
                     t == "StructuredOutput"
                         || expect.tools.iter().any(|e| e == t)
+                        || (expect.memory && crate::memory::is_claude_tool(t))
                         || (expect.user_config && t.starts_with("mcp__"))
                 })
             })
         });
         let mcp = expect.user_config
-            || event["mcp_servers"]
-                .as_array()
-                .is_some_and(|servers| servers.is_empty());
+            || crate::memory::claude_servers_ok(&event["mcp_servers"], expect.memory);
         self.mismatch |= !(mode && tools && mcp);
     }
 

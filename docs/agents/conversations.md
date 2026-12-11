@@ -13,6 +13,12 @@ views, and the next chat turn sees a bounded, redacted summary of their results.
 The [interactive sessions](../security/sessions.md#interactive-sessions) rules cover client
 verification and live permissions.
 
+With [project memory](../architecture.md#project-memory) on, the agent has tools to list, read,
+write, update and delete the project's memory entries, and the first message of a session
+carries a note that says so. It saves an entry when the operator asks it to remember something
+or when the information is durable and important. Turning the setting on or off reopens the
+session on the next message.
+
 ## New conversation
 
 **New conversation** is the main workspace view, which the code calls Threads & Chat: a

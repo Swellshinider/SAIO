@@ -37,6 +37,7 @@ pub mod icon {
     pub const WORKFLOW: IconName = IconName::Network;
     pub const PROVIDER: IconName = IconName::Cpu;
     pub const POLICY: IconName = IconName::Settings2;
+    pub const MEMORY: IconName = IconName::BookOpen;
     pub const FOLDER: IconName = IconName::Folder;
     pub const FOLDER_OPEN: IconName = IconName::FolderOpen;
     pub const FILE: IconName = IconName::File;

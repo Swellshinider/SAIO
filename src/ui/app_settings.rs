@@ -418,6 +418,23 @@ fn conversations(app: &mut SaioApp, window: &mut Window, cx: &mut Context<SaioAp
                 .text_color(s.muted)
                 .child(locale.text("app_settings.allow_unverified_hint").to_owned()),
         )
+        .child(widgets::checkbox(
+            "app-project-memory",
+            locale.text("app_settings.project_memory").to_owned(),
+            app.registry.project_memory,
+            cx.listener(|app, checked: &bool, _, cx| {
+                let checked = *checked;
+                app.set_conversation_limits(|r| r.project_memory = checked);
+                cx.notify();
+            }),
+        ))
+        .child(
+            div()
+                .max_w(px(theme::TEXT_WIDTH))
+                .text_xs()
+                .text_color(s.muted)
+                .child(locale.text("app_settings.project_memory_hint").to_owned()),
+        )
 }
 
 /// Saves a typed value inside `range` and steps with the arrows. Leaving the field shows the

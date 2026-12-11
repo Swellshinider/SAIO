@@ -32,6 +32,8 @@ pub(super) struct Launch {
     /// A folder under the project's `.saio/`, made for this thread, for the adapter's own
     /// files (Claude Code's settings file). Never inside the workspace the agent edits.
     pub files: PathBuf,
+    /// The project memory tool the client is given. `None` when it is off.
+    pub memory: Option<crate::memory::Server>,
 }
 
 pub(super) struct Wire {

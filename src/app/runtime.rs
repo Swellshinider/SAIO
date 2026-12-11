@@ -135,7 +135,8 @@ impl SaioApp {
         self.registry.save();
     }
 
-    /// Changes the conversation limits, saves them and applies them to every open project.
+    /// Changes the conversation limits and the project memory setting, saves them and applies
+    /// them to every open project.
     pub(crate) fn set_conversation_limits(&mut self, change: impl FnOnce(&mut Registry)) {
         change(&mut self.registry);
         self.registry.save();
@@ -143,6 +144,9 @@ impl SaioApp {
         for entry in &self.projects {
             if let Some(threads) = &entry.threads {
                 threads.set_limits(limits);
+            }
+            if let Some(runner) = &entry.runner {
+                runner.set_project_memory(self.registry.project_memory);
             }
         }
     }

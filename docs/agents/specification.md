@@ -28,6 +28,9 @@ the workflow engine or as guided stages of one conversation. See
   server ([stack and UI](../architecture.md#stack-and-ui)).
 - Project configuration starts from defaults or from a copy of another project's settings,
   and each copy changes independently ([setup](desktop-app.md#setup)).
+- Project memory is plain files in `.saio/memory/`, reached by agents only through a stdio MCP
+  server that is the SAIO executable. Entries are never put in a prompt; it is on by default
+  and one App Settings checkbox turns it off ([project memory](../architecture.md#project-memory)).
 - Providers, agent skills and instructions are app-wide, stored in `<config_dir>/saio.db`
   ([providers](../architecture.md#providers), [agent skills](../architecture.md#agent-skills),
   [instructions](../architecture.md#agent-instructions)).

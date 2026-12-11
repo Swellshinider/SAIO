@@ -1,0 +1,8 @@
+{
+  "memory.hint": "Notas que os agentes salvaram para este projeto, guardadas em .saio/memory. Os agentes as leem quando podem ser relevantes e salvam uma quando você pede para lembrarem de algo.",
+  "memory.disabled": "A memória do projeto está desativada nas Configurações do app. Os agentes não recebem a ferramenta de memória, e estas entradas continuam no disco.",
+  "memory.count": "{count} de {max} entradas",
+  "memory.empty_title": "Ainda não há memória",
+  "memory.empty_body": "Peça a um agente para lembrar de algo e a nota aparece aqui.",
+  "memory.remove": "Remover"
+}

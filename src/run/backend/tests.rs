@@ -348,6 +348,7 @@ impl Fx {
             asking: false,
             session: None,
             recovery_checkpoint: None,
+            memory: false,
         }
     }
 

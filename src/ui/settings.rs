@@ -1,5 +1,5 @@
 //! Unified project Settings workspace: a calm top sub-navigation strip hosting Agents,
-//! Workflows, and Limits and tools so the main sidebar stays uncluttered.
+//! Workflows, Limits and tools, and Memory so the main sidebar stays uncluttered.
 
 use gpui_kit::component::{Icon, Sizable, h_flex, v_flex};
 use gpui_kit::*;
@@ -8,7 +8,7 @@ use crate::app::{SaioApp, SettingsTab};
 use crate::theme;
 use crate::ui;
 
-const TABS: [(SettingsTab, &str, gpui_kit::component::IconName); 3] = [
+const TABS: [(SettingsTab, &str, gpui_kit::component::IconName); 4] = [
     (SettingsTab::Agents, "settings.agents", theme::icon::ROBOT),
     (
         SettingsTab::Workflows,
@@ -20,6 +20,7 @@ const TABS: [(SettingsTab, &str, gpui_kit::component::IconName); 3] = [
         "settings.policies",
         theme::icon::POLICY,
     ),
+    (SettingsTab::Memory, "settings.memory", theme::icon::MEMORY),
 ];
 
 pub fn render(
@@ -36,6 +37,7 @@ pub fn render(
         SettingsTab::Agents => ui::agents::render(app, index, window, cx),
         SettingsTab::Workflows => ui::workflows::render(app, index, window, cx),
         SettingsTab::Policies => ui::policies::render(app, index, window, cx),
+        SettingsTab::Memory => ui::memory::render(app, index, cx),
     };
 
     // Give the full vertical viewport to the interactive GPU workflow canvas editor.

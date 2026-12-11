@@ -484,6 +484,11 @@ impl Backend for RealBackend {
                 .join(".saio")
                 .join("sessions")
                 .join(&config.thread_id),
+            memory: if config.memory {
+                Some(crate::memory::Server::current(&self.root).ok_or("client_unsafe")?)
+            } else {
+                None
+            },
         };
         match client {
             Client::ClaudeCode => session_claude::open(launch, config, events),
@@ -575,13 +580,21 @@ impl Backend for RealBackend {
             return Err("client_unsafe".into());
         }
         let files = RunFiles::new(&self.root, job)?;
-        let (settings, schema) = (
+        let (settings, schema, mcp) = (
             files.relative_path("claude.json"),
             files.relative_path("schema.json"),
+            files.relative_path("mcp.json"),
         );
+        let memory = if job.memory {
+            Some(crate::memory::Server::current(&self.root).ok_or("client_unsafe")?)
+        } else {
+            None
+        };
         let paths = Paths {
             settings: &settings,
             schema: &schema,
+            mcp: &mcp,
+            memory: memory.as_ref(),
         };
         let resume = job.recovery_checkpoint.as_ref().and(job.session.as_deref());
         let home = self.active_home(job, &program);
@@ -639,6 +652,9 @@ impl Backend for RealBackend {
         }
         if let Some(text) = &plan.schema {
             files.write("schema.json", text)?;
+        }
+        if let Some(text) = &plan.mcp {
+            files.write("mcp.json", text)?;
         }
         let log = files.create("jsonl")?;
 

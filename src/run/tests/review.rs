@@ -55,6 +55,7 @@ fn a_job_told_to_stop_before_its_thread_runs_makes_no_worktree() {
         asking: false,
         session: None,
         recovery_checkpoint: None,
+        memory: false,
     };
     let tree = TreeSpec {
         run_id: id.clone(),

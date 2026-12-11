@@ -53,7 +53,7 @@ Conversations, including guided conversations and run results in chat, are speci
     threads and sanitized message snippets) via cached local SQLite queries, with **See all** /
     **Show older** pagination.
   - A pinned footer holds **Settings** (the global [App Settings](#app-settings)). The project
-    settings hold Agents, Workflows and Limits and tools.
+    settings hold Agents, Workflows, Limits and tools and Memory.
   - Selecting a different project leaves its runs, threads and screen state in place. Closing a
     project removes it from the saved list and keeps it in the recent list for setup.
 - The sidebar folds to a narrow icon rail (`56` points) with a compact icon button above the
@@ -208,6 +208,13 @@ for approval before this step**.
 Issues update as the operator edits. Errors block saving, warnings do not. The card positions
 are saved with the workflow without a new version, and a workflow without saved positions is
 laid out automatically. Copy as Mermaid puts the flow on the clipboard as a flowchart.
+
+### Memory
+
+The entries agents saved in `.saio/memory/` (see [Project memory](../architecture.md#project-memory)),
+newest last, each with its id and a **Remove** button. The list is read again every two
+seconds while the tab is open. A note says when **Give agents a project memory** is off in App
+Settings. Entry text is shown as plain text.
 
 ### Limits and tools
 
@@ -421,6 +428,9 @@ does not depend on the selected project.
   100), **Max attached files per message** (default 8, 1 to 64), **Close an idle conversation
   after (minutes)** (default 10, 1 to 1440) and **Allow client builds not verified for
   conversations** (off by default, see [Verified clients](../security/verified-clients.md#interactive-session-builds)).
+  **Give agents a project memory** (on by default) gives run steps and conversations the
+  [memory tools](../architecture.md#project-memory); it applies to the next run step and reopens
+  a conversation's session.
 - **Providers.** Enable the providers once for every project. The enabled flag and the client
   check result and version are stored in the app database `<config_dir>/saio.db` (the same
   `Store` type as a project database, opened by `project::app_db_path()`). Switching a

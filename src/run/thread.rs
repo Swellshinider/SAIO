@@ -60,6 +60,8 @@ pub struct ThreadLimits {
     pub idle_timeout: Duration,
     /// Sessions may open on a client build or platform not verified for them.
     pub allow_unverified: bool,
+    /// Agents get the project memory tool.
+    pub project_memory: bool,
 }
 
 impl ThreadLimits {
@@ -69,6 +71,7 @@ impl ThreadLimits {
             max_attachments: registry.max_attachments.max(1) as usize,
             idle_timeout: Duration::from_secs(u64::from(registry.idle_timeout_minutes.max(1)) * 60),
             allow_unverified: registry.allow_unverified_clients,
+            project_memory: registry.project_memory,
         }
     }
 }
@@ -336,6 +339,8 @@ struct LiveSession {
     /// Deterministic fingerprint of resolved global skills when this session process opened.
     skills_fingerprint: String,
     instructions_fingerprint: String,
+    /// Whether the session process was opened with the project memory tool.
+    memory: bool,
     /// Active turn number if a turn is currently in progress.
     active_turn: Option<u32>,
     /// Active runtime accumulator (paused while awaiting operator approval).

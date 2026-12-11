@@ -282,6 +282,7 @@ pub(crate) enum SettingsTab {
     Agents,
     Workflows,
     Policies,
+    Memory,
 }
 
 /// What the operator answers when asked whether to close with a run active.
@@ -358,6 +359,7 @@ pub(crate) struct Screens {
     pub agents: ui::agents::State,
     pub workflows: ui::workflows::State,
     pub policies: ui::policies::State,
+    pub memory: ui::memory::State,
 }
 
 pub(crate) struct ProjectEntry {

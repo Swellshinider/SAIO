@@ -55,13 +55,16 @@ pub(super) fn open(
         return Err("permission_not_enforceable");
     }
     let settings = launch.files.join("claude-settings.json");
+    let mcp = launch.files.join("claude-mcp.json");
     let user_config = config.profile.permissions.load_user_config;
     // Relative to the workdir, so a project path with a space still passes a shim.
+    let relative = |path: &Path| relative_to(path, &config.workdir).replace('\\', "/");
     let args = args(
         model,
-        &relative_to(&settings, &config.workdir).replace('\\', "/"),
+        &relative(&settings),
         &tools.join(","),
         user_config,
+        launch.memory.as_ref().map(|_| relative(&mcp)).as_deref(),
     );
     // A shim goes through `cmd.exe`: only plain arguments, or nothing runs.
     if launch.shim && !args.iter().all(|arg| agent::shim_safe(arg)) {
@@ -71,8 +74,13 @@ pub(super) fn open(
         .and_then(|()| {
             std::fs::write(
                 &settings,
-                settings_json(&tools, &controls.deny, user_config),
+                settings_json(&tools, &controls.deny, user_config, launch.memory.is_some()),
             )
+        })
+        .and_then(|()| {
+            launch.memory.as_ref().map_or(Ok(()), |server| {
+                std::fs::write(&mcp, server.claude_config())
+            })
         })
         .map_err(|_| "storage")?;
 
@@ -85,6 +93,7 @@ pub(super) fn open(
         tools,
     );
     state.user_config = user_config;
+    state.memory = launch.memory.is_some();
     let state = Arc::new(Mutex::new(state));
     let (ready_tx, ready_rx) = mpsc::channel();
     let mut ready = Some(ready_tx);
@@ -159,13 +168,17 @@ fn tools(controls: &Controls, mode: PermissionMode) -> Vec<&'static str> {
 
 /// The settings file. Only the readers are allowed outright: everything else reaches
 /// `can_use_tool`, also in Auto mode, so SAIO's gate decides. No `defaultMode`, unless the
-/// operator's own settings are loaded: then SAIO's file sets the mode it checks for.
-fn settings_json(tools: &[&str], deny: &[String], user_config: bool) -> String {
-    let allow: Vec<&str> = tools
+/// operator's own settings are loaded: then SAIO's file sets the mode it checks for. The
+/// memory tools are allowed too, in every mode: they only reach the project's memory.
+fn settings_json(tools: &[&str], deny: &[String], user_config: bool, memory: bool) -> String {
+    let mut allow: Vec<String> = tools
         .iter()
-        .copied()
         .filter(|t| READ_TOOLS.contains(t))
+        .map(|t| (*t).to_owned())
         .collect();
+    if memory {
+        allow.extend(crate::memory::claude_tools());
+    }
     let ask: Vec<&str> = tools.iter().copied().filter(|t| *t == "Bash").collect();
     let mut permissions = json!({"allow": allow, "deny": deny, "ask": ask});
     if user_config {
@@ -174,7 +187,14 @@ fn settings_json(tools: &[&str], deny: &[String], user_config: bool) -> String {
     json!({ "permissions": permissions }).to_string()
 }
 
-fn args(model: &str, settings: &str, tools: &str, user_config: bool) -> Vec<String> {
+/// `mcp` is the memory tool's configuration file, relative to the workdir.
+fn args(
+    model: &str,
+    settings: &str,
+    tools: &str,
+    user_config: bool,
+    mcp: Option<&str>,
+) -> Vec<String> {
     let mut args: Vec<&str> = vec![
         "-p",
         "--input-format",
@@ -204,9 +224,12 @@ fn args(model: &str, settings: &str, tools: &str, user_config: bool) -> Vec<Stri
         model,
         "--settings",
         settings,
-        "--tools",
-        tools,
     ]);
+    // The option takes several values, so a flag follows it.
+    if let Some(mcp) = mcp {
+        args.extend(["--mcp-config", mcp]);
+    }
+    args.extend(["--tools", tools]);
     args.into_iter().map(str::to_owned).collect()
 }
 
@@ -236,6 +259,8 @@ struct State {
     tools: Vec<&'static str>,
     /// The operator's own configuration is loaded, so MCP servers and their tools may be there.
     user_config: bool,
+    /// The memory tool's server and tools are expected.
+    memory: bool,
     started: bool,
     turn: Option<u32>,
     interrupting: bool,
@@ -262,6 +287,7 @@ impl State {
             version,
             tools,
             user_config: false,
+            memory: false,
             started: false,
             turn: None,
             interrupting: false,
@@ -295,11 +321,14 @@ impl State {
         let tools_ok = v["tools"].as_array().is_some_and(|tools| {
             tools.iter().all(|t| {
                 t.as_str().is_some_and(|t| {
-                    self.tools.contains(&t) || (self.user_config && t.starts_with("mcp__"))
+                    self.tools.contains(&t)
+                        || (self.memory && crate::memory::is_claude_tool(t))
+                        || (self.user_config && t.starts_with("mcp__"))
                 })
             })
         });
-        let mcp_ok = self.user_config || v["mcp_servers"].as_array().is_some_and(Vec::is_empty);
+        let mcp_ok =
+            self.user_config || crate::memory::claude_servers_ok(&v["mcp_servers"], self.memory);
         if !tools_ok || !mcp_ok || v["permissionMode"] != "default" {
             self.closed = true;
             return vec![
@@ -830,16 +859,18 @@ mod tests {
         let all = controls(true, true, true, true);
         let tools = tools(&all, PermissionMode::Auto);
         let settings: Value =
-            serde_json::from_str(&settings_json(&tools, &all.deny, false)).unwrap();
+            serde_json::from_str(&settings_json(&tools, &all.deny, false, false)).unwrap();
         assert_eq!(
             settings,
             json!({"permissions": {"allow": ["Read", "Grep", "Glob"],
                 "deny": ["Bash(git push)"], "ask": ["Bash"]}})
         );
-        let readers: Value = serde_json::from_str(&settings_json(&READ_TOOLS, &[], false)).unwrap();
+        let readers: Value =
+            serde_json::from_str(&settings_json(&READ_TOOLS, &[], false, false)).unwrap();
         assert_eq!(readers["permissions"]["ask"], json!([]));
         // With the operator's settings loaded, SAIO's file still sets the mode it checks for.
-        let user: Value = serde_json::from_str(&settings_json(&READ_TOOLS, &[], true)).unwrap();
+        let user: Value =
+            serde_json::from_str(&settings_json(&READ_TOOLS, &[], true, false)).unwrap();
         assert_eq!(user["permissions"]["defaultMode"], "default");
     }
 
@@ -862,6 +893,7 @@ mod tests {
             "C:/p/.saio/sessions/t1/claude-settings.json",
             "Read,Grep,Glob",
             false,
+            None,
         );
         assert!(args.iter().all(|arg| agent::shim_safe(arg)));
         for flag in [
@@ -880,7 +912,7 @@ mod tests {
             .unwrap();
         assert_eq!(args[at + 1], "stdio");
         // The operator's own configuration: their settings, MCP servers and commands load.
-        let user = super::args("m", "s.json", "Read", true);
+        let user = super::args("m", "s.json", "Read", true, None);
         assert!(user.iter().all(|arg| agent::shim_safe(arg)));
         assert!(user.iter().any(|a| a == "--setting-sources=user"));
         assert!(user.iter().any(|a| a == "--settings"));
@@ -938,6 +970,74 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn the_memory_server_and_tools_are_accepted_and_nothing_else_is() {
+        let with = |servers: &str, extra: &str| {
+            INIT.replace(
+                r#""mcp_servers":[]"#,
+                &format!(r#""mcp_servers":{servers}"#),
+            )
+            .replace(r#""Write"]"#, &format!(r#""Write"{extra}]"#))
+        };
+        let memory = with(
+            r#"[{"name":"saio_memory","status":"connected"}]"#,
+            r#","mcp__saio_memory__memory_list","mcp__saio_memory__memory_write""#,
+        );
+        let started = |init: &str, on: bool| {
+            let mut s = state();
+            s.memory = on;
+            matches!(
+                &line(&mut s, init)[..],
+                [Out::Event(SessionEvent::Started { .. })]
+            )
+        };
+        assert!(started(&memory, true));
+        // Off, the same start-up is refused.
+        assert!(!started(&memory, false));
+        // On, any other server or tool is still refused.
+        let other_server = with(r#"[{"name":"saio_memory"},{"name":"x"}]"#, "");
+        let other_tool = with(r#"[{"name":"saio_memory"}]"#, r#","mcp__x__memory_list""#);
+        let other_memory_tool = with(
+            r#"[{"name":"saio_memory"}]"#,
+            r#","mcp__saio_memory__shell""#,
+        );
+        for bad in [other_server, other_tool, other_memory_tool] {
+            assert!(!started(&bad, true), "{bad}");
+        }
+    }
+
+    #[test]
+    fn memory_adds_its_configuration_and_permissions_only_when_on() {
+        let plain = args("m", "s.json", "Read", false, None);
+        assert!(!plain.iter().any(|a| a == "--mcp-config"));
+        let on = args("m", "s.json", "Read", false, Some("../mcp.json"));
+        assert!(on.iter().all(|arg| agent::shim_safe(arg)));
+        let at = on.iter().position(|a| a == "--mcp-config").unwrap();
+        assert_eq!(on[at + 1], "../mcp.json");
+        // The option takes several values, so a flag follows it, and the others stay as they were.
+        assert!(on[at + 2].starts_with("--"));
+        assert!(on.iter().any(|a| a == "--strict-mcp-config"));
+        let mut without = on.clone();
+        without.drain(at..at + 2);
+        assert_eq!(without, plain);
+
+        let off: Value =
+            serde_json::from_str(&settings_json(&READ_TOOLS, &[], false, false)).unwrap();
+        let allowed: Value =
+            serde_json::from_str(&settings_json(&READ_TOOLS, &[], false, true)).unwrap();
+        let allow = |v: &Value| -> Vec<String> {
+            v["permissions"]["allow"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t.as_str().unwrap().to_owned())
+                .collect()
+        };
+        assert_eq!(allow(&off), ["Read", "Grep", "Glob"]);
+        let mut expected: Vec<String> = ["Read", "Grep", "Glob"].map(String::from).into();
+        expected.extend(crate::memory::claude_tools());
+        assert_eq!(allow(&allowed), expected);
+    }
     #[test]
     fn streams_text_reasoning_tools_and_files() {
         let mut s = state();

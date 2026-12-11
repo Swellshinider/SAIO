@@ -665,6 +665,7 @@ fn the_operators_mcp_servers_are_expected_only_with_their_configuration() {
                 mode: "dontAsk",
                 tools: vec!["Read".into()],
                 user_config,
+                memory: false,
             }),
             ..Events::default()
         };
@@ -673,4 +674,49 @@ fn the_operators_mcp_servers_are_expected_only_with_their_configuration() {
     };
     assert!(read(false));
     assert!(!read(true));
+}
+
+#[test]
+fn only_the_memory_server_and_its_tools_are_expected_when_memory_is_on() {
+    let init = |servers: &str, tools: &str| {
+        format!(
+            r#"{{"type":"system","subtype":"init","permissionMode":"dontAsk","tools":[{tools}],"mcp_servers":{servers}}}"#
+        )
+    };
+    let mismatched = |memory: bool, line: &str| {
+        let mut events = Events {
+            expect: Some(Expect {
+                mode: "dontAsk",
+                tools: vec!["Read".into()],
+                user_config: false,
+                memory,
+            }),
+            ..Events::default()
+        };
+        events.line(Client::ClaudeCode, line);
+        events.mismatched()
+    };
+    let ok = init(
+        r#"[{"name":"saio_memory","status":"connected"}]"#,
+        r#""Read","mcp__saio_memory__memory_list","mcp__saio_memory__memory_write""#,
+    );
+    assert!(!mismatched(true, &ok));
+    // Off, the same start-up is a mismatch, and without a server the tools are not expected.
+    assert!(mismatched(false, &ok));
+    assert!(!mismatched(true, &init("[]", r#""Read""#)));
+    assert!(!mismatched(false, &init("[]", r#""Read""#)));
+    for bad in [
+        init(r#"[{"name":"saio_memory"},{"name":"x"}]"#, r#""Read""#),
+        init(r#"[{"name":"x"}]"#, r#""Read""#),
+        init(
+            r#"[{"name":"saio_memory"}]"#,
+            r#""Read","mcp__x__memory_list""#,
+        ),
+        init(
+            r#"[{"name":"saio_memory"}]"#,
+            r#""Read","mcp__saio_memory__run""#,
+        ),
+    ] {
+        assert!(mismatched(true, &bad), "{bad}");
+    }
 }

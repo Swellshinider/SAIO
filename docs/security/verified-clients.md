@@ -34,8 +34,8 @@ then a third turn. The protocol shapes the adapters depend on:
 - `--restricted` and the runner's environment allowlist are both required: without them, a
   `Write` to the client's own scratch folder outside the workspace runs without a request.
 - An `initialize` control request is answered before any turn.
-- `system/init` comes at the start of every turn. It is checked for no MCP servers and no tool
-  outside the plan, otherwise the session closes with `client_mismatch`.
+- `system/init` comes at the start of every turn. It is checked for no MCP servers (but `saio_memory`,
+  when project memory is on) and no tool outside the plan (but its five tools), otherwise the session closes with `client_mismatch`.
 - An `interrupt` control request ends the turn with a `result` of subtype
   `error_during_execution`, and the next turn runs normally.
 - `total_cost_usd` is cumulative for the process. The per-turn cost is the sum of

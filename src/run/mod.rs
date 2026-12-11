@@ -88,6 +88,8 @@ pub struct AgentJob {
     pub session: Option<String>,
     /// The verified worktree of a launch eligible for native session recovery.
     pub recovery_checkpoint: Option<String>,
+    /// The agent gets the project memory tool (App Settings → Conversations).
+    pub memory: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -571,6 +573,8 @@ pub struct Runner {
     pending_resumes: Arc<AtomicUsize>,
     /// The runner is being dropped, so a start that finishes now must not begin its run.
     closing: Arc<AtomicBool>,
+    /// Shared with the engine: whether the agents it starts get the project memory tool.
+    memory: Arc<AtomicBool>,
 }
 
 /// Clears the flag of a start when its thread ends, however it ends.
@@ -618,6 +622,7 @@ impl Runner {
             }
         });
         let engine = Engine::new(store, backend.clone(), tx.clone(), notice_tx.clone());
+        let memory = engine.memory.clone();
         let closing = Arc::<AtomicBool>::default();
         let stop = closing.clone();
         let thread = std::thread::spawn(move || engine.run_loop(rx, stop));
@@ -634,7 +639,13 @@ impl Runner {
             preparing: RefCell::default(),
             pending_resumes: Arc::default(),
             closing,
+            memory,
         })
+    }
+
+    /// Whether agents started from now on get the project memory tool.
+    pub fn set_project_memory(&self, enabled: bool) {
+        self.memory.store(enabled, Ordering::SeqCst);
     }
 
     /// Calls `wake` whenever a notice is sent, from the thread that sent it.

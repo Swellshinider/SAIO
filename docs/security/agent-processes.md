@@ -77,7 +77,8 @@ What remains exposed, and is not neutralized:
   the files it is pointed at, and may follow instructions in them, within the permissions
   above. For Claude Code no settings source is read but SAIO's own file (`--setting-sources=`,
   verified: neither the user's allow rules, folders and hooks nor the project's apply), and
-  MCP servers, skills and slash commands are off, unless the profile has "Load my client
+  MCP servers (apart from the project memory one, when it is on), skills and slash commands are
+  off, unless the profile has "Load my client
   configuration": then the user's settings (`--setting-sources=user`), MCP servers, hooks,
   rules and commands load and can allow more than the profile. Its start-up event is checked: the
   permission mode (which comes only from SAIO's file, so it shows the file was read and valid),

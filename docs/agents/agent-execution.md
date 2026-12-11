@@ -49,11 +49,18 @@ A profile with "Load my client configuration" (`load_user_config`) runs with
 the user's settings, MCP servers, hooks, rules and commands load and can allow more than the
 profile. SAIO's `--settings` file is still read.
 
+With [project memory](../architecture.md#project-memory) on, `--mcp-config <file>` names a
+config SAIO writes next to the settings file (`<step>.mcp.json`). It declares the one server
+`saio_memory`, and the `allow` rules gain its five tools, `mcp__saio_memory__memory_*`, so they
+run without a prompt. `--tools` lists built-in tools only and is unchanged. The prompt gains a
+short note that the tool exists, and no entry.
+
 **Checked at start-up.** The mode is not on the command line, only in SAIO's file, so the
 `permissionMode` in the client's first event shows that the file was read and valid (print mode
 ignores a settings file that fails validation). That event must also list no tool outside the
 plan (the structured output tool aside) and no MCP server (with the user's configuration
-loaded, MCP servers and `mcp__*` tools are accepted), or the client is stopped with
+loaded, MCP servers and `mcp__*` tools are accepted; with project memory on, the server
+`saio_memory` and its five tools are), or the client is stopped with
 `client_mismatch`, and one that never sends it fails the same way. A rule that is wrong while
 the file is valid is dropped by the client without a word, which this cannot see: SAIO writes
 only rules it built from checked text.
@@ -65,6 +72,12 @@ network and web search from the network mode, and neither the user's configurati
 servers) nor the repository's rules loaded (`--ignore-user-config`, `--ignore-rules`), unless
 the profile loads the user's client configuration, which drops both flags. The sign-in is
 still found through `CODEX_HOME`.
+
+With [project memory](../architecture.md#project-memory) on, three `-c` overrides define
+`mcp_servers.saio_memory` (`command`, `args` and `default_tools_approval_mode=approve`, so its
+tools run without an elicitation). Values are TOML literal strings. A `.cmd` shim takes only
+plain arguments; when the executable or project path cannot be passed safely, the run is
+refused with `client_unsafe`.
 
 A `workspace-write` sandbox also writes the profile's "Extra writable folders"
 (`writable_roots`), passed as `-c sandbox_workspace_write.writable_roots=['<folder>',...]`. Each
@@ -148,7 +161,7 @@ text rules instead.
 | Git read (`git.read`) | Without the shell there is no way to run Git, so there is nothing to hold. With it, off adds the text rules `Bash(git)` and `Bash(git *)`, which a shell can get around. | Refused when off: its commands run whatever `shell_execute` says, and the sandbox has no rule about Git. |
 | Git commit (`git.commit`) | As for read: with the shell, Manual adds `Bash(git commit)` and `Bash(git commit *)`. Autonomous changes nothing, because the runner commits a writer's work itself. | Nothing to enforce: the sandbox keeps a read-only profile from committing, and a commit in the agent's own worktree stays on its own branch. |
 | Questions (`can_ask`) | A continuation receives the saved answers in its prompt. | A continuation receives the saved answers in its prompt. See [Questions](runner.md#questions). |
-| MCP servers | None: `--strict-mcp-config` with no config, checked in the client's start-up event. With the user's client configuration loaded, theirs. | The user's configuration is not loaded unless the profile loads it. A project's own applies only if Codex trusts the project, which SAIO never asks. Not verified at run time. |
+| MCP servers | None: `--strict-mcp-config` with no config, checked in the client's start-up event. With the user's client configuration loaded, theirs. With project memory on, `saio_memory` and nothing else. | The user's configuration is not loaded unless the profile loads it. A project's own applies only if Codex trusts the project, which SAIO never asks. Not verified at run time. With project memory on, `saio_memory`. |
 | Other features | Skills, slash commands, hooks and plugins of the repository and the user are not loaded, unless the profile loads the user's client configuration. | Sixteen features that act outside the profile are turned off unless the policy keeps them on (see Codex above). |
 
 A profile with no tool at all (Claude Code without read, write, shell, web or a custom tool) is

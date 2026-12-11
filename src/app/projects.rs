@@ -71,7 +71,10 @@ impl SaioApp {
             self.recents_probe = None;
         }
         match runner {
-            Ok(runner) => entry.runner = Some(runner),
+            Ok(runner) => {
+                runner.set_project_memory(self.registry.project_memory);
+                entry.runner = Some(runner);
+            }
             Err(error) => self
                 .toasts
                 .push(ui::error_text(self.locale, &error), Tone::Danger),
