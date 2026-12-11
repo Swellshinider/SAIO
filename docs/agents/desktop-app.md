@@ -338,8 +338,9 @@ use.
     unless the operator has explicitly folded it. Expanded groups show the original ordered
     items, including tool names, states, targets and folded input and output. Tool outputs grow
     to at most 320px high and scroll vertically to show longer output. A finished attempt
-    ends its activity indicator even if a tool has no result. It follows the end while the step runs,
-    and a fold that was opened stays open when the screen refreshes. It reads Claude Code's
+    ends its activity indicator even if a tool has no result. While the step runs it opens at the
+    end and follows new output while scrolled to the end, so scrolling up keeps the reading
+    position, and a fold that was opened stays open when the screen refreshes. It reads Claude Code's
     `stream-json` events and Codex's `exec --json` items (a Codex item that starts and then
     completes is one row). A line that is not an event is shown as text. A cut line that starts
     like an event (`{"type":"`) shows as one note instead of half-written JSON, and a tool it

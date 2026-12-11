@@ -224,25 +224,26 @@ fn sync_entities(app: &mut SaioApp, index: usize, window: &mut Window, cx: &mut 
             .insert(key, (entity, [sub_change, sub_step]));
     }
 
-    // Auto-scroll live transcript/log to the bottom when new output arrives.
+    // Follow live output: a log that came on screen opens at its end, and later lines are
+    // followed only from the end, so reading higher up stays put.
+    let inspector_open = app.inspector_open;
     let runs = &mut app.projects[index].screens.runs;
-    if let Some(data) = &runs.data {
+    if let Some(opened) = runs.new_output.take()
+        && let Some(data) = &runs.data
+    {
         let running = data
             .node
             .as_deref()
             .and_then(|n| run.node(n))
             .is_some_and(|n| n.status == NodeStatus::Running);
-        let chat_len = data.log.chat.len();
-        if running && chat_len > runs.last_chat_len {
+        // The other center tabs share the column's handle and are not output.
+        let chat_shown = inspector_open || runs.tab == Tab::Agent;
+        if running && ((opened && chat_shown) || widgets::at_end(&runs.chat_scroll)) {
             runs.chat_scroll.scroll_to_bottom();
         }
-        runs.last_chat_len = chat_len;
-
-        let log_len = data.log.tail.as_ref().map_or(0, |t| t.lines.len());
-        if running && log_len > runs.last_log_len {
+        if running && (opened || widgets::at_end(&runs.log_scroll)) {
             runs.log_scroll.scroll_to_bottom();
         }
-        runs.last_log_len = log_len;
     }
 }
 

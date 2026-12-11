@@ -827,6 +827,7 @@ pub(super) fn render_log_tab(
     for line in lines {
         content = content.child(div().w_full().child(line.clone()));
     }
+    let content = content.debug_selector(|| "runs-log-content".into());
 
     let scroll = runs.log_scroll.clone();
     v_flex()
@@ -843,13 +844,20 @@ pub(super) fn render_log_tab(
                 .border_1()
                 .border_color(s.border)
                 .child(
-                    div()
-                        .id("runs-log-scroll")
-                        .w_full()
-                        .max_h(px(600.0))
-                        .track_scroll(&scroll)
-                        .overflow_y_scrollbar()
-                        .child(content),
+                    widgets::scroll_area(
+                        "runs-log-bounce",
+                        &scroll,
+                        div()
+                            .id("runs-log-scroll")
+                            .w_full()
+                            .max_h(px(600.0))
+                            .track_scroll(&scroll)
+                            .overflow_y_scroll()
+                            .lock_scroll_axis()
+                            .child(content),
+                    )
+                    .debug_selector(|| "runs-log".into())
+                    .w_full(),
                 ),
         )
         .into_any_element()

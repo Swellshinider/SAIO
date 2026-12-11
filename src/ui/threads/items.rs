@@ -3,7 +3,6 @@
 use super::guide_stage::{approval_reason_text, approval_target, render_guide_stage};
 use super::*;
 use crate::ui::activity::OUTPUT_MAX_HEIGHT;
-use gpui_kit::base::ScrollBounce;
 
 fn render_tool_output(
     app: &mut SaioApp,
@@ -65,18 +64,14 @@ fn render_tool_output(
                 .debug_selector(move || selector.clone())
                 .child(if text.is_empty() { " " } else { text }.to_owned())
         }));
-    // The scrollbar sits outside the scrolled area, and `ScrollBounce` keeps the wheel
-    // over overflowing output from also moving the conversation, as in Runs.
-    div()
-        .w_full()
-        .relative()
-        .child(ScrollBounce::new(
-            SharedString::from(format!("thread-tool-output-bounce-{}", item.id)),
-            &scroll,
-            area,
-        ))
-        .vertical_scrollbar(&scroll)
-        .into_any_element()
+    // The wheel over overflowing output does not also move the conversation, as in Runs.
+    widgets::scroll_area(
+        SharedString::from(format!("thread-tool-output-bounce-{}", item.id)),
+        &scroll,
+        area,
+    )
+    .w_full()
+    .into_any_element()
 }
 
 pub(super) fn render_thread_item(

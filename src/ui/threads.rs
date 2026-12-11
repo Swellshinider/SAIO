@@ -26,7 +26,7 @@ use gpui_kit::component::{Disableable, Icon, ResizableState, Sizable, h_flex, v_
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use super::{changes, error_text, markdown, run_card, runs};
+use super::{changes, error_text, markdown, run_card, runs, widgets};
 use crate::app::{INSPECTOR_RANGE, Mode, ProjectEntry, SaioApp, SettingsTab, SubmitComposer, Tab};
 use crate::i18n::Locale;
 use crate::model::{Priority, Task, *};

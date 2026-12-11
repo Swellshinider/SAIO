@@ -20,6 +20,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use gpui_kit::component::InteractiveElementExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{
     InputEvent, InputState, NumberInput, NumberInputEvent, StepAction, Textarea, TextareaState,
@@ -145,8 +146,9 @@ pub struct State {
     test_cache: HashMap<String, Arc<Option<TestReport>>>,
     chat_scroll: ScrollHandle,
     log_scroll: ScrollHandle,
-    last_chat_len: usize,
-    last_log_len: usize,
+    /// Output to follow, set by a read: `true` when another log came on screen, `false`
+    /// when the one on screen got new lines.
+    new_output: Option<bool>,
     retry_task: Option<gpui_kit::Task<()>>,
 }
 
@@ -181,8 +183,7 @@ impl Default for State {
             test_cache: HashMap::new(),
             chat_scroll: ScrollHandle::new(),
             log_scroll: ScrollHandle::new(),
-            last_chat_len: 0,
-            last_log_len: 0,
+            new_output: None,
             retry_task: None,
         }
     }
@@ -331,8 +332,6 @@ impl State {
                         self.log_file = None;
                         self.node = None;
                         self.last_shown = shown;
-                        self.last_chat_len = 0;
-                        self.last_log_len = 0;
                     }
                     // Prune fold state for runs no longer in the loaded window.
                     self.folds.retain(|key, _| {
@@ -342,6 +341,16 @@ impl State {
                                 data.shown_id() == Some(id) || data.runs.iter().any(|r| r.id == id)
                             })
                     });
+                    let same_log = self.data.as_ref().is_some_and(|old| {
+                        old.shown_id() == data.shown_id()
+                            && old.node == data.node
+                            && old.log.shown == data.log.shown
+                    });
+                    let old_tail = self.data.as_ref().and_then(|old| old.log.tail.as_ref());
+                    let new_tail = data.log.tail.as_ref();
+                    if !same_log || old_tail.map(|t| &t.lines) != new_tail.map(|t| &t.lines) {
+                        self.new_output = Some(!same_log);
+                    }
                     self.data = Some(data);
                 }
                 Err(error) => {

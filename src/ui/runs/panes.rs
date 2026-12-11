@@ -241,7 +241,8 @@ pub(super) fn render_stream_column(
         .min_h_0()
         .w_full()
         .track_scroll(&scroll)
-        .overflow_y_scrollbar()
+        .overflow_y_scroll()
+        .lock_scroll_axis()
         .child(
             v_flex()
                 .w_full()
@@ -321,7 +322,13 @@ pub(super) fn render_stream_column(
         .min_w_0()
         .bg(s.canvas)
         .child(step_bar)
-        .child(stream_scroll)
+        .child(
+            widgets::scroll_area("runs-chat-bounce", &scroll, stream_scroll)
+                .debug_selector(|| "runs-stream".into())
+                .flex_1()
+                .min_h_0()
+                .w_full(),
+        )
         .when_some(bottom_dock, |col, dock| col.child(dock))
         .into_any_element()
 }

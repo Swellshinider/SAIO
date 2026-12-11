@@ -111,7 +111,7 @@ pub(crate) fn ensure_data(app: &mut SaioApp, index: usize) {
             let follow = if state.last_item_count == 0 {
                 thread.status.is_active()
             } else {
-                state.scroll.offset().y <= px(48.0) - state.scroll.max_offset().y
+                widgets::at_end(&state.scroll)
             };
             if follow {
                 state.scroll.scroll_to_bottom();

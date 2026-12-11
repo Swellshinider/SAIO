@@ -7,7 +7,6 @@ use super::guide_stage::render_budget_exceeded_banner;
 use super::inspector::render_thread_inspector;
 use super::launcher::render_new_thread_launcher;
 use super::*;
-use gpui_kit::base::ScrollBounce;
 use gpui_kit::component::InteractiveElementExt as _;
 
 // ---- Active Thread Conversation View ---------------------------------------
@@ -729,21 +728,12 @@ fn render_thread_stream_pane(
     v_flex()
         .size_full()
         .when_some(search_bar, |col, bar| col.child(bar))
-        // `overflow_y_scrollbar` scrolls on a handle of its own, so the stream is assembled
-        // here for search and follow-the-end to drive the area that actually scrolls.
         .child(
-            v_flex()
+            widgets::scroll_area("thread-stream-bounce", &scroll_handle, stream_scroll)
                 .debug_selector(|| "thread-stream".into())
                 .flex_1()
                 .min_h_0()
-                .w_full()
-                .relative()
-                .child(ScrollBounce::new(
-                    "thread-stream-bounce",
-                    &scroll_handle,
-                    stream_scroll,
-                ))
-                .vertical_scrollbar(&scroll_handle),
+                .w_full(),
         )
         .child(dock)
         .into_any_element()
