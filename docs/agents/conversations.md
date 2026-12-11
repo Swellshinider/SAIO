@@ -23,9 +23,9 @@ the [Inbox](desktop-app.md#inbox) gathers project activity and open tasks.
 The project path above the composer uses `~` for the operator's home directory.
 
 - **Chat** mode: choose a model, agent profile and workspace `Worktree` / `Local`, in that
-  toolbar order. Each workspace option explains its effects in a tooltip. The draft is optionally
-  pre-filled and linked from an existing task with editable title, description and acceptance
-  criteria.
+  toolbar order. Hover over each option in the workspace menu for a tooltip explaining its effects.
+  The draft is optionally pre-filled and linked from an existing task with editable title,
+  description and acceptance criteria.
 - **Workflow** mode: type a prompt to create a new task and start a workflow, or pick an
   existing task and workflow, opening a linked thread with an embedded live run card.
 - **Guided** mode: pick a guided workflow with a one-line stage preview and an optional first

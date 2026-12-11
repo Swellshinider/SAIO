@@ -412,14 +412,6 @@ pub(super) fn render_reply_composer_card(
             locale
                 .text(&format!("threads.location.{}", thread.location.key()))
                 .to_owned(),
-        )
-        .tooltip(
-            locale
-                .text(match thread.location {
-                    ExecutionLocation::Local => "threads.location.local_warning",
-                    ExecutionLocation::Worktree => "threads.location.worktree_note",
-                })
-                .to_owned(),
         );
     let workflow_selector = render_reply_workflow_selector(app, index, thread, cx);
     let guide_selector = render_reply_guide_selector(app, index, thread, cx);

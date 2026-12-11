@@ -7,6 +7,7 @@ use super::composer::{
 use super::context_picker::{render_context_picker, render_context_summary};
 use super::inputs::{profile_block_reason, resolved_profile, send_tooltip};
 use super::*;
+use gpui_kit::component::tooltip::Tooltip;
 
 pub(super) fn render_chat_launcher_composer(
     app: &mut SaioApp,
@@ -208,14 +209,6 @@ pub(super) fn render_chat_launcher_composer(
         .xsmall()
         .icon(theme::icon::FOLDER)
         .label(loc_label)
-        .tooltip(
-            locale
-                .text(match location {
-                    ExecutionLocation::Local => "threads.location.local_warning",
-                    ExecutionLocation::Worktree => "threads.location.worktree_note",
-                })
-                .to_owned(),
-        )
         .dropdown_caret(true)
         .dropdown_menu(move |mut menu, _, _| {
             for loc in ExecutionLocation::ALL {
@@ -224,16 +217,33 @@ pub(super) fn render_chat_launcher_composer(
                 let label = locale
                     .text(&format!("threads.location.{}", loc.key()))
                     .to_owned();
-                menu = menu.item(PopupMenuItem::new(label).checked(location == loc).on_click(
-                    move |_, _, cx| {
+                let tip = locale
+                    .text(match loc {
+                        ExecutionLocation::Local => "threads.location.local_warning",
+                        ExecutionLocation::Worktree => "threads.location.worktree_note",
+                    })
+                    .to_owned();
+                menu = menu.item(
+                    PopupMenuItem::element({
+                        let label = label.clone();
+                        move |_, _| {
+                            let tip = tip.clone();
+                            div().id(loc.key()).w_full().child(label.clone()).tooltip(
+                                move |window, cx| Tooltip::new(tip.clone()).build(window, cx),
+                            )
+                        }
+                    })
+                    .accessibility_label(label)
+                    .checked(location == loc)
+                    .on_click(move |_, _, cx| {
                         h.update(cx, |app, cx| {
                             if let Some(i) = app.entry_index(&r) {
                                 app.projects[i].screens.threads.location = loc;
                                 cx.notify();
                             }
                         });
-                    },
-                ));
+                    }),
+                );
             }
             menu
         });
