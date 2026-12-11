@@ -182,29 +182,7 @@ pub(super) fn confirm_context_selection(
             next.include.push(entry.id.clone());
         }
     }
-    if let Some(thread) = thread {
-        let command = if entry.instruction {
-            thread.instruction_overrides = next.clone();
-            ThreadCommand::UpdateInstructions {
-                thread_id: thread.id.clone(),
-                overrides: next,
-            }
-        } else {
-            thread.skill_overrides = next.clone();
-            ThreadCommand::UpdateSkills {
-                thread_id: thread.id.clone(),
-                overrides: next,
-            }
-        };
-        if let Some(supervisor) = &app.projects[index].threads {
-            supervisor.send(command);
-        }
-        app.schedule_poll_if_needed(cx);
-    } else if entry.instruction {
-        state.draft_instruction_overrides = next;
-    } else {
-        state.draft_skill_overrides = next;
-    }
+    apply_overrides(app, index, entry.instruction, next, cx);
     let state = &mut app.projects[index].screens.threads;
     let (text, input) = if let Some(id) = state.selected.clone() {
         (
@@ -226,6 +204,58 @@ pub(super) fn confirm_context_selection(
             input.focus(window, cx);
         });
     }
+    cx.notify();
+}
+
+/// Stores new overrides on the open conversation, or on the launcher draft.
+fn apply_overrides(
+    app: &mut SaioApp,
+    index: usize,
+    instruction: bool,
+    next: ThreadSkillOverrides,
+    cx: &mut Context<SaioApp>,
+) {
+    let state = &mut app.projects[index].screens.threads;
+    let Some((thread, _, _)) = state.cached_thread.as_mut() else {
+        if instruction {
+            state.draft_instruction_overrides = next;
+        } else {
+            state.draft_skill_overrides = next;
+        }
+        return;
+    };
+    let thread_id = thread.id.clone();
+    let command = if instruction {
+        thread.instruction_overrides = next.clone();
+        ThreadCommand::UpdateInstructions {
+            thread_id,
+            overrides: next,
+        }
+    } else {
+        thread.skill_overrides = next.clone();
+        ThreadCommand::UpdateSkills {
+            thread_id,
+            overrides: next,
+        }
+    };
+    if let Some(supervisor) = &app.projects[index].threads {
+        supervisor.send(command);
+    }
+    app.schedule_poll_if_needed(cx);
+}
+
+/// Takes back a skill added to the conversation; the agent profile's own skills stay.
+fn remove_skill(app: &mut SaioApp, index: usize, id: &str, cx: &mut Context<SaioApp>) {
+    let state = &app.projects[index].screens.threads;
+    let mut next = state
+        .cached_thread
+        .as_ref()
+        .map_or(&state.draft_skill_overrides, |(thread, _, _)| {
+            &thread.skill_overrides
+        })
+        .clone();
+    next.include.retain(|entry| entry != id);
+    apply_overrides(app, index, false, next, cx);
     cx.notify();
 }
 
@@ -428,6 +458,9 @@ pub(super) fn render_context_summary(
     if active.is_empty() {
         return None;
     }
+    let removable = !locked(app, index);
+    let root = app.projects[index].root.clone();
+    let remove_tip = app.locale.text("threads.skills.remove").to_owned();
     Some(
         h_flex()
             .debug_selector(|| "composer-selected-skills".into())
@@ -436,11 +469,35 @@ pub(super) fn render_context_summary(
             .gap(px(4.0))
             .px(px(12.0))
             .pt(px(8.0))
-            .children(active.into_iter().map(|e| {
+            .children(active.into_iter().enumerate().map(|(row, e)| {
                 let name = e.name.clone();
-                div()
+                let remove_name = e.name.clone();
+                let root = root.clone();
+                h_flex()
                     .debug_selector(move || format!("composer-context-item-{name}"))
+                    .items_center()
+                    .gap(px(2.0))
                     .child(theme::chip(e.name, cx))
+                    .when(removable, |chip| {
+                        chip.child(
+                            div()
+                                .debug_selector(move || {
+                                    format!("composer-context-remove-{remove_name}")
+                                })
+                                .child(
+                                    Button::new(("composer-skill-remove", row))
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(theme::icon::CLOSE)
+                                        .tooltip(remove_tip.clone())
+                                        .on_click(cx.listener(move |app, _, _, cx| {
+                                            if let Some(i) = app.entry_index(&root) {
+                                                remove_skill(app, i, &e.id, cx);
+                                            }
+                                        })),
+                                ),
+                        )
+                    })
             }))
             .into_any_element(),
     )

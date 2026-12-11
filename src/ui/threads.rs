@@ -277,12 +277,13 @@ impl Default for State {
 }
 
 impl State {
-    /// A provider changed: the next frame reloads them.
+    /// Skills or instructions may have changed: the next frame reloads them.
     pub fn context_changed(&mut self) {
         self.cached_skills = None;
         self.cached_instructions = None;
     }
 
+    /// A provider changed: the next frame reloads them.
     pub fn providers_changed(&mut self) {
         self.cached_providers = None;
     }

@@ -53,6 +53,7 @@ In the composer you can:
 - type `/` to add **Skills** to the context or toggle **Instructions** on and off, including
   instructions inherited from the agent; the selected skill's description appears in a tooltip
   when using the mouse or arrow keys;
+- remove a skill you added with the button on its chip;
 - queue follow-up messages while the agent is working;
 - start from an existing task.
 
@@ -91,9 +92,10 @@ In **Agents**, each profile sets what its agent may do:
 - **Extra writable folders (Codex)** lets a Codex sandbox write outside its workspace.
 - **Maximum questions per step** sets how many questions the agent may ask you during a run.
 
-The conversation follows its agent profile: a profile without file-write permission is
-read-only; one with file-write permission runs in Auto mode within its profile and the project
-policy. In **Limits and tools**, **When a request is outside the policy** decides what happens in
+The conversation follows its agent profile. A profile without file-write, file-delete, Git
+commit or Git push permission is read-only. A Claude Code profile with any of them runs in Auto
+mode within its profile and the project policy, and a Codex one runs in Ask mode, which asks
+you before each write, command or network action. In **Limits and tools**, **When a request is outside the policy** decides what happens in
 Auto mode to an action SAIO cannot check: allow it, deny it, or ask you (the default).
 
 **Settings → Conversations** sets, for every project, how many messages may be queued, how

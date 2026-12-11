@@ -196,6 +196,22 @@ fn real_composer_keys_follow_both_presets_in_launcher_and_replies(cx: &mut TestA
                     );
                 }
             });
+
+            if reply {
+                write_draft(&app, visual_cx, "/compact");
+                visual_cx.simulate_keystrokes("escape");
+                visual_cx.simulate_keystrokes(if send_with_enter { "enter" } else { modified });
+                draw(visual_cx);
+                visual_cx.update(|_, cx| {
+                    let state = &app.read(cx).projects[0].screens.threads;
+                    assert!(state.current_reply_draft().is_empty());
+                });
+                write_draft(&app, visual_cx, "/compact");
+                assert!(
+                    visual_cx.debug_bounds("composer-context-picker").is_some(),
+                    "sending resets the slash menu for the next message"
+                );
+            }
         }
     }
 }
@@ -489,6 +505,49 @@ fn context_menu_supports_keyboard_mouse_additive_skills_and_instruction_toggles(
             .debug_bounds("composer-context-item-Instruction")
             .is_none()
     );
+    assert!(
+        visual_cx
+            .debug_bounds("composer-context-remove-Beta")
+            .is_none(),
+        "an active conversation cannot change its skills"
+    );
+    visual_cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            let mut idle = thread.clone();
+            idle.skill_overrides.include = vec![second_skill.clone()];
+            app.projects[0]
+                .screens
+                .threads
+                .set_thread_for_test(idle, vec![]);
+            cx.notify();
+        })
+    });
+    draw(visual_cx);
+    let remove = visual_cx
+        .debug_bounds("composer-context-remove-Beta")
+        .unwrap()
+        .center();
+    visual_cx.simulate_mouse_down(remove, MouseButton::Left, Modifiers::default());
+    visual_cx.simulate_mouse_up(remove, MouseButton::Left, Modifiers::default());
+    draw(visual_cx);
+    visual_cx.update(|_, cx| {
+        let state = &app.read(cx).projects[0].screens.threads;
+        let thread = &state.cached_thread.as_ref().unwrap().0;
+        assert!(thread.skill_overrides.include.is_empty());
+    });
+    visual_cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            let mut active = thread.clone();
+            active.status = ThreadStatus::Running;
+            app.projects[0]
+                .screens
+                .threads
+                .set_thread_for_test(active, vec![]);
+            cx.notify();
+        })
+    });
+    draw(visual_cx);
+
     write_draft(&app, visual_cx, "/Instruction");
     assert!(visual_cx.debug_bounds("composer-context-picker").is_some());
     visual_cx.simulate_keystrokes("enter");

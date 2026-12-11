@@ -31,8 +31,9 @@ The project path above the composer uses `~` for the operator's home directory.
 - **Guided** mode: pick a guided workflow with a one-line stage preview and an optional first
   message, opening a conversation that follows it.
 
-The profile determines permissions: a profile without file-write permission uses `Read-only`;
-a profile with file-write permission uses `Auto`, within the profile and project policy.
+The profile determines permissions. One without file-write, file-delete, Git commit or Git push
+permission uses `Read-only`. One with any of them uses `Ask` on Codex and `Auto` on Claude Code,
+within the profile and project policy.
 
 ## Thread view
 
@@ -89,7 +90,7 @@ The composer supports:
   mouse hover or keyboard navigation. Instructions show explicit enabled/disabled states and
   toggle the conversation's effective selection, including inherited instructions. Context
   changes wait until execution is idle. Only skills explicitly selected in the conversation
-  appear as chips above the message field.
+  appear as chips above the message field, each with a remove button while execution is idle.
 - A persisted FIFO queued-messages panel above the composer (up to the maximum of App Settings
   → Conversations, default 10, sanitized plain-text
   follow-up messages with inline Edit, Remove, Clear and manual Send next, auto-dispatching

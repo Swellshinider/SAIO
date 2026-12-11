@@ -44,6 +44,9 @@ fn threads_crud_controls_archive_lenient_listing_and_crash_recovery() {
         })
         .unwrap();
     assert_eq!(th_rw.permission_mode, PermissionMode::Auto);
+    let mut codex = rw_agent.clone();
+    codex.model_policy.provider = "codex".into();
+    assert_eq!(PermissionMode::default_for(&codex), PermissionMode::Ask);
     assert_eq!(th_rw.title, "Fix parser");
     assert_eq!(th_rw.effective_model(), "opus");
     let mut legacy = serde_json::to_value(&th_rw).unwrap();

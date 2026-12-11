@@ -274,7 +274,7 @@ use.
   started. A refusal from `prepare` or the engine is a toast and stays on the screen until
   dismissed.
 - **Which run is shown.** The run opened from elsewhere, otherwise the newest. A run is opened
-  from **Recent runs** in the New conversation view (the newest four), the Inbox, the command
+  from the Inbox, the command
   palette or a run card in a conversation. A project without runs shows an empty state. Only the
   newest 50 runs are read, and a run older than those is read by its id. A run record that
   cannot be read is left out and counted in one standing notice, never a toast per frame; a read

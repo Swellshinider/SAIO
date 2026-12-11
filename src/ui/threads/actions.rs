@@ -204,6 +204,7 @@ pub(crate) fn send_reply(
         .threads
         .file_picker
         .close(Some(thread_id), false);
+    app.projects[index].screens.threads.context_picker = Default::default();
     if let (Some(window), Some(input)) = (
         window,
         app.projects[index]
@@ -278,6 +279,7 @@ pub(super) fn start_guide_in_thread(
         .threads
         .file_picker
         .close(Some(thread_id), false);
+    app.projects[index].screens.threads.context_picker = Default::default();
     if let (Some(window), Some(input)) = (
         window,
         app.projects[index]
@@ -355,6 +357,7 @@ pub(crate) fn queue_reply(
         .threads
         .file_picker
         .close(Some(thread_id), false);
+    app.projects[index].screens.threads.context_picker = Default::default();
     if let (Some(window), Some(input)) = (
         window,
         app.projects[index]
@@ -533,6 +536,7 @@ pub(crate) fn launch_from_composer(
     match start_outcome {
         Ok(()) => {
             app.projects[index].screens.threads.prompt.clear();
+            app.projects[index].screens.threads.context_picker = Default::default();
             app.projects[index].screens.threads.selected_task = None;
             app.projects[index].screens.threads.pending_workflow_draft = saved_draft;
             app.projects[index].screens.threads.problem = None;
@@ -702,6 +706,7 @@ pub(crate) fn launch_workflow_in_thread(
                     .remove(thread_id);
                 app.projects[index].screens.threads.pending_workflow_draft =
                     Some((Some(thread_id.to_owned()), draft));
+                app.projects[index].screens.threads.context_picker = Default::default();
                 if let (Some(window), Some(input)) = (
                     window,
                     app.projects[index]

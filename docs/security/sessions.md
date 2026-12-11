@@ -34,7 +34,9 @@ turn.
 ## Permission modes and the effect gate
 
 A conversation derives its execution mode from its current agent profile before each turn.
-A profile without write permission uses Read-only; a profile with write permission uses Auto.
+A profile without write permission (file write, file delete, Git commit or Git push) uses
+Read-only. A profile with write permission uses Ask on Codex, which cannot enforce the denied
+paths and commands unattended, and Auto on Claude Code.
 The mode stays fixed for the active turn, and a stored mode is refreshed when the next turn
 starts. The composer changes the model between turns; permissions belong to the agent profile.
 
@@ -98,7 +100,7 @@ The preamble forbids effects in Read-only mode, warns about disabled writing and
 execution, and states that operator chat cannot override permissions. This is model guidance;
 the runtime and client controls still enforce permissions. SQLite stores only the clean
 operator message, without the preamble or conversation-history wrapper. Reused live sessions
-receive only that message, including Claude Code `Ask` ↔ `Auto` switches.
+receive only that message.
 
 ## Thread budget
 
@@ -154,25 +156,22 @@ client's start-up controls before it accepts a turn.
   check accepts MCP servers and `mcp__*` tools. An autonomous Git permission makes Bash
   available even without general shell access; the effect gate permits only the plain Git
   actions that permission covers. Its settings file allows only the read tools, so every write,
-  command and web request reaches the effect gate as a `can_use_tool` request. Because `Ask` and
-  `Auto` launch with the same tool list and settings file while `ThreadSupervisor` evaluates the
-  active `permission_mode` on every `can_use_tool` request, `ClaudeSession` reuses the live
-  process across `Ask` ↔ `Auto` transitions; any transition to or from `ReadOnly` restarts the
-  client with its narrowed or restored tool list.
+  command and web request reaches the effect gate as a `can_use_tool` request, which
+  `ThreadSupervisor` evaluates against the active `permission_mode`. A change to or from
+  `ReadOnly` restarts the client with its narrowed or restored tool list.
 - Codex runs `app-server` with the runner's disabled features (less the policy's "Codex
   features to keep on"), a `read-only` or `workspace-write` sandbox whose writable roots are the
   profile's "Extra writable folders", `approvalPolicy: "untrusted"` and
   `approvalsReviewer: "user"`. Every command and file change therefore reaches the gate as an
-  approval request, and never goes to Codex's own reviewer agent. Outside Auto, the gate and the
-  operator apply the denied commands and paths. In Auto, a policy that denies commands or paths
-  refuses the Codex thread (`permission_not_enforceable`), because a disguised command or a read
-  would run unasked. Every Codex mode switch starts a fresh session process.
+  approval request, and never goes to Codex's own reviewer agent. A Codex conversation runs in
+  Read-only or Ask, so the gate and the operator apply the denied commands and paths. Every
+  Codex mode switch starts a fresh session process.
 - Codex input to a running terminal asks as the tool call `codex:write_stdin`, with the input
   as its summary. A file change that grants a writable root asks with the root it writes under.
   A multi-file patch or a move is one opaque request. Each of these is an opaque tool call (see
-  above): asked in Ask, settled by the escalation default in Auto. MCP elicitation requests and
+  above): asked in Ask and denied in Read-only. MCP elicitation requests and
   dynamic tool calls are declined: SAIO has no form for an elicitation and registers no dynamic
-  tools. Web search, which asks no one, is on only in Auto.
+  tools. Web search, which asks no one, is off in Codex conversations.
 
 ## Attached files, skills, search and export
 

@@ -29,11 +29,7 @@
   "instructions.duplicate_name": "{name} (copia)",
   "instructions.delete_confirm": "¿Eliminar esta instrucción de la biblioteca? Las ejecuciones existentes conservan su copia fija.",
   "instructions.palette_group": "Instrucciones",
-  "instructions.manage": "Gestionar instrucciones",
   "instructions.none_active": "No hay instrucciones activas.",
-  "instructions.none_available": "No hay instrucciones activadas disponibles.",
-  "instructions.selector": "Instrucciones · {count} · {tokens} tok",
-  "instructions.reset": "Restablecer valores del perfil",
   "instructions.omitted": "{count} instrucción(es) omitida(s) por los límites de contexto.",
   "instructions.profile_hint": "Las instrucciones globales y por rol se heredan. Desmarca para excluir o selecciona instrucciones adicionales."
 }

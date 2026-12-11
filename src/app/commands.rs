@@ -382,20 +382,20 @@ impl SaioApp {
                 self.open_instructions(cx);
             }
             PaletteAction::OpenSkills => {
-                self.global_view = GlobalView::Skills;
                 self.skills_ui.open_list();
+                self.open_skills(cx);
             }
             PaletteAction::NewSkill => {
-                self.global_view = GlobalView::Skills;
                 self.skills_ui.open_new();
+                self.open_skills(cx);
             }
             PaletteAction::ImportSkill => {
-                self.global_view = GlobalView::Skills;
                 self.skills_ui.open_import();
+                self.open_skills(cx);
             }
             PaletteAction::OpenSkill(id) => {
-                self.global_view = GlobalView::Skills;
                 self.skills_ui.open_detail(id);
+                self.open_skills(cx);
             }
             PaletteAction::OpenAppSettings => {
                 self.global_view = GlobalView::Settings;
