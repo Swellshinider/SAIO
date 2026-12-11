@@ -3,6 +3,7 @@
 use super::guide_stage::{approval_reason_text, approval_target, render_guide_stage};
 use super::*;
 use crate::ui::activity::OUTPUT_MAX_HEIGHT;
+use gpui_kit::base::ScrollBounce;
 
 fn render_tool_output(
     app: &mut SaioApp,
@@ -24,15 +25,21 @@ fn render_tool_output(
             .split_whitespace()
             .map(str::to_lowercase)
             .collect();
-        if let Some(line) = output.split('\n').position(|line| {
-            let lower = line.to_lowercase();
-            terms.iter().any(|term| lower.contains(term))
-        }) {
+        let lines: Vec<_> = output.split('\n').map(str::to_lowercase).collect();
+        let line = lines
+            .iter()
+            .position(|line| terms.iter().all(|term| line.contains(term)))
+            .or_else(|| {
+                lines
+                    .iter()
+                    .position(|line| terms.iter().any(|term| line.contains(term)))
+            });
+        if let Some(line) = line {
             scroll.scroll_to_item(line);
         }
     }
     let s = theme::surfaces(cx);
-    v_flex()
+    let area = v_flex()
         .id(SharedString::from(format!(
             "thread-tool-output-{}",
             item.id
@@ -43,7 +50,6 @@ fn render_tool_output(
         })
         .w_full()
         .max_h(px(OUTPUT_MAX_HEIGHT))
-        .relative()
         .track_scroll(&scroll)
         .overflow_y_scroll()
         .p(px(8.0))
@@ -58,7 +64,17 @@ fn render_tool_output(
                 .flex_shrink_0()
                 .debug_selector(move || selector.clone())
                 .child(if text.is_empty() { " " } else { text }.to_owned())
-        }))
+        }));
+    // The scrollbar sits outside the scrolled area, and `ScrollBounce` keeps the wheel
+    // from also moving the conversation while the output can still scroll.
+    div()
+        .w_full()
+        .relative()
+        .child(ScrollBounce::new(
+            SharedString::from(format!("thread-tool-output-bounce-{}", item.id)),
+            &scroll,
+            area,
+        ))
         .vertical_scrollbar(&scroll)
         .into_any_element()
 }
@@ -223,6 +239,9 @@ pub(super) fn render_thread_item(
                         .cursor_pointer()
                         .hover(|st| st.bg(s.hover))
                         .on_click(cx.listener(move |app, _, _, cx| {
+                            if force_expanded {
+                                return;
+                            }
                             if let Some(i) = app.entry_index(&r_fold) {
                                 let entry = app.projects[i]
                                     .screens
@@ -326,6 +345,9 @@ pub(super) fn render_thread_item(
                         .cursor_pointer()
                         .hover(|st| st.bg(s.hover))
                         .on_click(cx.listener(move |app, _, _, cx| {
+                            if force_expanded {
+                                return;
+                            }
                             if let Some(i) = app.entry_index(&r_fold) {
                                 toggle_tool_call_fold(
                                     &mut app.projects[i].screens.threads.folds,
@@ -467,6 +489,9 @@ pub(super) fn render_thread_item(
                             el.cursor_pointer()
                                 .hover(|st| st.bg(s.hover))
                                 .on_click(cx.listener(move |app, _, _, cx| {
+                                    if force_expanded {
+                                        return;
+                                    }
                                     if let Some(i) = app.entry_index(&r_fold) {
                                         let entry = app.projects[i]
                                             .screens

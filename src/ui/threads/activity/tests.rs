@@ -217,6 +217,8 @@ fn groups_reveal_search_results_and_preserve_folds_in_all_languages_and_themes(
                     );
                 }
                 if search {
+                    click(visual_cx, "thread-activity-activity-0");
+                    click(visual_cx, "thread-tool-activity-1");
                     app.read_with(visual_cx, |app, _| {
                         let state = &app.projects[0].screens.threads;
                         assert_eq!(state.folds.get(&fold_key), Some(&false));
@@ -231,6 +233,17 @@ fn groups_reveal_search_results_and_preserve_folds_in_all_languages_and_themes(
                     state.search_query.clear();
                     state.folds.insert(fold_key.clone(), true);
                     state.folds.insert("activity-1".into(), true);
+                    let messages = (2..40).map(|seq| {
+                        item(
+                            seq,
+                            1,
+                            ThreadItemKind::AgentMessage {
+                                text: "filler".into(),
+                                streaming: false,
+                            },
+                        )
+                    });
+                    state.cached_thread.as_mut().unwrap().1.extend(messages);
                     if let ThreadItemKind::ToolCall { output, .. } =
                         &mut state.cached_thread.as_mut().unwrap().1[1].kind
                     {
@@ -256,6 +269,9 @@ fn groups_reveal_search_results_and_preserve_folds_in_all_languages_and_themes(
                 .debug_bounds("thread-tool-output-line-activity-1-119")
                 .unwrap();
             assert!(last.bottom() > viewport.bottom());
+            let header_before = visual_cx
+                .debug_bounds("thread-activity-activity-0")
+                .unwrap();
             visual_cx.simulate_event(ScrollEvent {
                 position: viewport.center(),
                 delta: ScrollDelta::Pixels(point(px(0.0), px(-200.0))),
@@ -272,11 +288,54 @@ fn groups_reveal_search_results_and_preserve_folds_in_all_languages_and_themes(
                 scrolled.origin.y < content.origin.y,
                 "long output scrolls within its container"
             );
+            assert_eq!(
+                visual_cx.debug_bounds("thread-activity-activity-0"),
+                Some(header_before),
+                "the wheel over the output leaves the conversation in place"
+            );
+            // The scrollbar stays over the output after scrolling: its track still takes a click.
+            let track = point(viewport.right() - px(6.0), viewport.bottom() - px(12.0));
+            visual_cx.simulate_mouse_down(track, MouseButton::Left, Modifiers::default());
+            visual_cx.simulate_mouse_up(track, MouseButton::Left, Modifiers::default());
+            visual_cx.run_until_parked();
+            visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+            let jumped = visual_cx
+                .debug_bounds("thread-tool-output-line-activity-1-0")
+                .unwrap();
+            assert!(
+                jumped.origin.y < scrolled.origin.y,
+                "a click low on the scrollbar track moves the output further down"
+            );
+            visual_cx.simulate_event(ScrollEvent {
+                position: header_before.center(),
+                delta: ScrollDelta::Pixels(point(px(0.0), px(-10.0))),
+                modifiers: Modifiers::default(),
+                touch_phase: TouchPhase::Moved,
+                source: ScrollSource::Pointer,
+            });
+            visual_cx.run_until_parked();
+            visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+            assert!(
+                visual_cx
+                    .debug_bounds("thread-activity-activity-0")
+                    .unwrap()
+                    .origin
+                    .y
+                    < header_before.origin.y,
+                "the conversation itself scrolls"
+            );
+            visual_cx.simulate_event(ScrollEvent {
+                position: header_before.center() - point(px(0.0), px(10.0)),
+                delta: ScrollDelta::Pixels(point(px(0.0), px(10.0))),
+                modifiers: Modifiers::default(),
+                touch_phase: TouchPhase::Moved,
+                source: ScrollSource::Pointer,
+            });
             visual_cx.update(|_, cx| {
                 app.update(cx, |app, cx| {
                     let state = &mut app.projects[0].screens.threads;
                     state.search_open = true;
-                    state.search_query = "100".into();
+                    state.search_query = "output 100".into();
                     state.search_active_match = 0;
                     state.search_scroll_pending = true;
                     cx.notify();

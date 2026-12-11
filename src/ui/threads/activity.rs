@@ -98,8 +98,8 @@ pub(super) fn render_row(
     let fold_key = format!("thread:{}:activity:{}", thread.id, first.id);
     let default_open = summary.failed > 0;
     let state = &app.projects[index].screens.threads;
-    let open = search.active.is_some_and(|idx| range.contains(&idx))
-        || state.folds.get(&fold_key).copied().unwrap_or(default_open);
+    let holds_match = search.active.is_some_and(|idx| range.contains(&idx));
+    let open = holds_match || state.folds.get(&fold_key).copied().unwrap_or(default_open);
     let root = app.projects[index].root.clone();
     let id = format!("thread-activity-{}", first.id);
     let s = theme::surfaces(cx);
@@ -124,6 +124,10 @@ pub(super) fn render_row(
                 })
                 .label(summary.label(app.locale, live))
                 .on_click(cx.listener(move |app, _, _, cx| {
+                    // Held open by the search: a click must not flip the saved fold.
+                    if holds_match {
+                        return;
+                    }
                     if let Some(i) = app.entry_index(&root) {
                         let entry = app.projects[i]
                             .screens
