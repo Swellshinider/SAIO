@@ -6,6 +6,8 @@ pub(super) fn paths() -> Paths<'static> {
     Paths {
         settings: "../../../runs/r/a-0-1.claude.json",
         schema: "../../../runs/r/a-0-1.schema.json",
+        mcp: "../../../runs/r/a-0-1.mcp.json",
+        memory: None,
     }
 }
 
@@ -53,6 +55,7 @@ fn claude_code_is_started_read_only_with_its_own_controls() {
             mode: "dontAsk",
             tools: vec!["Read".into(), "Grep".into(), "Glob".into()],
             user_config: false,
+            memory: false,
         })
     );
     assert_eq!(value(a, "--permission-prompts"), Some("none"));
@@ -399,4 +402,94 @@ fn a_guarded_shell_in_a_workflow_is_denied_destructive_commands() {
             .unwrap()
             .contains(&serde_json::json!("Bash(rm *)"))
     );
+}
+
+fn with_memory(client: Client, profile: &AgentProfile, inline: bool, on: bool) -> Plan {
+    let server = crate::memory::Server::new(
+        std::path::Path::new("/bin/saio"),
+        std::path::Path::new("/work/demo"),
+    )
+    .unwrap();
+    let paths = Paths {
+        memory: on.then_some(&server),
+        ..paths()
+    };
+    let c = controls(client, profile, &open()).unwrap();
+    plan(
+        client,
+        &c,
+        profile,
+        Some(2.5),
+        &paths,
+        inline,
+        Ask::default(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn claude_code_gets_the_memory_server_only_when_it_is_on() {
+    let reviewer = profile(|i| i.output_schema = "ReviewReport.v1".into());
+    let off = with_memory(Client::ClaudeCode, &reviewer, true, false);
+    assert_eq!(off.mcp, None);
+    assert!(!off.args.contains(&"--mcp-config".to_owned()));
+    assert_eq!(off.expect.as_ref().map(|e| e.memory), Some(false));
+
+    let on = with_memory(Client::ClaudeCode, &reviewer, true, true);
+    assert_eq!(value(&on.args, "--mcp-config"), Some(paths().mcp));
+    // The server is not a built-in tool: `--tools` is as it was, and the rest of the line too.
+    assert_eq!(value(&on.args, "--tools"), Some("Read,Grep,Glob"));
+    let at = on.args.iter().position(|a| a == "--mcp-config").unwrap();
+    let mut rest = on.args.clone();
+    rest.drain(at..at + 2);
+    assert_eq!(rest, off.args);
+    assert!(on.args.contains(&"--strict-mcp-config".to_owned()));
+    let config: serde_json::Value = serde_json::from_str(on.mcp.as_ref().unwrap()).unwrap();
+    assert_eq!(
+        config["mcpServers"]["saio_memory"]["args"],
+        serde_json::json!(["--memory-mcp", "/work/demo"])
+    );
+    let settings = |p: &Plan| -> serde_json::Value {
+        serde_json::from_str(p.settings.as_ref().unwrap()).unwrap()
+    };
+    let allow = |p: &Plan| -> Vec<String> {
+        serde_json::from_value(settings(p)["permissions"]["allow"].clone()).unwrap()
+    };
+    assert!(allow(&on).len() > allow(&off).len());
+    for tool in crate::memory::claude_tools() {
+        assert!(allow(&on).contains(&tool), "{tool}");
+        assert!(!allow(&off).contains(&tool), "{tool}");
+    }
+    // Everything else in the settings is the same.
+    assert_eq!(
+        settings(&on)["permissions"]["deny"],
+        settings(&off)["permissions"]["deny"]
+    );
+    assert_eq!(on.expect.as_ref().map(|e| e.memory), Some(true));
+}
+
+#[test]
+fn codex_gets_the_memory_server_as_configuration_overrides() {
+    let reader = codex(|_| {});
+    let off = with_memory(Client::Codex, &reader, true, false);
+    assert!(!off.args.iter().any(|a| a.contains("saio_memory")));
+    for inline in [true, false] {
+        let on = with_memory(Client::Codex, &reader, inline, true);
+        let first = on
+            .args
+            .iter()
+            .position(|a| a.contains("saio_memory"))
+            .unwrap();
+        // Three `-c` pairs, and the rest of the line as it was.
+        let mut rest = on.args.clone();
+        let pairs: Vec<String> = rest.drain(first - 1..first + 5).collect();
+        assert_eq!(rest, off.args, "{inline}");
+        assert_eq!(pairs[0], "-c");
+        assert!(pairs[1].starts_with("mcp_servers.saio_memory.command="));
+        assert!(pairs[3].starts_with("mcp_servers.saio_memory.args=["));
+        assert!(pairs[5].ends_with("default_tools_approval_mode=approve"));
+        if !inline {
+            assert!(on.args.iter().all(|a| shim_safe(a)), "{:?}", on.args);
+        }
+    }
 }

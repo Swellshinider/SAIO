@@ -176,6 +176,8 @@ pub struct Engine {
     pub(super) cleanups_done: Arc<AtomicUsize>,
     pub(super) stop_grace: Duration,
     pub(super) remove_wait: Duration,
+    /// Agents started now get the project memory tool. The runner switches it.
+    pub(super) memory: Arc<AtomicBool>,
 }
 
 impl Engine {
@@ -203,6 +205,7 @@ impl Engine {
             cleanups_done: Arc::default(),
             stop_grace: STOP_GRACE,
             remove_wait: REMOVE_WAIT,
+            memory: Arc::new(AtomicBool::new(true)),
         }
     }
 

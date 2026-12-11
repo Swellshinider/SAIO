@@ -150,6 +150,7 @@ impl Worker {
             permission_mode,
             &resolved_skills,
             &resolved_instructions,
+            live.memory,
             &self.redactor,
         );
         let first_turn_text = match file_block {
@@ -462,6 +463,7 @@ impl Worker {
                     || live.model_override != thread.model_override
                     || live.skills_fingerprint != skills_fp
                     || live.instructions_fingerprint != instructions_fp
+                    || live.memory != self.limits().project_memory
                     || (live.permission_mode != thread.permission_mode
                         && !live
                             .session
@@ -518,6 +520,7 @@ impl Worker {
                     thread.permission_mode,
                     &resolved_skills,
                     &resolved_instructions,
+                    self.limits().project_memory,
                     &self.redactor
                 )
             )

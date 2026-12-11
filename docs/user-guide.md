@@ -125,6 +125,11 @@ have it merge the pull request with a **Merge method** (merge commit, squash or 
 turn on **Force push (with lease)**. To let an agent push by itself, set **Git push** to
 **Autonomous** in its profile.
 
+**Memory** lists what agents saved about the project in `.saio/memory/` and removes entries.
+Ask an agent to remember something and it saves a note there; agents read the notes when they
+may matter. **Give agents a project memory** in App Settings turns the tool off for every
+project.
+
 **Limits and tools** also holds the project's **Max concurrent agents** and **Max plan items**,
 a **Clients** group (**Codex features to keep on**, **Extra environment variables for
 clients**) and a **Git** group: the **Remote** SAIO pushes to (`origin` unless you change it),

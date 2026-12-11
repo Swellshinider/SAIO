@@ -69,6 +69,7 @@ fn check_links(root: &Path) -> Result<()> {
         ".gitignore",
         "runs",
         "worktrees",
+        "memory",
     ];
     let paths = std::iter::once(dir.clone()).chain(names.iter().map(|name| dir.join(name)));
     for path in paths {
@@ -373,6 +374,9 @@ pub struct Registry {
     /// Enter sends conversation messages; the primary modifier inserts a newline.
     #[serde(default = "default_true")]
     pub send_with_enter: bool,
+    /// Agents get the project memory tool (`.saio/memory/`).
+    #[serde(default = "default_true")]
+    pub project_memory: bool,
     /// Where `save` writes. Only `load` sets it, so a default registry never touches the disk.
     #[serde(skip)]
     file: Option<PathBuf>,
@@ -399,6 +403,7 @@ impl Default for Registry {
             max_attachments: default_max_attachments(),
             idle_timeout_minutes: default_idle_minutes(),
             send_with_enter: true,
+            project_memory: true,
             file: None,
         }
     }
@@ -1049,7 +1054,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_link_where_runs_and_worktrees_are_kept_is_refused() {
-        for name in ["runs", "worktrees"] {
+        for name in ["runs", "worktrees", "memory"] {
             let (dir, outside) = (Scratch::new("runlink"), Scratch::new("outside"));
             fs::create_dir_all(dir.0.join(DIR)).unwrap();
             let at = dir.0.join(DIR).join(name);
@@ -1094,6 +1099,7 @@ pub(crate) mod tests {
         let loaded = Registry::load_from(&file);
         assert_eq!(loaded.theme, ThemePreference::System);
         assert!(loaded.send_with_enter);
+        assert!(loaded.project_memory);
         assert!(loaded.check_updates_on_startup);
         assert!(loaded.show_release_notes_after_update);
         assert_eq!(loaded.last_seen_version, None);
@@ -1102,6 +1108,7 @@ pub(crate) mod tests {
             let reg = Registry {
                 theme: pref,
                 send_with_enter: false,
+                project_memory: false,
                 check_updates_on_startup: false,
                 show_release_notes_after_update: false,
                 last_seen_version: Some("0.1.0".to_owned()),
@@ -1111,6 +1118,7 @@ pub(crate) mod tests {
             let round = Registry::load_from(&file);
             assert_eq!(round.theme, pref);
             assert!(!round.send_with_enter);
+            assert!(!round.project_memory);
             assert!(!round.check_updates_on_startup);
             assert!(!round.show_release_notes_after_update);
             assert_eq!(round.last_seen_version.as_deref(), Some("0.1.0"));

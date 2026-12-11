@@ -813,10 +813,13 @@ fn start_thread_rename_model_change_and_archive_via_supervisor() {
         fake.sessions.received_turns.lock().unwrap()[0].text,
         format!(
             "{}\n\nOperator message:\nFirst turn",
-            build_session_preamble(
+            build_session_preamble_with_guidance(
                 &profile,
                 &ws.store.tool_policy().unwrap(),
                 PermissionMode::Auto,
+                &crate::skills::ResolvedSkills::default(),
+                &crate::skills::ResolvedSkills::default(),
+                true,
                 &default_redactor(),
             )
         )
@@ -1045,4 +1048,95 @@ fn settings_limits_apply_to_a_running_supervisor() {
         attachments: vec!["a.txt".into(), "b.txt".into()],
     });
     failure_code(&sup, "too_many_attachments");
+}
+
+#[test]
+fn session_preamble_mentions_project_memory_only_when_the_tool_is_on() {
+    let store = crate::store::tests::memory();
+    crate::defaults::seed(&store).unwrap();
+    let profiles = store.agents().unwrap();
+    let builder = profiles.iter().find(|p| p.name == "Builder").unwrap();
+    let policy = ToolPolicy::default();
+    let redactor = default_redactor();
+    let build = |memory| {
+        let none = crate::skills::ResolvedSkills::default();
+        build_session_preamble_with_guidance(
+            builder,
+            &policy,
+            PermissionMode::Ask,
+            &none,
+            &none,
+            memory,
+            &redactor,
+        )
+    };
+    assert!(!build(false).contains("project memory"));
+    let on = build(true);
+    assert!(on.contains(crate::memory::PROMPT_NOTE));
+    assert_eq!(
+        on.replace(&format!("\n\n{}", crate::memory::PROMPT_NOTE), ""),
+        build(false)
+    );
+}
+
+#[test]
+fn toggling_project_memory_reopens_the_session_and_reaches_it() {
+    let (dir, ws, profile_id) = setup_project("th-memory", false);
+    let fake = scripted_in(&dir);
+    let thread = ws
+        .store
+        .create_thread(ThreadCreate {
+            profile_id,
+            title: Some("Memory test".into()),
+            model_override: None,
+            location: ExecutionLocation::Local,
+            task_id: None,
+            skill_overrides: ThreadSkillOverrides::default(),
+            instruction_overrides: Default::default(),
+        })
+        .unwrap();
+    let sup = ThreadSupervisor::spawn(
+        &project::db_path(&dir.0),
+        &dir.app_db(),
+        &dir.0,
+        fake.clone(),
+    )
+    .unwrap();
+    let message = |text: &str| ThreadCommand::SendMessage {
+        thread_id: thread.id.clone(),
+        text: text.into(),
+        attachments: Vec::new(),
+    };
+    let idle = |turn: u32| {
+        wait("turn idle", || {
+            let th = ws.store.thread(&thread.id).unwrap();
+            th.active_turn == turn && th.status == ThreadStatus::Idle
+        })
+    };
+
+    sup.send(message("one"));
+    idle(1);
+    sup.send(message("two"));
+    idle(2);
+    // The same session serves both turns, and only the first was told about the tool.
+    assert_eq!(*fake.sessions.memory.lock().unwrap(), [true]);
+    let turns = fake.sessions.received_turns.lock().unwrap().clone();
+    assert!(turns[0].text.contains(crate::memory::PROMPT_NOTE));
+    assert!(!turns[1].text.contains("project memory"));
+
+    sup.set_limits(ThreadLimits {
+        project_memory: false,
+        ..ThreadLimits::default()
+    });
+    sup.send(message("three"));
+    idle(3);
+    assert_eq!(*fake.sessions.memory.lock().unwrap(), [true, false]);
+    let turns = fake.sessions.received_turns.lock().unwrap().clone();
+    // The echoed history of the first turn still has the note; the new preamble does not.
+    let preamble = turns[2]
+        .text
+        .split("BEGIN CONVERSATION HISTORY")
+        .next()
+        .unwrap();
+    assert!(!preamble.contains("project memory"));
 }

@@ -17,6 +17,7 @@ fn session_open(fx: &Fx, profile: AgentProfile) -> SessionOpen {
         workdir: fx.work.clone(),
         idle_timeout: Duration::from_secs(600),
         allow_unverified: false,
+        memory: false,
     }
 }
 

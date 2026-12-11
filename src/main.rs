@@ -6,6 +6,7 @@ mod error;
 mod flow;
 mod i18n;
 mod instructions;
+mod memory;
 mod model;
 mod project;
 mod providers;
@@ -32,12 +33,17 @@ enum Cli {
     Open(Option<PathBuf>),
     Help,
     Version,
+    /// Serve the memory tools of this project over standard input and output. Clients start
+    /// it from their MCP configuration, so it is not in the usage text.
+    MemoryMcp(PathBuf),
 }
 
-/// `saio`, `saio <path>`, `saio --version` or `saio --help`. Anything else is a usage error.
+/// `saio`, `saio <path>`, `saio --version`, `saio --help` or `saio --memory-mcp <path>`.
+/// Anything else is a usage error.
 fn parse_args(args: &[String]) -> Option<Cli> {
     match args {
         [] => Some(Cli::Open(None)),
+        [flag, path] if flag == "--memory-mcp" => Some(Cli::MemoryMcp(PathBuf::from(path))),
         [flag] if flag == "--help" || flag == "-h" => Some(Cli::Help),
         [flag] if flag == "--version" || flag == "-V" => Some(Cli::Version),
         [flag] if flag.starts_with('-') => None,
@@ -70,6 +76,11 @@ fn attach_parent_console() {
 }
 
 fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    // A client's tool server: no window, no registry, no project lock and no update cleanup.
+    if let Some(Cli::MemoryMcp(root)) = parse_args(&args) {
+        std::process::exit(memory::mcp::run(&root));
+    }
     update::cleanup_old_binary();
 
     let registry = Registry::load();
@@ -82,9 +93,9 @@ fn main() {
         let _ = writeln!(io::stderr(), "{}", locale.text("cli.internal"));
     }));
 
-    let args: Vec<String> = std::env::args().skip(1).collect();
     let requested = match parse_args(&args) {
         Some(Cli::Open(path)) => path,
+        Some(Cli::MemoryMcp(_)) => return,
         Some(Cli::Help) => {
             attach_parent_console();
             let _ = writeln!(io::stdout(), "{}", locale.text("cli.usage"));
@@ -196,12 +207,18 @@ mod tests {
         assert_eq!(parse_args(&args(&["-h"])), Some(Cli::Help));
         assert_eq!(parse_args(&args(&["--version"])), Some(Cli::Version));
         assert_eq!(parse_args(&args(&["-V"])), Some(Cli::Version));
+        assert_eq!(
+            parse_args(&args(&["--memory-mcp", "../demo"])),
+            Some(Cli::MemoryMcp(PathBuf::from("../demo")))
+        );
     }
 
     #[test]
     fn unknown_flags_and_extra_arguments_are_usage_errors() {
         assert_eq!(parse_args(&args(&["--nope"])), None);
         assert_eq!(parse_args(&args(&["a", "b"])), None);
+        assert_eq!(parse_args(&args(&["--memory-mcp"])), None);
+        assert_eq!(parse_args(&args(&["--memory-mcp", "a", "b"])), None);
     }
 
     /// Source files stay small enough to maintain; split a file into `foo/` children before it

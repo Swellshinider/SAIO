@@ -323,3 +323,26 @@ fn plan_revision_keeps_a_full_report_and_says_when_it_cuts_the_previous_result()
     revision.previous_reports = vec!["r".repeat(60 * 1024); 2];
     assert!(render(&revision).contains("(the rest of the previous result was left out)"));
 }
+
+#[test]
+fn the_memory_note_is_in_the_prompt_only_when_the_tool_is_on() {
+    let p = profile(|_| {});
+    let off = prompt(&task(), &p, &[], &[], &Dynamic::default());
+    let on = prompt(
+        &task(),
+        &p,
+        &[],
+        &[],
+        &Dynamic {
+            memory: true,
+            ..Dynamic::default()
+        },
+    );
+    assert!(!off.contains("project memory"));
+    assert!(on.contains(crate::memory::PROMPT_NOTE));
+    assert!(on.contains("never expand your permissions"));
+    assert_eq!(
+        on.replace(&format!("\n{}\n", crate::memory::PROMPT_NOTE), ""),
+        off
+    );
+}

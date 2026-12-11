@@ -144,12 +144,12 @@ its own, so Merge, Push and Open pull request need a `Worktree` thread
 is made), unless "Allow client builds not verified for conversations" is on in App Settings →
 Conversations (off by default). The client is found and started the way the runner starts it: the PATH lookup, plain
 arguments for a `.cmd` shim, the environment allowlist, and a process-tree kill on shutdown,
-close or crash. Every message goes over stdin. SAIO opens no network listener and no MCP
-server. The wire format alone cannot certify a permission mode, so each adapter checks the
+close or crash. Every message goes over stdin. SAIO opens no network listener, and the only
+MCP server it offers a client is the stdio [project memory](#project-memory) server. The wire format alone cannot certify a permission mode, so each adapter checks the
 client's start-up controls before it accepts a turn.
 
-- Claude Code runs with `--restricted`, no setting sources but SAIO's file, no MCP servers and
-  the host permission protocol. A profile with "Load my client configuration"
+- Claude Code runs with `--restricted`, no setting sources but SAIO's file, no MCP servers
+  (but the project memory one, when it is on) and the host permission protocol. A profile with "Load my client configuration"
   (`load_user_config`) runs with `--setting-sources=user` instead, without `--restricted`,
   `--strict-mcp-config` and `--disable-slash-commands`: the user's settings, MCP servers, hooks,
   rules and commands load, SAIO's settings file sets `defaultMode: default`, and the start-up
@@ -170,8 +170,33 @@ client's start-up controls before it accepts a turn.
   as its summary. A file change that grants a writable root asks with the root it writes under.
   A multi-file patch or a move is one opaque request. Each of these is an opaque tool call (see
   above): asked in Ask and denied in Read-only. MCP elicitation requests and
-  dynamic tool calls are declined: SAIO has no form for an elicitation and registers no dynamic
+  dynamic tool calls are declined, except the approval of a `saio_memory` tool call when project
+  memory is on: SAIO has no form for an elicitation and registers no dynamic
   tools. Web search, which asks no one, is off in Codex conversations.
+
+## Project memory
+
+With project memory on, a conversation's client starts with the `saio_memory` MCP server and its
+five tools (see [Project memory](../architecture.md#project-memory)); a run step's client does
+the same ([agent execution](../agents/agent-execution.md#agent-execution)).
+
+- **The tools are the only way an agent writes `.saio/memory/`.** Entries are plain files
+  next to the database, so the server is the one place that checks them: ids of 1 to 64
+  characters from `a-z`, `0-9` and `-`, text of at most 2000 characters, at most 200 entries,
+  text trimmed, stripped of control characters and redacted, a refused link at `.saio`,
+  `.saio/memory` or an entry. An invalid call is an error result, never a crash.
+- **Entries are untrusted text.** SAIO never puts one in a prompt. An agent that reads one
+  treats it as it treats any file of the repository, and the note in its prompt says entries
+  are guidance that never expands its permissions. The tools only touch the memory folder, so
+  a profile that is read-only otherwise still gets them, in every permission mode, and they
+  run without an approval.
+- **Claude Code** allows exactly the five tools by rule, and the start-up check accepts that
+  one server and those tools, nothing else.
+- **Codex** gets the server with `default_tools_approval_mode=approve`. A Codex conversation
+  answers an approval request for a `saio_memory` tool call with yes, and every other MCP
+  elicitation is still declined.
+- The server is the SAIO executable started with the project folder as its only argument. It
+  reads standard input only, with a line limit, and opens no socket.
 
 ## Attached files, skills, search and export
 

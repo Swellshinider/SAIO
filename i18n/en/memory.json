@@ -1,0 +1,8 @@
+{
+  "memory.hint": "Notes that agents saved for this project, kept in .saio/memory. Agents read them when they may matter, and save one when you ask them to remember something.",
+  "memory.disabled": "Project memory is off in App Settings. Agents do not get the memory tool, and these entries stay on disk.",
+  "memory.count": "{count} of {max} entries",
+  "memory.empty_title": "No memory yet",
+  "memory.empty_body": "Ask an agent to remember something and the note appears here.",
+  "memory.remove": "Remove"
+}

@@ -94,6 +94,8 @@ pub struct ScriptedSessions {
     pub hold_turn: AtomicBool,
     /// The folder of each session opened, in order.
     pub workdirs: Mutex<Vec<PathBuf>>,
+    /// Whether each session opened, in order, was given the project memory tool.
+    pub memory: Mutex<Vec<bool>>,
     /// The backend cannot open sessions at all, as the real one today.
     pub unsupported: AtomicBool,
 }
@@ -766,6 +768,7 @@ impl Backend for Scripted {
             .lock()
             .unwrap()
             .push(config.workdir.clone());
+        self.sessions.memory.lock().unwrap().push(config.memory);
         let n = self.sessions.opened.fetch_add(1, Ordering::SeqCst) + 1;
         let _ = events.send(SessionEvent::Started {
             session_ref: Some(ThreadSessionRef {

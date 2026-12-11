@@ -49,6 +49,7 @@ impl SaioApp {
                     (Tab::Settings, SettingsTab::Agents) => locale.text("settings.agents"),
                     (Tab::Settings, SettingsTab::Workflows) => locale.text("settings.workflows"),
                     (Tab::Settings, SettingsTab::Policies) => locale.text("settings.policies"),
+                    (Tab::Settings, SettingsTab::Memory) => locale.text("settings.memory"),
                 };
                 crumb = crumb.child(BreadcrumbItem::new(area.to_owned()));
             }

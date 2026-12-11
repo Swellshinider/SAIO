@@ -35,12 +35,15 @@ The processes SAIO can start are:
 - the native clients of runs and [conversations](security/sessions.md#client-adapters), test
   commands and the call that stops them, listed under
   [Agent clients and test commands](security/agent-processes.md#agent-clients-and-test-commands);
+- the SAIO executable itself as `saio --memory-mcp <project folder>`, the stdio server of the
+  [project memory](architecture.md#project-memory) tools that a native client starts when the
+  tool is on (see [Project memory](security/sessions.md#project-memory));
 - the updater's hand-off when the operator applies a staged update: the verified Windows
   installer with fixed arguments, the SAIO executable after a portable swap, or `open` on the
   verified macOS disk image (see
   [Auto-updates and packaged releases](#auto-updates-and-packaged-releases)).
 
-SAIO also refuses links inside `.saio/` (the database, the lock, `runs` and `worktrees`),
+SAIO also refuses links inside `.saio/` (the database, the lock, `runs`, `worktrees` and `memory`),
 so project content cannot make it write outside the data directory.
 
 The [runner](agents/runner.md) starts the native clients. Each one is found only on the PATH, never in the project

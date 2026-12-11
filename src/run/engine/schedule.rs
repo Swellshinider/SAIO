@@ -388,6 +388,7 @@ impl Engine {
                 upstream.retain(|(id, _)| !hidden.contains(id));
             }
             let resolved_skills = crate::skills::resolve_run_skills(&run.skills, &profile);
+            let memory = self.memory.load(Ordering::SeqCst);
             let mut prompt = agent::prompt(
                 &run.task,
                 &profile,
@@ -410,6 +411,7 @@ impl Engine {
                         &run.instructions,
                         &profile,
                     ),
+                    memory,
                 },
             );
             agent::append_question_history(&mut prompt, &history);
@@ -431,6 +433,7 @@ impl Engine {
                 asking,
                 session,
                 recovery_checkpoint: native_recovery.then(String::new),
+                memory,
             };
             run.totals.agent_runs += 1;
             let launch = Launch::Agent {

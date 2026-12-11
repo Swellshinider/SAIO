@@ -112,6 +112,8 @@ pub struct SessionOpen {
     pub idle_timeout: Duration,
     /// Open even on a client build or platform not verified for sessions (App Settings).
     pub allow_unverified: bool,
+    /// The client gets the project memory tool.
+    pub memory: bool,
 }
 
 /// One operator turn dispatched into an already-open `InteractiveSession`.

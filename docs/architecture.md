@@ -73,7 +73,7 @@ Search, history and transcript export make no network call.
 ## Code layout
 
 ```text
-src/main.rs       arguments (--version/--help/path), startup errors, Windows GUI console attach, GPUI application and window setup
+src/main.rs       arguments (--version/--help/path, and the hidden --memory-mcp <project>), startup errors, Windows GUI console attach, GPUI application and window setup
 src/app.rs        shell (children in src/app/): title bar (with VS Code-style Update pill & hover card), chat-first workspace sidebar, command palette, App Settings, Release Notes, project-owned screens/runners, the app-level store, close guards
 src/ui/           one module per screen, large screens with children in a folder of the same name (threads.rs, run_card.rs, changes.rs, inbox.rs, runs.rs, tasks.rs, settings.rs, app_settings.rs, release_notes.rs, plan_revision.rs, ...), markdown.rs (safe Markdown renderer for agent text and release notes), command palette, plus shared widgets
 src/update.rs     strictly allowlisted, SHA-256 verified GitHub Releases auto-update worker (`UpdateBackend` trait + fake for tests)
@@ -107,6 +107,8 @@ src/run/transcript.rs a step's chat, read back from its redacted event log
 src/run/recovery_profile.rs native client homes reserved for SAIO
 src/run/fake.rs   scripted backend for tests outside the engine (Runs screen and app)
 src/project.rs    .saio/ directory, lock, copy-from, recent projects, the app database path
+src/memory.rs     project memory: the entries in .saio/memory/, their bounds, and how each client is told to start the tool server
+src/memory/mcp.rs the `saio --memory-mcp <project>` stdio server that gives agents the memory tools
 src/defaults.rs   the default agents and workflows (including the guided one) a new project starts with
 src/providers.rs  provider catalog and the client check
 src/skills.rs     app-wide agent skills: deterministic local token estimator, hybrid activation resolution, bounded prompt injection, SKILL.md import/export, starter templates
@@ -144,6 +146,26 @@ Agent profiles and workflow definitions keep a version history that grows only w
 save changes something. `.saio/.gitignore` contains `*`, so project data stays out of the
 repository. A link where SAIO keeps its files (`.saio/`, the database, the lock) is
 refused, because a cloned repository is untrusted and could use it to redirect writes.
+
+## Project memory
+
+Project memory is one Markdown file per entry, `.saio/memory/<id>.md`, with an id of 1 to 64
+characters from `a-z`, `0-9` and `-` (a timestamp and a random suffix). An entry holds at most
+2000 characters and a project at most 200 entries. Text is trimmed, stripped of control
+characters and redacted before it is written, and a file is written to a temporary file and renamed.
+`.saio`, `.saio/memory` and every entry that is a link are refused (`unsafe_path`).
+
+Agents reach it through the tools `memory_list`, `memory_read`, `memory_write`,
+`memory_update` and `memory_delete` of a stdio MCP server named `saio_memory`. The server is
+the SAIO executable started as `saio --memory-mcp <project folder>`: it has no window, takes no
+project lock, reads no user registry and exits when its input closes. The folder is the
+project's own, not an agent's worktree, so every agent of the project shares the entries.
+Entries are never put into a prompt. When the tool is on, the prompt of a run step and the
+first message of a conversation session carry a short note that it exists. The note and the
+tools are on when **Give agents a project memory** is on in
+[App Settings](agents/desktop-app.md#app-settings) (the default), in every permission mode.
+Changing the setting applies to the next run step and reopens a conversation's session.
+**Settings → Memory** lists the entries and removes them.
 
 Per-user state lives outside any project, in the platform config directory (or
 `SAIO_CONFIG_DIR`). Losing it never blocks the app. It holds:

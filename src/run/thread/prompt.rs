@@ -16,6 +16,7 @@ pub(super) fn build_session_preamble(
         mode,
         &crate::skills::ResolvedSkills::default(),
         &crate::skills::ResolvedSkills::default(),
+        false,
         redactor,
     )
 }
@@ -26,6 +27,7 @@ pub(super) fn build_session_preamble_with_guidance(
     mode: PermissionMode,
     resolved_skills: &crate::skills::ResolvedSkills,
     resolved_instructions: &crate::skills::ResolvedSkills,
+    memory: bool,
     redactor: &Redactor,
 ) -> String {
     let name = sanitize_line(redactor, &profile.name, MAX_NAME_CHARS);
@@ -59,6 +61,9 @@ pub(super) fn build_session_preamble_with_guidance(
         crate::skills::format_skills_block(resolved_skills, redactor, &agent::nonce())
     {
         text.push_str(&format!("\n\n{skills_block}"));
+    }
+    if memory {
+        text.push_str(&format!("\n\n{}", crate::memory::PROMPT_NOTE));
     }
 
     let p = &profile.permissions;

@@ -85,6 +85,7 @@ impl Worker {
             workdir: workdir.clone(),
             idle_timeout: limits.idle_timeout,
             allow_unverified: limits.allow_unverified,
+            memory: limits.project_memory,
         };
         let session = self
             .backend
@@ -116,6 +117,7 @@ impl Worker {
             model_override,
             skills_fingerprint,
             instructions_fingerprint,
+            memory: limits.project_memory,
             active_turn: None,
             active_segment_started: None,
             turn_active_elapsed: Duration::ZERO,

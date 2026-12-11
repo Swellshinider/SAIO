@@ -1,4 +1,5 @@
 use super::*;
+use crate::memory::{self, Server};
 
 // ---- Command line ----------------------------------------------------------
 
@@ -7,6 +8,10 @@ use super::*;
 pub struct Paths<'a> {
     pub settings: &'a str,
     pub schema: &'a str,
+    /// The MCP configuration of the memory tool, which Claude Code reads.
+    pub mcp: &'a str,
+    /// The project memory tool the client is given. `None` when it is off.
+    pub memory: Option<&'a Server>,
 }
 
 /// The question envelope and whether the backend has an owned session to keep or resume.
@@ -32,6 +37,8 @@ pub struct Plan {
     pub settings: Option<String>,
     /// What to write to the schema file the arguments name, if they name one.
     pub schema: Option<String>,
+    /// What to write to the MCP configuration file the arguments name, if they name one.
+    pub mcp: Option<String>,
     /// What the client's own start-up event has to say, or it is stopped.
     pub expect: Option<Expect>,
 }
@@ -44,6 +51,8 @@ pub struct Expect {
     pub tools: Vec<String>,
     /// The operator's own client configuration is loaded, so MCP servers may be there.
     pub user_config: bool,
+    /// The memory tool's server and tools are expected beside the planned tools.
+    pub memory: bool,
 }
 
 /// The arguments of one run. Nothing the task or the project says is in them:
@@ -84,6 +93,7 @@ pub fn plan(
         args: Vec::new(),
         settings: None,
         schema: None,
+        mcp: None,
         expect: None,
     };
     match client {
@@ -127,6 +137,13 @@ pub fn plan(
                 ]
                 .map(s),
             );
+            // The memory tool is an MCP server, not a built-in tool, so `--tools` does not
+            // name it. The permission rules let its tools run, and the start-up check expects
+            // exactly this server. The option takes several values, so a flag follows it.
+            if let Some(server) = paths.memory {
+                args.extend([s("--mcp-config"), s(paths.mcp)]);
+                plan.mcp = Some(server.claude_config());
+            }
             // Without the operator's configuration, no settings but SAIO's: not the user's
             // (allow rules, extra folders, hooks) and not the repository's. The empty value is
             // spelled so it is one plain argument. The mode comes from SAIO's file, not a flag,
@@ -168,9 +185,13 @@ pub fn plan(
             if controls.shell && profile.permissions.guarded_shell {
                 deny.extend(destructive_rules());
             }
+            let mut allow = controls.allow.clone();
+            if paths.memory.is_some() {
+                allow.extend(memory::claude_tools());
+            }
             plan.settings = Some(
                 json!({"permissions": {
-                    "defaultMode": mode, "allow": controls.allow, "deny": deny
+                    "defaultMode": mode, "allow": allow, "deny": deny
                 }})
                 .to_string(),
             );
@@ -178,6 +199,7 @@ pub fn plan(
                 mode,
                 tools: expect_tools,
                 user_config,
+                memory: paths.memory.is_some(),
             });
         }
         Client::Codex => {
@@ -263,6 +285,13 @@ pub fn plan(
                 // Only as far as the client lets it: it keeps `unified_exec` on whatever is
                 // asked, so commands can still run, inside the sandbox.
                 args.extend(["--disable", "shell_tool", "--disable", "unified_exec"].map(s));
+            }
+            // The memory tool is left out when its paths cannot be passed to a shim as they are.
+            if let Some(overrides) = paths
+                .memory
+                .and_then(|server| server.codex_overrides(!inline))
+            {
+                args.extend(overrides);
             }
             if model != "default" {
                 args.extend([s("-m"), s(model)]);

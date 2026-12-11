@@ -37,6 +37,7 @@ fn every_screen_renders_headless_in_all_locales_and_both_themes(cx: &mut TestApp
                 (Tab::Settings, SettingsTab::Agents),
                 (Tab::Settings, SettingsTab::Workflows),
                 (Tab::Settings, SettingsTab::Policies),
+                (Tab::Settings, SettingsTab::Memory),
             ] {
                 for open in [true, false] {
                     visual_cx.update(|window, cx| {
