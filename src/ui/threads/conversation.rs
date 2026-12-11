@@ -7,6 +7,8 @@ use super::guide_stage::render_budget_exceeded_banner;
 use super::inspector::render_thread_inspector;
 use super::launcher::render_new_thread_launcher;
 use super::*;
+use gpui_kit::base::ScrollBounce;
+use gpui_kit::component::InteractiveElementExt as _;
 
 // ---- Active Thread Conversation View ---------------------------------------
 
@@ -609,7 +611,8 @@ fn render_thread_stream_pane(
         .min_h_0()
         .w_full()
         .track_scroll(&scroll_handle)
-        .overflow_y_scrollbar()
+        .overflow_y_scroll()
+        .lock_scroll_axis()
         .items_center()
         .px(px(28.0))
         .py(px(24.0))
@@ -617,6 +620,7 @@ fn render_thread_stream_pane(
     let mut scroll_child_count = 0usize;
     let wrap_row = |child: AnyElement| {
         div()
+            .flex_shrink_0()
             .w_full()
             .max_w(px(theme::STREAM_MAX_WIDTH))
             .child(child)
@@ -711,7 +715,7 @@ fn render_thread_stream_pane(
         )));
     }
 
-    stream_scroll = stream_scroll.child(div().h(px(24.0)));
+    stream_scroll = stream_scroll.child(div().flex_shrink_0().h(px(24.0)));
 
     if app.projects[index].screens.threads.search_scroll_pending {
         app.projects[index].screens.threads.search_scroll_pending = false;
@@ -725,7 +729,22 @@ fn render_thread_stream_pane(
     v_flex()
         .size_full()
         .when_some(search_bar, |col, bar| col.child(bar))
-        .child(stream_scroll)
+        // `overflow_y_scrollbar` scrolls on a handle of its own, so the stream is assembled
+        // here for search and follow-the-end to drive the area that actually scrolls.
+        .child(
+            v_flex()
+                .debug_selector(|| "thread-stream".into())
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .relative()
+                .child(ScrollBounce::new(
+                    "thread-stream-bounce",
+                    &scroll_handle,
+                    stream_scroll,
+                ))
+                .vertical_scrollbar(&scroll_handle),
+        )
         .child(dock)
         .into_any_element()
 }

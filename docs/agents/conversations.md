@@ -58,6 +58,9 @@ Expanded tool outputs grow to at most 320px high and scroll vertically to show l
 Find in conversation opens the group and detail containing the selected match and scrolls to
 that item. Searching does not change the operator's saved folds.
 
+Opening a thread with an active turn shows its latest output. New output is followed while the
+stream is scrolled to the end; scrolling up keeps the reading position.
+
 A collapsible right-hand Inspector shows conversation metadata, guided workflow stage progress
 when active, any linked task with a jump to Tasks, and budget meters.
 
