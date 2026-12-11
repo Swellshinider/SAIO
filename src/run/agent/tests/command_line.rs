@@ -493,3 +493,33 @@ fn codex_gets_the_memory_server_as_configuration_overrides() {
         }
     }
 }
+
+#[test]
+fn codex_refuses_memory_paths_that_cannot_be_passed_safely() {
+    let reader = codex(|_| {});
+    let controls = controls(Client::Codex, &reader, &open()).unwrap();
+    for (command, root, inline) in [
+        ("/my bin/saio", "/work/demo", false),
+        ("/bin/saio", "/work/my project", false),
+        ("/bin/saio", "/work/it's", true),
+    ] {
+        let server = crate::memory::Server::new(command.as_ref(), root.as_ref()).unwrap();
+        let paths = Paths {
+            memory: Some(&server),
+            ..paths()
+        };
+        assert_eq!(
+            plan(
+                Client::Codex,
+                &controls,
+                &reader,
+                None,
+                &paths,
+                inline,
+                Ask::default()
+            )
+            .unwrap_err(),
+            "client_unsafe"
+        );
+    }
+}

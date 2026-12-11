@@ -76,8 +76,8 @@ still found through `CODEX_HOME`.
 With [project memory](../architecture.md#project-memory) on, three `-c` overrides define
 `mcp_servers.saio_memory` (`command`, `args` and `default_tools_approval_mode=approve`, so its
 tools run without an elicitation). Values are TOML literal strings. A `.cmd` shim takes only
-plain arguments, so there the server is left out for a run whose executable or project path is
-not plain.
+plain arguments; when the executable or project path cannot be passed safely, the run is
+refused with `client_unsafe`.
 
 A `workspace-write` sandbox also writes the profile's "Extra writable folders"
 (`writable_roots`), passed as `-c sandbox_workspace_write.writable_roots=['<folder>',...]`. Each

@@ -3,8 +3,8 @@
 //!
 //! Agents reach it only through the `saio --memory-mcp <project>` tool server (`mcp`), and the
 //! project settings screen lists and removes entries through the same functions. Every call
-//! validates the id, refuses links, and replaces a file whole (temporary file, then rename), so
-//! concurrent agents need no lock.
+//! validates the id, refuses links, and replaces a file whole (temporary file, then rename).
+//! A file lock serializes changes from agents and the settings screen.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
@@ -95,14 +95,61 @@ fn dir(root: &Path, create: bool) -> Result<Option<PathBuf>> {
         Ok(_) => Err(Error::Validation("unsafe_path")),
         Err(error) if error.kind() == ErrorKind::NotFound => {
             if create {
-                fs::create_dir(&dir)?;
-                Ok(Some(dir))
+                match fs::create_dir(&dir) {
+                    Ok(()) => Ok(Some(dir)),
+                    Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+                        if fs::symlink_metadata(&dir)?.is_dir() {
+                            Ok(Some(dir))
+                        } else {
+                            Err(Error::Validation("unsafe_path"))
+                        }
+                    }
+                    Err(error) => Err(error.into()),
+                }
             } else {
                 Ok(None)
             }
         }
         Err(error) => Err(error.into()),
     }
+}
+
+/// Serializes changes across the app and the separate tool-server processes.
+fn lock(dir: &Path) -> Result<File> {
+    let path = dir.join(".lock");
+    let mut options = OpenOptions::new();
+    options.write(true).create(true).truncate(false);
+    // Open the link itself, never its target, even if it changes just before open.
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
+    }
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(0x0002_0000); // O_NOFOLLOW
+    }
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(0x0000_0100); // O_NOFOLLOW
+    }
+    let file = options.open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(Error::Validation("unsafe_path"));
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 {
+            // FILE_ATTRIBUTE_REPARSE_POINT
+            return Err(Error::Validation("unsafe_path"));
+        }
+    }
+    file.lock()?;
+    Ok(file)
 }
 
 fn check_id(id: &str) -> Result<()> {
@@ -221,8 +268,7 @@ fn put(dir: &Path, id: &str, text: &str, existing: bool) -> Result<()> {
 pub fn write(root: &Path, text: &str) -> Result<String> {
     let text = clean(text, &default_redactor())?;
     let dir = dir(root, true)?.ok_or(Error::NotInitialized)?;
-    // ponytail: two agents writing at once can pass this check together and end one entry over
-    // the limit; a lock file would close it.
+    let _lock = lock(&dir)?;
     if ids(&dir)?.len() >= MAX_ENTRIES {
         return Err(Error::Validation("memory_full"));
     }
@@ -240,12 +286,14 @@ pub fn update(root: &Path, id: &str, text: &str) -> Result<()> {
     check_id(id)?;
     let text = clean(text, &default_redactor())?;
     let dir = dir(root, false)?.ok_or(Error::NotFound)?;
+    let _lock = lock(&dir)?;
     put(&dir, id, &text, true)
 }
 
 pub fn delete(root: &Path, id: &str) -> Result<()> {
     check_id(id)?;
     let dir = dir(root, false)?.ok_or(Error::NotFound)?;
+    let _lock = lock(&dir)?;
     let path = entry_path(&dir, id)?;
     if !is_plain_file(&path) {
         return Err(Error::NotFound);

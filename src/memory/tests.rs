@@ -16,9 +16,76 @@ fn files(root: &Path) -> Vec<String> {
     let mut names: Vec<String> = fs::read_dir(root.join(project::DIR).join(DIR))
         .unwrap()
         .map(|item| item.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name != ".lock")
         .collect();
     names.sort();
     names
+}
+
+#[test]
+fn concurrent_first_writes_succeed() {
+    let dir = project("memory-concurrent-first");
+    let barrier = std::sync::Barrier::new(12);
+    std::thread::scope(|scope| {
+        let jobs: Vec<_> = (0..12)
+            .map(|n| {
+                let root = &dir.0;
+                let barrier = &barrier;
+                scope.spawn(move || {
+                    barrier.wait();
+                    write(root, &format!("entry {n}"))
+                })
+            })
+            .collect();
+        for job in jobs {
+            job.join().unwrap().unwrap();
+        }
+    });
+    assert_eq!(list(&dir.0).unwrap().len(), 12);
+}
+
+#[test]
+fn a_lock_file_link_is_not_followed() {
+    let (dir, outside) = (
+        project("memory-lock-link"),
+        Scratch::new("memory-lock-outside"),
+    );
+    let memory = dir.0.join(project::DIR).join(DIR);
+    fs::create_dir(&memory).unwrap();
+    let target = outside.0.join("target");
+    fs::write(&target, "keep").unwrap();
+    if link_file(&target, &memory.join(".lock")) {
+        assert!(write(&dir.0, "note").is_err());
+        assert_eq!(fs::read_to_string(target).unwrap(), "keep");
+    }
+}
+
+#[test]
+fn an_update_waiting_for_a_delete_does_not_restore_the_entry() {
+    let dir = project("memory-update-delete");
+    let id = write(&dir.0, "forget this").unwrap();
+    let memory_dir = dir.0.join(project::DIR).join(DIR);
+    let guard = lock(&memory_dir).unwrap();
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        let root = &dir.0;
+        let id = &id;
+        scope.spawn(move || {
+            started_tx.send(()).unwrap();
+            done_tx.send(update(root, id, "updated")).unwrap();
+        });
+        started_rx.recv().unwrap();
+        assert!(
+            done_rx
+                .recv_timeout(std::time::Duration::from_millis(100))
+                .is_err()
+        );
+        fs::remove_file(memory_dir.join(format!("{id}.md"))).unwrap();
+        drop(guard);
+        assert_eq!(done_rx.recv().unwrap(), Err(Error::NotFound));
+    });
+    assert_eq!(read(&dir.0, &id), Err(Error::NotFound));
 }
 
 fn link_dir(target: &Path, at: &Path) -> bool {

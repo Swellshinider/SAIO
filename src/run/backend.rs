@@ -485,7 +485,7 @@ impl Backend for RealBackend {
                 .join("sessions")
                 .join(&config.thread_id),
             memory: if config.memory {
-                crate::memory::Server::current(&self.root)
+                Some(crate::memory::Server::current(&self.root).ok_or("client_unsafe")?)
             } else {
                 None
             },
@@ -585,10 +585,11 @@ impl Backend for RealBackend {
             files.relative_path("schema.json"),
             files.relative_path("mcp.json"),
         );
-        let memory = job
-            .memory
-            .then(|| crate::memory::Server::current(&self.root))
-            .flatten();
+        let memory = if job.memory {
+            Some(crate::memory::Server::current(&self.root).ok_or("client_unsafe")?)
+        } else {
+            None
+        };
         let paths = Paths {
             settings: &settings,
             schema: &schema,

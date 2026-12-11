@@ -286,12 +286,8 @@ pub fn plan(
                 // asked, so commands can still run, inside the sandbox.
                 args.extend(["--disable", "shell_tool", "--disable", "unified_exec"].map(s));
             }
-            // The memory tool is left out when its paths cannot be passed to a shim as they are.
-            if let Some(overrides) = paths
-                .memory
-                .and_then(|server| server.codex_overrides(!inline))
-            {
-                args.extend(overrides);
+            if let Some(server) = paths.memory {
+                args.extend(server.codex_overrides(!inline).ok_or("client_unsafe")?);
             }
             if model != "default" {
                 args.extend([s("-m"), s(model)]);

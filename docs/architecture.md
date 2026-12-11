@@ -153,6 +153,7 @@ Project memory is one Markdown file per entry, `.saio/memory/<id>.md`, with an i
 characters from `a-z`, `0-9` and `-` (a timestamp and a random suffix). An entry holds at most
 2000 characters and a project at most 200 entries. Text is trimmed, stripped of control
 characters and redacted before it is written, and a file is written to a temporary file and renamed.
+A project memory lock serializes writes, updates and deletions across agents and the app.
 `.saio`, `.saio/memory` and every entry that is a link are refused (`unsafe_path`).
 
 Agents reach it through the tools `memory_list`, `memory_read`, `memory_write`,
