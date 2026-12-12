@@ -557,3 +557,85 @@ fn deleting_is_refused_and_the_thread_kept_when_its_work_cannot_be_saved() {
     assert!(tree_dir(&dir.0, &thread.id).exists());
     assert!(fake.git.removed.lock().unwrap().is_empty());
 }
+
+#[test]
+fn deleting_an_archived_thread_only_drops_its_branch_and_a_repeat_is_harmless() {
+    let (dir, ws, profile_id) = setup_project("th-tree-delete-archived", true);
+    let fake = scripted_in(&dir);
+    let thread = worktree_thread(&ws, profile_id);
+    let sup = ThreadSupervisor::spawn(
+        &project::db_path(&dir.0),
+        &dir.app_db(),
+        &dir.0,
+        fake.clone(),
+    )
+    .unwrap();
+    send_and_settle(&sup, &ws, &thread.id, "Hello", 1);
+    sup.send(ThreadCommand::Archive {
+        thread_id: thread.id.clone(),
+    });
+    wait("archived", || ws.store.thread(&thread.id).unwrap().archived);
+    let before = fake.git.calls().len();
+    let id = &thread.id;
+
+    sup.send(ThreadCommand::Delete {
+        thread_id: id.clone(),
+        delete_branch: true,
+    });
+    wait("deleted", || ws.store.thread(id).is_err());
+    assert_eq!(
+        fake.git.calls()[before..],
+        [format!("delete_branch:saio/{id}/{id}:force")]
+    );
+
+    // A second request, as a double click sends, reports the thread gone rather than failing.
+    sup.notices().for_each(drop);
+    sup.send(ThreadCommand::Delete {
+        thread_id: id.clone(),
+        delete_branch: true,
+    });
+    let mut seen = Vec::new();
+    wait("second delete answered", || {
+        seen.extend(sup.notices());
+        seen.iter()
+            .any(|n| matches!(n, ThreadNotice::Deleted(d) if d == id))
+    });
+    assert!(
+        !seen
+            .iter()
+            .any(|n| matches!(n, ThreadNotice::Failed { .. }))
+    );
+}
+
+#[test]
+fn deleting_never_force_deletes_a_branch_the_thread_does_not_own() {
+    let (dir, ws, profile_id) = setup_project("th-tree-delete-foreign", true);
+    let fake = scripted_in(&dir);
+    let thread = worktree_thread(&ws, profile_id);
+    let sup = ThreadSupervisor::spawn(
+        &project::db_path(&dir.0),
+        &dir.app_db(),
+        &dir.0,
+        fake.clone(),
+    )
+    .unwrap();
+    send_and_settle(&sup, &ws, &thread.id, "Hello", 1);
+    let mut damaged = ws.store.thread(&thread.id).unwrap();
+    damaged.worktree_branch = Some("main".into());
+    ws.store.save_thread(&damaged).unwrap();
+
+    sup.send(ThreadCommand::Delete {
+        thread_id: thread.id.clone(),
+        delete_branch: true,
+    });
+    failure_code(&sup, "worktree_failed");
+    assert!(ws.store.thread(&thread.id).is_ok());
+    assert!(
+        !fake
+            .git
+            .calls()
+            .iter()
+            .any(|c| c.starts_with("delete_branch:"))
+    );
+    assert!(tree_dir(&dir.0, &thread.id).exists());
+}

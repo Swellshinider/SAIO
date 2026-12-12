@@ -803,7 +803,15 @@ impl Worker {
     /// unless the branch is being deleted too), then the branch if asked, then the records, so a
     /// Git failure leaves the conversation as it was.
     pub(super) fn delete_thread(&mut self, thread_id: &str, delete_branch: bool) -> Result<()> {
-        let thread = self.store.thread(thread_id)?;
+        let thread = match self.store.thread(thread_id) {
+            Ok(thread) => thread,
+            // A second request for a thread that is already gone has nothing left to do.
+            Err(Error::NotFound) => {
+                self.emit_deleted(thread_id);
+                return Ok(());
+            }
+            Err(err) => return Err(err),
+        };
         if thread.status.is_active()
             || self.git_jobs.contains_key(thread_id)
             || self
@@ -812,6 +820,15 @@ impl Worker {
                 .is_some_and(|s| s.active_turn.is_some())
         {
             return Err(Error::Validation("thread_active"));
+        }
+        // `-D` only ever touches the branch SAIO made for this thread, never one a damaged
+        // record happens to name.
+        let owned_branch = tree_spec(thread_id, "").branch;
+        if delete_branch
+            && thread.worktree_branch.is_some()
+            && thread.worktree_branch != owned_branch
+        {
+            return Err(Error::Validation("worktree_failed"));
         }
         if let Some(mut live) = self.sessions.remove(thread_id) {
             live.deny_pending_and_shutdown("deleted");

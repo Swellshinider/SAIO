@@ -663,7 +663,11 @@ impl State {
     }
 
     pub fn dismiss_overlay(&mut self) -> bool {
-        if self.context_picker.start.is_some() {
+        // The delete dialog is a modal over everything else, so it closes first.
+        if self.confirm_delete.take().is_some() {
+            self.delete_branch = false;
+            true
+        } else if self.context_picker.start.is_some() {
             self.context_picker.dismiss();
             true
         } else if self.file_picker.open {
@@ -690,10 +694,6 @@ impl State {
             true
         } else if self.confirm_archive {
             self.confirm_archive = false;
-            true
-        } else if self.confirm_delete.is_some() {
-            self.confirm_delete = None;
-            self.delete_branch = false;
             true
         } else {
             false
