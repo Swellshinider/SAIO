@@ -799,6 +799,61 @@ impl Worker {
         Ok(())
     }
 
+    /// Removes an idle conversation for good. The worktree folder goes first (saved on its branch
+    /// unless the branch is being deleted too), then the branch if asked, then the records, so a
+    /// Git failure leaves the conversation as it was.
+    pub(super) fn delete_thread(&mut self, thread_id: &str, delete_branch: bool) -> Result<()> {
+        let thread = match self.store.thread(thread_id) {
+            Ok(thread) => thread,
+            // A second request for a thread that is already gone has nothing left to do.
+            Err(Error::NotFound) => {
+                self.emit_deleted(thread_id);
+                return Ok(());
+            }
+            Err(err) => return Err(err),
+        };
+        if thread.status.is_active()
+            || self.git_jobs.contains_key(thread_id)
+            || self
+                .sessions
+                .get(thread_id)
+                .is_some_and(|s| s.active_turn.is_some())
+        {
+            return Err(Error::Validation("thread_active"));
+        }
+        // `-D` only ever touches the branch SAIO made for this thread, never one a damaged
+        // record happens to name.
+        let owned_branch = tree_spec(thread_id, "").branch;
+        if delete_branch
+            && thread.worktree_branch.is_some()
+            && thread.worktree_branch != owned_branch
+        {
+            return Err(Error::Validation("worktree_failed"));
+        }
+        if let Some(mut live) = self.sessions.remove(thread_id) {
+            live.deny_pending_and_shutdown("deleted");
+        }
+        if delete_branch {
+            if std::fs::symlink_metadata(tree_dir(&self.root, thread_id)).is_ok() {
+                self.remove_tree_folder(self.backend.vcs(), thread_id)?;
+            }
+            if let Some(branch) = &thread.worktree_branch {
+                self.backend
+                    .vcs()
+                    .delete_branch(branch, true)
+                    .map_err(Error::Validation)?;
+            }
+        } else {
+            self.retire_worktree(&thread)?;
+        }
+        self.store.delete_thread(thread_id)?;
+        self.paused_queues.remove(thread_id);
+        self.take_stop_requested(thread_id);
+        self.stop_consumed_by_finish.remove(thread_id);
+        self.emit_deleted(thread_id);
+        Ok(())
+    }
+
     pub(super) fn unarchive_thread(&mut self, thread_id: &str) -> Result<()> {
         if self.git_jobs.contains_key(thread_id)
             || self

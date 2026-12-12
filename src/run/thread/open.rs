@@ -201,7 +201,7 @@ impl Worker {
         let vcs = self.backend.vcs();
         vcs.remove_worktrees(thread_id, &|| true);
         if let Some(branch) = tree_spec(thread_id, "").branch {
-            let _ = vcs.delete_branch(&branch);
+            let _ = vcs.delete_branch(&branch, false);
         }
     }
 
@@ -229,14 +229,19 @@ impl Worker {
         };
         vcs.commit(&dir, &author, "saio: save thread changes")
             .map_err(Error::Validation)?;
-        // A client that has just stopped can still hold its folder for a moment. If it does
-        // not let go, the thread stays unarchived (the work is already on the branch, and a
-        // second try commits nothing new) rather than reporting a folder removed that is not.
+        self.remove_tree_folder(&*vcs, &thread.id)
+    }
+
+    /// Removes the thread's worktree folder, keeping the branch. A client that has just stopped
+    /// can still hold its folder for a moment. If it does not let go, the caller keeps the thread
+    /// (the work is already on the branch, and a second try commits nothing new) rather than
+    /// reporting a folder removed that is not.
+    pub(super) fn remove_tree_folder(&self, vcs: &dyn Vcs, thread_id: &str) -> Result<()> {
         for attempt in 0..TREE_REMOVE_TRIES {
             if attempt > 0 {
                 std::thread::sleep(TREE_REMOVE_PAUSE);
             }
-            if vcs.remove_worktrees(&thread.id, &|| true) {
+            if vcs.remove_worktrees(thread_id, &|| true) {
                 return Ok(());
             }
         }

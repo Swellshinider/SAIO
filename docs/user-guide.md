@@ -103,7 +103,8 @@ many files a message may attach and after how many idle minutes a conversation's
 closes, along with the shortcut for sending messages.
 
 You can search a conversation (`Ctrl+F`), copy its transcript with secrets redacted, archive
-it and restore it.
+it and restore it, or delete it for good (for a worktree conversation, you choose whether its
+branch goes too).
 
 ## Guided workflows
 

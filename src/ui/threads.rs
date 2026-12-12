@@ -61,6 +61,7 @@ pub(crate) use actions::{
 };
 #[cfg(test)]
 pub(crate) use conversation::matching_item_indices;
+pub(crate) use conversation::render_delete_dialog;
 use conversation::render_thread_view;
 pub(crate) use conversation::toggle_thread_search;
 pub(crate) use inputs::focus_active_composer;
@@ -127,6 +128,14 @@ const FILE_PICKER_VISIBLE_LIMIT: usize = 40;
 /// Show a gentle character count badge when the draft exceeds 80% of the operator message cap.
 const CHAR_HINT_THRESHOLD: usize = (MAX_OPERATOR_MESSAGE_CHARS * 4) / 5;
 
+/// A conversation waiting for the operator to confirm its deletion.
+struct DeleteTarget {
+    thread_id: String,
+    title: String,
+    /// The Worktree branch the operator may delete along with it.
+    branch: Option<String>,
+}
+
 pub struct State {
     pub(crate) changes: changes::State,
     /// `None` renders the centered New Thread launcher; `Some(id)` opens that thread's stream.
@@ -170,6 +179,10 @@ pub struct State {
     editing_queue: Option<(String, String)>,
     queue_edit_draft: String,
     confirm_archive: bool,
+    /// The conversation the delete dialog is asking about.
+    confirm_delete: Option<DeleteTarget>,
+    /// Whether deleting the open Worktree conversation also deletes its branch.
+    delete_branch: bool,
     /// Dismissible error key from the thread supervisor or runner.
     problem: Option<String>,
     /// Collapsible disclosure state for reasoning, tool calls, diffs, and inline run previews.
@@ -245,6 +258,8 @@ impl Default for State {
             editing_queue: None,
             queue_edit_draft: String::new(),
             confirm_archive: false,
+            confirm_delete: None,
+            delete_branch: false,
             problem: None,
             folds: HashMap::new(),
             tool_output_scrolls: HashMap::new(),
@@ -323,6 +338,8 @@ impl State {
         self.queue_edit_draft.clear();
         self.queue_edit_input = None;
         self.confirm_archive = false;
+        self.confirm_delete = None;
+        self.delete_branch = false;
         self.confirm_cancel_run = None;
         self.problem = None;
         self.pending_start = false;
@@ -368,6 +385,8 @@ impl State {
             self.editing_queue = None;
             self.queue_edit_draft.clear();
             self.confirm_archive = false;
+            self.confirm_delete = None;
+            self.delete_branch = false;
             self.confirm_cancel_run = None;
             self.problem = None;
             self.last_item_count = 0;
@@ -644,7 +663,11 @@ impl State {
     }
 
     pub fn dismiss_overlay(&mut self) -> bool {
-        if self.context_picker.start.is_some() {
+        // The delete dialog is a modal over everything else, so it closes first.
+        if self.confirm_delete.take().is_some() {
+            self.delete_branch = false;
+            true
+        } else if self.context_picker.start.is_some() {
             self.context_picker.dismiss();
             true
         } else if self.file_picker.open {

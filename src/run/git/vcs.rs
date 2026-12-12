@@ -675,7 +675,7 @@ impl Vcs for Git {
         self.remove_worktrees_except(run_id, &[], current)
     }
 
-    fn delete_branch(&self, branch: &str) -> Result<(), Failure> {
+    fn delete_branch(&self, branch: &str, force: bool) -> Result<(), Failure> {
         if !is_safe_branch(branch) {
             return Err("git_failed");
         }
@@ -683,8 +683,9 @@ impl Vcs for Git {
         if !self.has_branch(branch) {
             return Ok(());
         }
-        // `-d`, never `-D`: a branch with work on it that is not merged stays.
-        if self.git_ok(&self.root, &["branch", "-d", "--", branch]) {
+        // `-d` keeps a branch with unmerged work; only an explicit `force` uses `-D`.
+        let flag = if force { "-D" } else { "-d" };
+        if self.git_ok(&self.root, &["branch", flag, "--", branch]) {
             Ok(())
         } else {
             Err("git_failed")

@@ -348,6 +348,7 @@ impl Render for SaioApp {
         let update_popover = self.render_update_popover(cx);
         let palette_overlay = command_palette::render(self, window, cx);
         let close_overlay = self.render_close_overlay(cx);
+        let delete_overlay = ui::threads::render_delete_dialog(self, cx);
 
         v_flex()
             .id("saio-root")
@@ -454,6 +455,7 @@ impl Render for SaioApp {
             .child(div().flex_1().min_h_0().w_full().child(main_area))
             .when_some(update_popover, |root, overlay| root.child(overlay))
             .when_some(palette_overlay, |root, overlay| root.child(overlay))
+            .when_some(delete_overlay, |root, overlay| root.child(overlay))
             .when_some(close_overlay, |root, overlay| root.child(overlay))
     }
 }

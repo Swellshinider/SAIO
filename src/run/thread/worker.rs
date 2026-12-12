@@ -99,6 +99,12 @@ impl Worker {
             .send(ThreadNotice::Archived(thread_id.to_owned()));
     }
 
+    pub(super) fn emit_deleted(&self, thread_id: &str) {
+        let _ = self
+            .notices
+            .send(ThreadNotice::Deleted(thread_id.to_owned()));
+    }
+
     pub(super) fn emit_failed(
         &self,
         thread_id: Option<&str>,
@@ -321,6 +327,14 @@ impl Worker {
             }
             ThreadCommand::Unarchive { thread_id } => {
                 if let Err(err) = self.unarchive_thread(&thread_id) {
+                    self.emit_failed(Some(&thread_id), err, None);
+                }
+            }
+            ThreadCommand::Delete {
+                thread_id,
+                delete_branch,
+            } => {
+                if let Err(err) = self.delete_thread(&thread_id, delete_branch) {
                     self.emit_failed(Some(&thread_id), err, None);
                 }
             }

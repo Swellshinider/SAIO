@@ -617,8 +617,11 @@ impl Vcs for ScriptedGit {
         }
     }
 
-    fn delete_branch(&self, branch: &str) -> Result<(), Failure> {
-        self.note(format!("delete_branch:{branch}"));
+    fn delete_branch(&self, branch: &str, force: bool) -> Result<(), Failure> {
+        self.note(format!(
+            "delete_branch:{branch}{}",
+            if force { ":force" } else { "" }
+        ));
         Ok(())
     }
 

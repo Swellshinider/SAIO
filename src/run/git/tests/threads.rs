@@ -67,17 +67,23 @@ fn a_branch_is_deleted_only_when_nothing_is_lost() {
     fx.git.commit(&tree, &who, "work").unwrap();
     assert!(fx.git.remove_worktrees("th-1", &|| true));
     // Unmerged work: `-d` refuses, and the branch stays.
-    assert_eq!(fx.git.delete_branch("saio/th-1/th-1"), Err("git_failed"));
+    assert_eq!(
+        fx.git.delete_branch("saio/th-1/th-1", false),
+        Err("git_failed")
+    );
     assert!(fx.git.has_branch("saio/th-1/th-1"));
+    // Forced, the operator's explicit choice drops it with its unmerged work.
+    assert_eq!(fx.git.delete_branch("saio/th-1/th-1", true), Ok(()));
+    assert!(!fx.git.has_branch("saio/th-1/th-1"));
 
     // A tree that was never used goes with its branch, and doing it again is harmless.
     let unused = thread_spec(&fx, "th-2");
     fx.git.worktree(&unused).unwrap();
     assert!(fx.git.remove_worktrees("th-2", &|| true));
-    assert_eq!(fx.git.delete_branch("saio/th-2/th-2"), Ok(()));
+    assert_eq!(fx.git.delete_branch("saio/th-2/th-2", false), Ok(()));
     assert!(!fx.git.has_branch("saio/th-2/th-2"));
-    assert_eq!(fx.git.delete_branch("saio/th-2/th-2"), Ok(()));
-    assert_eq!(fx.git.delete_branch("-D"), Err("git_failed"));
+    assert_eq!(fx.git.delete_branch("saio/th-2/th-2", false), Ok(()));
+    assert_eq!(fx.git.delete_branch("-D", true), Err("git_failed"));
 }
 
 // ---- Thread changes and Git actions ------------------------------------------

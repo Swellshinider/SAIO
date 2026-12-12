@@ -131,7 +131,9 @@ Archiving runs `git add -A` and a commit (`SAIO <saio@saio.invalid>`, no hooks a
 the tree, so it saves any secret the agent wrote to a file Git does not ignore, takes
 `.gitattributes` filters such as LFS as not applied, turns a nested repository into a link
 without its contents, and then deletes files Git ignores along with the folder. The branch
-stays. A `Local` thread requires an explicit choice and works in the project checkout. Its
+stays. Deleting a conversation does the same unless the operator ticks the branch in the
+confirmation: then the folder goes without a commit and the branch is deleted with `git branch -D`,
+dropping unmerged work. A `Local` thread requires an explicit choice and works in the project checkout. Its
 Commit (`git add -A` and a commit) and Discard (`git reset --hard` and `git clean -fd`,
 excluding `/.saio/` and keeping ignored files) act on the checkout itself. It has no branch of
 its own, so Merge, Push and Open pull request need a `Worktree` thread

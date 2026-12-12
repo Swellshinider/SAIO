@@ -347,6 +347,33 @@ fn sidebar_recents_search_filter_palette_inbox_and_thread_search_work_end_to_end
             );
         });
     });
+
+    // 6. Delete asks in a dialog, and confirming removes the conversation.
+    draw(visual_cx);
+    assert!(visual_cx.debug_bounds("thread-delete-backdrop").is_none());
+    click(visual_cx, "thread-delete");
+    draw(visual_cx);
+    assert!(visual_cx.debug_bounds("thread-delete-backdrop").is_some());
+    // Escape closes the dialog even with the in-conversation search open underneath it.
+    visual_cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            ui::threads::toggle_thread_search(app, 0, window, cx);
+            assert!(app.projects[0].screens.threads.dismiss_overlay());
+        });
+    });
+    draw(visual_cx);
+    assert!(visual_cx.debug_bounds("thread-delete-backdrop").is_none());
+    click(visual_cx, "thread-delete");
+    draw(visual_cx);
+    click(visual_cx, "thread-delete-confirm");
+    pump_until(&app, visual_cx, "thread deleted", |app| {
+        let Mode::Project(ws) = &app.projects[0].mode else {
+            return false;
+        };
+        ws.store.thread(&th_a_archived.id).is_err()
+    });
+    draw(visual_cx);
+    assert!(visual_cx.debug_bounds("thread-delete-backdrop").is_none());
 }
 
 #[gpui_kit::test]

@@ -355,7 +355,8 @@ pub trait Vcs: Send + Sync {
     fn remove_worktrees(&self, run_id: &str, current: &dyn Fn() -> bool) -> bool;
     /// Deletes a branch nothing else holds (`git branch -d`), to undo a worktree that was
     /// made and never used. A branch that is gone is fine. Remove its worktree first.
-    fn delete_branch(&self, _branch: &str) -> std::result::Result<(), Failure> {
+    /// `force` (`git branch -D`) also drops a branch holding unmerged work.
+    fn delete_branch(&self, _branch: &str, _force: bool) -> std::result::Result<(), Failure> {
         Ok(())
     }
     fn remove_worktrees_except(
