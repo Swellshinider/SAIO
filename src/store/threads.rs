@@ -266,6 +266,22 @@ impl Store {
         Ok(thread)
     }
 
+    /// Permanently removes an idle conversation and its transcript.
+    pub fn delete_thread(&self, id: &str) -> Result<()> {
+        let thread = self.thread(id)?;
+        if thread.status.is_active() {
+            return Err(Error::Validation("thread_active"));
+        }
+        self.atomic(|store| {
+            store.conn.execute(
+                "DELETE FROM docs WHERE kind = ?1 AND CASE WHEN json_valid(data)
+                 THEN json_extract(data, '$.thread_id') = ?2 ELSE 0 END",
+                params![THREAD_ITEM, id],
+            )?;
+            store.remove(THREAD, id)
+        })
+    }
+
     /// Restores an archived conversation to `Idle` (or `BudgetExceeded` if its budget was
     /// exhausted). A Worktree thread keeps its branch and checkpoint so the next turn rebuilds
     /// its worktree via `resume_worktree`.

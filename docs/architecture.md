@@ -88,7 +88,7 @@ src/run/session.rs interactive session trait, fail-closed policy/permission gate
 src/run/session_wire.rs  one JSON line each way over a long-lived client process
 src/run/session_claude.rs  Claude Code stream-json session adapter
 src/run/session_codex.rs   Codex app-server session adapter
-src/run/thread.rs  per-project ThreadSupervisor: turn admission, live approvals, budget, idle timeout, shutdown, archive/unarchive
+src/run/thread.rs  per-project ThreadSupervisor: turn admission, live approvals, budget, idle timeout, shutdown, archive/unarchive/delete
 src/run/export.rs  bounded, sanitized, redacted Markdown transcript export for conversations
 src/run/file_context.rs  workspace file discovery, fail-closed @file validation, bounded redacted prompt blocks
 src/run/revision.rs which approval gates take a revision request and which steps it can send back
@@ -407,6 +407,10 @@ on disk for them.
 Restoring an archived thread (`ThreadCommand::Unarchive` → `Store::unarchive_thread`) clears
 `archived` and returns the status to `Idle` (or `BudgetExceeded`), and the next message rebuilds
 the worktree through `resume_worktree` using the preserved branch and checkpoint.
+Deleting a thread (`ThreadCommand::Delete` → `Store::delete_thread`) first retires the worktree
+as an archive does, or, when the operator also deletes the branch, removes the folder and runs
+`Vcs::delete_branch` with `force`; the thread and its `ThreadItem` documents are removed in one
+transaction only after Git succeeded.
 [Local search](#shell-and-navigation) covers threads and their messages. The supervisor runs
 Git on its own thread, so a slow checkout delays the project's other threads.
 

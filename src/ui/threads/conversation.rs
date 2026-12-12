@@ -220,6 +220,181 @@ pub(super) fn copy_thread_transcript(
     cx.notify();
 }
 
+/// The trash button that opens the delete confirmation.
+fn delete_button(
+    root: &Path,
+    thread: &Thread,
+    locale: Locale,
+    cx: &mut Context<SaioApp>,
+) -> AnyElement {
+    let root = root.to_path_buf();
+    let target = DeleteTarget {
+        thread_id: thread.id.clone(),
+        title: if thread.title.is_empty() {
+            locale.text("threads.untitled").to_owned()
+        } else {
+            thread.title.clone()
+        },
+        branch: thread.worktree_branch.clone(),
+    };
+    Button::new("thread-delete")
+        .debug_selector(|| "thread-delete".into())
+        .ghost()
+        .xsmall()
+        .icon(theme::icon::TRASH)
+        .tooltip(locale.text("threads.delete").to_owned())
+        .disabled(thread.status.is_active())
+        .on_click(cx.listener(move |app, _, _, cx| {
+            if let Some(i) = app.entry_index(&root) {
+                let state = &mut app.projects[i].screens.threads;
+                state.confirm_archive = false;
+                state.confirm_delete = Some(DeleteTarget {
+                    thread_id: target.thread_id.clone(),
+                    title: target.title.clone(),
+                    branch: target.branch.clone(),
+                });
+                state.delete_branch = false;
+                cx.notify();
+            }
+        }))
+        .into_any_element()
+}
+
+/// The modal that asks before a conversation is deleted for good.
+pub(crate) fn render_delete_dialog(app: &SaioApp, cx: &mut Context<SaioApp>) -> Option<AnyElement> {
+    let root = app.selected.clone()?;
+    let entry = app.entry(&root)?;
+    let state = &entry.screens.threads;
+    let target = state.confirm_delete.as_ref()?;
+    let locale = app.locale;
+    let s = theme::surfaces(cx);
+    let overlay_bg = cx.theme().overlay;
+    let (r_branch, r_no, r_yes, r_back) = (root.clone(), root.clone(), root.clone(), root);
+    let tid = target.thread_id.clone();
+    let branch = target.branch.clone();
+    let delete_branch = state.delete_branch;
+
+    let close = |app: &mut SaioApp, root: &Path| {
+        if let Some(i) = app.entry_index(root) {
+            let state = &mut app.projects[i].screens.threads;
+            state.confirm_delete = None;
+            state.delete_branch = false;
+        }
+    };
+
+    let card = theme::card(cx)
+        .w(px(460.0))
+        .gap(px(14.0))
+        .shadow_xl()
+        .child(
+            div()
+                .text_size(px(17.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(s.text)
+                .child(locale.text("threads.delete").to_owned()),
+        )
+        .child(
+            v_flex()
+                .gap(px(4.0))
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(s.secondary)
+                        .child(locale.text("threads.delete.prompt").to_owned()),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(s.text)
+                        .truncate()
+                        .child(target.title.clone()),
+                ),
+        )
+        .when_some(branch.clone(), |col, branch| {
+            col.child(widgets::checkbox(
+                "thread-delete-branch",
+                locale
+                    .text("threads.delete.branch")
+                    .replace("{branch}", &branch),
+                delete_branch,
+                cx.listener(move |app, checked: &bool, _, cx| {
+                    if let Some(i) = app.entry_index(&r_branch) {
+                        app.projects[i].screens.threads.delete_branch = *checked;
+                        cx.notify();
+                    }
+                }),
+            ))
+        })
+        .child(
+            h_flex()
+                .w_full()
+                .pt(px(8.0))
+                .border_t_1()
+                .border_color(s.border)
+                .justify_end()
+                .gap(px(8.0))
+                .child(
+                    Button::new("thread-delete-cancel")
+                        .secondary()
+                        .label(locale.text("common.cancel").to_owned())
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            close(app, &r_no);
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    Button::new("thread-delete-confirm")
+                        .debug_selector(|| "thread-delete-confirm".into())
+                        .danger()
+                        .label(locale.text("threads.delete.confirm").to_owned())
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            let Some(i) = app.entry_index(&r_yes) else {
+                                return;
+                            };
+                            let delete_branch =
+                                branch.is_some() && app.projects[i].screens.threads.delete_branch;
+                            close(app, &r_yes);
+                            if let Some(sup) = &app.projects[i].threads {
+                                sup.send(ThreadCommand::Delete {
+                                    thread_id: tid.clone(),
+                                    delete_branch,
+                                });
+                                app.schedule_poll_if_needed(cx);
+                            } else {
+                                app.toasts
+                                    .push(app.locale.text("threads.unavailable"), Tone::Danger);
+                            }
+                            cx.notify();
+                        })),
+                ),
+        );
+
+    Some(
+        div()
+            .id("thread-delete-backdrop")
+            .debug_selector(|| "thread-delete-backdrop".into())
+            .occlude()
+            .absolute()
+            .inset_0()
+            .bg(overlay_bg)
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |app, _, _, cx| {
+                    close(app, &r_back);
+                    cx.notify();
+                }),
+            )
+            .child(card.on_mouse_down(MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            }))
+            .into_any_element(),
+    )
+}
+
 fn render_thread_top_bar(
     app: &mut SaioApp,
     index: usize,
@@ -321,7 +496,7 @@ fn render_thread_top_bar(
         .to_owned();
 
     let archive_area: AnyElement = if thread.archived {
-        div().into_any_element()
+        delete_button(&root, thread, locale, cx)
     } else if confirm_archive {
         let r_no = root.clone();
         let r_yes = root.clone();
@@ -374,18 +549,24 @@ fn render_thread_top_bar(
             .into_any_element()
     } else {
         let r_ask = root.clone();
-        Button::new("thread-archive")
-            .ghost()
-            .xsmall()
-            .icon(theme::icon::TRASH)
-            .tooltip(locale.text("threads.archive").to_owned())
-            .disabled(thread.status.is_active())
-            .on_click(cx.listener(move |app, _, _, cx| {
-                if let Some(i) = app.entry_index(&r_ask) {
-                    app.projects[i].screens.threads.confirm_archive = true;
-                    cx.notify();
-                }
-            }))
+        h_flex()
+            .items_center()
+            .gap(px(4.0))
+            .child(
+                Button::new("thread-archive")
+                    .ghost()
+                    .xsmall()
+                    .label(locale.text("threads.archive.confirm").to_owned())
+                    .tooltip(locale.text("threads.archive").to_owned())
+                    .disabled(thread.status.is_active())
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        if let Some(i) = app.entry_index(&r_ask) {
+                            app.projects[i].screens.threads.confirm_archive = true;
+                            cx.notify();
+                        }
+                    })),
+            )
+            .child(delete_button(&root, thread, locale, cx))
             .into_any_element()
     };
 

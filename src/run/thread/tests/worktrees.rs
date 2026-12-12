@@ -485,3 +485,75 @@ fn archive_counts_as_work_that_the_window_asks_about_before_closing() {
     assert!(admits(&archive));
     assert!(!admits(&rename));
 }
+
+#[test]
+fn deleting_keeps_the_branch_by_default_and_drops_it_when_asked() {
+    for (name, delete_branch) in [
+        ("th-tree-delete-keep", false),
+        ("th-tree-delete-drop", true),
+    ] {
+        let (dir, ws, profile_id) = setup_project(name, true);
+        let fake = scripted_in(&dir);
+        let thread = worktree_thread(&ws, profile_id);
+        let sup = ThreadSupervisor::spawn(
+            &project::db_path(&dir.0),
+            &dir.app_db(),
+            &dir.0,
+            fake.clone(),
+        )
+        .unwrap();
+        send_and_settle(&sup, &ws, &thread.id, "Hello", 1);
+        let tree = tree_dir(&dir.0, &thread.id);
+        assert!(tree.exists());
+
+        sup.send(ThreadCommand::Delete {
+            thread_id: thread.id.clone(),
+            delete_branch,
+        });
+        wait("deleted", || ws.store.thread(&thread.id).is_err());
+        let id = &thread.id;
+        let calls = fake.git.calls();
+        assert!(!tree.exists());
+        assert_eq!(*fake.git.removed.lock().unwrap(), vec![id.clone()]);
+        assert!(ws.store.thread_items_lenient(id).unwrap().0.is_empty());
+        assert_eq!(
+            calls.contains(&format!("commit:{id}")),
+            !delete_branch,
+            "work is saved on the branch only when the branch is kept"
+        );
+        assert_eq!(
+            calls.contains(&format!("delete_branch:saio/{id}/{id}:force")),
+            delete_branch
+        );
+        assert!(
+            sup.notices()
+                .into_iter()
+                .any(|n| matches!(n, ThreadNotice::Deleted(ref d) if d == id))
+        );
+    }
+}
+
+#[test]
+fn deleting_is_refused_and_the_thread_kept_when_its_work_cannot_be_saved() {
+    let (dir, ws, profile_id) = setup_project("th-tree-delete-fail", true);
+    let fake = scripted_in(&dir);
+    let thread = worktree_thread(&ws, profile_id);
+    let sup = ThreadSupervisor::spawn(
+        &project::db_path(&dir.0),
+        &dir.app_db(),
+        &dir.0,
+        fake.clone(),
+    )
+    .unwrap();
+    send_and_settle(&sup, &ws, &thread.id, "Hello", 1);
+    *fake.git.commit_error.lock().unwrap() = Some("commit_failed");
+
+    sup.send(ThreadCommand::Delete {
+        thread_id: thread.id.clone(),
+        delete_branch: false,
+    });
+    failure_code(&sup, "commit_failed");
+    assert!(ws.store.thread(&thread.id).is_ok());
+    assert!(tree_dir(&dir.0, &thread.id).exists());
+    assert!(fake.git.removed.lock().unwrap().is_empty());
+}

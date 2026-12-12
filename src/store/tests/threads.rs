@@ -629,3 +629,56 @@ fn search_handles_expanding_unicode_snippets_non_ascii_prefilter_and_archived_li
     assert_eq!(archived_only.threads.len(), 1);
     assert_eq!(archived_only.threads[0].id, old_archived.id);
 }
+
+#[test]
+fn delete_removes_the_thread_and_its_transcript_only() {
+    let store = memory();
+    let agent = store.create_agent(agent_input("Worker", "worker")).unwrap();
+    let new_thread = || {
+        store
+            .create_thread(ThreadCreate {
+                profile_id: agent.id.clone(),
+                title: None,
+                model_override: None,
+                location: ExecutionLocation::Local,
+                task_id: None,
+                skill_overrides: Default::default(),
+                instruction_overrides: Default::default(),
+            })
+            .unwrap()
+    };
+    let (gone, kept) = (new_thread(), new_thread());
+    for (id, thread) in [("ti-gone", &gone), ("ti-kept", &kept)] {
+        store
+            .save_thread_item(&ThreadItem {
+                id: id.into(),
+                thread_id: thread.id.clone(),
+                turn: 1,
+                seq: 1,
+                created_at: store.now().unwrap(),
+                kind: ThreadItemKind::AgentMessage {
+                    text: "hi".into(),
+                    streaming: false,
+                },
+            })
+            .unwrap();
+    }
+
+    store.delete_thread(&gone.id).unwrap();
+    assert_eq!(store.thread(&gone.id).unwrap_err(), Error::NotFound);
+    assert!(store.thread_items_lenient(&gone.id).unwrap().0.is_empty());
+    assert_eq!(store.thread_items_lenient(&kept.id).unwrap().0.len(), 1);
+    assert_eq!(store.delete_thread(&gone.id).unwrap_err(), Error::NotFound);
+
+    // An archived thread can be deleted too; an active one cannot.
+    store.archive_thread(&kept.id).unwrap();
+    store.delete_thread(&kept.id).unwrap();
+    let mut running = new_thread();
+    running.status = ThreadStatus::Running;
+    store.save_thread(&running).unwrap();
+    assert_eq!(
+        store.delete_thread(&running.id).unwrap_err(),
+        Error::Validation("thread_active")
+    );
+    assert!(store.thread(&running.id).is_ok());
+}

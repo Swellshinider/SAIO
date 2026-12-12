@@ -170,6 +170,17 @@ An agent that changes its worktree's branch or `.git` file makes every later mes
 archive fail with `worktree_failed`; the operator saves what they need from the folder, deletes
 it and tries again, and the branch is kept.
 
+## Delete
+
+**Delete conversation** (the trash button in the thread header, available on idle and archived
+conversations, `ThreadCommand::Delete`) removes the conversation and its whole transcript for
+good after a confirmation dialog. For a `Worktree` conversation the confirmation also offers to
+delete its branch: left unchecked, the worktree is committed to the branch like an archive and
+the branch stays; checked, the folder is removed without saving and the branch is deleted with
+`git branch -D`, losing any unmerged work. If Git cannot save or remove the worktree
+(`commit_failed`, `worktree_busy`) or delete the branch, the conversation is kept. An active
+conversation refuses with `thread_active`.
+
 ## Guided conversations
 
 A conversation (thread) can follow a workflow instead of a run on the engine. Use a run for

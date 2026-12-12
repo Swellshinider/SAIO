@@ -491,6 +491,11 @@ impl ProjectEntry {
                 self.screens.threads.on_thread_archived(&id);
                 self.screens.tasks.refresh();
             }
+            ThreadNotice::Deleted(id) => {
+                self.screens.threads.on_thread_archived(&id);
+                self.screens.tasks.refresh();
+                toasts.push(locale.text("threads.deleted"), Tone::Success);
+            }
             ThreadNotice::Changes { thread_id, changes } => {
                 self.screens.threads.changes.on_changes(&thread_id, changes);
             }

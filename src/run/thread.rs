@@ -207,6 +207,12 @@ pub enum ThreadCommand {
     Unarchive {
         thread_id: String,
     },
+    /// Permanently removes an idle conversation. `delete_branch` also drops its Worktree branch,
+    /// with any unmerged work on it.
+    Delete {
+        thread_id: String,
+        delete_branch: bool,
+    },
     RefreshChanges {
         thread_id: String,
     },
@@ -247,6 +253,8 @@ pub enum ThreadNotice {
     Changed(String),
     /// Thread was archived by the supervisor.
     Archived(String),
+    /// Thread and its transcript were deleted by the supervisor.
+    Deleted(String),
     #[allow(
         dead_code,
         reason = "B-supervisor emits changes after this foundation."
@@ -318,6 +326,7 @@ fn admits(command: &ThreadCommand) -> bool {
             }
             | ThreadCommand::SendNextQueued { .. }
             | ThreadCommand::Archive { .. }
+            | ThreadCommand::Delete { .. }
             | ThreadCommand::Commit { .. }
             | ThreadCommand::Merge { .. }
             | ThreadCommand::Discard { .. }
