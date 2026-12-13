@@ -596,12 +596,17 @@ fn render_thread_top_bar(
                 .items_center()
                 .gap(px(8.0))
                 .flex_shrink_0()
-                .child(theme::chip(
-                    format!("{} · {}", thread.profile_name, thread.effective_model()),
-                    cx,
-                ))
-                .child(theme::chip(loc_label, cx))
-                .child(status_chip)
+                // The composer shows these; an archived conversation has no composer.
+                .when(thread.archived, |row| {
+                    row.child(theme::chip(
+                        format!("{} · {}", thread.profile_name, thread.effective_model()),
+                        cx,
+                    ))
+                    .child(theme::chip(loc_label, cx))
+                })
+                .when(thread.status != ThreadStatus::Idle, |row| {
+                    row.child(status_chip)
+                })
                 .child(
                     Button::new("thread-search-toggle")
                         .debug_selector(|| "thread-search-toggle".into())
