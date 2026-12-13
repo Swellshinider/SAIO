@@ -88,6 +88,7 @@ src/run/session.rs interactive session trait, fail-closed policy/permission gate
 src/run/session_wire.rs  one JSON line each way over a long-lived client process
 src/run/session_claude.rs  Claude Code stream-json session adapter
 src/run/session_codex.rs   Codex app-server session adapter
+src/run/session_antigravity.rs  Antigravity ACP session adapter
 src/run/thread.rs  per-project ThreadSupervisor: turn admission, live approvals, budget, idle timeout, shutdown, archive/unarchive/delete
 src/run/export.rs  bounded, sanitized, redacted Markdown transcript export for conversations
 src/run/file_context.rs  workspace file discovery, fail-closed @file validation, bounded redacted prompt blocks
@@ -95,8 +96,9 @@ src/run/revision.rs which approval gates take a revision request and which steps
 src/run/guide.rs   guided conversations: which workflows qualify, the stage prompts, what follows a stage
 src/run/run_context.rs  the bounded, redacted run results block for a chat turn
 src/run/git.rs    the real Git and gh layer: worktrees, commits, merges, push, pull request
-src/run/backend.rs the real backend: Claude Code and Codex clients, test commands, Git
+src/run/backend.rs the real backend: Claude Code, Codex and Antigravity clients, test commands, Git
 src/run/agent.rs   what each client can enforce, its command line, prompt and event stream
+src/run/agent/antigravity.rs  Antigravity's configuration folder, hook and repository check
 src/run/report.rs  the versioned report formats and their schemas
 src/run/dynamic.rs the dynamic nodes: what a fan-out and a decision read, and how many instances a node runs
 src/run/logs.rs    reads the end of a run's redacted logs back, bounded and without following links
@@ -262,7 +264,7 @@ runner `Command`s. It reads only the newest runs and finds the active one with a
 a record it cannot decode is skipped and counted.
 
 `RealBackend` (`src/run/backend.rs`) is the `Backend` the app uses. An agent job runs the
-Claude Code or Codex client in the agent's worktree, and `src/run/agent.rs` decides what the
+Claude Code, Codex or Antigravity client in the agent's worktree, and `src/run/agent.rs` decides what the
 client can enforce and builds its command line. Test commands run without a shell.
 [Agent clients and test commands](security/agent-processes.md#agent-clients-and-test-commands)
 states how a client is found, started, checked and logged, and
@@ -278,7 +280,7 @@ by the test run, never a provider.
 
 ## Providers
 
-The catalog lists Claude Code and Codex as native clients and Anthropic and OpenAI as API
+The catalog lists Claude Code, Codex and Antigravity as native clients and Anthropic and OpenAI as API
 providers. The operator enables the ones they use once, in App Settings, for every project, and the
 choice is stored in the app database. A run or a thread reads it from there. Testing a native
 client runs `<client> --version` under the [local access](security.md#local-access) rules, and
@@ -372,8 +374,8 @@ the queue without losing messages, and archiving clears it. The
 dispatches by itself. When a project opens under its exclusive lock, `Store::interrupt_threads`
 marks active turns `interrupted`, closes open streaming items and withdraws pending approvals.
 
-`RealBackend::open_session` starts the Claude Code or Codex adapter only for the
-[verified client builds](security/verified-clients.md#verified-clients). Both adapters speak one
+`RealBackend::open_session` starts the Claude Code, Codex or Antigravity adapter.
+The adapters speak one
 JSON value per line over `session_wire.rs`, and they turn the client's permission requests into
 `ApprovalRequested` events for the supervisor's gate.
 [Client adapters](security/sessions.md#client-adapters) states the controls each one starts

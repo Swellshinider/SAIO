@@ -16,7 +16,6 @@ fn session_open(fx: &Fx, profile: AgentProfile) -> SessionOpen {
         location: ExecutionLocation::Worktree,
         workdir: fx.work.clone(),
         idle_timeout: Duration::from_secs(600),
-        allow_unverified: false,
         memory: false,
     }
 }
@@ -37,42 +36,6 @@ fn next_event(events: &std::sync::mpsc::Receiver<SessionEvent>) -> SessionEvent 
     events
         .recv_timeout(Duration::from_secs(20))
         .expect("an event from the session")
-}
-
-#[test]
-fn a_client_build_not_verified_for_sessions_is_refused() {
-    let fx = Fx::new("claude", "say 2.0.1 (Claude Code)");
-    let (tx, _rx) = std::sync::mpsc::channel();
-    let refused = fx
-        .backend
-        .open_session(session_open(&fx, profile("coder", |_| {})), tx);
-    assert_eq!(refused.err(), Some("session_unverified"));
-    assert_eq!(
-        session_verified("claude-code", Some("2.1.332 (Claude Code)")),
-        cfg!(windows)
-    );
-    assert_eq!(
-        session_verified("codex", Some("codex-cli 0.172.0")),
-        cfg!(windows)
-    );
-    assert!(!session_verified("codex", Some("codex-cli 0.173.0")));
-    assert!(!session_verified("claude-code", None));
-}
-
-#[test]
-fn an_unverified_build_starts_when_the_operator_allows_it() {
-    let fx = Fx::new("claude", "say 2.0.1 (Claude Code)\n---\nargv\nexit 0");
-    let (tx, _rx) = std::sync::mpsc::channel();
-    let mut open = session_open(&fx, profile("coder", |_| {}));
-    open.allow_unverified = true;
-    let result = fx.backend.open_session(open, tx);
-    // It is started, and fails only because this fake never answers the handshake.
-    assert_eq!(result.err(), Some("session_closed"));
-    assert!(
-        fx.saw("argv-1.txt")
-            .lines()
-            .any(|a| a == "--setting-sources=")
-    );
 }
 
 #[test]
@@ -103,7 +66,6 @@ hang"#,
             assert!(!controls.shell, "workflow controls keep Bash off");
             let mut config = session_open(&fx, profile);
             config.permission_mode = mode;
-            config.allow_unverified = true;
             let (tx, _rx) = std::sync::mpsc::channel();
             let mut session = fx.backend.open_session(config, tx).unwrap();
             let argv: Vec<String> = fx.saw("argv-1.txt").lines().map(str::to_owned).collect();
@@ -139,7 +101,6 @@ hang"#,
     }
 }
 
-// Sessions are verified on Windows only, and refused elsewhere.
 #[cfg(windows)]
 #[test]
 fn a_claude_code_session_runs_two_turns_on_one_process_and_asks_before_a_write() {
@@ -237,7 +198,6 @@ hang"#,
     session.shutdown();
 }
 
-// Sessions are verified on Windows only, and refused elsewhere.
 #[cfg(windows)]
 #[test]
 fn a_codex_session_starts_a_thread_and_runs_a_turn() {
@@ -299,7 +259,6 @@ hang"#,
     session.shutdown();
 }
 
-// Sessions are verified on Windows only, and refused elsewhere.
 #[cfg(windows)]
 #[test]
 fn a_client_that_dies_mid_turn_closes_the_session() {

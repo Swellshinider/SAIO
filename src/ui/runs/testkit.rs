@@ -74,7 +74,7 @@ pub const APPROVAL_ACTIONS: [ApprovalAction; 6] = [
 
 /// Every code a run's steps and causes can carry: the failure codes of the backend, the
 /// engine and Git. `every_failure_code_in_the_run_module_is_in_the_list` keeps it whole.
-pub const CODES: [&str; 42] = [
+pub const CODES: [&str; 43] = [
     "timeout",
     "cancelled",
     "limit_exceeded",
@@ -84,6 +84,7 @@ pub const CODES: [&str; 42] = [
     "client_unsafe",
     "client_mismatch",
     "invalid_report",
+    "agy_repo_config",
     "permission_not_enforceable",
     "log_failed",
     "worktree_failed",

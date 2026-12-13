@@ -19,7 +19,7 @@ struct Entry {
     command: Option<&'static str>,
 }
 
-const CATALOG: [Entry; 4] = [
+const CATALOG: [Entry; 5] = [
     Entry {
         id: "claude-code",
         name: "Claude Code",
@@ -31,6 +31,12 @@ const CATALOG: [Entry; 4] = [
         name: "Codex",
         kind: ProviderKind::NativeClient,
         command: Some("codex"),
+    },
+    Entry {
+        id: "antigravity",
+        name: "Antigravity",
+        kind: ProviderKind::NativeClient,
+        command: Some("agy"),
     },
     Entry {
         id: "anthropic",
@@ -47,7 +53,7 @@ const CATALOG: [Entry; 4] = [
 ];
 
 /// Models SAIO suggests per provider. Agents may name any model the provider accepts.
-const MODELS: [Model; 8] = [
+const MODELS: [Model; 11] = [
     Model {
         provider_id: "claude-code",
         name: "opus",
@@ -79,6 +85,18 @@ const MODELS: [Model; 8] = [
     Model {
         provider_id: "codex",
         name: "default",
+    },
+    Model {
+        provider_id: "antigravity",
+        name: "default",
+    },
+    Model {
+        provider_id: "antigravity",
+        name: "gemini-4-neon-medium",
+    },
+    Model {
+        provider_id: "antigravity",
+        name: "gemini-4-carbon-medium",
     },
 ];
 
@@ -258,7 +276,7 @@ mod tests {
     #[test]
     fn catalog_matches_commands_and_models() {
         let providers = catalog();
-        assert_eq!(providers.len(), 4);
+        assert_eq!(providers.len(), 5);
         for provider in &providers {
             assert_eq!(
                 command(&provider.id).is_some(),
@@ -283,8 +301,8 @@ mod tests {
         assert_eq!(code(&list, "nope"), Some("provider_not_runnable"));
         assert_eq!(code(&list, "anthropic"), Some("provider_not_runnable"));
         // An API provider is refused before it is checked for being enabled.
-        list[2].enabled = true;
-        list[2].status = ProviderStatus::Available;
+        list[3].enabled = true;
+        list[3].status = ProviderStatus::Available;
         assert_eq!(code(&list, "anthropic"), Some("provider_not_runnable"));
         assert_eq!(code(&list, "codex"), Some("provider_disabled"));
         list[1].enabled = true;

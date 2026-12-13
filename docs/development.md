@@ -21,9 +21,9 @@ SAIO is a single Rust crate. Cargo is the command interface.
 - The client adapters are tested against a fake client: a few lines of Rust that the test
   run compiles with the `rustc` beside `cargo` (once, into
   `saio-fake-client-<hash>` beside the test binary in `target`, where later runs find it) and puts on a
-  temporary PATH under the name `claude`, `codex` or a test command. It reads standard input
+  temporary PATH under the name `claude`, `codex`, `agy` or a test command. It reads standard input
   and prints what a scenario says, so the real process path runs on Linux and Windows. The
-  installed `claude` and `codex` are never started, and no test makes a provider call.
+  installed `claude`, `codex` and `agy` are never started, and no test makes a provider call.
 
 ## Run from source
 
@@ -49,7 +49,7 @@ your own provider settings.
 The tests never start a real client, so a real run is a manual check. It calls the client
 you signed in with, so it uses your subscription. Use a scratch repository:
 
-1. Have `git` on the PATH, and the `claude` or `codex` client you want, signed in. Make a
+1. Have `git` on the PATH, and the `claude`, `codex` or `agy` client you want, signed in. Make a
    scratch folder, run `git init` and make one commit (a run needs a Git repository with a
    commit, and the project folder must be its top level). Set `SAIO_CONFIG_DIR` to a scratch
    folder so SAIO leaves your recent projects list alone, then `cargo run -- <scratch repo>`
@@ -88,7 +88,8 @@ whose client cannot enforce what the profile and the policy ask for, instead of 
 control. So a Claude Code agent without a shell (read and write) runs with the defaults. An
 agent with a shell needs every permission, no denied path and an open network in the
 policy (or a guarded shell, whose rules are best effort), and Codex cannot enforce denied paths or commands, so it is refused until you empty
-both lists under Limits and tools. To let a read-only Claude Code agent run a command such as `cargo test`, add it as a tool under
+both lists under Limits and tools (Antigravity needs only
+the denied paths empty). To let a read-only Claude Code agent run a command such as `cargo test`, add it as a tool under
 Limits and tools and tick it in the agent's permissions. The table under
 [Permissions](agents/agent-execution.md#permissions) lists what each client can enforce. The run ends
 on the local branch `saio/<task>-<run>`, and a push or a pull request waits for your

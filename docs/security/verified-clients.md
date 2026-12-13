@@ -1,19 +1,15 @@
 # Verified clients
 
-Interactive sessions and session recovery open only on client builds whose protocol and
-controls were checked by hand.
+Interactive sessions open on any installed client build. Session recovery opens only on builds
+whose protocol and controls were checked by hand.
 [Verify a client build for conversations](#verify-a-client-build-for-conversations)
 and [Verify session recovery by hand](#verify-session-recovery-by-hand) describe
-the procedures. Record the sanitized evidence for a build here before enabling it.
+the procedures. Record the sanitized evidence for a checked build here.
 
 ## Interactive session builds
 
-`SESSION_VERIFIED` in `src/run/backend.rs` enables Claude Code `2.1.*` and Codex `0.172.*`,
-matched by major and minor version, on Windows only. Any other build or platform is refused
-with `session_unverified` before a worktree is made, unless the user turns on "Allow client
-builds not verified for conversations" in App Settings → Conversations (off by default). On
-Linux and macOS the clients run commands through another shell, and their list of commands
-safe to run unasked may differ.
+Claude Code `2.1.*` and Codex `0.172.*` are checked on Windows. On Linux and macOS the clients run
+commands through another shell, and their list of commands safe to run unasked may differ.
 
 The evidence: on Windows x64, Claude Code 2.1.332 (`claude-haiku-4-5`) and codex-cli 0.172.0
 (`gpt-5.6-luna`), each with the operator's own sign-in, ran three short turns on one process in
@@ -69,11 +65,29 @@ Both clients exit when stdin closes. The adapters still stop the whole process t
 shutdown. Codex on Windows is an npm `.cmd` shim, so only plain arguments are passed, and every
 message goes over stdin.
 
+### Antigravity
+
+Probes on `agy` 1.5.30 (Windows x64) cover the event
+shapes of a run, the deny rules and hooks, the isolated configuration folder, repository hooks
+running from the workspace, ACP permission requests and cancel. They are not the
+[conversation verification](#verify-a-client-build-for-conversations).
+
+The shapes SAIO depends on:
+
+- A run (`src/run/agent/plan.rs`, `output.rs`) reads `init` (conversation id, permission mode,
+  tools), `step_update` (step index, type, state, usage) and `result` (status, denied actions,
+  response or structured output).
+- A conversation (`src/run/session_antigravity.rs`) speaks ACP (JSON-RPC 2.0, protocol version
+  1) to `agy acp`: `initialize`, `session/new` with the mode `default`, `session/set_model`
+  unless the model is `default`, `session/prompt`, `session/update`,
+  `session/request_permission` (`allow_once`, `reject_once`) and `session/cancel`. The stop
+  reason of the prompt's response ends the turn.
+
 ## Session recovery builds
 
 No client build is enabled for recovery: `VERIFIED` in `src/run/recovery_profile.rs` is empty.
 Runs therefore keep Claude Code's `--no-session-persistence` and Codex's `--ephemeral`, and use
-fresh-start recovery. A combination of provider, version, OS and architecture is enabled only
+fresh-start recovery. Antigravity has no native session recovery. A combination of provider, version, OS and architecture is enabled only
 after a check verifies same-session context, transcript ownership, permission enforcement and
 usage accounting, including the Claude Code resume budget.
 
@@ -95,9 +109,7 @@ What is known about the clients:
 
 ## Verify a client build for conversations
 
-Without the App Settings switch for unverified builds, threads open only on the client builds
-in `SESSION_VERIFIED` (`src/run/backend.rs`), listed with their evidence under [Verified clients](#interactive-session-builds). To add a
-build, repeat these checks by hand, in a scratch Git repository. The checks call the installed client with your sign-in and
+To check a build, run these by hand, in a scratch Git repository. The checks call the installed client with your sign-in and
 cost a little, so get approval for the specific calls first.
 
 - Use the cheapest model and at most three short turns.
@@ -109,13 +121,13 @@ cost a little, so get approval for the specific calls first.
   and network markers to show that the mode held. Check that subprocesses, hooks, MCP
   configuration and the client's own permission escalation cannot get around the controls.
 - Record the sanitized request and response shapes, exit outcomes, version and observed usage
-  under [Verified clients](#interactive-session-builds) before you add the prefix.
+  under [Verified clients](#interactive-session-builds).
 
 ## Verify session recovery by hand
 
 The [two-turn PowerShell probe](../../scripts/probe-agent-question.ps1) calls the selected
 installed client using its native sign-in. It can incur charges. Get approval for the
-specific calls before running it. Use PowerShell 7, an existing empty scratch directory
+specific calls before running it. It covers Claude Code and Codex. Use PowerShell 7, an existing empty scratch directory
 and a dedicated profile signed in through the client. Keep the profile outside the scratch
 directory. The client manages its own credentials.
 

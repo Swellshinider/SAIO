@@ -11,7 +11,7 @@ projects together.
 
 A native Rust desktop app that stores each project's data in `.saio/`. The developer manages
 tasks, agent profiles, workflows, budget and tool policy per project, enables providers and
-agent skills once for the whole app, and runs work with Claude Code or Codex. The
+agent skills once for the whole app, and runs work with Claude Code, Codex or Antigravity. The
 [desktop app specification](desktop-app.md) covers launch and the screens.
 
 ## Conversations
@@ -60,7 +60,7 @@ See the [architecture](../architecture.md) and the [security model](../security.
 | [Conversations](conversations.md) | Composer, thread view, worktrees, changes and Git actions, archive, guided conversations and run results in chat. |
 | [Workflow runner](runner.md) | Starting and following runs, node kinds, scheduling, approvals, questions, budget, reports, Git, recovery and storage. |
 | [Dynamic nodes](dynamic-nodes.md) | Fan-out, decisions, spawn policies and untrusted agent text. |
-| [Agent execution](agent-execution.md) | Prompt, Claude Code and Codex, limits, permissions, custom tools, environment, logs, test and denied commands. |
+| [Agent execution](agent-execution.md) | Prompt, Claude Code, Codex and Antigravity, limits, permissions, custom tools, environment, logs, test and denied commands. |
 
 ## Open questions
 

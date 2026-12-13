@@ -31,8 +31,8 @@ impl Worker {
         file_context::precheck_attachments(raw_attachments, &profile, &policy, max)
             .map_err(Error::Validation)?;
 
-        // Open the interactive session BEFORE creating any DB record so failures such as
-        // `session_unsupported` never leave an empty orphan thread in the store or sidebar.
+        // Cheap refusals are behind: from here the conversation is saved and shown, then the
+        // client is started, which can take many seconds.
         // The worktree comes first, as the session works in it, and goes again on any failure.
         let thread_id = self.store.new_id("th")?;
         let location = input.location;
@@ -70,24 +70,6 @@ impl Worker {
         let resolved_instructions =
             self.resolve_thread_instructions(&profile, &thread.instruction_overrides);
         let instructions_fp = crate::skills::fingerprint(&resolved_instructions);
-        let mut live = match self.open_live_session(
-            &thread_id,
-            &profile,
-            &policy,
-            model_override,
-            permission_mode,
-            location,
-            workdir,
-            skills_fp,
-            instructions_fp,
-        ) {
-            Ok(live) => live,
-            Err(err) => {
-                undo(self);
-                return Err(err);
-            }
-        };
-
         if thread.title.is_empty() {
             thread.title = derive_title_from_message(
                 &guide
@@ -138,9 +120,34 @@ impl Worker {
             }
             Ok(())
         }) {
-            live.deny_pending_and_shutdown("storage_error");
             undo(self);
             return Err(err);
+        }
+        self.emit_created(&thread_id);
+
+        let mut live = match self.open_live_session(
+            &thread_id,
+            &profile,
+            &policy,
+            model_override,
+            permission_mode,
+            location,
+            workdir,
+            skills_fp,
+            instructions_fp,
+        ) {
+            Ok(live) => live,
+            // The conversation is already on screen: the failure shows in it, and the next
+            // message tries again.
+            Err(err) => {
+                self.fail_active_turn(&thread_id, None, err.code(), None, None);
+                self.emit_failed(Some(&thread_id), err, None);
+                return Ok(());
+            }
+        };
+        if self.stopped_while_opening(&thread_id) {
+            live.deny_pending_and_shutdown("interrupted");
+            return Ok(());
         }
 
         live.start_turn_state(1, permission_mode);
@@ -167,13 +174,20 @@ impl Worker {
         if let Err(code) = send_res {
             let dead = self.sessions.remove(&thread_id);
             self.fail_active_turn(&thread_id, dead, code, None, None);
-            self.emit_created(&thread_id);
             self.emit_failed(Some(&thread_id), Error::Validation(code), None);
-            return Ok(());
         }
-
-        self.emit_created(&thread_id);
         Ok(())
+    }
+
+    /// Whether Stop was pressed while the client was opening: the turn then ends unsent, and
+    /// the queued Stop command finds nothing left to do.
+    fn stopped_while_opening(&mut self, thread_id: &str) -> bool {
+        let stopped = self.take_stop_requested(thread_id);
+        if stopped {
+            self.stop_consumed_by_finish.insert(thread_id.to_owned());
+            self.reconcile_interrupted(thread_id, None, None);
+        }
+        stopped
     }
 
     pub(super) fn take_stop_requested(&self, thread_id: &str) -> bool {
@@ -471,24 +485,6 @@ impl Worker {
             }
             None => true,
         };
-        if needs_new_session {
-            if let Some(mut old) = self.sessions.remove(thread_id) {
-                old.deny_pending_and_shutdown("session_replaced");
-            }
-            let live = self.open_live_session(
-                thread_id,
-                &profile,
-                &policy,
-                thread.model_override.clone(),
-                thread.permission_mode,
-                thread.location,
-                workdir,
-                skills_fp,
-                instructions_fp,
-            )?;
-            self.sessions.insert(thread_id.to_owned(), live);
-        }
-
         // New processes get the current profile and boundaries plus bounded conversation
         // history. SQLite keeps only the operator's clean message. Results of the
         // workflow runs this thread hosts and attached workspace files ride along the same way.
@@ -634,6 +630,37 @@ impl Worker {
         self.paused_queues.remove(thread_id);
         self.take_stop_requested(thread_id);
         self.stop_consumed_by_finish.remove(thread_id);
+
+        if needs_new_session {
+            self.emit_changed(thread_id);
+            if let Some(mut old) = self.sessions.remove(thread_id) {
+                old.deny_pending_and_shutdown("session_replaced");
+            }
+            let mut live = match self.open_live_session(
+                thread_id,
+                &profile,
+                &policy,
+                thread.model_override.clone(),
+                thread.permission_mode,
+                thread.location,
+                workdir,
+                skills_fp,
+                instructions_fp,
+            ) {
+                Ok(live) => live,
+                Err(err) => {
+                    // The message is in the history, so the composer does not get it back.
+                    self.fail_active_turn(thread_id, None, err.code(), None, None);
+                    self.emit_failed(Some(thread_id), err, None);
+                    return Ok(());
+                }
+            };
+            if self.stopped_while_opening(thread_id) {
+                live.deny_pending_and_shutdown("interrupted");
+                return Ok(());
+            }
+            self.sessions.insert(thread_id.to_owned(), live);
+        }
 
         let send_res = {
             let live = self
@@ -847,6 +874,9 @@ impl Worker {
             self.retire_worktree(&thread)?;
         }
         self.store.delete_thread(thread_id)?;
+        // The client's own files for it: `agy` keeps the conversation there, unredacted.
+        let sessions = self.root.join(crate::project::DIR).join("sessions");
+        let _ = std::fs::remove_dir_all(sessions.join(thread_id));
         self.paused_queues.remove(thread_id);
         self.take_stop_requested(thread_id);
         self.stop_consumed_by_finish.remove(thread_id);

@@ -359,9 +359,6 @@ pub struct Registry {
     /// Last SAIO version launched by this user, used to detect post-update launches.
     #[serde(default)]
     pub last_seen_version: Option<String>,
-    /// Conversations may open on a client build or platform not verified for sessions.
-    #[serde(default)]
-    pub allow_unverified_clients: bool,
     /// Most messages a conversation queues while its agent works.
     #[serde(default = "default_max_queued")]
     pub max_queued_messages: u32,
@@ -398,7 +395,6 @@ impl Default for Registry {
             check_updates_on_startup: true,
             show_release_notes_after_update: true,
             last_seen_version: None,
-            allow_unverified_clients: false,
             max_queued_messages: default_max_queued(),
             max_attachments: default_max_attachments(),
             idle_timeout_minutes: default_idle_minutes(),

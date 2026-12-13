@@ -5,8 +5,8 @@
 <h1 align="center">Super AI Orchestrator (SAIO)</h1>
 
 SAIO is a desktop app that puts AI coding agents to work on your projects, your way. Open a
-project folder, chat with an agent or hand it a task, using the Claude Code or Codex client you
-already use. SAIO is in **Alpha**.
+project folder, chat with an agent or hand it a task, using the Claude Code, Codex or Antigravity
+client you already use. SAIO is in **Alpha**.
 
 <p align="center">
   <b>English</b> | <a href="README.pt-BR.md">Português (Brasil)</a> | <a href="README.es.md">Español</a>
@@ -18,8 +18,8 @@ already use. SAIO is in **Alpha**.
 
 - [Git](https://git-scm.com/), and a project folder that is a Git repository with at least one
   commit.
-- [Claude Code](https://claude.com/claude-code) or [Codex](https://openai.com/codex/),
-  installed and signed in.
+- [Claude Code](https://claude.com/claude-code), [Codex](https://openai.com/codex/) or
+  [Antigravity CLI](https://antigravity.google/) (`agy` `1.5.x`), installed and signed in.
 - [GitHub CLI](https://cli.github.com/) (`gh`), only to open and merge pull requests.
 
 | | Windows x64 | macOS 13+ (Apple Silicon) | Linux x64 |
@@ -27,7 +27,7 @@ already use. SAIO is in **Alpha**.
 | Chat and guided conversations | Yes | No | No |
 | Workflow runs | Yes | Yes | Yes |
 
-Chat and guided conversations need Claude Code `2.1.x` or Codex `0.172.x`.
+Chat and guided conversations are checked on Windows with Claude Code `2.1.x` and Codex `0.172.x`.
 
 ### Installation
 
@@ -53,12 +53,13 @@ Remove SAIO the way you remove any app on your system. Your project data stays o
 1. Open SAIO, click **Add project** and choose your project folder.
 2. Give the project a **Name** and click **Create**. SAIO keeps its data in a `.saio/` folder
    that Git ignores.
-3. Open **Settings → Providers** and enable Claude Code or Codex.
+3. Open **Settings → Providers** and enable Claude Code, Codex or Antigravity.
 4. Click **New conversation**, pick an agent, describe what you want and press **Send**. On
    macOS and Linux, choose **Workflow** and press **Run**.
 
-The default agents use Claude Code. If you use Codex, change them as described in the
-[user guide](docs/user-guide.md#use-codex-instead-of-claude-code).
+The default agents use Claude Code. If you use another client, change them as described in the
+user guide for [Codex](docs/user-guide.md#use-codex-instead-of-claude-code) or
+[Antigravity](docs/user-guide.md#use-antigravity-instead-of-claude-code).
 
 ## What you can do
 

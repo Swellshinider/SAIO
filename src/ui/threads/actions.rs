@@ -5,8 +5,7 @@ use super::*;
 
 /// Dispatches a new thread creation + first turn to the project's `ThreadSupervisor`.
 ///
-/// The worker opens the interactive session before persisting the thread row so an
-/// unsupported backend or startup failure never leaves an empty orphan thread behind.
+/// The worker saves and shows the conversation, then starts its client.
 pub(crate) fn send_new_thread(
     app: &mut SaioApp,
     root: &Path,

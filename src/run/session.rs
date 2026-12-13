@@ -25,7 +25,7 @@ mod paths;
 mod sanitize;
 
 pub use gate::{EffectDecision, evaluate_effect};
-use paths::check_file_path;
+pub(crate) use paths::check_file_path;
 pub(crate) use paths::{
     MAX_ATTACHMENT_PATH_CHARS, check_read_attachment_lexical, clean_absolute_lexical,
     has_protected_segment, has_unsafe_path_char, is_allowed_path, is_denied_path_clean,
@@ -110,8 +110,6 @@ pub struct SessionOpen {
     pub location: ExecutionLocation,
     pub workdir: PathBuf,
     pub idle_timeout: Duration,
-    /// Open even on a client build or platform not verified for sessions (App Settings).
-    pub allow_unverified: bool,
     /// The client gets the project memory tool.
     pub memory: bool,
 }

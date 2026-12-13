@@ -102,7 +102,7 @@ fn a_tree_without_its_checkpoint_is_never_remade_or_resumed_blind() {
 }
 
 #[test]
-fn a_session_that_cannot_open_takes_its_worktree_and_branch_away_again() {
+fn a_session_that_cannot_open_keeps_the_conversation_and_its_worktree() {
     let (dir, ws, profile_id) = setup_project("th-tree-undo", true);
     let fake = scripted_in(&dir);
     *fake.sessions.open_error.lock().unwrap() = Some("client_mismatch");
@@ -120,18 +120,10 @@ fn a_session_that_cannot_open_takes_its_worktree_and_branch_away_again() {
         attachments: Vec::new(),
     });
     failure_code(&sup, "client_mismatch");
-    let calls = fake.git.calls();
-    let id = calls[0].strip_prefix("worktree:").unwrap().to_owned();
-    assert_eq!(calls[1], format!("delete_branch:saio/{id}/{id}"));
-    assert_eq!(*fake.git.removed.lock().unwrap(), vec![id.clone()]);
-    assert!(!tree_dir(&dir.0, &id).exists());
-    assert!(
-        ws.store
-            .recent_threads(10, true)
-            .unwrap()
-            .threads
-            .is_empty()
-    );
+    let threads = ws.store.recent_threads(10, true).unwrap().threads;
+    assert_eq!(threads.len(), 1);
+    assert!(tree_dir(&dir.0, &threads[0].id).exists());
+    assert!(fake.git.removed.lock().unwrap().is_empty());
 }
 
 #[test]

@@ -340,6 +340,16 @@ impl Server {
         .to_string()
     }
 
+    /// Antigravity's `config/mcp_config.json`.
+    pub fn antigravity_config(&self) -> String {
+        json!({"mcpServers": {SERVER: {"command": self.command, "args": self.args()}}}).to_string()
+    }
+
+    /// The `mcpServers` of an Antigravity ACP `session/new`.
+    pub fn acp_servers(&self) -> Value {
+        json!([{"name": SERVER, "command": self.command, "args": self.args(), "env": []}])
+    }
+
     /// The `mcp_servers` table of a Codex configuration. Its tools run without asking, because
     /// the server only reaches the project's memory.
     pub fn codex_table(&self) -> Value {

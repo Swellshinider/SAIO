@@ -19,6 +19,7 @@ These are the processes:
 | --- | --- | --- | --- |
 | `claude` | An agent node whose profile uses Claude Code (a tool's command runs inside it, as `Bash`, and is never an argument) | Fixed flags, a checked model name, a number and a path relative to the worktree (`../../../runs/<run>/<file>`), and the inline schema where the program is started directly. See [Permissions](../agents/agent-execution.md#permissions). | The agent's worktree. The prompt on standard input. |
 | `codex` | An agent node whose profile uses Codex | Fixed flags and `-c key=value` settings from a fixed set, a checked model name, `-`, and the same relative path. | The same. |
+| `agy` | An agent node whose profile uses Antigravity | Fixed flags, a checked model name, and the absolute paths of its configuration folder and schema file under `.saio/runs/<run>/`. | The same. |
 | A test command | A `TestPipeline` node | The words of the operator's command, with quotes grouping and nothing expanded. | The test worktree. No shell, a bare program name from the PATH, no input. |
 | `taskkill /T /F /PID <pid>` (Windows), `/bin/kill -9 -- -<pid>` (Linux and macOS) | A timeout or a stop | The pid of a process SAIO started. | Stops that process and what it started: on Windows by parent, on Unix the process group the client was made the leader of. |
 
@@ -35,8 +36,8 @@ Every client and test command:
 - **Starts with an environment allowlist**, listed under
   [Client environment](#client-environment): the system and temporary folders,
   the home and `XDG_*` variables a client needs to find its own sign-in, and for a client
-  alone `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS` and its own `CLAUDE_CONFIG_DIR` or
-  `CODEX_HOME` (a test command gets none of those), the locale, the proxy and certificate variables, and a
+  alone `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS` and its own `CLAUDE_CONFIG_DIR`,
+  `CODEX_HOME` or Antigravity sign-in variables (a test command gets none of those), the locale, the proxy and certificate variables, and a
   `PATH` rebuilt without relative or project entries. **No `GIT_*` variable, no `GH_TOKEN` or
   `GITHUB_TOKEN`, no `NODE_OPTIONS`, and no provider key passes**, unless the user names it as
   an extra environment variable for clients in the tool policy. A client whose profile may
@@ -48,8 +49,8 @@ Every client and test command:
   client prints after it ended is ignored.
 - **Is limited by the client's own controls** as configured from the profile and the tool
   policy, which SAIO refuses to start without (`permission_not_enforceable`), and by the
-  profile's turn and tool-call limits, counted from the event stream. Claude Code is also checked
-  against its own start-up event (see below).
+  profile's turn and tool-call limits, counted from the event stream. Claude Code and Antigravity are also
+  checked against their own start-up event.
 - **Writes its output redacted.** The log of an agent is `.saio/runs/<run>/<node>-<n>-<round>.jsonl`.
   It is redacted before it is written (see [Logs and redaction](#logs-and-redaction)), made with the
   folders above it checked for links and the file created new, and events and errors carry
@@ -61,18 +62,20 @@ What remains exposed, and is not neutralized:
   ([custom tools](../agents/agent-execution.md#custom-tools)), stored with the tool policy and checked against its
   denied commands. Claude Code allows it with one exact rule per tool, so a read-only agent can
   run it and no other command, but the command itself is not confined by the client's file or
-  network rules and may read, write or reach the network as the command does (a test run
+  network rules (Antigravity takes one allow rule per tool in the same way) and may read, write
+  or reach the network as the command does (a test run
   executes repository code). An agent that can write and has no shell is refused a tool, because
   it could write code and run it through the tool. Codex cannot allow a list of commands, so an
   agent with a tool gets a full shell inside its sandbox, and the sandbox is all that bounds it.
 - **A client has the operator's sign-in and the network.** Its own provider calls are the
   point. The sandbox of Codex bounds writes and, in a `workspace-write` sandbox, network
-  commands. Claude Code's shell tool is not confined by its file or network rules, so it is
+  commands. The shell tool of Claude Code and Antigravity is not confined by file or network
+  rules, so it is
   only given to a profile that may do everything, with the network open and no denied
   paths (the exception is the exact commands of custom tools, see the item above), or to a
   profile with a guarded shell, where the denied paths, the denied and destructive commands and
-  the Git rules are text rules the shell can get around. Denied commands are text rules in both
-  clients, and a determined agent can disguise a command.
+  the Git rules are text rules the shell can get around. Denied commands are text rules in every
+  client, and a determined agent can disguise a command.
 - **The repository is untrusted input to the client.** It reads `CLAUDE.md`, `AGENTS.md` and
   the files it is pointed at, and may follow instructions in them, within the permissions
   above. For Claude Code no settings source is read but SAIO's own file (`--setting-sources=`,
@@ -92,7 +95,8 @@ What remains exposed, and is not neutralized:
   project's own configuration applies only if Codex trusts the project, which SAIO never asks
   it to. Codex also cannot be told to have no shell: `shell_tool` is turned off without
   `shell_execute`, but `unified_exec` stays on when asked to go (checked on Codex 0.172), so
-  `shell_execute` does not limit its commands, only the sandbox does.
+  `shell_execute` does not limit its commands, only the sandbox does. Antigravity reads the
+  repository's [customization folders](#antigravity-repository-configuration) too.
 - **Test commands run code with the operator's rights and in no sandbox.** They run the
   repository's own tests, which include what an agent just wrote. They get the allowlisted
   environment, no shell, a timeout and a stop, and nothing else bounds them. Run workflows
@@ -144,12 +148,27 @@ What remains exposed, and is not neutralized:
   client reported, or for Claude Code the tokens its messages used so far, and a cost only
   once its result came. A client stopped before that has spent an amount that is not counted.
   `--max-budget-usd` caps each Claude Code call, not the run.
-- **Git.** A shell that is not confined (Claude Code's) can run Git on the project itself, and
+- **Git.** A shell that is not confined (Claude Code's or Antigravity's) can run Git on the project itself, and
   the `git.read` and `git.commit` rules for it are text rules it can get around. What an agent
   commits in its own worktree stays on its branch, because SAIO checks the Git folder, the
   `.git` file and the branch before it commits, discards or merges there. The Codex sandbox has
   no rule about Git, and an extra writable folder that holds the project's `.git` folder lets a
   Codex agent write the project's repository.
+
+## Antigravity repository configuration
+
+`agy` reads the folders `.agents`, `.agent`, `_agents` and `_agent` from its working directory
+up to the repository root, even on a configuration folder of SAIO's, and runs the hooks it
+finds there, outside every rule of the profile. `src/run/agent/antigravity.rs` holds that off:
+
+- A folder that holds `plugins/` or a `.json` file other than `rules.json` and `skills.json`,
+  or that cannot be read, stops the start with `agy_repo_config`, for a run step and for a
+  conversation. A conversation is checked again before each turn.
+- A run has a `write_file` deny rule for each of the four folders, and a conversation rejects a
+  write or delete of such a file without asking.
+
+Rules, skills, `AGENTS.md` and other markdown load as instructions. An approved or allowed shell
+command can still create such a file, which the next check sees.
 
 ## Client environment
 
@@ -165,7 +184,9 @@ A client or a test command starts with an allowlist and nothing else of SAIO's e
   `USERPROFILE`, `HOMEDRIVE`, `HOMEPATH`, `APPDATA`, `LOCALAPPDATA`, `XDG_CONFIG_HOME`,
   `XDG_CACHE_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`). A client alone also gets
   `XDG_RUNTIME_DIR` and `DBUS_SESSION_BUS_ADDRESS` (for a keyring), and only its own
-  `CLAUDE_CONFIG_DIR` and `CLAUDE_CODE_GIT_BASH_PATH`, or `CODEX_HOME`. A test command gets
+  `CLAUDE_CONFIG_DIR` and `CLAUDE_CODE_GIT_BASH_PATH`, `CODEX_HOME`, or `AGY_ADC_AUTH`,
+  `GOOGLE_CLOUD_QUOTA_PROJECT` and `GOOGLE_CLOUD_LOCATION` (an enterprise sign-in of
+  Antigravity). A test command gets
   none of those.
 - Proxy and certificate variables (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY` and
   the lower case forms, `SSL_CERT_FILE`, `SSL_CERT_DIR`, `NODE_EXTRA_CA_CERTS`).

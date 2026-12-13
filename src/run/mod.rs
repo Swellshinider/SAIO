@@ -24,6 +24,7 @@ pub mod report;
 pub mod revision;
 mod run_context;
 pub mod session;
+mod session_antigravity;
 mod session_claude;
 mod session_codex;
 mod session_wire;

@@ -402,23 +402,6 @@ fn conversations(app: &mut SaioApp, window: &mut Window, cx: &mut Context<SaioAp
             cx,
         ))
         .child(widgets::checkbox(
-            "app-allow-unverified",
-            locale.text("app_settings.allow_unverified").to_owned(),
-            app.registry.allow_unverified_clients,
-            cx.listener(|app, checked: &bool, _, cx| {
-                let checked = *checked;
-                app.set_conversation_limits(|r| r.allow_unverified_clients = checked);
-                cx.notify();
-            }),
-        ))
-        .child(
-            div()
-                .max_w(px(theme::TEXT_WIDTH))
-                .text_xs()
-                .text_color(s.muted)
-                .child(locale.text("app_settings.allow_unverified_hint").to_owned()),
-        )
-        .child(widgets::checkbox(
             "app-project-memory",
             locale.text("app_settings.project_memory").to_owned(),
             app.registry.project_memory,

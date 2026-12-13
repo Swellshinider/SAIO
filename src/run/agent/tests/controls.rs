@@ -4,7 +4,7 @@ use super::*;
 
 #[test]
 fn the_providers_of_the_catalog_are_the_clients() {
-    for id in ["claude-code", "codex"] {
+    for id in ["claude-code", "codex", "antigravity"] {
         let client = Client::for_provider(id).unwrap();
         assert_eq!(crate::providers::command(id), Some(client.program()));
     }
@@ -178,7 +178,7 @@ fn what_no_client_can_express_is_refused_for_both() {
             "network_hosts",
         ),
     ];
-    for client in [Client::ClaudeCode, Client::Codex] {
+    for client in [Client::ClaudeCode, Client::Codex, Client::Antigravity] {
         for (profile, policy, why) in &table {
             assert_eq!(refused(client, profile, policy), *why, "{client:?}");
         }
@@ -360,4 +360,86 @@ fn codex_turns_off_only_the_features_the_policy_does_not_keep() {
     let c = controls(Client::Codex, &profile(|_| {}), &keeping).unwrap();
     assert!(!c.codex_off.contains(&"hooks"));
     assert_eq!(c.codex_off.len(), CODEX_OFF.len() - 1);
+}
+
+pub(super) fn agy(edit: impl FnOnce(&mut AgentInput)) -> AgentProfile {
+    profile(|i| {
+        i.model_policy.provider = "antigravity".into();
+        i.model_policy.model = "default".into();
+        edit(i);
+    })
+}
+
+#[test]
+fn antigravity_says_in_rules_what_differs_from_its_defaults() {
+    let client = Client::Antigravity;
+    let c = controls(client, &agy(|_| {}), &open()).unwrap();
+    assert!(c.allow.is_empty());
+    assert_eq!(
+        c.deny,
+        [
+            "write_file(*)",
+            "command(*)",
+            "read_url(*)",
+            "execute_url(*)"
+        ]
+    );
+    let full = agy(|i| {
+        let p = &mut i.permissions;
+        p.shell_execute = true;
+        p.filesystem.write = true;
+        p.filesystem.delete = true;
+        p.network = NetworkMode::Unrestricted;
+    });
+    let denying = open().tap(|p| p.denied_commands = vec!["sudo *".into(), "rm -rf /".into()]);
+    let c = controls(client, &full, &denying).unwrap();
+    assert_eq!(c.allow, ["command(*)", "read_url(*)"]);
+    for rule in [
+        r"command(regex:(?s)\s*(.*[;&|(\n]\s*)?sudo([\s;&|)].*)?)",
+        r"command(regex:(?s)\s*(.*[;&|(\n]\s*)?rm -rf /([\s;&|)].*)?)",
+        r"command(regex:(?s)\s*(.*[;&|(\n]\s*)?git push([\s;&|)].*)?)",
+    ] {
+        assert!(c.deny.contains(&rule.to_owned()), "{rule}: {:?}", c.deny);
+    }
+}
+
+#[test]
+fn antigravity_refuses_what_its_rules_cannot_say() {
+    let client = Client::Antigravity;
+    let reader = agy(|_| {});
+    assert_eq!(
+        refused(client, &reader, &ToolPolicy::default()),
+        "denied_paths"
+    );
+    let mine = agy(|i| i.permissions.load_user_config = true);
+    assert_eq!(refused(client, &mine, &open()), "user_config");
+    let shell = agy(|i| i.permissions.shell_execute = true);
+    assert_eq!(refused(client, &shell, &open()), "shell_writes");
+    let odd = open().tap(|p| p.denied_commands = vec!["a (b)".into()]);
+    let mut guarded = shell;
+    guarded.permissions.guarded_shell = true;
+    assert_eq!(refused(client, &guarded, &odd), "denied_command");
+}
+
+#[test]
+fn antigravity_runs_only_the_exact_commands_of_the_tools() {
+    let tools = open().tap(|p| {
+        p.tools = vec![Tool {
+            id: "t".into(),
+            name: "Test".into(),
+            description: String::new(),
+            command: "python -m pytest tests/a+b.py".into(),
+            enabled: true,
+        }]
+    });
+    let mut reader = agy(|_| {});
+    reader.permissions.tools = vec!["t".into()];
+    let c = controls(Client::Antigravity, &reader, &tools).unwrap();
+    assert_eq!(c.allow, [r"command(regex:python -m pytest tests/a\+b\.py)"]);
+    assert!(!c.deny.contains(&"command(*)".to_owned()));
+    reader.permissions.filesystem.write = true;
+    assert_eq!(
+        refused(Client::Antigravity, &reader, &tools),
+        "tool_runs_written_code"
+    );
 }

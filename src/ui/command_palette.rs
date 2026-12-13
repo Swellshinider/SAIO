@@ -289,7 +289,7 @@ pub fn build_items(app: &SaioApp) -> Vec<PaletteItem> {
         label: t("nav.settings"),
         detail: None,
         keywords: format!(
-            "{} {} {} {} {} app preferences appearance theme language providers claude codex",
+            "{} {} {} {} {} app preferences appearance theme language providers claude codex antigravity agy",
             t("nav.settings"),
             t("app_settings.appearance"),
             t("settings.providers"),
@@ -308,7 +308,7 @@ pub fn build_items(app: &SaioApp) -> Vec<PaletteItem> {
         label: t("settings.providers"),
         detail: Some(t("nav.settings")),
         keywords: format!(
-            "{} {} providers claude codex anthropic openai",
+            "{} {} providers claude codex antigravity agy anthropic openai",
             t("settings.providers"),
             t("nav.settings"),
         ),
@@ -1113,7 +1113,7 @@ mod tests {
                 group: "nav.palette.group.navigation",
                 label: "Provedores".into(),
                 detail: Some("Configurações".into()),
-                keywords: "Provedores Configurações providers claude codex".into(),
+                keywords: "Provedores Configurações providers claude codex antigravity agy".into(),
                 icon: theme::icon::PROVIDER,
                 shortcut: None,
                 active: false,

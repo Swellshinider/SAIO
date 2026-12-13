@@ -215,6 +215,7 @@
   "runs.code.client_missing": "The client was not found on the PATH.",
   "runs.code.client_unsafe": "An argument or the path of the client could not be passed safely.",
   "runs.code.client_mismatch": "The client did not start with the controls SAIO asked for.",
+  "runs.code.agy_repo_config": "The repository holds Antigravity hooks, plugins or MCP settings (.agents and similar folders), which would run outside the profile's rules. Remove them, or use another client.",
   "runs.code.invalid_report": "The agent's report was missing or invalid.",
   "runs.code.permission_not_enforceable": "The client cannot enforce a permission the agent asks for.",
   "runs.code.log_failed": "The log folder could not be made safely.",

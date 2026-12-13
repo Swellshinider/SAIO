@@ -764,3 +764,41 @@ fn an_npm_shim_gets_plain_arguments_only_and_still_runs() {
     assert!(!argv.contains("--json-schema"), "{argv}");
     assert!(argv.lines().all(agent::shim_safe), "{argv}");
 }
+
+#[test]
+fn antigravity_gets_a_folder_of_rules_and_the_prompt_as_one_line() {
+    let init = json!({"event": "init", "conversation_id": "c-1",
+        "init": {"permission_mode": "request-review", "tools": ["view_file"]}});
+    let done = json!({"event": "result", "result": {"status": "SUCCESS",
+        "response": "done", "usage": {"total_tokens": 7}}});
+    let fx = Fx::new("agy", &format!("argv\nstdin\nsay {init}\nsay {done}"));
+    let mut job = fx.job(profile("worker", |i| {
+        i.model_policy.provider = "antigravity".into();
+        i.model_policy.model = "default".into();
+        i.output_schema = "free".into();
+    }));
+    job.policy = open_policy();
+    job.prompt = "first line\nsecond \"line\"".into();
+    let result = fx.backend.run_agent(&job).unwrap();
+    assert_eq!(
+        (result.report.as_deref(), result.tokens),
+        (Some("done"), Some(7))
+    );
+    assert!(result.session.is_none());
+
+    let dir = fx.root.0.join(".saio/runs/run-1/a-0.agy");
+    let args = fx.saw("argv-0.txt");
+    let flag = args.lines().next().unwrap();
+    let given = Path::new(flag.strip_prefix("--gemini_dir=").unwrap());
+    assert!(given.is_absolute() && given.ends_with("a-0.agy"), "{flag}");
+    assert!(!args.lines().any(|a| a == "-p" || a == "--model"));
+    let stdin = fx.saw("stdin-0.txt");
+    assert_eq!(stdin.matches('\n').count(), 1);
+    let sent: serde_json::Value = serde_json::from_str(&stdin).unwrap();
+    assert_eq!(sent["event"], "user");
+    assert_eq!(sent["message"]["content"], job.prompt);
+    let read = |name: &str| fs::read_to_string(dir.join(name)).unwrap();
+    assert!(read("antigravity-cli/settings.json").contains("request-review"));
+    assert!(read("config/hooks.json").contains("PreToolUse"));
+    assert!(!dir.join("config/mcp_config.json").exists());
+}

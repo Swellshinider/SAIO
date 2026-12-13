@@ -1,3 +1,4 @@
+use super::controls::agy;
 use super::*;
 
 // ---- Command line -------------------------------------------------------------------------
@@ -7,6 +8,7 @@ pub(super) fn paths() -> Paths<'static> {
         settings: "../../../runs/r/a-0-1.claude.json",
         schema: "../../../runs/r/a-0-1.schema.json",
         mcp: "../../../runs/r/a-0-1.mcp.json",
+        home: "C:/demo/.saio/runs/r/a-0.agy",
         memory: None,
     }
 }
@@ -236,7 +238,7 @@ pub(super) fn codex(edit: impl FnOnce(&mut AgentInput)) -> AgentProfile {
 #[test]
 fn nothing_in_the_arguments_is_more_than_plain_text_for_a_shim() {
     // Every combination of tools, for both clients, with the schema left out as for a shim.
-    for client in [Client::ClaudeCode, Client::Codex] {
+    for client in [Client::ClaudeCode, Client::Codex, Client::Antigravity] {
         let first = if client == Client::ClaudeCode { 1 } else { 0 };
         for bits in first..16u32 {
             let c = Controls {
@@ -279,7 +281,7 @@ fn a_model_name_that_is_not_plain_is_refused_whatever_the_client_is() {
     for model in ["a&b", "a\"b", "%PATH%", "a^b", "a\nb", "x y", ""] {
         let mut p = profile(|_| {});
         p.model_policy.model = model.into();
-        for client in [Client::ClaudeCode, Client::Codex] {
+        for client in [Client::ClaudeCode, Client::Codex, Client::Antigravity] {
             let c = Controls {
                 read: true,
                 write: false,
@@ -521,5 +523,71 @@ fn codex_refuses_memory_paths_that_cannot_be_passed_safely() {
             .unwrap_err(),
             "client_unsafe"
         );
+    }
+}
+
+#[test]
+fn antigravity_is_started_with_a_folder_of_its_own_rules_and_a_hook() {
+    let reader = agy(|_| {});
+    let p = args(Client::Antigravity, &reader, &open(), true);
+    assert_eq!(
+        p.args,
+        [
+            "--gemini_dir=C:/demo/.saio/runs/r/a-0.agy",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+        ]
+    );
+    let settings: serde_json::Value = serde_json::from_str(p.settings.as_ref().unwrap()).unwrap();
+    assert_eq!(settings["toolPermission"], "request-review");
+    assert_eq!(settings["permissions"]["allow"], serde_json::json!([]));
+    let hooks = p.hooks.unwrap();
+    assert!(hooks.contains("search_web") && hooks.contains("run_command"));
+    assert!(!hooks.contains("view_file"));
+    assert_eq!(p.mcp, None);
+    let expect = p.expect.unwrap();
+    assert_eq!((expect.mode, expect.memory), ("request-review", false));
+    assert_eq!(expect.tools, antigravity::known_tools());
+
+    // A model, a schema and the memory tool.
+    let mut worker = agy(|i| i.output_schema = "WorkerReport.v1".into());
+    worker.model_policy.model = "gemini-4-neon-medium".into();
+    let server = crate::memory::Server::new(
+        std::path::Path::new("/bin/saio"),
+        std::path::Path::new("/work/demo"),
+    )
+    .unwrap();
+    let c = controls(Client::Antigravity, &worker, &open()).unwrap();
+    let paths = Paths {
+        memory: Some(&server),
+        ..paths()
+    };
+    let ask = Ask::default();
+    let p = plan(Client::Antigravity, &c, &worker, None, &paths, true, ask).unwrap();
+    assert_eq!(value(&p.args, "--model"), Some("gemini-4-neon-medium"));
+    assert_eq!(value(&p.args, "--json-schema"), Some(paths.schema));
+    assert!(p.schema.is_some());
+    assert!(p.settings.unwrap().contains("mcp(saio_memory/*)"));
+    assert!(p.mcp.unwrap().contains("--memory-mcp"));
+    assert!(!p.hooks.unwrap().contains("call_mcp_tool"));
+}
+
+#[test]
+fn a_guarded_antigravity_shell_in_a_workflow_is_denied_destructive_commands() {
+    let guarded = agy(|i| {
+        i.permissions.shell_execute = true;
+        i.permissions.guarded_shell = true;
+    });
+    let p = args(Client::Antigravity, &guarded, &open(), true);
+    let settings = p.settings.unwrap();
+    for rule in [
+        r"command(regex:(?s)\s*(.*[;&|(\n]\s*)?rm([\s;&|)].*)?)",
+        r"command(regex:(?s)\s*(.*[;&|(\n]\s*)?git clean([\s;&|)].*)?)",
+    ] {
+        // As the settings file writes it: a JSON string.
+        let written = serde_json::to_string(rule).unwrap();
+        assert!(settings.contains(&written), "{rule}: {settings}");
     }
 }

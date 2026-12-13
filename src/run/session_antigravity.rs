@@ -1,0 +1,914 @@
+//! Antigravity conversations over `agy acp` (Agent Client Protocol, JSON-RPC 2.0 lines): one
+//! process per thread, started on a configuration folder of SAIO's own with the `strict` tool
+//! permission, so every tool comes back as `session/request_permission`. The supervisor's gate
+//! decides each one. The only exception is a read inside the workspace that passes the gate's
+//! path check, which is answered here.
+
+use std::collections::HashMap;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+use super::Failure;
+use super::agent::{self, Client, Controls, antigravity};
+use super::process::normal;
+use super::session::{
+    ApprovalReply, InteractiveSession, SessionEvent, SessionOpen, SessionTurn, check_file_path,
+    clean_absolute_lexical, default_redactor, is_denied_path_clean, sanitize_multiline,
+};
+use super::session_claude::url_authority;
+use super::session_wire::{self, Launch, Wire};
+use crate::model::{
+    FileChangeKind, PermissionMode, ThreadApprovalAction, ThreadSessionRef, ThreadUsage,
+    ToolItemState, ToolPolicy,
+};
+
+/// How long each handshake request may take. `agy` waits 15 s for its stored sign-in before it renews an expired one, inside `session/new`.
+const HANDSHAKE: Duration = Duration::from_secs(60);
+/// The most of the client's error output or message a failed turn shows.
+const DETAIL_CHARS: usize = 2000;
+/// The arguments the client's file tools name their target with.
+const PATH_KEYS: [&str; 7] = [
+    "Path",
+    "TargetFile",
+    "AbsolutePath",
+    "FilePath",
+    "DirectoryPath",
+    "SearchDirectory",
+    "SearchPath",
+];
+
+/// Starts `agy acp` and opens a session on it.
+pub(super) fn open(
+    launch: Launch,
+    config: SessionOpen,
+    events: Sender<SessionEvent>,
+) -> Result<Box<dyn InteractiveSession>, Failure> {
+    let model = config
+        .model_override
+        .as_deref()
+        .unwrap_or(&config.profile.model_policy.model);
+    if !agent::safe_model(model) {
+        return Err("model_required");
+    }
+    // The client cannot hold these itself. Every tool asks, so SAIO's gate applies them.
+    let mut policy = config.policy.clone();
+    policy.denied_paths.clear();
+    policy.denied_commands.clear();
+    let mut controls = agent::controls(Client::Antigravity, &config.profile, &policy)
+        .map_err(|_| "permission_not_enforceable")?;
+    // As for Claude Code: the gate admits only the profile's plain Git actions when general
+    // shell execution is off.
+    let git = &config.profile.permissions.git;
+    controls.shell |= (git.read && (git.commit || git.push)) || git.pull_request;
+    if antigravity::repository_runs_code(&config.workdir) {
+        return Err("agy_repo_config");
+    }
+    let args = prepare(
+        &launch.files,
+        launch.shim,
+        &controls,
+        config.permission_mode == PermissionMode::ReadOnly,
+        launch.memory.is_some(),
+    )?;
+
+    let (wire, output) = session_wire::spawn(&launch.program, &args, &config.workdir, &launch.env)?;
+    let state = Arc::new(Mutex::new(State::new(
+        &config.workdir,
+        config.policy.clone(),
+        config.profile.permissions.filesystem.allowed_paths.clone(),
+        controls.read,
+    )));
+    let (responses, replies) = mpsc::channel();
+    let (line_state, line_wire, line_events) = (state.clone(), wire.clone(), events.clone());
+    let (end_state, end_events) = (state.clone(), events.clone());
+    session_wire::read(
+        output,
+        wire.clone(),
+        move |value| {
+            let outs = lock(&line_state).on_message(&value);
+            for out in outs {
+                match out {
+                    Out::Emit(event) => {
+                        let _ = line_events.send(event);
+                    }
+                    Out::Send(message) => {
+                        let _ = line_wire.send(&message);
+                    }
+                    Out::Response(response) => {
+                        let _ = responses.send(response);
+                    }
+                    Out::Stop => line_wire.kill(),
+                }
+            }
+        },
+        move |code, tail| {
+            let ended = lock(&end_state).on_end(code, &tail);
+            for event in ended {
+                let _ = end_events.send(event);
+            }
+        },
+    );
+
+    // Dropped on any failure below, which kills the client.
+    let session = AntigravitySession { wire, state };
+    let servers = launch
+        .memory
+        .as_ref()
+        .map_or_else(|| json!([]), crate::memory::Server::acp_servers);
+    // ponytail: the handshake blocks the supervisor thread for up to three `HANDSHAKE`s; move
+    // it to a worker if a slow client start ever stalls other threads.
+    let session_id = handshake(
+        |method, params| session.call(&replies, method, params),
+        &config.workdir,
+        model,
+        servers,
+    )?;
+    {
+        let mut state = lock(&session.state);
+        state.session_id = session_id.clone();
+        state.quiet = false;
+    }
+    let _ = events.send(SessionEvent::Started {
+        session_ref: Some(ThreadSessionRef {
+            provider: config.profile.model_policy.provider.clone(),
+            session_id,
+            client_version: launch.version,
+            resumable: false,
+        }),
+    });
+    Ok(Box::new(session))
+}
+
+/// Writes the client's configuration folder under `files` and returns its arguments.
+fn prepare(
+    files: &Path,
+    shim: bool,
+    controls: &Controls,
+    read_only: bool,
+    memory: bool,
+) -> Result<Vec<OsString>, Failure> {
+    std::fs::create_dir_all(files).map_err(|_| "storage")?;
+    let home = std::path::absolute(files.join("agy")).map_err(|_| "storage")?;
+    let allow: Vec<String> = memory
+        .then(|| format!("mcp({}/*)", crate::memory::SERVER))
+        .into_iter()
+        .collect();
+    let denied = antigravity::denied_tools(
+        controls.read,
+        controls.write && !read_only,
+        controls.shell && !read_only,
+        controls.web && !read_only,
+        memory,
+    );
+    antigravity::write_home(
+        &home,
+        &antigravity::settings("strict", &allow, &[]),
+        Some(&antigravity::hooks(&denied)),
+        None,
+    )
+    .map_err(|_| "storage")?;
+    let mut arg = OsString::from("--gemini-dir=");
+    arg.push(home);
+    // A shim goes through `cmd.exe`: only plain arguments, or nothing runs.
+    if shim && !arg.to_str().is_some_and(agent::shim_safe) {
+        return Err("client_unsafe");
+    }
+    Ok(vec!["acp".into(), arg])
+}
+
+/// `initialize`, `session/new`, then the model: the new session's id. `call` sends one request
+/// and returns its result.
+fn handshake(
+    mut call: impl FnMut(&str, Value) -> Result<Value, Failure>,
+    workdir: &Path,
+    model: &str,
+    servers: Value,
+) -> Result<String, Failure> {
+    let init = call(
+        "initialize",
+        json!({"protocolVersion": 1, "clientCapabilities": {
+            "fs": {"readTextFile": false, "writeTextFile": false},
+            "terminal": false,
+        }}),
+    )?;
+    if init["protocolVersion"] != 1 {
+        return Err("client_mismatch");
+    }
+    let started = call(
+        "session/new",
+        json!({"cwd": workdir.to_string_lossy(), "mcpServers": servers}),
+    )?;
+    // Another mode (accept-edits, plan) changes what asks.
+    if started["modes"]["currentModeId"] != "default" {
+        return Err("client_mismatch");
+    }
+    let id = started["sessionId"]
+        .as_str()
+        .filter(|id| agent::safe_session(id))
+        .ok_or("session_closed")?;
+    if model != "default" {
+        call(
+            "session/set_model",
+            json!({"sessionId": id, "modelId": model}),
+        )?;
+    }
+    Ok(id.to_owned())
+}
+
+fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
+    state.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+struct AntigravitySession {
+    wire: Arc<Wire>,
+    state: Arc<Mutex<State>>,
+}
+
+impl AntigravitySession {
+    /// Sends a request and waits for its result. A refusal, such as not being signed in, or
+    /// no answer in time is `session_closed`.
+    fn call(
+        &self,
+        replies: &Receiver<Value>,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, Failure> {
+        let (id, message) = lock(&self.state).request(method, params);
+        self.wire.send(&message)?;
+        let until = Instant::now() + HANDSHAKE;
+        loop {
+            let reply = replies
+                .recv_timeout(until.saturating_duration_since(Instant::now()))
+                .map_err(|_| "session_closed")?;
+            if reply["id"] == id {
+                return reply.get("result").cloned().ok_or("session_closed");
+            }
+        }
+    }
+}
+
+impl InteractiveSession for AntigravitySession {
+    fn send_turn(&mut self, turn: SessionTurn) -> Result<(), Failure> {
+        // A command of an earlier turn, or the operator, can have added one since the start.
+        if antigravity::repository_runs_code(&lock(&self.state).workdir) {
+            return Err("agy_repo_config");
+        }
+        let message = lock(&self.state).start_turn(&turn)?;
+        self.wire
+            .send(&message)
+            .inspect_err(|_| lock(&self.state).turn = None)
+    }
+
+    fn respond_approval(&mut self, reply: ApprovalReply) -> Result<(), Failure> {
+        let message = lock(&self.state).respond(&reply);
+        message.map_or(Ok(()), |m| self.wire.send(&m))
+    }
+
+    fn interrupt(&mut self) -> Result<(), Failure> {
+        let messages = lock(&self.state).interrupt();
+        messages.iter().try_for_each(|m| self.wire.send(m))
+    }
+
+    fn shutdown(&mut self) {
+        let cancels = lock(&self.state).shutdown();
+        for cancel in cancels {
+            let _ = self.wire.send(&cancel);
+        }
+        self.wire.kill();
+    }
+}
+
+impl Drop for AntigravitySession {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+/// What handling one client message asks for.
+#[derive(Debug)]
+enum Out {
+    Emit(SessionEvent),
+    Send(Value),
+    /// A response to one of the handshake requests.
+    Response(Value),
+    Stop,
+}
+
+/// A permission request waiting for the supervisor: the client's id and its one-time options.
+struct Pending {
+    id: Value,
+    allow: Option<String>,
+    reject: Option<String>,
+}
+
+/// One tool call of the turn.
+struct Call {
+    kind: String,
+    edit: bool,
+    paths: Vec<String>,
+    /// Its one file did not exist when the call was first seen.
+    created: bool,
+    done: bool,
+}
+
+#[derive(Default)]
+struct Turn {
+    number: u32,
+    /// The `session/prompt` request whose response ends the turn.
+    request: u64,
+    cancelling: bool,
+    usage: ThreadUsage,
+    pending: HashMap<String, Pending>,
+    calls: HashMap<String, Call>,
+}
+
+/// The session's protocol state, shared by the reader and the session's methods.
+struct State {
+    workdir: PathBuf,
+    /// The project's policy with its denied paths, for reads answered here.
+    policy: ToolPolicy,
+    allowed_paths: Vec<String>,
+    /// The profile may read.
+    read: bool,
+    session_id: String,
+    next_id: u64,
+    approvals: u64,
+    turn: Option<Turn>,
+    /// Nothing is said when the client ends: not open yet, or shut down.
+    quiet: bool,
+}
+
+impl State {
+    fn new(workdir: &Path, policy: ToolPolicy, allowed_paths: Vec<String>, read: bool) -> Self {
+        Self {
+            workdir: workdir.to_path_buf(),
+            policy,
+            allowed_paths,
+            read,
+            session_id: String::new(),
+            next_id: 1,
+            approvals: 0,
+            turn: None,
+            quiet: true,
+        }
+    }
+
+    fn request(&mut self, method: &str, params: Value) -> (u64, Value) {
+        let id = self.next_id;
+        self.next_id += 1;
+        (
+            id,
+            json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}),
+        )
+    }
+
+    fn start_turn(&mut self, turn: &SessionTurn) -> Result<Value, Failure> {
+        if self.turn.is_some() {
+            return Err("invalid_state");
+        }
+        let params = json!({
+            "sessionId": self.session_id,
+            "prompt": [{"type": "text", "text": turn.text}],
+        });
+        let (id, message) = self.request("session/prompt", params);
+        self.turn = Some(Turn {
+            number: turn.turn,
+            request: id,
+            ..Turn::default()
+        });
+        Ok(message)
+    }
+
+    /// The reply to a pending approval, or `None` when it is unknown or of another turn.
+    fn respond(&mut self, reply: &ApprovalReply) -> Option<Value> {
+        let turn = self.turn.as_mut().filter(|t| t.number == reply.turn)?;
+        let pending = turn.pending.remove(&reply.request_id)?;
+        let option = match (reply.approved, &pending.allow) {
+            (true, Some(allow)) => Some(allow),
+            _ => pending.reject.as_ref(),
+        };
+        Some(outcome(&pending.id, option.map(String::as_str)))
+    }
+
+    /// The `session/cancel` notification and the answers to what is pending. Nothing without a
+    /// turn: it just ended, and its end is already on the way to the supervisor.
+    fn interrupt(&mut self) -> Vec<Value> {
+        let Some(turn) = self.turn.as_mut() else {
+            return Vec::new();
+        };
+        turn.cancelling = true;
+        let mut messages = vec![json!({"jsonrpc": "2.0", "method": "session/cancel",
+            "params": {"sessionId": self.session_id}})];
+        messages.extend(turn.pending.drain().map(|(_, p)| outcome(&p.id, None)));
+        messages
+    }
+
+    /// Cancels every pending approval and silences the end of the client.
+    fn shutdown(&mut self) -> Vec<Value> {
+        self.quiet = true;
+        self.turn
+            .as_mut()
+            .map(|t| {
+                t.pending
+                    .drain()
+                    .map(|(_, p)| outcome(&p.id, None))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn on_end(&mut self, code: Option<i32>, tail: &str) -> Vec<SessionEvent> {
+        if self.quiet {
+            return Vec::new();
+        }
+        self.quiet = true;
+        let Some(turn) = self.turn.take() else {
+            return vec![SessionEvent::SessionClosed {
+                reason: (code != Some(0)).then_some("session_closed"),
+            }];
+        };
+        let detail = clean(tail.trim());
+        vec![
+            SessionEvent::TurnFailed {
+                turn: turn.number,
+                code: "session_closed",
+                detail: (!detail.is_empty()).then_some(detail),
+                usage: Some(turn.usage),
+            },
+            SessionEvent::SessionClosed {
+                reason: Some("session_closed"),
+            },
+        ]
+    }
+
+    fn on_message(&mut self, message: &Value) -> Vec<Out> {
+        let params = &message["params"];
+        match (message["method"].as_str(), message.get("id")) {
+            (Some(method), Some(id)) => self.on_request(method, id.clone(), params),
+            (Some("session/update"), None) if params["sessionId"] == *self.session_id => {
+                self.on_update(&params["update"])
+            }
+            (None, Some(_)) => self.on_response(message),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The response to `session/prompt` ends the turn.
+    fn on_response(&mut self, response: &Value) -> Vec<Out> {
+        let ends = |turn: &mut Turn| response["id"].as_u64() == Some(turn.request);
+        let Some(mut turn) = self.turn.take_if(ends) else {
+            return vec![Out::Response(response.clone())];
+        };
+        let result = &response["result"];
+        if let Some(usage) = usage(&result["usage"]) {
+            turn.usage = usage;
+        }
+        let number = turn.number;
+        let mut outs: Vec<Out> = turn
+            .pending
+            .values()
+            .map(|p| Out::Send(outcome(&p.id, None)))
+            .collect();
+        if turn.usage.total_tokens > 0 {
+            outs.push(Out::Emit(SessionEvent::UsageUpdated {
+                turn: number,
+                usage: turn.usage.clone(),
+            }));
+        }
+        let usage = Some(ThreadUsage {
+            turns: 1,
+            ..turn.usage
+        });
+        outs.push(Out::Emit(match result["stopReason"].as_str() {
+            Some("end_turn") => SessionEvent::TurnCompleted {
+                turn: number,
+                usage,
+            },
+            Some("cancelled") => SessionEvent::TurnInterrupted {
+                turn: number,
+                usage,
+            },
+            reason => SessionEvent::TurnFailed {
+                turn: number,
+                code: "turn_failed",
+                detail: response["error"]["message"].as_str().or(reason).map(clean),
+                usage,
+            },
+        }));
+        outs
+    }
+
+    fn on_update(&mut self, update: &Value) -> Vec<Out> {
+        let kind = update["sessionUpdate"].as_str().unwrap_or_default();
+        // A mode other than the one checked at the start changes what asks.
+        if kind == "current_mode_update" && update["currentModeId"] != "default" {
+            return self.mismatch();
+        }
+        let Some(turn) = self.turn.as_mut() else {
+            return Vec::new();
+        };
+        let number = turn.number;
+        let text = || {
+            update["content"]["text"]
+                .as_str()
+                .filter(|t| !t.is_empty())
+                .map(str::to_owned)
+        };
+        match kind {
+            "agent_message_chunk" => text()
+                .map(|text| Out::Emit(SessionEvent::TextDelta { turn: number, text }))
+                .into_iter()
+                .collect(),
+            "agent_thought_chunk" => text()
+                .map(|text| Out::Emit(SessionEvent::ReasoningDelta { turn: number, text }))
+                .into_iter()
+                .collect(),
+            "tool_call" | "tool_call_update" => self.on_tool(update),
+            // A cancelled prompt's response has no usage, so the running figure is kept.
+            "usage_update" => {
+                if let Some(usage) = usage(&update["_meta"]["antigravity"]["turnUsage"]) {
+                    turn.usage = usage;
+                }
+                Vec::new()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn mismatch(&mut self) -> Vec<Out> {
+        if std::mem::replace(&mut self.quiet, true) {
+            return vec![Out::Stop];
+        }
+        self.turn = None;
+        vec![
+            Out::Emit(SessionEvent::SessionClosed {
+                reason: Some("client_mismatch"),
+            }),
+            Out::Stop,
+        ]
+    }
+
+    /// Starts a tool item when the call is first seen, and ends it on a final status.
+    fn on_tool(&mut self, tool: &Value) -> Vec<Out> {
+        let Some(id) = tool["toolCallId"].as_str().filter(|id| !id.is_empty()) else {
+            return Vec::new();
+        };
+        let paths = paths(tool);
+        let summary = self.summary(tool, &paths);
+        let status = tool["status"].as_str().unwrap_or_default();
+        let ended = matches!(status, "completed" | "failed");
+        let Some(turn) = self.turn.as_mut() else {
+            return Vec::new();
+        };
+        let number = turn.number;
+        let mut outs = Vec::new();
+        if !turn.calls.contains_key(id) {
+            let name = tool["name"].as_str().unwrap_or("tool");
+            let created =
+                !ended && matches!(paths.as_slice(), [path] if !self.workdir.join(path).exists());
+            turn.calls.insert(
+                id.to_owned(),
+                Call {
+                    kind: String::new(),
+                    edit: antigravity::WRITE.contains(&name),
+                    paths: Vec::new(),
+                    created,
+                    done: false,
+                },
+            );
+            outs.push(Out::Emit(SessionEvent::ToolStarted {
+                turn: number,
+                call_id: id.to_owned(),
+                name: name.to_owned(),
+                summary,
+                input: input(tool).to_string(),
+            }));
+        }
+        let Some(call) = turn.calls.get_mut(id).filter(|call| !call.done) else {
+            return outs;
+        };
+        if let Some(kind) = tool["kind"].as_str() {
+            call.kind = kind.to_owned();
+            call.edit |= matches!(kind, "edit" | "delete" | "move");
+        }
+        if !paths.is_empty() {
+            call.paths = paths;
+        }
+        if !ended {
+            return outs;
+        }
+        call.done = true;
+        let content = tool["content"].as_array().map_or(&[][..], Vec::as_slice);
+        let text: Vec<&str> = content
+            .iter()
+            .filter_map(|c| c["content"]["text"].as_str())
+            .collect();
+        let output = if text.is_empty() {
+            tool["rawOutput"].as_str().map(str::to_owned)
+        } else {
+            Some(text.join("\n"))
+        };
+        outs.push(Out::Emit(SessionEvent::ToolUpdated {
+            turn: number,
+            call_id: id.to_owned(),
+            output,
+            state: if status == "completed" {
+                ToolItemState::Done
+            } else {
+                ToolItemState::Failed
+            },
+        }));
+        if status != "completed" || !call.edit {
+            return outs;
+        }
+        let kind = match (call.kind.as_str(), call.created) {
+            ("delete", _) => FileChangeKind::Deleted,
+            (_, true) => FileChangeKind::Created,
+            _ => FileChangeKind::Modified,
+        };
+        let mut changes: Vec<(String, Option<String>)> = content
+            .iter()
+            .filter(|c| c["type"] == "diff")
+            .filter_map(|c| Some((native(c["path"].as_str()?).to_owned(), diff(c))))
+            .collect();
+        if changes.is_empty() {
+            changes = call.paths.iter().map(|p| (p.clone(), None)).collect();
+        }
+        for (path, diff) in changes {
+            outs.push(Out::Emit(SessionEvent::FileChanged {
+                turn: number,
+                path: self.relative(&path),
+                kind,
+                diff,
+            }));
+        }
+        outs
+    }
+
+    fn on_request(&mut self, method: &str, id: Value, params: &Value) -> Vec<Out> {
+        if method != "session/request_permission" {
+            return vec![Out::Send(json!({"jsonrpc": "2.0", "id": id,
+                "error": {"code": -32601, "message": "unsupported"}}))];
+        }
+        let option = |kind: &str| {
+            params["options"]
+                .as_array()?
+                .iter()
+                .find(|o| o["kind"] == kind)?["optionId"]
+                .as_str()
+                .map(str::to_owned)
+        };
+        let pending = Pending {
+            id,
+            allow: option("allow_once"),
+            reject: option("reject_once"),
+        };
+        let reject = |p: &Pending| vec![Out::Send(outcome(&p.id, p.reject.as_deref()))];
+        if params["sessionId"] != *self.session_id {
+            return reject(&pending);
+        }
+        match self.turn.as_ref() {
+            None => return reject(&pending),
+            Some(turn) if turn.cancelling => {
+                return vec![Out::Send(outcome(&pending.id, None))];
+            }
+            Some(_) => {}
+        }
+        let tool = &params["toolCall"];
+        let paths = paths(tool);
+        let summary = self.summary(tool, &paths);
+        let mut outs = self.on_tool(tool);
+        let name = tool["name"].as_str().unwrap_or_default();
+        let args = input(tool);
+        let text = |key: &str| args[key].as_str().unwrap_or_default().to_owned();
+        let opaque = |tool: &str| ThreadApprovalAction::ToolCall {
+            // Not a name an operator's custom tool can have, so no assigned tool lets it through.
+            tool: format!("antigravity:{tool}"),
+            summary: summary.clone(),
+        };
+        // No path is a path the gate refuses. Several are one call no file rule can judge.
+        let one_file = |action: fn(String) -> ThreadApprovalAction| match paths.as_slice() {
+            [] => action(String::new()),
+            [path] => action(path.clone()),
+            _ => opaque(name),
+        };
+        // Not even the operator is asked: the client would run what such a file says.
+        if (tool["kind"] == "delete" || antigravity::WRITE.contains(&name))
+            && paths
+                .iter()
+                .any(|p| antigravity::writes_configuration(&self.relative(p)))
+        {
+            outs.extend(reject(&pending));
+            return outs;
+        }
+        // A command runs in the workspace: another folder's code is code nobody looked at.
+        let cwd = text("Cwd");
+        if !cwd.is_empty() && !self.runs_inside(&cwd) {
+            outs.extend(reject(&pending));
+            return outs;
+        }
+        let action = if tool["kind"] == "delete" {
+            one_file(|path| ThreadApprovalAction::DeleteFile { path })
+        } else if antigravity::WRITE.contains(&name) {
+            one_file(|path| ThreadApprovalAction::WriteFile { path })
+        } else if antigravity::READ.contains(&name) {
+            // Refused here rather than asked: an escalation default of allow must not open a
+            // denied path.
+            if !self.read || paths.is_empty() || !paths.iter().all(|p| self.may_read(p)) {
+                outs.extend(reject(&pending));
+                return outs;
+            }
+            // A search of a folder reads files the path check never sees, denied ones too.
+            if name != "grep_search" || paths.iter().all(|p| self.workdir.join(p).is_file()) {
+                let allow = pending.allow.as_deref().or(pending.reject.as_deref());
+                outs.push(Out::Send(outcome(&pending.id, allow)));
+                return outs;
+            }
+            opaque(name)
+        } else {
+            match name {
+                "run_command" => ThreadApprovalAction::ExecCommand {
+                    command: text("CommandLine"),
+                },
+                "search_web" => ThreadApprovalAction::NetworkAccess {
+                    host: "web-search".into(),
+                },
+                // The whole authority is kept: the gate refuses what it cannot parse.
+                "read_url_content" => ThreadApprovalAction::NetworkAccess {
+                    host: url_authority(&text("Url")),
+                },
+                _ => opaque(if name.is_empty() { "tool" } else { name }),
+            }
+        };
+        self.approvals += 1;
+        let request_id = format!("agy-{}", self.approvals);
+        let Some(turn) = self.turn.as_mut() else {
+            return outs;
+        };
+        turn.pending.insert(request_id.clone(), pending);
+        outs.push(Out::Emit(SessionEvent::ApprovalRequested {
+            turn: turn.number,
+            request_id,
+            action,
+            description: summary,
+        }));
+        outs
+    }
+
+    /// Whether the gate's path check lets `path` be read. The workspace folder itself passes.
+    fn may_read(&self, path: &str) -> bool {
+        // The client takes absolute paths: it, not this check, would expand a URI or `~`. On
+        // Windows a `:` past the drive names a stream (`.env::$DATA`) no rule matches.
+        let stream = cfg!(windows) && path.get(2..).is_some_and(|rest| rest.contains(':'));
+        // No `..`: a link before it would lead somewhere the lexical form does not show.
+        if !Path::new(path).is_absolute() || stream || path.contains("..") {
+            return false;
+        }
+        // The rules hold for the name as given and for the file the system would open, which
+        // resolves short names, links and a workspace reached through a link.
+        let denied = &self.policy.denied_paths;
+        let given = clean_absolute_lexical(&path.replace('\\', "/"));
+        if is_denied_path_clean(&given, denied)
+            || is_denied_path_clean(&self.relative(path), denied)
+        {
+            return false;
+        }
+        let real = normal(Path::new(path));
+        let Ok(inside) = real.strip_prefix(normal(&self.workdir)) else {
+            return false;
+        };
+        let inside = inside.to_string_lossy().replace('\\', "/");
+        inside.is_empty()
+            || check_file_path(&inside, &self.workdir, &self.policy, &self.allowed_paths).is_ok()
+    }
+
+    /// Whether a command's folder is in the workspace.
+    fn runs_inside(&self, folder: &str) -> bool {
+        !folder.contains("..")
+            && normal(&self.workdir.join(native(folder))).starts_with(normal(&self.workdir))
+    }
+
+    /// The command, files, URL or query of a call, else the client's title for it.
+    fn summary(&self, tool: &Value, paths: &[String]) -> String {
+        let args = input(tool);
+        if let Some(command) = args["CommandLine"].as_str() {
+            let folder = args["Cwd"].as_str().map(|d| self.relative(native(d)));
+            return match folder.filter(|folder| !folder.is_empty()) {
+                Some(folder) => format!("{command} (in {folder})"),
+                None => command.to_owned(),
+            };
+        }
+        if !paths.is_empty() {
+            let shown: Vec<String> = paths.iter().map(|p| self.relative(p)).collect();
+            return shown.join(", ");
+        }
+        if let Some(target) = args["Url"].as_str().or_else(|| args["query"].as_str()) {
+            return target.to_owned();
+        }
+        // Anything else is shown with its arguments: the operator approves what they hold.
+        let title = tool["title"].as_str().unwrap_or_default();
+        match args.as_object() {
+            Some(map) if !map.is_empty() => format!("{title} {args}").trim().to_owned(),
+            _ => title.to_owned(),
+        }
+    }
+
+    /// `path` relative to the workdir with forward slashes when it is inside, else as given.
+    fn relative(&self, path: &str) -> String {
+        Path::new(path).strip_prefix(&self.workdir).map_or_else(
+            |_| path.to_owned(),
+            |rel| rel.to_string_lossy().replace('\\', "/"),
+        )
+    }
+}
+
+/// The answer to a permission request: the chosen option, or cancelled without one.
+fn outcome(id: &Value, option: Option<&str>) -> Value {
+    let outcome = option.map_or_else(
+        || json!({"outcome": "cancelled"}),
+        |option| json!({"outcome": "selected", "optionId": option}),
+    );
+    json!({"jsonrpc": "2.0", "id": id, "result": {"outcome": outcome}})
+}
+
+/// The arguments of a tool call.
+fn input(tool: &Value) -> &Value {
+    if tool["rawInput"].is_null() {
+        &tool["args"]
+    } else {
+        &tool["rawInput"]
+    }
+}
+
+/// The client writes some paths as `/C:/...`.
+fn native(path: &str) -> &str {
+    match path.as_bytes() {
+        [b'/', drive, b':', ..] if drive.is_ascii_alphabetic() => &path[1..],
+        _ => path,
+    }
+}
+
+/// Every distinct file a call names, so a second one hidden beside the first is seen.
+fn paths(tool: &Value) -> Vec<String> {
+    let arguments = [&tool["rawInput"], &tool["args"]]
+        .into_iter()
+        .flat_map(|input| PATH_KEYS.iter().map(move |key| &input[*key]));
+    let listed = ["locations", "content"]
+        .into_iter()
+        .flat_map(|key| tool[key].as_array().into_iter().flatten())
+        .map(|entry| &entry["path"]);
+    let key = |path: &str| {
+        let slashed = path.replace('\\', "/");
+        if cfg!(windows) {
+            slashed.to_ascii_lowercase()
+        } else {
+            slashed
+        }
+    };
+    let mut found: Vec<String> = Vec::new();
+    for path in arguments.chain(listed).filter_map(Value::as_str) {
+        let path = native(path);
+        if !path.is_empty() && !found.iter().any(|seen| key(seen) == key(path)) {
+            found.push(path.to_owned());
+        }
+    }
+    found
+}
+
+/// A diff block as removed then added lines.
+fn diff(block: &Value) -> Option<String> {
+    let lines = |key: &str, sign: char| {
+        block[key]
+            .as_str()
+            .into_iter()
+            .flat_map(str::lines)
+            .map(move |line| format!("{sign}{line}\n"))
+    };
+    let text: String = lines("oldText", '-').chain(lines("newText", '+')).collect();
+    (!text.is_empty()).then_some(text)
+}
+
+/// The tokens of a turn. Cache reads are left out, as for Claude Code.
+fn usage(value: &Value) -> Option<ThreadUsage> {
+    let n = |key: &str| value[key].as_u64().unwrap_or(0);
+    let input = n("inputTokens").saturating_add(n("cachedWriteTokens"));
+    let output = n("outputTokens").saturating_add(n("thoughtTokens"));
+    value["inputTokens"].is_u64().then(|| ThreadUsage {
+        input_tokens: input,
+        output_tokens: output,
+        total_tokens: input.saturating_add(output),
+        ..ThreadUsage::default()
+    })
+}
+
+fn clean(text: &str) -> String {
+    sanitize_multiline(&default_redactor(), text, DETAIL_CHARS)
+}
+
+#[cfg(test)]
+mod tests;

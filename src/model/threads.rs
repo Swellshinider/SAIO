@@ -27,12 +27,15 @@ impl PermissionMode {
         }
     }
 
-    /// Profiles without write permission use `ReadOnly`, others use `Auto`, except Codex,
-    /// which uses `Ask`: it cannot enforce the policy's denied paths and commands in `Auto`.
+    /// Profiles without write permission use `ReadOnly`, others use `Auto`, except Codex and
+    /// Antigravity, which use `Ask`: what they are held to depends on their prompts.
     pub fn default_for(profile: &AgentProfile) -> Self {
         if !profile.permissions.can_write() {
             Self::ReadOnly
-        } else if profile.model_policy.provider == "codex" {
+        } else if matches!(
+            profile.model_policy.provider.as_str(),
+            "codex" | "antigravity"
+        ) {
             Self::Ask
         } else {
             Self::Auto

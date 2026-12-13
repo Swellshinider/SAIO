@@ -28,6 +28,10 @@ the [Inbox](desktop-app.md#inbox) gathers project activity and open tasks.
 
 The project path above the composer uses `~` for the operator's home directory.
 
+A sent message is saved and shown before the client starts, which can take several seconds. If
+the client does not start, the conversation shows the error and the next message tries again.
+Stop pressed while the client starts ends the turn without sending it.
+
 - **Chat** mode: choose a model, agent profile and workspace `Worktree` / `Local`, in that
   toolbar order. Hover over each option in the workspace menu for a tooltip explaining its effects.
   The draft is optionally pre-filled and linked from an existing task with editable title,
@@ -38,7 +42,7 @@ The project path above the composer uses `~` for the operator's home directory.
   message, opening a conversation that follows it.
 
 The profile determines permissions. One without file-write, file-delete, Git commit or Git push
-permission uses `Read-only`. One with any of them uses `Ask` on Codex and `Auto` on Claude Code,
+permission uses `Read-only`. One with any of them uses `Ask` on Codex and Antigravity and `Auto` on Claude Code,
 within the profile and project policy.
 
 ## Thread view
@@ -120,10 +124,8 @@ uncommitted changes in the project are not included.
 A `Local` thread works in the project checkout itself and has no branch of its own. One
 `Local` turn runs at a time per project, because they share the checkout.
 
-Threads run on the native `claude` and `codex` clients. A client build that is not among the
-[verified clients](../security/verified-clients.md#verified-clients) is refused with
-`session_unverified`, and the thread then makes no worktree, unless App Settings →
-Conversations allows client builds not verified for conversations.
+Threads run on the native `claude`, `codex` and `agy` clients. The
+[verified clients](../security/verified-clients.md#verified-clients) list the builds checked by hand.
 
 ## Changes and Git actions
 
@@ -174,7 +176,7 @@ it and tries again, and the branch is kept.
 
 **Delete conversation** (the trash button in the thread header, available on idle and archived
 conversations, `ThreadCommand::Delete`) removes the conversation and its whole transcript for
-good after a confirmation dialog. For a `Worktree` conversation the confirmation also offers to
+good after a confirmation dialog, with the client's files under `.saio/sessions/`. For a `Worktree` conversation the confirmation also offers to
 delete its branch: left unchecked, the worktree is committed to the branch like an archive and
 the branch stays; checked, the folder is removed without saving and the branch is deleted with
 `git branch -D`, losing any unmerged work. If Git cannot save or remove the worktree

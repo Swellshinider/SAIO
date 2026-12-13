@@ -36,7 +36,8 @@ turn.
 A conversation derives its execution mode from its current agent profile before each turn.
 A profile without write permission (file write, file delete, Git commit or Git push) uses
 Read-only. A profile with write permission uses Ask on Codex, which cannot enforce the denied
-paths and commands unattended, and Auto on Claude Code.
+paths and commands unattended, and on Antigravity, which is held through its permission
+prompts, and Auto on Claude Code.
 The mode stays fixed for the active turn, and a stored mode is refreshed when the next turn
 starts. The composer changes the model between turns; permissions belong to the agent profile.
 
@@ -70,7 +71,8 @@ permission, and pending requests are denied before a session shuts down.
   mode still applies: asked in `Ask`, at once in `Auto`. Manual leaves the action to the
   operator's buttons, which are separate operator [Git jobs](git.md#git-and-gh).
 - **Opaque tool calls.** A tool call SAIO cannot check against the file, command and network
-  rules (a Codex multi-file patch, move or root grant, terminal input, any unmapped tool) asks
+  rules (a Codex multi-file patch, move or root grant, terminal input, an Antigravity folder search, any
+  unmapped tool) asks
   in `Ask` and is denied in Read-only. In `Auto` an assigned custom tool whose command clears
   the policy runs, and anything else follows the tool policy's escalation default ("When a
   request is outside the policy"): allow, deny (`tool_denied`) or ask, which is the default.
@@ -80,7 +82,7 @@ permission, and pending requests are denied before a session shuts down.
   `erase`, `rmdir`, `rd`, `Remove-Item`, `ri`, `format`, `shred`, `git clean`,
   `git reset --hard` and `git checkout --`. The match is by program name in each part of the
   command (split at `;`, `&`, `|` and line breaks), best effort: a wrapper such as `xargs rm` or
-  a script is not seen. The gate does this for both clients.
+  a script is not seen. The gate does this for every client.
 
 All streaming fragments, reasoning summaries, tool I/O, diffs, approval descriptions and
 queued follow-up messages pass through boundary-aware redaction and ANSI and bidirectional
@@ -141,10 +143,10 @@ its own, so Merge, Push and Open pull request need a `Worktree` thread
 
 ## Client adapters
 
-`RealBackend::open_session` starts the native adapters only for the
-[verified client builds](verified-clients.md#verified-clients) (`session_unverified` otherwise, before a worktree
-is made), unless "Allow client builds not verified for conversations" is on in App Settings →
-Conversations (off by default). The client is found and started the way the runner starts it: the PATH lookup, plain
+`RealBackend::open_session` starts the native adapter of the profile's provider, on any installed
+build. Each adapter's startup checks close a session whose client does not come up with the controls
+asked for (`client_mismatch`); the builds checked by hand are listed in
+[verified clients](verified-clients.md#verified-clients). The client is found and started the way the runner starts it: the PATH lookup, plain
 arguments for a `.cmd` shim, the environment allowlist, and a process-tree kill on shutdown,
 close or crash. Every message goes over stdin. SAIO opens no network listener, and the only
 MCP server it offers a client is the stdio [project memory](#project-memory) server. The wire format alone cannot certify a permission mode, so each adapter checks the
@@ -176,6 +178,18 @@ client's start-up controls before it accepts a turn.
   memory is on: SAIO has no form for an elicitation and registers no dynamic
   tools. Web search, which asks no one, is off in Codex conversations.
 
+- Antigravity runs `agy acp --gemini-dir=.saio/sessions/<thread>/agy` (an absolute path), a
+  configuration folder of SAIO's in place of `~/.gemini`, with `toolPermission: strict` and a
+  hook that denies the tools the profile and mode do not allow. Every other tool arrives as a
+  `session/request_permission`, answered once. A read of an absolute path inside the workspace,
+  whose name as given and resolved file both pass the gate's path check, is answered without
+  asking. A search of a folder goes to the gate as an opaque tool call, and the gate decides
+  everything else, denied paths and commands included. A command whose folder is outside the
+  workspace is rejected. A write of
+  [repository configuration](agent-processes.md#antigravity-repository-configuration) is
+  rejected. A session that is not in the `default` mode, or leaves it, closes with
+  `client_mismatch`. A profile with "Load my client configuration" is refused.
+
 ## Project memory
 
 With project memory on, a conversation's client starts with the `saio_memory` MCP server and its
@@ -197,6 +211,8 @@ the same ([agent execution](../agents/agent-execution.md#agent-execution)).
 - **Codex** gets the server with `default_tools_approval_mode=approve`. A Codex conversation
   answers an approval request for a `saio_memory` tool call with yes, and every other MCP
   elicitation is still declined.
+- **Antigravity** gets the server in ACP `session/new`, with the allow rule
+  `mcp(saio_memory/*)`.
 - The server is the SAIO executable started with the project folder as its only argument. It
   reads standard input only, with a line limit, and opens no socket.
 
@@ -222,7 +238,8 @@ the same ([agent execution](../agents/agent-execution.md#agent-execution)).
   paths and truncation flags persist on `OperatorMessage`.
 - **[Agent skills](../architecture.md#agent-skills) are bounded, redacted operator guidance
   (`src/skills.rs`).** SAIO turns off the native clients' skill and settings loaders (unless a
-  profile loads the user's client configuration), and app-wide skills stored in `<config_dir>/saio.db` are resolved and injected by SAIO itself into
+  profile loads the user's client configuration; Antigravity still reads the repository's rules
+  and skills), and app-wide skills stored in `<config_dir>/saio.db` are resolved and injected by SAIO itself into
   both interactive session preambles (`ThreadSupervisor`) and workflow runs (snapshotted in
   `Run.skills` by `prepare_with_guidance`). Every skill name, description and body is sanitized
   (`sanitize_line` / `sanitize_multiline`), passed through `Redactor`, neutralized against
@@ -299,8 +316,9 @@ involved.
   `codex exec --ignore-user-config` and `-c` overrides do not remove them. SAIO sets the
   approval policy, reviewer and sandbox explicitly, but other settings can still change what
   the client does.
-- Without "Allow client builds not verified for conversations", sessions open only on Windows,
-  and elsewhere they are refused with `session_unverified`. With it, the adapters run on builds
-  and platforms whose protocol and controls were not checked.
-- Claude Code reports usage when the turn ends, so a budget is checked after the turn rather
-  than during it.
+- Conversations run on builds and platforms whose protocol and controls were not checked by hand.
+  A build that stops asking before it acts is not detected beyond the startup checks.
+- Claude Code and Antigravity report usage when the turn ends, so a budget is checked after the
+  turn rather than during it. Antigravity reports no cost.
+- `agy` keeps its own copy of a conversation or run step, unredacted, in its configuration folder
+  under `.saio/sessions/` or `.saio/runs/`. Deleting a conversation removes its folder.
