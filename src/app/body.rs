@@ -273,6 +273,11 @@ impl Render for SaioApp {
             window.remove_window();
             cx.quit();
         }
+        self.focus_lost.get_or_insert_with(|| {
+            cx.on_focus_lost(window, |app, window, cx| {
+                window.focus(&app.focus_handle, cx);
+            })
+        });
         if std::mem::take(&mut self.pending_activate) {
             window.activate_window();
             window.focus(&self.focus_handle, cx);

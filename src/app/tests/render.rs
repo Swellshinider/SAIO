@@ -578,3 +578,53 @@ fn command_palette_builds_items_and_dispatches_actions(cx: &mut TestAppContext) 
         })
     });
 }
+
+#[gpui_kit::test]
+fn shortcuts_keep_working_after_the_focused_control_disappears(cx: &mut TestAppContext) {
+    init_test_app(cx);
+    let fake = Scripted::shared();
+    let seed = seeded("lost-focus", flow_nodes);
+    let root = seed.dir.0.clone();
+    let f = factory(&fake);
+    let (window, visual_cx) = cx.add_window_view(|window, cx| {
+        let app = cx.new(|cx| {
+            SaioApp::new_for_test(
+                root.clone(),
+                Some(seed.ws),
+                Locale::English,
+                Registry::default(),
+                f,
+                crate::run::fake::ready_app_db_at(&root),
+                cx,
+            )
+        });
+        let focus = app.read(cx).focus_handle();
+        window.focus(&focus, cx);
+        gpui_kit::component::Root::new(app, window, cx)
+    });
+    let app = window.read_with(visual_cx, |root, _| {
+        root.view().clone().downcast::<SaioApp>().unwrap()
+    });
+    let draw = |vcx: &mut VisualTestContext| {
+        vcx.run_until_parked();
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+        vcx.run_until_parked();
+    };
+    draw(visual_cx);
+
+    // A handle no frame renders stands for an input or button closed while it had focus.
+    visual_cx.update(|window, cx| {
+        let gone = cx.focus_handle();
+        window.focus(&gone, cx);
+    });
+    draw(visual_cx);
+
+    #[cfg(target_os = "macos")]
+    let shortcut = "cmd-b";
+    #[cfg(not(target_os = "macos"))]
+    let shortcut = "ctrl-b";
+    let before = app.read_with(visual_cx, |app, _| app.sidebar_open);
+    visual_cx.simulate_keystrokes(shortcut);
+    visual_cx.run_until_parked();
+    assert_eq!(app.read_with(visual_cx, |app, _| app.sidebar_open), !before);
+}

@@ -158,6 +158,7 @@ impl SaioApp {
             update_popover_pinned: false,
             pending_update_apply: None,
             focus_handle: cx.focus_handle(),
+            focus_lost: None,
             wake,
             _wake_task: wake_task,
             poll_task: None,

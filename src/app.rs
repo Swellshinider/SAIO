@@ -510,6 +510,8 @@ pub struct SaioApp {
     pub(crate) update_popover_pinned: bool,
     pending_update_apply: Option<StagedUpdate>,
     focus_handle: FocusHandle,
+    /// Returns focus to the shell when the focused control goes away, so shortcuts keep working.
+    focus_lost: Option<Subscription>,
     wake: Arc<WakeSignal>,
     _wake_task: Task<()>,
     poll_task: Option<Task<()>>,
