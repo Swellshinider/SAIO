@@ -553,7 +553,7 @@ impl Backend for RealBackend {
         if agent::needs_review_report(profile) {
             return Err("invalid_report".into());
         }
-        let controls = agent::controls(client, profile, &job.policy)
+        let controls = agent::flow_controls(client, profile, &job.policy)
             .map_err(|_| "permission_not_enforceable")?;
         let program =
             process::find_program(&self.dirs(), client.program()).ok_or("client_missing")?;

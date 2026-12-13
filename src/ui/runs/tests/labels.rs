@@ -52,6 +52,8 @@ fn every_failure_code_in_the_run_module_is_in_the_list() {
         "=> Err(\"",
     ];
     let not_codes = [
+        // Why `flow_controls` refuses a profile, shown as `permission_not_enforceable`.
+        "agy_tool_folder",
         "after_stop",
         "integration",
         "push",

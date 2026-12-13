@@ -367,6 +367,21 @@ pub fn controls(
     Ok(controls)
 }
 
+/// `controls` for a workflow step, where the client decides each command by its own rules.
+/// An Antigravity rule names a command and not its folder, so the exact commands of tools
+/// are refused there. A conversation asks SAIO for each one and uses `controls`.
+pub fn flow_controls(
+    client: Client,
+    profile: &AgentProfile,
+    policy: &ToolPolicy,
+) -> Result<Controls, Refusal> {
+    let controls = controls(client, profile, policy)?;
+    if client == Client::Antigravity && controls.shell && !profile.permissions.shell_execute {
+        return Err("agy_tool_folder");
+    }
+    Ok(controls)
+}
+
 /// Whether a profile can run on `client` at all, as the error code that refuses it.
 pub fn runnable(
     client: Client,
@@ -381,7 +396,7 @@ pub fn runnable(
         return Err("node_not_runnable");
     }
     // A tool's own refusal says what to change, so the operator sees it as it is.
-    controls(client, profile, policy)
+    flow_controls(client, profile, policy)
         .map(|_| ())
         .map_err(|why| {
             if why.starts_with("tool_") {

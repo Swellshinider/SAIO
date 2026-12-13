@@ -445,6 +445,58 @@ fn a_read_inside_the_workspace_is_allowed_and_a_denied_one_refused() {
 }
 
 #[test]
+fn the_project_memory_runs_without_asking() {
+    let work = Work::new("memory");
+    let files = work.0.join(".saio/sessions/th-1");
+    let schemas = memory_schemas(&files).unwrap();
+    std::fs::create_dir_all(&schemas).unwrap();
+    std::fs::write(schemas.join("memory_list.json"), "{}").unwrap();
+    std::fs::write(schemas.parent().unwrap().join("other.json"), "{}").unwrap();
+    let text = |path: PathBuf| path.to_string_lossy().into_owned();
+    let schema = json!({"Path": text(schemas.join("memory_list.json"))});
+    let server = |name: &str| json!({"ServerName": name, "ToolName": "memory_list"});
+
+    let (mut state, _) = work.in_turn();
+    let asks = |state: &mut State, name: &str, kind: &str, input: Value| {
+        let id = input.to_string();
+        let outs = state.on_message(&ask(call(&id, name, kind, input, "pending")));
+        sent(&outs).into_iter().cloned().collect::<Vec<_>>()
+    };
+    // Off, the schema is a file under `.saio/` and the call is for the operator.
+    assert_eq!(
+        asks(&mut state, "read_file", "read", schema.clone()),
+        [selected("deny")]
+    );
+    assert!(
+        asks(
+            &mut state,
+            "call_mcp_tool",
+            "execute",
+            server("saio_memory")
+        )
+        .is_empty()
+    );
+
+    state.memory_schemas = Some(schemas.clone());
+    let allowed = [selected("allow")];
+    assert_eq!(asks(&mut state, "read_file", "read", schema), allowed);
+    let input = server("saio_memory");
+    assert_eq!(asks(&mut state, "call_mcp_tool", "execute", input), allowed);
+    // Another server, a file beside the folder and the session's settings stay refused.
+    assert!(asks(&mut state, "call_mcp_tool", "execute", server("other")).is_empty());
+    for path in [
+        schemas.parent().unwrap().join("other.json"),
+        schemas.join("../other.json"),
+        files.join("agy/antigravity-cli/settings.json"),
+    ] {
+        assert_eq!(
+            asks(&mut state, "read_file", "read", json!({"Path": text(path)})),
+            [selected("deny")]
+        );
+    }
+}
+
+#[test]
 fn a_successful_edit_reports_the_changed_file() {
     let work = Work::new("edit");
     let (mut state, _) = work.in_turn();
