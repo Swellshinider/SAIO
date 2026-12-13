@@ -62,10 +62,11 @@ Conversations, including guided conversations and run results in chat, are speci
   - Whether it is folded, how wide it is, and whether **Recents** is collapsed — along with the
     Runs right-hand inspector panel state (`Ctrl+\` / `Cmd+\`) — are kept per user, with the
     recent projects, theme and language.
-  - The rail has Inbox, Skills, Instructions, Search, a project switcher, **Add project**, the
-    open project's New conversation, Tasks and Runs, and a pinned **Settings** button that opens
-    App Settings. Its expand button sits above the **Settings** divider. The rail has no
-    project-settings button: use the `⋯` menu or the command palette.
+  - The rail mirrors the expanded sidebar in the same order: Search, New conversation, **Add
+    project**, Inbox, Skills and Instructions, then a project switcher and a pinned **Settings**
+    button that opens App Settings. The switcher menu lists the projects and, for the open one,
+    **Tasks**, **Runs** and **Project settings**. The expand button sits above the **Settings**
+    divider.
 - Screens share one visual language (`src/theme.rs`, built on GPUI + `gpui-component` and Lucide
   SVG icons): calm charcoal/alabaster neutral surfaces in custom SAIO Dark and SAIO Light themes,
   neutral pill selections, quiet hairline borders, one soft cobalt accent, centered reading

@@ -27,6 +27,26 @@ impl SaioApp {
             }))
     }
 
+    /// The project **New conversation** opens in, and whether that screen is showing.
+    pub(super) fn new_thread_target(&self) -> (Option<PathBuf>, bool) {
+        let target = self
+            .current()
+            .filter(|e| matches!(e.mode, Mode::Project(_)))
+            .or_else(|| {
+                self.projects
+                    .iter()
+                    .find(|e| matches!(e.mode, Mode::Project(_)))
+            })
+            .map(|e| e.root.clone());
+        let active = self.global_view == GlobalView::Project
+            && self.current().is_some_and(|e| {
+                matches!(e.mode, Mode::Project(_))
+                    && e.tab == Tab::Threads
+                    && e.screens.threads.shown_thread_id().is_none()
+            });
+        (target, active)
+    }
+
     pub(super) fn render_sidebar_expanded(
         &mut self,
         window: &mut Window,
@@ -70,22 +90,7 @@ impl SaioApp {
         let recents_collapsed = self.recents_collapsed && !searching;
         let recents_expanded = self.recents_expanded || searching;
 
-        let active_open_root = self
-            .current()
-            .filter(|e| matches!(e.mode, Mode::Project(_)))
-            .or_else(|| {
-                self.projects
-                    .iter()
-                    .find(|e| matches!(e.mode, Mode::Project(_)))
-            })
-            .map(|e| e.root.clone());
-
-        let new_thread_active = !in_global
-            && self.current().is_some_and(|e| {
-                matches!(e.mode, Mode::Project(_))
-                    && e.tab == Tab::Threads
-                    && e.screens.threads.shown_thread_id().is_none()
-            });
+        let (active_open_root, new_thread_active) = self.new_thread_target();
 
         // 0. Codex/Claude-style top header: wordmark on left, Filter + Search buttons on right.
         let filter_handle = app_handle.clone();
@@ -598,19 +603,7 @@ impl SaioApp {
             let root_close = root.clone();
             let root_menu = root.clone();
             let menu_handle = app_handle.clone();
-            let menu_labels = [
-                (
-                    Tab::Tasks,
-                    theme::icon::CHECK_CIRCLE,
-                    locale.text("nav.tasks"),
-                ),
-                (Tab::Runs, theme::icon::PLAY, locale.text("runs.title")),
-                (
-                    Tab::Settings,
-                    theme::icon::SETTINGS,
-                    locale.text("nav.project_settings"),
-                ),
-            ];
+            let menu_labels = project_menu_tabs(locale);
             let new_thread_label = locale.text("nav.new_thread").to_owned();
             let close_project_label = locale.text("nav.close_project").to_owned();
 
@@ -1370,4 +1363,23 @@ impl SaioApp {
             .child(footer)
             .into_any_element()
     }
+}
+
+/// The project screens a project menu opens, in the expanded sidebar and in the rail.
+pub(super) fn project_menu_tabs(
+    locale: Locale,
+) -> [(Tab, gpui_kit::component::IconName, &'static str); 3] {
+    [
+        (
+            Tab::Tasks,
+            theme::icon::CHECK_CIRCLE,
+            locale.text("nav.tasks"),
+        ),
+        (Tab::Runs, theme::icon::PLAY, locale.text("runs.title")),
+        (
+            Tab::Settings,
+            theme::icon::SETTINGS,
+            locale.text("nav.project_settings"),
+        ),
+    ]
 }
