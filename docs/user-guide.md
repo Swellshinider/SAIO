@@ -38,11 +38,21 @@ traffic. Adding the project's `.git` folder under **Extra writable folders (Code
 a Codex agent commit from its worktree (not verified with a real client). Read the [client permission
 limits](agents/agent-execution.md#permissions) before changing these controls.
 
+### Use Antigravity instead of Claude Code
+
+In **Project settings → Agents**, set **Provider** to **Antigravity** and **Model** to
+`default`, `gemini-4-neon-medium`, `gemini-4-carbon-medium` or any id that `agy models` lists,
+then save.
+
+- For workflow runs, open **Limits and tools**, empty **Denied paths** and save.
+- Leave **Load my client configuration** off. SAIO runs `agy` on a configuration folder of its
+  own, with your sign-in and none of your `~/.gemini` settings.
+- A repository with hooks, plugins or MCP settings in `.agents`, `.agent`, `_agents` or
+  `_agent` is refused ([why](security/agent-processes.md#antigravity-repository-configuration)).
+
 ## Conversations
 
-Chat is available on Windows. On other platforms, or with a client version SAIO has not
-checked, turn on **Allow client builds not verified for conversations** in **Settings →
-Conversations** to try it. Click **New conversation**, pick an agent and send your request.
+Chat is checked on Windows ([verified clients](security/verified-clients.md)). Click **New conversation**, pick an agent and send your request.
 The project heading and composer are centered in the workspace. The toolbar orders the
 controls as model, agent and Local/Worktree; in an existing conversation, its agent and
 workspace are fixed. Hover over the workspace control or an option to read how it works.
@@ -94,7 +104,8 @@ In **Agents**, each profile sets what its agent may do:
 
 The conversation follows its agent profile. A profile without file-write, file-delete, Git
 commit or Git push permission is read-only. A Claude Code profile with any of them runs in Auto
-mode within its profile and the project policy, and a Codex one runs in Ask mode, which asks
+mode within its profile and the project policy, and a Codex or Antigravity one runs in Ask
+mode, which asks
 you before each write, command or network action. In **Limits and tools**, **When a request is outside the policy** decides what happens in
 Auto mode to an action SAIO cannot check: allow it, deny it, or ask you (the default).
 

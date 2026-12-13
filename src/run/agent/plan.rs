@@ -1,3 +1,4 @@
+use super::controls::antigravity_destructive_rules;
 use super::*;
 use crate::memory::{self, Server};
 
@@ -10,6 +11,8 @@ pub struct Paths<'a> {
     pub schema: &'a str,
     /// The MCP configuration of the memory tool, which Claude Code reads.
     pub mcp: &'a str,
+    /// Antigravity's own folder, absolute: it does not take a relative one.
+    pub home: &'a str,
     /// The project memory tool the client is given. `None` when it is off.
     pub memory: Option<&'a Server>,
 }
@@ -39,11 +42,13 @@ pub struct Plan {
     pub schema: Option<String>,
     /// What to write to the MCP configuration file the arguments name, if they name one.
     pub mcp: Option<String>,
+    /// Antigravity's hooks file, which its folder holds.
+    pub hooks: Option<String>,
     /// What the client's own start-up event has to say, or it is stopped.
     pub expect: Option<Expect>,
 }
 
-/// What Claude Code reports about itself in its first event: the permission mode that came
+/// What Claude Code or Antigravity reports about itself in its first event: the permission mode that came
 /// from SAIO's settings file (so the file, and the rules in it, did load) and the tools.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Expect {
@@ -94,6 +99,7 @@ pub fn plan(
         settings: None,
         schema: None,
         mcp: None,
+        hooks: None,
         expect: None,
     };
     match client {
@@ -301,6 +307,56 @@ pub fn plan(
                 args.push(s(id));
             }
             args.push(s("-"));
+        }
+        Client::Antigravity => {
+            // No `-p`, which takes the next argument: the prompt comes on standard input.
+            args.push(format!("--gemini_dir={}", paths.home));
+            args.extend(
+                [
+                    "--input-format",
+                    "stream-json",
+                    "--output-format",
+                    "stream-json",
+                ]
+                .map(s),
+            );
+            if model != "default" {
+                args.extend([s("--model"), s(model)]);
+            }
+            if let Some(schema) = &schema {
+                args.extend([s("--json-schema"), s(paths.schema)]);
+                plan.schema = Some(schema.to_string());
+            }
+            // The conversation is stored in the folder, which a later start is given again.
+            if let Some(id) = ask.resume {
+                args.extend([s("--conversation"), s(id)]);
+            }
+            let mut allow = controls.allow.clone();
+            let mut deny = controls.deny.clone();
+            deny.extend(antigravity::protected_rules());
+            if controls.shell && profile.permissions.guarded_shell {
+                deny.extend(antigravity_destructive_rules());
+            }
+            let memory = paths.memory.is_some();
+            if let Some(server) = paths.memory {
+                allow.push(format!("mcp({}/*)", memory::SERVER));
+                plan.mcp = Some(server.antigravity_config());
+            }
+            plan.settings = Some(antigravity::settings("request-review", &allow, &deny));
+            // Some tools run whatever the rules say (`search_web`), so a hook refuses them.
+            plan.hooks = Some(antigravity::hooks(&antigravity::denied_tools(
+                controls.read,
+                controls.write,
+                controls.shell,
+                controls.web,
+                memory,
+            )));
+            plan.expect = Some(Expect {
+                mode: "request-review",
+                tools: antigravity::known_tools(),
+                user_config: false,
+                memory,
+            });
         }
     }
     plan.args = args;

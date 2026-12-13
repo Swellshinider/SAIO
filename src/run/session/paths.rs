@@ -2,7 +2,7 @@ use super::*;
 
 // ---- Path confinement, normalization, symlinks, denied & allowed paths -----
 
-pub(super) fn check_file_path(
+pub(crate) fn check_file_path(
     raw: &str,
     workdir: &Path,
     policy: &ToolPolicy,

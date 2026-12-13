@@ -3,7 +3,7 @@
 ## Intent
 
 Run a workflow definition on a task, on the developer's machine, with the native clients
-they already use (Claude Code and Codex). Every agent works in its own Git worktree, under
+they already use (Claude Code, Codex and Antigravity). Every agent works in its own Git worktree, under
 the permissions of its profile. A run ends on a local branch, and the operator decides what
 leaves the machine.
 
@@ -285,7 +285,7 @@ is built next to the type, so there is one definition, and a test checks that th
 The profile's `output_schema` names the report the agent returns:
 
 - `PlanReport.v1`, `WorkerReport.v1`, `ReviewReport.v1` and `DecisionReport.v1` are validated,
-  and the schema is handed to the client (Claude Code `--json-schema`, Codex `--output-schema`).
+  and the schema is handed to the client (Claude Code and Antigravity `--json-schema`, Codex `--output-schema`).
 - Any other name, including an empty one, is **free-form**. Nothing is refused at start,
   because profiles with names such as `ManagerAnalysis.v1` already exist. The client is
   asked for a short summary and its final message is kept as text. No verdict can be read
@@ -514,7 +514,7 @@ each one as `runs.code.<code>`, showing a code it does not know as it is.
   wired so it can run is refused at start and creates nothing.
 - Read-only profiles cannot change the repository, and a worker without a shell, or on
   Codex, never writes outside its worktree and the extra writable folders of its profile.
-  Claude Code's shell is not confined, which is why a profile gets it only with every
+  The shells of Claude Code and Antigravity are not confined, which is why a profile gets it only with every
   permission or as a guarded shell the user chose.
 - The prompt never appears in a process argument list.
 - A malformed or wrongly versioned report fails its node and never advances the run.

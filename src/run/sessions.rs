@@ -346,6 +346,8 @@ fn found_transcript(home: &Path, provider: &str, id: &str) -> Result<Option<Path
     let mut remaining = MAX_ENTRIES;
     let mut found = None;
     match Client::for_provider(provider).ok_or(UNSAFE)? {
+        // Antigravity keeps conversations in SQLite, never registered for the sweep.
+        Client::Antigravity => return Ok(None),
         Client::ClaudeCode => {
             let name = format!("{id}.jsonl");
             find_in(
@@ -457,7 +459,7 @@ fn transcript_matches(path: &Path, provider: &str, id: &str, worktree: &Path) ->
                     && record["payload"]["id"].as_str() == Some(id)
                     && cwd_matches(&record["payload"]["cwd"])
             }),
-        None => false,
+        Some(Client::Antigravity) | None => false,
     }
 }
 

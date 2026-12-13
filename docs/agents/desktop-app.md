@@ -168,8 +168,9 @@ something creates a new version. A profile can be disabled or duplicated.
 Besides the file, shell, network and tool switches, the permissions hold **Git read** and, for
 each of **Git commit**, **Git push** and **Open pull request**, **Manual** (only the operator
 does it) or **Autonomous** (the agent may do it itself), **Shell with best-effort rules** (a
-guarded shell), **Load my client configuration** and **Extra writable folders (Codex)**, one
-absolute folder per line. The limits hold **Maximum questions per step** (default 3, 1 to 20).
+guarded shell), **Load my client configuration** (refused for Antigravity) and **Extra writable folders (Codex)**, one
+absolute folder per line. Turning the shell on also turns on file deletion and **Shell with best-effort rules**, and turning
+it off turns those rules off. The limits hold **Maximum questions per step** (default 3, 1 to 20).
 What each one does is in [Agent execution](agent-execution.md#permissions) and
 [Interactive sessions](../security/sessions.md#permission-modes-and-the-effect-gate).
 
@@ -264,7 +265,7 @@ header, a strip of step selectors above a centered agent stream (inline approval
 report previews, expandable activity summaries, and a reply dock anchored at the
 bottom for agent questions), and a collapsible, resizable right-hand **Inspector** (`Ctrl+\` /
 `Cmd+\`). A workflow with dynamic steps (a fan-out, a decision, per-item or conditional agents)
-runs too. A run needs `git` on the PATH and the `claude` or `codex` client the workflow's agents
+runs too. A run needs `git` on the PATH and the `claude`, `codex` or `agy` client the workflow's agents
 use.
 
 - **Start a run.** The command palette's start run action opens a dialog. The **Start run**
@@ -353,14 +354,15 @@ use.
     ends its activity indicator even if a tool has no result. While the step runs it opens at the
     end and follows new output while scrolled to the end, so scrolling up keeps the reading
     position, and a fold that was opened stays open when the screen refreshes. It reads Claude Code's
-    `stream-json` events and Codex's `exec --json` items (a Codex item that starts and then
-    completes is one row). A line that is not an event is shown as text. A cut line that starts
+    `stream-json` events, Codex's `exec --json` items (a Codex item that starts and then
+    completes is one row) and Antigravity's `stream-json` events (the chunks of one answer are
+    joined). A line that is not an event is shown as text. A cut line that starts
     like an event (`{"type":"`) shows as one note instead of half-written JSON, and a tool it
     answers is marked done, or failed when the part that is left says so (its output is lost);
     any other cut line stays text. The output of an MCP tool call shows as its text. Events this
     version does not know are left out. Text is cleaned after the JSON is decoded and cut (8000
     characters for what is said, 4000 for an input or an output), and is never interpreted. A
-    failed `result` event (Claude Code) or `turn.failed` (Codex) shows the message of the
+    failed `result` event (Claude Code, Antigravity) or `turn.failed` (Codex) shows the message of the
     client, such as an exhausted balance, in a notice under "Failed". The chat only shows what
     the log kept: a log that reached its size limit says so, and the chat shows the last 512 KiB
     and 1000 lines. Text arrives one message at a time, not word by word.
@@ -425,9 +427,8 @@ does not depend on the selected project.
   applied right away, to running conversations too: **Send message shortcut** (`Enter` sends
   and `Ctrl+Enter` / `Cmd+Enter` adds a line by default, with an option to invert them),
   **Max queued messages** (default 10, 1 to
-  100), **Max attached files per message** (default 8, 1 to 64), **Close an idle conversation
-  after (minutes)** (default 10, 1 to 1440) and **Allow client builds not verified for
-  conversations** (off by default, see [Verified clients](../security/verified-clients.md#interactive-session-builds)).
+  100), **Max attached files per message** (default 8, 1 to 64) and **Close an idle conversation
+  after (minutes)** (default 10, 1 to 1440).
   **Give agents a project memory** (on by default) gives run steps and conversations the
   [memory tools](../architecture.md#project-memory); it applies to the next run step and reopens
   a conversation's session.
@@ -466,7 +467,7 @@ does not depend on the selected project.
   language are set in App Settings.
 - The sidebar lists conversations per project. Tasks and Runs open from the project's `⋯` menu
   and the command palette.
-- Automated checks use fake clients, never real `claude`, `codex`, `gh` or the network. All
+- Automated checks use fake clients, never real `claude`, `codex`, `agy`, `gh` or the network. All
   labels, states and errors are present in English, Brazilian Portuguese and Spanish.
 
 ## Out of scope

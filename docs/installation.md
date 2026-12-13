@@ -3,13 +3,14 @@
 ## Requirements
 
 - [Git](https://git-scm.com/) 2.40 or later on your `PATH`.
-- [Claude Code](https://claude.com/claude-code) or [Codex](https://openai.com/codex/),
-  installed and signed in.
+- [Claude Code](https://claude.com/claude-code), [Codex](https://openai.com/codex/) or
+  [Antigravity CLI](https://antigravity.google/) (`agy` `1.5.x`), installed and signed in.
 - [GitHub CLI](https://cli.github.com/) (`gh`), only to open pull requests.
 - A system with GPU graphics: DirectX on Windows, Metal on macOS (13 or later, Apple
   Silicon), Vulkan on Linux.
 
-Chat and guided conversations work on Windows, with Claude Code `2.1.x` or Codex `0.172.x`.
+Chat and guided conversations are [checked](security/verified-clients.md) on Windows with Claude
+Code `2.1.x` and Codex `0.172.x`.
 Workflow runs work on Windows, macOS and Linux.
 
 ## Install

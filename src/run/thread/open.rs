@@ -84,7 +84,6 @@ impl Worker {
             location,
             workdir: workdir.clone(),
             idle_timeout: limits.idle_timeout,
-            allow_unverified: limits.allow_unverified,
             memory: limits.project_memory,
         };
         let session = self

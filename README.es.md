@@ -6,7 +6,8 @@
 
 SAIO es una aplicación de escritorio que pone a agentes de programación con IA a trabajar en tus
 proyectos, a tu manera. Abre la carpeta de un proyecto, conversa con un agente o encárgale una
-tarea, usando el cliente de Claude Code o de Codex que ya usas. SAIO está en **Alpha**.
+tarea, usando el cliente de Claude Code, de Codex o de Antigravity que ya usas. SAIO está en
+**Alpha**.
 
 <p align="center">
   <a href="README.md">English</a> | <a href="README.pt-BR.md">Português (Brasil)</a> | <b>Español</b>
@@ -18,8 +19,9 @@ tarea, usando el cliente de Claude Code o de Codex que ya usas. SAIO está en **
 
 - [Git](https://git-scm.com/) y una carpeta de proyecto que sea un repositorio Git con al menos
   un commit.
-- [Claude Code](https://claude.com/claude-code) o [Codex](https://openai.com/codex/),
-  instalado y con la sesión iniciada.
+- [Claude Code](https://claude.com/claude-code), [Codex](https://openai.com/codex/) o
+  [Antigravity CLI](https://antigravity.google/) (`agy` `1.5.x`), instalado y con la sesión
+  iniciada.
 - [GitHub CLI](https://cli.github.com/) (`gh`), solo para abrir pull requests y hacer merge de ellos.
 
 | | Windows x64 | macOS 13+ (Apple Silicon) | Linux x64 |
@@ -27,7 +29,7 @@ tarea, usando el cliente de Claude Code o de Codex que ya usas. SAIO está en **
 | Chat y conversaciones guiadas | Sí | No | No |
 | Ejecuciones de flujos de trabajo | Sí | Sí | Sí |
 
-El chat y las conversaciones guiadas necesitan Claude Code `2.1.x` o Codex `0.172.x`.
+El chat y las conversaciones guiadas están verificados en Windows con Claude Code `2.1.x` y Codex `0.172.x`.
 
 ### Instalación
 
@@ -53,12 +55,13 @@ el disco; consulta [cómo desinstalar](docs/installation.md#uninstall).
 1. Abre SAIO, haz clic en **Añadir proyecto** y elige la carpeta de tu proyecto.
 2. Ponle un **Nombre** al proyecto y haz clic en **Crear**. SAIO guarda sus datos en una carpeta
    `.saio/` que Git ignora.
-3. Abre **Configuración → Proveedores** y activa Claude Code o Codex.
+3. Abre **Configuración → Proveedores** y activa Claude Code, Codex o Antigravity.
 4. Haz clic en **Nueva conversación**, elige un agente, describe lo que quieres y pulsa
    **Enviar**. En macOS y Linux, elige **Flujo** y pulsa **Ejecutar**.
 
-Los agentes predeterminados usan Claude Code. Si usas Codex, cámbialos como se explica en la
-[guía de usuario](docs/user-guide.md#use-codex-instead-of-claude-code).
+Los agentes predeterminados usan Claude Code. Si usas otro cliente, cámbialos como se explica
+en la guía de usuario para [Codex](docs/user-guide.md#use-codex-instead-of-claude-code) o
+[Antigravity](docs/user-guide.md#use-antigravity-instead-of-claude-code).
 
 ## Lo que puedes hacer
 

@@ -213,6 +213,7 @@
   "runs.code.client_missing": "O cliente não foi encontrado no PATH.",
   "runs.code.client_unsafe": "Um argumento ou o caminho do cliente não pôde ser passado com segurança.",
   "runs.code.client_mismatch": "O cliente não iniciou com os controles que o SAIO pediu.",
+  "runs.code.agy_repo_config": "O repositório contém hooks, plugins ou configurações de MCP do Antigravity (.agents e pastas semelhantes), que seriam executados fora das regras do perfil. Remova-os ou use outro cliente.",
   "runs.code.session_unavailable": "Não foi possível verificar a sessão salva ou seu worktree.",
   "runs.code.invalid_report": "O relatório do agente estava ausente ou inválido.",
   "runs.code.permission_not_enforceable": "O cliente não consegue impor uma permissão que o agente pede.",

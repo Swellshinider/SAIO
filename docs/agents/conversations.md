@@ -38,7 +38,7 @@ The project path above the composer uses `~` for the operator's home directory.
   message, opening a conversation that follows it.
 
 The profile determines permissions. One without file-write, file-delete, Git commit or Git push
-permission uses `Read-only`. One with any of them uses `Ask` on Codex and `Auto` on Claude Code,
+permission uses `Read-only`. One with any of them uses `Ask` on Codex and Antigravity and `Auto` on Claude Code,
 within the profile and project policy.
 
 ## Thread view
@@ -120,10 +120,8 @@ uncommitted changes in the project are not included.
 A `Local` thread works in the project checkout itself and has no branch of its own. One
 `Local` turn runs at a time per project, because they share the checkout.
 
-Threads run on the native `claude` and `codex` clients. A client build that is not among the
-[verified clients](../security/verified-clients.md#verified-clients) is refused with
-`session_unverified`, and the thread then makes no worktree, unless App Settings →
-Conversations allows client builds not verified for conversations.
+Threads run on the native `claude`, `codex` and `agy` clients. The
+[verified clients](../security/verified-clients.md#verified-clients) list the builds checked by hand.
 
 ## Changes and Git actions
 

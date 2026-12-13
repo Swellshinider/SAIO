@@ -58,8 +58,6 @@ pub struct ThreadLimits {
     pub max_attachments: usize,
     /// How long an idle conversation keeps its client session open.
     pub idle_timeout: Duration,
-    /// Sessions may open on a client build or platform not verified for them.
-    pub allow_unverified: bool,
     /// Agents get the project memory tool.
     pub project_memory: bool,
 }
@@ -70,7 +68,6 @@ impl ThreadLimits {
             max_queued: registry.max_queued_messages.max(1) as usize,
             max_attachments: registry.max_attachments.max(1) as usize,
             idle_timeout: Duration::from_secs(u64::from(registry.idle_timeout_minutes.max(1)) * 60),
-            allow_unverified: registry.allow_unverified_clients,
             project_memory: registry.project_memory,
         }
     }

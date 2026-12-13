@@ -99,7 +99,7 @@ fn lists_blanks_and_presets_are_cleaned() {
 fn blank_input_prefers_an_enabled_provider() {
     let mut list = providers::catalog();
     assert_eq!(blank_input(&list).model_policy.provider, "claude-code");
-    list[2].enabled = true;
+    list[3].enabled = true;
     let blank = blank_input(&list);
     assert_eq!(blank.model_policy.provider, "anthropic");
     assert_eq!(blank.model_policy.model, "claude-opus-5-5");

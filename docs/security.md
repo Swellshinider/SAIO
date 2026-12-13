@@ -1,7 +1,7 @@
 # Security and permission model
 
-SAIO is a native desktop app that runs workflows on the native Claude Code and Codex
-clients. This page and the ones below describe what the app guarantees. Runs and
+SAIO is a native desktop app that runs workflows on the native Claude Code, Codex and
+Antigravity clients. This page and the ones below describe what the app guarantees. Runs and
 conversations use the runner's Git layer and client adapters, and the tests cover them with a
 fake client. One local operator controls each instance (see the
 [process model](architecture.md#process-model)).
@@ -112,7 +112,7 @@ the profile and the tool policy. A permission the client cannot enforce is
 refused when the run starts and is never silently dropped. The one exception is a profile
 the user gives a guarded shell ("Shell with best-effort rules"), where the file, path and Git
 rules the shell could get around become text rules, and destructive commands are denied to
-Claude Code in a workflow and asked of the operator in a conversation. Container isolation
+Claude Code and Antigravity in a workflow and asked of the operator in a conversation. Container isolation
 is out of scope: it would need Docker and a way to sign the client in inside the
 container.
 

@@ -20,7 +20,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 impl Error {
     /// Every code `code()` can return. The catalog check uses it so no error goes untranslated.
     #[cfg(test)]
-    pub const ALL_CODES: [&'static str; 101] = [
+    pub const ALL_CODES: [&'static str; 100] = [
         "not_found",
         "locked",
         "already_initialized",
@@ -94,7 +94,6 @@ impl Error {
         "session_unsupported",
         "approval_stale",
         "policy_denied",
-        "session_unverified",
         "session_closed",
         "client_missing",
         "client_unsafe",

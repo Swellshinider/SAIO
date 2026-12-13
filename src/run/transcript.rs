@@ -72,6 +72,8 @@ pub enum Entry {
 pub fn parse(lines: &[String]) -> Vec<Entry> {
     let mut out = Vec::new();
     let mut tools: HashMap<String, usize> = HashMap::new();
+    // Antigravity's answers come in pieces: where each step's row is, and its text so far.
+    let mut said: HashMap<u64, (Option<usize>, String)> = HashMap::new();
     for line in lines {
         let Ok(event) = serde_json::from_str::<Value>(line) else {
             out.push(Entry::Raw(clean(line, TEXT_CAP)));
@@ -81,7 +83,10 @@ pub fn parse(lines: &[String]) -> Vec<Entry> {
             match kind {
                 "text" => {
                     let text = event["text"].as_str().unwrap_or("");
-                    if event["cut"] == true && text.starts_with(r#"{"type":""#) {
+                    let half = [r#"{"type":""#, r#"{"event":""#]
+                        .iter()
+                        .any(|start| text.starts_with(start));
+                    if event["cut"] == true && half {
                         // Half an event: never shown as text, and a tool it answers is done.
                         finish_cut(text, &mut out, &tools);
                         if !matches!(out.last(), Some(Entry::Cut)) {
@@ -94,6 +99,10 @@ pub fn parse(lines: &[String]) -> Vec<Entry> {
                 "log_full" => out.push(Entry::Full),
                 _ => {}
             }
+            continue;
+        }
+        if let Some(kind) = event["event"].as_str() {
+            antigravity(kind, &event, &mut out, &mut tools, &mut said);
             continue;
         }
         match event["type"].as_str() {
@@ -380,6 +389,108 @@ fn codex_tool(kind: &str, item: &Value) -> Tool {
     }
 }
 
+/// The events of Antigravity. A step is matched on its index: the pieces of an answer add up
+/// to one row, and a tool that starts and then ends is one row that changes.
+fn antigravity(
+    kind: &str,
+    event: &Value,
+    out: &mut Vec<Entry>,
+    tools: &mut HashMap<String, usize>,
+    said: &mut HashMap<u64, (Option<usize>, String)>,
+) {
+    match kind {
+        "init" => out.push(Entry::Started {
+            model: clean(event["init"]["model"].as_str().unwrap_or(""), NAME_CAP),
+        }),
+        "step_update" => {
+            let step = &event["step_update"];
+            let Some(index) = step["step_index"].as_u64() else {
+                return;
+            };
+            match step["step_type"].as_str().unwrap_or("") {
+                "agent_response" => {
+                    let (row, text) = said.entry(index).or_default();
+                    // Past what is shown, more pieces change nothing.
+                    if text.len() <= 4 * TEXT_CAP {
+                        text.push_str(step["text_delta"].as_str().unwrap_or(""));
+                    }
+                    let shown = clean(text, TEXT_CAP);
+                    if shown.trim().is_empty() {
+                        return;
+                    }
+                    match row.and_then(|i| out.get_mut(i)) {
+                        Some(slot) => *slot = Entry::Text(shown),
+                        None => {
+                            *row = Some(out.len());
+                            out.push(Entry::Text(shown));
+                        }
+                    }
+                }
+                "tool" => {
+                    let entry = Entry::Tool(antigravity_tool(step));
+                    let id = format!("step:{index}");
+                    match tools.get(&id).and_then(|i| out.get_mut(*i)) {
+                        Some(slot) => *slot = entry,
+                        None => {
+                            tools.insert(id, out.len());
+                            out.push(entry);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        "result" => {
+            let result = &event["result"];
+            // A refused permission prompt ends the turn as a success with no answer.
+            let denied: Vec<&str> = result["denied_actions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|d| d["action"].as_str().unwrap_or(""))
+                .collect();
+            let failed = result["status"] != "SUCCESS" || !denied.is_empty();
+            let refused =
+                (!denied.is_empty()).then(|| format!("denied_actions: {}", denied.join(", ")));
+            out.push(Entry::Finished {
+                failed,
+                turns: result["num_turns"].as_u64(),
+                cost: None,
+                message: failure_message(failed, result["error"].as_str().or(refused.as_deref())),
+            });
+        }
+        _ => {}
+    }
+}
+
+fn antigravity_tool(step: &Value) -> Tool {
+    let info = &step["tool_info"];
+    let input = &info["parameters"];
+    // Its parameters are capitalised (`Path`, `CommandLine`).
+    let first = SUMMARY_KEYS.iter().chain(&["commandline"]).find_map(|key| {
+        let (_, value) = input
+            .as_object()?
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(key))?;
+        value.as_str()
+    });
+    let output = info["error"]["message"]
+        .as_str()
+        .map(str::to_owned)
+        .unwrap_or_else(|| show(&info["output"]));
+    Tool {
+        name: clean(step["tool_name"].as_str().unwrap_or(""), NAME_CAP),
+        summary: first.map(summary).unwrap_or_default(),
+        input: clean(&show(input), IO_CAP),
+        output: Some(clean(&output, IO_CAP)).filter(|o| !o.is_empty()),
+        state: match step["state"].as_str() {
+            Some("DONE") => ToolState::Done,
+            Some("ERROR") => ToolState::Failed,
+            _ => ToolState::Running,
+        },
+    }
+}
+
 /// An input as readable text: one `key: value` line per field, strings as they are written so
 /// a command or a patch keeps its line breaks.
 fn show(input: &Value) -> String {
@@ -660,5 +771,74 @@ mod tests {
         assert_eq!(call.input.chars().count(), IO_CAP + 1);
         assert!(call.input.ends_with('…'));
         assert_eq!(call.summary, "zzzzzzzzz");
+    }
+
+    #[test]
+    fn an_antigravity_stream_becomes_text_and_one_row_per_tool() {
+        let entries = parse_all(&[
+            r#"{"event":"init","conversation_id":"c","init":{"model":"gemini-4-carbon-low","tools":[],"permission_mode":"request-review"}}"#,
+            r#"{"event":"step_update","step_update":{"step_index":0,"state":"DONE","step_type":"user_input"}}"#,
+            r#"{"event":"step_update","step_update":{"step_index":1,"state":"DONE","step_type":"agent_response","usage":{"total_tokens":5}}}"#,
+            r#"{"event":"step_update","step_update":{"step_index":2,"state":"ACTIVE","step_type":"tool","tool_name":"run_command","tool_info":{"name":"run_command","parameters":{"CommandLine":"git status --short"}}}}"#,
+            r#"{"event":"step_update","step_update":{"step_index":2,"state":"DONE","step_type":"tool","tool_name":"run_command","tool_info":{"name":"run_command","parameters":{"CommandLine":"git status --short"},"output":"?? note.txt\n"}}}"#,
+            r#"{"event":"step_update","step_update":{"step_index":4,"state":"ACTIVE","step_type":"tool","tool_name":"write_file","tool_info":{"name":"write_file","parameters":{"Path":"made.txt"}}}}"#,
+            r#"{"event":"step_update","step_update":{"step_index":4,"state":"ERROR","step_type":"tool","tool_name":"write_file","tool_info":{"name":"write_file","parameters":{"Path":"made.txt"},"error":{"type":"TOOL_ERROR","message":"Permission denied"}}}}"#,
+            r#"{"event":"step_update","step_update":{"step_index":5,"state":"ACTIVE","step_type":"agent_response","text_delta":"hello\n"}}"#,
+            r#"{"event":"step_update","step_update":{"step_index":5,"state":"ACTIVE","step_type":"agent_response","text_delta":"pro"}}"#,
+            r#"{"event":"step_update","step_update":{"step_index":5,"state":"DONE","step_type":"agent_response","text_delta":"be\n"}}"#,
+            r#"{"event":"result","result":{"status":"SUCCESS","response":"hello\nprobe\n","num_turns":1}}"#,
+        ]);
+        assert_eq!(entries.len(), 5);
+        assert_eq!(
+            entries[0],
+            Entry::Started {
+                model: "gemini-4-carbon-low".into()
+            }
+        );
+        let ran = tool(&entries[1]);
+        assert_eq!(ran.summary, "git status --short");
+        assert_eq!(ran.output.as_deref(), Some("?? note.txt"));
+        assert_eq!(ran.state, ToolState::Done);
+        let refused = tool(&entries[2]);
+        assert_eq!(
+            (refused.name.as_str(), refused.summary.as_str()),
+            ("write_file", "made.txt")
+        );
+        assert_eq!(refused.output.as_deref(), Some("Permission denied"));
+        assert_eq!(refused.state, ToolState::Failed);
+        assert_eq!(entries[3], Entry::Text("hello\nprobe".into()));
+        assert_eq!(
+            entries[4],
+            Entry::Finished {
+                failed: false,
+                turns: Some(1),
+                cost: None,
+                message: None
+            }
+        );
+    }
+
+    #[test]
+    fn an_antigravity_refusal_or_error_is_a_failure_and_half_an_event_is_hidden() {
+        let cut = cut_line(r#"{"event":"result","result":{"response":"abc"#);
+        let entries = parse_all(&[
+            r#"{"event":"result","result":{"status":"SUCCESS","response":"","denied_actions":[{"action":"command","display_name":"Bash"}]}}"#,
+            r#"{"event":"result","result":{"status":"ERROR","error":"quota"}}"#,
+            &cut,
+        ]);
+        let message = |entry: &Entry| match entry {
+            Entry::Finished {
+                failed: true,
+                message,
+                ..
+            } => message.clone(),
+            other => panic!("not a failure: {other:?}"),
+        };
+        assert_eq!(
+            message(&entries[0]).as_deref(),
+            Some("denied_actions: command")
+        );
+        assert_eq!(message(&entries[1]).as_deref(), Some("quota"));
+        assert_eq!(entries[2], Entry::Cut);
     }
 }

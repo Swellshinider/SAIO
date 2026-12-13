@@ -732,7 +732,7 @@ fn action(tool: &str, input: &Value) -> ThreadApprovalAction {
     }
 }
 
-fn url_authority(url: &str) -> String {
+pub(super) fn url_authority(url: &str) -> String {
     let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
     rest.split(['/', '?', '#'])
         .next()

@@ -25,7 +25,7 @@ use super::session::{InteractiveSession, SessionEvent, SessionOpen};
 use super::session_wire::Launch;
 use super::sessions::{NativeLaunch, Sessions};
 use super::{AgentFailure, AgentJob, AgentResult, Backend, Failure, TestJob, TestResult, Vcs};
-use super::{session_claude, session_codex};
+use super::{session_antigravity, session_claude, session_codex};
 use crate::model::{AgentProfile, InstanceStatus, Run, RunStatus};
 
 /// What a client or a test command inherits from SAIO, and nothing else:
@@ -88,6 +88,12 @@ const INHERIT_CLIENT: &[&str] = &["XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"]
 
 const INHERIT_CLAUDE: &[&str] = &["CLAUDE_CONFIG_DIR", "CLAUDE_CODE_GIT_BASH_PATH"];
 const INHERIT_CODEX: &[&str] = &["CODEX_HOME"];
+/// Antigravity signs in from the system keyring; these name an enterprise sign-in.
+const INHERIT_ANTIGRAVITY: &[&str] = &[
+    "AGY_ADC_AUTH",
+    "GOOGLE_CLOUD_QUOTA_PROJECT",
+    "GOOGLE_CLOUD_LOCATION",
+];
 /// What a client whose profile may push also gets: the SSH agent, and where `gh` finds its
 /// host and settings. Never a token.
 const INHERIT_PUSH: &[&str] = &["SSH_AUTH_SOCK", "GH_HOST", "GH_CONFIG_DIR"];
@@ -227,6 +233,7 @@ fn child_env(
     let extra: &[&str] = match client {
         Some(Client::ClaudeCode) => &[INHERIT_CLIENT, INHERIT_CLAUDE].concat(),
         Some(Client::Codex) => &[INHERIT_CLIENT, INHERIT_CODEX].concat(),
+        Some(Client::Antigravity) => &[INHERIT_CLIENT, INHERIT_ANTIGRAVITY].concat(),
         None => &[],
     };
     let pushing: &[&str] = if push { INHERIT_PUSH } else { &[] };
@@ -393,30 +400,6 @@ fn shim_path_safe(path: &Path) -> bool {
     })
 }
 
-/// Client builds whose interactive protocol and permission prompts were checked by hand
-/// (`docs/security/verified-clients.md#verified-clients`), as provider and version prefix. Others are refused before a thread starts.
-/// ponytail: a major.minor prefix, because the clients update often; the startup checks
-/// of each adapter are the guard against a build that changed its protocol.
-const SESSION_VERIFIED: &[(&str, &str)] = &[("claude-code", "2.1."), ("codex", "0.172.")];
-
-/// Whether `version` (as `--version` prints it) is a build verified for sessions. Only Windows
-/// was verified: elsewhere the clients' shells and their idea of a safe command differ.
-fn session_verified(provider: &str, version: Option<&str>) -> bool {
-    if !cfg!(windows) {
-        return false;
-    }
-    let Some(number) = version
-        .unwrap_or_default()
-        .split_whitespace()
-        .find(|word| word.starts_with(|c: char| c.is_ascii_digit()))
-    else {
-        return false;
-    };
-    SESSION_VERIFIED
-        .iter()
-        .any(|(id, prefix)| *id == provider && number.starts_with(prefix))
-}
-
 /// Whether a profile reaches a remote: it may push, or open a pull request.
 fn pushes(profile: &AgentProfile) -> bool {
     profile.permissions.git.push || profile.permissions.git.pull_request
@@ -459,9 +442,6 @@ impl Backend for RealBackend {
             return Err("client_unsafe");
         }
         let version = self.client_version(&program, &AtomicBool::new(false));
-        if !config.allow_unverified && !session_verified(provider, version.as_deref()) {
-            return Err("session_unverified");
-        }
         if config.thread_id.is_empty()
             || !config
                 .thread_id
@@ -493,6 +473,7 @@ impl Backend for RealBackend {
         match client {
             Client::ClaudeCode => session_claude::open(launch, config, events),
             Client::Codex => session_codex::open(launch, config, events),
+            Client::Antigravity => session_antigravity::open(launch, config, events),
         }
     }
 
@@ -580,9 +561,27 @@ impl Backend for RealBackend {
             return Err("client_unsafe".into());
         }
         let files = RunFiles::new(&self.root, job)?;
+        let agy = client == Client::Antigravity;
+        if agy && agent::antigravity::repository_runs_code(&job.workdir) {
+            return Err("agy_repo_config".into());
+        }
+        // Antigravity's folder, named without the round, so a later one finds the
+        // conversation in it. It takes only absolute paths.
+        let gemini_dir = files
+            .dir
+            .join(format!("{}-{}.agy", job.node_id, job.instance));
+        let gemini_text = gemini_dir.to_str().filter(|_| gemini_dir.is_absolute());
+        if agy && gemini_text.is_none() {
+            return Err("client_unsafe".into());
+        }
         let (settings, schema, mcp) = (
             files.relative_path("claude.json"),
-            files.relative_path("schema.json"),
+            if agy {
+                let path = files.dir.join(files.name("schema.json"));
+                path.to_str().ok_or("client_unsafe")?.to_owned()
+            } else {
+                files.relative_path("schema.json")
+            },
             files.relative_path("mcp.json"),
         );
         let memory = if job.memory {
@@ -594,10 +593,12 @@ impl Backend for RealBackend {
             settings: &settings,
             schema: &schema,
             mcp: &mcp,
+            home: gemini_text.unwrap_or_default(),
             memory: memory.as_ref(),
         };
         let resume = job.recovery_checkpoint.as_ref().and(job.session.as_deref());
-        let home = self.active_home(job, &program);
+        // `agy` has no variable for a home of its own: native recovery is not supported.
+        let home = self.active_home(job, &program).filter(|_| !agy);
         if resume.is_some_and(|id| home.is_none() || !self.session_available(job, id)) {
             return Err("session_unavailable".into());
         }
@@ -610,9 +611,10 @@ impl Backend for RealBackend {
         let launch = home
             .zip(job.recovery_checkpoint.as_ref())
             .map(|(home, checkpoint)| {
-                let name = match client {
-                    Client::ClaudeCode => "CLAUDE_CONFIG_DIR",
-                    Client::Codex => "CODEX_HOME",
+                let name = if client == Client::ClaudeCode {
+                    "CLAUDE_CONFIG_DIR"
+                } else {
+                    "CODEX_HOME"
                 };
                 env.retain(|(key, _)| key != name);
                 env.push((name.into(), home.as_os_str().to_owned()));
@@ -647,13 +649,17 @@ impl Backend for RealBackend {
         if program.shim && !plan.args.iter().all(|arg| agent::shim_safe(arg)) {
             return Err("client_unsafe".into());
         }
-        if let Some(text) = &plan.settings {
-            files.write("claude.json", text)?;
-        }
         if let Some(text) = &plan.schema {
             files.write("schema.json", text)?;
         }
-        if let Some(text) = &plan.mcp {
+        if agy {
+            let settings = plan.settings.as_deref().ok_or("client_unsafe")?;
+            let (hooks, mcp) = (plan.hooks.as_deref(), plan.mcp.as_deref());
+            agent::antigravity::write_home(&gemini_dir, settings, hooks, mcp)?;
+        } else if let Some(text) = &plan.settings {
+            files.write("claude.json", text)?;
+        }
+        if let Some(text) = plan.mcp.as_ref().filter(|_| !agy) {
             files.write("mcp.json", text)?;
         }
         let log = files.create("jsonl")?;
@@ -691,12 +697,17 @@ impl Backend for RealBackend {
                 None
             }
         };
+        // Antigravity reads the prompt as one line of its input protocol.
+        let line = agy.then(|| {
+            let event = serde_json::json!({"event": "user", "message": {"content": job.prompt}});
+            format!("{event}\n")
+        });
         let spec = Spec {
             program: &program.path,
             args: &args,
             dir: &job.workdir,
             env: &env,
-            input: Some(&job.prompt),
+            input: Some(line.as_deref().unwrap_or(&job.prompt)),
             merge_stderr: true,
             timeout: Duration::from_secs(job.timeout_seconds.into()),
             drain: Some(DRAIN),

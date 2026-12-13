@@ -1,4 +1,4 @@
-//! The Claude Code and Codex adapters, without the process: what permissions
+//! The Claude Code, Codex and Antigravity adapters, without the process: what permissions
 //! each client can enforce, the command line, the prompt, and how a client's
 //! JSON event stream becomes a result. See `docs/agents/agent-execution.md`.
 
@@ -17,6 +17,7 @@ use crate::model::{
     AgentProfile, NetworkMode, SecretsMode, Task, Tool, ToolPolicy, WorkItem, assigned,
 };
 
+pub(super) mod antigravity;
 mod controls;
 mod output;
 mod plan;
@@ -89,6 +90,7 @@ const REVIEW_ROLES: [&str; 2] = ["reviewer", "review_synthesizer"];
 pub enum Client {
     ClaudeCode,
     Codex,
+    Antigravity,
 }
 
 impl Client {
@@ -96,6 +98,7 @@ impl Client {
         match id {
             "claude-code" => Some(Self::ClaudeCode),
             "codex" => Some(Self::Codex),
+            "antigravity" => Some(Self::Antigravity),
             _ => None,
         }
     }
@@ -105,6 +108,7 @@ impl Client {
         match self {
             Self::ClaudeCode => "claude",
             Self::Codex => "codex",
+            Self::Antigravity => "agy",
         }
     }
 }

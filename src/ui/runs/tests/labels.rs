@@ -87,6 +87,7 @@ fn every_failure_code_in_the_run_module_is_in_the_list() {
         "tool_denied",
         "tool_git_forbidden",
         "tool_runs_written_code",
+        "user_config",
         "system",
         // Thread Changes actions (`file_diff`, `merge_into_base`): labeled as `error.<code>`.
         "merge_base_dirty",

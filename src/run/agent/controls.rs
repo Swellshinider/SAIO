@@ -63,9 +63,116 @@ fn claude_command(entry: &str) -> Option<Vec<String>> {
     })
 }
 
-/// What keeps a profile that may not push from `git push`.
-fn deny_push() -> [String; 2] {
-    ["Bash(git push)".into(), "Bash(git push *)".into()]
+/// `text` as a regular expression that matches only itself.
+fn literal(text: &str) -> String {
+    let mut out = String::new();
+    for c in text.chars() {
+        if r"\.+*?()|[]{}^$".contains(c) {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// A command the policy denies, as an Antigravity rule: the command alone or with arguments,
+/// wherever it starts in the line. The client matches a rule against the whole line and does
+/// not split compound commands, so `cd x && git push` has to be matched here.
+fn antigravity_command(entry: &str) -> Option<String> {
+    if entry.contains(['(', ')']) || entry.chars().any(char::is_control) {
+        return None;
+    }
+    const END: &str = r"([\s;&|)].*)?";
+    let (text, rest) = match entry.strip_suffix('*') {
+        Some(prefix) if !prefix.ends_with(' ') => (prefix, ".*"),
+        Some(prefix) => (prefix.trim_end(), END),
+        None => (entry, END),
+    };
+    Some(format!(
+        r"command(regex:(?s)(.*[;&|(\n]\s*)?{}{rest})",
+        literal(text)
+    ))
+}
+
+/// The commands a shell may run (`None`: any) and the ones it is denied, as text each client
+/// writes in its own rules, or why the client's shell cannot be held to the profile.
+type ShellCommands<'a> = (Option<Vec<&'a str>>, Vec<&'a str>);
+
+fn shell_commands<'a>(
+    profile: &AgentProfile,
+    policy: &'a ToolPolicy,
+    tools: &[&'a Tool],
+    web: bool,
+) -> Result<ShellCommands<'a>, Refusal> {
+    let p = &profile.permissions;
+    let fs = &p.filesystem;
+    let mut denied: Vec<&str> = listed(&policy.denied_commands).collect();
+    if !p.git.push {
+        denied.push("git push");
+    }
+    if !p.shell_execute {
+        // Only the exact commands of the tools. The agent could write code and run it
+        // through one of them, around every path and network rule, so a writer is refused.
+        if fs.write && !p.guarded_shell {
+            return Err("tool_runs_written_code");
+        }
+        for tool in tools {
+            if !Tool::command_ok(&tool.command) {
+                return Err("tool_command_invalid");
+            }
+            // The git rules of a profile bind a tool too.
+            let words: Vec<&str> = tool.command.split_whitespace().collect();
+            let git_ok = match words.iter().position(|w| file_name(w) == "git") {
+                None => true,
+                Some(at) if words[at..].contains(&"push") => p.git.read && p.git.push,
+                Some(at) if words[at..].contains(&"commit") => p.git.read && p.git.commit,
+                Some(_) => p.git.read,
+            };
+            let pr_ok = !words.iter().enumerate().any(|(at, word)| {
+                file_name(word) == "gh"
+                    && words[at + 1..]
+                        .windows(2)
+                        .any(|pair| pair == ["pr", "create"])
+                    && !p.git.pull_request
+            });
+            if !git_ok || !pr_ok {
+                return Err("tool_git_forbidden");
+            }
+        }
+        return Ok((
+            Some(tools.iter().map(|t| t.command.as_str()).collect()),
+            denied,
+        ));
+    }
+    // The shell tool is not confined by a client's file or network rules, so what it may
+    // do has to be everything the profile may do, unless the profile takes a guarded
+    // shell, held only by the text rules below.
+    if !p.guarded_shell {
+        if !fs.write || !fs.delete {
+            return Err("shell_writes");
+        }
+        if !fs.read {
+            return Err("shell_reads");
+        }
+        if !web {
+            return Err("shell_network");
+        }
+        if listed(&policy.denied_paths).next().is_some() {
+            return Err("shell_paths");
+        }
+    }
+    if !p.git.pull_request {
+        denied.push("gh pr create");
+    }
+    // Text rules like the denied commands, which a shell can get around. A commit
+    // in the agent's own worktree stays on its own branch whatever they say.
+    if !p.git.commit {
+        denied.push("git commit");
+    }
+    if !p.git.read {
+        denied.push("git");
+    }
+    Ok((None, denied))
 }
 
 /// Commands that delete or throw work away. A guarded shell in a workflow is denied them,
@@ -84,6 +191,14 @@ const DESTRUCTIVE: [&str; 12] = [
     "format",
     "shred",
 ];
+
+/// The Antigravity deny rules for `DESTRUCTIVE`.
+pub(super) fn antigravity_destructive_rules() -> Vec<String> {
+    DESTRUCTIVE
+        .iter()
+        .filter_map(|cmd| antigravity_command(cmd))
+        .collect()
+}
 
 /// The Claude Code deny rules for `DESTRUCTIVE`.
 pub(super) fn destructive_rules() -> Vec<String> {
@@ -126,10 +241,13 @@ pub fn controls(
         return Err("tool_denied");
     }
     // `shell` here means a client runs commands: the whole shell, or just the exact commands
-    // of the tools. Neither client can allow a list of commands, so Codex gets its shell.
-    let own_shell = p.shell_execute;
-    let (read, write, delete, shell) =
-        (fs.read, fs.write, fs.delete, own_shell || !tools.is_empty());
+    // of the tools. Codex cannot allow a list of commands, so it gets its shell.
+    let (read, write, delete, shell) = (
+        fs.read,
+        fs.write,
+        fs.delete,
+        p.shell_execute || !tools.is_empty(),
+    );
     let mut controls = Controls {
         read,
         write,
@@ -139,94 +257,23 @@ pub fn controls(
         deny: Vec::new(),
         codex_off: codex_off(policy).collect(),
     };
-    // A guarded shell runs even where the client cannot hold it to the profile's rules.
-    let guarded = p.guarded_shell;
     match client {
         Client::ClaudeCode => {
             if !(read || write || shell || web) {
                 return Err("no_tools");
             }
-            if shell && !own_shell {
-                // Only the exact commands of the tools. The agent could write code and run it
-                // through one of them, around every path and network rule, so a writer is refused.
-                if write && !guarded {
-                    return Err("tool_runs_written_code");
+            if shell {
+                let (exact, denied) = shell_commands(profile, policy, &tools, web)?;
+                match exact {
+                    None => controls.allow.push("Bash".into()),
+                    Some(commands) => controls
+                        .allow
+                        .extend(commands.iter().map(|c| format!("Bash({c})"))),
                 }
-                for tool in &tools {
-                    if !Tool::command_ok(&tool.command) {
-                        return Err("tool_command_invalid");
-                    }
-                    // The git rules of a profile bind a tool too.
-                    let words: Vec<&str> = tool.command.split_whitespace().collect();
-                    let git_ok = match words.iter().position(|w| file_name(w) == "git") {
-                        None => true,
-                        Some(at) if words[at..].contains(&"push") => p.git.read && p.git.push,
-                        Some(at) if words[at..].contains(&"commit") => p.git.read && p.git.commit,
-                        Some(_) => p.git.read,
-                    };
-                    let pr_ok = !words.iter().enumerate().any(|(at, word)| {
-                        file_name(word) == "gh"
-                            && words[at + 1..]
-                                .windows(2)
-                                .any(|pair| pair == ["pr", "create"])
-                            && !p.git.pull_request
-                    });
-                    if !git_ok || !pr_ok {
-                        return Err("tool_git_forbidden");
-                    }
-                    controls.allow.push(format!("Bash({})", tool.command));
-                }
-                for entry in listed(&policy.denied_commands) {
+                for entry in denied {
                     controls
                         .deny
                         .extend(claude_command(entry).ok_or("denied_command")?);
-                }
-                if !p.git.push {
-                    controls.deny.extend(deny_push());
-                }
-            } else if shell {
-                // The shell tool is not confined by Claude Code's file or network rules,
-                // so what it may do has to be everything the profile may do, unless the
-                // profile takes a guarded shell, held only by the text rules below.
-                if !guarded {
-                    if !write || !delete {
-                        return Err("shell_writes");
-                    }
-                    if !read {
-                        return Err("shell_reads");
-                    }
-                    if !web {
-                        return Err("shell_network");
-                    }
-                    if listed(&policy.denied_paths).next().is_some() {
-                        return Err("shell_paths");
-                    }
-                }
-                controls.allow.push("Bash".into());
-                for entry in listed(&policy.denied_commands) {
-                    controls
-                        .deny
-                        .extend(claude_command(entry).ok_or("denied_command")?);
-                }
-                if !p.git.push {
-                    controls.deny.extend(deny_push());
-                }
-                if !p.git.pull_request {
-                    controls
-                        .deny
-                        .extend(["Bash(gh pr create)".into(), "Bash(gh pr create *)".into()]);
-                }
-                // Text rules like the denied commands, which a shell can get around. A commit
-                // in the agent's own worktree stays on its own branch whatever they say.
-                if !p.git.commit {
-                    controls
-                        .deny
-                        .extend(["Bash(git commit)".into(), "Bash(git commit *)".into()]);
-                }
-                if !p.git.read {
-                    controls
-                        .deny
-                        .extend(["Bash(git)".into(), "Bash(git *)".into()]);
                 }
             }
             if web {
@@ -268,6 +315,52 @@ pub fn controls(
             // tells a push from any other connection.
             if write && web && !p.git.push {
                 return Err("git_push");
+            }
+        }
+        Client::Antigravity => {
+            // SAIO starts it with a folder of its own, which never holds the operator's.
+            if p.load_user_config {
+                return Err("user_config");
+            }
+            // Its path rules take literal paths only, no globs.
+            if listed(&policy.denied_paths).next().is_some() {
+                return Err("denied_paths");
+            }
+            if !(read || write || shell || web) {
+                return Err("no_tools");
+            }
+            // Under `request-review` the workspace is read and written without asking and
+            // commands and URLs are refused, so what differs from that is a rule.
+            if !read {
+                controls.deny.push("read_file(*)".into());
+            }
+            if !write {
+                controls.deny.push("write_file(*)".into());
+            }
+            if shell {
+                let (exact, denied) = shell_commands(profile, policy, &tools, web)?;
+                match exact {
+                    None => controls.allow.push("command(*)".into()),
+                    Some(commands) => controls.allow.extend(
+                        commands
+                            .iter()
+                            .map(|c| format!("command(regex:{})", literal(c))),
+                    ),
+                }
+                for entry in denied {
+                    controls
+                        .deny
+                        .push(antigravity_command(entry).ok_or("denied_command")?);
+                }
+            } else {
+                controls.deny.push("command(*)".into());
+            }
+            if web {
+                controls.allow.push("read_url(*)".into());
+            } else {
+                controls
+                    .deny
+                    .extend(["read_url(*)".into(), "execute_url(*)".into()]);
             }
         }
     }

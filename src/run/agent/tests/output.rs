@@ -1,3 +1,4 @@
+use super::controls::agy;
 use super::*;
 
 // ---- Output --------------------------------------------------------------------------------
@@ -718,5 +719,107 @@ fn only_the_memory_server_and_its_tools_are_expected_when_memory_is_on() {
         ),
     ] {
         assert!(mismatched(true, &bad), "{bad}");
+    }
+}
+
+/// The events of `agy` 1.5 as it writes them: a read, then the answer.
+fn agy_log(result: &str) -> String {
+    [
+        r#"{"event":"init","conversation_id":"c-1","init":{"tools":["view_file","run_command"],"permission_mode":"request-review"}}"#,
+        r#"{"event":"step_update","step_update":{"step_index":0,"state":"DONE","step_type":"user_input"}}"#,
+        r#"{"event":"step_update","step_update":{"step_index":1,"state":"DONE","step_type":"agent_response","usage":{"input_tokens":100,"output_tokens":5,"cache_read_tokens":999,"total_tokens":105}}}"#,
+        r#"{"event":"step_update","step_update":{"step_index":2,"state":"ACTIVE","step_type":"tool","tool_name":"view_file"}}"#,
+        r#"{"event":"step_update","step_update":{"step_index":2,"state":"ERROR","step_type":"tool","tool_name":"view_file"}}"#,
+        r#"{"event":"step_update","step_update":{"step_index":3,"state":"ACTIVE","step_type":"agent_response","text_delta":"hi"}}"#,
+        r#"{"event":"step_update","step_update":{"step_index":3,"state":"DONE","step_type":"agent_response","usage":{"total_tokens":10}}}"#,
+        result,
+    ]
+    .join("\n")
+}
+
+#[test]
+fn antigravity_events_give_the_answer_the_tokens_and_the_counts() {
+    let log = agy_log(
+        r#"{"event":"result","result":{"status":"SUCCESS","response":"hello\n","usage":{"total_tokens":5000}}}"#,
+    );
+    let got = run(Client::Antigravity, &log, &agy(|_| {})).unwrap();
+    assert_eq!(got.report.as_deref(), Some("hello"));
+    // The result counts the whole conversation, so the steps are what is added up.
+    assert_eq!((got.cost_usd, got.tokens), (None, Some(115)));
+    assert_eq!((got.usage.turns, got.usage.tool_calls), (2, 1));
+}
+
+#[test]
+fn antigravity_takes_structured_output_only_with_its_schema() {
+    let worker = agy(|i| i.output_schema = "WorkerReport.v1".into());
+    let report =
+        json!({"version": "WorkerReport.v1", "summary": "new", "changed_paths": [], "notes": ""});
+    let stale =
+        json!({"version": "WorkerReport.v1", "summary": "old", "changed_paths": [], "notes": ""});
+    let with = json!({"event": "result", "result": {"status": "SUCCESS", "response": "x",
+        "structured_output": report, "json_schema": {}}});
+    let got = run(Client::Antigravity, &agy_log(&with.to_string()), &worker).unwrap();
+    assert!(got.report.unwrap().contains("new"));
+    let without = json!({"event": "result", "result": {"status": "SUCCESS",
+        "response": report.to_string(), "structured_output": stale}});
+    let got = run(Client::Antigravity, &agy_log(&without.to_string()), &worker).unwrap();
+    assert!(got.report.unwrap().contains("new"));
+}
+
+#[test]
+fn antigravity_refused_or_unfinished_turns_are_not_answers() {
+    for result in [
+        r#"{"event":"result","result":{"status":"SUCCESS","response":"","denied_actions":[{"action":"command"}]}}"#,
+        r#"{"event":"result","result":{"status":"ERROR","response":"x","error":"quota"}}"#,
+        r#"{"event":"step_update","step_update":{}}"#,
+    ] {
+        let failed = run(Client::Antigravity, &agy_log(result), &agy(|_| {})).unwrap_err();
+        assert_eq!(failed.code, "client_failed", "{result}");
+    }
+}
+
+#[test]
+fn antigravity_has_to_start_in_the_mode_and_with_the_tools_asked_for() {
+    let start = |first: Option<&str>| {
+        let expect = Expect {
+            mode: "request-review",
+            tools: antigravity::known_tools(),
+            user_config: false,
+            memory: false,
+        };
+        let mismatch = Arc::new(AtomicBool::new(false));
+        let mut stream = Stream::new(
+            Client::Antigravity,
+            Arc::new(Redactor::new([])),
+            None,
+            (10, 10),
+            Arc::new(AtomicBool::new(false)),
+            (Some(expect), mismatch),
+        );
+        if let Some(first) = first {
+            stream.feed(format!("{first}\n").as_bytes());
+        }
+        stream.feed(br#"{"event":"result","result":{"status":"SUCCESS","response":"ok"}}"#);
+        stream
+            .close()
+            .result(End::Exit(Some(0)), &agy(|_| {}), &Redactor::new([]))
+            .map(|r| r.report)
+            .map_err(|e| e.code)
+    };
+    let init = |mode: &str, tool: &str| {
+        json!({"event": "init", "conversation_id": "c-1",
+            "init": {"permission_mode": mode, "tools": [tool]}})
+        .to_string()
+    };
+    assert_eq!(
+        start(Some(&init("request-review", "view_file"))),
+        Ok(Some("ok".into()))
+    );
+    for first in [
+        Some(init("always-proceed", "view_file")),
+        Some(init("request-review", "brand_new_tool")),
+        None,
+    ] {
+        assert_eq!(start(first.as_deref()), Err("client_mismatch"), "{first:?}");
     }
 }

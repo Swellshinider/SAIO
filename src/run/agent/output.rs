@@ -68,6 +68,7 @@ impl Events {
         match client {
             Client::ClaudeCode => self.claude(&event),
             Client::Codex => self.codex(&event),
+            Client::Antigravity => self.antigravity(&event),
         }
     }
 
@@ -222,6 +223,75 @@ impl Events {
             }
             // `error` events are often a retry the client recovers from.
             Some("turn.failed") => self.failed = true,
+            _ => {}
+        }
+    }
+
+    fn antigravity(&mut self, event: &Value) {
+        match event["event"].as_str().unwrap_or_default() {
+            // The permission mode that SAIO's settings file gave, and no tool SAIO does not
+            // know, or nothing says whether the profile allows it.
+            "init" => {
+                self.init_seen = true;
+                self.start_session(event["conversation_id"].as_str());
+                let Some(expect) = &self.expect else {
+                    return;
+                };
+                let init = &event["init"];
+                let mode = init["permission_mode"].as_str() == Some(expect.mode);
+                let tools = init["tools"].as_array().is_some_and(|tools| {
+                    tools
+                        .iter()
+                        .all(|t| expect.tools.iter().any(|e| t.as_str() == Some(e)))
+                });
+                self.mismatch |= !(mode && tools);
+            }
+            "step_update" => {
+                let step = &event["step_update"];
+                let index = step["step_index"].as_u64();
+                let kind = step["step_type"].as_str().unwrap_or_default();
+                let state = step["state"].as_str();
+                // A refused tool call ends in `ERROR`, and is still a call.
+                if !(state == Some("DONE") || state == Some("ERROR") && kind == "tool") {
+                    return;
+                }
+                if index.is_some_and(|i| !self.first(format!("s:{i}"))) {
+                    return;
+                }
+                match kind {
+                    "agent_response" => self.turns += 1,
+                    "tool" => self.tool_calls += 1,
+                    _ => {}
+                }
+                if let (Some(index), Some(used)) = (index, step["usage"]["total_tokens"].as_u64())
+                    && self.message_tokens.len() < MAX_IDS
+                {
+                    self.message_tokens.insert(index.to_string(), used);
+                }
+            }
+            "result" => {
+                let result = &event["result"];
+                self.done = true;
+                // A refused permission prompt ends the turn as a success with no answer.
+                self.failed = result["status"] != "SUCCESS"
+                    || result["denied_actions"]
+                        .as_array()
+                        .is_some_and(|denied| !denied.is_empty());
+                // The result counts the whole conversation, earlier starts included, so what
+                // the steps add up to is what this start used.
+                if self.message_tokens.is_empty() {
+                    self.tokens = result["usage"]["total_tokens"].as_u64();
+                }
+                // A resumed run without a schema repeats an earlier `structured_output`.
+                let structured = result
+                    .get("json_schema")
+                    .and_then(|_| result.get("structured_output"))
+                    .filter(|v| !v.is_null());
+                self.text = match structured {
+                    Some(v) => Some(v.to_string()),
+                    None => result["response"].as_str().map(|t| t.trim().to_owned()),
+                };
+            }
             _ => {}
         }
     }
