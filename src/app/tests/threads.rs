@@ -159,6 +159,13 @@ fn threads_end_to_end_inbox_fleet_concurrent_projects_and_close_guards(cx: &mut 
             assert!(ui::threads::send_new_thread(app, &root_a, Some(window), cx));
         })
     });
+    // The fake's script queue is shared: A takes the approval script before B starts.
+    pump_until(&app, visual_cx, "project A awaits approval", |app| {
+        app.projects[0]
+            .sidebar_threads
+            .iter()
+            .any(|t| t.status == ThreadStatus::AwaitingApproval)
+    });
     visual_cx.update(|window, cx| {
         app.update(cx, |app, cx| {
             app.projects[1]
@@ -182,7 +189,13 @@ fn threads_end_to_end_inbox_fleet_concurrent_projects_and_close_guards(cx: &mut 
                 .sidebar_threads
                 .iter()
                 .any(|t| t.status == ThreadStatus::Running);
-            a_wait && b_run
+            // The status comes from the database; the screen selects the thread on a later notice.
+            a_wait
+                && b_run
+                && app
+                    .projects
+                    .iter()
+                    .all(|p| p.screens.threads.shown_thread_id().is_some())
         },
     );
     let thread_a = app.read_with(visual_cx, |app, _| {
