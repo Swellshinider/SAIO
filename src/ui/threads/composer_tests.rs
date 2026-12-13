@@ -591,3 +591,114 @@ fn context_menu_supports_keyboard_mouse_additive_skills_and_instruction_toggles(
         );
     });
 }
+
+#[gpui_kit::test]
+fn clicking_the_title_edits_it_and_only_enter_saves(cx: &mut TestAppContext) {
+    init(cx);
+    let seed = seeded("title-edit", one_agent);
+    let root = seed.dir.0.clone();
+    let thread = seed
+        .ws
+        .store
+        .create_thread(ThreadCreate {
+            profile_id: seed.profile.clone(),
+            title: Some("Old title".into()),
+            model_override: None,
+            location: ExecutionLocation::Local,
+            task_id: None,
+            skill_overrides: Default::default(),
+            instruction_overrides: Default::default(),
+        })
+        .unwrap();
+    let fake = Scripted::shared();
+    let (window, visual_cx) = cx.add_window_view(|window, cx| {
+        let app = cx.new(|cx| {
+            SaioApp::new_for_test(
+                root.clone(),
+                Some(seed.ws),
+                Locale::English,
+                Registry::default(),
+                Arc::new(move |_| fake.clone()),
+                seed.app_db.clone(),
+                cx,
+            )
+        });
+        window.focus(&app.read(cx).focus_handle(), cx);
+        gpui_kit::component::Root::new(app, window, cx)
+    });
+    let app = window.read_with(visual_cx, |root, _| {
+        root.view().clone().downcast::<SaioApp>().unwrap()
+    });
+    visual_cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.projects[0]
+                .screens
+                .threads
+                .set_thread_for_test(thread.clone(), vec![]);
+            cx.notify();
+        })
+    });
+    draw(visual_cx);
+
+    let click = |vcx: &mut VisualTestContext, name: &'static str| {
+        let at = vcx
+            .debug_bounds(name)
+            .unwrap_or_else(|| panic!("{name} is rendered"))
+            .center();
+        vcx.simulate_click(at, Default::default());
+        draw(vcx);
+    };
+    let editing = |vcx: &mut VisualTestContext| {
+        app.read_with(vcx, |app, _| app.projects[0].screens.threads.editing_title)
+    };
+
+    // Blur is only reported for an active window.
+    visual_cx.update(|window, _| window.activate_window());
+    draw(visual_cx);
+
+    // Escape and clicking elsewhere both leave the field without saving.
+    click(visual_cx, "thread-title");
+    assert!(editing(visual_cx));
+    visual_cx.simulate_keystrokes("escape");
+    draw(visual_cx);
+    assert!(!editing(visual_cx));
+
+    click(visual_cx, "thread-title");
+    visual_cx.update(|window, cx| {
+        let focus = app.read(cx).focus_handle();
+        window.focus(&focus, cx);
+    });
+    draw(visual_cx);
+    draw(visual_cx);
+    assert!(!editing(visual_cx));
+
+    // The field takes focus on its own, so typing and Enter rename the conversation.
+    for (typed, save_with_button) in [("1", false), ("2", true)] {
+        click(visual_cx, "thread-title");
+        visual_cx.simulate_input(typed);
+        draw(visual_cx);
+        app.read_with(visual_cx, |app, _| {
+            assert!(app.projects[0].screens.threads.title_draft.contains(typed));
+        });
+        if save_with_button {
+            click(visual_cx, "thread-title-save");
+        } else {
+            visual_cx.simulate_keystrokes("enter");
+            draw(visual_cx);
+        }
+        assert!(!editing(visual_cx), "saving closes the field");
+        // The rename is applied on the supervisor's thread.
+        let saved = (0..500).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            app.read_with(visual_cx, |app, _| {
+                let crate::app::Mode::Project(ws) = &app.projects[0].mode else {
+                    return false;
+                };
+                ws.store
+                    .thread(&thread.id)
+                    .is_ok_and(|saved| saved.title.contains(typed))
+            })
+        });
+        assert!(saved, "the new title is stored");
+    }
+}

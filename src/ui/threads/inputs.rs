@@ -477,9 +477,18 @@ pub(super) fn ensure_title_input(
             InputEvent::PressEnter { .. } => {
                 commit_title_edit(app, &root, cx);
             }
+            // Leaving the field discards the draft. Buttons never take focus, so ↵ still saves.
+            InputEvent::Blur => {
+                if let Some(i) = app.entry_index(&root) {
+                    app.projects[i].screens.threads.editing_title = false;
+                    app.projects[i].screens.threads.title_input = None;
+                    cx.notify();
+                }
+            }
             _ => {}
         },
     );
+    entity.update(cx, |input, cx| input.focus(window, cx));
     app.projects[index].screens.threads.title_input = Some((entity, sub));
 }
 

@@ -423,33 +423,26 @@ fn render_thread_top_bar(
 
     let title_block: AnyElement = if editing && let Some(input) = title_input {
         let r_save = root.clone();
-        let r_cancel = root.clone();
         h_flex()
             .items_center()
-            .gap(px(6.0))
+            .gap(px(4.0))
             .flex_1()
             .min_w_0()
-            .child(div().w(px(280.0)).child(Input::new(&input).small()))
             .child(
-                Button::new("thread-title-save")
-                    .primary()
-                    .xsmall()
-                    .label(locale.text("common.save").to_owned())
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        commit_title_edit(app, &r_save, cx);
-                    })),
+                div()
+                    .flex_1()
+                    .max_w(px(480.0))
+                    .child(Input::new(&input).small()),
             )
             .child(
-                Button::new("thread-title-cancel")
+                Button::new("thread-title-save")
+                    .debug_selector(|| "thread-title-save".into())
                     .ghost()
                     .xsmall()
-                    .label(locale.text("common.cancel").to_owned())
+                    .label("↵")
+                    .tooltip(locale.text("common.save").to_owned())
                     .on_click(cx.listener(move |app, _, _, cx| {
-                        if let Some(i) = app.entry_index(&r_cancel) {
-                            app.projects[i].screens.threads.editing_title = false;
-                            app.projects[i].screens.threads.title_input = None;
-                            cx.notify();
-                        }
+                        commit_title_edit(app, &r_save, cx);
                     })),
             )
             .into_any_element()
@@ -458,34 +451,37 @@ fn render_thread_top_bar(
         let raw_title = thread.title.clone();
         let can_edit = !thread.archived;
         h_flex()
-            .items_center()
-            .gap(px(8.0))
             .flex_1()
             .min_w_0()
             .child(
                 div()
+                    .id("thread-title")
+                    .debug_selector(|| "thread-title".into())
+                    .min_w_0()
+                    .ml(px(-6.0))
+                    .px(px(6.0))
+                    .py(px(3.0))
+                    .rounded(px(6.0))
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(s.text)
                     .truncate()
-                    .child(display_title),
+                    .child(display_title)
+                    .when(can_edit, |title| {
+                        title
+                            .tab_index(0)
+                            .cursor_text()
+                            .hover(|st| st.bg(s.hover))
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                if let Some(i) = app.entry_index(&r_edit) {
+                                    app.projects[i].screens.threads.editing_title = true;
+                                    app.projects[i].screens.threads.title_draft = raw_title.clone();
+                                    app.projects[i].screens.threads.title_input = None;
+                                    cx.notify();
+                                }
+                            }))
+                    }),
             )
-            .when(can_edit, |row| {
-                row.child(
-                    Button::new("thread-title-edit")
-                        .ghost()
-                        .xsmall()
-                        .label(locale.text("common.edit").to_owned())
-                        .on_click(cx.listener(move |app, _, _, cx| {
-                            if let Some(i) = app.entry_index(&r_edit) {
-                                app.projects[i].screens.threads.editing_title = true;
-                                app.projects[i].screens.threads.title_draft = raw_title.clone();
-                                app.projects[i].screens.threads.title_input = None;
-                                cx.notify();
-                            }
-                        })),
-                )
-            })
             .into_any_element()
     };
 
