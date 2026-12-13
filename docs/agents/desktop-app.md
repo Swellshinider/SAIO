@@ -56,8 +56,9 @@ Conversations, including guided conversations and run results in chat, are speci
     settings hold Agents, Workflows, Limits and tools and Memory.
   - Selecting a different project leaves its runs, threads and screen state in place. Closing a
     project removes it from the saved list and keeps it in the recent list for setup.
-- The sidebar folds to a narrow icon rail (`56` points) with a compact icon button above the
-  **Settings** footer divider, or with `Ctrl+B` / `Cmd+B` (labels become tooltips).
+- The sidebar folds to a narrow icon rail (`56` points) with the **Collapse sidebar** button above
+  the **Settings** footer divider, or with `Ctrl+B` / `Cmd+B` (labels become tooltips). The button
+  shows the shortcut, and so does the tooltip of the rail's expand button.
   - Drag its handle to resize it between 200 and 420 points.
   - Whether it is folded, how wide it is, and whether **Recents** is collapsed — along with the
     Runs right-hand inspector panel state (`Ctrl+\` / `Cmd+\`) — are kept per user, with the

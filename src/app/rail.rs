@@ -212,7 +212,22 @@ impl SaioApp {
         let settings_selected = self.global_view == GlobalView::Settings;
         rail = rail
             .child(div().flex_1())
-            .child(self.sidebar_toggle_button(cx))
+            .child(
+                Button::new("sidebar-toggle")
+                    .debug_selector(|| "sidebar-toggle".into())
+                    .ghost()
+                    .xsmall()
+                    .text_color(s.muted)
+                    .icon(theme::icon::SIDEBAR_OPEN)
+                    .tooltip(format!(
+                        "{} ({SIDEBAR_SHORTCUT})",
+                        locale.text("nav.expand")
+                    ))
+                    .on_click(cx.listener(|app, _, _, cx| {
+                        app.set_sidebar_open(true);
+                        cx.notify();
+                    })),
+            )
             .child(divider())
             .child(
                 Button::new("rail-settings")

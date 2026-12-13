@@ -1,32 +1,6 @@
 use super::*;
 
 impl SaioApp {
-    pub(super) fn sidebar_toggle_button(&self, cx: &mut Context<Self>) -> Button {
-        Button::new("sidebar-toggle")
-            .debug_selector(|| "sidebar-toggle".into())
-            .ghost()
-            .xsmall()
-            .text_color(theme::surfaces(cx).muted)
-            .icon(if self.sidebar_open {
-                theme::icon::SIDEBAR_CLOSE
-            } else {
-                theme::icon::SIDEBAR_OPEN
-            })
-            .tooltip(
-                self.locale
-                    .text(if self.sidebar_open {
-                        "nav.collapse"
-                    } else {
-                        "nav.expand"
-                    })
-                    .to_owned(),
-            )
-            .on_click(cx.listener(|app, _, _, cx| {
-                app.set_sidebar_open(!app.sidebar_open);
-                cx.notify();
-            }))
-    }
-
     /// The project **New conversation** opens in, and whether that screen is showing.
     pub(super) fn new_thread_target(&self) -> (Option<PathBuf>, bool) {
         let target = self
@@ -465,7 +439,7 @@ impl SaioApp {
                             ),
                     )
                     .when_some(skills_badge, |row, label| {
-                        row.child(theme::mono_chip(label, cx))
+                        row.child(theme::mono_hint(label, cx))
                     }),
             )
             .child(
@@ -1354,11 +1328,38 @@ impl SaioApp {
                     ),
             )
             .child(
-                h_flex()
-                    .w_full()
-                    .px(px(14.0))
-                    .py(px(4.0))
-                    .child(self.sidebar_toggle_button(cx)),
+                div().w_full().px(px(8.0)).py(px(4.0)).child(
+                    h_flex()
+                        .id("sidebar-toggle")
+                        .debug_selector(|| "sidebar-toggle".into())
+                        .w_full()
+                        .h(px(32.0))
+                        .px(px(10.0))
+                        .rounded(px(theme::WIDGET_RADIUS))
+                        .items_center()
+                        .gap(px(8.0))
+                        .cursor_pointer()
+                        .hover(|st| st.bg(s.hover))
+                        .on_click(cx.listener(|app, _, _, cx| {
+                            app.set_sidebar_open(false);
+                            cx.notify();
+                        }))
+                        .child(
+                            Icon::new(theme::icon::SIDEBAR_CLOSE)
+                                .xsmall()
+                                .text_color(s.muted),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_sm()
+                                .text_color(s.secondary)
+                                .truncate()
+                                .child(locale.text("nav.collapse").to_owned()),
+                        )
+                        .child(theme::mono_hint(SIDEBAR_SHORTCUT, cx)),
+                ),
             )
             .child(footer)
             .into_any_element()

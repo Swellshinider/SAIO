@@ -487,11 +487,7 @@ pub fn build_items(app: &SaioApp) -> Vec<PaletteItem> {
         detail: None,
         keywords: "sidebar rail collapse expand".into(),
         icon: theme::icon::SIDEBAR_CLOSE,
-        shortcut: Some(if cfg!(target_os = "macos") {
-            "⌘B"
-        } else {
-            "Ctrl+B"
-        }),
+        shortcut: Some(crate::app::SIDEBAR_SHORTCUT),
         active: false,
         attention: false,
         pre_matched: false,

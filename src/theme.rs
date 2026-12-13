@@ -855,6 +855,15 @@ pub fn mono_chip(text: impl Into<SharedString>, cx: &App) -> Div {
         .child(text.into())
 }
 
+/// Quiet monospace text for shortcuts and counts beside a label, with no box.
+pub fn mono_hint(text: impl Into<SharedString>, cx: &App) -> Div {
+    div()
+        .font_family(cx.theme().mono_font_family.clone())
+        .text_size(px(11.0))
+        .text_color(surfaces(cx).muted)
+        .child(text.into())
+}
+
 /// A compact semantic tag pill without a dot.
 pub fn tone_chip(tone: Tone, text: impl Into<SharedString>, cx: &App) -> Div {
     let colors = tone_colors(tone, cx);

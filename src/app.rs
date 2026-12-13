@@ -82,6 +82,13 @@ actions!(
     ]
 );
 
+/// The sidebar shortcut as shown to the user. `bind_keys` binds it.
+pub(crate) const SIDEBAR_SHORTCUT: &str = if cfg!(target_os = "macos") {
+    "⌘B"
+} else {
+    "Ctrl+B"
+};
+
 pub fn bind_keys(cx: &mut App) {
     #[cfg(target_os = "macos")]
     let (palette_key, sidebar_key, inspector_key, find_key, sidebar_search_key, submit_key) = (
