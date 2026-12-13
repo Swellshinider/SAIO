@@ -909,3 +909,21 @@ fn composer_file_picker_chips_and_operator_attachments_render(cx: &mut TestAppCo
         assert_eq!(st.current_attachments(), &["src/main.rs".to_owned()]);
     });
 }
+
+#[test]
+fn a_turn_stopped_before_any_usage_does_not_read_as_free() {
+    let text = |tokens, cost_usd, interrupted| {
+        let usage = ThreadUsage {
+            total_tokens: tokens,
+            cost_usd,
+            ..Default::default()
+        };
+        items::turn_summary(crate::i18n::Locale::English, &usage, interrupted)
+    };
+    assert_eq!(text(0, None, true), "Interrupted · usage not reported");
+    assert_eq!(
+        text(7, None, true),
+        "Interrupted · 7 tokens · Cost unavailable"
+    );
+    assert_eq!(text(0, Some(0.0), true), "Interrupted · 0 tokens · $0.00");
+}

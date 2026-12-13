@@ -723,3 +723,47 @@ fn switching_runs_prunes_answer_and_extend_inputs(cx: &mut TestAppContext) {
         assert!(r.extend_inputs.is_empty());
     });
 }
+
+#[test]
+fn a_blocked_run_an_unreported_cost_and_the_answers_of_a_run_read_as_such() {
+    let s = seed("runs-blocked-cost-result");
+    let mut run = s.ws.store.run("run-seed0").unwrap();
+    for node in &mut run.nodes {
+        node.status = NodeStatus::Succeeded;
+        node.reports = Vec::new();
+    }
+    run.budget_approval = None;
+    run.status = RunStatus::AwaitingApproval;
+    run.nodes[0].status = NodeStatus::Blocked;
+    assert!(run.is_blocked());
+    assert_eq!(
+        words::run_badge(Locale::English, run.status, run.is_blocked()).1,
+        "Blocked"
+    );
+    // A gate waiting beside it is still something to approve.
+    run.nodes[2].status = NodeStatus::AwaitingApproval;
+    assert!(!run.is_blocked());
+
+    assert_eq!(
+        words::run_cost(Locale::English, 0.0, true),
+        "Cost unavailable"
+    );
+    assert_eq!(words::run_cost(Locale::English, 0.0, false), "$0.00");
+    assert_eq!(words::run_cost(Locale::English, 0.5, true), "$0.50");
+
+    run.nodes[0].reports = vec![r#"{"summary":"A demo\nproject."}"#.into()];
+    run.nodes[1].reports = vec![
+        r#"{"verdict":"changes_requested","findings":[{"path":"","message":"No tests"}]}"#.into(),
+    ];
+    assert!(view::build_run_result(Locale::English, &run).is_empty());
+    run.status = RunStatus::Succeeded;
+    let result = view::build_run_result(Locale::English, &run);
+    let lines: Vec<&[String]> = result.iter().map(|step| step.lines.as_slice()).collect();
+    assert_eq!(
+        lines,
+        [
+            &["A demo".to_owned(), "project.".to_owned()][..],
+            &["Changes requested".to_owned(), "- No tests".to_owned()][..],
+        ]
+    );
+}

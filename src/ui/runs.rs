@@ -67,9 +67,12 @@ pub use rules::{
 };
 pub(crate) use rules::{is_live, preferred_thread_profile};
 pub(crate) use view::{
-    ApprovalBlock, build_approval_subject, format_raw_report_lines, header_failure_notices,
+    ApprovalBlock, build_approval_subject, build_run_result, format_raw_report_lines,
+    header_failure_notices,
 };
-pub(crate) use words::{format_minute, format_money, lookup, node_tone, run_tone, status_label};
+pub(crate) use words::{
+    cost_unreported, format_minute, format_money, lookup, node_tone, run_badge, run_cost,
+};
 
 /// The most workflows that cannot start whose reason is spelled out on the start form.
 const MAX_HIDDEN_SHOWN: usize = 5;

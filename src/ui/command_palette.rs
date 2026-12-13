@@ -733,7 +733,7 @@ pub fn resolve_items(app: &mut SaioApp) -> Vec<PaletteItem> {
                 ));
             }
             for run in res.runs {
-                let status = crate::ui::runs::status_label(locale, run.status);
+                let (_, status) = crate::ui::runs::run_badge(locale, run.status, run.blocked);
                 run_hits.push((
                     run.created_at,
                     PaletteItem {

@@ -379,6 +379,22 @@ pub struct Run {
 }
 
 impl Run {
+    /// Waiting only on a blocked step. The stored status stays `AwaitingApproval`, but there
+    /// is nothing to approve or answer.
+    pub fn is_blocked(&self) -> bool {
+        self.status == RunStatus::AwaitingApproval
+            && self.budget_approval.is_none()
+            && self.nodes.iter().any(|n| n.status == NodeStatus::Blocked)
+            && !self.nodes.iter().any(|n| {
+                matches!(
+                    n.status,
+                    NodeStatus::AwaitingApproval
+                        | NodeStatus::AwaitingAnswer
+                        | NodeStatus::AwaitingResume
+                )
+            })
+    }
+
     pub fn node(&self, id: &str) -> Option<&NodeState> {
         self.nodes.iter().find(|n| n.node_id == id)
     }

@@ -669,6 +669,30 @@ mod tests {
             visual_cx.debug_bounds("run-card-rejected-gate").is_none(),
             "no empty step label"
         );
+        let mut answered = ended.clone();
+        answered.status = RunStatus::Succeeded;
+        for node in &mut answered.nodes {
+            node.status = NodeStatus::Succeeded;
+            node.failure = None;
+            node.reports = vec![r#"{"summary":"A demo project."}"#.into()];
+        }
+        visual_cx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                app.projects[0]
+                    .screens
+                    .threads
+                    .cached_runs
+                    .insert(run.id.clone(), (answered, vec![]));
+                cx.notify();
+            })
+        });
+        visual_cx.run_until_parked();
+        visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+        let shown = visual_cx.debug_bounds("run-card-result");
+        assert!(
+            shown.is_some_and(|b| b.size.height > px(30.0)),
+            "the card shows what the run answered"
+        );
         visual_cx.update(|_, cx| {
             app.update(cx, |app, cx| {
                 app.projects[0].tab = crate::app::Tab::Runs;

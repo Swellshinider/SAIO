@@ -519,8 +519,7 @@ fn render_run_top_bar(
 ) -> AnyElement {
     let s = theme::surfaces(cx);
     let asking = confirm_cancel && can_cancel(run);
-    let status = lookup(locale, "runs.status", status_key(run.status));
-    let tone = run_tone(run.status);
+    let (tone, status) = run_badge(locale, run.status, run.is_blocked());
     let finished_steps = run
         .nodes
         .iter()
@@ -529,7 +528,7 @@ fn render_run_top_bar(
     let total_steps = run.nodes.len();
     let compact_stats = format!(
         "{} · {finished_steps}/{total_steps}",
-        money(run.totals.cost_usd)
+        run_cost(locale, run.totals.cost_usd, cost_unreported(run))
     );
 
     let identity = h_flex()

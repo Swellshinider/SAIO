@@ -19,6 +19,7 @@ use gpui_kit::*;
 use super::runs::{self, ApprovalBlock};
 use crate::app::SaioApp;
 use crate::error::Error;
+use crate::i18n::Locale;
 use crate::model::*;
 use crate::run::logs;
 use crate::run::report;
@@ -27,6 +28,7 @@ use crate::theme::{self, Tone};
 
 const APPROVAL_PREVIEW_MAX_H: f32 = 260.0;
 const QUESTION_PREVIEW_MAX_H: f32 = 180.0;
+const RESULT_MAX_H: f32 = 360.0;
 
 pub(crate) type AnswerKey = (String, String, QuestionTarget);
 
@@ -236,8 +238,7 @@ pub(crate) fn render(
             .into_any_element();
     };
 
-    let tone = runs::run_tone(run.status);
-    let status_text = runs::status_label(locale, run.status);
+    let (tone, status_text) = runs::run_badge(locale, run.status, run.is_blocked());
     let finished_steps = run
         .nodes
         .iter()
@@ -246,7 +247,7 @@ pub(crate) fn render(
     let total_steps = run.nodes.len();
     let compact_stats = format!(
         "{} · {finished_steps}/{total_steps}",
-        runs::format_money(run.totals.cost_usd)
+        runs::run_cost(locale, run.totals.cost_usd, runs::cost_unreported(run))
     );
     let starting = app.projects[index]
         .runner
@@ -483,6 +484,9 @@ pub(crate) fn render(
     for block in approval_blocks {
         card = card.child(block);
     }
+    if let Some(result) = render_result(locale, run, cx) {
+        card = card.child(result);
+    }
     card = card.child(super::plan_revision::render_history(app, run, cx));
     // A pending gate has its form inside its approval block.
     for node in run.nodes.iter().filter(|n| {
@@ -514,6 +518,61 @@ pub(crate) fn render(
     }
 
     card.into_any_element()
+}
+
+/// What the run answered, so the conversation shows it without opening Runs.
+fn render_result(locale: Locale, run: &Run, cx: &App) -> Option<AnyElement> {
+    let steps = runs::build_run_result(locale, run);
+    if steps.is_empty() {
+        return None;
+    }
+    let s = theme::surfaces(cx);
+    let mut body = v_flex().w_full().gap(px(10.0)).p(px(10.0));
+    for step in steps {
+        let mut block = v_flex().w_full().gap(px(2.0)).child(
+            div()
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(s.muted)
+                .child(step.node),
+        );
+        for line in step.lines {
+            block = block.child(div().text_sm().text_color(s.text).child(line));
+        }
+        if step.cut {
+            block = block.child(
+                div()
+                    .text_xs()
+                    .text_color(s.muted)
+                    .child(locale.text("runs.approvals.report_cut").to_owned()),
+            );
+        }
+        body = body.child(block);
+    }
+    Some(
+        v_flex()
+            .debug_selector(|| "run-card-result".into())
+            .w_full()
+            .gap(px(6.0))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(s.secondary)
+                    .child(locale.text("threads.run_card.result").to_owned()),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .max_h(px(RESULT_MAX_H))
+                    .rounded(px(6.0))
+                    .bg(s.elevated)
+                    .border_1()
+                    .border_color(s.border)
+                    .overflow_y_scrollbar()
+                    .child(body),
+            )
+            .into_any_element(),
+    )
 }
 
 fn render_inline_approval(

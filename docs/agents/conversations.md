@@ -61,6 +61,10 @@ Opening a thread shows:
   for status, approvals, agent questions, cancel and resume, errors, turn usage and budget-limit
   extension).
 
+A run card of a succeeded run shows the result below its steps: each agent step's summary, or a
+review's verdict and findings, as plain text. A turn stopped before the client reported any
+usage reads "usage not reported": what it spent is unknown and not counted against the budget.
+
 Consecutive reasoning and tool calls within a turn share one expandable activity line between
 messages. It shows **Thinking…** while active, then counts of reads, searches, edits, commands
 and other tools. Counts represent tool calls, including failed calls, rather than distinct files

@@ -691,22 +691,7 @@ pub(super) fn render_thread_item(
         }
 
         ThreadItemKind::TurnSummary { usage, interrupted } => {
-            let cost = match usage.cost_usd {
-                Some(usd) => runs::format_money(usd),
-                None => locale.text("threads.usage.cost_unavailable").to_owned(),
-            };
-            let tokens = usage.total_tokens.to_string();
-            let summary = if *interrupted {
-                locale.format(
-                    "threads.turn.interrupted_summary",
-                    &[("tokens", &tokens), ("cost", &cost)],
-                )
-            } else {
-                locale.format(
-                    "threads.turn.summary",
-                    &[("tokens", &tokens), ("cost", &cost)],
-                )
-            };
+            let summary = turn_summary(locale, usage, *interrupted);
             h_flex()
                 .w_full()
                 .items_center()
@@ -733,4 +718,25 @@ pub(super) fn render_thread_item(
             app, index, thread, item, *stage, *total, title, *gate, *status, brief, cx,
         ),
     }
+}
+
+/// The divider that closes a turn: what it used and what it cost.
+pub(super) fn turn_summary(locale: Locale, usage: &ThreadUsage, interrupted: bool) -> String {
+    // A turn stopped before the client reported anything did not cost zero.
+    if interrupted && usage.total_tokens == 0 && usage.cost_usd.is_none() {
+        return locale
+            .text("threads.turn.interrupted_unreported")
+            .to_owned();
+    }
+    let cost = match usage.cost_usd {
+        Some(usd) => runs::format_money(usd),
+        None => locale.text("threads.usage.cost_unavailable").to_owned(),
+    };
+    let tokens = usage.total_tokens.to_string();
+    let key = if interrupted {
+        "threads.turn.interrupted_summary"
+    } else {
+        "threads.turn.summary"
+    };
+    locale.format(key, &[("tokens", &tokens), ("cost", &cost)])
 }

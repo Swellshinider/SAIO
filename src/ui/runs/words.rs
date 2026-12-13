@@ -127,6 +127,24 @@ pub(crate) fn status_label(locale: Locale, status: RunStatus) -> String {
     lookup(locale, "runs.status", status_key(status))
 }
 
+/// The status badge of a run, where a blocked one says so.
+pub(crate) fn run_badge(locale: Locale, status: RunStatus, blocked: bool) -> (Tone, String) {
+    if blocked {
+        let label = lookup(locale, "runs.status", "blocked");
+        return (Tone::Danger, label);
+    }
+    (run_tone(status), status_label(locale, status))
+}
+
+/// What a run spent. Zero from a client that reports no cost is not a price, so it says so.
+pub(crate) fn run_cost(locale: Locale, usd: f64, unreported: bool) -> String {
+    if unreported && usd == 0.0 {
+        locale.text("threads.usage.cost_unavailable").to_owned()
+    } else {
+        money(usd)
+    }
+}
+
 pub(crate) fn format_money(usd: f64) -> String {
     money(usd)
 }
@@ -181,7 +199,7 @@ fn reports_cost(provider: &str) -> bool {
     provider == "claude-code"
 }
 
-pub(super) fn cost_unreported(run: &Run) -> bool {
+pub(crate) fn cost_unreported(run: &Run) -> bool {
     run.flow
         .nodes
         .iter()

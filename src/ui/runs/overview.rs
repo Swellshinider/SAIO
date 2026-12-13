@@ -337,7 +337,11 @@ pub(super) fn render_overview(
         (
             "cost",
             locale.text("runs.totals.cost"),
-            of(money(totals.cost_usd), money(limit_usd)),
+            if totals.cost_usd == 0.0 && cost_unreported(run) {
+                run_cost(locale, 0.0, true)
+            } else {
+                of(money(totals.cost_usd), money(limit_usd))
+            },
             pct(totals.cost_usd, limit_usd),
         ),
         (

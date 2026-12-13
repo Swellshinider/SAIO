@@ -372,6 +372,65 @@ pub(super) fn test_step_finished(node: &NodeState) -> bool {
     )
 }
 
+/// What one agent step of a finished run answered, as plain lines.
+pub(crate) struct StepResult {
+    pub node: String,
+    pub lines: Vec<String>,
+    pub cut: bool,
+}
+
+/// The answers of a run that succeeded, in flow order, for the conversation that started it.
+pub(crate) fn build_run_result(locale: Locale, run: &Run) -> Vec<StepResult> {
+    if run.status != RunStatus::Succeeded {
+        return Vec::new();
+    }
+    run.flow
+        .nodes
+        .iter()
+        .filter(|n| n.kind == NodeKind::Agent)
+        .filter_map(|n| run.node(&n.id))
+        .filter_map(|state| {
+            let text: Vec<String> = state
+                .reports
+                .iter()
+                .take(SHOWN_REPORTS)
+                .map(|report| report_answer(locale, report))
+                .filter(|answer| !answer.trim().is_empty())
+                .collect();
+            let text = text.join("\n");
+            let lines: Vec<String> = text
+                .lines()
+                .take(SHOWN_RAW_LINES)
+                .map(logs::plain)
+                .collect();
+            (!lines.is_empty()).then(|| StepResult {
+                node: logs::plain(&state.node_id),
+                cut: text.lines().count() > lines.len(),
+                lines,
+            })
+        })
+        .collect()
+}
+
+/// A report's summary, or a review's verdict and findings. Anything else is shown as it is.
+fn report_answer(locale: Locale, report: &str) -> String {
+    let value = serde_json::from_str::<serde_json::Value>(report).unwrap_or_default();
+    if let Some(summary) = value["summary"].as_str() {
+        return summary.to_owned();
+    }
+    let Some(verdict) = value["verdict"].as_str() else {
+        return report.to_owned();
+    };
+    let mut lines = vec![lookup(locale, "runs.verdict", verdict)];
+    let findings = value["findings"].as_array().into_iter().flatten();
+    lines.extend(
+        findings
+            .filter_map(|f| f["message"].as_str())
+            .map(|message| format!("- {message}")),
+    );
+    lines.join("\n")
+}
+
 pub(crate) fn format_raw_report_lines(raw: &str) -> (Vec<String>, bool) {
     let pretty = serde_json::from_str::<serde_json::Value>(raw)
         .and_then(|v| serde_json::to_string_pretty(&v))

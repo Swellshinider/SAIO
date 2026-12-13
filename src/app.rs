@@ -243,8 +243,12 @@ pub(crate) struct SidebarRun {
     pub task_title: String,
     pub workflow_name: String,
     pub status: RunStatus,
+    /// See `Run::is_blocked`.
+    pub blocked: bool,
     pub created_at: String,
     pub cost_usd: f64,
+    /// A client of the run reports no cost, so zero is not a price.
+    pub cost_unreported: bool,
     pub attention_count: usize,
 }
 

@@ -290,7 +290,9 @@ use.
   is found with an SQL filter on the status, so finding it does not depend on how many runs
   there are.
 - **A run.** Its header holds the status, the task, the workflow and the run branch, with the
-  cost, the finished steps, Cancel and Resume on the right.
+  cost, the finished steps, Cancel and Resume on the right. A run that waits only on a blocked
+  step reads **Blocked**, here and wherever the run is listed. A run that counted no cost and
+  uses a client that reports none reads "Cost unavailable".
   - A finished run also has a line at the bottom with the start and end, the run branch and the
     base commit.
   - The cause of a failure is a notice at the top of the stream, then one notice for each

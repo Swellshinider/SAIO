@@ -63,6 +63,7 @@ pub struct RunSearchHit {
     pub task_title: String,
     pub workflow_name: String,
     pub status: RunStatus,
+    pub blocked: bool,
     pub created_at: String,
 }
 
@@ -257,6 +258,7 @@ impl Store {
             let haystack = format!("{} {} {}", run.task.title, run.flow.name, run.branch);
             if matches_all_terms(&haystack, &terms) {
                 runs.push(RunSearchHit {
+                    blocked: run.is_blocked(),
                     id: run.id,
                     task_title: run.task.title,
                     workflow_name: run.flow.name,
