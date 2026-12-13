@@ -170,7 +170,7 @@ each of **Git commit**, **Git push** and **Open pull request**, **Manual** (only
 does it) or **Autonomous** (the agent may do it itself), **Shell with best-effort rules** (a
 guarded shell), **Load my client configuration** (refused for Antigravity) and **Extra writable folders (Codex)**, one
 absolute folder per line. Turning the shell on also turns on file deletion and **Shell with best-effort rules**, and turning
-it off turns those rules off. The limits hold **Maximum questions per step** (default 3, 1 to 20).
+it off turns those rules off, and file deletion for an agent that cannot write. The limits hold **Maximum questions per step** (default 3, 1 to 20).
 What each one does is in [Agent execution](agent-execution.md#permissions) and
 [Interactive sessions](../security/sessions.md#permission-modes-and-the-effect-gate).
 

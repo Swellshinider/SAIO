@@ -531,11 +531,12 @@ pub(super) fn render_form(
                     perms.shell_execute,
                     // A shell can delete files and reach the network whatever the other switches
                     // say, so turning it on grants deletion and best-effort rules. Turning it off
-                    // takes the rules back, which would otherwise loosen the tools' commands.
+                    // takes the rules back, which would otherwise loosen the tools' commands, and deletion
+                    // from an agent that cannot write.
                     |p: &mut AgentPermissions, v| {
                         p.shell_execute = v;
                         p.guarded_shell = v;
-                        p.filesystem.delete |= v;
+                        p.filesystem.delete = v || (p.filesystem.delete && p.filesystem.write);
                     }
                 ))),
         )

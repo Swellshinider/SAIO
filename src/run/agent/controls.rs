@@ -89,7 +89,7 @@ fn antigravity_command(entry: &str) -> Option<String> {
         None => (entry, END),
     };
     Some(format!(
-        r"command(regex:(?s)(.*[;&|(\n]\s*)?{}{rest})",
+        r"command(regex:(?s)\s*(.*[;&|(\n]\s*)?{}{rest})",
         literal(text)
     ))
 }

@@ -411,6 +411,15 @@ fn a_read_inside_the_workspace_is_allowed_and_a_denied_one_refused() {
         read("read_file", "read", "Path", work.path("../outside.txt")),
         refused
     );
+    // The client would expand these itself, and a stream names a file no rule matches.
+    let uri = format!("file:///{}", work.path("note.txt"));
+    for path in ["note.txt".into(), "~/note.txt".into(), uri] {
+        assert_eq!(read("read_file", "read", "Path", path), refused);
+    }
+    if cfg!(windows) {
+        let stream = work.path(".env::$DATA");
+        assert_eq!(read("read_file", "read", "Path", stream), refused);
+    }
     assert_eq!(
         read("read_file", "read", "Other", work.path("note.txt")),
         refused
@@ -621,4 +630,23 @@ fn the_end_of_the_client_fails_the_running_turn_unless_shut_down() {
     )));
     assert_eq!(state.shutdown().len(), 1);
     assert!(state.on_end(Some(1), "x").is_empty());
+}
+
+#[test]
+fn a_command_runs_in_the_workspace_and_shows_a_folder_below_it() {
+    let work = Work::new("cwd");
+    let (mut state, _) = work.in_turn();
+    let mut run = |cwd: String| {
+        let input = json!({"CommandLine": "ls", "Cwd": cwd});
+        let outs = state.on_message(&ask(call(&cwd, "run_command", "execute", input, "pending")));
+        emitted(&outs).iter().find_map(|e| match e {
+            SessionEvent::ApprovalRequested { description, .. } => Some(description.clone()),
+            _ => None,
+        })
+    };
+    assert_eq!(run(work.path("")).as_deref(), Some("ls"));
+    assert_eq!(run(work.path("src")).as_deref(), Some("ls (in src)"));
+    let outside = std::env::temp_dir().to_string_lossy().into_owned();
+    assert_eq!(run(outside), None);
+    assert_eq!(run(work.path("src/../..")), None);
 }

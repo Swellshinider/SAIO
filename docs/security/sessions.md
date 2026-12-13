@@ -181,9 +181,11 @@ client's start-up controls before it accepts a turn.
 - Antigravity runs `agy acp --gemini-dir=.saio/sessions/<thread>/agy` (an absolute path), a
   configuration folder of SAIO's in place of `~/.gemini`, with `toolPermission: strict` and a
   hook that denies the tools the profile and mode do not allow. Every other tool arrives as a
-  `session/request_permission`, answered once. A read inside the workspace that passes the gate's
-  path check is answered without asking, a search of a folder goes to the gate as an opaque tool
-  call, and the gate decides everything else, denied paths and commands included. A write of
+  `session/request_permission`, answered once. A read of an absolute path inside the workspace,
+  whose name as given and resolved file both pass the gate's path check, is answered without
+  asking. A search of a folder goes to the gate as an opaque tool call, and the gate decides
+  everything else, denied paths and commands included. A command whose folder is outside the
+  workspace is rejected. A write of
   [repository configuration](agent-processes.md#antigravity-repository-configuration) is
   rejected. A session that is not in the `default` mode, or leaves it, closes with
   `client_mismatch`. A profile with "Load my client configuration" is refused.
@@ -318,3 +320,5 @@ involved.
   A build that stops asking before it acts is not detected beyond the startup checks.
 - Claude Code and Antigravity report usage when the turn ends, so a budget is checked after the
   turn rather than during it. Antigravity reports no cost.
+- `agy` keeps its own copy of a conversation or run step, unredacted, in its configuration folder
+  under `.saio/sessions/` or `.saio/runs/`. Deleting a conversation removes its folder.

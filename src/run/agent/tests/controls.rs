@@ -395,9 +395,9 @@ fn antigravity_says_in_rules_what_differs_from_its_defaults() {
     let c = controls(client, &full, &denying).unwrap();
     assert_eq!(c.allow, ["command(*)", "read_url(*)"]);
     for rule in [
-        r"command(regex:(?s)(.*[;&|(\n]\s*)?sudo([\s;&|)].*)?)",
-        r"command(regex:(?s)(.*[;&|(\n]\s*)?rm -rf /([\s;&|)].*)?)",
-        r"command(regex:(?s)(.*[;&|(\n]\s*)?git push([\s;&|)].*)?)",
+        r"command(regex:(?s)\s*(.*[;&|(\n]\s*)?sudo([\s;&|)].*)?)",
+        r"command(regex:(?s)\s*(.*[;&|(\n]\s*)?rm -rf /([\s;&|)].*)?)",
+        r"command(regex:(?s)\s*(.*[;&|(\n]\s*)?git push([\s;&|)].*)?)",
     ] {
         assert!(c.deny.contains(&rule.to_owned()), "{rule}: {:?}", c.deny);
     }

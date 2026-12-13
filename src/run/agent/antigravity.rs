@@ -14,14 +14,14 @@ use crate::run::Failure;
 const SETTINGS_FILE: &str = concat!("settings", ".json");
 
 /// The tools of `agy` 1.5, by what a profile has to allow for them to run.
-const READ: &[&str] = &[
+pub const READ: &[&str] = &[
     "view_file",
     "read_file",
     "list_dir",
     "find_by_name",
     "grep_search",
 ];
-const WRITE: &[&str] = &[
+pub const WRITE: &[&str] = &[
     "write_to_file",
     "write_file",
     "replace_file_content",

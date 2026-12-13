@@ -327,10 +327,6 @@ pub fn plan(
                 args.extend([s("--json-schema"), s(paths.schema)]);
                 plan.schema = Some(schema.to_string());
             }
-            // The conversation is stored in the folder, which a later start is given again.
-            if let Some(id) = ask.resume {
-                args.extend([s("--conversation"), s(id)]);
-            }
             let mut allow = controls.allow.clone();
             let mut deny = controls.deny.clone();
             deny.extend(antigravity::protected_rules());

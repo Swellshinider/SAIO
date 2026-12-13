@@ -137,17 +137,18 @@ impl Worker {
             instructions_fp,
         ) {
             Ok(live) => live,
+            // The conversation is already on screen: the failure shows in it, and the next
+            // message tries again.
             Err(err) => {
-                // A client that does not open leaves no conversation behind, and the composer
-                // gets the message back.
-                thread.status = ThreadStatus::Idle;
-                self.store.save_thread(&thread)?;
-                self.store.delete_thread(&thread_id)?;
-                undo(self);
-                self.emit_archived(&thread_id);
-                return Err(err);
+                self.fail_active_turn(&thread_id, None, err.code(), None, None);
+                self.emit_failed(Some(&thread_id), err, None);
+                return Ok(());
             }
         };
+        if self.stopped_while_opening(&thread_id) {
+            live.deny_pending_and_shutdown("interrupted");
+            return Ok(());
+        }
 
         live.start_turn_state(1, permission_mode);
         let preamble = build_session_preamble_with_guidance(
@@ -176,6 +177,17 @@ impl Worker {
             self.emit_failed(Some(&thread_id), Error::Validation(code), None);
         }
         Ok(())
+    }
+
+    /// Whether Stop was pressed while the client was opening: the turn then ends unsent, and
+    /// the queued Stop command finds nothing left to do.
+    fn stopped_while_opening(&mut self, thread_id: &str) -> bool {
+        let stopped = self.take_stop_requested(thread_id);
+        if stopped {
+            self.stop_consumed_by_finish.insert(thread_id.to_owned());
+            self.reconcile_interrupted(thread_id, None, None);
+        }
+        stopped
     }
 
     pub(super) fn take_stop_requested(&self, thread_id: &str) -> bool {
@@ -624,7 +636,7 @@ impl Worker {
             if let Some(mut old) = self.sessions.remove(thread_id) {
                 old.deny_pending_and_shutdown("session_replaced");
             }
-            let live = match self.open_live_session(
+            let mut live = match self.open_live_session(
                 thread_id,
                 &profile,
                 &policy,
@@ -637,10 +649,16 @@ impl Worker {
             ) {
                 Ok(live) => live,
                 Err(err) => {
+                    // The message is in the history, so the composer does not get it back.
                     self.fail_active_turn(thread_id, None, err.code(), None, None);
-                    return Err(err);
+                    self.emit_failed(Some(thread_id), err, None);
+                    return Ok(());
                 }
             };
+            if self.stopped_while_opening(thread_id) {
+                live.deny_pending_and_shutdown("interrupted");
+                return Ok(());
+            }
             self.sessions.insert(thread_id.to_owned(), live);
         }
 
@@ -856,6 +874,9 @@ impl Worker {
             self.retire_worktree(&thread)?;
         }
         self.store.delete_thread(thread_id)?;
+        // The client's own files for it: `agy` keeps the conversation there, unredacted.
+        let sessions = self.root.join(crate::project::DIR).join("sessions");
+        let _ = std::fs::remove_dir_all(sessions.join(thread_id));
         self.paused_queues.remove(thread_id);
         self.take_stop_requested(thread_id);
         self.stop_consumed_by_finish.remove(thread_id);

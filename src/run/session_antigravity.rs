@@ -15,10 +15,10 @@ use serde_json::{Value, json};
 
 use super::Failure;
 use super::agent::{self, Client, Controls, antigravity};
+use super::process::normal;
 use super::session::{
     ApprovalReply, InteractiveSession, SessionEvent, SessionOpen, SessionTurn, check_file_path,
-    clean_absolute_lexical, default_redactor, is_denied_path_clean, normal_workdir_slash,
-    sanitize_multiline,
+    clean_absolute_lexical, default_redactor, is_denied_path_clean, sanitize_multiline,
 };
 use super::session_claude::url_authority;
 use super::session_wire::{self, Launch, Wire};
@@ -31,21 +31,6 @@ use crate::model::{
 const HANDSHAKE: Duration = Duration::from_secs(60);
 /// The most of the client's error output or message a failed turn shows.
 const DETAIL_CHARS: usize = 2000;
-const READ_TOOLS: [&str; 5] = [
-    "view_file",
-    "read_file",
-    "list_dir",
-    "find_by_name",
-    "grep_search",
-];
-const WRITE_TOOLS: [&str; 6] = [
-    "write_to_file",
-    "write_file",
-    "replace_file_content",
-    "multi_replace_file_content",
-    "sed_file",
-    "notebook_edit",
-];
 /// The arguments the client's file tools name their target with.
 const PATH_KEYS: [&str; 7] = [
     "Path",
@@ -590,7 +575,7 @@ impl State {
                 id.to_owned(),
                 Call {
                     kind: String::new(),
-                    edit: WRITE_TOOLS.contains(&name),
+                    edit: antigravity::WRITE.contains(&name),
                     paths: Vec::new(),
                     created,
                     done: false,
@@ -713,7 +698,7 @@ impl State {
             _ => opaque(name),
         };
         // Not even the operator is asked: the client would run what such a file says.
-        if (tool["kind"] == "delete" || WRITE_TOOLS.contains(&name))
+        if (tool["kind"] == "delete" || antigravity::WRITE.contains(&name))
             && paths
                 .iter()
                 .any(|p| antigravity::writes_configuration(&self.relative(p)))
@@ -721,11 +706,17 @@ impl State {
             outs.extend(reject(&pending));
             return outs;
         }
+        // A command runs in the workspace: another folder's code is code nobody looked at.
+        let cwd = text("Cwd");
+        if !cwd.is_empty() && !self.runs_inside(&cwd) {
+            outs.extend(reject(&pending));
+            return outs;
+        }
         let action = if tool["kind"] == "delete" {
             one_file(|path| ThreadApprovalAction::DeleteFile { path })
-        } else if WRITE_TOOLS.contains(&name) {
+        } else if antigravity::WRITE.contains(&name) {
             one_file(|path| ThreadApprovalAction::WriteFile { path })
-        } else if READ_TOOLS.contains(&name) {
+        } else if antigravity::READ.contains(&name) {
             // Refused here rather than asked: an escalation default of allow must not open a
             // denied path.
             if !self.read || paths.is_empty() || !paths.iter().all(|p| self.may_read(p)) {
@@ -771,32 +762,60 @@ impl State {
 
     /// Whether the gate's path check lets `path` be read. The workspace folder itself passes.
     fn may_read(&self, path: &str) -> bool {
-        let denied = &self.policy.denied_paths;
-        let abs = clean_absolute_lexical(&path.replace('\\', "/"));
-        let root = clean_absolute_lexical(&normal_workdir_slash(&self.workdir));
+        // The client takes absolute paths: it, not this check, would expand a URI or `~`. On
+        // Windows a `:` past the drive names a stream (`.env::$DATA`) no rule matches.
+        let stream = cfg!(windows) && path.get(2..).is_some_and(|rest| rest.contains(':'));
         // No `..`: a link before it would lead somewhere the lexical form does not show.
-        (!path.contains("..")
-            && abs.eq_ignore_ascii_case(&root)
-            && !is_denied_path_clean(&abs, denied))
-            || check_file_path(path, &self.workdir, &self.policy, &self.allowed_paths).is_ok()
+        if !Path::new(path).is_absolute() || stream || path.contains("..") {
+            return false;
+        }
+        // The rules hold for the name as given and for the file the system would open, which
+        // resolves short names, links and a workspace reached through a link.
+        let denied = &self.policy.denied_paths;
+        let given = clean_absolute_lexical(&path.replace('\\', "/"));
+        if is_denied_path_clean(&given, denied)
+            || is_denied_path_clean(&self.relative(path), denied)
+        {
+            return false;
+        }
+        let real = normal(Path::new(path));
+        let Ok(inside) = real.strip_prefix(normal(&self.workdir)) else {
+            return false;
+        };
+        let inside = inside.to_string_lossy().replace('\\', "/");
+        inside.is_empty()
+            || check_file_path(&inside, &self.workdir, &self.policy, &self.allowed_paths).is_ok()
+    }
+
+    /// Whether a command's folder is in the workspace.
+    fn runs_inside(&self, folder: &str) -> bool {
+        !folder.contains("..")
+            && normal(&self.workdir.join(native(folder))).starts_with(normal(&self.workdir))
     }
 
     /// The command, files, URL or query of a call, else the client's title for it.
     fn summary(&self, tool: &Value, paths: &[String]) -> String {
         let args = input(tool);
         if let Some(command) = args["CommandLine"].as_str() {
-            return command.to_owned();
+            let folder = args["Cwd"].as_str().map(|d| self.relative(native(d)));
+            return match folder.filter(|folder| !folder.is_empty()) {
+                Some(folder) => format!("{command} (in {folder})"),
+                None => command.to_owned(),
+            };
         }
         if !paths.is_empty() {
             let shown: Vec<String> = paths.iter().map(|p| self.relative(p)).collect();
             return shown.join(", ");
         }
-        args["Url"]
-            .as_str()
-            .or_else(|| args["query"].as_str())
-            .or_else(|| tool["title"].as_str())
-            .unwrap_or_default()
-            .to_owned()
+        if let Some(target) = args["Url"].as_str().or_else(|| args["query"].as_str()) {
+            return target.to_owned();
+        }
+        // Anything else is shown with its arguments: the operator approves what they hold.
+        let title = tool["title"].as_str().unwrap_or_default();
+        match args.as_object() {
+            Some(map) if !map.is_empty() => format!("{title} {args}").trim().to_owned(),
+            _ => title.to_owned(),
+        }
     }
 
     /// `path` relative to the workdir with forward slashes when it is inside, else as given.

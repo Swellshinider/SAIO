@@ -29,8 +29,8 @@ the [Inbox](desktop-app.md#inbox) gathers project activity and open tasks.
 The project path above the composer uses `~` for the operator's home directory.
 
 A sent message is saved and shown before the client starts, which can take several seconds. If
-the client of a new conversation does not start, the conversation is removed and the message
-returns to the composer.
+the client does not start, the conversation shows the error and the next message tries again.
+Stop pressed while the client starts ends the turn without sending it.
 
 - **Chat** mode: choose a model, agent profile and workspace `Worktree` / `Local`, in that
   toolbar order. Hover over each option in the workspace menu for a tooltip explaining its effects.
@@ -176,7 +176,7 @@ it and tries again, and the branch is kept.
 
 **Delete conversation** (the trash button in the thread header, available on idle and archived
 conversations, `ThreadCommand::Delete`) removes the conversation and its whole transcript for
-good after a confirmation dialog. For a `Worktree` conversation the confirmation also offers to
+good after a confirmation dialog, with the client's files under `.saio/sessions/`. For a `Worktree` conversation the confirmation also offers to
 delete its branch: left unchecked, the worktree is committed to the branch like an archive and
 the branch stays; checked, the folder is removed without saving and the branch is deleted with
 `git branch -D`, losing any unmerged work. If Git cannot save or remove the worktree

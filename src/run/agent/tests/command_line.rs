@@ -551,7 +551,7 @@ fn antigravity_is_started_with_a_folder_of_its_own_rules_and_a_hook() {
     assert_eq!((expect.mode, expect.memory), ("request-review", false));
     assert_eq!(expect.tools, antigravity::known_tools());
 
-    // A model, a schema, a conversation to continue and the memory tool.
+    // A model, a schema and the memory tool.
     let mut worker = agy(|i| i.output_schema = "WorkerReport.v1".into());
     worker.model_policy.model = "gemini-4-neon-medium".into();
     let server = crate::memory::Server::new(
@@ -560,18 +560,14 @@ fn antigravity_is_started_with_a_folder_of_its_own_rules_and_a_hook() {
     )
     .unwrap();
     let c = controls(Client::Antigravity, &worker, &open()).unwrap();
-    let ask = Ask {
-        resume: Some("03cb2d83-b97f"),
-        ..Ask::default()
-    };
     let paths = Paths {
         memory: Some(&server),
         ..paths()
     };
+    let ask = Ask::default();
     let p = plan(Client::Antigravity, &c, &worker, None, &paths, true, ask).unwrap();
     assert_eq!(value(&p.args, "--model"), Some("gemini-4-neon-medium"));
     assert_eq!(value(&p.args, "--json-schema"), Some(paths.schema));
-    assert_eq!(value(&p.args, "--conversation"), Some("03cb2d83-b97f"));
     assert!(p.schema.is_some());
     assert!(p.settings.unwrap().contains("mcp(saio_memory/*)"));
     assert!(p.mcp.unwrap().contains("--memory-mcp"));
@@ -587,8 +583,8 @@ fn a_guarded_antigravity_shell_in_a_workflow_is_denied_destructive_commands() {
     let p = args(Client::Antigravity, &guarded, &open(), true);
     let settings = p.settings.unwrap();
     for rule in [
-        r"command(regex:(?s)(.*[;&|(\n]\s*)?rm([\s;&|)].*)?)",
-        r"command(regex:(?s)(.*[;&|(\n]\s*)?git clean([\s;&|)].*)?)",
+        r"command(regex:(?s)\s*(.*[;&|(\n]\s*)?rm([\s;&|)].*)?)",
+        r"command(regex:(?s)\s*(.*[;&|(\n]\s*)?git clean([\s;&|)].*)?)",
     ] {
         // As the settings file writes it: a JSON string.
         let written = serde_json::to_string(rule).unwrap();
