@@ -416,6 +416,49 @@ fn start_thread_failure_leaves_no_orphan_thread_and_returns_restore_text() {
 }
 
 #[test]
+fn a_conversation_is_saved_and_announced_while_its_client_is_still_opening() {
+    let (dir, ws, profile_id) = setup_project("th-slow-open", true);
+    let fake = scripted_in(&dir);
+    fake.sessions.hold_open.store(true, Ordering::SeqCst);
+    let sup = ThreadSupervisor::spawn(
+        &project::db_path(&dir.0),
+        &dir.app_db(),
+        &dir.0,
+        fake.clone(),
+    )
+    .unwrap();
+    sup.send(ThreadCommand::StartThread {
+        input: ThreadCreate {
+            profile_id,
+            title: None,
+            model_override: None,
+            location: ExecutionLocation::Local,
+            task_id: None,
+            skill_overrides: Default::default(),
+            instruction_overrides: Default::default(),
+        },
+        text: "Hello".into(),
+        attachments: Vec::new(),
+    });
+    let mut id = String::new();
+    wait("Created while opening", || {
+        for notice in sup.notices() {
+            if let ThreadNotice::Created(created) = notice {
+                id = created;
+            }
+        }
+        !id.is_empty()
+    });
+    assert_eq!(fake.sessions.opened.load(Ordering::SeqCst), 0);
+    assert_eq!(ws.store.thread(&id).unwrap().status, ThreadStatus::Running);
+    assert_eq!(ws.store.thread_items_lenient(&id).unwrap().0.len(), 1);
+    fake.sessions.hold_open.store(false, Ordering::SeqCst);
+    wait("the turn ends", || {
+        ws.store.thread(&id).unwrap().status == ThreadStatus::Idle
+    });
+}
+
+#[test]
 fn policy_escalation_approval_stale_reply_and_path_denial() {
     let (dir, ws, profile_id) = setup_project("th-approvals", true);
     let fake = scripted_in(&dir);

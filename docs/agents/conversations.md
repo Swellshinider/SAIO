@@ -28,6 +28,10 @@ the [Inbox](desktop-app.md#inbox) gathers project activity and open tasks.
 
 The project path above the composer uses `~` for the operator's home directory.
 
+A sent message is saved and shown before the client starts, which can take several seconds. If
+the client of a new conversation does not start, the conversation is removed and the message
+returns to the composer.
+
 - **Chat** mode: choose a model, agent profile and workspace `Worktree` / `Local`, in that
   toolbar order. Hover over each option in the workspace menu for a tooltip explaining its effects.
   The draft is optionally pre-filled and linked from an existing task with editable title,

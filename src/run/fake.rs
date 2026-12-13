@@ -92,6 +92,8 @@ pub struct ScriptedSessions {
     pub supports_ask_auto_switch: AtomicBool,
     /// When set, `Hold` turns finish as soon as cleared.
     pub hold_turn: AtomicBool,
+    /// `open_session` waits while this is set, as a client that is slow to start does.
+    pub hold_open: AtomicBool,
     /// The folder of each session opened, in order.
     pub workdirs: Mutex<Vec<PathBuf>>,
     /// Whether each session opened, in order, was given the project memory tool.
@@ -763,6 +765,10 @@ impl Backend for Scripted {
         config: SessionOpen,
         events: mpsc::Sender<SessionEvent>,
     ) -> Result<Box<dyn InteractiveSession>, Failure> {
+        let until = Instant::now() + Duration::from_secs(30);
+        while self.sessions.hold_open.load(Ordering::SeqCst) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(2));
+        }
         if let Some(code) = *self.sessions.open_error.lock().unwrap() {
             return Err(code);
         }

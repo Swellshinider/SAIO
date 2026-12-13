@@ -27,8 +27,8 @@ use crate::model::{
     ToolItemState, ToolPolicy,
 };
 
-/// How long each handshake request may take.
-const HANDSHAKE: Duration = Duration::from_secs(20);
+/// How long each handshake request may take. `agy` waits 15 s for its stored sign-in before it renews an expired one, inside `session/new`.
+const HANDSHAKE: Duration = Duration::from_secs(60);
 /// The most of the client's error output or message a failed turn shows.
 const DETAIL_CHARS: usize = 2000;
 const READ_TOOLS: [&str; 5] = [
