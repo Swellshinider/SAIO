@@ -3,7 +3,6 @@
   "nav.tasks": "Tareas",
   "nav.settings": "Configuración",
   "nav.project_menu": "Opciones del proyecto",
-  "app_settings.subtitle": "Preferencias que se aplican a todos los proyectos.",
   "app_settings.appearance": "Apariencia",
   "app_settings.appearance_hint": "El tema y el idioma se guardan para tu usuario y se aplican a todos los proyectos.",
   "nav.collapse": "Contraer barra lateral",

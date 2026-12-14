@@ -414,19 +414,13 @@ for every failure code the run module can emit, so a new code cannot ship withou
 ## App Settings
 
 A global screen, opened from **Settings** in the sidebar footer and from the command palette. It
-does not depend on the selected project.
+does not depend on the selected project. A sub sidebar lists its sections (**Appearance**,
+**Conversations**, **Providers** and **Updates**) and one shows at a time, with each setting on
+its own row. The screen keeps the last section while the app runs; the command palette's
+**Settings** entry opens Appearance and its **Providers** entry opens Providers.
 
 - **Appearance.** The theme (`System` / `Light` / `Dark`) and the language (`English`,
   `Português (Brasil)`, `Español`), both persisted per user.
-- **Updates.** Shows the current SAIO version and short commit SHA with a live status badge,
-  per-user checkboxes for **Check for updates on startup** (enabled by default) and **Show release
-  notes after an update** (enabled by default), manual **Check for updates**, **Release Notes**,
-  and download/restart actions ([auto-updates](../security.md#auto-updates-and-packaged-releases)).
-  Opening **Release Notes** (from App Settings, the Update hover card, the Command Palette, or
-  automatically once after an upgrade) renders the sanitized release body in SAIO's safe Markdown
-  renderer alongside the post-update display checkbox and update actions. Restarting to apply a
-  staged update runs through SAIO's close confirmation guard so active runs or turns finish or are
-  confirmed before `.saio/lock` is released.
 - **Conversations.** Conversation preferences in every project, persisted per user and
   applied right away, to running conversations too: **Send message shortcut** (`Enter` sends
   and `Ctrl+Enter` / `Cmd+Enter` adds a line by default, with an option to invert them),
@@ -445,6 +439,15 @@ does not depend on the selected project.
   (per user, see [Recovery](runner.md#recovery)) are set up here too. A project that holds the
   recovery home, or sits inside it, is only detected when a run starts, and it then gets no
   recovery profile. SAIO never reads or stores provider credentials.
+- **Updates.** Shows the current SAIO version and short commit SHA with a live status badge,
+  per-user switches for **Check for updates on startup** (enabled by default) and **Show release
+  notes after an update** (enabled by default), manual **Check for updates**, **Release Notes**,
+  and download/restart actions ([auto-updates](../security.md#auto-updates-and-packaged-releases)).
+  Opening **Release Notes** (from App Settings, the Update hover card, the Command Palette, or
+  automatically once after an upgrade) renders the sanitized release body in SAIO's safe Markdown
+  renderer alongside the post-update display checkbox and update actions. Restarting to apply a
+  staged update runs through SAIO's close confirmation guard so active runs or turns finish or are
+  confirmed before `.saio/lock` is released.
 
 ## Acceptance criteria
 

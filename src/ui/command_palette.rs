@@ -16,6 +16,7 @@ use crate::i18n::Locale;
 use crate::project::ThemePreference;
 use crate::store::{SearchOptions, ThreadSearchFilter};
 use crate::theme::{self, Tone};
+use crate::ui::app_settings::Section;
 use crate::ui::threads;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -29,7 +30,7 @@ pub enum PaletteAction {
     NewSkill,
     ImportSkill,
     OpenSkill(String),
-    OpenAppSettings,
+    OpenAppSettings(Section),
     GoTab(Tab, SettingsTab),
     OpenThread(PathBuf, String),
     OpenTask(PathBuf, String),
@@ -301,7 +302,7 @@ pub fn build_items(app: &SaioApp) -> Vec<PaletteItem> {
         active: app.global_view == GlobalView::Settings,
         attention: false,
         pre_matched: false,
-        action: PaletteAction::OpenAppSettings,
+        action: PaletteAction::OpenAppSettings(Section::Appearance),
     });
     items.push(PaletteItem {
         group: "nav.palette.group.navigation",
@@ -317,7 +318,7 @@ pub fn build_items(app: &SaioApp) -> Vec<PaletteItem> {
         active: app.global_view == GlobalView::Settings,
         attention: false,
         pre_matched: false,
-        action: PaletteAction::OpenAppSettings,
+        action: PaletteAction::OpenAppSettings(Section::Providers),
     });
     items.push(PaletteItem {
         group: "nav.palette.group.navigation",
@@ -1115,7 +1116,7 @@ mod tests {
                 active: false,
                 attention: false,
                 pre_matched: false,
-                action: PaletteAction::OpenAppSettings,
+                action: PaletteAction::OpenAppSettings(Section::Appearance),
             },
             PaletteItem {
                 group: "nav.palette.group.navigation",
@@ -1127,7 +1128,7 @@ mod tests {
                 active: false,
                 attention: false,
                 pre_matched: false,
-                action: PaletteAction::OpenAppSettings,
+                action: PaletteAction::OpenAppSettings(Section::Appearance),
             },
         ];
         assert_eq!(filter_items(pt_items.clone(), "provedores").len(), 2);

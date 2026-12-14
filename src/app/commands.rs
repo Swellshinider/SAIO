@@ -397,8 +397,9 @@ impl SaioApp {
                 self.skills_ui.open_detail(id);
                 self.open_skills(cx);
             }
-            PaletteAction::OpenAppSettings => {
+            PaletteAction::OpenAppSettings(section) => {
                 self.global_view = GlobalView::Settings;
+                self.app_settings_section = section;
             }
             PaletteAction::GoTab(tab, stab) => {
                 self.global_view = GlobalView::Project;

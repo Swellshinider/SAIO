@@ -456,6 +456,24 @@ fn app_settings_render_and_project_menu_opens_tasks_runs_and_settings(cx: &mut T
             assert!(visual_cx.debug_bounds("app-locale-es").is_some());
         }
     }
+    // The sub sidebar shows one section at a time.
+    for (item, shows_updates) in [
+        ("app-settings-conversations", false),
+        ("app-settings-providers", false),
+        ("app-settings-updates", true),
+        ("app-settings-appearance", false),
+    ] {
+        click(visual_cx, item);
+        draw(visual_cx);
+        assert_eq!(
+            visual_cx.debug_bounds("app-updates-check-now").is_some(),
+            shows_updates
+        );
+        assert_eq!(
+            visual_cx.debug_bounds("app-theme-dark").is_some(),
+            item == "app-settings-appearance"
+        );
+    }
     visual_cx.update(|_, cx| {
         app.update(cx, |app, cx| {
             app.locale = Locale::English;
@@ -520,7 +538,7 @@ fn command_palette_builds_items_and_dispatches_actions(cx: &mut TestAppContext) 
             assert!(
                 items
                     .iter()
-                    .any(|i| i.action == PaletteAction::OpenAppSettings)
+                    .any(|i| i.action == PaletteAction::OpenAppSettings(Default::default()))
             );
             assert!(
                 items
@@ -533,7 +551,11 @@ fn command_palette_builds_items_and_dispatches_actions(cx: &mut TestAppContext) 
                     .any(|i| i.action == PaletteAction::SetLocale(Locale::Spanish))
             );
 
-            app.execute_palette_action(PaletteAction::OpenAppSettings, window, cx);
+            app.execute_palette_action(
+                PaletteAction::OpenAppSettings(Default::default()),
+                window,
+                cx,
+            );
             assert_eq!(app.global_view, GlobalView::Settings);
 
             let was_open = app.sidebar_open;

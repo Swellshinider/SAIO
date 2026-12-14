@@ -111,7 +111,6 @@
   "nav.tasks": "Tasks",
   "nav.settings": "Settings",
   "nav.project_menu": "Project options",
-  "app_settings.subtitle": "Preferences that apply to every project.",
   "app_settings.appearance": "Appearance",
   "app_settings.appearance_hint": "Theme and language are saved for your user and apply to every project.",
   "nav.collapse": "Collapse sidebar",

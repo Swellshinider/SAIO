@@ -185,7 +185,8 @@ in progress asks you to confirm.
 ## Settings
 
 **Settings**, at the bottom of the sidebar, holds what applies to every project: theme,
-language (English, Portuguese or Spanish), updates, conversation limits and providers. Each project's `⋯` menu has
+language (English, Portuguese or Spanish), updates, conversation limits and providers. Its sub sidebar splits them
+into **Appearance**, **Conversations**, **Providers** and **Updates**. Each project's `⋯` menu has
 **Project settings** for its agents, workflows, limits and tools.
 
 ## Keyboard shortcuts

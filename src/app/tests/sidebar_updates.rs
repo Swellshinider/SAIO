@@ -510,6 +510,7 @@ fn auto_update_startup_check_hover_card_release_notes_and_apply(cx: &mut TestApp
                     app.set_locale(locale);
                     app.set_theme(pref, Some(window), cx);
                     app.global_view = GlobalView::Settings;
+                    app.app_settings_section = crate::ui::app_settings::Section::Updates;
                     cx.notify();
                 });
             });

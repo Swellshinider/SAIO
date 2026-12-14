@@ -488,6 +488,8 @@ pub struct SaioApp {
     pub(crate) providers_ui: ui::providers::State,
     /// The App Settings conversation limit fields, made on first render.
     pub(crate) conversation_inputs: Option<ui::app_settings::ConversationInputs>,
+    /// The section App Settings shows.
+    pub(crate) app_settings_section: ui::app_settings::Section,
     pub(crate) locale: Locale,
     pub(crate) registry: Registry,
     pub(crate) toasts: Toasts,
