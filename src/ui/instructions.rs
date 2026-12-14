@@ -6,6 +6,7 @@ use gpui_kit::component::{Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
+use super::confirm::{self, Confirm};
 use super::{error_text, markdown, widgets};
 use crate::app::SaioApp;
 use crate::error::Error;
@@ -37,6 +38,10 @@ pub struct State {
 }
 
 impl State {
+    pub fn dismiss_confirm(&mut self) {
+        self.confirm_delete = false;
+    }
+
     pub fn open_list(&mut self) {
         self.view = View::List;
         self.confirm_delete = false;
@@ -268,6 +273,48 @@ fn render_list(app: &mut SaioApp, window: &mut Window, cx: &mut Context<SaioApp>
     .into_any_element()
 }
 
+/// Asks before deleting the instruction on screen.
+pub(crate) fn render_confirm(app: &SaioApp, cx: &mut Context<SaioApp>) -> Option<AnyElement> {
+    let View::Detail(id) = &app.instructions_ui.view else {
+        return None;
+    };
+    if !app.instructions_ui.confirm_delete {
+        return None;
+    }
+    let id = id.clone();
+    let name = app.app_store.as_ref()?.instruction(&id).ok()?.name;
+    let locale = app.locale;
+    let ask = Confirm {
+        id: "instruction-delete",
+        title: locale.text("instructions.delete_title").to_owned(),
+        prompt: locale.text("instructions.delete_confirm").to_owned(),
+        subject: Some(name),
+        extra: None,
+        back: locale.text("common.cancel").to_owned(),
+        accept: locale.text("common.delete").to_owned(),
+        blocked: false,
+    };
+    Some(confirm::dialog(
+        ask,
+        |app| app.instructions_ui.dismiss_confirm(),
+        move |app, _| {
+            let result = app
+                .app_store
+                .as_ref()
+                .ok_or(Error::Validation("app_db_unavailable"))
+                .and_then(|store| store.delete_instruction(&id));
+            match result {
+                Ok(()) => {
+                    app.instructions_ui.open_list();
+                    app.bump_search_revision();
+                }
+                Err(err) => app.toasts.push(error_text(app.locale, &err), Tone::Danger),
+            }
+        },
+        cx,
+    ))
+}
+
 fn render_detail(app: &mut SaioApp, id: &str, cx: &mut Context<SaioApp>) -> AnyElement {
     let locale = app.locale;
     let item = match app
@@ -363,7 +410,6 @@ fn render_detail(app: &mut SaioApp, id: &str, cx: &mut Context<SaioApp>) -> AnyE
             .text(&format!("instructions.activation.{}", activation.key()))
             .to_owned(),
     };
-    let delete_id = item.id.clone();
     let mut body = v_flex()
         .w_full()
         .gap(px(theme::SECTION_GAP))
@@ -382,61 +428,16 @@ fn render_detail(app: &mut SaioApp, id: &str, cx: &mut Context<SaioApp>) -> AnyE
             markdown::render("instruction-detail", &item.content, false, locale, cx),
             cx,
         ));
-    body = if app.instructions_ui.confirm_delete {
-        body.child(theme::notice(
-            Tone::Warning,
-            locale.text("instructions.delete_confirm").to_owned(),
-            cx,
-        ))
-        .child(
-            h_flex()
-                .gap(px(8.0))
-                .child(
-                    Button::new("instruction-delete-cancel")
-                        .secondary()
-                        .small()
-                        .label(locale.text("common.cancel").to_owned())
-                        .on_click(cx.listener(|app, _, _, cx| {
-                            app.instructions_ui.confirm_delete = false;
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    Button::new("instruction-delete-confirm")
-                        .danger()
-                        .small()
-                        .label(locale.text("common.delete").to_owned())
-                        .on_click(cx.listener(move |app, _, _, cx| {
-                            let result = app
-                                .app_store
-                                .as_ref()
-                                .ok_or(Error::Validation("app_db_unavailable"))
-                                .and_then(|store| store.delete_instruction(&delete_id));
-                            match result {
-                                Ok(()) => {
-                                    app.instructions_ui.open_list();
-                                    app.bump_search_revision();
-                                }
-                                Err(err) => {
-                                    app.toasts.push(error_text(app.locale, &err), Tone::Danger)
-                                }
-                            }
-                            cx.notify();
-                        })),
-                ),
-        )
-    } else {
-        body.child(
-            Button::new("instruction-delete")
-                .danger()
-                .small()
-                .label(locale.text("common.delete").to_owned())
-                .on_click(cx.listener(|app, _, _, cx| {
-                    app.instructions_ui.confirm_delete = true;
-                    cx.notify();
-                })),
-        )
-    };
+    body = body.child(
+        Button::new("instruction-delete")
+            .danger()
+            .small()
+            .label(locale.text("common.delete").to_owned())
+            .on_click(cx.listener(|app, _, _, cx| {
+                app.instructions_ui.confirm_delete = true;
+                cx.notify();
+            })),
+    );
     theme::page(
         item.name,
         Some(item.description.into()),

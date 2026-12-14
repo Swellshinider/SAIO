@@ -20,6 +20,7 @@
   "tasks.detail.start_thread": "Start conversation",
   "tasks.detail.linked_threads": "Linked conversations",
   "tasks.delete_confirm": "Delete \"{title}\"? This cannot be undone.",
+  "tasks.delete_title": "Delete task",
   "tasks.form.new_title": "New task",
   "tasks.form.edit_title": "Edit task",
   "tasks.form.title": "Title (required)",

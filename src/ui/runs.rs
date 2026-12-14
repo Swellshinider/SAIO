@@ -36,6 +36,7 @@ use gpui_kit::component::{Disableable, Icon, ResizableState, Selectable, Sizable
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
+use super::confirm::{self, Confirm};
 use super::{Ctx, markdown, widgets};
 use crate::app::{INSPECTOR_RANGE, Mode, ProjectEntry, SaioApp};
 use crate::error::{Error, Result};
@@ -552,7 +553,6 @@ pub enum Act {
     Older,
     Send(Command),
     AskCancel,
-    KeepRun,
     Dismiss,
 }
 
@@ -688,7 +688,6 @@ pub fn apply(state: &mut State, cx: &mut Ctx, act: Act) {
             state.stale = true;
         }
         Act::AskCancel => state.confirm_cancel = true,
-        Act::KeepRun => state.confirm_cancel = false,
         Act::Send(command) => {
             state.confirm_cancel = false;
             state.stale = true;
@@ -724,6 +723,46 @@ pub fn apply(state: &mut State, cx: &mut Ctx, act: Act) {
             }
         }
     }
+}
+
+/// Asks before cancelling the run on screen.
+pub(crate) fn render_confirm(
+    app: &SaioApp,
+    index: usize,
+    cx: &mut Context<SaioApp>,
+) -> Option<AnyElement> {
+    let state = &app.projects[index].screens.runs;
+    if !state.confirm_cancel {
+        return None;
+    }
+    let run = state.data.as_ref()?.run().filter(|run| can_cancel(run))?;
+    let locale = app.locale;
+    let root = app.projects[index].root.clone();
+    let run_id = run.id.clone();
+    let ask = Confirm {
+        id: "runs-cancel",
+        title: locale.text("runs.action.cancel").to_owned(),
+        prompt: locale.text("runs.cancel.confirm").to_owned(),
+        subject: Some(run.task.title.clone()),
+        extra: None,
+        back: locale.text("runs.action.keep").to_owned(),
+        accept: locale.text("runs.action.cancel_confirm").to_owned(),
+        blocked: false,
+    };
+    let r_close = root.clone();
+    Some(confirm::dialog(
+        ask,
+        move |app| {
+            if let Some(i) = app.entry_index(&r_close) {
+                app.projects[i].screens.runs.confirm_cancel = false;
+            }
+        },
+        move |app, cx| {
+            let command = Command::Cancel(run_id.clone());
+            dispatch_act(app, &root, Act::Send(command), cx);
+        },
+        cx,
+    ))
 }
 
 fn dispatch_act(app: &mut SaioApp, root: &Path, act: Act, cx: &mut Context<SaioApp>) {

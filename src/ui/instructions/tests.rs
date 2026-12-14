@@ -75,4 +75,24 @@ fn instruction_views_render_across_locales_and_themes(cx: &mut TestAppContext) {
             }
         }
     }
+
+    // The question is a modal: the back button keeps the instruction, accepting deletes it.
+    for (button, deleted) in [
+        ("instruction-delete-cancel", false),
+        ("instruction-delete-confirm", true),
+    ] {
+        visual.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                app.instructions_ui.open_detail(item.id.clone());
+                app.instructions_ui.confirm_delete = true;
+                cx.notify();
+            })
+        });
+        visual.run_until_parked();
+        let bounds = visual.debug_bounds(button).expect(button);
+        visual.simulate_click(bounds.center(), gpui_kit::Modifiers::none());
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("instruction-delete-backdrop").is_none());
+        assert_eq!(store.instruction(&item.id).is_err(), deleted);
+    }
 }

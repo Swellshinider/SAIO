@@ -19,6 +19,7 @@
   "threads.queue.full_tip": "Queue limit reached ({max})",
   "threads.queue.edit_placeholder": "Edit queued message…",
   "threads.archive": "Archive conversation",
+  "threads.archive.prompt": "Archive this conversation?",
   "threads.archive.confirm": "Archive",
   "threads.archive.worktree_note": "Changes in this conversation's worktree are committed to its branch, and files Git ignores are deleted. The branch is kept.",
   "threads.archived_notice": "This conversation is archived and read-only.",

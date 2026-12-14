@@ -344,11 +344,10 @@ pub fn render(
     };
 
     if let Some(run) = run_opt.filter(|_| !runs_empty) {
-        let (active_id, confirm_cancel, tab, inspector_tab) = {
+        let (active_id, tab, inspector_tab) = {
             let runs = &app.projects[index].screens.runs;
             (
                 runs.data.as_ref().and_then(|d| d.active.clone()),
-                runs.confirm_cancel,
                 runs.tab,
                 runs.inspector_tab,
             )
@@ -356,16 +355,7 @@ pub fn render(
         let others = other_active(active_id.as_deref(), &run, starting);
         let inspector_open = app.inspector_open;
 
-        let top_bar = render_run_top_bar(
-            &run,
-            confirm_cancel,
-            others,
-            starting,
-            inspector_open,
-            &root,
-            locale,
-            cx,
-        );
+        let top_bar = render_run_top_bar(&run, others, starting, inspector_open, &root, locale, cx);
 
         let stream_pane = render_stream_column(
             app,
@@ -376,7 +366,6 @@ pub fn render(
             problem.as_deref(),
             &problem_node,
             skipped,
-            confirm_cancel,
             inspector_open,
             tab,
             cx,
@@ -509,7 +498,6 @@ pub(super) fn render_problem_banner(
 #[allow(clippy::too_many_arguments)]
 fn render_run_top_bar(
     run: &Run,
-    confirm_cancel: bool,
     other_active: bool,
     starting: bool,
     inspector_open: bool,
@@ -518,7 +506,6 @@ fn render_run_top_bar(
     cx: &mut Context<SaioApp>,
 ) -> AnyElement {
     let s = theme::surfaces(cx);
-    let asking = confirm_cancel && can_cancel(run);
     let (tone, status) = run_badge(locale, run.status, run.is_blocked());
     let finished_steps = run
         .nodes
@@ -585,35 +572,7 @@ fn render_run_top_bar(
         );
     }
 
-    if asking {
-        let root_keep = root.to_path_buf();
-        let root_confirm = root.to_path_buf();
-        let run_id = run.id.clone();
-        actions = actions
-            .child(
-                Button::new("runs-keep")
-                    .outline()
-                    .xsmall()
-                    .label(locale.text("runs.action.keep").to_owned())
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        dispatch_act(app, &root_keep, Act::KeepRun, cx);
-                    })),
-            )
-            .child(
-                Button::new("runs-cancel-confirm")
-                    .danger()
-                    .xsmall()
-                    .label(locale.text("runs.action.cancel_confirm").to_owned())
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        dispatch_act(
-                            app,
-                            &root_confirm,
-                            Act::Send(Command::Cancel(run_id.clone())),
-                            cx,
-                        );
-                    })),
-            );
-    } else if can_cancel(run) {
+    if can_cancel(run) {
         if run.status == RunStatus::Interrupted {
             let root_resume = root.to_path_buf();
             let run_id = run.id.clone();

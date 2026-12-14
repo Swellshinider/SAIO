@@ -150,6 +150,7 @@ impl SaioApp {
             quit: Quit::Idle,
             project_close: None,
             palette: command_palette::State::default(),
+            confirm_shown: false,
             updater,
             update_state: UpdateState::Idle,
             cached_release_notes,

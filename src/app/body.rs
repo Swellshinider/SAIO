@@ -353,7 +353,8 @@ impl Render for SaioApp {
         let update_popover = self.render_update_popover(cx);
         let palette_overlay = command_palette::render(self, window, cx);
         let close_overlay = self.render_close_overlay(cx);
-        let delete_overlay = ui::threads::render_delete_dialog(self, cx);
+        let confirm_overlay = ui::confirm::render(self, cx);
+        self.confirm_shown = confirm_overlay.is_some();
 
         v_flex()
             .id("saio-root")
@@ -427,7 +428,13 @@ impl Render for SaioApp {
                 } else if app.quit == Quit::Asking || app.project_close.is_some() {
                     app.answer(Answer::Stay, cx);
                     window.focus(&app.focus_handle, cx);
-                } else if app.sidebar_search_open {
+                } else if app.confirm_shown && app.global_view == GlobalView::Skills {
+                    app.skills_ui.dismiss_confirm();
+                    cx.notify();
+                } else if app.confirm_shown && app.global_view == GlobalView::Instructions {
+                    app.instructions_ui.dismiss_confirm();
+                    cx.notify();
+                } else if app.sidebar_search_open && !app.confirm_shown {
                     app.close_sidebar_search(window, cx);
                 } else if app.global_view == GlobalView::Project
                     && let Some(root) = app.selected.clone()
@@ -460,7 +467,7 @@ impl Render for SaioApp {
             .child(div().flex_1().min_h_0().w_full().child(main_area))
             .when_some(update_popover, |root, overlay| root.child(overlay))
             .when_some(palette_overlay, |root, overlay| root.child(overlay))
-            .when_some(delete_overlay, |root, overlay| root.child(overlay))
+            .when_some(confirm_overlay, |root, overlay| root.child(overlay))
             .when_some(close_overlay, |root, overlay| root.child(overlay))
     }
 }

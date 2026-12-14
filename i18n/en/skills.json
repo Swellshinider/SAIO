@@ -9,6 +9,7 @@
   "skills.saved": "Skill saved.",
   "skills.deleted": "Skill deleted.",
   "skills.delete_confirm": "Delete this global skill permanently? Agents referencing it will stop receiving it on the next turn or run.",
+  "skills.delete_title": "Delete skill",
   "skills.empty_title": "No global skills yet",
   "skills.empty_hint": "Create reusable instructions or start from a template to share coding standards, review checklists, and workflows across all projects.",
   "skills.browse_templates": "Browse templates",

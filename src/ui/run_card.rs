@@ -25,6 +25,7 @@ use crate::run::logs;
 use crate::run::report;
 use crate::run::{Command, QuestionTarget, Runner};
 use crate::theme::{self, Tone};
+use crate::ui::confirm::{self, Confirm};
 
 const APPROVAL_PREVIEW_MAX_H: f32 = 260.0;
 const QUESTION_PREVIEW_MAX_H: f32 = 180.0;
@@ -39,6 +40,46 @@ fn fold_open(folds: &HashMap<String, bool>, key: &str, default_open: bool) -> bo
 fn toggle_fold(folds: &mut HashMap<String, bool>, key: String, default_open: bool) {
     let open = fold_open(folds, &key, default_open);
     folds.insert(key, !open);
+}
+
+/// Asks before cancelling the run of a card.
+pub(crate) fn render_confirm(
+    app: &SaioApp,
+    index: usize,
+    cx: &mut Context<SaioApp>,
+) -> Option<AnyElement> {
+    let threads = &app.projects[index].screens.threads;
+    let run_id = threads.confirm_cancel_run.clone()?;
+    let (run, _) = threads.cached_runs.get(&run_id)?;
+    if !runs::can_cancel(run) {
+        return None;
+    }
+    let locale = app.locale;
+    let root = app.projects[index].root.clone();
+    let ask = Confirm {
+        id: "rc-cancel",
+        title: locale.text("runs.action.cancel").to_owned(),
+        prompt: locale.text("runs.cancel.confirm").to_owned(),
+        subject: Some(run.task.title.clone()),
+        extra: None,
+        back: locale.text("runs.action.keep").to_owned(),
+        accept: locale.text("runs.action.cancel_confirm").to_owned(),
+        blocked: false,
+    };
+    let r_close = root.clone();
+    Some(confirm::dialog(
+        ask,
+        move |app| {
+            if let Some(i) = app.entry_index(&r_close) {
+                app.projects[i].screens.threads.confirm_cancel_run = None;
+            }
+        },
+        move |app, cx| {
+            let command = Command::Cancel(run_id.clone());
+            dispatch_command(app, &root, &run_id, command, cx);
+        },
+        cx,
+    ))
 }
 
 fn dispatch_command(
@@ -254,8 +295,6 @@ pub(crate) fn render(
         .as_ref()
         .is_some_and(Runner::starting);
     let other_active = runs::other_active(threads.cached_active_run.as_deref(), run, starting);
-    let asking_cancel =
-        threads.confirm_cancel_run.as_deref() == Some(run.id.as_str()) && runs::can_cancel(run);
 
     let pending_approvals: Vec<&Approval> = approvals
         .iter()
@@ -287,39 +326,7 @@ pub(crate) fn render(
             .child(compact_stats),
     );
 
-    if asking_cancel {
-        let r_keep = root.clone();
-        let r_cancel = root.clone();
-        let rid_cancel = run.id.clone();
-        header_actions = header_actions
-            .child(
-                Button::new(SharedString::from(format!("rc-keep-{item_id}")))
-                    .outline()
-                    .xsmall()
-                    .label(locale.text("runs.action.keep").to_owned())
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        if let Some(idx) = app.entry_index(&r_keep) {
-                            app.projects[idx].screens.threads.confirm_cancel_run = None;
-                            cx.notify();
-                        }
-                    })),
-            )
-            .child(
-                Button::new(SharedString::from(format!("rc-cancel-yes-{item_id}")))
-                    .danger()
-                    .xsmall()
-                    .label(locale.text("runs.action.cancel_confirm").to_owned())
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        dispatch_command(
-                            app,
-                            &r_cancel,
-                            &rid_cancel,
-                            Command::Cancel(rid_cancel.clone()),
-                            cx,
-                        );
-                    })),
-            );
-    } else if runs::can_cancel(run) {
+    if runs::can_cancel(run) {
         if run.status == RunStatus::Interrupted {
             let r_resume = root.clone();
             let rid_resume = run.id.clone();
@@ -463,14 +470,6 @@ pub(crate) fn render(
         .border_color(border_color)
         .child(header)
         .child(step_strip);
-
-    if asking_cancel {
-        card = card.child(theme::notice(
-            Tone::Warning,
-            locale.text("runs.cancel.confirm").to_owned(),
-            cx,
-        ));
-    }
 
     if let Some(cause) = cause_line {
         card = card.child(theme::notice(Tone::Danger, cause, cx));

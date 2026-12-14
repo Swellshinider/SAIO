@@ -361,7 +361,7 @@ fn sidebar_recents_search_filter_palette_inbox_and_thread_search_work_end_to_end
     });
     draw(visual_cx);
     assert!(visual_cx.debug_bounds("thread-menu").is_some());
-    // Archive on the sidebar row asks in the header.
+    // Archive on the sidebar row asks in a modal.
     click(visual_cx, "recent-thread-archive");
     draw(visual_cx);
     assert!(visual_cx.debug_bounds("thread-archive-confirm").is_some());

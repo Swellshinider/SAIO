@@ -62,7 +62,6 @@ pub(crate) use actions::{
 };
 #[cfg(test)]
 pub(crate) use conversation::matching_item_indices;
-pub(crate) use conversation::render_delete_dialog;
 use conversation::render_thread_view;
 pub(crate) use conversation::toggle_thread_search;
 pub(crate) use inputs::focus_active_composer;
@@ -72,7 +71,7 @@ use inputs::{
 };
 use launcher::render_new_thread_launcher;
 use thread_menu::render_header_menu;
-pub(crate) use thread_menu::render_row_actions;
+pub(crate) use thread_menu::{render_confirm, render_row_actions};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ComposerMode {
@@ -666,9 +665,14 @@ impl State {
     }
 
     pub fn dismiss_overlay(&mut self) -> bool {
-        // The delete dialog is a modal over everything else, so it closes first.
+        // A confirmation is a modal over everything else, so it closes first.
         if self.confirm_delete.take().is_some() {
             self.delete_branch = false;
+            true
+        } else if std::mem::take(&mut self.confirm_archive)
+            || self.changes.dismiss_overlay()
+            || self.confirm_cancel_run.take().is_some()
+        {
             true
         } else if self.context_picker.start.is_some() {
             self.context_picker.dismiss();
@@ -676,8 +680,6 @@ impl State {
         } else if self.file_picker.open {
             let target = self.selected.clone();
             self.file_picker.close(target, true);
-            true
-        } else if self.changes.dismiss_overlay() || self.confirm_cancel_run.take().is_some() {
             true
         } else if self.editing_queue.is_some() {
             self.editing_queue = None;
@@ -694,9 +696,6 @@ impl State {
         } else if self.editing_title {
             self.editing_title = false;
             self.title_input = None;
-            true
-        } else if self.confirm_archive {
-            self.confirm_archive = false;
             true
         } else {
             false

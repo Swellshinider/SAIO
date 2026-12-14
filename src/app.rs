@@ -509,6 +509,8 @@ pub struct SaioApp {
     pub(crate) inspector_open: bool,
     pub(crate) inspector_width: f32,
     pub(crate) palette: command_palette::State,
+    /// A confirmation modal was on screen at the last frame, so Escape closes it first.
+    confirm_shown: bool,
     pub(crate) updater: UpdateHandle,
     pub(crate) update_state: UpdateState,
     pub(crate) cached_release_notes: Option<ReleaseInfo>,

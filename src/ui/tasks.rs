@@ -12,6 +12,7 @@ use gpui_kit::component::{Disableable, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
+use super::confirm::{self, Confirm};
 use super::{Ctx, error_text, runs, threads, widgets};
 use crate::app::{Mode, ProjectEntry, SaioApp};
 use crate::error::Error;
@@ -34,6 +35,7 @@ use actions::{
     run_blocked, run_info, save_form_action, split_labels, start_run, status_tone,
 };
 use board::render_board;
+pub(crate) use detail::render_confirm;
 use detail::render_detail_drawer;
 use form::render_form_drawer;
 
@@ -96,7 +98,7 @@ pub struct State {
     tasks: Option<Vec<Task>>,
     /// The task whose detail drawer is open.
     selected: Option<String>,
-    /// The delete confirmation is showing in the detail drawer.
+    /// The delete confirmation of the open task is showing.
     confirm_delete: bool,
     form: Option<Form>,
     inputs: Option<FormInputs>,

@@ -131,6 +131,12 @@ Product text goes in `i18n/<language>/<area>.json`, one file per area, under the
 translated as `error.<code>`. Use `theme::` helpers and its palette for styling, and
 `ui::widgets` for form fields.
 
+Confirming the operator's own action is always a modal. A screen keeps the pending question in
+its `State`, returns the `confirm::dialog` for it from its `render_confirm`, and
+`ui::confirm::render` draws it over the whole window. Escape, a click outside and the back
+button change nothing. Approvals and questions from agents stay in the conversation and run
+streams.
+
 ### Source files
 
 A Rust source file aims for about 1000 lines and must stay at or under 1500; a test in

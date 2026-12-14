@@ -27,6 +27,7 @@
   "instructions.duplicate": "Duplicate",
   "instructions.duplicate_name": "{name} (copy)",
   "instructions.delete_confirm": "Delete this instruction from the library? Existing runs keep their snapshot.",
+  "instructions.delete_title": "Delete instruction",
   "instructions.palette_group": "Instructions",
   "instructions.none_active": "No active instructions.",
   "instructions.omitted": "{count} instruction(s) omitted by context limits.",

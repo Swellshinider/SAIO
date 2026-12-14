@@ -4,8 +4,9 @@ use gpui_kit::component::Icon;
 
 use super::conversation::{copy_thread_transcript, toggle_thread_search};
 use super::*;
+use crate::ui::confirm::{self, Confirm};
 
-/// Shows the archive confirmation strip in the header of the open conversation.
+/// Asks before archiving the open conversation.
 fn ask_archive(app: &mut SaioApp, root: &Path, cx: &mut Context<SaioApp>) {
     if let Some(i) = app.entry_index(root) {
         app.projects[i].screens.threads.confirm_archive = true;
@@ -18,7 +19,7 @@ fn ask_delete(app: &mut SaioApp, root: &Path, thread_id: &str, cx: &mut Context<
     let Some(i) = app.entry_index(root) else {
         return;
     };
-    let untitled = app.locale.text("threads.untitled").to_owned();
+    let locale = app.locale;
     let state = &mut app.projects[i].screens.threads;
     let Some((thread, ..)) = &state.cached_thread else {
         return;
@@ -28,16 +29,153 @@ fn ask_delete(app: &mut SaioApp, root: &Path, thread_id: &str, cx: &mut Context<
     }
     state.confirm_delete = Some(DeleteTarget {
         thread_id: thread.id.clone(),
-        title: if thread.title.is_empty() {
-            untitled
-        } else {
-            thread.title.clone()
-        },
+        title: display_title(thread, locale),
         branch: thread.worktree_branch.clone(),
     });
     state.confirm_archive = false;
     state.delete_branch = false;
     cx.notify();
+}
+
+fn display_title(thread: &Thread, locale: Locale) -> String {
+    if thread.title.is_empty() {
+        locale.text("threads.untitled").to_owned()
+    } else {
+        thread.title.clone()
+    }
+}
+
+/// The confirmation the open conversation, its run cards or its changes are waiting on.
+pub(crate) fn render_confirm(
+    app: &mut SaioApp,
+    index: usize,
+    cx: &mut Context<SaioApp>,
+) -> Option<AnyElement> {
+    render_delete_confirm(app, index, cx)
+        .or_else(|| render_archive_confirm(app, index, cx))
+        .or_else(|| run_card::render_confirm(app, index, cx))
+        .or_else(|| changes::render_confirm(app, index, cx))
+}
+
+fn render_delete_confirm(
+    app: &SaioApp,
+    index: usize,
+    cx: &mut Context<SaioApp>,
+) -> Option<AnyElement> {
+    let state = &app.projects[index].screens.threads;
+    let target = state.confirm_delete.as_ref()?;
+    let locale = app.locale;
+    let root = app.projects[index].root.clone();
+    let tid = target.thread_id.clone();
+    let branch = target.branch.clone();
+    let extra = branch.as_ref().map(|branch| {
+        let r_branch = root.clone();
+        widgets::checkbox(
+            "thread-delete-branch",
+            locale
+                .text("threads.delete.branch")
+                .replace("{branch}", branch),
+            state.delete_branch,
+            cx.listener(move |app, checked: &bool, _, cx| {
+                if let Some(i) = app.entry_index(&r_branch) {
+                    app.projects[i].screens.threads.delete_branch = *checked;
+                    cx.notify();
+                }
+            }),
+        )
+        .into_any_element()
+    });
+    let ask = Confirm {
+        id: "thread-delete",
+        title: locale.text("threads.delete").to_owned(),
+        prompt: locale.text("threads.delete.prompt").to_owned(),
+        subject: Some(target.title.clone()),
+        extra,
+        back: locale.text("common.cancel").to_owned(),
+        accept: locale.text("threads.delete.confirm").to_owned(),
+        blocked: false,
+    };
+    let r_close = root.clone();
+    Some(confirm::dialog(
+        ask,
+        move |app| {
+            if let Some(i) = app.entry_index(&r_close) {
+                let state = &mut app.projects[i].screens.threads;
+                state.confirm_delete = None;
+                state.delete_branch = false;
+            }
+        },
+        move |app, cx| {
+            let Some(i) = app.entry_index(&root) else {
+                return;
+            };
+            let delete_branch = branch.is_some() && app.projects[i].screens.threads.delete_branch;
+            let command = ThreadCommand::Delete {
+                thread_id: tid.clone(),
+                delete_branch,
+            };
+            send(app, i, command, cx);
+        },
+        cx,
+    ))
+}
+
+fn render_archive_confirm(
+    app: &SaioApp,
+    index: usize,
+    cx: &mut Context<SaioApp>,
+) -> Option<AnyElement> {
+    let state = &app.projects[index].screens.threads;
+    let (thread, ..) = state.cached_thread.as_ref()?;
+    if !state.confirm_archive || thread.archived {
+        return None;
+    }
+    let locale = app.locale;
+    let root = app.projects[index].root.clone();
+    let tid = thread.id.clone();
+    let muted = theme::surfaces(cx).muted;
+    let ask = Confirm {
+        id: "thread-archive",
+        title: locale.text("threads.archive").to_owned(),
+        prompt: locale.text("threads.archive.prompt").to_owned(),
+        subject: Some(display_title(thread, locale)),
+        extra: thread.worktree_branch.as_ref().map(|_| {
+            div()
+                .text_xs()
+                .text_color(muted)
+                .child(locale.text("threads.archive.worktree_note").to_owned())
+                .into_any_element()
+        }),
+        back: locale.text("common.cancel").to_owned(),
+        accept: locale.text("threads.archive.confirm").to_owned(),
+        blocked: thread.status.is_active(),
+    };
+    let r_close = root.clone();
+    Some(confirm::dialog(
+        ask,
+        move |app| {
+            if let Some(i) = app.entry_index(&r_close) {
+                app.projects[i].screens.threads.confirm_archive = false;
+            }
+        },
+        move |app, cx| {
+            if let Some(i) = app.entry_index(&root) {
+                let thread_id = tid.clone();
+                send(app, i, ThreadCommand::Archive { thread_id }, cx);
+            }
+        },
+        cx,
+    ))
+}
+
+fn send(app: &mut SaioApp, index: usize, command: ThreadCommand, cx: &mut Context<SaioApp>) {
+    if let Some(sup) = &app.projects[index].threads {
+        sup.send(command);
+        app.schedule_poll_if_needed(cx);
+    } else {
+        app.toasts
+            .push(app.locale.text("threads.unavailable"), Tone::Danger);
+    }
 }
 
 /// The header's "…" button: find, copy transcript, archive and delete.

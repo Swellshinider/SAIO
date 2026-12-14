@@ -35,7 +35,7 @@ pub(super) fn render_editor(
         ensure_step_inputs(app, index, sid, window, cx);
     }
 
-    let (input, dirty, is_new, ids_valid, id_input_invalid, saved_info, confirm_leave, split_state) = {
+    let (input, dirty, is_new, ids_valid, id_input_invalid, saved_info, split_state) = {
         let Some(ed) = app.projects[index].screens.workflows.editing.as_mut() else {
             return div().into_any_element();
         };
@@ -55,7 +55,6 @@ pub(super) fn render_editor(
             ed.form.ids_valid(),
             id_invalid,
             ed.saved.clone(),
-            ed.confirm_leave,
             split,
         )
     };
@@ -246,89 +245,6 @@ pub(super) fn render_editor(
     let max_panel = (room * 0.55).min(room - MIN_CANVAS).max(MIN_PANEL);
     let default_panel = PANEL_WIDTH.min(max_panel);
 
-    let leave_overlay = confirm_leave.then(|| {
-        let overlay_bg = cx.theme().overlay;
-        let r_keep = root.to_path_buf();
-        let r_keep_bg = root.to_path_buf();
-        let r_leave = root.to_path_buf();
-        div()
-            .id("wf-leave-backdrop")
-            .absolute()
-            .inset_0()
-            .bg(overlay_bg)
-            .flex()
-            .items_center()
-            .justify_center()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |app, _, _, cx| {
-                    if let Some(i) = app.entry_index(&r_keep_bg)
-                        && let Some(ed) = app.projects[i].screens.workflows.editing.as_mut()
-                    {
-                        ed.confirm_leave = false;
-                        cx.notify();
-                    }
-                }),
-            )
-            .child(
-                theme::card(cx)
-                    .w(px(400.0))
-                    .gap(px(14.0))
-                    .shadow_xl()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(
-                        div()
-                            .text_size(px(17.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(s.text)
-                            .child(loc.text("workflows.leave_title").to_owned()),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(s.secondary)
-                            .child(loc.text("workflows.leave_body").to_owned()),
-                    )
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .pt(px(8.0))
-                            .border_t_1()
-                            .border_color(s.border)
-                            .justify_end()
-                            .gap(px(8.0))
-                            .child(
-                                Button::new("wf-leave-keep")
-                                    .secondary()
-                                    .small()
-                                    .label(loc.text("workflows.keep_editing").to_owned())
-                                    .on_click(cx.listener(move |app, _, _, cx| {
-                                        if let Some(i) = app.entry_index(&r_keep)
-                                            && let Some(ed) =
-                                                app.projects[i].screens.workflows.editing.as_mut()
-                                        {
-                                            ed.confirm_leave = false;
-                                            cx.notify();
-                                        }
-                                    })),
-                            )
-                            .child(
-                                Button::new("wf-leave-discard")
-                                    .danger()
-                                    .small()
-                                    .label(loc.text("workflows.leave").to_owned())
-                                    .on_click(cx.listener(move |app, _, _, cx| {
-                                        if let Some(i) = app.entry_index(&r_leave) {
-                                            app.projects[i].screens.workflows.editing = None;
-                                            cx.notify();
-                                        }
-                                    })),
-                            ),
-                    ),
-            )
-            .into_any_element()
-    });
-
     div()
         .relative()
         .size_full()
@@ -361,6 +277,46 @@ pub(super) fn render_editor(
                     ),
                 ),
         )
-        .when_some(leave_overlay, |wrap, ov| wrap.child(ov))
         .into_any_element()
+}
+
+/// Asks before leaving the editor with unsaved changes.
+pub(crate) fn render_confirm(
+    app: &SaioApp,
+    index: usize,
+    cx: &mut Context<SaioApp>,
+) -> Option<AnyElement> {
+    let editing = app.projects[index].screens.workflows.editing.as_ref()?;
+    if !editing.confirm_leave {
+        return None;
+    }
+    let locale = app.locale;
+    let root = app.projects[index].root.clone();
+    let ask = Confirm {
+        id: "wf-leave",
+        title: locale.text("workflows.leave_title").to_owned(),
+        prompt: locale.text("workflows.leave_body").to_owned(),
+        subject: None,
+        extra: None,
+        back: locale.text("workflows.keep_editing").to_owned(),
+        accept: locale.text("workflows.leave").to_owned(),
+        blocked: false,
+    };
+    let r_close = root.clone();
+    Some(confirm::dialog(
+        ask,
+        move |app| {
+            if let Some(i) = app.entry_index(&r_close)
+                && let Some(ed) = app.projects[i].screens.workflows.editing.as_mut()
+            {
+                ed.confirm_leave = false;
+            }
+        },
+        move |app, _| {
+            if let Some(i) = app.entry_index(&root) {
+                app.projects[i].screens.workflows.editing = None;
+            }
+        },
+        cx,
+    ))
 }

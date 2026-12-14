@@ -9,6 +9,7 @@
   "skills.saved": "Habilidade salva.",
   "skills.deleted": "Habilidade excluída.",
   "skills.delete_confirm": "Excluir esta habilidade global permanentemente? Os agentes que a referenciam deixarão de recebê-la no próximo turno ou execução.",
+  "skills.delete_title": "Excluir habilidade",
   "skills.empty_title": "Nenhuma habilidade global ainda",
   "skills.empty_hint": "Crie instruções reutilizáveis ou comece por um modelo para compartilhar padrões de código, checklists de revisão e fluxos em todos os projetos.",
   "skills.browse_templates": "Ver modelos",

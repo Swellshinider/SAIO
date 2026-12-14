@@ -220,141 +220,6 @@ pub(super) fn copy_thread_transcript(
     cx.notify();
 }
 
-/// The modal that asks before a conversation is deleted for good.
-pub(crate) fn render_delete_dialog(app: &SaioApp, cx: &mut Context<SaioApp>) -> Option<AnyElement> {
-    let root = app.selected.clone()?;
-    let entry = app.entry(&root)?;
-    let state = &entry.screens.threads;
-    let target = state.confirm_delete.as_ref()?;
-    let locale = app.locale;
-    let s = theme::surfaces(cx);
-    let overlay_bg = cx.theme().overlay;
-    let (r_branch, r_no, r_yes, r_back) = (root.clone(), root.clone(), root.clone(), root);
-    let tid = target.thread_id.clone();
-    let branch = target.branch.clone();
-    let delete_branch = state.delete_branch;
-
-    let close = |app: &mut SaioApp, root: &Path| {
-        if let Some(i) = app.entry_index(root) {
-            let state = &mut app.projects[i].screens.threads;
-            state.confirm_delete = None;
-            state.delete_branch = false;
-        }
-    };
-
-    let card = theme::card(cx)
-        .w(px(460.0))
-        .gap(px(14.0))
-        .shadow_xl()
-        .child(
-            div()
-                .text_size(px(17.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(s.text)
-                .child(locale.text("threads.delete").to_owned()),
-        )
-        .child(
-            v_flex()
-                .gap(px(4.0))
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(s.secondary)
-                        .child(locale.text("threads.delete.prompt").to_owned()),
-                )
-                .child(
-                    div()
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(s.text)
-                        .truncate()
-                        .child(target.title.clone()),
-                ),
-        )
-        .when_some(branch.clone(), |col, branch| {
-            col.child(widgets::checkbox(
-                "thread-delete-branch",
-                locale
-                    .text("threads.delete.branch")
-                    .replace("{branch}", &branch),
-                delete_branch,
-                cx.listener(move |app, checked: &bool, _, cx| {
-                    if let Some(i) = app.entry_index(&r_branch) {
-                        app.projects[i].screens.threads.delete_branch = *checked;
-                        cx.notify();
-                    }
-                }),
-            ))
-        })
-        .child(
-            h_flex()
-                .w_full()
-                .pt(px(8.0))
-                .border_t_1()
-                .border_color(s.border)
-                .justify_end()
-                .gap(px(8.0))
-                .child(
-                    Button::new("thread-delete-cancel")
-                        .secondary()
-                        .label(locale.text("common.cancel").to_owned())
-                        .on_click(cx.listener(move |app, _, _, cx| {
-                            close(app, &r_no);
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    Button::new("thread-delete-confirm")
-                        .debug_selector(|| "thread-delete-confirm".into())
-                        .danger()
-                        .label(locale.text("threads.delete.confirm").to_owned())
-                        .on_click(cx.listener(move |app, _, _, cx| {
-                            let Some(i) = app.entry_index(&r_yes) else {
-                                return;
-                            };
-                            let delete_branch =
-                                branch.is_some() && app.projects[i].screens.threads.delete_branch;
-                            close(app, &r_yes);
-                            if let Some(sup) = &app.projects[i].threads {
-                                sup.send(ThreadCommand::Delete {
-                                    thread_id: tid.clone(),
-                                    delete_branch,
-                                });
-                                app.schedule_poll_if_needed(cx);
-                            } else {
-                                app.toasts
-                                    .push(app.locale.text("threads.unavailable"), Tone::Danger);
-                            }
-                            cx.notify();
-                        })),
-                ),
-        );
-
-    Some(
-        div()
-            .id("thread-delete-backdrop")
-            .debug_selector(|| "thread-delete-backdrop".into())
-            .occlude()
-            .absolute()
-            .inset_0()
-            .bg(overlay_bg)
-            .flex()
-            .items_center()
-            .justify_center()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |app, _, _, cx| {
-                    close(app, &r_back);
-                    cx.notify();
-                }),
-            )
-            .child(card.on_mouse_down(MouseButton::Left, |_, _, cx| {
-                cx.stop_propagation();
-            }))
-            .into_any_element(),
-    )
-}
-
 fn render_thread_top_bar(
     app: &mut SaioApp,
     index: usize,
@@ -366,7 +231,6 @@ fn render_thread_top_bar(
     let locale = app.locale;
     let root = app.projects[index].root.clone();
     let editing = app.projects[index].screens.threads.editing_title;
-    let confirm_archive = app.projects[index].screens.threads.confirm_archive;
     let title_input = app.projects[index]
         .screens
         .threads
@@ -451,60 +315,7 @@ fn render_thread_top_bar(
         .to_owned();
 
     let search_open = app.projects[index].screens.threads.search_open;
-    let actions: AnyElement = if confirm_archive && !thread.archived {
-        let r_no = root.clone();
-        let r_yes = root.clone();
-        let tid = thread.id.clone();
-        h_flex()
-            .items_center()
-            .gap(px(6.0))
-            .when(thread.worktree_branch.is_some(), |row| {
-                row.child(
-                    div()
-                        .max_w(px(360.0))
-                        .text_xs()
-                        .text_color(s.muted)
-                        .child(locale.text("threads.archive.worktree_note").to_owned()),
-                )
-            })
-            .child(
-                Button::new("thread-archive-cancel")
-                    .secondary()
-                    .xsmall()
-                    .label(locale.text("common.cancel").to_owned())
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        if let Some(i) = app.entry_index(&r_no) {
-                            app.projects[i].screens.threads.confirm_archive = false;
-                            cx.notify();
-                        }
-                    })),
-            )
-            .child(
-                Button::new("thread-archive-confirm")
-                    .debug_selector(|| "thread-archive-confirm".into())
-                    .danger()
-                    .xsmall()
-                    .label(locale.text("threads.archive.confirm").to_owned())
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        if let Some(i) = app.entry_index(&r_yes) {
-                            app.projects[i].screens.threads.confirm_archive = false;
-                            if let Some(sup) = &app.projects[i].threads {
-                                sup.send(ThreadCommand::Archive {
-                                    thread_id: tid.clone(),
-                                });
-                                app.schedule_poll_if_needed(cx);
-                            } else {
-                                app.toasts
-                                    .push(app.locale.text("threads.unavailable"), Tone::Danger);
-                            }
-                            cx.notify();
-                        }
-                    })),
-            )
-            .into_any_element()
-    } else {
-        render_header_menu(&root, thread, locale, search_open, cx)
-    };
+    let actions = render_header_menu(&root, thread, locale, search_open, cx);
 
     let inspector_icon = if inspector_open {
         theme::icon::INSPECTOR_CLOSE

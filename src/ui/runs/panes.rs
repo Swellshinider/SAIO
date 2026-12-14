@@ -12,13 +12,11 @@ pub(super) fn render_stream_column(
     problem: Option<&str>,
     problem_node: &str,
     skipped: usize,
-    confirm_cancel: bool,
     inspector_open: bool,
     tab: Tab,
     cx: &mut Context<SaioApp>,
 ) -> AnyElement {
     let s = theme::surfaces(cx);
-    let asking = confirm_cancel && can_cancel(run);
 
     let (active_node, files, shown_file) = {
         let data = app.projects[index].screens.runs.data.as_ref().unwrap();
@@ -195,13 +193,6 @@ pub(super) fn render_stream_column(
         let count = skipped.to_string();
         let text = locale.format("runs.skipped", &[("count", &count)]);
         column = column.child(theme::notice(Tone::Warning, text, cx));
-    }
-    if asking {
-        column = column.child(theme::notice(
-            Tone::Danger,
-            locale.text("runs.cancel.confirm").to_owned(),
-            cx,
-        ));
     }
     if let Some(cause) = &run.cause {
         let text = locale.format(

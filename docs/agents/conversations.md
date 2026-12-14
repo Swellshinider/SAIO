@@ -166,7 +166,7 @@ Threads run on the native `claude`, `codex` and `agy` clients. The
 ## Archive and restore
 
 **Archive conversation** is in the header's actions menu and on the selected conversation's
-sidebar row. Both ask for confirmation in the header.
+sidebar row. Both ask in a confirmation modal.
 
 Archiving commits what is in the worktree to its branch, removes the folder and keeps the
 branch; if that commit fails, or the folder is still in use after a few tries (`worktree_busy`),
