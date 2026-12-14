@@ -128,7 +128,7 @@ fn main() {
     let initial_theme = registry.theme;
 
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(theme::Assets)
         .run(move |cx: &mut App| {
             gpui_kit::init(cx);
             theme::install(initial_theme, cx);

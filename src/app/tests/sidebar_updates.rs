@@ -348,10 +348,34 @@ fn sidebar_recents_search_filter_palette_inbox_and_thread_search_work_end_to_end
         });
     });
 
-    // 6. Delete asks in a dialog, and confirming removes the conversation.
+    // 6. Delete on the selected sidebar row asks in a dialog, and confirming removes the
+    // conversation.
+    visual_cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.sidebar_filter = SidebarThreadFilter::All;
+            app.sidebar_search_query.clear();
+            app.sidebar_search_cache = None;
+            app.set_recents_collapsed(false);
+            cx.notify();
+        });
+    });
     draw(visual_cx);
+    assert!(visual_cx.debug_bounds("thread-menu").is_some());
+    // Archive on the sidebar row asks in the header.
+    click(visual_cx, "recent-thread-archive");
+    draw(visual_cx);
+    assert!(visual_cx.debug_bounds("thread-archive-confirm").is_some());
+    visual_cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            assert!(app.projects[0].screens.threads.dismiss_overlay());
+            cx.notify();
+        });
+    });
+    draw(visual_cx);
+    assert!(visual_cx.debug_bounds("thread-archive-confirm").is_none());
+
     assert!(visual_cx.debug_bounds("thread-delete-backdrop").is_none());
-    click(visual_cx, "thread-delete");
+    click(visual_cx, "recent-thread-delete");
     draw(visual_cx);
     assert!(visual_cx.debug_bounds("thread-delete-backdrop").is_some());
     // Escape closes the dialog even with the in-conversation search open underneath it.
@@ -363,7 +387,7 @@ fn sidebar_recents_search_filter_palette_inbox_and_thread_search_work_end_to_end
     });
     draw(visual_cx);
     assert!(visual_cx.debug_bounds("thread-delete-backdrop").is_none());
-    click(visual_cx, "thread-delete");
+    click(visual_cx, "recent-thread-delete");
     draw(visual_cx);
     click(visual_cx, "thread-delete-confirm");
     pump_until(&app, visual_cx, "thread deleted", |app| {

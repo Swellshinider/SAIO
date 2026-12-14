@@ -50,6 +50,8 @@ within the profile and project policy.
 Opening a thread shows:
 
 - an editable title,
+- an actions menu (**…**) with **Find in conversation**, **Copy transcript**, **Archive
+  conversation** and **Delete conversation**,
 - **Find in conversation** (`Ctrl+F` / `Cmd+F`, with match counts, `Prev`/`Next` navigation and
   highlighted matching cards),
 - **Copy transcript** (sanitized, redacted Markdown copied to the clipboard),
@@ -163,6 +165,9 @@ Threads run on the native `claude`, `codex` and `agy` clients. The
 
 ## Archive and restore
 
+**Archive conversation** is in the header's actions menu and on the selected conversation's
+sidebar row. Both ask for confirmation in the header.
+
 Archiving commits what is in the worktree to its branch, removes the folder and keeps the
 branch; if that commit fails, or the folder is still in use after a few tries (`worktree_busy`),
 the thread stays unarchived with the worktree in place.
@@ -178,8 +183,8 @@ it and tries again, and the branch is kept.
 
 ## Delete
 
-**Delete conversation** (the trash button in the thread header, available on idle and archived
-conversations, `ThreadCommand::Delete`) removes the conversation and its whole transcript for
+**Delete conversation** (in the header's actions menu and on the selected conversation's sidebar
+row, available on idle and archived conversations, `ThreadCommand::Delete`) removes the conversation and its whole transcript for
 good after a confirmation dialog, with the client's files under `.saio/sessions/`. For a `Worktree` conversation the confirmation also offers to
 delete its branch: left unchecked, the worktree is committed to the branch like an archive and
 the branch stays; checked, the folder is removed without saving and the branch is deleted with

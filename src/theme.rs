@@ -23,7 +23,8 @@ pub mod icon {
     pub const ARROW_LEFT: IconName = IconName::ArrowLeft;
     pub const PLUS: IconName = IconName::Plus;
     pub const MINUS: IconName = IconName::Minus;
-    pub const TRASH: IconName = IconName::Delete;
+    pub const TRASH: gpui_kit::assets::IconName = gpui_kit::assets::IconName::Trash;
+    pub const ARCHIVE: gpui_kit::assets::IconName = gpui_kit::assets::IconName::Archive;
     pub const CLOSE: IconName = IconName::Close;
     pub const COPY: IconName = IconName::Copy;
     pub const CHECK: IconName = IconName::Check;
@@ -59,6 +60,10 @@ pub mod icon {
     pub const MORE: IconName = IconName::Ellipsis;
     pub const SKILLS: IconName = IconName::File;
 }
+
+/// The icons the app embeds. The default bundle lacks the bin and archive ones, and a missing
+/// icon draws as blank space.
+pub use gpui_kit::assets::AllAssets as Assets;
 
 /// Corner radii and layout constants, in logical pixels (4px rhythm).
 pub const WIDGET_RADIUS: f32 = 8.0;
@@ -924,6 +929,13 @@ pub fn grid_columns(width: f32, min_card: f32, gap: f32) -> usize {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+
+    #[test]
+    fn embedded_assets_serve_the_bin_and_archive_icons() {
+        for name in [icon::TRASH, icon::ARCHIVE] {
+            assert!(Assets.load(&name.path()).unwrap().is_some());
+        }
+    }
 
     #[test]
     fn grid_columns_fit_whole_cards_and_never_drop_below_one() {

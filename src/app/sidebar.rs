@@ -913,6 +913,17 @@ impl SaioApp {
                                         th.attention_count.to_string(),
                                         cx,
                                     ))
+                                })
+                                .when(th_active, |row| {
+                                    row.child(ui::threads::render_row_actions(
+                                        &root,
+                                        &th.id,
+                                        th.status,
+                                        th.archived,
+                                        "project",
+                                        locale,
+                                        cx,
+                                    ))
                                 }),
                         );
                     }
@@ -1164,6 +1175,17 @@ impl SaioApp {
                                 r.child(theme::tone_chip(
                                     Tone::Warning,
                                     row.attention_count.to_string(),
+                                    cx,
+                                ))
+                            })
+                            .when(th_active, |r| {
+                                r.child(ui::threads::render_row_actions(
+                                    &row.project_root,
+                                    &row.id,
+                                    row.status,
+                                    row.archived,
+                                    "recent",
+                                    locale,
                                     cx,
                                 ))
                             }),

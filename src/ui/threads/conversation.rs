@@ -29,7 +29,7 @@ pub(super) fn render_thread_view(
         .reconcile_guide(&thread);
 
     let inspector_open = app.inspector_open;
-    let top_bar = render_thread_top_bar(app, index, &thread, &items, inspector_open, cx);
+    let top_bar = render_thread_top_bar(app, index, &thread, inspector_open, cx);
     let stream_pane = render_thread_stream_pane(app, index, &thread, &items, skipped, window, cx);
 
     let workspace: AnyElement = if inspector_open {
@@ -220,46 +220,6 @@ pub(super) fn copy_thread_transcript(
     cx.notify();
 }
 
-/// The trash button that opens the delete confirmation.
-fn delete_button(
-    root: &Path,
-    thread: &Thread,
-    locale: Locale,
-    cx: &mut Context<SaioApp>,
-) -> AnyElement {
-    let root = root.to_path_buf();
-    let target = DeleteTarget {
-        thread_id: thread.id.clone(),
-        title: if thread.title.is_empty() {
-            locale.text("threads.untitled").to_owned()
-        } else {
-            thread.title.clone()
-        },
-        branch: thread.worktree_branch.clone(),
-    };
-    Button::new("thread-delete")
-        .debug_selector(|| "thread-delete".into())
-        .ghost()
-        .xsmall()
-        .icon(theme::icon::TRASH)
-        .tooltip(locale.text("threads.delete").to_owned())
-        .disabled(thread.status.is_active())
-        .on_click(cx.listener(move |app, _, _, cx| {
-            if let Some(i) = app.entry_index(&root) {
-                let state = &mut app.projects[i].screens.threads;
-                state.confirm_archive = false;
-                state.confirm_delete = Some(DeleteTarget {
-                    thread_id: target.thread_id.clone(),
-                    title: target.title.clone(),
-                    branch: target.branch.clone(),
-                });
-                state.delete_branch = false;
-                cx.notify();
-            }
-        }))
-        .into_any_element()
-}
-
 /// The modal that asks before a conversation is deleted for good.
 pub(crate) fn render_delete_dialog(app: &SaioApp, cx: &mut Context<SaioApp>) -> Option<AnyElement> {
     let root = app.selected.clone()?;
@@ -399,7 +359,6 @@ fn render_thread_top_bar(
     app: &mut SaioApp,
     index: usize,
     thread: &Thread,
-    items: &[ThreadItem],
     inspector_open: bool,
     cx: &mut Context<SaioApp>,
 ) -> AnyElement {
@@ -491,9 +450,8 @@ fn render_thread_top_bar(
         .text(&format!("threads.location.{}", thread.location.key()))
         .to_owned();
 
-    let archive_area: AnyElement = if thread.archived {
-        delete_button(&root, thread, locale, cx)
-    } else if confirm_archive {
+    let search_open = app.projects[index].screens.threads.search_open;
+    let actions: AnyElement = if confirm_archive && !thread.archived {
         let r_no = root.clone();
         let r_yes = root.clone();
         let tid = thread.id.clone();
@@ -523,6 +481,7 @@ fn render_thread_top_bar(
             )
             .child(
                 Button::new("thread-archive-confirm")
+                    .debug_selector(|| "thread-archive-confirm".into())
                     .danger()
                     .xsmall()
                     .label(locale.text("threads.archive.confirm").to_owned())
@@ -544,26 +503,7 @@ fn render_thread_top_bar(
             )
             .into_any_element()
     } else {
-        let r_ask = root.clone();
-        h_flex()
-            .items_center()
-            .gap(px(4.0))
-            .child(
-                Button::new("thread-archive")
-                    .ghost()
-                    .xsmall()
-                    .label(locale.text("threads.archive.confirm").to_owned())
-                    .tooltip(locale.text("threads.archive").to_owned())
-                    .disabled(thread.status.is_active())
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        if let Some(i) = app.entry_index(&r_ask) {
-                            app.projects[i].screens.threads.confirm_archive = true;
-                            cx.notify();
-                        }
-                    })),
-            )
-            .child(delete_button(&root, thread, locale, cx))
-            .into_any_element()
+        render_header_menu(&root, thread, locale, search_open, cx)
     };
 
     let inspector_icon = if inspector_open {
@@ -571,11 +511,6 @@ fn render_thread_top_bar(
     } else {
         theme::icon::INSPECTOR_OPEN
     };
-    let search_open = app.projects[index].screens.threads.search_open;
-    let r_search = root.clone();
-    let thread_for_copy = thread.clone();
-    let items_for_copy = items.to_vec();
-
     h_flex()
         .w_full()
         .h(px(48.0))
@@ -603,32 +538,7 @@ fn render_thread_top_bar(
                 .when(thread.status != ThreadStatus::Idle, |row| {
                     row.child(status_chip)
                 })
-                .child(
-                    Button::new("thread-search-toggle")
-                        .debug_selector(|| "thread-search-toggle".into())
-                        .ghost()
-                        .xsmall()
-                        .icon(theme::icon::SEARCH)
-                        .tooltip(locale.text("threads.search.toggle").to_owned())
-                        .when(search_open, |b| b.bg(s.active_row).text_color(s.text))
-                        .on_click(cx.listener(move |app, _, window, cx| {
-                            if let Some(i) = app.entry_index(&r_search) {
-                                toggle_thread_search(app, i, window, cx);
-                            }
-                        })),
-                )
-                .child(
-                    Button::new("thread-copy-transcript")
-                        .debug_selector(|| "thread-copy-transcript".into())
-                        .ghost()
-                        .xsmall()
-                        .icon(theme::icon::COPY)
-                        .tooltip(locale.text("threads.copy_transcript").to_owned())
-                        .on_click(cx.listener(move |app, _, _, cx| {
-                            copy_thread_transcript(app, &thread_for_copy, &items_for_copy, cx);
-                        })),
-                )
-                .child(archive_area)
+                .child(actions)
                 .child(
                     Button::new("thread-toggle-inspector")
                         .ghost()

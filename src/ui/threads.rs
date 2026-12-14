@@ -55,6 +55,7 @@ mod launcher;
 mod overview;
 mod queue;
 mod reply_controls;
+mod thread_menu;
 
 pub(crate) use actions::{
     launch_from_composer, launch_workflow_in_thread, queue_reply, send_new_thread,
@@ -70,6 +71,8 @@ use inputs::{
     ensure_title_input,
 };
 use launcher::render_new_thread_launcher;
+use thread_menu::render_header_menu;
+pub(crate) use thread_menu::render_row_actions;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ComposerMode {
