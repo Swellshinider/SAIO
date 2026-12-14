@@ -235,7 +235,7 @@ fn dark_theme_config() -> ThemeConfig {
     colors.background = c("#121315");
     colors.foreground = c("#ECEEEF");
     colors.border = c("#25272E");
-    colors.input = c("#1B1C20");
+    colors.input = c("#434753");
     colors.ring = c("#6D9BFF");
     colors.caret = c("#6D9BFF");
     colors.selection = c("#6D9BFF38");
@@ -351,7 +351,7 @@ fn light_theme_config() -> ThemeConfig {
     colors.background = c("#FFFFFF");
     colors.foreground = c("#16181D");
     colors.border = c("#E6E8EE");
-    colors.input = c("#FFFFFF");
+    colors.input = c("#C3C8D3");
     colors.ring = c("#2E5BE5");
     colors.caret = c("#2E5BE5");
     colors.selection = c("#2E5BE526");
@@ -929,6 +929,14 @@ pub fn grid_columns(width: f32, min_card: f32, gap: f32) -> usize {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+
+    #[test]
+    fn control_outlines_differ_from_the_card_under_them() {
+        for config in [dark_theme_config(), light_theme_config()] {
+            assert_ne!(config.colors.input, config.colors.group_box);
+            assert_ne!(config.colors.input, config.colors.popover);
+        }
+    }
 
     #[test]
     fn embedded_assets_serve_the_bin_and_archive_icons() {
