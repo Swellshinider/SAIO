@@ -1,6 +1,7 @@
 //! Consecutive reasoning and tool calls share one expandable activity summary.
 
 use super::*;
+use crate::theme::px;
 use crate::ui::activity::Summary;
 
 pub(super) struct Group {
@@ -156,6 +157,7 @@ pub(super) fn render_group(
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+    use gpui_kit::px;
 
     fn tool(name: &str, state: ToolState) -> Entry {
         Entry::Tool(Tool {

@@ -9,6 +9,7 @@ use super::inputs::{confirm_selected_file, handle_composer_enter, pick_file_from
 use super::queue::render_queued_messages_panel;
 use super::reply_controls::render_reply_composer_card;
 use super::*;
+use crate::theme::px;
 
 fn composer_is_composing(app: &SaioApp, index: usize, cx: &App) -> bool {
     let state = &app.projects[index].screens.threads;

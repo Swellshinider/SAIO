@@ -1,4 +1,5 @@
 use super::*;
+use crate::theme::px;
 
 impl SaioApp {
     // ---- Rendering ---------------------------------------------------------
@@ -62,6 +63,7 @@ impl SaioApp {
         };
 
         TitleBar::new()
+            .h(px(34.0))
             .child(
                 h_flex()
                     .w_full()

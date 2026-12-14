@@ -1,6 +1,7 @@
 //! The stream column and the inspector pane of a run's detail.
 
 use super::*;
+use crate::theme::px;
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_stream_column(

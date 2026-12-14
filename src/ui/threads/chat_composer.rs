@@ -7,6 +7,7 @@ use super::composer::{
 use super::context_picker::{render_context_picker, render_context_summary};
 use super::inputs::{profile_block_reason, resolved_profile, send_tooltip};
 use super::*;
+use crate::theme::px;
 use gpui_kit::component::tooltip::Tooltip;
 
 pub(super) fn render_chat_launcher_composer(

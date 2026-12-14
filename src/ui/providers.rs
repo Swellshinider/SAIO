@@ -1,6 +1,7 @@
 //! App Settings → Providers: which providers are enabled and whether the native clients answer.
 //! SAIO makes no provider calls. Test runs `<client> --version` and nothing else.
 
+use crate::theme::px;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
 use gpui_kit::component::button::{Button, ButtonVariants};

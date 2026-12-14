@@ -7,6 +7,7 @@ use super::guide_stage::render_budget_exceeded_banner;
 use super::inspector::render_thread_inspector;
 use super::launcher::render_new_thread_launcher;
 use super::*;
+use crate::theme::px;
 use gpui_kit::component::InteractiveElementExt as _;
 
 // ---- Active Thread Conversation View ---------------------------------------
@@ -49,7 +50,7 @@ pub(super) fn render_thread_view(
                 if !st.is_resizing()
                     && let Some(right) = st.sizes().get(1)
                 {
-                    let width: f32 = (*right).into();
+                    let width = f32::from(*right) / theme::scale(cx);
                     app_handle.update(cx, |app, cx| {
                         app.remember_inspector_width(width);
                         cx.notify();
@@ -59,8 +60,11 @@ pub(super) fn render_thread_view(
             .child(resizable_panel().child(stream_pane))
             .child(
                 resizable_panel()
-                    .size(px(initial_width))
-                    .size_range(px(*INSPECTOR_RANGE.start())..px(*INSPECTOR_RANGE.end()))
+                    .size(theme::pixels(initial_width, cx))
+                    .size_range(
+                        theme::pixels(*INSPECTOR_RANGE.start(), cx)
+                            ..theme::pixels(*INSPECTOR_RANGE.end(), cx),
+                    )
                     .child(inspector),
             )
             .into_any_element()

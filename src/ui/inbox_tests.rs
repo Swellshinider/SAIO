@@ -4,6 +4,7 @@ use crate::model::{ExecutionLocation, ThreadCreate};
 use crate::project::{Registry, ThemePreference};
 use crate::run::fake::{Scripted, one_agent, seeded};
 use core::prelude::v1::test;
+use gpui_kit::px;
 use std::sync::Arc;
 
 #[gpui_kit::test]

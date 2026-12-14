@@ -1,6 +1,7 @@
 //! The skill list: search, toolbar and skill cards.
 
 use super::*;
+use crate::theme::px;
 
 fn ensure_search_input(app: &mut SaioApp, window: &mut Window, cx: &mut Context<SaioApp>) {
     if app.skills_ui.search_input.is_some() {
@@ -178,7 +179,7 @@ pub(super) fn render_list(
                 )
                 .into_any_element()
             } else {
-                let avail: f32 = window.viewport_size().width.into();
+                let avail = theme::viewport_width(window, cx);
                 let cols = theme::grid_columns((avail - 320.0).max(340.0), 360.0, 14.0);
                 let mut rows = v_flex().w_full().gap(px(14.0));
                 for chunk in visible.chunks(cols) {

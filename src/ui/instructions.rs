@@ -1,5 +1,6 @@
 //! App-wide reusable instructions, managed independently of agent skills.
 
+use crate::theme::px;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::{Sizable, h_flex, v_flex};

@@ -1,6 +1,7 @@
 //! The slide-in task detail drawer.
 
 use super::*;
+use crate::theme::px;
 
 pub(super) fn render_detail_drawer(
     app: &mut SaioApp,

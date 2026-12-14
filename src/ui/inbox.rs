@@ -1,6 +1,7 @@
 //! Global Inbox: Antigravity-style cross-project view of pending approvals, agent questions,
 //! interrupted sessions, and recent workflow runs across all open workspaces.
 
+use crate::theme::px;
 use std::path::PathBuf;
 
 use gpui_kit::component::button::{Button, ButtonVariants};

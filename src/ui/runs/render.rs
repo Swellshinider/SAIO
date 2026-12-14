@@ -1,6 +1,7 @@
 //! The Runs screen: entity sync, the screen, its problem banner and the run's top bar.
 
 use super::*;
+use crate::theme::px;
 
 // ---- GPUI Screen -----------------------------------------------------------
 
@@ -238,10 +239,12 @@ fn sync_entities(app: &mut SaioApp, index: usize, window: &mut Window, cx: &mut 
             .is_some_and(|n| n.status == NodeStatus::Running);
         // The other center tabs share the column's handle and are not output.
         let chat_shown = inspector_open || runs.tab == Tab::Agent;
-        if running && ((opened && chat_shown) || widgets::at_end(&runs.chat_scroll)) {
+        if running
+            && ((opened && chat_shown) || widgets::at_end(&runs.chat_scroll, theme::scale(cx)))
+        {
             runs.chat_scroll.scroll_to_bottom();
         }
-        if running && (opened || widgets::at_end(&runs.log_scroll)) {
+        if running && (opened || widgets::at_end(&runs.log_scroll, theme::scale(cx))) {
             runs.log_scroll.scroll_to_bottom();
         }
     }
@@ -389,7 +392,7 @@ pub fn render(
                     if !st.is_resizing()
                         && let Some(right) = st.sizes().get(1)
                     {
-                        let width: f32 = (*right).into();
+                        let width = f32::from(*right) / theme::scale(cx);
                         app_handle.update(cx, |app, cx| {
                             app.remember_inspector_width(width);
                             cx.notify();
@@ -399,8 +402,11 @@ pub fn render(
                 .child(resizable_panel().child(stream_pane))
                 .child(
                     resizable_panel()
-                        .size(px(initial_inspector_width))
-                        .size_range(px(*INSPECTOR_RANGE.start())..px(*INSPECTOR_RANGE.end()))
+                        .size(theme::pixels(initial_inspector_width, cx))
+                        .size_range(
+                            theme::pixels(*INSPECTOR_RANGE.start(), cx)
+                                ..theme::pixels(*INSPECTOR_RANGE.end(), cx),
+                        )
                         .child(inspector_pane),
                 )
                 .into_any_element()

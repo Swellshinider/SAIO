@@ -294,6 +294,11 @@ impl Default for State {
 }
 
 impl State {
+    /// Drops the inspector split so it takes its sizes again.
+    pub(crate) fn reset_split(&mut self) {
+        self.split = None;
+    }
+
     /// Skills or instructions may have changed: the next frame reloads them.
     pub fn context_changed(&mut self) {
         self.cached_skills = None;

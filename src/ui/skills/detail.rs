@@ -1,6 +1,7 @@
 //! The read-only skill detail.
 
 use super::*;
+use crate::theme::px;
 
 pub(super) fn render_detail(
     app: &mut SaioApp,
@@ -292,7 +293,7 @@ pub(super) fn render_detail(
             })),
     );
 
-    let wide = f32::from(window.viewport_size().width) >= SPLIT_WIDTH;
+    let wide = theme::viewport_width(window, cx) >= SPLIT_WIDTH;
     let top_row = if wide {
         h_flex()
             .w_full()

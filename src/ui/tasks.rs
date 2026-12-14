@@ -1,6 +1,7 @@
 //! Tasks: a 4-column Kanban board with GPUI native drag-and-drop and a slide-in detail/edit
 //! drawer. Drag a card to another column, or open it and pick a status, to move it.
 
+use crate::theme::px;
 use std::path::Path;
 
 use gpui_kit::component::button::{Button, ButtonVariants};

@@ -65,6 +65,53 @@ pub mod icon {
 /// icon draws as blank space.
 pub use gpui_kit::assets::AllAssets as Assets;
 
+/// The font size at 100% zoom. The root sets the window rem to the theme font size.
+const BASE_FONT: f32 = 14.0;
+
+/// A logical length that follows the interface zoom. UI files import it over `gpui_kit::px`,
+/// which stays for device-independent values that must not scale.
+pub fn px(value: f32) -> Rems {
+    rems(value / BASE_FONT)
+}
+
+/// The zoom factor, for code that needs `Pixels`.
+pub fn scale(cx: &App) -> f32 {
+    f32::from(cx.theme().font_size) / BASE_FONT
+}
+
+/// A logical length in window pixels, where `Pixels` are required.
+pub fn pixels(value: f32, cx: &App) -> Pixels {
+    gpui_kit::px(value * scale(cx))
+}
+
+/// The window width in logical units, to compare with layout breakpoints.
+pub fn viewport_width(window: &Window, cx: &App) -> f32 {
+    f32::from(window.viewport_size().width) / scale(cx)
+}
+
+struct Zoom(u32);
+
+impl Global for Zoom {}
+
+/// Scales the whole interface to `percent`.
+pub fn set_zoom(percent: u32, cx: &mut App) {
+    cx.set_global(Zoom(percent));
+    apply_sizes(cx);
+    cx.refresh_windows();
+}
+
+/// Sizes of the active theme at the current zoom. A theme change resets them.
+fn apply_sizes(cx: &mut App) {
+    let zoom = cx.try_global::<Zoom>().map_or(100, |zoom| zoom.0) as f32 / 100.0;
+    Theme::update(cx, |theme| {
+        theme.font_size = gpui_kit::px(BASE_FONT * zoom);
+        theme.mono_font_size = gpui_kit::px(12.5 * zoom);
+        theme.radius = gpui_kit::px(WIDGET_RADIUS * zoom);
+        theme.radius_lg = gpui_kit::px(CARD_RADIUS * zoom);
+    });
+    Theme::sync_base(cx);
+}
+
 /// Corner radii and layout constants, in logical pixels (4px rhythm).
 pub const WIDGET_RADIUS: f32 = 8.0;
 pub const CARD_RADIUS: f32 = 12.0;
@@ -480,13 +527,7 @@ pub fn apply(preference: ThemePreference, window: Option<&mut Window>, cx: &mut 
         ThemePreference::Light => Theme::change(ThemeMode::Light, window, cx),
         ThemePreference::Dark => Theme::change(ThemeMode::Dark, window, cx),
     }
-    Theme::update(cx, |theme| {
-        theme.font_size = px(14.0);
-        theme.mono_font_size = px(12.5);
-        theme.radius = px(WIDGET_RADIUS);
-        theme.radius_lg = px(CARD_RADIUS);
-    });
-    Theme::sync_base(cx);
+    apply_sizes(cx);
 }
 
 // ---- Shared Building Blocks ------------------------------------------------

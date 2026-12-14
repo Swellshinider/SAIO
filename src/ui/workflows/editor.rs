@@ -1,6 +1,7 @@
 //! The workflow editor: canvas and side inspector.
 
 use super::*;
+use crate::theme::px;
 
 // ---- Editor ----------------------------------------------------------------
 
@@ -241,7 +242,7 @@ pub(super) fn render_editor(
     let canvas_el = canvas::render(app, index, &root, &issues, &agents, cx);
     let inspector_el = render_inspector(app, index, &root, &issues, &agents, cx);
 
-    let room: f32 = window.viewport_size().width.into();
+    let room = theme::viewport_width(window, cx);
     let max_panel = (room * 0.55).min(room - MIN_CANVAS).max(MIN_PANEL);
     let default_panel = PANEL_WIDTH.min(max_panel);
 
@@ -265,13 +266,17 @@ pub(super) fn render_editor(
                             .with_state(&split_state)
                             .child(
                                 resizable_panel()
-                                    .size_range(px(MIN_CANVAS)..px(4000.0))
+                                    .size_range(
+                                        theme::pixels(MIN_CANVAS, cx)..theme::pixels(4000.0, cx),
+                                    )
                                     .child(canvas_el),
                             )
                             .child(
                                 resizable_panel()
-                                    .size(px(default_panel))
-                                    .size_range(px(MIN_PANEL)..px(max_panel))
+                                    .size(theme::pixels(default_panel, cx))
+                                    .size_range(
+                                        theme::pixels(MIN_PANEL, cx)..theme::pixels(max_panel, cx),
+                                    )
                                     .child(div().size_full().pl(px(10.0)).child(inspector_el)),
                             ),
                     ),

@@ -1,6 +1,7 @@
 //! The create, edit and duplicate form for agent profiles.
 
 use super::*;
+use crate::theme::px;
 
 fn render_instruction_assignments(app: &SaioApp, index: usize, cx: &mut Context<SaioApp>) -> Div {
     let locale = app.locale;
@@ -1102,7 +1103,7 @@ pub(super) fn render_form(
         cx,
     );
 
-    let viewport_w: f32 = window.viewport_size().width.into();
+    let viewport_w = theme::viewport_width(window, cx);
     let wide = viewport_w >= SPLIT_WIDTH;
 
     let body = v_flex()

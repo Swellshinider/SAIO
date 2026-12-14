@@ -1,5 +1,6 @@
 use super::sidebar::project_menu_tabs;
 use super::*;
+use crate::theme::px;
 
 impl SaioApp {
     pub(super) fn render_sidebar_rail(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -50,7 +51,7 @@ impl SaioApp {
                 .h(px(32.0))
                 .px_0()
                 .overflow_hidden()
-                .rounded(px(8.0))
+                .rounded(theme::pixels(8.0, cx))
                 .bg(if current_open {
                     s.active_row
                 } else {

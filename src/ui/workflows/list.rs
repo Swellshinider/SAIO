@@ -1,6 +1,7 @@
 //! The grid of workflow cards.
 
 use super::*;
+use crate::theme::px;
 
 // ---- List ------------------------------------------------------------------
 
@@ -78,7 +79,7 @@ pub(super) fn render_list(
                 wrap = wrap.child(theme::notice(Tone::Danger, err_text.clone(), cx));
             }
             let agents_ok = agents_res.as_deref().ok();
-            let avail: f32 = window.viewport_size().width.into();
+            let avail = theme::viewport_width(window, cx);
             let cols = theme::grid_columns((avail - 320.0).max(340.0), 340.0, 14.0);
             for chunk in flows.chunks(cols) {
                 let mut row = h_flex().w_full().items_stretch().gap(px(14.0));

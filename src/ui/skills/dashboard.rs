@@ -1,6 +1,7 @@
 //! The Token Footprint Dashboard and its budget simulation inputs.
 
 use super::*;
+use crate::theme::px;
 
 pub(super) fn ensure_budget_inputs(
     app: &mut SaioApp,

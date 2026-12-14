@@ -1,10 +1,12 @@
 //! Global App Settings: a sub sidebar that shows one section at a time (Appearance,
 //! Conversations, Providers, Updates). It does not depend on the selected project.
 
+use crate::theme::px;
 use std::ops::RangeInclusive;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{InputEvent, InputState, NumberInput, NumberInputEvent};
+use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::{Disableable, Icon, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -12,7 +14,7 @@ use gpui_kit::*;
 use super::{providers, widgets};
 use crate::app::SaioApp;
 use crate::i18n::Locale;
-use crate::project::{Registry, ThemePreference};
+use crate::project::{Registry, ThemePreference, ZOOM_LEVELS};
 use crate::theme::{self, Tone};
 use crate::update::{self, UpdateState};
 
@@ -415,6 +417,28 @@ fn appearance(app: &SaioApp, cx: &mut Context<SaioApp>) -> Div {
                 }))
         }));
 
+    let entity = cx.entity().clone();
+    let current_zoom = app.registry.zoom;
+    let zoom = Button::new("app-zoom")
+        .debug_selector(|| "app-zoom".into())
+        .secondary()
+        .small()
+        .label(format!("{current_zoom}%"))
+        .dropdown_caret(true)
+        .dropdown_menu(move |mut menu, _, _| {
+            for level in ZOOM_LEVELS {
+                let entity = entity.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(format!("{level}%"))
+                        .checked(level == current_zoom)
+                        .on_click(move |_, _, cx| {
+                            entity.update(cx, |app, cx| app.set_zoom(level, cx));
+                        }),
+                );
+            }
+            menu
+        });
+
     let theme_row = row(locale.text("header.theme").to_owned(), None, themes, cx);
     let language_row = row(
         locale.text("header.language").to_owned(),
@@ -422,7 +446,13 @@ fn appearance(app: &SaioApp, cx: &mut Context<SaioApp>) -> Div {
         languages,
         cx,
     );
-    rows([theme_row, language_row], cx)
+    let zoom_row = row(
+        locale.text("app_settings.zoom").to_owned(),
+        Some(locale.text("app_settings.zoom_hint")),
+        zoom,
+        cx,
+    );
+    rows([theme_row, language_row, zoom_row], cx)
 }
 
 fn conversations(app: &mut SaioApp, window: &mut Window, cx: &mut Context<SaioApp>) -> Div {

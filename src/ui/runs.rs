@@ -194,6 +194,11 @@ impl Default for State {
 }
 
 impl State {
+    /// Drops the inspector split so it takes its sizes again.
+    pub(crate) fn reset_split(&mut self) {
+        self.split = None;
+    }
+
     /// The runner says a run changed. Read it again; a run the operator just started opens,
     /// and nothing the operator was doing to another run (a pending cancel, a chosen log)
     /// goes with it.

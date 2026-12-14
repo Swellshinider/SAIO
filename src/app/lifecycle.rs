@@ -89,6 +89,7 @@ impl SaioApp {
         };
         #[cfg(test)]
         let wake_task = Task::ready(());
+        theme::set_zoom(registry.zoom, cx);
         let sidebar_width = registry
             .sidebar_width
             .filter(|w| SIDEBAR_RANGE.contains(w))
@@ -121,6 +122,7 @@ impl SaioApp {
             sidebar_open: !registry.sidebar_collapsed,
             sidebar_width,
             sidebar_resize: None,
+            zoom_scroll: 0.0,
             recents_collapsed: registry.recents_collapsed,
             recents_expanded: false,
             sidebar_scope: SidebarScope::AllProjects,

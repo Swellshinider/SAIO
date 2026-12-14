@@ -6,6 +6,7 @@
 mod geometry;
 mod layout;
 
+use crate::theme::px;
 use std::collections::{BTreeMap, HashSet};
 use std::ops::RangeInclusive;
 use std::path::Path;
@@ -40,10 +41,12 @@ fn paint_arrow(
     stroke_width: f32,
     color: Hsla,
     dashed: bool,
+    ui: f32,
 ) {
-    let mut pb = PathBuilder::stroke(px(stroke_width));
+    let px = gpui_kit::px;
+    let mut pb = PathBuilder::stroke(px(stroke_width * ui));
     if dashed {
-        pb = pb.dash_array(&[px(6.0), px(5.0)]);
+        pb = pb.dash_array(&[px(6.0 * ui), px(5.0 * ui)]);
     }
     pb.move_to(pts[0]);
     pb.cubic_bezier_to(pts[3], pts[1], pts[2]);
@@ -54,8 +57,8 @@ fn paint_arrow(
     let tip = Pt::new(pts[3].x.into(), pts[3].y.into());
     let ctrl = Pt::new(pts[2].x.into(), pts[2].y.into());
     let along = tip.sub(ctrl).normalized();
-    let across = Pt::new(-along.y, along.x).scale(5.0);
-    let base = tip.sub(along.scale(10.0));
+    let across = Pt::new(-along.y, along.x).scale(5.0 * ui);
+    let base = tip.sub(along.scale(10.0 * ui));
     let mut head = PathBuilder::fill();
     head.add_polygon(
         &[
@@ -104,6 +107,7 @@ pub fn render(
         let nodes = ed.form.flow_nodes();
         fill_missing(&mut ed.form.layout, &nodes);
         let cards = card_rects(&ed.form);
+        ed.canvas.ui = theme::scale(cx);
         if ed.canvas.fit_pending {
             ed.canvas.fit_to(&cards);
         }
@@ -157,6 +161,8 @@ pub fn render(
         hsla(0.0, 0.0, 0.0, 0.13)
     };
 
+    let ui = theme::scale(cx);
+
     // Snapshot data for the GPU canvas paint closure.
     let paint_edges = dep_edges.clone();
     let paint_rework = rework_arcs.clone();
@@ -182,9 +188,9 @@ pub fn render(
                 if let Some(i) = app.entry_index(&r_bounds)
                     && let Some(ed) = app.projects[i].screens.workflows.editing.as_mut()
                 {
-                    let was_empty = ed.canvas.viewport_bounds.size.width <= px(1.0);
+                    let was_empty = ed.canvas.viewport_bounds.size.width <= gpui_kit::px(1.0);
                     ed.canvas.viewport_bounds = bounds;
-                    if was_empty && bounds.size.width > px(40.0) {
+                    if was_empty && bounds.size.width > gpui_kit::px(40.0) {
                         let cards = card_rects(&ed.form);
                         ed.canvas.fit_to(&cards);
                         cx.notify();
@@ -197,18 +203,23 @@ pub fn render(
             let origin = bounds.origin;
             let vw: f32 = bounds.size.width.into();
             let vh: f32 = bounds.size.height.into();
+            let px = gpui_kit::px;
+            let factor = zoom * ui;
             let to_win = |p: Pt| -> Point<Pixels> {
                 let ox: f32 = origin.x.into();
                 let oy: f32 = origin.y.into();
-                point(px(ox + (p.x - pan.x) * zoom), px(oy + (p.y - pan.y) * zoom))
+                point(
+                    px(ox + (p.x - pan.x) * factor),
+                    px(oy + (p.y - pan.y) * factor),
+                )
             };
 
             // 1. Procedural dot-grid background in scene space.
             let step = if zoom < 0.45 { 48.0 } else { 24.0 };
             let start_x = (pan.x / step).floor() * step;
-            let end_x = pan.x + vw / zoom + step;
+            let end_x = pan.x + vw / factor + step;
             let start_y = (pan.y / step).floor() * step;
-            let end_y = pan.y + vh / zoom + step;
+            let end_y = pan.y + vh / factor + step;
             let mut y = start_y;
             while y <= end_y {
                 let mut x = start_x;
@@ -216,8 +227,8 @@ pub fn render(
                     let wp = to_win(Pt::new(x, y));
                     window.paint_quad(fill(
                         Bounds::new(
-                            point(wp.x - px(1.0), wp.y - px(1.0)),
-                            size(px(2.0), px(2.0)),
+                            point(wp.x - px(ui), wp.y - px(ui)),
+                            size(px(2.0 * ui), px(2.0 * ui)),
                         ),
                         dot_color,
                     ));
@@ -235,6 +246,7 @@ pub fn render(
                     1.5,
                     s.muted,
                     true,
+                    ui,
                 );
             }
 
@@ -258,6 +270,7 @@ pub fn render(
                     width,
                     color,
                     false,
+                    ui,
                 );
             }
 
@@ -270,6 +283,7 @@ pub fn render(
                     2.0,
                     s.accent,
                     false,
+                    ui,
                 );
             }
         },
@@ -834,8 +848,8 @@ pub fn render(
             match drag {
                 DragMode::Pan { last_screen } => {
                     let cur = Pt::new(ev.position.x.into(), ev.position.y.into());
-                    let dx = (cur.x - last_screen.x) / ed.canvas.zoom;
-                    let dy = (cur.y - last_screen.y) / ed.canvas.zoom;
+                    let dx = (cur.x - last_screen.x) / ed.canvas.factor();
+                    let dy = (cur.y - last_screen.y) / ed.canvas.factor();
                     ed.canvas.pan = Pt::new(ed.canvas.pan.x - dx, ed.canvas.pan.y - dy);
                     ed.canvas.drag = Some(DragMode::Pan { last_screen: cur });
                     cx.notify();
@@ -904,7 +918,7 @@ pub fn render(
             let Some(ed) = app.projects[i].screens.workflows.editing.as_mut() else {
                 return;
             };
-            let delta = ev.delta.pixel_delta(px(24.0));
+            let delta = ev.delta.pixel_delta(gpui_kit::px(24.0));
             let dx: f32 = delta.x.into();
             let dy: f32 = delta.y.into();
             if ev.modifiers.control || ev.modifiers.platform {
@@ -912,8 +926,8 @@ pub fn render(
                 ed.canvas.zoom_at(factor, ev.position);
             } else {
                 ed.canvas.pan = Pt::new(
-                    ed.canvas.pan.x - dx / ed.canvas.zoom,
-                    ed.canvas.pan.y - dy / ed.canvas.zoom,
+                    ed.canvas.pan.x - dx / ed.canvas.factor(),
+                    ed.canvas.pan.y - dy / ed.canvas.factor(),
                 );
             }
             cx.notify();

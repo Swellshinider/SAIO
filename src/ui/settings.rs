@@ -1,6 +1,7 @@
 //! Unified project Settings workspace: a calm top sub-navigation strip hosting Agents,
 //! Workflows, Limits and tools, and Memory so the main sidebar stays uncluttered.
 
+use crate::theme::px;
 use gpui_kit::component::{Icon, Sizable, h_flex, v_flex};
 use gpui_kit::*;
 

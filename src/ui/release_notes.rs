@@ -3,6 +3,7 @@
 //! Release notes fetched from GitHub Releases are untrusted Markdown and always render through
 //! SAIO's safe Markdown renderer (`crate::ui::markdown::render`).
 
+use crate::theme::px;
 use std::sync::{Arc, LazyLock};
 
 use gpui_kit::component::button::{Button, ButtonVariants};

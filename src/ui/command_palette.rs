@@ -1,6 +1,7 @@
 //! Global Command Palette (`Ctrl+K` / `Cmd+K`) for rapid keyboard-first navigation,
 //! project switching, live attention jumps, and workspace actions.
 
+use crate::theme::px;
 use std::path::PathBuf;
 
 use gpui_kit::component::input::{Input, InputEvent, InputState, MoveDown, MoveUp};

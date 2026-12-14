@@ -1,5 +1,6 @@
 //! Read-only change snapshots and operator Git actions. All effects go through the supervisor.
 
+use crate::theme::px;
 use std::collections::{HashMap, HashSet};
 
 use gpui_kit::component::button::{Button, ButtonVariants};

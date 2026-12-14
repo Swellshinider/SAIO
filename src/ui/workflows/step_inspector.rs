@@ -1,6 +1,7 @@
 //! The side inspector of one step.
 
 use super::*;
+use crate::theme::px;
 
 pub(super) fn render_step_inspector(
     app: &SaioApp,

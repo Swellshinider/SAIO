@@ -1,4 +1,5 @@
 use super::*;
+use crate::theme::px;
 
 impl SaioApp {
     fn render_welcome(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -312,7 +313,7 @@ impl Render for SaioApp {
             if self.sidebar_open {
                 let sidebar = self.render_sidebar_expanded(window, cx);
                 let initial_width = self.sidebar_width;
-                let viewport_width: f32 = window.viewport_size().width.into();
+                let viewport_width = theme::viewport_width(window, cx);
                 let app_handle = cx.entity().clone();
                 h_resizable("saio-shell-split")
                     .with_state(&resize_state)
@@ -321,7 +322,7 @@ impl Render for SaioApp {
                         if !st.is_resizing()
                             && let Some(first) = st.sizes().first()
                         {
-                            let width: f32 = (*first).into();
+                            let width = f32::from(*first) / theme::scale(cx);
                             app_handle.update(cx, |app, cx| {
                                 if width < FOLD_THRESHOLD {
                                     app.set_sidebar_open(false);
@@ -334,8 +335,11 @@ impl Render for SaioApp {
                     })
                     .child(
                         resizable_panel()
-                            .size(px(initial_width))
-                            .size_range(px(*SIDEBAR_RANGE.start())..px(*SIDEBAR_RANGE.end()))
+                            .size(theme::pixels(initial_width, cx))
+                            .size_range(
+                                theme::pixels(*SIDEBAR_RANGE.start(), cx)
+                                    ..theme::pixels(*SIDEBAR_RANGE.end(), cx),
+                            )
                             .child(sidebar),
                     )
                     .child(resizable_panel().child(body))
@@ -356,6 +360,22 @@ impl Render for SaioApp {
         let confirm_overlay = ui::confirm::render(self, cx);
         self.confirm_shown = confirm_overlay.is_some();
 
+        let app = cx.entity().clone();
+        let zoom_listener = canvas(
+            |_, _, _| (),
+            move |_, _, window, _| {
+                window.on_mouse_event(move |ev: &ScrollEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture
+                        && app.update(cx, |app, cx| app.zoom_wheel(ev, cx))
+                    {
+                        cx.stop_propagation();
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_0();
+
         v_flex()
             .id("saio-root")
             .track_focus(&self.focus_handle)
@@ -363,6 +383,7 @@ impl Render for SaioApp {
             .relative()
             .bg(s.canvas)
             .text_color(s.text)
+            .child(zoom_listener)
             .on_action(cx.listener(|app, _: &OpenCommandPalette, window, cx| {
                 if app.close_guard_active() {
                     return;

@@ -142,6 +142,9 @@ pub(crate) const INSPECTOR_RANGE: std::ops::RangeInclusive<f32> = 280.0..=520.0;
 const SIDEBAR_RUNS_PREVIEW: usize = 5;
 const SIDEBAR_RUNS_PAGE: usize = 20;
 
+/// Touchpad pixels that count as one wheel notch of zoom.
+const TOUCHPAD_STEP: f32 = 50.0;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum GlobalView {
     #[default]
@@ -499,6 +502,8 @@ pub struct SaioApp {
     pub(crate) sidebar_open: bool,
     sidebar_width: f32,
     sidebar_resize: Option<Entity<ResizableState>>,
+    /// Ctrl+wheel distance not yet worth a zoom step.
+    zoom_scroll: f32,
     pub(crate) recents_collapsed: bool,
     pub(crate) recents_expanded: bool,
     pub(crate) sidebar_scope: SidebarScope,

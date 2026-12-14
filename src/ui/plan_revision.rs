@@ -1,5 +1,6 @@
 //! The same revision form for workflow gates in Runs and conversations.
 
+use crate::theme::px;
 use std::collections::HashMap;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -369,6 +370,7 @@ mod tests {
     use crate::project::{Registry, ThemePreference};
     use crate::run::fake::{Scripted, ScriptedGit, seeded};
     use core::prelude::v1::test;
+    use gpui_kit::px;
     use std::sync::Arc;
 
     #[gpui_kit::test]

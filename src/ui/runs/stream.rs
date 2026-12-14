@@ -1,6 +1,7 @@
 //! Log header, test results, agent transcript, raw log and events tabs.
 
 use super::*;
+use crate::theme::px;
 
 mod activity;
 

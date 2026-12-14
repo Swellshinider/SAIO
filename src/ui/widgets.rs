@@ -1,5 +1,6 @@
 //! Form building blocks shared by the GPUI screens.
 
+use crate::theme::px;
 use std::ops::RangeInclusive;
 
 use gpui_kit::base::ScrollBounce;
@@ -27,8 +28,8 @@ pub fn scroll_area(id: impl Into<ElementId>, handle: &ScrollHandle, area: impl I
 
 /// Whether the area sits at its end, so new output may be followed. The slack covers the
 /// blank tail under the last row.
-pub fn at_end(handle: &ScrollHandle) -> bool {
-    handle.offset().y <= px(48.0) - handle.max_offset().y
+pub fn at_end(handle: &ScrollHandle, zoom: f32) -> bool {
+    handle.offset().y <= gpui_kit::px(48.0 * zoom) - handle.max_offset().y
 }
 
 /// A labelled form field with an optional small muted hint underneath.

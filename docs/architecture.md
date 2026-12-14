@@ -16,8 +16,9 @@ workflow runner is wired into the Runs screen and runs on the native clients.
   local server, and the app embeds no browsing.
 - **Design system.** `src/theme.rs` holds the palette and styles: a custom integrated
   `TitleBar`, Lucide SVG icons (`gpui_kit::assets`), and the SAIO Dark and SAIO Light themes
-  with one cobalt accent. The theme preference (`System`, `Light` or `Dark`) is stored per
-  user. Shared form widgets live in `src/ui/widgets.rs`.
+  with one cobalt accent. The theme preference (`System`, `Light` or `Dark`) and the zoom are
+  stored per user; lengths are rem-based, so the whole interface follows the zoom. Shared form
+  widgets live in `src/ui/widgets.rs`.
 - **Thin screens.** The domain, store, workflow validation and runner code (`src/model.rs`,
   `src/store.rs`, `src/flow.rs`, `src/run/`) does not depend on the UI toolkit. Screens stay
   thin over `Store` and `Runner`, so that seam holds.
@@ -174,7 +175,7 @@ Per-user state lives outside any project, in the platform config directory (or
 `SAIO_CONFIG_DIR`). Losing it never blocks the app. It holds:
 
 - the recent projects, which feed copy-from, and the window's open projects and selection;
-- the chosen language and theme preference (`system`, `light` or `dark`);
+- the chosen language, theme preference (`system`, `light` or `dark`) and zoom;
 - the update preferences (`check_updates_on_startup`, `show_release_notes_after_update`,
   `last_seen_version`), cached release notes (`release-notes.json`) and staged verified updates
   (`updates/`);

@@ -1,5 +1,6 @@
 //! Actions on a conversation: the header's "…" menu and the buttons on its selected sidebar row.
 
+use crate::theme::px;
 use gpui_kit::component::Icon;
 
 use super::conversation::{copy_thread_transcript, toggle_thread_search};

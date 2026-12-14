@@ -1,6 +1,7 @@
 //! The agent profile list.
 
 use super::*;
+use crate::theme::px;
 
 pub(super) fn render_list(
     app: &mut SaioApp,
@@ -46,7 +47,7 @@ pub(super) fn render_list(
                 )
                 .into_any_element()
             } else {
-                let avail: f32 = window.viewport_size().width.into();
+                let avail = theme::viewport_width(window, cx);
                 let cols = theme::grid_columns((avail - 320.0).max(320.0), 320.0, 14.0);
                 let mut rows = v_flex().w_full().gap(px(14.0));
                 for chunk in agents.chunks(cols) {

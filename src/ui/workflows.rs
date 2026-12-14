@@ -229,6 +229,19 @@ pub struct State {
 }
 
 impl State {
+    /// Drops the editor split so it takes its sizes again.
+    pub(crate) fn reset_split(&mut self) {
+        if let Some(editing) = &mut self.editing {
+            editing.split_state = None;
+        }
+    }
+
+    pub(crate) fn canvas_contains(&self, at: Point<Pixels>) -> bool {
+        self.editing
+            .as_ref()
+            .is_some_and(|editing| editing.canvas.viewport_bounds.contains(&at))
+    }
+
     pub fn open_new(&mut self) {
         self.editing = Some(Editing::blank());
     }

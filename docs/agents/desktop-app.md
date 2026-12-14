@@ -419,8 +419,11 @@ does not depend on the selected project. A sub sidebar lists its sections (**App
 its own row. The screen keeps the last section while the app runs; the command palette's
 **Settings** entry opens Appearance and its **Providers** entry opens Providers.
 
-- **Appearance.** The theme (`System` / `Light` / `Dark`) and the language (`English`,
-  `Português (Brasil)`, `Español`), both persisted per user.
+- **Appearance.** The theme (`System` / `Light` / `Dark`), the language (`English`,
+  `Português (Brasil)`, `Español`) and the zoom, all persisted per user. **Zoom** scales the
+  whole interface in steps: 50, 67, 75, 80, 90, 100, 110, 125, 150, 175 and 200%. `Ctrl+wheel`
+  (`Cmd+wheel` on macOS) steps through them from any screen without scrolling it; over the
+  workflow canvas the wheel zooms the canvas instead.
 - **Conversations.** Conversation preferences in every project, persisted per user and
   applied right away, to running conversations too: **Send message shortcut** (`Enter` sends
   and `Ctrl+Enter` / `Cmd+Enter` adds a line by default, with an option to invert them),

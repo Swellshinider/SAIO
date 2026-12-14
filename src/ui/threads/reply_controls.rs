@@ -6,6 +6,7 @@ use super::context_picker::render_context_summary;
 use super::guide_stage::guide_is_active;
 use super::inputs::send_tooltip;
 use super::*;
+use crate::theme::px;
 
 #[inline(never)]
 fn render_reply_model_selector(

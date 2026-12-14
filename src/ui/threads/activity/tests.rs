@@ -1,5 +1,6 @@
 use super::*;
 use core::prelude::v1::test;
+use gpui_kit::px;
 
 fn item(seq: u64, turn: u32, kind: ThreadItemKind) -> ThreadItem {
     ThreadItem {

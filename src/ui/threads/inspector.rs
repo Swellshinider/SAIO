@@ -2,6 +2,7 @@
 
 use super::overview::render_thread_overview;
 use super::*;
+use crate::theme::px;
 
 // ---- Collapsible Thread Inspector ------------------------------------------
 

@@ -1,5 +1,6 @@
 //! The modal every confirmation is asked in, and the one the screen on show is asking.
 
+use crate::theme::px;
 use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants};

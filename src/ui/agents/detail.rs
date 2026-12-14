@@ -1,6 +1,7 @@
 //! The read-only agent detail with its version history.
 
 use super::*;
+use crate::theme::px;
 
 pub(super) fn render_detail(
     app: &mut SaioApp,
@@ -142,7 +143,7 @@ pub(super) fn render_detail(
         )
         .into_any_element();
 
-    let viewport_w: f32 = window.viewport_size().width.into();
+    let viewport_w = theme::viewport_width(window, cx);
     let wide = viewport_w >= SPLIT_WIDTH;
     let none = locale.text("common.none");
     let perms = &agent.permissions;

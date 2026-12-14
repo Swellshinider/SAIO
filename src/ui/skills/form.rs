@@ -1,6 +1,7 @@
 //! The create/edit form with the live token meter.
 
 use super::*;
+use crate::theme::px;
 
 fn ensure_form_inputs(app: &mut SaioApp, window: &mut Window, cx: &mut Context<SaioApp>) {
     if app.skills_ui.form_inputs.is_some() {
@@ -453,7 +454,7 @@ pub(super) fn render_form(
         cx,
     );
 
-    let wide = f32::from(window.viewport_size().width) >= SPLIT_WIDTH;
+    let wide = theme::viewport_width(window, cx) >= SPLIT_WIDTH;
     let body = if wide {
         h_flex()
             .w_full()

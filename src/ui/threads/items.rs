@@ -2,6 +2,7 @@
 
 use super::guide_stage::{approval_reason_text, approval_target, render_guide_stage};
 use super::*;
+use crate::theme::px;
 use crate::ui::activity::OUTPUT_MAX_HEIGHT;
 
 fn render_tool_output(

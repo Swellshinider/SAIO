@@ -1,5 +1,6 @@
 //! Inline skills and instruction selection for conversation context.
 use super::*;
+use crate::theme::px;
 
 #[derive(Default)]
 pub(super) struct ContextPicker {

@@ -4,6 +4,7 @@
 //! the same `Runner`, so status, approvals and agent questions stay in sync across both views.
 //! All untrusted agent/report/question text is rendered strictly as sanitized plain text.
 
+use crate::theme::px;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 

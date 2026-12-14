@@ -1,6 +1,7 @@
 //! The side inspector and its workflow settings.
 
 use super::*;
+use crate::theme::px;
 
 // ---- Side Inspector --------------------------------------------------------
 

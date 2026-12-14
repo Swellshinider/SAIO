@@ -1,6 +1,7 @@
 //! The overview tab of a run.
 
 use super::*;
+use crate::theme::px;
 
 // ---- Tab 1: Overview -------------------------------------------------------
 
