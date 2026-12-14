@@ -15,6 +15,7 @@ impl SaioApp {
         if self.poll_updates() {
             soonest = Some(FAST_POLL);
         }
+        self.refresh_usage_after_turns();
         if self.poll_providers() {
             soonest = Some(FAST_POLL);
         }
@@ -187,6 +188,20 @@ impl SaioApp {
             self.window_close_issued = true;
         }
         true
+    }
+
+    /// When the conversations stop working, asks for the subscription limits they moved.
+    fn refresh_usage_after_turns(&mut self) {
+        let working = self
+            .projects
+            .iter()
+            .any(|e| e.threads.as_ref().is_some_and(ThreadSupervisor::busy));
+        if std::mem::replace(&mut self.turns_running, working)
+            && !working
+            && let Ok(list) = self.providers()
+        {
+            self.providers_ui.refresh_usage(&list);
+        }
     }
 
     /// Stores finished provider checks, so a result is kept even when the operator has left

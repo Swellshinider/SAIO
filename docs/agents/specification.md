@@ -47,7 +47,7 @@ See the [architecture](../architecture.md) and the [security model](../security.
 
 ## Out of scope
 
-- Provider sign-in and quota checks, and direct API providers.
+- Provider sign-in checks and direct API providers.
 - External task sources.
 - Cloud execution, scheduled automation and MCP settings.
 - Embedded browsing and image attachments.

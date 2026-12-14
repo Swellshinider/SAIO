@@ -318,6 +318,23 @@ impl Store {
         Ok(provider)
     }
 
+    /// Stores the subscription limits a client answered with.
+    pub fn record_usage(
+        &self,
+        id: &str,
+        windows: Vec<UsageWindow>,
+        plan: Option<String>,
+    ) -> Result<Provider> {
+        let mut provider = self.provider(id)?;
+        provider.usage = Some(ProviderUsage {
+            windows,
+            plan,
+            checked_at: self.now()?,
+        });
+        self.put(PROVIDER, id, &provider)?;
+        Ok(provider)
+    }
+
     // ---- Global skills (app database) --------------------------------------
 
     #[cfg(test)]

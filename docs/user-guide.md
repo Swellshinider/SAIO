@@ -12,7 +12,8 @@ in this guide as `Cmd`.
 3. Click **Create**. SAIO makes a `.saio/` folder that Git ignores.
 4. Open **Settings → Providers** and enable the client you use. This applies to every
    project. **Test** shows **Client answers** when the client is installed; it does not check
-   that you are signed in.
+   that you are signed in. With a subscription, **Refresh** under **Subscription usage** shows how
+   much of each limit you used and when it resets.
 
 You can also start SAIO from a terminal: `saio` restores your last projects, and
 `saio <folder>` opens that folder alone.
@@ -192,6 +193,13 @@ into **Appearance**, **Conversations**, **Providers** and **Updates**. Each proj
 **Zoom**, under **Appearance**, scales the whole interface from 50% to 200%. `Ctrl+Scroll`
 (`Cmd+Scroll` on macOS) steps through the same levels from any screen. Over the workflow canvas
 it zooms the canvas.
+
+## Subscription usage
+
+The card of an enabled client under **Settings → Providers**, and the reply box of a
+conversation, show the limits of your subscription. The reply box names the most used one; point
+at it for the others, or click it to ask again. After your conversations finish working, SAIO
+refreshes the clients you asked before. An API key has no such limits.
 
 ## Keyboard shortcuts
 

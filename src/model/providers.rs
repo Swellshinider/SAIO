@@ -42,6 +42,28 @@ pub struct Provider {
     pub last_checked_at: Option<Iso8601>,
     /// First line of the client's `--version` output, when it answered.
     pub version: Option<String>,
+    /// The subscription limits the client last answered with.
+    #[serde(default)]
+    pub usage: Option<ProviderUsage>,
+}
+
+/// One rolling subscription limit.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct UsageWindow {
+    /// The model group the window limits, when the client splits them.
+    pub scope: Option<String>,
+    pub minutes: u32,
+    /// 0 to 100.
+    pub used_percent: u8,
+    /// Unix seconds.
+    pub resets_at: Option<i64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct ProviderUsage {
+    pub windows: Vec<UsageWindow>,
+    pub plan: Option<String>,
+    pub checked_at: Iso8601,
 }
 
 /// One model the registry lists for a provider.

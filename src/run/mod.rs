@@ -31,6 +31,7 @@ mod session_wire;
 mod sessions;
 pub mod thread;
 pub mod transcript;
+pub mod usage;
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};

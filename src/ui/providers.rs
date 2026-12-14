@@ -2,7 +2,9 @@
 //! SAIO makes no provider calls. Test runs `<client> --version` and nothing else.
 
 use crate::theme::px;
+use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, TryRecvError};
+use std::time::{Duration, Instant};
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::spinner::Spinner;
@@ -16,14 +18,22 @@ use crate::app::SaioApp;
 use crate::error::{Error, Result};
 use crate::model::{Provider, ProviderKind, ProviderStatus};
 use crate::providers::{self, CheckResult};
-use crate::run::recovery_profile;
+use crate::run::{recovery_profile, usage};
 use crate::store::Store;
 use crate::theme::{self, Tone};
+
+/// The least time between two automatic usage queries of a provider.
+const USAGE_PAUSE: Duration = Duration::from_secs(60);
 
 #[derive(Default)]
 pub struct State {
     /// Checks still running, by provider id.
     pending: Vec<(String, Receiver<CheckResult>)>,
+    /// Usage queries still running, by provider id.
+    usage_pending: Vec<(String, Receiver<usage::Query>)>,
+    usage_asked: HashMap<String, Instant>,
+    /// Why the last query of a provider failed.
+    usage_errors: HashMap<String, &'static str>,
 }
 
 impl State {
@@ -43,7 +53,51 @@ impl State {
                 Err(TryRecvError::Empty) => true,
                 Err(TryRecvError::Disconnected) => false,
             });
+        self.usage_pending
+            .retain(|(id, receiver)| match receiver.try_recv() {
+                Ok(Ok((windows, plan))) => {
+                    self.usage_errors.remove(id);
+                    done.push(store.record_usage(id, windows, plan));
+                    false
+                }
+                Ok(Err(code)) => {
+                    self.usage_errors.insert(id.clone(), code);
+                    false
+                }
+                Err(TryRecvError::Empty) => true,
+                Err(TryRecvError::Disconnected) => false,
+            });
         done
+    }
+
+    /// Asks a provider for its subscription limits, unless it is being asked.
+    pub(crate) fn query_usage(&mut self, id: &str) {
+        if !self.is_querying(id) {
+            self.usage_asked.insert(id.to_owned(), Instant::now());
+            self.usage_pending
+                .push((id.to_owned(), usage::spawn_query(id)));
+        }
+    }
+
+    /// Asks again for the enabled providers that answered before, not too often.
+    pub(crate) fn refresh_usage(&mut self, list: &[Provider]) {
+        for provider in list.iter().filter(|p| p.enabled && p.usage.is_some()) {
+            if self
+                .usage_asked
+                .get(&provider.id)
+                .is_none_or(|at| at.elapsed() >= USAGE_PAUSE)
+            {
+                self.query_usage(&provider.id);
+            }
+        }
+    }
+
+    pub(super) fn is_querying(&self, id: &str) -> bool {
+        self.usage_pending.iter().any(|(pending, _)| pending == id)
+    }
+
+    pub(super) fn usage_error(&self, id: &str) -> Option<&'static str> {
+        self.usage_errors.get(id).copied()
     }
 
     fn is_checking(&self, id: &str) -> bool {
@@ -51,7 +105,7 @@ impl State {
     }
 
     pub(crate) fn has_pending(&self) -> bool {
-        !self.pending.is_empty()
+        !self.pending.is_empty() || !self.usage_pending.is_empty()
     }
 }
 
@@ -83,7 +137,12 @@ pub fn render(app: &mut SaioApp, cx: &mut Context<SaioApp>) -> AnyElement {
             let mut stack = v_flex().w_full().gap(px(theme::SECTION_GAP));
             for (idx, provider) in list.iter().enumerate() {
                 let checking = app.providers_ui.is_checking(&provider.id);
-                stack = stack.child(render_card(idx, provider, checking, locale, cx));
+                let usage_section = (provider.enabled
+                    && provider.kind == ProviderKind::NativeClient)
+                    .then(|| super::usage::section(app, idx, provider, cx));
+                stack = stack.child(
+                    render_card(idx, provider, checking, locale, cx).children(usage_section),
+                );
             }
             stack.into_any_element()
         }
@@ -453,6 +512,41 @@ mod tests {
     }
 
     #[test]
+    fn a_usage_answer_is_recorded_and_a_failure_keeps_the_last_one() {
+        let dir = Scratch::new("providers-usage");
+        let store = Store::open_app(&dir.app_db()).unwrap();
+        store.set_provider_enabled("codex", true).unwrap();
+        let window = crate::model::UsageWindow {
+            scope: None,
+            minutes: 300,
+            used_percent: 63,
+            resets_at: Some(1),
+        };
+        let mut state = State::default();
+        for answer in [
+            Ok((vec![window.clone()], Some("plus".into()))),
+            Err(usage::FAILED),
+        ] {
+            let (tx, rx) = mpsc::channel();
+            tx.send(answer).unwrap();
+            state.usage_pending.push(("codex".into(), rx));
+            state.poll(&store);
+        }
+        let codex = store.provider("codex").unwrap();
+        assert!(codex.enabled);
+        assert_eq!(codex.usage.unwrap().windows, [window]);
+        assert_eq!(state.usage_error("codex"), Some(usage::FAILED));
+        assert!(!state.has_pending());
+    }
+
+    #[test]
+    fn a_provider_stored_without_usage_still_reads() {
+        let old = r#"{"id":"codex","name":"Codex","kind":"native_client","enabled":true,
+            "status":"available","last_checked_at":null,"version":null}"#;
+        assert_eq!(serde_json::from_str::<Provider>(old).unwrap().usage, None);
+    }
+
+    #[test]
     fn minute_slices_the_iso_string() {
         assert_eq!(minute("2026-05-01T12:30:45.123Z"), "2026-05-01 12:30");
         assert_eq!(minute("short"), "short");
@@ -479,6 +573,7 @@ mod tests {
                 ("claude-code".into(), wait_rx),
                 ("openai".into(), dead_rx),
             ],
+            ..State::default()
         };
 
         let results = state.poll(&store);

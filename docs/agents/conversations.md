@@ -88,6 +88,9 @@ when active, any linked task with a jump to Tasks, and budget meters.
 ## Composer
 
 An anchored bottom composer has Send/Queue/Stop and a toolbar ordered model, agent and workspace.
+The toolbar ends with the
+[subscription usage](../architecture.md#providers) of the conversation's provider, when that
+native client is enabled.
 The model can be changed while the conversation is idle; the agent and workspace identify the
 conversation's fixed choices.
 

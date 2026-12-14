@@ -83,6 +83,21 @@ The shapes SAIO depends on:
   `session/request_permission` (`allow_once`, `reject_once`) and `session/cancel`. The stop
   reason of the prompt's response ends the turn.
 
+## Subscription usage query
+
+Checked on Windows x64 with each operator's own subscription sign-in and no model turn: Claude
+Code 2.1.346, codex-cli 0.177.4 and `agy` 1.5.30. The fields `src/run/usage.rs` reads:
+
+- **Claude Code**: the control requests `initialize`, then `get_usage` with `skip_behaviors`.
+  The `control_response` holds `subscription_type`, `rate_limits_available` and
+  `rate_limits.<five_hour|seven_day|seven_day_opus|seven_day_sonnet>` with `utilization`
+  (0 to 100) and `resets_at` (RFC 3339, UTC). A window may be `null`.
+- **Codex**: `account/rateLimits/read` answers `rateLimits.<primary|secondary>` with
+  `usedPercent`, `windowDurationMins` and `resetsAt` (Unix seconds), and `rateLimits.planType`.
+- **Antigravity**: `agy usage --json` prints one JSON line with
+  `command.data.groups[].name` and `buckets[]` of `window` (`5h`, `weekly`),
+  `remaining_fraction` and `reset_time`, which an unused window may omit.
+
 ## Session recovery builds
 
 No client build is enabled for recovery: `VERIFIED` in `src/run/recovery_profile.rs` is empty.

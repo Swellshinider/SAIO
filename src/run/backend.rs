@@ -257,6 +257,27 @@ fn child_env(
     env
 }
 
+/// The client program and its environment for a query that belongs to no project, run in `dir`.
+pub(super) fn app_client(
+    client: Client,
+    dir: &Path,
+) -> Option<(process::Program, Vec<(OsString, OsString)>)> {
+    let path = std::env::var_os("PATH")?;
+    let key = process::normal(dir);
+    let program = process::find_program(&process::safe_dirs(&path, &key), client.program())?;
+    if program.shim && !shim_path_safe(&program.path) {
+        return None;
+    }
+    let env = child_env(
+        &|name| std::env::var_os(name),
+        process::clean_path(&path, &key),
+        Some(client),
+        false,
+        &[],
+    );
+    Some((program, env))
+}
+
 /// The values passed on that look secret by their name, or carry a password
 /// in a proxy address. The log never holds them.
 fn secret_values(env: &[(OsString, OsString)]) -> Vec<String> {

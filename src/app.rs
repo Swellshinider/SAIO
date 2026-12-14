@@ -489,6 +489,8 @@ pub struct SaioApp {
     pub(crate) app_store: Option<Store>,
     /// Provider checks still running. Providers belong to the app, not to a project.
     pub(crate) providers_ui: ui::providers::State,
+    /// A conversation was working at the last tick.
+    turns_running: bool,
     /// The App Settings conversation limit fields, made on first render.
     pub(crate) conversation_inputs: Option<ui::app_settings::ConversationInputs>,
     /// The section App Settings shows.
