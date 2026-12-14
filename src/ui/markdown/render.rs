@@ -1,6 +1,7 @@
 //! Inline flattening for `StyledText` and the GPUI block renderer.
 
 use super::*;
+use crate::theme::px;
 
 #[derive(Clone, Copy, Default)]
 struct ActiveFlags {
@@ -168,7 +169,7 @@ fn highlight_style(kind: SpanStyle, s: &SurfacePalette, dark: bool) -> Highlight
         SpanStyle::Strike => HighlightStyle {
             color: Some(s.muted),
             strikethrough: Some(StrikethroughStyle {
-                thickness: px(1.0),
+                thickness: gpui_kit::px(1.0),
                 color: Some(s.muted),
             }),
             ..Default::default()

@@ -4,6 +4,7 @@ use super::chat_composer::render_chat_launcher_composer;
 use super::composer::{handle_composer_key, handle_enter_action};
 use super::inputs::send_tooltip;
 use super::*;
+use crate::theme::px;
 
 // ---- New Thread / Quick Workflow Launcher ----------------------------------
 

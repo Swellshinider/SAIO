@@ -437,6 +437,16 @@ fn antigravity_runs_only_the_exact_commands_of_the_tools() {
     let c = controls(Client::Antigravity, &reader, &tools).unwrap();
     assert_eq!(c.allow, [r"command(regex:python -m pytest tests/a\+b\.py)"]);
     assert!(!c.deny.contains(&"command(*)".to_owned()));
+    // A workflow step cannot hold the folder a tool runs in, so only a full shell runs there.
+    assert_eq!(
+        runnable(Client::Antigravity, &reader, &tools),
+        Err("permission_not_enforceable")
+    );
+    assert_eq!(runnable(Client::ClaudeCode, &reader, &tools), Ok(()));
+    let mut shell = reader.clone();
+    shell.permissions.shell_execute = true;
+    shell.permissions.guarded_shell = true;
+    assert_eq!(runnable(Client::Antigravity, &shell, &tools), Ok(()));
     reader.permissions.filesystem.write = true;
     assert_eq!(
         refused(Client::Antigravity, &reader, &tools),

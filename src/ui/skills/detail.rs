@@ -1,6 +1,7 @@
 //! The read-only skill detail.
 
 use super::*;
+use crate::theme::px;
 
 pub(super) fn render_detail(
     app: &mut SaioApp,
@@ -33,7 +34,6 @@ pub(super) fn render_detail(
     let target = budget.target_tokens_per_agent.max(1);
     let pct_budget = skills::percent_of(stats.total_tokens, target);
     let pct_ctx = skills::percent_of(stats.total_tokens, budget.reference_context_tokens);
-    let confirming_delete = app.skills_ui.confirm_delete.as_deref() == Some(skill.id.as_str());
 
     let sk_edit = skill.clone();
     let sk_dup = skill.clone();
@@ -41,7 +41,6 @@ pub(super) fn render_detail(
     let sk_export = skill.clone();
     let sk_toggle_id = skill.id.clone();
     let sk_del_id = skill.id.clone();
-    let sk_confirm_id = skill.id.clone();
     let enabled = skill.enabled;
 
     let actions = h_flex()
@@ -281,77 +280,20 @@ pub(super) fn render_detail(
         cx,
     );
 
-    let danger_row = if confirming_delete {
-        h_flex()
-            .w_full()
-            .p(px(12.0))
-            .rounded(px(theme::WIDGET_RADIUS))
-            .bg(theme::tone_colors(Tone::Danger, cx).bg)
-            .border_1()
-            .border_color(theme::tone_colors(Tone::Danger, cx).border)
-            .items_center()
-            .justify_between()
-            .gap(px(12.0))
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(theme::tone_colors(Tone::Danger, cx).fg)
-                    .child(locale.text("skills.delete_confirm").to_owned()),
-            )
-            .child(
-                h_flex()
-                    .gap(px(8.0))
-                    .child(
-                        Button::new("skill-delete-cancel")
-                            .secondary()
-                            .xsmall()
-                            .label(locale.text("common.cancel").to_owned())
-                            .on_click(cx.listener(|app, _, _, cx| {
-                                app.skills_ui.confirm_delete = None;
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Button::new("skill-delete-confirm")
-                            .debug_selector(|| "skill-delete-confirm".into())
-                            .danger()
-                            .xsmall()
-                            .label(locale.text("common.delete").to_owned())
-                            .on_click(cx.listener(move |app, _, _, cx| {
-                                let res = match &app.app_store {
-                                    Some(store) => store.delete_skill(&sk_confirm_id),
-                                    None => Err(Error::Validation("app_db_unavailable")),
-                                };
-                                match res {
-                                    Ok(()) => {
-                                        app.skills_ui.open_list();
-                                        app.toasts
-                                            .push(app.locale.text("skills.deleted"), Tone::Success);
-                                    }
-                                    Err(err) => {
-                                        app.toasts.push(error_text(app.locale, &err), Tone::Danger);
-                                    }
-                                }
-                                cx.notify();
-                            })),
-                    ),
-            )
-    } else {
-        h_flex().w_full().justify_end().child(
-            Button::new("skill-delete-ask")
-                .debug_selector(|| "skill-delete-ask".into())
-                .ghost()
-                .small()
-                .icon(theme::icon::TRASH)
-                .label(locale.text("common.delete").to_owned())
-                .on_click(cx.listener(move |app, _, _, cx| {
-                    app.skills_ui.confirm_delete = Some(sk_del_id.clone());
-                    cx.notify();
-                })),
-        )
-    };
+    let danger_row = h_flex().w_full().justify_end().child(
+        Button::new("skill-delete-ask")
+            .debug_selector(|| "skill-delete-ask".into())
+            .ghost()
+            .small()
+            .icon(theme::icon::TRASH)
+            .label(locale.text("common.delete").to_owned())
+            .on_click(cx.listener(move |app, _, _, cx| {
+                app.skills_ui.confirm_delete = Some(sk_del_id.clone());
+                cx.notify();
+            })),
+    );
 
-    let wide = f32::from(window.viewport_size().width) >= SPLIT_WIDTH;
+    let wide = theme::viewport_width(window, cx) >= SPLIT_WIDTH;
     let top_row = if wide {
         h_flex()
             .w_full()
@@ -428,4 +370,45 @@ pub(super) fn metric_pair(label: &str, value: &str, cx: &App) -> Div {
                 .text_color(s.text)
                 .child(value.to_owned()),
         )
+}
+
+/// Asks before deleting the skill on screen.
+pub(crate) fn render_confirm(app: &SaioApp, cx: &mut Context<SaioApp>) -> Option<AnyElement> {
+    let id = app.skills_ui.confirm_delete.clone()?;
+    if !matches!(&app.skills_ui.view, View::Detail(shown) if *shown == id) {
+        return None;
+    }
+    let name = app.skills().ok()?.into_iter().find(|s| s.id == id)?.name;
+    let locale = app.locale;
+    let ask = Confirm {
+        id: "skill-delete",
+        title: locale.text("skills.delete_title").to_owned(),
+        prompt: locale.text("skills.delete_confirm").to_owned(),
+        subject: Some(name),
+        extra: None,
+        back: locale.text("common.cancel").to_owned(),
+        accept: locale.text("common.delete").to_owned(),
+        blocked: false,
+    };
+    Some(confirm::dialog(
+        ask,
+        |app| app.skills_ui.dismiss_confirm(),
+        move |app, _| {
+            let res = match &app.app_store {
+                Some(store) => store.delete_skill(&id),
+                None => Err(Error::Validation("app_db_unavailable")),
+            };
+            match res {
+                Ok(()) => {
+                    app.skills_ui.open_list();
+                    app.toasts
+                        .push(app.locale.text("skills.deleted"), Tone::Success);
+                }
+                Err(err) => {
+                    app.toasts.push(error_text(app.locale, &err), Tone::Danger);
+                }
+            }
+        },
+        cx,
+    ))
 }

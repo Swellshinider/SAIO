@@ -89,6 +89,7 @@ impl SaioApp {
         };
         #[cfg(test)]
         let wake_task = Task::ready(());
+        theme::set_zoom(registry.zoom, cx);
         let sidebar_width = registry
             .sidebar_width
             .filter(|w| SIDEBAR_RANGE.contains(w))
@@ -121,6 +122,7 @@ impl SaioApp {
             sidebar_open: !registry.sidebar_collapsed,
             sidebar_width,
             sidebar_resize: None,
+            zoom_scroll: 0.0,
             recents_collapsed: registry.recents_collapsed,
             recents_expanded: false,
             sidebar_scope: SidebarScope::AllProjects,
@@ -143,6 +145,7 @@ impl SaioApp {
             app_store,
             providers_ui: ui::providers::State::default(),
             conversation_inputs: None,
+            app_settings_section: Default::default(),
             locale,
             registry,
             toasts,
@@ -150,6 +153,8 @@ impl SaioApp {
             quit: Quit::Idle,
             project_close: None,
             palette: command_palette::State::default(),
+            modal_focus: None,
+            focus_before_modal: None,
             updater,
             update_state: UpdateState::Idle,
             cached_release_notes,
@@ -158,6 +163,7 @@ impl SaioApp {
             update_popover_pinned: false,
             pending_update_apply: None,
             focus_handle: cx.focus_handle(),
+            focus_lost: None,
             wake,
             _wake_task: wake_task,
             poll_task: None,
@@ -230,8 +236,12 @@ impl SaioApp {
         self.quit != Quit::Idle || self.project_close.is_some()
     }
 
+    pub(super) fn modal_active(&self) -> bool {
+        self.close_guard_active() || self.modal_focus.is_some()
+    }
+
     pub(crate) fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.close_guard_active() {
+        if self.modal_active() {
             return;
         }
         self.ensure_recents_probe();

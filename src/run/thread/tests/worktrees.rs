@@ -502,8 +502,15 @@ fn deleting_keeps_the_branch_by_default_and_drops_it_when_asked() {
             thread_id: thread.id.clone(),
             delete_branch,
         });
-        wait("deleted", || ws.store.thread(&thread.id).is_err());
         let id = &thread.id;
+        // The notice comes after the records are gone, so it is what to wait for.
+        let mut seen = Vec::new();
+        wait("deleted notice", || {
+            seen.extend(sup.notices());
+            seen.iter()
+                .any(|n| matches!(n, ThreadNotice::Deleted(d) if d == id))
+        });
+        assert!(ws.store.thread(id).is_err());
         let calls = fake.git.calls();
         assert!(!tree.exists());
         assert_eq!(*fake.git.removed.lock().unwrap(), vec![id.clone()]);
@@ -516,11 +523,6 @@ fn deleting_keeps_the_branch_by_default_and_drops_it_when_asked() {
         assert_eq!(
             calls.contains(&format!("delete_branch:saio/{id}/{id}:force")),
             delete_branch
-        );
-        assert!(
-            sup.notices()
-                .into_iter()
-                .any(|n| matches!(n, ThreadNotice::Deleted(ref d) if d == id))
         );
     }
 }

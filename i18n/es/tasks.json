@@ -20,6 +20,7 @@
   "tasks.detail.start_thread": "Iniciar conversación",
   "tasks.detail.linked_threads": "Conversaciones vinculadas",
   "tasks.delete_confirm": "¿Eliminar \"{title}\"? Esto no se puede deshacer.",
+  "tasks.delete_title": "Eliminar tarea",
   "tasks.form.new_title": "Nueva tarea",
   "tasks.form.edit_title": "Editar tarea",
   "tasks.form.title": "Título (obligatorio)",

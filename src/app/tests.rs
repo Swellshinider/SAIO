@@ -109,3 +109,4 @@ mod render;
 mod runs;
 mod sidebar_updates;
 mod threads;
+mod zoom;

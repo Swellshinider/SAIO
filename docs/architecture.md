@@ -16,8 +16,9 @@ workflow runner is wired into the Runs screen and runs on the native clients.
   local server, and the app embeds no browsing.
 - **Design system.** `src/theme.rs` holds the palette and styles: a custom integrated
   `TitleBar`, Lucide SVG icons (`gpui_kit::assets`), and the SAIO Dark and SAIO Light themes
-  with one cobalt accent. The theme preference (`System`, `Light` or `Dark`) is stored per
-  user. Shared form widgets live in `src/ui/widgets.rs`.
+  with one cobalt accent. The theme preference (`System`, `Light` or `Dark`) and the zoom are
+  stored per user; lengths are rem-based, so the whole interface follows the zoom. Shared form
+  widgets live in `src/ui/widgets.rs`.
 - **Thin screens.** The domain, store, workflow validation and runner code (`src/model.rs`,
   `src/store.rs`, `src/flow.rs`, `src/run/`) does not depend on the UI toolkit. Screens stay
   thin over `Store` and `Runner`, so that seam holds.
@@ -75,7 +76,7 @@ Search, history and transcript export make no network call.
 ```text
 src/main.rs       arguments (--version/--help/path, and the hidden --memory-mcp <project>), startup errors, Windows GUI console attach, GPUI application and window setup
 src/app.rs        shell (children in src/app/): title bar (with VS Code-style Update pill & hover card), chat-first workspace sidebar, command palette, App Settings, Release Notes, project-owned screens/runners, the app-level store, close guards
-src/ui/           one module per screen, large screens with children in a folder of the same name (threads.rs, run_card.rs, changes.rs, inbox.rs, runs.rs, tasks.rs, settings.rs, app_settings.rs, release_notes.rs, plan_revision.rs, ...), markdown.rs (safe Markdown renderer for agent text and release notes), command palette, plus shared widgets
+src/ui/           one module per screen, large screens with children in a folder of the same name (threads.rs, run_card.rs, changes.rs, inbox.rs, runs.rs, tasks.rs, settings.rs, app_settings.rs, release_notes.rs, plan_revision.rs, ...), markdown.rs (safe Markdown renderer for agent text and release notes), command palette, the confirmation modal (confirm.rs), plus shared widgets
 src/update.rs     strictly allowlisted, SHA-256 verified GitHub Releases auto-update worker (`UpdateBackend` trait + fake for tests)
 src/error.rs      machine-readable error codes the UI translates as error.<code>
 src/model.rs      domain types, serialized as the stored JSON
@@ -174,7 +175,7 @@ Per-user state lives outside any project, in the platform config directory (or
 `SAIO_CONFIG_DIR`). Losing it never blocks the app. It holds:
 
 - the recent projects, which feed copy-from, and the window's open projects and selection;
-- the chosen language and theme preference (`system`, `light` or `dark`);
+- the chosen language, theme preference (`system`, `light` or `dark`) and zoom;
 - the update preferences (`check_updates_on_startup`, `show_release_notes_after_update`,
   `last_seen_version`), cached release notes (`release-notes.json`) and staged verified updates
   (`updates/`);

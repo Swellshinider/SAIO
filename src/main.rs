@@ -128,7 +128,7 @@ fn main() {
     let initial_theme = registry.theme;
 
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(theme::Assets)
         .run(move |cx: &mut App| {
             gpui_kit::init(cx);
             theme::install(initial_theme, cx);
@@ -219,6 +219,40 @@ mod tests {
         assert_eq!(parse_args(&args(&["a", "b"])), None);
         assert_eq!(parse_args(&args(&["--memory-mcp"])), None);
         assert_eq!(parse_args(&args(&["--memory-mcp", "a", "b"])), None);
+    }
+
+    /// A UI file that builds lengths with the pixels of `gpui_kit` would ignore the zoom.
+    #[test]
+    fn ui_files_use_the_zoomable_px() {
+        fn walk(dir: &std::path::Path, missing: &mut Vec<String>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    walk(&path, missing);
+                    continue;
+                }
+                let test_file = path.components().any(|c| c.as_os_str() == "tests")
+                    || path.file_stem().is_some_and(|name| {
+                        let name = name.to_string_lossy();
+                        name.ends_with("tests") || name == "testkit"
+                    });
+                if test_file || path.extension().is_none_or(|e| e != "rs") {
+                    continue;
+                }
+                let source = std::fs::read_to_string(&path).unwrap();
+                let bare_px = source.match_indices("px(").any(|(at, _)| {
+                    !source[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_' || c == ':')
+                });
+                if bare_px && !source.contains("use crate::theme::px;") {
+                    missing.push(path.display().to_string());
+                }
+            }
+        }
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut missing = Vec::new();
+        walk(&src.join("app"), &mut missing);
+        walk(&src.join("ui"), &mut missing);
+        assert!(missing.is_empty(), "import crate::theme::px: {missing:#?}");
     }
 
     /// Source files stay small enough to maintain; split a file into `foo/` children before it

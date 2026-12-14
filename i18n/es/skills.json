@@ -9,6 +9,7 @@
   "skills.saved": "Habilidad guardada.",
   "skills.deleted": "Habilidad eliminada.",
   "skills.delete_confirm": "¿Eliminar esta habilidad global de forma permanente? Los agentes que la referencian dejarán de recibirla en el siguiente turno o ejecución.",
+  "skills.delete_title": "Eliminar habilidad",
   "skills.empty_title": "Aún no hay habilidades globales",
   "skills.empty_hint": "Crea instrucciones reutilizables o parte de una plantilla para compartir estándares de código, listas de revisión y flujos en todos los proyectos.",
   "skills.browse_templates": "Explorar plantillas",

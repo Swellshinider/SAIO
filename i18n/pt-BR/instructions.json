@@ -28,6 +28,7 @@
   "instructions.duplicate": "Duplicar",
   "instructions.duplicate_name": "{name} (cópia)",
   "instructions.delete_confirm": "Excluir esta instrução da biblioteca? Execuções existentes mantêm sua cópia fixa.",
+  "instructions.delete_title": "Excluir instrução",
   "instructions.palette_group": "Instruções",
   "instructions.none_active": "Nenhuma instrução ativa.",
   "instructions.omitted": "{count} instrução(ões) omitida(s) pelos limites de contexto.",

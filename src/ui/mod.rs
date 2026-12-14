@@ -6,6 +6,7 @@ pub mod agents;
 pub mod app_settings;
 pub mod changes;
 pub mod command_palette;
+pub mod confirm;
 pub mod inbox;
 pub mod instructions;
 pub mod markdown;

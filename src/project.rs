@@ -319,6 +319,32 @@ impl ThemePreference {
     }
 }
 
+/// The interface scale steps, in percent.
+pub const ZOOM_LEVELS: [u32; 11] = [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200];
+
+/// The level nearest to `percent`, so a hand-edited file never yields an unreadable window.
+pub fn snap_zoom(percent: u32) -> u32 {
+    ZOOM_LEVELS
+        .into_iter()
+        .min_by_key(|level| level.abs_diff(percent))
+        .unwrap_or(100)
+}
+
+/// The next level up or down from `percent`, staying at the ends.
+pub fn step_zoom(percent: u32, up: bool) -> u32 {
+    let mut levels = ZOOM_LEVELS.into_iter();
+    let next = if up {
+        levels.find(|level| *level > percent)
+    } else {
+        levels.rev().find(|level| *level < percent)
+    };
+    next.unwrap_or_else(|| snap_zoom(percent))
+}
+
+fn default_zoom() -> u32 {
+    100
+}
+
 fn default_true() -> bool {
     true
 }
@@ -330,6 +356,9 @@ pub struct Registry {
     pub locale: Option<String>,
     #[serde(default)]
     pub theme: ThemePreference,
+    /// Interface scale in percent, one of `ZOOM_LEVELS`.
+    #[serde(default = "default_zoom")]
+    pub zoom: u32,
     pub projects: Vec<Recent>,
     #[serde(default)]
     pub open_projects: Vec<PathBuf>,
@@ -384,6 +413,7 @@ impl Default for Registry {
         Self {
             locale: None,
             theme: ThemePreference::default(),
+            zoom: default_zoom(),
             projects: Vec::new(),
             open_projects: Vec::new(),
             selected_project: None,
@@ -472,7 +502,11 @@ impl Registry {
     pub fn load_from(path: &Path) -> Self {
         fs::read_to_string(path)
             .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
+            .and_then(|text| serde_json::from_str::<Self>(&text).ok())
+            .map(|mut registry| {
+                registry.zoom = snap_zoom(registry.zoom);
+                registry
+            })
             .unwrap_or_default()
     }
 
@@ -1085,6 +1119,23 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(seen, (0, 0));
         assert_eq!(reader.agents().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn zoom_steps_through_the_levels_and_a_stored_value_snaps_to_one() {
+        assert_eq!(step_zoom(100, true), 110);
+        assert_eq!(step_zoom(100, false), 90);
+        assert_eq!(step_zoom(200, true), 200);
+        assert_eq!(step_zoom(50, false), 50);
+
+        let dir = Scratch::new("registry-zoom");
+        let file = dir.0.join("recent.json");
+        fs::write(&file, r#"{"projects":[],"locale":null}"#).unwrap();
+        assert_eq!(Registry::load_from(&file).zoom, 100);
+        fs::write(&file, r#"{"projects":[],"locale":null,"zoom":1}"#).unwrap();
+        assert_eq!(Registry::load_from(&file).zoom, 50);
+        fs::write(&file, r#"{"projects":[],"locale":null,"zoom":120}"#).unwrap();
+        assert_eq!(Registry::load_from(&file).zoom, 125);
     }
 
     #[test]

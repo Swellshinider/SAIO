@@ -1,5 +1,6 @@
 //! First run in a folder: name the project and optionally copy settings from another one.
 
+use crate::theme::px;
 use std::path::{Path, PathBuf};
 
 use gpui_kit::component::button::{Button, ButtonVariants};

@@ -3,6 +3,7 @@
 use super::actions::commit_queue_edit;
 use super::inputs::is_primary_enter;
 use super::*;
+use crate::theme::px;
 
 pub(super) fn queued_preview(text: &str) -> String {
     const MAX_PREVIEW_CHARS: usize = 200;

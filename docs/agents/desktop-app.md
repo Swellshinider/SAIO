@@ -56,16 +56,18 @@ Conversations, including guided conversations and run results in chat, are speci
     settings hold Agents, Workflows, Limits and tools and Memory.
   - Selecting a different project leaves its runs, threads and screen state in place. Closing a
     project removes it from the saved list and keeps it in the recent list for setup.
-- The sidebar folds to a narrow icon rail (`56` points) with a compact icon button above the
-  **Settings** footer divider, or with `Ctrl+B` / `Cmd+B` (labels become tooltips).
+- The sidebar folds to a narrow icon rail (`56` points) with the **Collapse sidebar** button above
+  the **Settings** footer divider, or with `Ctrl+B` / `Cmd+B` (labels become tooltips). The button
+  shows the shortcut, and so does the tooltip of the rail's expand button.
   - Drag its handle to resize it between 200 and 420 points.
   - Whether it is folded, how wide it is, and whether **Recents** is collapsed — along with the
     Runs right-hand inspector panel state (`Ctrl+\` / `Cmd+\`) — are kept per user, with the
     recent projects, theme and language.
-  - The rail has Inbox, Skills, Instructions, Search, a project switcher, **Add project**, the
-    open project's New conversation, Tasks and Runs, and a pinned **Settings** button that opens
-    App Settings. Its expand button sits above the **Settings** divider. The rail has no
-    project-settings button: use the `⋯` menu or the command palette.
+  - The rail mirrors the expanded sidebar in the same order: Search, New conversation, **Add
+    project**, Inbox, Skills and Instructions, then a project switcher and a pinned **Settings**
+    button that opens App Settings. The switcher menu lists the projects and, for the open one,
+    **Tasks**, **Runs** and **Project settings**. The expand button sits above the **Settings**
+    divider.
 - Screens share one visual language (`src/theme.rs`, built on GPUI + `gpui-component` and Lucide
   SVG icons): calm charcoal/alabaster neutral surfaces in custom SAIO Dark and SAIO Light themes,
   neutral pill selections, quiet hairline borders, one soft cobalt accent, centered reading
@@ -290,7 +292,9 @@ use.
   is found with an SQL filter on the status, so finding it does not depend on how many runs
   there are.
 - **A run.** Its header holds the status, the task, the workflow and the run branch, with the
-  cost, the finished steps, Cancel and Resume on the right.
+  cost, the finished steps, Cancel and Resume on the right. A run that waits only on a blocked
+  step reads **Blocked**, here and wherever the run is listed. A run that counted no cost and
+  uses a client that reports none reads "Cost unavailable".
   - A finished run also has a line at the bottom with the start and end, the run branch and the
     base commit.
   - The cause of a failure is a notice at the top of the stream, then one notice for each
@@ -410,19 +414,18 @@ for every failure code the run module can emit, so a new code cannot ship withou
 ## App Settings
 
 A global screen, opened from **Settings** in the sidebar footer and from the command palette. It
-does not depend on the selected project.
+does not depend on the selected project. Its section buttons (**Appearance**, **Conversations**,
+**Providers** and **Updates**) sit beside the settings on wide layouts and above them when
+space is limited. App Settings uses the icon rail when the expanded sidebar leaves too little
+room. Sidebar search expands the rail while the search field is open. The screen keeps the last
+section while the app runs. The command palette's **Settings** entry opens Appearance, and
+**Conversations**, **Providers** and **Updates** open their sections.
 
-- **Appearance.** The theme (`System` / `Light` / `Dark`) and the language (`English`,
-  `Português (Brasil)`, `Español`), both persisted per user.
-- **Updates.** Shows the current SAIO version and short commit SHA with a live status badge,
-  per-user checkboxes for **Check for updates on startup** (enabled by default) and **Show release
-  notes after an update** (enabled by default), manual **Check for updates**, **Release Notes**,
-  and download/restart actions ([auto-updates](../security.md#auto-updates-and-packaged-releases)).
-  Opening **Release Notes** (from App Settings, the Update hover card, the Command Palette, or
-  automatically once after an upgrade) renders the sanitized release body in SAIO's safe Markdown
-  renderer alongside the post-update display checkbox and update actions. Restarting to apply a
-  staged update runs through SAIO's close confirmation guard so active runs or turns finish or are
-  confirmed before `.saio/lock` is released.
+- **Appearance.** The theme (`System` / `Light` / `Dark`), the language (`English`,
+  `Português (Brasil)`, `Español`) and the zoom, all persisted per user. **Zoom** scales the
+  whole interface in steps: 50, 67, 75, 80, 90, 100, 110, 125, 150, 175 and 200%. `Ctrl+wheel`
+  (`Cmd+wheel` on macOS) steps through them from any screen without scrolling it; over the
+  workflow canvas the wheel zooms the canvas instead.
 - **Conversations.** Conversation preferences in every project, persisted per user and
   applied right away, to running conversations too: **Send message shortcut** (`Enter` sends
   and `Ctrl+Enter` / `Cmd+Enter` adds a line by default, with an option to invert them),
@@ -441,6 +444,15 @@ does not depend on the selected project.
   (per user, see [Recovery](runner.md#recovery)) are set up here too. A project that holds the
   recovery home, or sits inside it, is only detected when a run starts, and it then gets no
   recovery profile. SAIO never reads or stores provider credentials.
+- **Updates.** Shows the current SAIO version and short commit SHA with a live status badge,
+  per-user switches for **Check for updates on startup** (enabled by default) and **Show release
+  notes after an update** (enabled by default), manual **Check for updates**, **Release Notes**,
+  and download/restart actions ([auto-updates](../security.md#auto-updates-and-packaged-releases)).
+  Opening **Release Notes** (from App Settings, the Update hover card, the Command Palette, or
+  automatically once after an upgrade) renders the sanitized release body in SAIO's safe Markdown
+  renderer alongside the post-update display checkbox and update actions. Restarting to apply a
+  staged update runs through SAIO's close confirmation guard so active runs or turns finish or are
+  confirmed before `.saio/lock` is released.
 
 ## Acceptance criteria
 

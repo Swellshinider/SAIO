@@ -55,13 +55,13 @@ mod launcher;
 mod overview;
 mod queue;
 mod reply_controls;
+mod thread_menu;
 
 pub(crate) use actions::{
     launch_from_composer, launch_workflow_in_thread, queue_reply, send_new_thread,
 };
 #[cfg(test)]
 pub(crate) use conversation::matching_item_indices;
-pub(crate) use conversation::render_delete_dialog;
 use conversation::render_thread_view;
 pub(crate) use conversation::toggle_thread_search;
 pub(crate) use inputs::focus_active_composer;
@@ -70,6 +70,8 @@ use inputs::{
     ensure_title_input,
 };
 use launcher::render_new_thread_launcher;
+use thread_menu::render_header_menu;
+pub(crate) use thread_menu::{render_confirm, render_row_actions};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ComposerMode {
@@ -292,6 +294,11 @@ impl Default for State {
 }
 
 impl State {
+    /// Drops the inspector split so it takes its sizes again.
+    pub(crate) fn reset_split(&mut self) {
+        self.split = None;
+    }
+
     /// Skills or instructions may have changed: the next frame reloads them.
     pub fn context_changed(&mut self) {
         self.cached_skills = None;
@@ -663,9 +670,14 @@ impl State {
     }
 
     pub fn dismiss_overlay(&mut self) -> bool {
-        // The delete dialog is a modal over everything else, so it closes first.
+        // A confirmation is a modal over everything else, so it closes first.
         if self.confirm_delete.take().is_some() {
             self.delete_branch = false;
+            true
+        } else if std::mem::take(&mut self.confirm_archive)
+            || self.changes.dismiss_overlay()
+            || self.confirm_cancel_run.take().is_some()
+        {
             true
         } else if self.context_picker.start.is_some() {
             self.context_picker.dismiss();
@@ -673,8 +685,6 @@ impl State {
         } else if self.file_picker.open {
             let target = self.selected.clone();
             self.file_picker.close(target, true);
-            true
-        } else if self.changes.dismiss_overlay() || self.confirm_cancel_run.take().is_some() {
             true
         } else if self.editing_queue.is_some() {
             self.editing_queue = None;
@@ -691,9 +701,6 @@ impl State {
         } else if self.editing_title {
             self.editing_title = false;
             self.title_input = None;
-            true
-        } else if self.confirm_archive {
-            self.confirm_archive = false;
             true
         } else {
             false

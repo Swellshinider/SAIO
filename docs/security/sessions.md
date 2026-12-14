@@ -183,7 +183,8 @@ client's start-up controls before it accepts a turn.
   hook that denies the tools the profile and mode do not allow. Every other tool arrives as a
   `session/request_permission`, answered once. A read of an absolute path inside the workspace,
   whose name as given and resolved file both pass the gate's path check, is answered without
-  asking. A search of a folder goes to the gate as an opaque tool call, and the gate decides
+  asking, as is the project memory ([below](#project-memory)). A search of a folder goes to the
+  gate as an opaque tool call, and the gate decides
   everything else, denied paths and commands included. A command whose folder is outside the
   workspace is rejected. A write of
   [repository configuration](agent-processes.md#antigravity-repository-configuration) is
@@ -212,7 +213,9 @@ the same ([agent execution](../agents/agent-execution.md#agent-execution)).
   answers an approval request for a `saio_memory` tool call with yes, and every other MCP
   elicitation is still declined.
 - **Antigravity** gets the server in ACP `session/new`, with the allow rule
-  `mcp(saio_memory/*)`.
+  `mcp(saio_memory/*)`. The client still asks in a conversation, so SAIO answers yes to a
+  `call_mcp_tool` of `saio_memory` and to a read of a `.json` tool description in its own
+  `antigravity-cli/mcp/saio_memory/` folder, and to nothing else under `.saio/`.
 - The server is the SAIO executable started with the project folder as its only argument. It
   reads standard input only, with a line limit, and opens no socket.
 

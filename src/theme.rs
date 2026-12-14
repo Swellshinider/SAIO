@@ -23,7 +23,8 @@ pub mod icon {
     pub const ARROW_LEFT: IconName = IconName::ArrowLeft;
     pub const PLUS: IconName = IconName::Plus;
     pub const MINUS: IconName = IconName::Minus;
-    pub const TRASH: IconName = IconName::Delete;
+    pub const TRASH: gpui_kit::assets::IconName = gpui_kit::assets::IconName::Trash;
+    pub const ARCHIVE: gpui_kit::assets::IconName = gpui_kit::assets::IconName::Archive;
     pub const CLOSE: IconName = IconName::Close;
     pub const COPY: IconName = IconName::Copy;
     pub const CHECK: IconName = IconName::Check;
@@ -58,6 +59,57 @@ pub mod icon {
     pub const BELL: IconName = IconName::Bell;
     pub const MORE: IconName = IconName::Ellipsis;
     pub const SKILLS: IconName = IconName::File;
+}
+
+/// The icons the app embeds. The default bundle lacks the bin and archive ones, and a missing
+/// icon draws as blank space.
+pub use gpui_kit::assets::AllAssets as Assets;
+
+/// The font size at 100% zoom. The root sets the window rem to the theme font size.
+const BASE_FONT: f32 = 14.0;
+
+/// A logical length that follows the interface zoom. UI files import it over `gpui_kit::px`,
+/// which stays for device-independent values that must not scale.
+pub fn px(value: f32) -> Rems {
+    rems(value / BASE_FONT)
+}
+
+/// The zoom factor, for code that needs `Pixels`.
+pub fn scale(cx: &App) -> f32 {
+    f32::from(cx.theme().font_size) / BASE_FONT
+}
+
+/// A logical length in window pixels, where `Pixels` are required.
+pub fn pixels(value: f32, cx: &App) -> Pixels {
+    gpui_kit::px(value * scale(cx))
+}
+
+/// The window width in logical units, to compare with layout breakpoints.
+pub fn viewport_width(window: &Window, cx: &App) -> f32 {
+    f32::from(window.viewport_size().width) / scale(cx)
+}
+
+struct Zoom(u32);
+
+impl Global for Zoom {}
+
+/// Scales the whole interface to `percent`.
+pub fn set_zoom(percent: u32, cx: &mut App) {
+    cx.set_global(Zoom(percent));
+    apply_sizes(cx);
+    cx.refresh_windows();
+}
+
+/// Sizes of the active theme at the current zoom. A theme change resets them.
+fn apply_sizes(cx: &mut App) {
+    let zoom = cx.try_global::<Zoom>().map_or(100, |zoom| zoom.0) as f32 / 100.0;
+    Theme::update(cx, |theme| {
+        theme.font_size = gpui_kit::px(BASE_FONT * zoom);
+        theme.mono_font_size = gpui_kit::px(12.5 * zoom);
+        theme.radius = gpui_kit::px(WIDGET_RADIUS * zoom);
+        theme.radius_lg = gpui_kit::px(CARD_RADIUS * zoom);
+    });
+    Theme::sync_base(cx);
 }
 
 /// Corner radii and layout constants, in logical pixels (4px rhythm).
@@ -230,7 +282,7 @@ fn dark_theme_config() -> ThemeConfig {
     colors.background = c("#121315");
     colors.foreground = c("#ECEEEF");
     colors.border = c("#25272E");
-    colors.input = c("#1B1C20");
+    colors.input = c("#434753");
     colors.ring = c("#6D9BFF");
     colors.caret = c("#6D9BFF");
     colors.selection = c("#6D9BFF38");
@@ -346,7 +398,7 @@ fn light_theme_config() -> ThemeConfig {
     colors.background = c("#FFFFFF");
     colors.foreground = c("#16181D");
     colors.border = c("#E6E8EE");
-    colors.input = c("#FFFFFF");
+    colors.input = c("#C3C8D3");
     colors.ring = c("#2E5BE5");
     colors.caret = c("#2E5BE5");
     colors.selection = c("#2E5BE526");
@@ -475,13 +527,7 @@ pub fn apply(preference: ThemePreference, window: Option<&mut Window>, cx: &mut 
         ThemePreference::Light => Theme::change(ThemeMode::Light, window, cx),
         ThemePreference::Dark => Theme::change(ThemeMode::Dark, window, cx),
     }
-    Theme::update(cx, |theme| {
-        theme.font_size = px(14.0);
-        theme.mono_font_size = px(12.5);
-        theme.radius = px(WIDGET_RADIUS);
-        theme.radius_lg = px(CARD_RADIUS);
-    });
-    Theme::sync_base(cx);
+    apply_sizes(cx);
 }
 
 // ---- Shared Building Blocks ------------------------------------------------
@@ -855,6 +901,15 @@ pub fn mono_chip(text: impl Into<SharedString>, cx: &App) -> Div {
         .child(text.into())
 }
 
+/// Quiet monospace text for shortcuts and counts beside a label, with no box.
+pub fn mono_hint(text: impl Into<SharedString>, cx: &App) -> Div {
+    div()
+        .font_family(cx.theme().mono_font_family.clone())
+        .text_size(px(11.0))
+        .text_color(surfaces(cx).muted)
+        .child(text.into())
+}
+
 /// A compact semantic tag pill without a dot.
 pub fn tone_chip(tone: Tone, text: impl Into<SharedString>, cx: &App) -> Div {
     let colors = tone_colors(tone, cx);
@@ -915,6 +970,21 @@ pub fn grid_columns(width: f32, min_card: f32, gap: f32) -> usize {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+
+    #[test]
+    fn control_outlines_differ_from_the_card_under_them() {
+        for config in [dark_theme_config(), light_theme_config()] {
+            assert_ne!(config.colors.input, config.colors.group_box);
+            assert_ne!(config.colors.input, config.colors.popover);
+        }
+    }
+
+    #[test]
+    fn embedded_assets_serve_the_bin_and_archive_icons() {
+        for name in [icon::TRASH, icon::ARCHIVE] {
+            assert!(Assets.load(&name.path()).unwrap().is_some());
+        }
+    }
 
     #[test]
     fn grid_columns_fit_whole_cards_and_never_drop_below_one() {

@@ -149,6 +149,8 @@ pub struct State {
     pub pan: Pt,
     /// Current camera zoom factor within `ZOOM`.
     pub zoom: f32,
+    /// Interface zoom: window pixels per logical unit, set on each render.
+    pub ui: f32,
     /// When `true`, the next render fits the camera to all cards.
     pub fit_pending: bool,
     /// Selected dependency arrow `(from, to)`.
@@ -168,6 +170,7 @@ impl Default for State {
         Self {
             pan: Pt::ZERO,
             zoom: 1.0,
+            ui: 1.0,
             fit_pending: true,
             edge: None,
             connecting: None,
@@ -186,14 +189,19 @@ impl State {
         self.fit_pending = other.fit_pending;
     }
 
+    /// Window pixels per scene unit.
+    pub fn factor(&self) -> f32 {
+        self.zoom * self.ui
+    }
+
     pub fn screen_to_scene(&self, screen: Point<Pixels>) -> Pt {
         let ox: f32 = self.viewport_bounds.origin.x.into();
         let oy: f32 = self.viewport_bounds.origin.y.into();
         let sx: f32 = screen.x.into();
         let sy: f32 = screen.y.into();
         Pt::new(
-            self.pan.x + (sx - ox) / self.zoom,
-            self.pan.y + (sy - oy) / self.zoom,
+            self.pan.x + (sx - ox) / self.factor(),
+            self.pan.y + (sy - oy) / self.factor(),
         )
     }
 
@@ -204,14 +212,14 @@ impl State {
             return Pt::new(120.0, 120.0);
         }
         Pt::new(
-            self.pan.x + (w * 0.5) / self.zoom,
-            self.pan.y + (h * 0.5) / self.zoom,
+            self.pan.x + (w * 0.5) / self.factor(),
+            self.pan.y + (h * 0.5) / self.factor(),
         )
     }
 
     pub fn fit_to(&mut self, cards: &[(String, Rect2)]) {
-        let w: f32 = self.viewport_bounds.size.width.into();
-        let h: f32 = self.viewport_bounds.size.height.into();
+        let w = f32::from(self.viewport_bounds.size.width) / self.ui;
+        let h = f32::from(self.viewport_bounds.size.height) / self.ui;
         let vw = if w > 40.0 { w } else { 900.0 };
         let vh = if h > 40.0 { h } else { 560.0 };
         let target = bounds(cards);
@@ -225,8 +233,8 @@ impl State {
     }
 
     pub fn center_on(&mut self, scene_center: Pt) {
-        let w: f32 = self.viewport_bounds.size.width.into();
-        let h: f32 = self.viewport_bounds.size.height.into();
+        let w = f32::from(self.viewport_bounds.size.width) / self.ui;
+        let h = f32::from(self.viewport_bounds.size.height) / self.ui;
         let vw = if w > 40.0 { w } else { 900.0 };
         let vh = if h > 40.0 { h } else { 560.0 };
         self.pan = Pt::new(
@@ -243,6 +251,7 @@ impl State {
         let oy: f32 = self.viewport_bounds.origin.y.into();
         let sx: f32 = anchor_screen.x.into();
         let sy: f32 = anchor_screen.y.into();
-        self.pan = Pt::new(before.x - (sx - ox) / next, before.y - (sy - oy) / next);
+        let factor = self.factor();
+        self.pan = Pt::new(before.x - (sx - ox) / factor, before.y - (sy - oy) / factor);
     }
 }

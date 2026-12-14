@@ -2,6 +2,7 @@
 
 use super::guide_stage::default_extend_delta;
 use super::*;
+use crate::theme::px;
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_thread_overview(

@@ -27,7 +27,9 @@ mod prompt;
 pub use controls::Refusal;
 use controls::destructive_rules;
 pub(super) use controls::session_uuid;
-pub use controls::{Controls, controls, needs_review_report, runnable, safe_model, safe_session};
+pub use controls::{
+    Controls, controls, flow_controls, needs_review_report, runnable, safe_model, safe_session,
+};
 pub use output::Lines;
 #[cfg(test)]
 pub use plan::Plan;

@@ -12,6 +12,7 @@ use gpui_kit::component::{Disableable, Icon, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
+use super::confirm::{self, Confirm};
 use super::{error_text, markdown, widgets};
 use crate::app::{Mode, SaioApp};
 use crate::error::Error;
@@ -32,6 +33,7 @@ mod list;
 mod tests;
 
 use dashboard::{ensure_budget_inputs, render_token_dashboard};
+pub(crate) use detail::render_confirm;
 use detail::{metric_pair, render_detail};
 use form::render_form;
 use import::{render_import, render_templates};
@@ -269,6 +271,10 @@ pub struct State {
 }
 
 impl State {
+    pub fn dismiss_confirm(&mut self) {
+        self.confirm_delete = None;
+    }
+
     pub fn open_list(&mut self) {
         self.view = View::List;
         self.confirm_delete = None;

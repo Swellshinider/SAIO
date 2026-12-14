@@ -1,18 +1,27 @@
+use super::sidebar::project_menu_tabs;
 use super::*;
+use crate::theme::px;
 
 impl SaioApp {
-    pub(super) fn render_sidebar_rail(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_sidebar_rail(
+        &mut self,
+        allow_expanded: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let s = theme::surfaces(cx);
         let locale = self.locale;
         let in_inbox = self.global_view == GlobalView::Inbox;
         let in_instructions = self.global_view == GlobalView::Instructions;
         let in_skills = self.global_view == GlobalView::Skills;
-        let in_global = self.global_view != GlobalView::Project;
+        let (new_thread_root, new_thread_active) = self.new_thread_target();
         let (fleet_running, fleet_attention) = self.fleet_summary();
         let current = self.current();
         let current_name = current.map(ProjectEntry::name);
         let current_status = current.and_then(|e| e.status(locale)).map(str::to_owned);
-        let current_open = current.is_some_and(|e| matches!(e.mode, Mode::Project(_)));
+        let open_root = current
+            .filter(|e| matches!(e.mode, Mode::Project(_)))
+            .map(|e| e.root.clone());
+        let current_open = open_root.is_some();
         let initial = current_name
             .as_deref()
             .and_then(|name| name.trim().chars().next())
@@ -46,7 +55,7 @@ impl SaioApp {
                 .h(px(32.0))
                 .px_0()
                 .overflow_hidden()
-                .rounded(px(8.0))
+                .rounded(theme::pixels(8.0, cx))
                 .bg(if current_open {
                     s.active_row
                 } else {
@@ -94,6 +103,27 @@ impl SaioApp {
                 )
             });
 
+        let new_thread_btn = Button::new("rail-new-thread")
+            .ghost()
+            .icon(theme::icon::PLUS)
+            .tooltip(locale.text("nav.new_thread").to_owned())
+            .disabled(new_thread_root.is_none())
+            .selected(new_thread_active)
+            .when(new_thread_active, |b| b.bg(s.active_row).text_color(s.text))
+            .on_click(cx.listener(move |app, _, _, cx| {
+                if let Some(root) = new_thread_root.clone() {
+                    app.open_new_thread(root, cx);
+                }
+            }));
+        let add_project_btn = Button::new("rail-add-project")
+            .ghost()
+            .icon(theme::icon::FOLDER_OPEN)
+            .tooltip(locale.text("nav.add_project").to_owned())
+            .on_click(cx.listener(|app, _, window, cx| {
+                app.prompt_add_project(window, cx);
+            }));
+
+        // Same items and order as the expanded sidebar.
         let mut rail = v_flex()
             .w(px(RAIL_WIDTH))
             .h_full()
@@ -104,6 +134,17 @@ impl SaioApp {
             .py(px(10.0))
             .items_center()
             .gap(px(4.0))
+            .child(
+                Button::new("rail-search")
+                    .ghost()
+                    .icon(theme::icon::SEARCH)
+                    .tooltip(locale.text("nav.sidebar.search").to_owned())
+                    .on_click(cx.listener(|app, _, window, cx| {
+                        app.open_sidebar_search(window, cx);
+                    })),
+            )
+            .child(new_thread_btn)
+            .child(add_project_btn)
             .child(inbox_btn)
             .child(
                 Button::new("rail-skills")
@@ -125,15 +166,6 @@ impl SaioApp {
                     .when(in_instructions, |b| b.bg(s.active_row).text_color(s.text))
                     .on_click(cx.listener(|app, _, _, cx| {
                         app.open_instructions(cx);
-                    })),
-            )
-            .child(
-                Button::new("rail-search")
-                    .ghost()
-                    .icon(theme::icon::SEARCH)
-                    .tooltip(locale.text("nav.sidebar.search").to_owned())
-                    .on_click(cx.listener(|app, _, window, cx| {
-                        app.open_sidebar_search(window, cx);
                     })),
             )
             .child(divider())
@@ -163,97 +195,46 @@ impl SaioApp {
                             }),
                     );
                 }
-                menu
-            }))
-            .child(
-                Button::new("rail-add-project")
-                    .ghost()
-                    .icon(theme::icon::PLUS)
-                    .tooltip(locale.text("nav.add_project").to_owned())
-                    .on_click(cx.listener(|app, _, window, cx| {
-                        app.prompt_add_project(window, cx);
-                    })),
-            );
-
-        if let Some(entry) = self
-            .current()
-            .filter(|e| matches!(e.mode, Mode::Project(_)))
-        {
-            let root = entry.root.clone();
-            let tab = entry.tab;
-            let run_live = entry.run_live;
-            let run_attention = entry.run_attention;
-            let thread_live = entry.thread_live;
-            let thread_attention = entry.thread_attention;
-
-            rail = rail.child(divider());
-            for (item_tab, icon, key, item_live, item_attention) in [
-                (
-                    Tab::Threads,
-                    theme::icon::PLUS,
-                    "nav.new_thread",
-                    thread_live,
-                    thread_attention,
-                ),
-                (Tab::Tasks, theme::icon::CHECK_CIRCLE, "nav.tasks", false, 0),
-                (
-                    Tab::Runs,
-                    theme::icon::PLAY,
-                    "runs.title",
-                    run_live,
-                    run_attention,
-                ),
-            ] {
-                let selected = !in_global && tab == item_tab;
-                let mut tip = locale.text(key).to_owned();
-                if item_attention > 0 {
-                    tip = format!("{tip}: {}", locale.text("runs.status.awaiting_approval"));
-                } else if item_live {
-                    tip = format!("{tip}: {}", locale.text("runs.status.running"));
+                if let Some(root) = &open_root {
+                    menu = menu.separator();
+                    for (tab, icon, label) in project_menu_tabs(locale) {
+                        let handle = app_handle.clone();
+                        let root = root.clone();
+                        menu = menu.item(PopupMenuItem::new(label).icon(icon).on_click(
+                            move |_, window, cx| {
+                                handle.update(cx, |app, cx| {
+                                    app.open_project_tab(root.clone(), tab, cx);
+                                    let focus = app.focus_handle();
+                                    window.focus(&focus, cx);
+                                });
+                            },
+                        ));
+                    }
                 }
-                let root = root.clone();
-                let id = SharedString::from(format!("rail-{item_tab:?}"));
-                let btn = Button::new(id)
-                    .ghost()
-                    .icon(icon)
-                    .tooltip(tip)
-                    .selected(selected)
-                    .when(selected, |b| b.bg(s.active_row).text_color(s.text))
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        app.global_view = GlobalView::Project;
-                        if let Some(i) = app.entry_index(&root) {
-                            app.projects[i].tab = item_tab;
-                            if item_tab == Tab::Threads {
-                                app.projects[i].screens.threads.open_new();
-                            }
-                            cx.notify();
-                        }
-                    }));
-
-                rail = rail.child(div().relative().child(btn).when(
-                    item_attention > 0 || item_live,
-                    |wrap| {
-                        let tone = if item_attention > 0 {
-                            Tone::Warning
-                        } else {
-                            Tone::Success
-                        };
-                        wrap.child(
-                            div()
-                                .absolute()
-                                .top(px(4.0))
-                                .right(px(4.0))
-                                .child(theme::status_dot(tone, cx)),
-                        )
-                    },
-                ));
-            }
-        }
+                menu
+            }));
 
         let settings_selected = self.global_view == GlobalView::Settings;
         rail = rail
             .child(div().flex_1())
-            .child(self.sidebar_toggle_button(cx))
+            .when(allow_expanded, |rail| {
+                rail.child(
+                    Button::new("sidebar-toggle")
+                        .debug_selector(|| "sidebar-toggle".into())
+                        .ghost()
+                        .xsmall()
+                        .text_color(s.muted)
+                        .icon(theme::icon::SIDEBAR_OPEN)
+                        .tooltip(format!(
+                            "{} ({SIDEBAR_SHORTCUT})",
+                            locale.text("nav.expand")
+                        ))
+                        .on_click(cx.listener(|app, _, _, cx| {
+                            app.set_sidebar_open(true);
+                            cx.notify();
+                        })),
+                )
+            })
             .child(divider())
             .child(
                 Button::new("rail-settings")

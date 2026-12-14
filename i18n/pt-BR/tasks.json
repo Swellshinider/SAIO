@@ -20,6 +20,7 @@
   "tasks.detail.start_thread": "Iniciar conversa",
   "tasks.detail.linked_threads": "Conversas vinculadas",
   "tasks.delete_confirm": "Excluir \"{title}\"? Isso não pode ser desfeito.",
+  "tasks.delete_title": "Excluir tarefa",
   "tasks.form.new_title": "Nova tarefa",
   "tasks.form.edit_title": "Editar tarefa",
   "tasks.form.title": "Título (obrigatório)",

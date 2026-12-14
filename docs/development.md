@@ -40,7 +40,7 @@ just that folder. Open more folders with **Add project** in the sidebar. A folde
 Set `SAIO_LOCALE` (`en`, `pt-BR` or `es`) to choose the starting language. The language
 setting in App Settings overrides it. `SAIO_CONFIG_DIR` moves the per-user state, which is the
 recent projects, the open project list and selection, the language, the theme preference, the
-sidebar layout and the app database `saio.db` (the enabled providers and their client check),
+zoom, the sidebar layout and the app database `saio.db` (the enabled providers and their client check),
 away from the platform config directory. Use it to try SAIO without touching your own list or
 your own provider settings.
 
@@ -130,6 +130,17 @@ Product text goes in `i18n/<language>/<area>.json`, one file per area, under the
 [translation rules](../CONTRIBUTING.md#translations). Errors are machine-readable codes
 translated as `error.<code>`. Use `theme::` helpers and its palette for styling, and
 `ui::widgets` for form fields.
+
+Lengths follow the interface zoom. UI files import `theme::px`, a rem-based length, in place
+of the `gpui_kit` pixel one, and a test in `src/main.rs` checks it. Where window pixels are
+required (resizable panels, painting, hit testing) use `theme::pixels`, and compare window
+widths with layout breakpoints through `theme::viewport_width`.
+
+Confirming the operator's own action is always a modal. A screen keeps the pending question in
+its `State` and returns the `confirm::dialog` for it from its `render_confirm`. The shell draws
+the dialog over the window, confines keyboard focus to it and suspends navigation shortcuts.
+Escape, a click outside and the back button dismiss the question without taking the action.
+Approvals and questions from agents stay in the conversation and run streams.
 
 ### Source files
 

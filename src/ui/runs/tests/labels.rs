@@ -52,6 +52,8 @@ fn every_failure_code_in_the_run_module_is_in_the_list() {
         "=> Err(\"",
     ];
     let not_codes = [
+        // Why `flow_controls` refuses a profile, shown as `permission_not_enforceable`.
+        "agy_tool_folder",
         "after_stop",
         "integration",
         "push",
@@ -302,9 +304,9 @@ fn the_cost_limit_is_the_lower_of_the_project_and_the_flow() {
     assert_eq!(cost_limit(&run), 10.0);
     run.flow.settings.budget_usd = 4.0;
     assert_eq!(cost_limit(&run), 4.0);
-    assert!(!cost_unreported(&run));
+    assert!(!run.cost_unreported());
     run.profiles[0].model_policy.provider = "codex".into();
-    assert!(cost_unreported(&run));
+    assert!(run.cost_unreported());
 }
 
 #[test]

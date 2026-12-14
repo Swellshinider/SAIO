@@ -1,6 +1,7 @@
 //! Global Command Palette (`Ctrl+K` / `Cmd+K`) for rapid keyboard-first navigation,
 //! project switching, live attention jumps, and workspace actions.
 
+use crate::theme::px;
 use std::path::PathBuf;
 
 use gpui_kit::component::input::{Input, InputEvent, InputState, MoveDown, MoveUp};
@@ -16,6 +17,7 @@ use crate::i18n::Locale;
 use crate::project::ThemePreference;
 use crate::store::{SearchOptions, ThreadSearchFilter};
 use crate::theme::{self, Tone};
+use crate::ui::app_settings::Section;
 use crate::ui::threads;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -29,7 +31,7 @@ pub enum PaletteAction {
     NewSkill,
     ImportSkill,
     OpenSkill(String),
-    OpenAppSettings,
+    OpenAppSettings(Section),
     GoTab(Tab, SettingsTab),
     OpenThread(PathBuf, String),
     OpenTask(PathBuf, String),
@@ -298,27 +300,44 @@ pub fn build_items(app: &SaioApp) -> Vec<PaletteItem> {
         ),
         icon: theme::icon::SETTINGS,
         shortcut: None,
-        active: app.global_view == GlobalView::Settings,
+        active: app.global_view == GlobalView::Settings
+            && app.app_settings_section == Section::Appearance,
         attention: false,
         pre_matched: false,
-        action: PaletteAction::OpenAppSettings,
+        action: PaletteAction::OpenAppSettings(Section::Appearance),
     });
-    items.push(PaletteItem {
-        group: "nav.palette.group.navigation",
-        label: t("settings.providers"),
-        detail: Some(t("nav.settings")),
-        keywords: format!(
-            "{} {} providers claude codex antigravity agy anthropic openai",
-            t("settings.providers"),
-            t("nav.settings"),
+    for (section, icon, keywords) in [
+        (
+            Section::Conversations,
+            theme::icon::ROBOT,
+            "chat message limits",
         ),
-        icon: theme::icon::PROVIDER,
-        shortcut: None,
-        active: app.global_view == GlobalView::Settings,
-        attention: false,
-        pre_matched: false,
-        action: PaletteAction::OpenAppSettings,
-    });
+        (
+            Section::Providers,
+            theme::icon::PROVIDER,
+            "providers claude codex antigravity agy anthropic openai",
+        ),
+        (
+            Section::Updates,
+            theme::icon::REFRESH,
+            "updates auto update",
+        ),
+    ] {
+        let label = t(section.title_key());
+        let settings = t("nav.settings");
+        items.push(PaletteItem {
+            group: "nav.palette.group.navigation",
+            keywords: format!("{label} {settings} {keywords}"),
+            label,
+            detail: Some(settings),
+            icon,
+            shortcut: None,
+            active: app.global_view == GlobalView::Settings && app.app_settings_section == section,
+            attention: false,
+            pre_matched: false,
+            action: PaletteAction::OpenAppSettings(section),
+        });
+    }
     items.push(PaletteItem {
         group: "nav.palette.group.navigation",
         label: t("update.check_now"),
@@ -487,11 +506,7 @@ pub fn build_items(app: &SaioApp) -> Vec<PaletteItem> {
         detail: None,
         keywords: "sidebar rail collapse expand".into(),
         icon: theme::icon::SIDEBAR_CLOSE,
-        shortcut: Some(if cfg!(target_os = "macos") {
-            "⌘B"
-        } else {
-            "Ctrl+B"
-        }),
+        shortcut: Some(crate::app::SIDEBAR_SHORTCUT),
         active: false,
         attention: false,
         pre_matched: false,
@@ -733,7 +748,7 @@ pub fn resolve_items(app: &mut SaioApp) -> Vec<PaletteItem> {
                 ));
             }
             for run in res.runs {
-                let status = crate::ui::runs::status_label(locale, run.status);
+                let (_, status) = crate::ui::runs::run_badge(locale, run.status, run.blocked);
                 run_hits.push((
                     run.created_at,
                     PaletteItem {
@@ -1119,7 +1134,7 @@ mod tests {
                 active: false,
                 attention: false,
                 pre_matched: false,
-                action: PaletteAction::OpenAppSettings,
+                action: PaletteAction::OpenAppSettings(Section::Appearance),
             },
             PaletteItem {
                 group: "nav.palette.group.navigation",
@@ -1131,7 +1146,7 @@ mod tests {
                 active: false,
                 attention: false,
                 pre_matched: false,
-                action: PaletteAction::OpenAppSettings,
+                action: PaletteAction::OpenAppSettings(Section::Appearance),
             },
         ];
         assert_eq!(filter_items(pt_items.clone(), "provedores").len(), 2);

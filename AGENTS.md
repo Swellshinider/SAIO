@@ -46,6 +46,10 @@ Dynamic nodes (fan-out, decision, spawn policies) run in `src/run/dynamic.rs`, a
   `Runner` commands. `Runner::start` is the one worker that opens its own connection,
   because `prepare` waits on Git and must never run on the UI thread.
 - Style with `src/theme.rs` and the shared form helpers in `src/ui/widgets.rs`.
+- Confirming the operator's own action (delete, archive, discard, cancel, leaving unsaved
+  changes) is a modal over the window, never inline in a header, drawer, card or page. A yes/no
+  question uses `confirm::dialog` (`src/ui/confirm.rs`), returned by the screen's
+  `render_confirm`. Approvals and questions from agents stay in the conversation and run streams.
 - Put user-facing text in `i18n/<language>/<area>.json` for `en`, `pt-BR` and `es`.
   Errors are machine-readable codes translated as `error.<code>`. `cargo test`
   checks that the catalogs match.

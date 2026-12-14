@@ -77,12 +77,16 @@ pub(super) fn open(
     )?;
 
     let (wire, output) = session_wire::spawn(&launch.program, &args, &config.workdir, &launch.env)?;
-    let state = Arc::new(Mutex::new(State::new(
+    let mut state = State::new(
         &config.workdir,
         config.policy.clone(),
         config.profile.permissions.filesystem.allowed_paths.clone(),
         controls.read,
-    )));
+    );
+    if launch.memory.is_some() {
+        state.memory_schemas = Some(memory_schemas(&launch.files)?);
+    }
+    let state = Arc::new(Mutex::new(state));
     let (responses, replies) = mpsc::channel();
     let (line_state, line_wire, line_events) = (state.clone(), wire.clone(), events.clone());
     let (end_state, end_events) = (state.clone(), events.clone());
@@ -179,6 +183,15 @@ fn prepare(
         return Err("client_unsafe");
     }
     Ok(vec!["acp".into(), arg])
+}
+
+/// Where the client writes the memory tool's descriptions, which it reads before a call.
+fn memory_schemas(files: &Path) -> Result<PathBuf, Failure> {
+    let home = std::path::absolute(files.join("agy")).map_err(|_| "storage")?;
+    Ok(home
+        .join("antigravity-cli")
+        .join("mcp")
+        .join(crate::memory::SERVER))
 }
 
 /// `initialize`, `session/new`, then the model: the new session's id. `call` sends one request
@@ -335,6 +348,8 @@ struct State {
     allowed_paths: Vec<String>,
     /// The profile may read.
     read: bool,
+    /// With project memory on, the folder of its tool descriptions.
+    memory_schemas: Option<PathBuf>,
     session_id: String,
     next_id: u64,
     approvals: u64,
@@ -350,6 +365,7 @@ impl State {
             policy,
             allowed_paths,
             read,
+            memory_schemas: None,
             session_id: String::new(),
             next_id: 1,
             approvals: 0,
@@ -712,6 +728,19 @@ impl State {
             outs.extend(reject(&pending));
             return outs;
         }
+        // The project memory runs without asking, as on the other clients: the client reads a
+        // tool's description in its own folder, then calls the tool.
+        let memory = self.memory_schemas.as_deref().is_some_and(|schemas| {
+            (name == "call_mcp_tool" && args["ServerName"] == crate::memory::SERVER)
+                || (antigravity::READ.contains(&name)
+                    && !paths.is_empty()
+                    && paths.iter().all(|p| describes_a_tool(p, schemas)))
+        });
+        if memory {
+            let allow = pending.allow.as_deref().or(pending.reject.as_deref());
+            outs.push(Out::Send(outcome(&pending.id, allow)));
+            return outs;
+        }
         let action = if tool["kind"] == "delete" {
             one_file(|path| ThreadApprovalAction::DeleteFile { path })
         } else if antigravity::WRITE.contains(&name) {
@@ -843,6 +872,14 @@ fn input(tool: &Value) -> &Value {
     } else {
         &tool["rawInput"]
     }
+}
+
+/// Whether `path` is one of the `.json` descriptions in `schemas`, links resolved.
+fn describes_a_tool(path: &str, schemas: &Path) -> bool {
+    let path = Path::new(path);
+    path.is_absolute()
+        && path.extension().is_some_and(|e| e == "json")
+        && normal(path).parent() == Some(normal(schemas).as_path())
 }
 
 /// The client writes some paths as `/C:/...`.

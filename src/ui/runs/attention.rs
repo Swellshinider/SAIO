@@ -1,6 +1,7 @@
 //! What a run waits for: approvals, questions and interrupted agents.
 
 use super::*;
+use crate::theme::px;
 
 pub(super) fn render_approvals(
     app: &SaioApp,

@@ -1,6 +1,7 @@
 //! Settings → Memory: the notes agents saved in the project's `.saio/memory/` folder, each with
 //! a Remove button. Entries are untrusted agent text, so they render as plain text.
 
+use crate::theme::px;
 use std::path::Path;
 use std::time::{Duration, Instant};
 

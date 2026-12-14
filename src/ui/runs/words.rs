@@ -127,6 +127,24 @@ pub(crate) fn status_label(locale: Locale, status: RunStatus) -> String {
     lookup(locale, "runs.status", status_key(status))
 }
 
+/// The status badge of a run, where a blocked one says so.
+pub(crate) fn run_badge(locale: Locale, status: RunStatus, blocked: bool) -> (Tone, String) {
+    if blocked {
+        let label = lookup(locale, "runs.status", "blocked");
+        return (Tone::Danger, label);
+    }
+    (run_tone(status), status_label(locale, status))
+}
+
+/// What a run spent. Zero from a client that reports no cost is not a price, so it says so.
+pub(crate) fn run_cost(locale: Locale, usd: f64, unreported: bool) -> String {
+    if unreported && usd == 0.0 {
+        locale.text("threads.usage.cost_unavailable").to_owned()
+    } else {
+        money(usd)
+    }
+}
+
 pub(crate) fn format_money(usd: f64) -> String {
     money(usd)
 }
@@ -174,24 +192,6 @@ pub(super) fn cost_limit(run: &Run) -> f64 {
     run.budget
         .max_cost_per_task
         .min(run.flow.settings.budget_usd)
-}
-
-/// A client other than Claude Code does not report its cost.
-fn reports_cost(provider: &str) -> bool {
-    provider == "claude-code"
-}
-
-pub(super) fn cost_unreported(run: &Run) -> bool {
-    run.flow
-        .nodes
-        .iter()
-        .filter(|n| n.kind == NodeKind::Agent)
-        .filter_map(|n| {
-            run.profiles
-                .iter()
-                .find(|p| Some(&p.id) == n.profile_id.as_ref())
-        })
-        .any(|p| !reports_cost(&p.model_policy.provider))
 }
 
 /// The step to show a log for when the operator has not picked one: the one that is

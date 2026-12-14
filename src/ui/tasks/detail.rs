@@ -1,6 +1,7 @@
 //! The slide-in task detail drawer.
 
 use super::*;
+use crate::theme::px;
 
 pub(super) fn render_detail_drawer(
     app: &mut SaioApp,
@@ -13,7 +14,6 @@ pub(super) fn render_detail_drawer(
     let s = theme::surfaces(cx);
     let overlay_bg = cx.theme().overlay;
 
-    let confirm_delete = app.projects[index].screens.tasks.confirm_delete;
     let (blocked_reason, flows, picked_index, linked_threads) = {
         let ProjectEntry {
             root: entry_root,
@@ -69,69 +69,7 @@ pub(super) fn render_detail_drawer(
     let r_close_bg = root.to_path_buf();
     let r_close_btn = root.to_path_buf();
 
-    let footer: AnyElement = if confirm_delete {
-        let r_del = root.to_path_buf();
-        let r_cancel_del = root.to_path_buf();
-        let tid_del = task.id.clone();
-        let message = locale.format("tasks.delete_confirm", &[("title", &task.title)]);
-        v_flex()
-            .w_full()
-            .gap(px(10.0))
-            .child(theme::notice(Tone::Danger, message, cx))
-            .child(
-                h_flex()
-                    .w_full()
-                    .justify_end()
-                    .gap(px(8.0))
-                    .child(
-                        Button::new("task-delete-cancel")
-                            .secondary()
-                            .small()
-                            .label(locale.text("common.cancel").to_owned())
-                            .on_click(cx.listener(move |app, _, _, cx| {
-                                if let Some(i) = app.entry_index(&r_cancel_del) {
-                                    app.projects[i].screens.tasks.confirm_delete = false;
-                                    cx.notify();
-                                }
-                            })),
-                    )
-                    .child(
-                        Button::new("task-delete-confirm")
-                            .danger()
-                            .small()
-                            .label(locale.text("common.delete").to_owned())
-                            .on_click(cx.listener(move |app, _, _, cx| {
-                                let Some(i) = app.entry_index(&r_del) else {
-                                    return;
-                                };
-                                let ProjectEntry {
-                                    mode: Mode::Project(ws),
-                                    screens,
-                                    ..
-                                } = &mut app.projects[i]
-                                else {
-                                    return;
-                                };
-                                match ws.store.delete_task(&tid_del) {
-                                    Ok(()) => {
-                                        app.toasts
-                                            .push(app.locale.text("common.deleted"), Tone::Success);
-                                        screens.tasks.selected = None;
-                                        screens.tasks.confirm_delete = false;
-                                        screens.tasks.tasks = None;
-                                        screens.threads.refresh();
-                                        app.refresh_project_summary(&r_del);
-                                    }
-                                    Err(err) => {
-                                        app.toasts.push(error_text(app.locale, &err), Tone::Danger)
-                                    }
-                                }
-                                cx.notify();
-                            })),
-                    ),
-            )
-            .into_any_element()
-    } else {
+    let footer: AnyElement = {
         let r_ask_del = root.to_path_buf();
         let r_edit = root.to_path_buf();
         let r_thread = root.to_path_buf();
@@ -316,11 +254,7 @@ pub(super) fn render_detail_drawer(
             MouseButton::Left,
             cx.listener(move |app, _, _, cx| {
                 if let Some(i) = app.entry_index(&r_close_bg) {
-                    if app.projects[i].screens.tasks.confirm_delete {
-                        app.projects[i].screens.tasks.confirm_delete = false;
-                    } else {
-                        app.projects[i].screens.tasks.selected = None;
-                    }
+                    app.projects[i].screens.tasks.selected = None;
                     cx.notify();
                 }
             }),
@@ -522,4 +456,64 @@ pub(super) fn render_detail_drawer(
                 ),
         )
         .into_any_element()
+}
+
+/// Asks before deleting the open task.
+pub(crate) fn render_confirm(
+    app: &SaioApp,
+    index: usize,
+    cx: &mut Context<SaioApp>,
+) -> Option<AnyElement> {
+    let state = &app.projects[index].screens.tasks;
+    if !state.confirm_delete || state.form.is_some() {
+        return None;
+    }
+    let id = state.selected.clone()?;
+    let task = state.tasks.as_ref()?.iter().find(|t| t.id == id)?;
+    let locale = app.locale;
+    let root = app.projects[index].root.clone();
+    let ask = Confirm {
+        id: "task-delete",
+        title: locale.text("tasks.delete_title").to_owned(),
+        prompt: locale.format("tasks.delete_confirm", &[("title", &task.title)]),
+        subject: None,
+        extra: None,
+        back: locale.text("common.cancel").to_owned(),
+        accept: locale.text("common.delete").to_owned(),
+        blocked: false,
+    };
+    let r_close = root.clone();
+    Some(confirm::dialog(
+        ask,
+        move |app| {
+            if let Some(i) = app.entry_index(&r_close) {
+                app.projects[i].screens.tasks.confirm_delete = false;
+            }
+        },
+        move |app, _| {
+            let Some(i) = app.entry_index(&root) else {
+                return;
+            };
+            let ProjectEntry {
+                mode: Mode::Project(ws),
+                screens,
+                ..
+            } = &mut app.projects[i]
+            else {
+                return;
+            };
+            match ws.store.delete_task(&id) {
+                Ok(()) => {
+                    app.toasts
+                        .push(app.locale.text("common.deleted"), Tone::Success);
+                    screens.tasks.selected = None;
+                    screens.tasks.tasks = None;
+                    screens.threads.refresh();
+                    app.refresh_project_summary(&root);
+                }
+                Err(err) => app.toasts.push(error_text(app.locale, &err), Tone::Danger),
+            }
+        },
+        cx,
+    ))
 }

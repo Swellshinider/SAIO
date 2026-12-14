@@ -82,6 +82,13 @@ actions!(
     ]
 );
 
+/// The sidebar shortcut as shown to the user. `bind_keys` binds it.
+pub(crate) const SIDEBAR_SHORTCUT: &str = if cfg!(target_os = "macos") {
+    "⌘B"
+} else {
+    "Ctrl+B"
+};
+
 pub fn bind_keys(cx: &mut App) {
     #[cfg(target_os = "macos")]
     let (palette_key, sidebar_key, inspector_key, find_key, sidebar_search_key, submit_key) = (
@@ -134,6 +141,9 @@ pub(crate) const INSPECTOR_RANGE: std::ops::RangeInclusive<f32> = 280.0..=520.0;
 /// How many recent runs each workspace shows inline before "See all", and page size when loading older.
 const SIDEBAR_RUNS_PREVIEW: usize = 5;
 const SIDEBAR_RUNS_PAGE: usize = 20;
+
+/// Touchpad pixels that count as one wheel notch of zoom.
+const TOUCHPAD_STEP: f32 = 50.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum GlobalView {
@@ -243,8 +253,12 @@ pub(crate) struct SidebarRun {
     pub task_title: String,
     pub workflow_name: String,
     pub status: RunStatus,
+    /// See `Run::is_blocked`.
+    pub blocked: bool,
     pub created_at: String,
     pub cost_usd: f64,
+    /// A client of the run reports no cost, so zero is not a price.
+    pub cost_unreported: bool,
     pub attention_count: usize,
 }
 
@@ -477,6 +491,8 @@ pub struct SaioApp {
     pub(crate) providers_ui: ui::providers::State,
     /// The App Settings conversation limit fields, made on first render.
     pub(crate) conversation_inputs: Option<ui::app_settings::ConversationInputs>,
+    /// The section App Settings shows.
+    pub(crate) app_settings_section: ui::app_settings::Section,
     pub(crate) locale: Locale,
     pub(crate) registry: Registry,
     pub(crate) toasts: Toasts,
@@ -486,6 +502,8 @@ pub struct SaioApp {
     pub(crate) sidebar_open: bool,
     sidebar_width: f32,
     sidebar_resize: Option<Entity<ResizableState>>,
+    /// Ctrl+wheel distance not yet worth a zoom step.
+    zoom_scroll: f32,
     pub(crate) recents_collapsed: bool,
     pub(crate) recents_expanded: bool,
     pub(crate) sidebar_scope: SidebarScope,
@@ -498,6 +516,8 @@ pub struct SaioApp {
     pub(crate) inspector_open: bool,
     pub(crate) inspector_width: f32,
     pub(crate) palette: command_palette::State,
+    modal_focus: Option<FocusHandle>,
+    focus_before_modal: Option<WeakFocusHandle>,
     pub(crate) updater: UpdateHandle,
     pub(crate) update_state: UpdateState,
     pub(crate) cached_release_notes: Option<ReleaseInfo>,
@@ -506,6 +526,8 @@ pub struct SaioApp {
     pub(crate) update_popover_pinned: bool,
     pending_update_apply: Option<StagedUpdate>,
     focus_handle: FocusHandle,
+    /// Returns focus to the shell when the focused control goes away, so shortcuts keep working.
+    focus_lost: Option<Subscription>,
     wake: Arc<WakeSignal>,
     _wake_task: Task<()>,
     poll_task: Option<Task<()>>,

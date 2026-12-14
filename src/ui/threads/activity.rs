@@ -1,5 +1,6 @@
 //! Consecutive activity rows and their disclosure in the conversation stream.
 
+use crate::theme::px;
 use std::ops::Range;
 
 use super::items::render_thread_item;

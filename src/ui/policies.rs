@@ -1,6 +1,7 @@
 //! Settings → Limits and tools: the project's budget and tool policy.
 //! Each form keeps a draft next to the saved value; Save writes it, Revert drops it.
 
+use crate::theme::px;
 use std::collections::HashMap;
 use std::path::Path;
 

@@ -197,3 +197,16 @@ fn positions_that_are_far_or_not_numbers_are_made_safe() {
     assert!(all.is_finite() && all.width() > 0.0);
     assert!(bounds(&[]).is_finite());
 }
+
+#[test]
+fn the_camera_maps_window_pixels_at_any_interface_zoom() {
+    let mut camera = State {
+        ui: 2.0,
+        ..State::default()
+    };
+    let at = gpui_kit::point(gpui_kit::px(200.0), gpui_kit::px(100.0));
+    assert_eq!(camera.screen_to_scene(at), Pt::new(100.0, 50.0));
+    // Zooming keeps the point under the pointer in place.
+    camera.zoom_at(1.25, at);
+    assert_eq!(camera.screen_to_scene(at), Pt::new(100.0, 50.0));
+}

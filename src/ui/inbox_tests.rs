@@ -2,9 +2,71 @@ use super::*;
 use crate::app::{GlobalView, Tab};
 use crate::model::{ExecutionLocation, ThreadCreate};
 use crate::project::{Registry, ThemePreference};
-use crate::run::fake::{Scripted, one_agent, seeded};
+use crate::run::fake::{Scripted, ScriptedGit, one_agent, seeded};
 use core::prelude::v1::test;
+use gpui_kit::px;
 use std::sync::Arc;
+
+#[gpui_kit::test]
+fn inbox_search_shows_the_cost_of_runs_outside_the_sidebar_cache(cx: &mut TestAppContext) {
+    let seed = seeded("inbox-search-run-cost", one_agent);
+    let mut run = crate::run::prepare(
+        &seed.ws.store,
+        &ScriptedGit::default(),
+        &seed.task,
+        &seed.flow,
+    )
+    .unwrap();
+    run.status = RunStatus::Succeeded;
+    run.id = "run-unreported".into();
+    run.task.title = "Searchable run with unreported cost".into();
+    run.profiles[0].model_policy.provider = "codex".into();
+    seed.ws.store.save_run(&run).unwrap();
+
+    run.id = "run-paid".into();
+    run.task.title = "Searchable run with a recorded cost".into();
+    run.profiles[0].model_policy.provider = "claude-code".into();
+    run.totals.cost_usd = 1.25;
+    seed.ws.store.save_run(&run).unwrap();
+
+    run.id = "run-recent".into();
+    run.task.title = "Recent run".into();
+    seed.ws.store.save_run(&run).unwrap();
+
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        theme::install(ThemePreference::Dark, cx);
+        let fake = Scripted::shared();
+        let app = cx.new(|cx| {
+            SaioApp::new_for_test(
+                seed.dir.0.clone(),
+                Some(seed.ws),
+                Locale::English,
+                Registry::default(),
+                Arc::new(move |_| fake.clone()),
+                seed.app_db,
+                cx,
+            )
+        });
+        app.update(cx, |app, _| {
+            let entry = &mut app.projects[0];
+            entry.sidebar_runs_limit = 1;
+            entry.refresh_summary(Locale::English);
+            assert_eq!(entry.sidebar_runs.len(), 1);
+            assert_eq!(entry.sidebar_runs[0].id, "run-recent");
+
+            app.inbox.query = "searchable".into();
+            let (_, rows) = collect_filtered_items(app);
+            assert_eq!(rows.len(), 2);
+            let cost = |id| {
+                let row = rows.iter().find(|row| row.run_id == id).unwrap();
+                runs::run_cost(app.locale, row.cost_usd, row.cost_unreported)
+            };
+            assert_eq!(cost("run-paid"), "$1.25");
+            assert_eq!(cost("run-unreported"), "Cost unavailable");
+        });
+    });
+}
 
 #[gpui_kit::test]
 fn inbox_open_tasks_filter_and_open_a_linked_conversation(cx: &mut TestAppContext) {

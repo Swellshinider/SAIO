@@ -1,5 +1,6 @@
 //! Read-only change snapshots and operator Git actions. All effects go through the supervisor.
 
+use crate::theme::px;
 use std::collections::{HashMap, HashSet};
 
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -15,6 +16,7 @@ use crate::model::*;
 use crate::run::thread::ThreadCommand;
 use crate::run::{Changes, FileDiff};
 use crate::theme::{self, Tone};
+use crate::ui::confirm::{self, Confirm};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Act {
@@ -24,7 +26,6 @@ pub(crate) enum Act {
     Merge,
     Discard,
     ConfirmDiscard,
-    CancelDiscard,
     Request(GitJobAction),
 }
 
@@ -209,6 +210,47 @@ pub(crate) fn select_tab(app: &mut SaioApp, index: usize, open: bool, cx: &mut C
     cx.notify();
 }
 
+/// Asks before discarding the uncommitted changes of the open conversation.
+pub(crate) fn render_confirm(
+    app: &SaioApp,
+    index: usize,
+    cx: &mut Context<SaioApp>,
+) -> Option<AnyElement> {
+    let threads = &app.projects[index].screens.threads;
+    if !threads.changes.confirm_discard {
+        return None;
+    }
+    let (thread, items) = threads.changes_data()?;
+    let snapshot = threads.changes.snapshots.get(&thread.id)?;
+    let locale = app.locale;
+    let root = app.projects[index].root.clone();
+    let ask = Confirm {
+        id: "git-discard",
+        title: locale.text("threads.git.discard_yes").to_owned(),
+        prompt: locale.text("threads.git.discard_confirm").to_owned(),
+        subject: (!thread.title.is_empty()).then(|| thread.title.clone()),
+        extra: None,
+        back: locale.text("common.cancel").to_owned(),
+        accept: locale.text("threads.git.discard_yes").to_owned(),
+        blocked: block_reason(thread, items, snapshot, &Act::ConfirmDiscard).is_some(),
+    };
+    let r_close = root.clone();
+    Some(confirm::dialog(
+        ask,
+        move |app| {
+            if let Some(i) = app.entry_index(&r_close) {
+                app.projects[i].screens.threads.changes.confirm_discard = false;
+            }
+        },
+        move |app, cx| {
+            if let Some(i) = app.entry_index(&root) {
+                act(app, i, Act::ConfirmDiscard, cx);
+            }
+        },
+        cx,
+    ))
+}
+
 pub(crate) fn act(app: &mut SaioApp, index: usize, action: Act, cx: &mut Context<SaioApp>) {
     let Some((thread, items)) = app.projects[index].screens.threads.changes_data() else {
         return;
@@ -245,11 +287,6 @@ pub(crate) fn act(app: &mut SaioApp, index: usize, action: Act, cx: &mut Context
                 thread_id: thread.id.clone(),
                 path: path.clone(),
             }
-        }
-        Act::CancelDiscard => {
-            state.confirm_discard = false;
-            cx.notify();
-            return;
         }
         _ => {
             if block_reason(&thread, &items, snapshot, &action).is_some() {
@@ -334,9 +371,6 @@ fn action_button(
             Button::new(SharedString::from(id.clone()))
                 .debug_selector(move || id.clone())
                 .secondary()
-                .when(matches!(&action, Act::ConfirmDiscard), |button| {
-                    button.danger()
-                })
                 .xsmall()
                 .label(label)
                 .disabled(reason.is_some())
@@ -669,33 +703,6 @@ pub(crate) fn render(
             action,
             cx,
         ));
-    }
-    if state.confirm_discard {
-        body = body
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(s.secondary)
-                    .child(locale.text("threads.git.discard_confirm").to_owned()),
-            )
-            .child(action_button(
-                app,
-                index,
-                "git-discard-cancel".into(),
-                locale.text("common.cancel").to_owned(),
-                None,
-                Act::CancelDiscard,
-                cx,
-            ))
-            .child(action_button(
-                app,
-                index,
-                "git-discard-confirm".into(),
-                locale.text("threads.git.discard_yes").to_owned(),
-                block_reason(thread, items, snapshot, &Act::ConfirmDiscard),
-                Act::ConfirmDiscard,
-                cx,
-            ));
     }
     for item in items
         .iter()

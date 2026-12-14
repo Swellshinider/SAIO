@@ -1,6 +1,7 @@
 //! The Runs screen: entity sync, the screen, its problem banner and the run's top bar.
 
 use super::*;
+use crate::theme::px;
 
 // ---- GPUI Screen -----------------------------------------------------------
 
@@ -238,10 +239,12 @@ fn sync_entities(app: &mut SaioApp, index: usize, window: &mut Window, cx: &mut 
             .is_some_and(|n| n.status == NodeStatus::Running);
         // The other center tabs share the column's handle and are not output.
         let chat_shown = inspector_open || runs.tab == Tab::Agent;
-        if running && ((opened && chat_shown) || widgets::at_end(&runs.chat_scroll)) {
+        if running
+            && ((opened && chat_shown) || widgets::at_end(&runs.chat_scroll, theme::scale(cx)))
+        {
             runs.chat_scroll.scroll_to_bottom();
         }
-        if running && (opened || widgets::at_end(&runs.log_scroll)) {
+        if running && (opened || widgets::at_end(&runs.log_scroll, theme::scale(cx))) {
             runs.log_scroll.scroll_to_bottom();
         }
     }
@@ -344,11 +347,10 @@ pub fn render(
     };
 
     if let Some(run) = run_opt.filter(|_| !runs_empty) {
-        let (active_id, confirm_cancel, tab, inspector_tab) = {
+        let (active_id, tab, inspector_tab) = {
             let runs = &app.projects[index].screens.runs;
             (
                 runs.data.as_ref().and_then(|d| d.active.clone()),
-                runs.confirm_cancel,
                 runs.tab,
                 runs.inspector_tab,
             )
@@ -356,16 +358,7 @@ pub fn render(
         let others = other_active(active_id.as_deref(), &run, starting);
         let inspector_open = app.inspector_open;
 
-        let top_bar = render_run_top_bar(
-            &run,
-            confirm_cancel,
-            others,
-            starting,
-            inspector_open,
-            &root,
-            locale,
-            cx,
-        );
+        let top_bar = render_run_top_bar(&run, others, starting, inspector_open, &root, locale, cx);
 
         let stream_pane = render_stream_column(
             app,
@@ -376,7 +369,6 @@ pub fn render(
             problem.as_deref(),
             &problem_node,
             skipped,
-            confirm_cancel,
             inspector_open,
             tab,
             cx,
@@ -400,7 +392,7 @@ pub fn render(
                     if !st.is_resizing()
                         && let Some(right) = st.sizes().get(1)
                     {
-                        let width: f32 = (*right).into();
+                        let width = f32::from(*right) / theme::scale(cx);
                         app_handle.update(cx, |app, cx| {
                             app.remember_inspector_width(width);
                             cx.notify();
@@ -410,8 +402,11 @@ pub fn render(
                 .child(resizable_panel().child(stream_pane))
                 .child(
                     resizable_panel()
-                        .size(px(initial_inspector_width))
-                        .size_range(px(*INSPECTOR_RANGE.start())..px(*INSPECTOR_RANGE.end()))
+                        .size(theme::pixels(initial_inspector_width, cx))
+                        .size_range(
+                            theme::pixels(*INSPECTOR_RANGE.start(), cx)
+                                ..theme::pixels(*INSPECTOR_RANGE.end(), cx),
+                        )
                         .child(inspector_pane),
                 )
                 .into_any_element()
@@ -509,7 +504,6 @@ pub(super) fn render_problem_banner(
 #[allow(clippy::too_many_arguments)]
 fn render_run_top_bar(
     run: &Run,
-    confirm_cancel: bool,
     other_active: bool,
     starting: bool,
     inspector_open: bool,
@@ -518,9 +512,7 @@ fn render_run_top_bar(
     cx: &mut Context<SaioApp>,
 ) -> AnyElement {
     let s = theme::surfaces(cx);
-    let asking = confirm_cancel && can_cancel(run);
-    let status = lookup(locale, "runs.status", status_key(run.status));
-    let tone = run_tone(run.status);
+    let (tone, status) = run_badge(locale, run.status, run.is_blocked());
     let finished_steps = run
         .nodes
         .iter()
@@ -529,7 +521,7 @@ fn render_run_top_bar(
     let total_steps = run.nodes.len();
     let compact_stats = format!(
         "{} · {finished_steps}/{total_steps}",
-        money(run.totals.cost_usd)
+        run_cost(locale, run.totals.cost_usd, run.cost_unreported())
     );
 
     let identity = h_flex()
@@ -586,35 +578,7 @@ fn render_run_top_bar(
         );
     }
 
-    if asking {
-        let root_keep = root.to_path_buf();
-        let root_confirm = root.to_path_buf();
-        let run_id = run.id.clone();
-        actions = actions
-            .child(
-                Button::new("runs-keep")
-                    .outline()
-                    .xsmall()
-                    .label(locale.text("runs.action.keep").to_owned())
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        dispatch_act(app, &root_keep, Act::KeepRun, cx);
-                    })),
-            )
-            .child(
-                Button::new("runs-cancel-confirm")
-                    .danger()
-                    .xsmall()
-                    .label(locale.text("runs.action.cancel_confirm").to_owned())
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        dispatch_act(
-                            app,
-                            &root_confirm,
-                            Act::Send(Command::Cancel(run_id.clone())),
-                            cx,
-                        );
-                    })),
-            );
-    } else if can_cancel(run) {
+    if can_cancel(run) {
         if run.status == RunStatus::Interrupted {
             let root_resume = root.to_path_buf();
             let run_id = run.id.clone();

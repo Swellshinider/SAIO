@@ -381,6 +381,8 @@ impl ProjectEntry {
                     0
                 };
                 SidebarRun {
+                    blocked: run.is_blocked(),
+                    cost_unreported: run.cost_unreported(),
                     id: run.id,
                     task_title: run.task.title,
                     workflow_name: run.flow.name,

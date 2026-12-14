@@ -1,6 +1,7 @@
 //! Starter templates and `SKILL.md` import.
 
 use super::*;
+use crate::theme::px;
 
 pub(super) fn render_templates(app: &mut SaioApp, cx: &mut Context<SaioApp>) -> AnyElement {
     let locale = app.locale;

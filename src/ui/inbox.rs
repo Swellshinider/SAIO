@@ -1,6 +1,7 @@
 //! Global Inbox: Antigravity-style cross-project view of pending approvals, agent questions,
 //! interrupted sessions, and recent workflow runs across all open workspaces.
 
+use crate::theme::px;
 use std::path::PathBuf;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -88,8 +89,10 @@ pub(crate) struct InboxRunRow {
     pub task_title: String,
     pub workflow_name: String,
     pub status: RunStatus,
+    pub blocked: bool,
     pub created_at: String,
     pub cost_usd: f64,
+    pub cost_unreported: bool,
     pub attention_count: usize,
 }
 
@@ -121,8 +124,10 @@ pub(crate) fn collect_runs(app: &SaioApp, filter: Filter) -> Vec<InboxRunRow> {
                 task_title: r.task_title.clone(),
                 workflow_name: r.workflow_name.clone(),
                 status: r.status,
+                blocked: r.blocked,
                 created_at: r.created_at.clone(),
                 cost_usd: r.cost_usd,
+                cost_unreported: r.cost_unreported,
                 attention_count: r.attention_count,
             })
         })
@@ -363,11 +368,6 @@ fn collect_filtered_items(app: &mut SaioApp) -> (Vec<InboxThreadRow>, Vec<InboxR
                         Filter::Attention | Filter::Archived => false,
                     };
                     if keep {
-                        let cost = entry
-                            .sidebar_runs
-                            .iter()
-                            .find(|sr| sr.id == r.id)
-                            .map_or(0.0, |sr| sr.cost_usd);
                         runs.push(InboxRunRow {
                             project_root: entry.root.clone(),
                             project_name: pname.clone(),
@@ -375,8 +375,10 @@ fn collect_filtered_items(app: &mut SaioApp) -> (Vec<InboxThreadRow>, Vec<InboxR
                             task_title: r.task_title,
                             workflow_name: r.workflow_name,
                             status: r.status,
+                            blocked: r.blocked,
                             created_at: r.created_at,
-                            cost_usd: cost,
+                            cost_usd: r.cost_usd,
+                            cost_unreported: r.cost_unreported,
                             attention_count: 0,
                         });
                     }
@@ -898,12 +900,11 @@ pub fn render(app: &mut SaioApp, window: &mut Window, cx: &mut Context<SaioApp>)
         for (idx, row) in run_rows.iter().enumerate() {
             let root = row.project_root.clone();
             let run_id = row.run_id.clone();
-            let tone = runs::run_tone(row.status);
-            let status_label = runs::status_label(locale, row.status);
+            let (tone, status_label) = runs::run_badge(locale, row.status, row.blocked);
             let meta = format!(
                 "{} · {} · {}",
                 row.workflow_name,
-                runs::format_money(row.cost_usd),
+                runs::run_cost(locale, row.cost_usd, row.cost_unreported),
                 runs::format_minute(&row.created_at),
             );
 

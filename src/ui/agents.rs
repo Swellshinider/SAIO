@@ -1,6 +1,7 @@
 //! Settings → Agents: the project's agent profiles. A list, a read-only detail
 //! with the version history, and one form for create, edit and duplicate.
 
+use crate::theme::px;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{
     Input, InputEvent, InputState, NumberInput, NumberInputEvent, Textarea, TextareaState,

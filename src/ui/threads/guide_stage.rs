@@ -1,6 +1,7 @@
 //! Guided-workflow stage cards, approval helpers, and the budget-exceeded banner.
 
 use super::*;
+use crate::theme::px;
 
 pub(crate) fn guide_is_active(status: GuideStatus) -> bool {
     matches!(

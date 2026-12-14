@@ -83,6 +83,56 @@ impl SaioApp {
         cx.notify();
     }
 
+    pub(crate) fn set_zoom(&mut self, percent: u32, cx: &mut Context<Self>) {
+        if percent == self.registry.zoom {
+            return;
+        }
+        self.registry.zoom = percent;
+        self.registry.save();
+        theme::set_zoom(percent, cx);
+        // Resizable panels keep their size in window pixels: make them anew.
+        self.sidebar_resize = None;
+        for entry in &mut self.projects {
+            entry.screens.runs.reset_split();
+            entry.screens.threads.reset_split();
+            entry.screens.workflows.reset_split();
+        }
+        cx.notify();
+    }
+
+    /// Ctrl+wheel (Cmd on macOS) steps the zoom, one level per notch. Returns whether the
+    /// event was taken: the workflow canvas keeps the wheel over it for its own zoom.
+    pub(crate) fn zoom_wheel(&mut self, ev: &ScrollEvent, cx: &mut Context<Self>) -> bool {
+        if !ev.modifiers.secondary(cx) || self.over_workflow_canvas(ev.position) {
+            return false;
+        }
+        let steps = match ev.delta {
+            ScrollDelta::Lines(lines) => lines.y,
+            ScrollDelta::Pixels(pixels) => f32::from(pixels.y) / TOUCHPAD_STEP,
+        };
+        if steps * self.zoom_scroll < 0.0 {
+            self.zoom_scroll = 0.0;
+        }
+        self.zoom_scroll += steps;
+        if self.zoom_scroll.abs() >= 1.0 {
+            let up = self.zoom_scroll > 0.0;
+            self.zoom_scroll = 0.0;
+            self.set_zoom(project::step_zoom(self.registry.zoom, up), cx);
+        }
+        true
+    }
+
+    fn over_workflow_canvas(&self, at: Point<Pixels>) -> bool {
+        self.global_view == GlobalView::Project
+            && self
+                .selected
+                .as_deref()
+                .and_then(|root| self.entry_index(root))
+                .map(|i| &self.projects[i])
+                .filter(|e| e.tab == Tab::Settings && e.settings_tab == SettingsTab::Workflows)
+                .is_some_and(|e| e.screens.workflows.canvas_contains(at))
+    }
+
     pub(crate) fn set_sidebar_open(&mut self, open: bool) {
         if self.sidebar_open != open {
             self.sidebar_open = open;
@@ -397,8 +447,9 @@ impl SaioApp {
                 self.skills_ui.open_detail(id);
                 self.open_skills(cx);
             }
-            PaletteAction::OpenAppSettings => {
+            PaletteAction::OpenAppSettings(section) => {
                 self.global_view = GlobalView::Settings;
+                self.app_settings_section = section;
             }
             PaletteAction::GoTab(tab, stab) => {
                 self.global_view = GlobalView::Project;

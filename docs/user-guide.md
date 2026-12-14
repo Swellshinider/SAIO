@@ -185,8 +185,13 @@ in progress asks you to confirm.
 ## Settings
 
 **Settings**, at the bottom of the sidebar, holds what applies to every project: theme,
-language (English, Portuguese or Spanish), updates, conversation limits and providers. Each project's `⋯` menu has
+language (English, Portuguese or Spanish), updates, conversation limits and providers. Its sub sidebar splits them
+into **Appearance**, **Conversations**, **Providers** and **Updates**. Each project's `⋯` menu has
 **Project settings** for its agents, workflows, limits and tools.
+
+**Zoom**, under **Appearance**, scales the whole interface from 50% to 200%. `Ctrl+Scroll`
+(`Cmd+Scroll` on macOS) steps through the same levels from any screen. Over the workflow canvas
+it zooms the canvas.
 
 ## Keyboard shortcuts
 
@@ -197,6 +202,7 @@ language (English, Portuguese or Spanish), updates, conversation limits and prov
 | `Ctrl+\` | Show or hide the inspector panel |
 | `Ctrl+F` | Find in conversation |
 | `Ctrl+Shift+F` | Search the sidebar |
+| `Ctrl+Scroll` / `Cmd+Scroll` | Zoom the interface, or the workflow canvas under the pointer |
 | `Enter` | Send (configurable in Settings → Conversations) |
 | `Ctrl+Enter` / `Cmd+Enter` | Add a line (configurable in Settings → Conversations) |
 | `Shift+Enter` | Add a line |

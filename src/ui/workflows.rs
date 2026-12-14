@@ -18,11 +18,11 @@ use gpui_kit::component::input::{
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::scroll::ScrollableElement;
-use gpui_kit::component::theme::ActiveTheme;
 use gpui_kit::component::{Disableable, Icon, ResizableState, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
+use super::confirm::{self, Confirm};
 use super::{Ctx, error_text, widgets};
 use crate::app::{Mode, ProjectEntry, SaioApp};
 use crate::flow::{self, FlowIssue, Severity};
@@ -34,6 +34,7 @@ use crate::model::{
 use crate::run::guide;
 use crate::theme::{self, Tone};
 
+pub(crate) use editor::render_confirm;
 use editor::*;
 use flow_inspector::*;
 use form::*;
@@ -228,6 +229,19 @@ pub struct State {
 }
 
 impl State {
+    /// Drops the editor split so it takes its sizes again.
+    pub(crate) fn reset_split(&mut self) {
+        if let Some(editing) = &mut self.editing {
+            editing.split_state = None;
+        }
+    }
+
+    pub(crate) fn canvas_contains(&self, at: Point<Pixels>) -> bool {
+        self.editing
+            .as_ref()
+            .is_some_and(|editing| editing.canvas.viewport_bounds.contains(&at))
+    }
+
     pub fn open_new(&mut self) {
         self.editing = Some(Editing::blank());
     }

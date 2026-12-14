@@ -62,7 +62,8 @@ What remains exposed, and is not neutralized:
   ([custom tools](../agents/agent-execution.md#custom-tools)), stored with the tool policy and checked against its
   denied commands. Claude Code allows it with one exact rule per tool, so a read-only agent can
   run it and no other command, but the command itself is not confined by the client's file or
-  network rules (Antigravity takes one allow rule per tool in the same way) and may read, write
+  network rules (an Antigravity rule names a command and not its folder, so its workflow steps
+  refuse an agent that has tools and no shell) and may read, write
   or reach the network as the command does (a test run
   executes repository code). An agent that can write and has no shell is refused a tool, because
   it could write code and run it through the tool. Codex cannot allow a list of commands, so an

@@ -1,30 +1,25 @@
 use super::*;
+use crate::theme::px;
 
 impl SaioApp {
-    pub(super) fn sidebar_toggle_button(&self, cx: &mut Context<Self>) -> Button {
-        Button::new("sidebar-toggle")
-            .debug_selector(|| "sidebar-toggle".into())
-            .ghost()
-            .xsmall()
-            .text_color(theme::surfaces(cx).muted)
-            .icon(if self.sidebar_open {
-                theme::icon::SIDEBAR_CLOSE
-            } else {
-                theme::icon::SIDEBAR_OPEN
+    /// The project **New conversation** opens in, and whether that screen is showing.
+    pub(super) fn new_thread_target(&self) -> (Option<PathBuf>, bool) {
+        let target = self
+            .current()
+            .filter(|e| matches!(e.mode, Mode::Project(_)))
+            .or_else(|| {
+                self.projects
+                    .iter()
+                    .find(|e| matches!(e.mode, Mode::Project(_)))
             })
-            .tooltip(
-                self.locale
-                    .text(if self.sidebar_open {
-                        "nav.collapse"
-                    } else {
-                        "nav.expand"
-                    })
-                    .to_owned(),
-            )
-            .on_click(cx.listener(|app, _, _, cx| {
-                app.set_sidebar_open(!app.sidebar_open);
-                cx.notify();
-            }))
+            .map(|e| e.root.clone());
+        let active = self.global_view == GlobalView::Project
+            && self.current().is_some_and(|e| {
+                matches!(e.mode, Mode::Project(_))
+                    && e.tab == Tab::Threads
+                    && e.screens.threads.shown_thread_id().is_none()
+            });
+        (target, active)
     }
 
     pub(super) fn render_sidebar_expanded(
@@ -70,22 +65,7 @@ impl SaioApp {
         let recents_collapsed = self.recents_collapsed && !searching;
         let recents_expanded = self.recents_expanded || searching;
 
-        let active_open_root = self
-            .current()
-            .filter(|e| matches!(e.mode, Mode::Project(_)))
-            .or_else(|| {
-                self.projects
-                    .iter()
-                    .find(|e| matches!(e.mode, Mode::Project(_)))
-            })
-            .map(|e| e.root.clone());
-
-        let new_thread_active = !in_global
-            && self.current().is_some_and(|e| {
-                matches!(e.mode, Mode::Project(_))
-                    && e.tab == Tab::Threads
-                    && e.screens.threads.shown_thread_id().is_none()
-            });
+        let (active_open_root, new_thread_active) = self.new_thread_target();
 
         // 0. Codex/Claude-style top header: wordmark on left, Filter + Search buttons on right.
         let filter_handle = app_handle.clone();
@@ -460,7 +440,7 @@ impl SaioApp {
                             ),
                     )
                     .when_some(skills_badge, |row, label| {
-                        row.child(theme::mono_chip(label, cx))
+                        row.child(theme::mono_hint(label, cx))
                     }),
             )
             .child(
@@ -598,19 +578,7 @@ impl SaioApp {
             let root_close = root.clone();
             let root_menu = root.clone();
             let menu_handle = app_handle.clone();
-            let menu_labels = [
-                (
-                    Tab::Tasks,
-                    theme::icon::CHECK_CIRCLE,
-                    locale.text("nav.tasks"),
-                ),
-                (Tab::Runs, theme::icon::PLAY, locale.text("runs.title")),
-                (
-                    Tab::Settings,
-                    theme::icon::SETTINGS,
-                    locale.text("nav.project_settings"),
-                ),
-            ];
+            let menu_labels = project_menu_tabs(locale);
             let new_thread_label = locale.text("nav.new_thread").to_owned();
             let close_project_label = locale.text("nav.close_project").to_owned();
 
@@ -946,6 +914,17 @@ impl SaioApp {
                                         th.attention_count.to_string(),
                                         cx,
                                     ))
+                                })
+                                .when(th_active, |row| {
+                                    row.child(ui::threads::render_row_actions(
+                                        &root,
+                                        &th.id,
+                                        th.status,
+                                        th.archived,
+                                        "project",
+                                        locale,
+                                        cx,
+                                    ))
                                 }),
                         );
                     }
@@ -1199,6 +1178,17 @@ impl SaioApp {
                                     row.attention_count.to_string(),
                                     cx,
                                 ))
+                            })
+                            .when(th_active, |r| {
+                                r.child(ui::threads::render_row_actions(
+                                    &row.project_root,
+                                    &row.id,
+                                    row.status,
+                                    row.archived,
+                                    "recent",
+                                    locale,
+                                    cx,
+                                ))
                             }),
                     );
                 }
@@ -1361,13 +1351,59 @@ impl SaioApp {
                     ),
             )
             .child(
-                h_flex()
-                    .w_full()
-                    .px(px(14.0))
-                    .py(px(4.0))
-                    .child(self.sidebar_toggle_button(cx)),
+                div().w_full().px(px(8.0)).py(px(4.0)).child(
+                    h_flex()
+                        .id("sidebar-toggle")
+                        .debug_selector(|| "sidebar-toggle".into())
+                        .w_full()
+                        .h(px(32.0))
+                        .px(px(10.0))
+                        .rounded(px(theme::WIDGET_RADIUS))
+                        .items_center()
+                        .gap(px(8.0))
+                        .cursor_pointer()
+                        .hover(|st| st.bg(s.hover))
+                        .on_click(cx.listener(|app, _, _, cx| {
+                            app.set_sidebar_open(false);
+                            cx.notify();
+                        }))
+                        .child(
+                            Icon::new(theme::icon::SIDEBAR_CLOSE)
+                                .xsmall()
+                                .text_color(s.muted),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_sm()
+                                .text_color(s.secondary)
+                                .truncate()
+                                .child(locale.text("nav.collapse").to_owned()),
+                        )
+                        .child(theme::mono_hint(SIDEBAR_SHORTCUT, cx)),
+                ),
             )
             .child(footer)
             .into_any_element()
     }
+}
+
+/// The project screens a project menu opens, in the expanded sidebar and in the rail.
+pub(super) fn project_menu_tabs(
+    locale: Locale,
+) -> [(Tab, gpui_kit::component::IconName, &'static str); 3] {
+    [
+        (
+            Tab::Tasks,
+            theme::icon::CHECK_CIRCLE,
+            locale.text("nav.tasks"),
+        ),
+        (Tab::Runs, theme::icon::PLAY, locale.text("runs.title")),
+        (
+            Tab::Settings,
+            theme::icon::SETTINGS,
+            locale.text("nav.project_settings"),
+        ),
+    ]
 }

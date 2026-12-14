@@ -89,6 +89,7 @@ pub(crate) fn ensure_data(app: &mut SaioApp, index: usize) {
         (agents, policy, providers, tasks, flows, thread, guided)
     };
 
+    let zoom = app.registry.zoom as f32 / 100.0;
     let state = &mut app.projects[index].screens.threads;
     if let Some(agents) = fetched.0 {
         state.cached_agents = Some(agents);
@@ -117,7 +118,7 @@ pub(crate) fn ensure_data(app: &mut SaioApp, index: usize) {
             let follow = if state.last_item_count == 0 {
                 thread.status.is_active()
             } else {
-                widgets::at_end(&state.scroll)
+                widgets::at_end(&state.scroll, zoom)
             };
             if follow {
                 state.scroll.scroll_to_bottom();
@@ -477,9 +478,18 @@ pub(super) fn ensure_title_input(
             InputEvent::PressEnter { .. } => {
                 commit_title_edit(app, &root, cx);
             }
+            // Leaving the field discards the draft. Buttons never take focus, so ↵ still saves.
+            InputEvent::Blur => {
+                if let Some(i) = app.entry_index(&root) {
+                    app.projects[i].screens.threads.editing_title = false;
+                    app.projects[i].screens.threads.title_input = None;
+                    cx.notify();
+                }
+            }
             _ => {}
         },
     );
+    entity.update(cx, |input, cx| input.focus(window, cx));
     app.projects[index].screens.threads.title_input = Some((entity, sub));
 }
 

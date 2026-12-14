@@ -456,12 +456,53 @@ fn app_settings_render_and_project_menu_opens_tasks_runs_and_settings(cx: &mut T
             assert!(visual_cx.debug_bounds("app-locale-es").is_some());
         }
     }
+    // The sub sidebar shows one section at a time.
+    for (item, shows_updates) in [
+        ("app-settings-conversations", false),
+        ("app-settings-providers", false),
+        ("app-settings-updates", true),
+        ("app-settings-appearance", false),
+    ] {
+        click(visual_cx, item);
+        draw(visual_cx);
+        assert_eq!(
+            visual_cx.debug_bounds("app-updates-check-now").is_some(),
+            shows_updates
+        );
+        assert_eq!(
+            visual_cx.debug_bounds("app-theme-dark").is_some(),
+            item == "app-settings-appearance"
+        );
+    }
     visual_cx.update(|_, cx| {
         app.update(cx, |app, cx| {
             app.locale = Locale::English;
             cx.notify();
         })
     });
+    draw(visual_cx);
+
+    #[cfg(target_os = "macos")]
+    let palette_shortcut = "cmd-k";
+    #[cfg(not(target_os = "macos"))]
+    let palette_shortcut = "ctrl-k";
+    use crate::ui::app_settings::Section;
+    for (query, section) in [
+        ("c o n v e r s a t i o n s", Section::Conversations),
+        ("s e t t i n g s space u p d a t e s", Section::Updates),
+    ] {
+        visual_cx.simulate_keystrokes(palette_shortcut);
+        draw(visual_cx);
+        assert!(app.read_with(visual_cx, |app, _| app.palette.open));
+        visual_cx.simulate_keystrokes(query);
+        draw(visual_cx);
+        visual_cx.simulate_keystrokes("enter");
+        draw(visual_cx);
+        assert_eq!(
+            app.read_with(visual_cx, |app, _| app.app_settings_section),
+            section
+        );
+    }
 
     // The `⋯` menu on the project row selects the project and opens its screens.
     visual_cx.update(|_, cx| {
@@ -520,7 +561,7 @@ fn command_palette_builds_items_and_dispatches_actions(cx: &mut TestAppContext) 
             assert!(
                 items
                     .iter()
-                    .any(|i| i.action == PaletteAction::OpenAppSettings)
+                    .any(|i| i.action == PaletteAction::OpenAppSettings(Default::default()))
             );
             assert!(
                 items
@@ -533,7 +574,11 @@ fn command_palette_builds_items_and_dispatches_actions(cx: &mut TestAppContext) 
                     .any(|i| i.action == PaletteAction::SetLocale(Locale::Spanish))
             );
 
-            app.execute_palette_action(PaletteAction::OpenAppSettings, window, cx);
+            app.execute_palette_action(
+                PaletteAction::OpenAppSettings(Default::default()),
+                window,
+                cx,
+            );
             assert_eq!(app.global_view, GlobalView::Settings);
 
             let was_open = app.sidebar_open;
@@ -577,4 +622,54 @@ fn command_palette_builds_items_and_dispatches_actions(cx: &mut TestAppContext) 
             })
         })
     });
+}
+
+#[gpui_kit::test]
+fn shortcuts_keep_working_after_the_focused_control_disappears(cx: &mut TestAppContext) {
+    init_test_app(cx);
+    let fake = Scripted::shared();
+    let seed = seeded("lost-focus", flow_nodes);
+    let root = seed.dir.0.clone();
+    let f = factory(&fake);
+    let (window, visual_cx) = cx.add_window_view(|window, cx| {
+        let app = cx.new(|cx| {
+            SaioApp::new_for_test(
+                root.clone(),
+                Some(seed.ws),
+                Locale::English,
+                Registry::default(),
+                f,
+                crate::run::fake::ready_app_db_at(&root),
+                cx,
+            )
+        });
+        let focus = app.read(cx).focus_handle();
+        window.focus(&focus, cx);
+        gpui_kit::component::Root::new(app, window, cx)
+    });
+    let app = window.read_with(visual_cx, |root, _| {
+        root.view().clone().downcast::<SaioApp>().unwrap()
+    });
+    let draw = |vcx: &mut VisualTestContext| {
+        vcx.run_until_parked();
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+        vcx.run_until_parked();
+    };
+    draw(visual_cx);
+
+    // A handle no frame renders stands for an input or button closed while it had focus.
+    visual_cx.update(|window, cx| {
+        let gone = cx.focus_handle();
+        window.focus(&gone, cx);
+    });
+    draw(visual_cx);
+
+    #[cfg(target_os = "macos")]
+    let shortcut = "cmd-b";
+    #[cfg(not(target_os = "macos"))]
+    let shortcut = "ctrl-b";
+    let before = app.read_with(visual_cx, |app, _| app.sidebar_open);
+    visual_cx.simulate_keystrokes(shortcut);
+    visual_cx.run_until_parked();
+    assert_eq!(app.read_with(visual_cx, |app, _| app.sidebar_open), !before);
 }

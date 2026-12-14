@@ -170,7 +170,7 @@ fn the_screen_without_a_runner_reports_instead_of_acting() {
         assert_eq!(state.problem, None);
         apply(&mut state, &mut cx, Act::AskCancel);
         assert!(state.confirm_cancel);
-        apply(&mut state, &mut cx, Act::KeepRun);
+        assert!(state.dismiss_overlay());
         assert!(!state.confirm_cancel);
     }
     assert!(!toasts.is_empty());
