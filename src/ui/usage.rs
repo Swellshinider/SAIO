@@ -64,16 +64,22 @@ fn used(locale: Locale, window: &UsageWindow) -> String {
 }
 
 fn checked(locale: Locale, usage: &ProviderUsage) -> String {
-    let at = usage
-        .checked_at
-        .get(..16)
-        .unwrap_or(&usage.checked_at)
-        .replace('T', " ");
+    let at = super::providers::minute(&usage.checked_at);
     locale.format("providers.usage.checked", &[("at", &at)])
 }
 
+/// The most used window that has not reset since it was measured.
+fn top(usage: &ProviderUsage, now: i64) -> Option<&UsageWindow> {
+    usage
+        .windows
+        .iter()
+        .filter(|w| w.resets_at.is_none_or(|at| at > now))
+        .max_by_key(|w| w.used_percent)
+}
+
 fn ask(app: &mut SaioApp, id: &str, cx: &mut Context<SaioApp>) {
-    app.providers_ui.query_usage(id);
+    let roots = app.project_roots();
+    app.providers_ui.query_usage(id, &roots);
     app.notify_wake();
     cx.notify();
 }
@@ -189,7 +195,7 @@ pub(super) fn chip(
     let mut text = locale.text("providers.usage.title").to_owned();
     let mut lines = Vec::new();
     if let Some(usage) = &provider.usage {
-        if let Some(top) = usage.windows.iter().max_by_key(|w| w.used_percent) {
+        if let Some(top) = top(usage, now) {
             text = format!("{}% · {}", top.used_percent, label(locale, top));
         }
         for window in &usage.windows {
@@ -253,5 +259,26 @@ mod tests {
             Some("reset since the last check")
         );
         assert_eq!(reset(locale, &window(300, None), 0), None);
+    }
+
+    #[test]
+    fn a_window_that_reset_is_not_the_top_one() {
+        let window = |used_percent, resets_at| UsageWindow {
+            scope: None,
+            minutes: 300,
+            used_percent,
+            resets_at,
+        };
+        let usage = ProviderUsage {
+            windows: vec![
+                window(100, Some(10)),
+                window(40, Some(100)),
+                window(5, None),
+            ],
+            plan: None,
+            checked_at: String::new(),
+        };
+        assert_eq!(top(&usage, 50).map(|w| w.used_percent), Some(40));
+        assert_eq!(top(&usage, 500).map(|w| w.used_percent), Some(5));
     }
 }

@@ -38,6 +38,14 @@ pub fn safe_dirs(path: &OsStr, root_key: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
+/// The entries of `path` that are absolute and inside none of the `roots`.
+pub fn dirs_outside(path: &OsStr, roots: &[PathBuf]) -> Vec<PathBuf> {
+    let keys: Vec<_> = roots.iter().map(|root| normal(root)).collect();
+    std::env::split_paths(path)
+        .filter(|dir| dir.is_absolute() && !keys.iter().any(|key| normal(dir).starts_with(key)))
+        .collect()
+}
+
 /// The `PATH` a child starts with: `path` less the entries that are relative
 /// or inside the project.
 pub fn clean_path(path: &OsStr, root_key: &Path) -> Option<OsString> {
@@ -409,6 +417,14 @@ fn kill_group(pid: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_excluded_folder_stays_on_the_path() {
+        let base = std::env::temp_dir().join("saio-dirs-outside");
+        let [a, b, tools] = ["a", "b", "tools"].map(|name| base.join(name));
+        let path = std::env::join_paths([a.join("bin"), b.clone(), tools.clone()]).unwrap();
+        assert_eq!(dirs_outside(&path, &[a, b]), std::slice::from_ref(&tools));
+    }
     use crate::project::tests::Scratch;
 
     #[test]

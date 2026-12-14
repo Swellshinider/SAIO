@@ -192,6 +192,10 @@ impl SaioApp {
 
     /// When the conversations stop working, asks for the subscription limits they moved.
     fn refresh_usage_after_turns(&mut self) {
+        // Quitting stops the conversations, which is not a reason to start clients.
+        if self.quit != Quit::Idle {
+            return;
+        }
         let working = self
             .projects
             .iter()
@@ -200,8 +204,13 @@ impl SaioApp {
             && !working
             && let Ok(list) = self.providers()
         {
-            self.providers_ui.refresh_usage(&list);
+            let roots = self.project_roots();
+            self.providers_ui.refresh_usage(&list, &roots);
         }
+    }
+
+    pub(crate) fn project_roots(&self) -> Vec<PathBuf> {
+        self.projects.iter().map(|e| e.root.clone()).collect()
     }
 
     /// Stores finished provider checks, so a result is kept even when the operator has left

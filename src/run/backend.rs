@@ -257,20 +257,20 @@ fn child_env(
     env
 }
 
-/// The client program and its environment for a query that belongs to no project, run in `dir`.
+/// The client program and its environment for a query that belongs to no project. No `PATH`
+/// entry inside one of the `excluded` folders is used.
 pub(super) fn app_client(
     client: Client,
-    dir: &Path,
+    excluded: &[PathBuf],
 ) -> Option<(process::Program, Vec<(OsString, OsString)>)> {
-    let path = std::env::var_os("PATH")?;
-    let key = process::normal(dir);
-    let program = process::find_program(&process::safe_dirs(&path, &key), client.program())?;
+    let dirs = process::dirs_outside(&std::env::var_os("PATH")?, excluded);
+    let program = process::find_program(&dirs, client.program())?;
     if program.shim && !shim_path_safe(&program.path) {
         return None;
     }
     let env = child_env(
         &|name| std::env::var_os(name),
-        process::clean_path(&path, &key),
+        std::env::join_paths(&dirs).ok(),
         Some(client),
         false,
         &[],

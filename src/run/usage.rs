@@ -1,9 +1,10 @@
 //! Subscription limits, asked of the native client itself. No model turn runs.
 //!
-//! The query is app-wide, so it starts the client outside a project's `Backend`, from a neutral
-//! folder, with no settings, hooks, tools or MCP servers of the operator or of a project.
-//! See `docs/security/agent-processes.md`.
+//! The query is app-wide, so it starts the client outside a project's `Backend`, from a folder of
+//! SAIO's own. Claude Code loads no settings, hooks, tools or MCP servers; the other clients are
+//! isolated as far as they allow. See `docs/security/agent-processes.md`.
 
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
@@ -27,14 +28,15 @@ const FIVE_HOURS: u32 = 300;
 const WEEK: u32 = 10_080;
 const MAX_WINDOWS: usize = 12;
 
-/// Asks on a thread. The receiver yields one answer.
-pub fn spawn_query(provider_id: &str) -> Receiver<Query> {
+/// Asks on a thread. The receiver yields one answer. No folder in `projects` supplies the client.
+pub fn spawn_query(provider_id: &str, projects: &[PathBuf]) -> Receiver<Query> {
     let (sender, receiver) = mpsc::channel();
     let client = Client::for_provider(provider_id);
+    let projects = projects.to_vec();
     std::thread::spawn(move || {
         // No test ever starts a real client.
         let answer = match client {
-            Some(client) if !cfg!(test) => query(client),
+            Some(client) if !cfg!(test) => query(client, projects),
             _ => Err(FAILED),
         };
         let _ = sender.send(answer);
@@ -67,9 +69,17 @@ fn args(client: Client) -> Vec<String> {
     args.into_iter().map(str::to_owned).collect()
 }
 
-fn query(client: Client) -> Query {
-    let dir = std::env::temp_dir();
-    let (program, env) = super::backend::app_client(client, &dir).ok_or("client_missing")?;
+/// An empty folder of SAIO's own: a shared temporary folder could hold another user's hooks.
+fn folder() -> Option<PathBuf> {
+    let dir = crate::project::app_db_path()?.parent()?.join("usage-query");
+    std::fs::create_dir_all(&dir).ok()?;
+    Some(dir)
+}
+
+fn query(client: Client, mut projects: Vec<PathBuf>) -> Query {
+    let dir = folder().ok_or(FAILED)?;
+    projects.push(dir.clone());
+    let (program, env) = super::backend::app_client(client, &projects).ok_or("client_missing")?;
     let args = args(client);
     if program.shim && !args.iter().all(|a| agent::shim_safe(a)) {
         return Err(FAILED);

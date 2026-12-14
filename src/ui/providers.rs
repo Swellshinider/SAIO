@@ -1,8 +1,10 @@
 //! App Settings → Providers: which providers are enabled and whether the native clients answer.
-//! SAIO makes no provider calls. Test runs `<client> --version` and nothing else.
+//! SAIO makes no provider calls itself. Test runs `<client> --version`, and Refresh asks the
+//! client for its subscription limits (`run::usage`).
 
 use crate::theme::px;
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
@@ -71,23 +73,24 @@ impl State {
     }
 
     /// Asks a provider for its subscription limits, unless it is being asked.
-    pub(crate) fn query_usage(&mut self, id: &str) {
+    /// `projects` are the open ones, whose folders cannot supply the client.
+    pub(crate) fn query_usage(&mut self, id: &str, projects: &[PathBuf]) {
         if !self.is_querying(id) {
             self.usage_asked.insert(id.to_owned(), Instant::now());
             self.usage_pending
-                .push((id.to_owned(), usage::spawn_query(id)));
+                .push((id.to_owned(), usage::spawn_query(id, projects)));
         }
     }
 
     /// Asks again for the enabled providers that answered before, not too often.
-    pub(crate) fn refresh_usage(&mut self, list: &[Provider]) {
+    pub(crate) fn refresh_usage(&mut self, list: &[Provider], projects: &[PathBuf]) {
         for provider in list.iter().filter(|p| p.enabled && p.usage.is_some()) {
             if self
                 .usage_asked
                 .get(&provider.id)
                 .is_none_or(|at| at.elapsed() >= USAGE_PAUSE)
             {
-                self.query_usage(&provider.id);
+                self.query_usage(&provider.id, projects);
             }
         }
     }
@@ -125,7 +128,7 @@ fn kind_key(kind: ProviderKind) -> &'static str {
 }
 
 /// `2026-05-01T12:30:45Z` as `2026-05-01 12:30`.
-fn minute(iso: &str) -> String {
+pub(super) fn minute(iso: &str) -> String {
     iso.get(..16).unwrap_or(iso).replace('T', " ")
 }
 
