@@ -439,8 +439,12 @@ section while the app runs. The command palette's **Settings** entry opens Appea
   check result and version are stored in the app database `<config_dir>/saio.db` (the same
   `Store` type as a project database, opened by `project::app_db_path()`). Switching a
   native client on runs the Test, which checks that the client answers `--version`. API
-  providers are never contacted and stay "not checked". Provider records in a project
-  database are ignored. The recovery profiles
+  providers are never contacted and stay "not checked". An enabled native client's card shows
+  **Subscription usage**: a bar for each limit window with the percentage used, the time to its
+  reset, the plan and when it was checked, and **Refresh**, which
+  [asks the client](../architecture.md#providers). When the conversations stop working, SAIO
+  asks again for the enabled providers that answered before, at most once a minute each.
+  Provider records in a project database are ignored. The recovery profiles
   (per user, see [Recovery](runner.md#recovery)) are set up here too. A project that holds the
   recovery home, or sits inside it, is only detected when a run starts, and it then gets no
   recovery profile. SAIO never reads or stores provider credentials.
@@ -484,4 +488,4 @@ section while the app runs. The command palette's **Settings** entry opens Appea
 
 ## Out of scope
 
-Artifacts, external task sources, and provider sign-in and quota checks.
+Artifacts, external task sources, and provider sign-in checks.

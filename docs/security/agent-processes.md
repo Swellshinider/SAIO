@@ -211,6 +211,23 @@ environment variable.
 The agent process still shares the operator's account, and the client's own sign-in is
 available to it by design.
 
+## Subscription usage query
+
+The query for a client's subscription limits starts outside a project, when the user asks for it
+or after conversations stop working. It runs from `usage-query/`, an empty folder in SAIO's
+configuration folder, with the client's environment above, without any project's extra variables.
+`PATH` entries inside that folder or an open project are skipped. No model turn runs.
+
+- Claude Code starts with `--restricted --setting-sources= --strict-mcp-config
+  --disable-slash-commands --no-session-persistence --tools=`, so no settings, hooks, MCP server
+  or tool of the operator or a project loads.
+- Codex starts as `app-server` with the features SAIO turns off disabled and reads the
+  operator's configuration. No thread is started.
+- Antigravity runs `agy usage --json`, which takes no isolation options.
+
+The answer is untrusted text: numbers are bounded, names are sanitized, and nothing else of it
+is kept or logged.
+
 ## Logs and redaction
 
 Output (standard output and standard error together) is written line by line to

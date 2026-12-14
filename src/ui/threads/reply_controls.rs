@@ -417,6 +417,12 @@ pub(super) fn render_reply_composer_card(
     let workflow_selector = render_reply_workflow_selector(app, index, thread, cx);
     let guide_selector = render_reply_guide_selector(app, index, thread, cx);
     let action_btn = render_reply_action_buttons(app, index, thread, cx);
+    let usage_chip = app.projects[index]
+        .screens
+        .threads
+        .cached_providers
+        .as_deref()
+        .and_then(|list| crate::ui::usage::chip(app, list, &thread.provider_id, cx));
 
     theme::composer_card(cx)
         .overflow_hidden()
@@ -457,7 +463,8 @@ pub(super) fn render_reply_composer_card(
                         .child(agent_indicator)
                         .child(location_indicator)
                         .child(workflow_selector)
-                        .children(guide_selector),
+                        .children(guide_selector)
+                        .children(usage_chip),
                 )
                 .child(
                     h_flex()

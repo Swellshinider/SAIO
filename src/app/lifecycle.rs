@@ -144,6 +144,7 @@ impl SaioApp {
             app_db,
             app_store,
             providers_ui: ui::providers::State::default(),
+            turns_running: false,
             conversation_inputs: None,
             app_settings_section: Default::default(),
             locale,

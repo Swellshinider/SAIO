@@ -210,6 +210,8 @@
   "error.approval_stale": "Esa solicitud de aprobación ya no está activa.",
   "error.policy_denied": "Esa acción está bloqueada por el perfil del agente o la política de herramientas del proyecto.",
   "error.session_closed": "La sesión del cliente terminó de forma inesperada. Envía el mensaje de nuevo para iniciar una sesión nueva.",
+  "error.usage_unavailable": "El cliente no informó límites de suscripción. Solo los informa con un inicio de sesión de suscripción, en una versión que los tenga.",
+  "error.usage_failed": "SAIO no pudo pedir los límites al cliente. Comprueba que esté instalado y con la sesión iniciada.",
   "error.client_missing": "No se encontró el cliente en el PATH. Instálalo y vuelve a comprobar el proveedor.",
   "error.client_unsafe": "Un argumento o la ruta del cliente no se pudo pasar de forma segura, así que el cliente no se inició.",
   "error.client_mismatch": "El cliente no se inició con las herramientas y los controles que SAIO pidió, así que la sesión se cerró.",

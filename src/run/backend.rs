@@ -257,6 +257,27 @@ fn child_env(
     env
 }
 
+/// The client program and its environment for a query that belongs to no project. No `PATH`
+/// entry inside one of the `excluded` folders is used.
+pub(super) fn app_client(
+    client: Client,
+    excluded: &[PathBuf],
+) -> Option<(process::Program, Vec<(OsString, OsString)>)> {
+    let dirs = process::dirs_outside(&std::env::var_os("PATH")?, excluded);
+    let program = process::find_program(&dirs, client.program())?;
+    if program.shim && !shim_path_safe(&program.path) {
+        return None;
+    }
+    let env = child_env(
+        &|name| std::env::var_os(name),
+        std::env::join_paths(&dirs).ok(),
+        Some(client),
+        false,
+        &[],
+    );
+    Some((program, env))
+}
+
 /// The values passed on that look secret by their name, or carry a password
 /// in a proxy address. The log never holds them.
 fn secret_values(env: &[(OsString, OsString)]) -> Vec<String> {

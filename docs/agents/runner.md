@@ -530,5 +530,5 @@ each one as `runs.code.<code>`, showing a code it does not know as it is.
 ## Out of scope
 
 Docker or other container isolation, API providers, several runs at once in a project,
-rebase or automatic conflict resolution, external task sources, and provider sign-in or quota
+rebase or automatic conflict resolution, external task sources, and provider sign-in
 checks.

@@ -22,6 +22,7 @@ pub mod setup;
 pub mod skills;
 pub mod tasks;
 pub mod threads;
+pub mod usage;
 pub mod widgets;
 pub mod workflows;
 

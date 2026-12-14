@@ -112,6 +112,7 @@ pub fn catalog() -> Vec<Provider> {
             status: ProviderStatus::Configured,
             last_checked_at: None,
             version: None,
+            usage: None,
         })
         .collect()
 }

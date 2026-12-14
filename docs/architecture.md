@@ -286,13 +286,22 @@ providers. The operator enables the ones they use once, in App Settings, for eve
 choice is stored in the app database. A run or a thread reads it from there. Testing a native
 client runs `<client> --version` under the [local access](security.md#local-access) rules, and
 stops it, with what it started, at a timeout. It proves the client is installed and nothing about
-sign-in or quota. API providers are never contacted, so they stay "not checked".
+sign-in. API providers are never contacted, so they stay "not checked".
+
+Subscription usage comes from the client (`src/run/usage.rs`), with its own sign-in and no model
+turn: Claude Code answers the `get_usage` control request (experimental, so a build may answer
+with no limits), Codex the app server's `account/rateLimits/read` and Antigravity
+`agy usage --json`. The query is app-wide, so it starts the client outside a project's `Backend`,
+as [the usage query](security/agent-processes.md#subscription-usage-query) describes, and stops it
+within 45 seconds. The window length, model group, percentage, reset time and plan name are what
+is stored, on the provider in the app database. A client without subscription limits, such as one
+on an API key, is reported as unavailable, and the last stored answer stays.
 
 Providers are app-wide because they belong to the machine and the operator: a client is
 installed once and signed in once. Agents, workflows, budget and tool policy stay per
 project, so a project still decides what its agents may do. Every SAIO process on the machine
 shares the app database, so a check result is a fact about the machine that any of them may
-refresh. Losing the app database loses only the enabled flags and check results.
+refresh. Losing the app database loses only the enabled flags, check results and usage answers.
 
 ## Agent skills
 
