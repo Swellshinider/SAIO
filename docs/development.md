@@ -137,10 +137,10 @@ required (resizable panels, painting, hit testing) use `theme::pixels`, and comp
 widths with layout breakpoints through `theme::viewport_width`.
 
 Confirming the operator's own action is always a modal. A screen keeps the pending question in
-its `State`, returns the `confirm::dialog` for it from its `render_confirm`, and
-`ui::confirm::render` draws it over the whole window. Escape, a click outside and the back
-button change nothing. Approvals and questions from agents stay in the conversation and run
-streams.
+its `State` and returns the `confirm::dialog` for it from its `render_confirm`. The shell draws
+the dialog over the window, confines keyboard focus to it and suspends navigation shortcuts.
+Escape, a click outside and the back button dismiss the question without taking the action.
+Approvals and questions from agents stay in the conversation and run streams.
 
 ### Source files
 

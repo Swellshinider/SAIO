@@ -403,9 +403,10 @@ pub(crate) fn build_run_result(locale: Locale, run: &Run) -> Vec<StepResult> {
                 .take(SHOWN_RAW_LINES)
                 .map(logs::plain)
                 .collect();
-            (!lines.is_empty()).then(|| StepResult {
+            let cut = state.reports.len() > SHOWN_REPORTS || text.lines().count() > lines.len();
+            (!lines.is_empty() || cut).then(|| StepResult {
                 node: logs::plain(&state.node_id),
-                cut: text.lines().count() > lines.len(),
+                cut,
                 lines,
             })
         })

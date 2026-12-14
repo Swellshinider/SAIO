@@ -480,6 +480,29 @@ fn app_settings_render_and_project_menu_opens_tasks_runs_and_settings(cx: &mut T
             cx.notify();
         })
     });
+    draw(visual_cx);
+
+    #[cfg(target_os = "macos")]
+    let palette_shortcut = "cmd-k";
+    #[cfg(not(target_os = "macos"))]
+    let palette_shortcut = "ctrl-k";
+    use crate::ui::app_settings::Section;
+    for (query, section) in [
+        ("c o n v e r s a t i o n s", Section::Conversations),
+        ("s e t t i n g s space u p d a t e s", Section::Updates),
+    ] {
+        visual_cx.simulate_keystrokes(palette_shortcut);
+        draw(visual_cx);
+        assert!(app.read_with(visual_cx, |app, _| app.palette.open));
+        visual_cx.simulate_keystrokes(query);
+        draw(visual_cx);
+        visual_cx.simulate_keystrokes("enter");
+        draw(visual_cx);
+        assert_eq!(
+            app.read_with(visual_cx, |app, _| app.app_settings_section),
+            section
+        );
+    }
 
     // The `⋯` menu on the project row selects the project and opens its screens.
     visual_cx.update(|_, cx| {

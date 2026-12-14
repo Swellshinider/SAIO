@@ -300,27 +300,44 @@ pub fn build_items(app: &SaioApp) -> Vec<PaletteItem> {
         ),
         icon: theme::icon::SETTINGS,
         shortcut: None,
-        active: app.global_view == GlobalView::Settings,
+        active: app.global_view == GlobalView::Settings
+            && app.app_settings_section == Section::Appearance,
         attention: false,
         pre_matched: false,
         action: PaletteAction::OpenAppSettings(Section::Appearance),
     });
-    items.push(PaletteItem {
-        group: "nav.palette.group.navigation",
-        label: t("settings.providers"),
-        detail: Some(t("nav.settings")),
-        keywords: format!(
-            "{} {} providers claude codex antigravity agy anthropic openai",
-            t("settings.providers"),
-            t("nav.settings"),
+    for (section, icon, keywords) in [
+        (
+            Section::Conversations,
+            theme::icon::ROBOT,
+            "chat message limits",
         ),
-        icon: theme::icon::PROVIDER,
-        shortcut: None,
-        active: app.global_view == GlobalView::Settings,
-        attention: false,
-        pre_matched: false,
-        action: PaletteAction::OpenAppSettings(Section::Providers),
-    });
+        (
+            Section::Providers,
+            theme::icon::PROVIDER,
+            "providers claude codex antigravity agy anthropic openai",
+        ),
+        (
+            Section::Updates,
+            theme::icon::REFRESH,
+            "updates auto update",
+        ),
+    ] {
+        let label = t(section.title_key());
+        let settings = t("nav.settings");
+        items.push(PaletteItem {
+            group: "nav.palette.group.navigation",
+            keywords: format!("{label} {settings} {keywords}"),
+            label,
+            detail: Some(settings),
+            icon,
+            shortcut: None,
+            active: app.global_view == GlobalView::Settings && app.app_settings_section == section,
+            attention: false,
+            pre_matched: false,
+            action: PaletteAction::OpenAppSettings(section),
+        });
+    }
     items.push(PaletteItem {
         group: "nav.palette.group.navigation",
         label: t("update.check_now"),

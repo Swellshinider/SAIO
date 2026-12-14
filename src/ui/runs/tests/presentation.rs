@@ -767,3 +767,21 @@ fn a_blocked_run_an_unreported_cost_and_the_answers_of_a_run_read_as_such() {
         ]
     );
 }
+
+#[test]
+fn a_run_result_marks_omitted_reports_even_when_the_shown_lines_fit() {
+    let s = seed("runs-result-cut");
+    let mut run = s.ws.store.run("run-seed0").unwrap();
+    run.status = RunStatus::Succeeded;
+    run.nodes[0].reports = (0..SHOWN_REPORTS)
+        .map(|i| format!("Answer {}", i + 1))
+        .collect();
+    let result = view::build_run_result(Locale::English, &run);
+    assert_eq!(result[0].lines.len(), SHOWN_REPORTS);
+    assert!(!result[0].cut);
+
+    run.nodes[0].reports.push("Another answer".into());
+    let result = view::build_run_result(Locale::English, &run);
+    assert_eq!(result[0].lines.len(), SHOWN_REPORTS);
+    assert!(result[0].cut);
+}

@@ -289,7 +289,7 @@ pub(crate) fn render(
     let total_steps = run.nodes.len();
     let compact_stats = format!(
         "{} · {finished_steps}/{total_steps}",
-        runs::run_cost(locale, run.totals.cost_usd, runs::cost_unreported(run))
+        runs::run_cost(locale, run.totals.cost_usd, run.cost_unreported())
     );
     let starting = app.projects[index]
         .runner

@@ -194,24 +194,6 @@ pub(super) fn cost_limit(run: &Run) -> f64 {
         .min(run.flow.settings.budget_usd)
 }
 
-/// A client other than Claude Code does not report its cost.
-fn reports_cost(provider: &str) -> bool {
-    provider == "claude-code"
-}
-
-pub(crate) fn cost_unreported(run: &Run) -> bool {
-    run.flow
-        .nodes
-        .iter()
-        .filter(|n| n.kind == NodeKind::Agent)
-        .filter_map(|n| {
-            run.profiles
-                .iter()
-                .find(|p| Some(&p.id) == n.profile_id.as_ref())
-        })
-        .any(|p| !reports_cost(&p.model_policy.provider))
-}
-
 /// The step to show a log for when the operator has not picked one: the one that is
 /// running, else one that needs attention, else the last that finished.
 pub(super) fn default_node(run: &Run) -> Option<String> {

@@ -368,9 +368,6 @@ fn collect_filtered_items(app: &mut SaioApp) -> (Vec<InboxThreadRow>, Vec<InboxR
                         Filter::Attention | Filter::Archived => false,
                     };
                     if keep {
-                        let known = entry.sidebar_runs.iter().find(|sr| sr.id == r.id);
-                        let cost = known.map_or(0.0, |sr| sr.cost_usd);
-                        let cost_unreported = known.is_some_and(|sr| sr.cost_unreported);
                         runs.push(InboxRunRow {
                             project_root: entry.root.clone(),
                             project_name: pname.clone(),
@@ -380,8 +377,8 @@ fn collect_filtered_items(app: &mut SaioApp) -> (Vec<InboxThreadRow>, Vec<InboxR
                             status: r.status,
                             blocked: r.blocked,
                             created_at: r.created_at,
-                            cost_usd: cost,
-                            cost_unreported,
+                            cost_usd: r.cost_usd,
+                            cost_unreported: r.cost_unreported,
                             attention_count: 0,
                         });
                     }

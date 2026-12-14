@@ -76,7 +76,57 @@ fn instruction_views_render_across_locales_and_themes(cx: &mut TestAppContext) {
         }
     }
 
-    // The question is a modal: the back button keeps the instruction, accepting deletes it.
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
+    let previous_focus = visual.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            let focus = app.focus_handle();
+            window.focus(&focus, cx);
+            app.instructions_ui.open_detail(item.id.clone());
+            app.instructions_ui.confirm_delete = true;
+            cx.notify();
+            focus
+        })
+    });
+    visual.run_until_parked();
+    let current_focus =
+        |visual: &mut VisualTestContext| visual.update(|window, cx| window.focused(cx));
+    let modal_focus = current_focus(visual);
+    assert_ne!(modal_focus, Some(previous_focus.clone()));
+    visual.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-k cmd-shift-f"
+    } else {
+        "ctrl-k ctrl-shift-f"
+    });
+    visual.run_until_parked();
+    visual.update(|_, cx| {
+        let app = app.read(cx);
+        assert!(app.instructions_ui.confirm_delete);
+        assert!(!app.palette.open);
+        assert!(!app.sidebar_search_open);
+    });
+
+    visual.simulate_keystrokes("tab");
+    let back_focus = current_focus(visual);
+    assert_ne!(back_focus, modal_focus);
+    visual.simulate_keystrokes("tab");
+    let delete_focus = current_focus(visual);
+    assert_ne!(delete_focus, back_focus);
+    visual.simulate_keystrokes("tab");
+    assert_eq!(
+        current_focus(visual),
+        back_focus,
+        "Tab wraps within the modal"
+    );
+    visual.simulate_keystrokes("shift-tab");
+    assert_eq!(current_focus(visual), delete_focus, "Shift+Tab also wraps");
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("instruction-delete-backdrop").is_none());
+    assert_eq!(current_focus(visual), Some(previous_focus));
+    assert!(store.instruction(&item.id).is_ok());
+
+    // The back button keeps the instruction, and accepting deletes it.
     for (button, deleted) in [
         ("instruction-delete-cancel", false),
         ("instruction-delete-confirm", true),

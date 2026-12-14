@@ -24,6 +24,8 @@ fn ctrl_wheel_steps_the_zoom_and_scales_the_window(cx: &mut TestAppContext) {
                 cx,
             )
         });
+        let focus = app.read(cx).focus_handle();
+        window.focus(&focus, cx);
         gpui_kit::component::Root::new(app, window, cx)
     });
     let app = window.read_with(visual_cx, |root, _| {
@@ -98,6 +100,72 @@ fn ctrl_wheel_steps_the_zoom_and_scales_the_window(cx: &mut TestAppContext) {
     assert_eq!(row(visual_cx), before);
     wheel_at(visual_cx, page, down, Modifiers::default());
     assert_ne!(row(visual_cx), before, "a plain wheel scrolls this page");
+
+    // At the minimum window size the expanded-sidebar preference survives the compact layout,
+    // and the Appearance section and its zoom selector remain reachable.
+    visual_cx.simulate_resize(size(px(800.0), px(520.0)));
+    let page = point(px(500.0), px(400.0));
+    wheel_at(
+        visual_cx,
+        page,
+        ScrollDelta::Lines(point(0.0, -30.0)),
+        Modifiers::default(),
+    );
+    assert!(app.read_with(visual_cx, |app, _| app.sidebar_open));
+    assert!(visual_cx.debug_bounds("sidebar-toggle").is_none());
+    let appearance = visual_cx.debug_bounds("app-settings-appearance").unwrap();
+    let conversations = visual_cx
+        .debug_bounds("app-settings-conversations")
+        .unwrap();
+    let updates = visual_cx.debug_bounds("app-settings-updates").unwrap();
+    let zoom = visual_cx.debug_bounds("app-zoom").unwrap();
+    assert_eq!(appearance.top(), conversations.top());
+    assert!(appearance.right() <= conversations.left());
+    assert!(updates.right() <= px(800.0));
+    assert!(
+        zoom.top() > updates.bottom() && zoom.right() <= px(800.0) && zoom.bottom() <= px(520.0)
+    );
+    let at = zoom.center();
+    visual_cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+    visual_cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+    visual_cx.simulate_event(MouseMoveEvent {
+        position: point(px(0.0), px(0.0)),
+        ..Default::default()
+    });
+    visual_cx.run_until_parked();
+    visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+    visual_cx.simulate_keystrokes("down");
+    visual_cx.simulate_keystrokes("enter");
+    assert!(
+        state(visual_cx).0 < 200,
+        "the zoom selector changes the zoom"
+    );
+
+    visual_cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.set_zoom(200, cx);
+            window.focus(&app.focus_handle(), cx);
+        });
+    });
+    visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+    visual_cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-shift-f"
+    } else {
+        "ctrl-shift-f"
+    });
+    visual_cx.run_until_parked();
+    visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(visual_cx.debug_bounds("sidebar-search-btn").is_some());
+    visual_cx.simulate_keystrokes("q");
+    assert_eq!(
+        app.read_with(visual_cx, |app, _| app.sidebar_search_query.clone()),
+        "q"
+    );
+    visual_cx.simulate_keystrokes("escape");
+    visual_cx.run_until_parked();
+    visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(visual_cx.debug_bounds("sidebar-search-btn").is_none());
+    assert!(visual_cx.debug_bounds("rail-settings").is_some());
 
     // Over the workflow canvas the wheel belongs to the canvas.
     visual_cx.simulate_resize(size(px(1280.0), px(820.0)));

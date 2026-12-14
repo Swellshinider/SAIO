@@ -153,7 +153,8 @@ impl SaioApp {
             quit: Quit::Idle,
             project_close: None,
             palette: command_palette::State::default(),
-            confirm_shown: false,
+            modal_focus: None,
+            focus_before_modal: None,
             updater,
             update_state: UpdateState::Idle,
             cached_release_notes,
@@ -235,8 +236,12 @@ impl SaioApp {
         self.quit != Quit::Idle || self.project_close.is_some()
     }
 
+    pub(super) fn modal_active(&self) -> bool {
+        self.close_guard_active() || self.modal_focus.is_some()
+    }
+
     pub(crate) fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.close_guard_active() {
+        if self.modal_active() {
             return;
         }
         self.ensure_recents_probe();

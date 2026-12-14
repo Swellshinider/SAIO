@@ -521,7 +521,7 @@ fn render_run_top_bar(
     let total_steps = run.nodes.len();
     let compact_stats = format!(
         "{} · {finished_steps}/{total_steps}",
-        run_cost(locale, run.totals.cost_usd, cost_unreported(run))
+        run_cost(locale, run.totals.cost_usd, run.cost_unreported())
     );
 
     let identity = h_flex()

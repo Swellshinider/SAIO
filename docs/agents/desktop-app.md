@@ -414,10 +414,12 @@ for every failure code the run module can emit, so a new code cannot ship withou
 ## App Settings
 
 A global screen, opened from **Settings** in the sidebar footer and from the command palette. It
-does not depend on the selected project. A sub sidebar lists its sections (**Appearance**,
-**Conversations**, **Providers** and **Updates**) and one shows at a time, with each setting on
-its own row. The screen keeps the last section while the app runs; the command palette's
-**Settings** entry opens Appearance and its **Providers** entry opens Providers.
+does not depend on the selected project. Its section buttons (**Appearance**, **Conversations**,
+**Providers** and **Updates**) sit beside the settings on wide layouts and above them when
+space is limited. App Settings uses the icon rail when the expanded sidebar leaves too little
+room. Sidebar search expands the rail while the search field is open. The screen keeps the last
+section while the app runs. The command palette's **Settings** entry opens Appearance, and
+**Conversations**, **Providers** and **Updates** open their sections.
 
 - **Appearance.** The theme (`System` / `Light` / `Dark`), the language (`English`,
   `Português (Brasil)`, `Español`) and the zoom, all persisted per user. **Zoom** scales the

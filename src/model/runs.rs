@@ -379,6 +379,20 @@ pub struct Run {
 }
 
 impl Run {
+    /// Only Claude Code reports cost. A run that uses another client has unreported cost.
+    pub fn cost_unreported(&self) -> bool {
+        self.flow
+            .nodes
+            .iter()
+            .filter(|node| node.kind == NodeKind::Agent)
+            .filter_map(|node| {
+                self.profiles
+                    .iter()
+                    .find(|profile| Some(&profile.id) == node.profile_id.as_ref())
+            })
+            .any(|profile| profile.model_policy.provider != "claude-code")
+    }
+
     /// Waiting only on a blocked step. The stored status stays `AwaitingApproval`, but there
     /// is nothing to approve or answer.
     pub fn is_blocked(&self) -> bool {

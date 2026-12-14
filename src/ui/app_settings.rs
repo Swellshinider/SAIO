@@ -1,5 +1,5 @@
-//! Global App Settings: a sub sidebar that shows one section at a time (Appearance,
-//! Conversations, Providers, Updates). It does not depend on the selected project.
+//! Global App Settings shows one section at a time (Appearance, Conversations, Providers,
+//! Updates). It does not depend on the selected project.
 
 use crate::theme::px;
 use std::ops::RangeInclusive;
@@ -7,7 +7,7 @@ use std::ops::RangeInclusive;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{InputEvent, InputState, NumberInput, NumberInputEvent};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
-use gpui_kit::component::{Disableable, Icon, Sizable, h_flex, v_flex};
+use gpui_kit::component::{Disableable, Icon, Selectable, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
@@ -17,6 +17,10 @@ use crate::i18n::Locale;
 use crate::project::{Registry, ThemePreference, ZOOM_LEVELS};
 use crate::theme::{self, Tone};
 use crate::update::{self, UpdateState};
+
+/// Space for the controls and page padding when Settings uses its compact navigation.
+pub(crate) const MIN_CONTENT_WIDTH: f32 = 340.0;
+const SECTION_NAV_WIDTH: f32 = 208.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Section {
@@ -45,7 +49,7 @@ impl Section {
         }
     }
 
-    fn title_key(self) -> &'static str {
+    pub(crate) fn title_key(self) -> &'static str {
         match self {
             Self::Appearance => "app_settings.appearance",
             Self::Conversations => "app_settings.conversations",
@@ -84,7 +88,12 @@ pub struct ConversationInputs {
 /// One conversation limit in the `Registry`.
 type Limit = fn(&mut Registry) -> &mut u32;
 
-pub fn render(app: &mut SaioApp, window: &mut Window, cx: &mut Context<SaioApp>) -> AnyElement {
+pub fn render(
+    app: &mut SaioApp,
+    available_width: f32,
+    window: &mut Window,
+    cx: &mut Context<SaioApp>,
+) -> AnyElement {
     let locale = app.locale;
     let section = app.app_settings_section;
     let body = match section {
@@ -93,85 +102,76 @@ pub fn render(app: &mut SaioApp, window: &mut Window, cx: &mut Context<SaioApp>)
         Section::Providers => providers::render(app, cx),
         Section::Updates => updates(app, cx).into_any_element(),
     };
-    let page = theme::page(
-        locale.text(section.title_key()).to_owned(),
-        Some(locale.text(section.hint_key()).to_owned().into()),
-        None,
-        body,
-        cx,
-    );
-
-    h_flex()
-        .size_full()
-        .items_start()
-        .child(sub_sidebar(app, cx))
+    let compact = available_width < MIN_CONTENT_WIDTH + SECTION_NAV_WIDTH;
+    let page = div()
         // The id keeps one scroll position per section.
-        .child(
-            div()
-                .id(section.id().to_owned() + "-page")
-                .h_full()
-                .flex_1()
-                .min_w_0()
-                .child(page),
-        )
+        .id(section.id().to_owned() + "-page")
+        .flex_1()
+        .min_size_0()
+        .size_full()
+        .child(theme::page(
+            locale.text(section.title_key()).to_owned(),
+            Some(locale.text(section.hint_key()).to_owned().into()),
+            None,
+            body,
+            cx,
+        ));
+
+    div()
+        .flex()
+        .when(compact, |layout| layout.flex_col())
+        .size_full()
+        .child(section_nav(app, compact, cx))
+        .child(page)
         .into_any_element()
 }
 
-fn sub_sidebar(app: &SaioApp, cx: &mut Context<SaioApp>) -> Div {
+fn section_nav(app: &SaioApp, compact: bool, cx: &mut Context<SaioApp>) -> Div {
     let s = theme::surfaces(cx);
     let locale = app.locale;
 
-    v_flex()
-        .w(px(208.0))
-        .h_full()
+    div()
+        .flex()
         .flex_shrink_0()
-        .px(px(12.0))
-        .py(px(24.0))
+        .tab_group()
         .gap(px(2.0))
-        .border_r_1()
         .border_color(s.border)
-        .child(
-            div()
-                .px(px(10.0))
-                .pb(px(14.0))
-                .text_size(px(15.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(s.text)
-                .child(locale.text("nav.settings").to_owned()),
-        )
+        .when(compact, |nav| {
+            nav.w_full().flex_wrap().p(px(8.0)).border_b_1()
+        })
+        .when(!compact, |nav| {
+            nav.flex_col()
+                .w(px(SECTION_NAV_WIDTH))
+                .h_full()
+                .px(px(12.0))
+                .py(px(24.0))
+                .border_r_1()
+                .child(
+                    div()
+                        .px(px(10.0))
+                        .pb(px(14.0))
+                        .text_size(px(15.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(s.text)
+                        .child(locale.text("nav.settings").to_owned()),
+                )
+        })
         .children(Section::ALL.map(|section| {
             let selected = app.app_settings_section == section;
-            h_flex()
-                .id(section.id())
+            Button::new(section.id())
                 .debug_selector(move || section.id().into())
-                .w_full()
-                .px(px(10.0))
-                .py(px(7.0))
-                .gap(px(8.0))
-                .items_center()
-                .rounded(px(theme::WIDGET_RADIUS))
-                .cursor_pointer()
-                .when(selected, |item| item.bg(s.active_row))
-                .hover(|st| st.bg(if selected { s.active_row } else { s.hover }))
+                .small()
+                .ghost()
+                .selected(selected)
+                .toggled(selected)
+                .label(locale.text(section.title_key()).to_owned())
+                .when(!compact, |button| {
+                    button.w_full().justify_start().icon(section.icon())
+                })
                 .on_click(cx.listener(move |app, _, _, cx| {
                     app.app_settings_section = section;
                     cx.notify();
                 }))
-                .child(
-                    section
-                        .icon()
-                        .small()
-                        .text_color(if selected { s.text } else { s.muted }),
-                )
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .text_sm()
-                        .when(selected, |d| d.font_weight(FontWeight::MEDIUM))
-                        .text_color(if selected { s.text } else { s.secondary })
-                        .child(locale.text(section.title_key()).to_owned()),
-                )
         }))
 }
 
@@ -372,7 +372,7 @@ fn appearance(app: &SaioApp, cx: &mut Context<SaioApp>) -> Div {
     let locale = app.locale;
     let current_theme = app.registry.theme;
 
-    let themes = h_flex().items_center().gap(px(6.0)).children(
+    let themes = h_flex().flex_wrap().items_center().gap(px(6.0)).children(
         [
             (ThemePreference::System, theme::icon::PALETTE),
             (ThemePreference::Light, theme::icon::SUN),
@@ -400,6 +400,7 @@ fn appearance(app: &SaioApp, cx: &mut Context<SaioApp>) -> Div {
     );
 
     let languages = h_flex()
+        .flex_wrap()
         .items_center()
         .gap(px(6.0))
         .children(Locale::ALL.map(|loc| {

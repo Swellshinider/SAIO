@@ -57,7 +57,7 @@ pub struct TaskSearchHit {
     pub snippet: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct RunSearchHit {
     pub id: String,
     pub task_title: String,
@@ -65,9 +65,11 @@ pub struct RunSearchHit {
     pub status: RunStatus,
     pub blocked: bool,
     pub created_at: String,
+    pub cost_usd: f64,
+    pub cost_unreported: bool,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct ProjectSearchResults {
     pub threads: Vec<ThreadSearchHit>,
     pub tasks: Vec<TaskSearchHit>,
@@ -259,6 +261,8 @@ impl Store {
             if matches_all_terms(&haystack, &terms) {
                 runs.push(RunSearchHit {
                     blocked: run.is_blocked(),
+                    cost_unreported: run.cost_unreported(),
+                    cost_usd: run.totals.cost_usd,
                     id: run.id,
                     task_title: run.task.title,
                     workflow_name: run.flow.name,

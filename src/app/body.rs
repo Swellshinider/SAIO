@@ -1,5 +1,6 @@
 use super::*;
 use crate::theme::px;
+use gpui_kit::base::FocusTrapElement as _;
 
 impl SaioApp {
     fn render_welcome(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -121,7 +122,12 @@ impl SaioApp {
             .into_any_element()
     }
 
-    fn render_body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_body(
+        &mut self,
+        available_width: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         if self.global_view == GlobalView::Inbox {
             return ui::inbox::render(self, window, cx);
         }
@@ -132,7 +138,7 @@ impl SaioApp {
             return ui::skills::render(self, window, cx);
         }
         if self.global_view == GlobalView::Settings {
-            return ui::app_settings::render(self, window, cx);
+            return ui::app_settings::render(self, available_width, window, cx);
         }
         if self.global_view == GlobalView::ReleaseNotes {
             return ui::release_notes::render(self, cx);
@@ -276,7 +282,7 @@ impl Render for SaioApp {
         }
         self.focus_lost.get_or_insert_with(|| {
             cx.on_focus_lost(window, |app, window, cx| {
-                window.focus(&app.focus_handle, cx);
+                window.focus(app.modal_focus.as_ref().unwrap_or(&app.focus_handle), cx);
             })
         });
         if std::mem::take(&mut self.pending_activate) {
@@ -303,17 +309,26 @@ impl Render for SaioApp {
         let main_area: AnyElement = if matches!(self.quit, Quit::Stopping | Quit::Leaving) {
             div().flex_1().bg(s.canvas).into_any_element()
         } else {
+            let viewport_width = theme::viewport_width(window, cx);
+            let allow_expanded = self.global_view != GlobalView::Settings
+                || self.sidebar_search_open
+                || viewport_width - self.sidebar_width >= ui::app_settings::MIN_CONTENT_WIDTH;
+            let show_expanded = self.sidebar_open && allow_expanded;
+            let sidebar_width = if show_expanded {
+                self.sidebar_width
+            } else {
+                RAIL_WIDTH
+            };
             let body = div()
                 .flex_1()
                 .min_w_0()
                 .h_full()
                 .bg(s.canvas)
-                .child(self.render_body(window, cx));
+                .child(self.render_body(viewport_width - sidebar_width, window, cx));
 
-            if self.sidebar_open {
+            if show_expanded {
                 let sidebar = self.render_sidebar_expanded(window, cx);
                 let initial_width = self.sidebar_width;
-                let viewport_width = theme::viewport_width(window, cx);
                 let app_handle = cx.entity().clone();
                 h_resizable("saio-shell-split")
                     .with_state(&resize_state)
@@ -345,7 +360,7 @@ impl Render for SaioApp {
                     .child(resizable_panel().child(body))
                     .into_any_element()
             } else {
-                let rail = self.render_sidebar_rail(cx);
+                let rail = self.render_sidebar_rail(allow_expanded, cx);
                 h_flex()
                     .size_full()
                     .child(rail)
@@ -356,9 +371,25 @@ impl Render for SaioApp {
 
         let update_popover = self.render_update_popover(cx);
         let palette_overlay = command_palette::render(self, window, cx);
-        let close_overlay = self.render_close_overlay(cx);
-        let confirm_overlay = ui::confirm::render(self, cx);
-        self.confirm_shown = confirm_overlay.is_some();
+        let modal = self
+            .render_close_overlay(cx)
+            .or_else(|| ui::confirm::render(self, cx));
+        if modal.is_some() {
+            let focus = self.modal_focus.get_or_insert_with(|| {
+                self.focus_before_modal = window.focused(cx).map(|focus| focus.downgrade());
+                cx.focus_handle()
+            });
+            if !focus.contains_focused(window, cx) {
+                window.focus(focus, cx);
+            }
+        } else if self.modal_focus.take().is_some() {
+            let previous = self
+                .focus_before_modal
+                .take()
+                .and_then(|focus| focus.upgrade());
+            window.focus(previous.as_ref().unwrap_or(&self.focus_handle), cx);
+        }
+        let modal_focus = self.modal_focus.clone();
 
         let app = cx.entity().clone();
         let zoom_listener = canvas(
@@ -385,7 +416,7 @@ impl Render for SaioApp {
             .text_color(s.text)
             .child(zoom_listener)
             .on_action(cx.listener(|app, _: &OpenCommandPalette, window, cx| {
-                if app.close_guard_active() {
+                if app.modal_active() {
                     return;
                 }
                 if app.palette.open {
@@ -395,21 +426,21 @@ impl Render for SaioApp {
                 }
             }))
             .on_action(cx.listener(|app, _: &ToggleSidebar, _, cx| {
-                if app.close_guard_active() {
+                if app.modal_active() {
                     return;
                 }
                 app.set_sidebar_open(!app.sidebar_open);
                 cx.notify();
             }))
             .on_action(cx.listener(|app, _: &ToggleInspector, _, cx| {
-                if app.close_guard_active() {
+                if app.modal_active() {
                     return;
                 }
                 app.set_inspector_open(!app.inspector_open);
                 cx.notify();
             }))
             .on_action(cx.listener(|app, _: &ToggleSidebarSearch, window, cx| {
-                if app.close_guard_active() {
+                if app.modal_active() {
                     return;
                 }
                 if app.sidebar_open && app.sidebar_search_open {
@@ -419,7 +450,7 @@ impl Render for SaioApp {
                 }
             }))
             .on_action(cx.listener(|app, _: &FindInThread, window, cx| {
-                if app.close_guard_active() {
+                if app.modal_active() {
                     return;
                 }
                 if app.global_view == GlobalView::Project
@@ -438,24 +469,28 @@ impl Render for SaioApp {
                 }
             }))
             .on_action(cx.listener(|app, _: &DismissOverlay, window, cx| {
-                if app.palette.open {
+                let modal_shown = app.modal_focus.is_some();
+                if app.quit == Quit::Stopping {
+                    return;
+                }
+                if app.quit == Quit::Asking || app.project_close.is_some() {
+                    app.answer(Answer::Stay, cx);
+                } else if modal_shown && app.global_view == GlobalView::Skills {
+                    app.skills_ui.dismiss_confirm();
+                    cx.notify();
+                } else if modal_shown && app.global_view == GlobalView::Instructions {
+                    app.instructions_ui.dismiss_confirm();
+                    cx.notify();
+                } else if !modal_shown && app.palette.open {
                     app.close_palette(window, cx);
-                } else if app.update_popover_pinned
-                    || app.update_button_hovered
-                    || app.update_card_hovered
+                } else if !modal_shown
+                    && (app.update_popover_pinned
+                        || app.update_button_hovered
+                        || app.update_card_hovered)
                 {
                     app.dismiss_update_popover();
                     cx.notify();
-                } else if app.quit == Quit::Asking || app.project_close.is_some() {
-                    app.answer(Answer::Stay, cx);
-                    window.focus(&app.focus_handle, cx);
-                } else if app.confirm_shown && app.global_view == GlobalView::Skills {
-                    app.skills_ui.dismiss_confirm();
-                    cx.notify();
-                } else if app.confirm_shown && app.global_view == GlobalView::Instructions {
-                    app.instructions_ui.dismiss_confirm();
-                    cx.notify();
-                } else if app.sidebar_search_open && !app.confirm_shown {
+                } else if !modal_shown && app.sidebar_search_open {
                     app.close_sidebar_search(window, cx);
                 } else if app.global_view == GlobalView::Project
                     && let Some(root) = app.selected.clone()
@@ -475,10 +510,12 @@ impl Render for SaioApp {
                         Tab::Settings => false,
                     };
                     if handled {
-                        if was_file_picker {
-                            ui::threads::focus_active_composer(app, idx, window, cx);
-                        } else {
-                            window.focus(&app.focus_handle, cx);
+                        if !modal_shown {
+                            if was_file_picker {
+                                ui::threads::focus_active_composer(app, idx, window, cx);
+                            } else {
+                                window.focus(&app.focus_handle, cx);
+                            }
                         }
                         cx.notify();
                     }
@@ -488,7 +525,14 @@ impl Render for SaioApp {
             .child(div().flex_1().min_h_0().w_full().child(main_area))
             .when_some(update_popover, |root, overlay| root.child(overlay))
             .when_some(palette_overlay, |root, overlay| root.child(overlay))
-            .when_some(confirm_overlay, |root, overlay| root.child(overlay))
-            .when_some(close_overlay, |root, overlay| root.child(overlay))
+            .when_some(modal.zip(modal_focus), |root, (overlay, focus)| {
+                root.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .child(overlay)
+                        .focus_trap("saio-modal", &focus),
+                )
+            })
     }
 }

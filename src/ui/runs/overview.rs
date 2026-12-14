@@ -338,7 +338,7 @@ pub(super) fn render_overview(
         (
             "cost",
             locale.text("runs.totals.cost"),
-            if totals.cost_usd == 0.0 && cost_unreported(run) {
+            if totals.cost_usd == 0.0 && run.cost_unreported() {
                 run_cost(locale, 0.0, true)
             } else {
                 of(money(totals.cost_usd), money(limit_usd))
@@ -446,7 +446,7 @@ pub(super) fn render_overview(
                         )),
                 ),
         )
-        .when(cost_unreported(run), |this| {
+        .when(run.cost_unreported(), |this| {
             this.child(
                 div()
                     .text_xs()
