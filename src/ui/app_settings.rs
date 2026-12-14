@@ -166,7 +166,8 @@ fn section_nav(app: &SaioApp, compact: bool, cx: &mut Context<SaioApp>) -> Div {
                 .toggled(selected)
                 .label(locale.text(section.title_key()).to_owned())
                 .when(!compact, |button| {
-                    button.w_full().justify_start().icon(section.icon())
+                    // The button centers its content, so a spacer pushes it to the left.
+                    button.w_full().icon(section.icon()).child(div().flex_1())
                 })
                 .on_click(cx.listener(move |app, _, _, cx| {
                     app.app_settings_section = section;
