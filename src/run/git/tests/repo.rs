@@ -97,8 +97,10 @@ pub(super) fn program(dir: &Path, name: &str) {
     });
     // On Unix, a missing shebang interpreter fails directly in `execve`/`posix_spawn` on both
     // Linux and macOS (avoiding macOS's `/bin/sh` fallback on plain text executables).
+    // On Windows, an empty `.exe` fails directly with `ERROR_BAD_EXE_FORMAT` without
+    // triggering the Wow64 16-bit compatibility hard error (Event 1109).
     let contents = if cfg!(windows) {
-        "not really"
+        ""
     } else {
         "#!/nonexistent-saio-interpreter\n"
     };
