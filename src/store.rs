@@ -259,7 +259,7 @@ impl Store {
     fn random_hex(&self) -> Result<String> {
         Ok(self
             .conn
-            .query_row("SELECT lower(hex(randomblob(4)))", [], |row| row.get(0))?)
+            .query_row("SELECT lower(hex(randomblob(8)))", [], |row| row.get(0))?)
     }
 
     pub fn new_id(&self, prefix: &str) -> Result<String> {

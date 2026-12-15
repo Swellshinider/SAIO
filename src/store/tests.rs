@@ -46,6 +46,13 @@ pub fn agent_input(name: &str, role: &str) -> AgentInput {
     }
 }
 
+/// `put` replaces on conflict, so an id has to be wide enough never to repeat.
+#[test]
+fn ids_carry_64_random_bits() {
+    let id = memory().new_id("ev").unwrap();
+    assert_eq!(id.len(), "ev-".len() + 16, "{id}");
+}
+
 #[test]
 fn tasks_are_created_trimmed_listed_in_order_and_moved() {
     let store = memory();
