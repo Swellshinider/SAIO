@@ -757,3 +757,17 @@ fn registry_defaults_theme_to_system_and_round_trips_preferences() {
         assert_eq!(round.last_seen_version.as_deref(), Some("0.1.0"));
     }
 }
+
+#[test]
+fn a_lock_dropped_a_moment_later_is_still_acquired_and_a_held_one_is_refused() {
+    let dir = Scratch::new("lock-wait");
+    fs::create_dir_all(dir.0.join(DIR)).unwrap();
+    let held = acquire_lock(&dir.0).unwrap();
+    assert!(matches!(acquire_lock(&dir.0), Err(Error::Locked)));
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        drop(held);
+    });
+    assert!(acquire_lock(&dir.0).is_ok());
+    release.join().unwrap();
+}
