@@ -13,9 +13,7 @@ fn session_open(fx: &Fx, profile: AgentProfile) -> SessionOpen {
         model_override: None,
         policy: ToolPolicy::default(),
         permission_mode: PermissionMode::Ask,
-        location: ExecutionLocation::Worktree,
         workdir: fx.work.clone(),
-        idle_timeout: Duration::from_secs(600),
         memory: false,
     }
 }
@@ -26,7 +24,6 @@ fn turn(turn: u32, text: &str) -> SessionTurn {
         turn,
         text: text.into(),
         permission_mode: PermissionMode::Ask,
-        model_override: None,
     }
 }
 

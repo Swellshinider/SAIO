@@ -7,6 +7,7 @@ mod attachments;
 mod git;
 mod history;
 mod instructions;
+mod preamble;
 mod queue;
 mod supervisor;
 mod worktrees;

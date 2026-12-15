@@ -77,7 +77,6 @@ fn a_job_told_to_stop_before_its_thread_runs_makes_no_worktree() {
     assert!(matches!(outcome, Outcome::Agent(Err(f)) if f.code == "cancelled"));
     let tests = engine::Launch::Tests {
         job: TestJob {
-            run_id: id,
             node_id: "t".into(),
             commands: vec![],
             denied_commands: vec![],

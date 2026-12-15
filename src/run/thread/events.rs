@@ -464,14 +464,8 @@ impl Worker {
                 if saved.is_ok() {
                     if let Some(live) = self.sessions.get_mut(thread_id) {
                         live.pause_active_timer();
-                        live.pending_approvals.insert(
-                            request_id,
-                            PendingApproval {
-                                turn,
-                                item_id: id,
-                                action,
-                            },
-                        );
+                        live.pending_approvals
+                            .insert(request_id, PendingApproval { turn, item_id: id });
                     }
                     self.emit_changed(thread_id);
                 } else {

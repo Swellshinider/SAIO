@@ -4,9 +4,9 @@ use super::*;
 /// The newest threads of a project, see `Store::recent_threads`.
 pub struct RecentThreads {
     pub threads: Vec<Thread>,
-    #[allow(dead_code)]
+    #[cfg_attr(not(test), allow(dead_code))]
     pub total: usize,
-    #[allow(dead_code)]
+    #[cfg_attr(not(test), allow(dead_code))]
     pub skipped: usize,
 }
 

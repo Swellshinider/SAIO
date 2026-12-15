@@ -8,16 +8,14 @@
 
 use std::fs;
 use std::path::{Component, Path, PathBuf};
-use std::time::Duration;
 
 use super::Failure;
 use super::engine::{file_name, is_denied, normalize as normalize_cmd};
 use super::process::normal;
 use super::redact::Redactor;
 use crate::model::{
-    AgentPermissions, AgentProfile, Escalation, ExecutionLocation, FileChangeKind, NetworkMode,
-    PermissionMode, ThreadApprovalAction, ThreadSessionRef, ThreadUsage, ToolItemState, ToolPolicy,
-    assigned,
+    AgentPermissions, AgentProfile, Escalation, FileChangeKind, NetworkMode, PermissionMode,
+    ThreadApprovalAction, ThreadSessionRef, ThreadUsage, ToolItemState, ToolPolicy, assigned,
 };
 
 mod gate;
@@ -98,8 +96,6 @@ pub(crate) fn is_destructive(command: &str) -> bool {
 }
 
 /// Configuration handed to `Backend::open_session` to start one long-lived session.
-/// Fields are read by client adapters and scripted test sessions.
-#[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub struct SessionOpen {
     pub thread_id: String,
@@ -107,21 +103,19 @@ pub struct SessionOpen {
     pub model_override: Option<String>,
     pub policy: ToolPolicy,
     pub permission_mode: PermissionMode,
-    pub location: ExecutionLocation,
     pub workdir: PathBuf,
-    pub idle_timeout: Duration,
     /// The client gets the project memory tool.
     pub memory: bool,
 }
 
 /// One operator turn dispatched into an already-open `InteractiveSession`.
-#[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub struct SessionTurn {
     pub turn: u32,
     pub text: String,
+    // Read by scripted session tests verifying mode propagation across turns.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub permission_mode: PermissionMode,
-    pub model_override: Option<String>,
 }
 
 /// One-time decision returned to the live session for a specific pending approval request.
@@ -134,7 +128,6 @@ pub struct ApprovalReply {
 }
 
 /// Events emitted asynchronously by an `InteractiveSession` toward the `ThreadSupervisor`.
-#[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub enum SessionEvent {
     Started {

@@ -17,7 +17,6 @@ fn in_turn() -> State {
             turn: 3,
             text: "hi".into(),
             permission_mode: PermissionMode::Ask,
-            model_override: None,
         })
         .unwrap();
     assert_eq!(start["method"], "turn/start");
@@ -508,7 +507,6 @@ fn interrupt_waits_for_the_turn_id_and_ends_the_turn() {
         turn: 1,
         text: "go".into(),
         permission_mode: PermissionMode::Auto,
-        model_override: None,
     };
     let start = state.start_turn(&turn).unwrap();
     assert_eq!(state.start_turn(&turn), Err("invalid_state"));
@@ -541,7 +539,6 @@ fn failures_end_the_turn_with_a_clean_detail() {
             turn: 1,
             text: "go".into(),
             permission_mode: PermissionMode::Ask,
-            model_override: None,
         })
         .unwrap();
     let events = emitted(feed(
