@@ -21,6 +21,10 @@ use super::process::{Live, LivePipes, spawn_live};
 /// How much of the client's error output is kept for the closing message.
 const STDERR_TAIL: usize = 4 * 1024;
 
+/// The longest line read from a session. A permission request carries the whole input of a
+/// tool, such as a file to write, so it is far above the limit of a one-shot run.
+const MAX_SESSION_LINE: usize = 16 * 1024 * 1024;
+
 /// What the backend found and checked for a client, handed to its adapter.
 pub(super) struct Launch {
     pub program: PathBuf,
@@ -128,7 +132,8 @@ impl Wire {
 }
 
 /// Reads the client's output on a thread of its own. `on_line` gets each line that is a JSON
-/// value (others, and lines cut at the length limit, are skipped). When the output ends,
+/// value (others are skipped). A line over `MAX_SESSION_LINE` ends the session: it may be a
+/// request the client now waits on. When the output ends,
 /// `on_end` gets the exit code, if the client ended within a moment, and the tail of what it
 /// wrote to standard error, unredacted: the adapter sanitizes it before it goes anywhere.
 pub(super) fn read(
@@ -156,9 +161,10 @@ pub(super) fn read(
         }
     });
     std::thread::spawn(move || {
-        let mut lines = Lines::default();
+        let mut lines = Lines::up_to(MAX_SESSION_LINE);
         let mut each = |bytes: &[u8], cut: bool| {
             if cut {
+                wire.kill();
                 return;
             }
             if let Ok(value) = serde_json::from_slice::<Value>(bytes) {
@@ -189,4 +195,31 @@ pub(super) fn read(
             .collect();
         on_end(code, String::from_utf8_lossy(&bytes).into_owned());
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::project::tests::Scratch;
+
+    #[test]
+    fn a_line_over_the_limit_ends_the_session() {
+        let dir = Scratch::new("wire");
+        let line = "x".repeat(MAX_SESSION_LINE + 1);
+        std::fs::write(dir.0.join("out"), format!("{line}\n")).unwrap();
+        // A client that writes the line and then waits, as one with an open request does.
+        let (program, args) = if cfg!(windows) {
+            let shell = std::env::var_os("ComSpec").unwrap();
+            (shell, ["/d", "/c", "type out & ping -n 60 127.0.0.1 >nul"])
+        } else {
+            (OsString::from("/bin/sh"), ["-c", "cat out; sleep 60", "sh"])
+        };
+        let args: Vec<OsString> = args.into_iter().map(OsString::from).collect();
+        let env: Vec<_> = std::env::vars_os().collect();
+        let (wire, output) = spawn(Path::new(&program), &args, &dir.0, &env).unwrap();
+        let (ended, end) = mpsc::channel();
+        read(output, wire, |_| {}, move |_, _| ended.send(()).unwrap());
+        end.recv_timeout(Duration::from_secs(20))
+            .expect("the client is stopped");
+    }
 }

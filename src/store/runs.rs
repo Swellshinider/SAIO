@@ -145,6 +145,8 @@ impl Store {
         self.put(APPROVAL, &approval.id, approval)
     }
 
+    /// The approvals of a run, for tests: the app and the engine read `approvals_lenient`.
+    #[cfg(test)]
     pub fn approvals(&self, run_id: &str) -> Result<Vec<Approval>> {
         match self.of_run(APPROVAL, run_id)? {
             (approvals, 0) => Ok(approvals),

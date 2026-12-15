@@ -387,7 +387,8 @@ marks active turns `interrupted`, closes open streaming items and withdraws pend
 
 `RealBackend::open_session` starts the Claude Code, Codex or Antigravity adapter.
 The adapters speak one
-JSON value per line over `session_wire.rs`, and they turn the client's permission requests into
+JSON value per line over `session_wire.rs` (a line over 16 MiB ends the session, since it may be a
+request the client waits on), and they turn the client's permission requests into
 `ApprovalRequested` events for the supervisor's gate.
 [Client adapters](security/sessions.md#client-adapters) states the controls each one starts
 with and which mode switches restart the process. A new session process gets a `Session context`
