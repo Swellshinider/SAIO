@@ -13,5 +13,10 @@
   "setup.section.budget": "Límites de presupuesto",
   "setup.section.tool_policy": "Política de herramientas",
   "setup.project": "Proyecto",
+  "setup.defaults_title": "Agentes predeterminados",
+  "setup.default_provider": "Cliente para los agentes predeterminados",
+  "setup.provider_note.codex": "Las conversaciones con Codex funcionan con la configuración predeterminada. Las ejecuciones de flujos de trabajo requieren la lista Rutas denegadas vacía en Límites y herramientas.",
+  "setup.provider_note.antigravity": "Las conversaciones con Antigravity funcionan con la configuración predeterminada. Las ejecuciones de flujos de trabajo requieren la lista Rutas denegadas vacía en Límites y herramientas.",
+  "setup.clear_denied_paths": "Vaciar la lista inicial de Rutas denegadas para que las ejecuciones de flujos de trabajo puedan iniciarse de inmediato (mantiene Comandos denegados y el modo de red Sin red)",
   "setup.copy_title": "Empezar desde otro proyecto"
 }

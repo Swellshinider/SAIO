@@ -99,11 +99,36 @@ fn lists_blanks_and_presets_are_cleaned() {
 fn blank_input_prefers_an_enabled_provider() {
     let mut list = providers::catalog();
     assert_eq!(blank_input(&list).model_policy.provider, "claude-code");
-    list[3].enabled = true;
+    list[1].enabled = true;
     let blank = blank_input(&list);
-    assert_eq!(blank.model_policy.provider, "anthropic");
-    assert_eq!(blank.model_policy.model, "claude-opus-5-5");
+    assert_eq!(blank.model_policy.provider, "codex");
+    assert_eq!(blank.model_policy.model, "default");
     assert_eq!(blank_input(&[]).model_policy.provider, "");
+}
+
+#[test]
+fn provider_change_updates_only_empty_or_suggested_models() {
+    assert_eq!(
+        form::model_after_provider_change("claude-code", "codex", "sonnet"),
+        Some("default".into())
+    );
+    assert_eq!(
+        form::model_after_provider_change("codex", "claude-code", ""),
+        Some("opus".into())
+    );
+    assert_eq!(
+        form::model_after_provider_change("claude-code", "antigravity", "  opus  "),
+        Some("default".into())
+    );
+    // Custom operator model strings stay untouched.
+    assert_eq!(
+        form::model_after_provider_change("claude-code", "codex", "custom-model-v2"),
+        None
+    );
+    assert_eq!(
+        form::model_after_provider_change("codex", "codex", "default"),
+        None
+    );
 }
 
 #[test]

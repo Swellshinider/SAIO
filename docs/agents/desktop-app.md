@@ -79,14 +79,20 @@ Conversations, including run results in chat, are specified in
 ## Setup
 
 1. Enter the project name (the folder name by default) and an optional description.
-2. Optionally choose another project, from those opened on this machine, and the
+2. When not copying agent profiles from another project, choose the native client for the seeded
+   default agents (**Claude Code**, **Codex** or **Antigravity**; pre-selected from enabled
+   providers in App Settings). When **Codex** or **Antigravity** is selected and tool policy is
+   not copied, setup displays an informational notice and an unchecked opt-in checkbox to clear
+   the starter **Denied paths** list for workflow runs while keeping **Denied commands** and
+   disabled network.
+3. Optionally choose another project, from those opened on this machine, and the
    settings to copy: agents, workflows, budget and tool policy. Workflows require agents.
    Providers are app-wide, so there is nothing to copy for them.
-3. Create the project. It opens at once.
+4. Create the project. It opens at once.
 
 Unselected settings start with defaults. A project that does not copy agents also starts
-with three default agents (Planner, Builder, Reviewer, all on Claude Code) and a workflow,
-"Plan, build, review", that uses them, described in the [runner](runner.md#default-workflow).
+with three default agents (Planner, Builder, Reviewer, configured for the chosen client) and a
+workflow, "Plan, build, review", that uses them, described in the [runner](runner.md#default-workflow).
 They are ordinary records that can be edited or disabled,
 and they are made only when a project is created, never added to an existing one. An invalid combination or a
 missing source shows an error and creates nothing. Tasks and credentials are never copied. The copy has its own ID and folder and changes independently of its source.
@@ -437,8 +443,8 @@ section while the app runs. The command palette's **Settings** entry opens Appea
 - **Providers.** Enable the providers once for every project. The enabled flag and the client
   check result and version are stored in the app database `<config_dir>/saio.db` (the same
   `Store` type as a project database, opened by `project::app_db_path()`). Switching a
-  native client on runs the Test, which checks that the client answers `--version`. API
-  providers are never contacted and stay "not checked". An enabled native client's card shows
+  native client on runs the Test, which checks that the client answers `--version`. An enabled native
+  client's card shows
   **Subscription usage**: a bar for each limit window with the percentage used, the time to its
   reset, the plan and when it was checked, and **Refresh**, which
   [asks the client](../architecture.md#providers). When the conversations stop working, SAIO

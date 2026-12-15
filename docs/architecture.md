@@ -282,12 +282,11 @@ by the test run, never a provider.
 
 ## Providers
 
-The catalog lists Claude Code, Codex and Antigravity as native clients and Anthropic and OpenAI as API
-providers. The operator enables the ones they use once, in App Settings, for every project, and the
-choice is stored in the app database. A run or a thread reads it from there. Testing a native
-client runs `<client> --version` under the [local access](security.md#local-access) rules, and
-stops it, with what it started, at a timeout. It proves the client is installed and nothing about
-sign-in. API providers are never contacted, so they stay "not checked".
+The catalog lists the runnable native clients: Claude Code, Codex and Antigravity. The operator
+enables the ones they use once, in App Settings, for every project, and the choice is stored in the
+app database. A run or a thread reads it from there. Testing a client runs `<client> --version`
+under the [local access](security.md#local-access) rules, and stops it, with what it started, at a
+timeout. It proves the client is installed and nothing about sign-in.
 
 Subscription usage comes from the client (`src/run/usage.rs`), with its own sign-in and no model
 turn: Claude Code answers the `get_usage` control request (experimental, so a build may answer

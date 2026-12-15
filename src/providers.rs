@@ -1,7 +1,7 @@
 //! Built-in provider catalog and the real local check.
 //!
 //! SAIO makes no provider calls. "Test" on a native client only runs
-//! `<client> --version`; API providers are never checked.
+//! `<client> --version`.
 
 use std::io::Read;
 use std::path::PathBuf;
@@ -19,7 +19,7 @@ struct Entry {
     command: Option<&'static str>,
 }
 
-const CATALOG: [Entry; 5] = [
+const CATALOG: [Entry; 3] = [
     Entry {
         id: "claude-code",
         name: "Claude Code",
@@ -38,22 +38,10 @@ const CATALOG: [Entry; 5] = [
         kind: ProviderKind::NativeClient,
         command: Some("agy"),
     },
-    Entry {
-        id: "anthropic",
-        name: "Anthropic API",
-        kind: ProviderKind::Api,
-        command: None,
-    },
-    Entry {
-        id: "openai",
-        name: "OpenAI API",
-        kind: ProviderKind::Api,
-        command: None,
-    },
 ];
 
 /// Models SAIO suggests per provider. Agents may name any model the provider accepts.
-const MODELS: [Model; 11] = [
+const MODELS: [Model; 7] = [
     Model {
         provider_id: "claude-code",
         name: "opus",
@@ -65,22 +53,6 @@ const MODELS: [Model; 11] = [
     Model {
         provider_id: "claude-code",
         name: "haiku",
-    },
-    Model {
-        provider_id: "anthropic",
-        name: "claude-opus-5-5",
-    },
-    Model {
-        provider_id: "anthropic",
-        name: "claude-sonnet-5-5",
-    },
-    Model {
-        provider_id: "anthropic",
-        name: "claude-haiku-5-5",
-    },
-    Model {
-        provider_id: "anthropic",
-        name: "claude-fable-5-1",
     },
     Model {
         provider_id: "codex",
@@ -147,6 +119,14 @@ pub fn models_for(provider_id: &str) -> Vec<&'static Model> {
         .iter()
         .filter(|m| m.provider_id == provider_id)
         .collect()
+}
+
+/// First enabled native client in catalog order, falling back to Claude Code when none are enabled.
+pub fn preferred_native(list: &[Provider]) -> crate::run::agent::Client {
+    list.iter()
+        .filter(|p| p.enabled && p.kind == ProviderKind::NativeClient)
+        .find_map(|p| crate::run::agent::Client::for_provider(&p.id))
+        .unwrap_or(crate::run::agent::Client::ClaudeCode)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -277,7 +257,7 @@ mod tests {
     #[test]
     fn catalog_matches_commands_and_models() {
         let providers = catalog();
-        assert_eq!(providers.len(), 5);
+        assert_eq!(providers.len(), 3);
         for provider in &providers {
             assert_eq!(
                 command(&provider.id).is_some(),
@@ -292,18 +272,43 @@ mod tests {
                 .all(|m| providers.iter().any(|p| p.id == m.provider_id))
         );
         assert_eq!(models_for("claude-code").len(), 3);
-        assert!(models_for("openai").is_empty());
+        assert_eq!(models_for("codex").len(), 1);
+        assert_eq!(models_for("antigravity").len(), 3);
+        assert!(models_for("anthropic").is_empty());
+    }
+
+    #[test]
+    fn preferred_native_picks_first_enabled_native_client() {
+        let mut list = catalog();
+        assert_eq!(
+            preferred_native(&list),
+            crate::run::agent::Client::ClaudeCode
+        );
+        list[2].enabled = true;
+        assert_eq!(
+            preferred_native(&list),
+            crate::run::agent::Client::Antigravity
+        );
+        list[1].enabled = true;
+        assert_eq!(preferred_native(&list), crate::run::agent::Client::Codex);
     }
 
     #[test]
     fn not_ready_names_the_first_missing_step() {
         let mut list = catalog();
+        list.push(Provider {
+            id: "anthropic".into(),
+            name: "Anthropic API".into(),
+            kind: ProviderKind::Api,
+            enabled: true,
+            status: ProviderStatus::Available,
+            last_checked_at: None,
+            version: None,
+            usage: None,
+        });
         let code = |list: &[Provider], id| not_ready(list, id);
         assert_eq!(code(&list, "nope"), Some("provider_not_runnable"));
-        assert_eq!(code(&list, "anthropic"), Some("provider_not_runnable"));
-        // An API provider is refused before it is checked for being enabled.
-        list[3].enabled = true;
-        list[3].status = ProviderStatus::Available;
+        // A legacy API provider row stays non-runnable even if marked enabled/available.
         assert_eq!(code(&list, "anthropic"), Some("provider_not_runnable"));
         assert_eq!(code(&list, "codex"), Some("provider_disabled"));
         list[1].enabled = true;
@@ -335,7 +340,7 @@ mod tests {
     }
 
     #[test]
-    fn api_providers_are_not_checked() {
+    fn unknown_providers_are_not_checked() {
         let result = spawn_check("anthropic").recv().unwrap();
         assert_eq!(
             result,

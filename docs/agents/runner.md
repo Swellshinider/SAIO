@@ -27,8 +27,8 @@ the run's transaction opens, so the order of the codes below is not the order of
 checks:
 
 - The workflow has no validation errors (`flow::validate`).
-- Every agent node refers to an enabled profile whose provider is a native client. An
-  `anthropic` or `openai` API provider is refused with `provider_not_runnable`.
+- Every agent node refers to an enabled profile whose provider is a native client. Any other
+  provider identifier is refused with `provider_not_runnable`.
 - Every provider the workflow uses is enabled app-wide (in App Settings, stored in the app
   database, see [Providers](../architecture.md#providers)) and its client was found on the
   PATH by a provider test.

@@ -3,6 +3,7 @@
 
 use crate::error::Result;
 use crate::model::*;
+use crate::run::agent::Client;
 use crate::run::report;
 use crate::store::Store;
 
@@ -22,6 +23,7 @@ fn profile(
     name: &str,
     description: &str,
     role: &str,
+    provider: &str,
     model: &str,
     custom: &str,
     schema: &str,
@@ -31,7 +33,7 @@ fn profile(
         description: description.into(),
         role: role.into(),
         model_policy: ModelPolicy {
-            provider: "claude-code".into(),
+            provider: provider.into(),
             model: model.into(),
             fallbacks: vec![],
         },
@@ -57,14 +59,27 @@ fn node(id: &str, kind: NodeKind, profile_id: Option<&str>, depends_on: &[&str])
     }
 }
 
-/// Creates the default agents and the "Plan, build, review" workflow. Meant to run inside the
-/// transaction that creates the project, on a store with no agents or workflows.
+/// Creates the default agents configured for `ClaudeCode` and the "Plan, build, review" workflow.
+#[cfg(test)]
 pub fn seed(store: &Store) -> Result<()> {
+    seed_for(store, Client::ClaudeCode)
+}
+
+/// Creates the default agents configured for `client` and the "Plan, build, review" workflow.
+/// Meant to run inside the transaction that creates the project, on a store with no agents or
+/// workflows.
+pub fn seed_for(store: &Store, client: Client) -> Result<()> {
+    let provider = client.provider_id();
+    let (planner_model, builder_model, reviewer_model) = match client {
+        Client::ClaudeCode => ("opus", "sonnet", "opus"),
+        Client::Codex | Client::Antigravity => ("default", "default", "default"),
+    };
     let planner = store.create_agent(profile(
         "Planner",
         "Reads the task and splits it into independent items.",
         "planner",
-        "opus",
+        provider,
+        planner_model,
         "Split the task into 1 to 4 independent items. Fewer is better: one item is fine for a \
          small task. Give each item a clear title, a description another engineer could follow \
          alone, and the paths it touches. Items must not touch the same files, because each one \
@@ -75,19 +90,24 @@ pub fn seed(store: &Store) -> Result<()> {
         "Builder",
         "Implements one plan item.",
         "worker",
-        "sonnet",
+        provider,
+        builder_model,
         "Implement only the plan item you were given and nothing else. Keep the change small and \
          follow the conventions of the repository. Do not commit: SAIO commits your work.",
         report::WORKER,
     );
     builder.permissions.filesystem.write = true;
+    // Codex's patch tool can delete files as well as change them, so writable Codex agents
+    // require delete permission alongside write.
+    builder.permissions.filesystem.delete = client == Client::Codex;
     builder.limits.max_instances = 4;
     let builder = store.create_agent(builder)?;
     let reviewer = store.create_agent(profile(
         "Reviewer",
         "Reviews the integrated change against the task.",
         "reviewer",
-        "opus",
+        provider,
+        reviewer_model,
         "Review the change on the run branch against the task and its acceptance criteria. Ask \
          for changes only for real defects or missing requirements, one finding per problem, with \
          the path it concerns.",
@@ -134,7 +154,7 @@ pub fn seed(store: &Store) -> Result<()> {
 mod tests {
     use super::*;
     use crate::i18n::Locale;
-    use crate::run::agent::{Client, runnable};
+    use crate::run::agent::{Client, controls, runnable};
     use crate::run::dynamic;
     use crate::store::tests::memory;
     use crate::{flow, model::ToolPolicy};
@@ -172,24 +192,48 @@ mod tests {
 
     #[test]
     fn the_defaults_pass_every_check_a_run_makes() {
-        let store = memory();
-        seed(&store).unwrap();
-        let (agents, flows) = (store.agents().unwrap(), store.flows().unwrap());
-        assert_eq!((agents.len(), flows.len()), (3, 1));
+        for client in Client::ALL {
+            let store = memory();
+            seed_for(&store, client).unwrap();
+            let (agents, flows) = (store.agents().unwrap(), store.flows().unwrap());
+            assert_eq!((agents.len(), flows.len()), (3, 1));
 
-        for flow in &flows {
-            let issues = flow::validate(&FlowInput::from_definition(flow), &agents);
-            assert!(issues.is_empty(), "{issues:?}");
-            dynamic::check(&flow.nodes, &agents).unwrap();
-        }
-        for agent in &agents {
-            assert!(agent.enabled);
-            assert_eq!(
-                runnable(Client::ClaudeCode, agent, &ToolPolicy::default()),
-                Ok(()),
-                "{}",
-                agent.name
-            );
+            for flow in &flows {
+                let issues = flow::validate(&FlowInput::from_definition(flow), &agents);
+                assert!(issues.is_empty(), "{client:?}: {issues:?}");
+                dynamic::check(&flow.nodes, &agents).unwrap();
+            }
+
+            let strict = ToolPolicy::default();
+            let without_denied_paths = ToolPolicy {
+                denied_paths: Vec::new(),
+                ..strict.clone()
+            };
+            let chat_policy = ToolPolicy {
+                denied_commands: if client == Client::Codex {
+                    Vec::new()
+                } else {
+                    without_denied_paths.denied_commands.clone()
+                },
+                ..without_denied_paths.clone()
+            };
+
+            for agent in &agents {
+                assert!(agent.enabled);
+                assert_eq!(agent.model_policy.provider, client.provider_id());
+                assert!(controls(client, agent, &chat_policy).is_ok());
+                let expected = if client == Client::ClaudeCode {
+                    &strict
+                } else {
+                    &without_denied_paths
+                };
+                assert_eq!(
+                    runnable(client, agent, expected),
+                    Ok(()),
+                    "{client:?}: {}",
+                    agent.name
+                );
+            }
         }
     }
 }

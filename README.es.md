@@ -53,14 +53,15 @@ el disco; consulta [cómo desinstalar](docs/installation.md#uninstall).
 ## Primeros pasos
 
 1. Abre SAIO, haz clic en **Añadir proyecto** y elige la carpeta de tu proyecto.
-2. Ponle un **Nombre** al proyecto y haz clic en **Crear**. SAIO guarda sus datos en una carpeta
-   `.saio/` que Git ignora.
-3. Abre **Configuración → Proveedores** y activa Claude Code, Codex o Antigravity.
+2. Ponle un **Nombre** al proyecto, elige el cliente nativo para los agentes predeterminados
+   (**Claude Code**, **Codex** o **Antigravity**) y haz clic en **Crear**. SAIO guarda sus
+   datos en una carpeta `.saio/` que Git ignora.
+3. Abre **Configuración → Proveedores** y activa los clientes nativos que usas.
 4. Haz clic en **Nueva conversación**, elige un agente, describe lo que quieres y pulsa
    **Enviar**. Para ejecutar un flujo de trabajo, elige **Flujo** y pulsa **Ejecutar**.
 
-Los agentes predeterminados usan Claude Code. Si usas otro cliente, cámbialos como se explica
-en la guía de usuario para [Codex](docs/user-guide.md#use-codex-instead-of-claude-code) o
+Consulta la guía de usuario para ver los detalles de configuración y de política de flujos de
+trabajo de [Codex](docs/user-guide.md#use-codex-instead-of-claude-code) y
 [Antigravity](docs/user-guide.md#use-antigravity-instead-of-claude-code).
 
 ## Lo que puedes hacer

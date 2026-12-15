@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use crate::error::{Error, Result};
 use crate::model::{AgentChange, AgentVersion, FlowVersion, Project, Section};
+use crate::run::agent::Client;
 use crate::store::{self, Store};
 
 mod registry;
@@ -152,6 +153,11 @@ pub struct CreateRequest {
     pub copy: Option<CopyRequest>,
     /// Start with the default agents and workflow, unless the agents are copied.
     pub defaults: bool,
+    /// Native client for seeded default agents (`None` defaults to `Client::ClaudeCode`).
+    pub default_provider: Option<Client>,
+    /// When seeding Codex or Antigravity defaults without copying `ToolPolicy`, clear the
+    /// starter `denied_paths` list so workflow runs can start without failing on path rules.
+    pub clear_denied_paths: bool,
 }
 
 /// Initializes `root` as a project. Either the whole project is created or nothing is.
@@ -193,7 +199,23 @@ pub fn create(root: &Path, request: CreateRequest) -> Result<Workspace> {
             .copy
             .as_ref()
             .is_some_and(|copy| copy.sections.contains(&Section::Agents));
-    build(&root, &name, request.description.trim(), source, defaults)
+    let copies_policy = request
+        .copy
+        .as_ref()
+        .is_some_and(|copy| copy.sections.contains(&Section::ToolPolicy));
+    let provider = request.default_provider.unwrap_or(Client::ClaudeCode);
+    let clear_denied_paths = defaults
+        && request.clear_denied_paths
+        && matches!(provider, Client::Codex | Client::Antigravity)
+        && !copies_policy;
+    build(
+        &root,
+        &name,
+        request.description.trim(),
+        source,
+        defaults.then_some(provider),
+        clear_denied_paths,
+    )
 }
 
 fn build(
@@ -201,7 +223,8 @@ fn build(
     name: &str,
     description: &str,
     source: Option<(Store, &Vec<Section>)>,
-    defaults: bool,
+    default_provider: Option<Client>,
+    clear_denied_paths: bool,
 ) -> Result<Workspace> {
     check_links(root)?;
     let dir = root.join(DIR);
@@ -228,8 +251,13 @@ fn build(
             if let Some((source, sections)) = &source {
                 copy_settings(store, source, sections, &now)?;
             }
-            if defaults {
-                crate::defaults::seed(store)?;
+            if let Some(client) = default_provider {
+                crate::defaults::seed_for(store, client)?;
+            }
+            if clear_denied_paths {
+                let mut policy = store.tool_policy()?;
+                policy.denied_paths.clear();
+                store.save_tool_policy(&policy)?;
             }
             Ok(())
         })?;

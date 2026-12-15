@@ -3,6 +3,34 @@
 use super::*;
 use crate::theme::px;
 
+/// Returns the default model suggestion for `new_provider` when switching providers away from
+/// `old_provider` if `current_model` is empty or matches a suggested model for `old_provider`.
+/// Custom model identifiers entered by the operator are left untouched.
+pub(super) fn model_after_provider_change(
+    old_provider: &str,
+    new_provider: &str,
+    current_model: &str,
+) -> Option<String> {
+    if old_provider == new_provider {
+        return None;
+    }
+    let trimmed = current_model.trim();
+    let replaces = trimmed.is_empty()
+        || providers::models_for(old_provider)
+            .iter()
+            .any(|m| m.name == trimmed);
+    if !replaces {
+        return None;
+    }
+    Some(
+        providers::models_for(new_provider)
+            .first()
+            .map(|m| m.name)
+            .unwrap_or("")
+            .to_owned(),
+    )
+}
+
 fn render_instruction_assignments(app: &SaioApp, index: usize, cx: &mut Context<SaioApp>) -> Div {
     let locale = app.locale;
     let root = app.projects[index].root.clone();
@@ -390,6 +418,8 @@ pub(super) fn render_form(
     let r_prov = root.clone();
     let prov_list = providers.clone();
     let cur_prov = current_provider.clone();
+    let model_input_entity = inputs.model.clone();
+    let model_input_for_prov = model_input_entity.clone();
     let prov_select = Button::new("agent-provider-select")
         .secondary()
         .small()
@@ -400,16 +430,28 @@ pub(super) fn render_form(
                 let h = app_h2.clone();
                 let r = r_prov.clone();
                 let pid = p.id.clone();
+                let model_input = model_input_for_prov.clone();
                 menu = menu.item(
                     PopupMenuItem::new(p.name.clone())
                         .checked(cur_prov == p.id)
-                        .on_click(move |_, _, cx| {
-                            h.update(cx, |app, cx| {
-                                if let Some(i) = app.entry_index(&r) {
-                                    app.projects[i].screens.agents.form.provider = pid.clone();
-                                    cx.notify();
+                        .on_click(move |_, window, cx| {
+                            let next_model = h.update(cx, |app, cx| {
+                                let i = app.entry_index(&r)?;
+                                let form = &mut app.projects[i].screens.agents.form;
+                                let next =
+                                    model_after_provider_change(&form.provider, &pid, &form.model);
+                                form.provider = pid.clone();
+                                if let Some(ref model) = next {
+                                    form.model = model.clone();
                                 }
+                                cx.notify();
+                                next
                             });
+                            if let Some(next_model) = next_model {
+                                model_input.update(cx, |st, cx| {
+                                    st.set_value(next_model, window, cx);
+                                });
+                            }
                         }),
                 );
             }
@@ -417,7 +459,6 @@ pub(super) fn render_form(
         });
 
     let suggestions = providers::models_for(&current_provider);
-    let model_input_entity = inputs.model.clone();
     let model_section = theme::section(
         locale.text("agents.model_policy").to_owned(),
         None,

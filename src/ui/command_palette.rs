@@ -315,7 +315,7 @@ pub fn build_items(app: &SaioApp) -> Vec<PaletteItem> {
         (
             Section::Providers,
             theme::icon::PROVIDER,
-            "providers claude codex antigravity agy anthropic openai",
+            "providers claude codex antigravity agy",
         ),
         (
             Section::Updates,

@@ -122,8 +122,7 @@ fn status_tone(status: ProviderStatus) -> Tone {
 
 fn kind_key(kind: ProviderKind) -> &'static str {
     match kind {
-        ProviderKind::Api => "providers.kind.api",
-        ProviderKind::NativeClient => "providers.kind.native_client",
+        ProviderKind::NativeClient | ProviderKind::Api => "providers.kind.native_client",
     }
 }
 
@@ -275,7 +274,7 @@ fn render_card(
 
     let id_test = id.clone();
 
-    let controls: Div = if kind == ProviderKind::NativeClient {
+    let controls: Div = {
         let test_row: AnyElement = if checking {
             h_flex()
                 .items_center()
@@ -312,13 +311,6 @@ fn render_card(
             .gap(px(10.0))
             .child(test_row)
             .child(recovery_block)
-    } else {
-        v_flex().child(
-            div()
-                .text_sm()
-                .text_color(s.muted)
-                .child(locale.text("providers.api_note").to_owned()),
-        )
     };
 
     let models = providers::models_for(&provider.id);
@@ -497,7 +489,7 @@ mod tests {
     #[test]
     fn labels_exist_for_every_variant() {
         for locale in Locale::ALL {
-            let keys = [ProviderKind::Api, ProviderKind::NativeClient]
+            let keys = [ProviderKind::NativeClient]
                 .map(|k| kind_key(k).to_owned())
                 .into_iter()
                 .chain(
@@ -574,7 +566,7 @@ mod tests {
             pending: vec![
                 ("codex".into(), done_rx),
                 ("claude-code".into(), wait_rx),
-                ("openai".into(), dead_rx),
+                ("antigravity".into(), dead_rx),
             ],
             ..State::default()
         };
@@ -582,7 +574,7 @@ mod tests {
         let results = state.poll(&store);
         assert_eq!(results.len(), 1);
         assert!(state.is_checking("claude-code"));
-        assert!(!state.is_checking("codex") && !state.is_checking("openai"));
+        assert!(!state.is_checking("codex") && !state.is_checking("antigravity"));
         let codex = store.provider("codex").unwrap();
         assert_eq!(codex.status, ProviderStatus::Available);
         assert_eq!(codex.version.as_deref(), Some("codex 1.0"));

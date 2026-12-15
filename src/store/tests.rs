@@ -273,6 +273,39 @@ fn providers_are_seeded_once_and_checks_are_recorded() {
 }
 
 #[test]
+fn legacy_api_providers_are_purged_on_open_app() {
+    let dir = crate::project::tests::Scratch::new("app-db-api-purge");
+    let path = dir.0.join("saio.db");
+    {
+        let app = Store::open_app(&path).unwrap();
+        for (id, name) in [("anthropic", "Anthropic API"), ("openai", "OpenAI API")] {
+            app.put(
+                "providers",
+                id,
+                &Provider {
+                    id: id.into(),
+                    name: name.into(),
+                    kind: ProviderKind::Api,
+                    enabled: true,
+                    status: ProviderStatus::Configured,
+                    last_checked_at: None,
+                    version: None,
+                    usage: None,
+                },
+            )
+            .unwrap();
+        }
+    }
+
+    let reopened = Store::open_app(&path).unwrap();
+    let list = reopened.providers().unwrap();
+    assert_eq!(list.len(), 3);
+    assert!(list.iter().all(|p| p.kind == ProviderKind::NativeClient));
+    assert!(reopened.provider("anthropic").is_err());
+    assert!(reopened.provider("openai").is_err());
+}
+
+#[test]
 fn settings_default_then_validate() {
     let store = memory();
     assert_eq!(store.budget().unwrap(), Budget::default());

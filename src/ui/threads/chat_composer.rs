@@ -161,6 +161,11 @@ pub(super) fn render_chat_launcher_composer(
                     }),
             );
             for model in &catalog_models {
+                if *model == default_model_name
+                    && current_override.as_deref() != Some(model.as_str())
+                {
+                    continue;
+                }
                 let h = app_for_model.clone();
                 let r = root_for_model.clone();
                 let m = model.clone();
