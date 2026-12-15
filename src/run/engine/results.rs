@@ -531,8 +531,20 @@ impl Engine {
     }
 
     pub(super) fn expire_approvals(&mut self, run: &mut Run) -> Result<()> {
+        let (approvals, _) = self.store.approvals_lenient(&run.id)?;
+        // A gate whose approval cannot be read can never be answered, and must not open.
+        let lost = run
+            .nodes
+            .iter()
+            .filter_map(|node| node.approval_id.as_ref())
+            .chain(&run.budget_approval)
+            .any(|id| approvals.iter().all(|a| &a.id != id));
+        if lost {
+            let cause = Some("approval_unreadable");
+            return self.stop_run(run, RunStatus::Failed, cause, Actor::System);
+        }
         let now = self.store.now()?;
-        for approval in self.store.approvals(&run.id)? {
+        for approval in approvals {
             let due = approval.expires_at.as_ref().is_some_and(|at| *at <= now);
             if approval.status == ApprovalStatus::Pending && due {
                 self.resolve(run, approval, Decision::Expired)?;
@@ -542,7 +554,8 @@ impl Engine {
     }
 
     pub(super) fn withdraw_approvals(&mut self, run: &Run, node_id: Option<&str>) -> Result<()> {
-        for mut approval in self.store.approvals(&run.id)? {
+        // One that cannot be read cannot be decided either, so it is left as it is.
+        for mut approval in self.store.approvals_lenient(&run.id)?.0 {
             let wanted = node_id.is_none() || approval.node_id.as_deref() == node_id;
             if approval.status == ApprovalStatus::Pending && wanted {
                 approval.status = ApprovalStatus::Withdrawn;

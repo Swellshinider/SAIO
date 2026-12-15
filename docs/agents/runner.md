@@ -79,7 +79,9 @@ leaves the status for the operator.
   a session to resume is `awaiting_approval` once its running jobs finish. The operator can
   act on what is waiting or cancel the run.
 - `failed` is final. The operator starts a new run. A run fails when the budget stops it,
-  or when nothing can run and nothing waits, which is a bug and is reported as `stalled`.
+  when the approval it waits on cannot be read (`approval_unreadable`, so the gate never
+  opens), or when nothing can run and nothing waits, which is a bug and is reported as
+  `stalled`.
 - `cancelled` is operator-initiated and final. Running agents are stopped with their
   process tree.
 - `interrupted` is set when the app closed or crashed while the run was active. The operator
