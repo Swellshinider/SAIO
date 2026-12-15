@@ -13,6 +13,7 @@ use crate::store::{self, Store};
 pub const DIR: &str = ".saio";
 const DB: &str = "saio.db";
 const LOCK: &str = "lock";
+const SESSIONS: &str = "sessions";
 const RECENT_LIMIT: usize = 20;
 
 /// An open project. Holding it keeps the project's lock, so no other SAIO
@@ -70,14 +71,30 @@ fn check_links(root: &Path) -> Result<()> {
         "runs",
         "worktrees",
         "memory",
+        SESSIONS,
     ];
     let paths = std::iter::once(dir.clone()).chain(names.iter().map(|name| dir.join(name)));
     for path in paths {
-        if fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        if is_link(&path) {
             return Err(Error::Validation("unsafe_path"));
         }
     }
     Ok(())
+}
+
+fn is_link(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
+}
+
+/// Where a client keeps the files of one conversation. A link is refused at each use,
+/// because one can appear while the project is open.
+pub(crate) fn session_dir(root: &Path, thread_id: &str) -> Result<PathBuf> {
+    let sessions = root.join(DIR).join(SESSIONS);
+    let dir = sessions.join(thread_id);
+    if is_link(&sessions) || is_link(&dir) {
+        return Err(Error::Validation("unsafe_path"));
+    }
+    Ok(dir)
 }
 
 /// Opens an initialized project and takes its lock.
@@ -1084,7 +1101,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_link_where_runs_and_worktrees_are_kept_is_refused() {
-        for name in ["runs", "worktrees", "memory"] {
+        for name in ["runs", "worktrees", "memory", "sessions"] {
             let (dir, outside) = (Scratch::new("runlink"), Scratch::new("outside"));
             fs::create_dir_all(dir.0.join(DIR)).unwrap();
             let at = dir.0.join(DIR).join(name);
@@ -1103,6 +1120,25 @@ pub(crate) mod tests {
             assert_eq!(open(&dir.0).err(), Some(Error::Validation("unsafe_path")));
             assert_eq!(fs::read_dir(&outside.0).unwrap().count(), 0);
         }
+    }
+
+    #[test]
+    fn a_link_that_appears_after_opening_is_refused_for_a_conversation() {
+        let (dir, outside) = (Scratch::new("latelink"), Scratch::new("outside"));
+        let _workspace = create(&dir.0, plain("x")).unwrap();
+        assert!(session_dir(&dir.0, "thread-1").is_ok());
+        let at = dir.0.join(DIR).join(SESSIONS);
+        #[cfg(unix)]
+        let made = std::os::unix::fs::symlink(&outside.0, &at);
+        #[cfg(windows)]
+        let made = std::os::windows::fs::symlink_dir(&outside.0, &at);
+        if made.is_err() {
+            return; // this account may not create links here; the Linux run covers it
+        }
+        assert_eq!(
+            session_dir(&dir.0, "thread-1").err(),
+            Some(Error::Validation("unsafe_path"))
+        );
     }
 
     #[test]

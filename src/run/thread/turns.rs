@@ -797,8 +797,9 @@ impl Worker {
         }
         self.store.delete_thread(thread_id)?;
         // The client's own files for it: `agy` keeps the conversation there, unredacted.
-        let sessions = self.root.join(crate::project::DIR).join("sessions");
-        let _ = std::fs::remove_dir_all(sessions.join(thread_id));
+        if let Ok(files) = crate::project::session_dir(&self.root, thread_id) {
+            let _ = std::fs::remove_dir_all(files);
+        }
         self.paused_queues.remove(thread_id);
         self.take_stop_requested(thread_id);
         self.stop_consumed_by_finish.remove(thread_id);
