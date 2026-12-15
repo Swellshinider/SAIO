@@ -1,7 +1,6 @@
 # User guide
 
-How to work with SAIO day to day. [Install it](installation.md) first. On macOS, read `Ctrl`
-in this guide as `Cmd`.
+How to work with SAIO day to day. [Install it](installation.md) first.
 
 ## Set up your first project
 
@@ -78,8 +77,8 @@ In the composer you can:
 - queue follow-up messages while the agent is working;
 - start from an existing task.
 
-`Enter` sends your message. `Ctrl+Enter` (`Cmd+Enter` on macOS) or `Shift+Enter` adds a line.
-You can invert Enter and Ctrl/Cmd+Enter under **Settings → Conversations**. The send icon's
+`Enter` sends your message. `Ctrl+Enter` or `Shift+Enter` adds a line.
+You can invert Enter and Ctrl+Enter under **Settings → Conversations**. The send icon's
 tooltip shows the current action and shortcuts. When autocomplete is open, Enter selects its
 highlighted item.
 
@@ -195,7 +194,7 @@ into **Appearance**, **Conversations**, **Providers** and **Updates**. Each proj
 **Project settings** for its agents, workflows, limits and tools.
 
 **Zoom**, under **Appearance**, scales the whole interface from 50% to 200%. `Ctrl+Scroll`
-(`Cmd+Scroll` on macOS) steps through the same levels from any screen. Over the workflow canvas
+steps through the same levels from any screen. Over the workflow canvas
 it zooms the canvas.
 
 ## Subscription usage

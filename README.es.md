@@ -24,10 +24,10 @@ tarea, usando el cliente de Claude Code, de Codex o de Antigravity que ya usas. 
   iniciada.
 - [GitHub CLI](https://cli.github.com/) (`gh`), solo para abrir pull requests y hacer merge de ellos.
 
-| | Windows x64 | macOS 13+ (Apple Silicon) | Linux x64 |
-| --- | --- | --- | --- |
-| Chat | Sí | Sin verificar | Sin verificar |
-| Ejecuciones de flujos de trabajo | Sí | Sí | Sí |
+| | Windows x64 | Linux x64 |
+| --- | --- | --- |
+| Chat | Sí | Sin verificar |
+| Ejecuciones de flujos de trabajo | Sí | Sí |
 
 El chat está verificado en Windows con Claude Code `2.1.x` y Codex `0.172.x`.
 
@@ -38,12 +38,11 @@ Descarga SAIO desde [GitHub Releases](https://github.com/Swellshinider/SAIO/rele
 | Plataforma | Archivo | Después |
 | --- | --- | --- |
 | Windows | `saio-<version>-x86_64-setup.exe` | Ejecútalo |
-| macOS | `SAIO-<version>-aarch64.dmg` | Arrastra **SAIO** a Aplicaciones |
 | Linux | `saio_<version>_amd64.deb` | `sudo apt install ./saio_<version>_amd64.deb` |
 
-Los binarios no están firmados, así que Windows o macOS pueden pedir confirmación en el primer
-inicio. La [guía de instalación](docs/installation.md) explica los paquetes portátiles, la
-verificación de la descarga, las actualizaciones y la compilación desde el código fuente.
+Los binarios no están firmados, así que Windows puede pedir confirmación en el primer inicio. La
+[guía de instalación](docs/installation.md) explica los paquetes portátiles, la verificación de
+la descarga, las actualizaciones y la compilación desde el código fuente.
 
 ### Desinstalación
 

@@ -10,7 +10,7 @@ jobs:
   # Conventional Commit PR titles (the same convention as the commits the release notes read)
   # and the branch model from docs/releasing.md: only release/* and hotfix/* reach main.
   pr-policy:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64]
     steps:
       - name: Check PR title and source branch
         env:

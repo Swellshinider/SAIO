@@ -22,10 +22,10 @@ client you already use. SAIO is in **Alpha**.
   [Antigravity CLI](https://antigravity.google/) (`agy` `1.5.x`), installed and signed in.
 - [GitHub CLI](https://cli.github.com/) (`gh`), only to open and merge pull requests.
 
-| | Windows x64 | macOS 13+ (Apple Silicon) | Linux x64 |
-| --- | --- | --- | --- |
-| Chat | Yes | Not verified | Not verified |
-| Workflow runs | Yes | Yes | Yes |
+| | Windows x64 | Linux x64 |
+| --- | --- | --- |
+| Chat | Yes | Not verified |
+| Workflow runs | Yes | Yes |
 
 Chat is checked on Windows with Claude Code `2.1.x` and Codex `0.172.x`.
 
@@ -36,10 +36,9 @@ Download SAIO from [GitHub Releases](https://github.com/Swellshinider/SAIO/relea
 | Platform | File | Then |
 | --- | --- | --- |
 | Windows | `saio-<version>-x86_64-setup.exe` | Run it |
-| macOS | `SAIO-<version>-aarch64.dmg` | Drag **SAIO** to Applications |
 | Linux | `saio_<version>_amd64.deb` | `sudo apt install ./saio_<version>_amd64.deb` |
 
-The binaries are unsigned, so Windows or macOS may ask for confirmation on first launch. The
+The binaries are unsigned, so Windows may ask for confirmation on first launch. The
 [installation guide](docs/installation.md) covers portable archives, download verification,
 updates and building from source.
 

@@ -12,7 +12,7 @@ workflow runner is wired into the Runs screen and runs on the native clients.
   runtime.
 - **Native GPU UI, zero WebView.** The UI is GPUI with GPUI Component through Longbridge's
   `gpui-kit` crate (Apache-2.0, default features, no WebView), rendered on DirectX on
-  Windows, Metal on macOS and Vulkan on Linux. There is no browser, WebView, web target or
+  Windows and Vulkan on Linux. There is no browser, WebView, web target or
   local server, and the app embeds no browsing.
 - **Design system.** `src/theme.rs` holds the palette and styles: a custom integrated
   `TitleBar`, Lucide SVG icons (`gpui_kit::assets`), and the SAIO Dark and SAIO Light themes
@@ -183,8 +183,8 @@ Per-user state lives outside any project, in the platform config directory (or
 - the sidebar layout (folded or open, its width, and whether **Recents** is collapsed) and the
   Runs inspector layout (collapsed or open, and its width).
 
-The config directory is `SAIO_CONFIG_DIR`, else `%APPDATA%\SAIO` on Windows,
-`~/Library/Application Support/SAIO` on macOS and `$XDG_CONFIG_HOME/saio` elsewhere.
+The config directory is `SAIO_CONFIG_DIR`, else `%APPDATA%\SAIO` on Windows and
+`$XDG_CONFIG_HOME/saio` on Linux.
 
 The same directory holds the app database, `<config_dir>/saio.db`, opened with the same
 `Store` type and the same WAL mode and schema version rules as a project database. It holds

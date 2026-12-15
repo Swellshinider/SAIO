@@ -24,10 +24,10 @@ SAIO está em **Alpha**.
   conectada.
 - [GitHub CLI](https://cli.github.com/) (`gh`), apenas para abrir pull requests e fazer merge deles.
 
-| | Windows x64 | macOS 13+ (Apple Silicon) | Linux x64 |
-| --- | --- | --- | --- |
-| Chat | Sim | Não verificado | Não verificado |
-| Execuções de fluxos de trabalho | Sim | Sim | Sim |
+| | Windows x64 | Linux x64 |
+| --- | --- | --- |
+| Chat | Sim | Não verificado |
+| Execuções de fluxos de trabalho | Sim | Sim |
 
 O chat é verificado no Windows com o Claude Code `2.1.x` e o Codex `0.172.x`.
 
@@ -38,12 +38,11 @@ Baixe o SAIO em [GitHub Releases](https://github.com/Swellshinider/SAIO/releases
 | Plataforma | Arquivo | Depois |
 | --- | --- | --- |
 | Windows | `saio-<version>-x86_64-setup.exe` | Execute o arquivo |
-| macOS | `SAIO-<version>-aarch64.dmg` | Arraste o **SAIO** para Aplicativos |
 | Linux | `saio_<version>_amd64.deb` | `sudo apt install ./saio_<version>_amd64.deb` |
 
-Os binários não são assinados, então o Windows ou o macOS podem pedir confirmação na primeira
-execução. O [guia de instalação](docs/installation.md) explica os pacotes portáteis, a
-verificação do download, as atualizações e a compilação a partir do código-fonte.
+Os binários não são assinados, então o Windows pode pedir confirmação na primeira execução. O
+[guia de instalação](docs/installation.md) explica os pacotes portáteis, a verificação do
+download, as atualizações e a compilação a partir do código-fonte.
 
 ### Desinstalação
 
