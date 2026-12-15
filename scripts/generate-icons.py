@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate deterministic SAIO PNG, ICO, and ICNS icons using only Python stdlib.
+"""Generate deterministic SAIO PNG and ICO icons using only Python stdlib.
 
 The transparent, single-color paths in `assets/icons/saio.svg` are the source.
 The rasterizer supports absolute M, L, Q and Z commands with 4x supersampling.
@@ -120,39 +120,15 @@ def encode_ico(entries: list[tuple[int, bytes]]) -> bytes:
     return header + bytes(directory) + bytes(payload)
 
 
-def encode_icns(entries: list[tuple[bytes, bytes]]) -> bytes:
-    body = bytearray()
-    for ostype, png_bytes in entries:
-        body.extend(ostype)
-        body.extend(struct.pack(">I", 8 + len(png_bytes)))
-        body.extend(png_bytes)
-    return b"icns" + struct.pack(">I", 8 + len(body)) + bytes(body)
-
-
 def main() -> None:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    sizes = [16, 32, 48, 64, 128, 256, 512]
-    pngs = {size: encode_png(size) for size in sizes}
-
     for size in (128, 256, 512):
-        (OUT_DIR / f"saio-{size}.png").write_bytes(pngs[size])
+        (OUT_DIR / f"saio-{size}.png").write_bytes(encode_png(size))
 
     ico_bytes = encode_ico([
         (s, encode_png(s, fit_to_canvas=True)) for s in (16, 32, 48, 64, 128, 256)
     ])
     (OUT_DIR / "saio.ico").write_bytes(ico_bytes)
-
-    icns_bytes = encode_icns(
-        [
-            (b"icp4", pngs[16]),
-            (b"icp5", pngs[32]),
-            (b"icp6", pngs[64]),
-            (b"ic07", pngs[128]),
-            (b"ic08", pngs[256]),
-            (b"ic09", pngs[512]),
-        ]
-    )
-    (OUT_DIR / "saio.icns").write_bytes(icns_bytes)
     print(f"Generated SAIO icons in {OUT_DIR}")
 
 

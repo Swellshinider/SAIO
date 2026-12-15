@@ -8,7 +8,7 @@ the procedures. Record the sanitized evidence for a checked build here.
 
 ## Interactive session builds
 
-Claude Code `2.1.*` and Codex `0.172.*` are checked on Windows. On Linux and macOS the clients run
+Claude Code `2.1.*` and Codex `0.172.*` are checked on Windows. On Linux the clients run
 commands through another shell, and their list of commands safe to run unasked may differ.
 
 The evidence: on Windows x64, Claude Code 2.1.332 (`claude-haiku-4-5`) and codex-cli 0.172.0

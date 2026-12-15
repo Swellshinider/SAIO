@@ -25,18 +25,15 @@ needs a second edit.
   SemVer would sort `dev` after `rc`, so the updater ranks the stage first.
 - While the major version is `0`, a breaking change bumps `MINOR`; afterwards it bumps
   `MAJOR`. Features bump `MINOR`, fixes bump `PATCH`.
-- The Debian package writes `0.1.0~alpha.1`, which Debian sorts before `0.1.0`. The
-  macOS bundle version is the numeric core (`0.1.0`), as Apple requires; file names keep
-  the full version.
+- The Debian package writes `0.1.0~alpha.1`, which Debian sorts before `0.1.0`.
 
 ## Packages
 
-Every release builds these from one tag, on Windows, macOS and Linux:
+Every release builds these from one tag, on Windows and Linux:
 
 | Platform | Packages |
 | --- | --- |
 | Windows x64 | An Inno Setup installer, `saio-<version>-x86_64-setup.exe` (`packaging/windows/saio.iss`), and a portable `saio-<version>-x86_64-pc-windows-msvc.zip`. |
-| macOS Apple Silicon | `SAIO-<version>-aarch64.dmg` with `SAIO.app` (`Info.plist` from `packaging/macos/Info.plist.in`, `saio.icns`) and an `/Applications` link, and a portable `saio-<version>-aarch64-apple-darwin.tar.gz`. |
 | Linux x64 | `saio_<version>_amd64.deb`, built with `dpkg-deb` (the binary, `packaging/linux/saio.desktop`, hicolor icons, AppStream metainfo, the AGPL-3.0 copyright and the GPU and windowing runtime dependencies), and a portable `saio-<version>-x86_64-unknown-linux-gnu.tar.gz`. |
 
 - The Windows installer runs with `PrivilegesRequired=lowest` and
@@ -50,7 +47,7 @@ Every release builds these from one tag, on Windows, macOS and Linux:
   binary attaches to the parent console only to print CLI output or a startup error.
 - Every release ships `SHA256SUMS.txt`, `saio-update-manifest.json` and GitHub SLSA build
   provenance attestations (`actions/attest-build-provenance`). The binaries are unsigned, so
-  Windows SmartScreen and macOS Gatekeeper may ask for confirmation on first launch.
+  Windows SmartScreen may ask for confirmation on first launch.
 
 The [auto-update rules](security.md#auto-updates-and-packaged-releases) say how the app checks,
 verifies and applies these packages.
@@ -61,18 +58,15 @@ The release workflow builds the release artifacts (see [Cutting a release](#cutt
 and the local scripts build the same packages:
 
 - **Regenerate icons** (zero external Python dependencies): `python scripts/generate-icons.py`
-  updates `assets/icons/saio-{128,256,512}.png`, `saio.ico` and `saio.icns` from the vector design
+  updates `assets/icons/saio-{128,256,512}.png` and `saio.ico` from the vector design
   in `assets/icons/saio.svg`. The transparent SVG contains solid-color paths with absolute
   `M`, `L`, `Q` and `Z` commands. The READMEs and the in-app brand emblem use the same SVG.
   The Windows ICO fits the logo to its canvas with uniform scaling and transparent gaps;
-  PNG and ICNS assets keep the SVG canvas margins.
+  PNG assets keep the SVG canvas margins.
   Run `python -B scripts/test_generate_icons.py` to check transparency and packaged icons.
 - **Windows**: `cargo build --release --locked` then `pwsh ./scripts/package-windows.ps1` produces
   `dist/saio-<ver>-x86_64-pc-windows-msvc.zip` and, when Inno Setup 6 (`ISCC.exe`) is installed,
   `dist/saio-<ver>-x86_64-setup.exe` (supporting both per-user and global installation).
-- **macOS (Apple Silicon)**: `cargo build --release --locked` then `bash ./scripts/package-macos.sh`
-  produces `dist/SAIO-<ver>-aarch64.dmg` (`SAIO.app` + `/Applications` link) and
-  `dist/saio-<ver>-aarch64-apple-darwin.tar.gz`.
 - **Linux (x64)**: `cargo build --release --locked` then `bash ./scripts/package-linux.sh` produces
   `dist/saio_<ver>_amd64.deb` and `dist/saio-<ver>-x86_64-unknown-linux-gnu.tar.gz`.
 
@@ -103,7 +97,7 @@ the changelog.
 
 Every release follows the same steps: set the version, merge, tag. Pushing the tag runs
 [`.github/workflows/release.yml`](../.github/workflows/release.yml), which checks that the tag
-matches `Cargo.toml`, builds and smoke-tests Windows, macOS and Linux, writes
+matches `Cargo.toml`, builds and smoke-tests Windows and Linux, writes
 `SHA256SUMS.txt` and `saio-update-manifest.json`, attests build provenance and creates the
 release.
 

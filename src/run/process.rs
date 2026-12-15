@@ -302,7 +302,7 @@ pub fn spawn_live(
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        match process.spawn() {
+        match spawn_quiet(&mut process) {
             Ok(child) => break child,
             Err(e) if tries < 20 && transient(&e) => {
                 tries += 1;
@@ -373,10 +373,50 @@ fn start(spec: &Spec) -> std::io::Result<(std::process::Child, std::io::PipeRead
         drop(writer);
         Stdio::null()
     });
-    let child = process.spawn()?;
+    let child = spawn_quiet(&mut process)?;
     // Our copies of the write end go with the command, or the reader never sees the end.
     drop(process);
     Ok((child, reader))
+}
+
+/// Starts `process`. On Windows, suppresses OS critical-error dialogs on the calling
+/// thread while `CreateProcessW` runs so a corrupt or incompatible `.exe` fails with an
+/// error code instead of blocking `std`'s global process-spawn lock on a modal dialog.
+#[cfg(windows)]
+fn spawn_quiet(process: &mut Command) -> std::io::Result<std::process::Child> {
+    const SEM_FAILCRITICALERRORS: u32 = 0x0001;
+    const SEM_NOGPFAULTERRORBOX: u32 = 0x0002;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetThreadErrorMode() -> u32;
+        fn SetThreadErrorMode(new_mode: u32, old_mode: *mut u32) -> i32;
+    }
+
+    struct Restore(Option<u32>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            if let Some(old) = self.0 {
+                let mut ignored = 0u32;
+                unsafe {
+                    SetThreadErrorMode(old, &mut ignored);
+                }
+            }
+        }
+    }
+
+    let mut old = 0u32;
+    let changed = unsafe {
+        let mode = GetThreadErrorMode() | SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX;
+        SetThreadErrorMode(mode, &mut old) != 0
+    };
+    let _guard = Restore(changed.then_some(old));
+    process.spawn()
+}
+
+#[cfg(not(windows))]
+fn spawn_quiet(process: &mut Command) -> std::io::Result<std::process::Child> {
+    process.spawn()
 }
 
 /// A failure to start that passes: the program is busy (an update writes it, `ETXTBSY`) or
@@ -478,5 +518,42 @@ mod tests {
         .unwrap();
         let dirs = safe_dirs(&path, &normal(&root.0));
         assert_eq!(dirs, vec![other.0.clone()]);
+    }
+
+    #[test]
+    fn a_broken_executable_fails_promptly_as_not_started() {
+        let dir = Scratch::new("broken-exec");
+        let exe = dir.0.join(if cfg!(windows) { "bad.exe" } else { "bad" });
+        fs::write(
+            &exe,
+            if cfg!(windows) {
+                "not really"
+            } else {
+                "#!/nonexistent-saio-interpreter\n"
+            },
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut mode = fs::metadata(&exe).unwrap().permissions();
+            mode.set_mode(0o755);
+            fs::set_permissions(&exe, mode).unwrap();
+        }
+        let spec = Spec {
+            program: &exe,
+            args: &[],
+            dir: &dir.0,
+            env: &[],
+            input: None,
+            merge_stderr: false,
+            timeout: Duration::from_secs(5),
+            drain: None,
+            stop: &|| None,
+        };
+        let started = Instant::now();
+        let ran = run(&spec, |_| {});
+        assert_eq!(ran.end, End::NotStarted);
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 }

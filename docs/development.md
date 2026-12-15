@@ -6,7 +6,7 @@ SAIO is a single Rust crate. Cargo is the command interface.
 
 - [Rust](https://rustup.rs/) stable, at least the version in `rust-version` in
   [`Cargo.toml`](../Cargo.toml).
-- A platform with GPU graphics support for GPUI (DirectX on Windows, Metal on macOS,
+- A platform with GPU graphics support for GPUI (DirectX on Windows,
   Vulkan on Linux). On Linux, Vulkan, fontconfig/freetype, Wayland, X11/XCB, and
   `libxkbcommon` / `libxkbcommon-x11` development packages are needed to build the window
   (see `.github/workflows/ci.yml`).
@@ -93,8 +93,7 @@ approval. Worktrees live in `.saio/worktrees/` while the run is active.
 | `cargo test --locked` | Run the tests, including the headless UI and catalog checks. |
 | `cargo clean` | Remove `target/` build, test, and documentation artifacts. |
 
-CI runs `cargo fmt --check` on Linux (`ubuntu-latest`), and clippy and the tests on Linux, Windows
-and macOS (`ubuntu-latest`, `windows-latest`, `macos-latest`).
+CI runs `cargo fmt --check` on Linux, and clippy and the tests on Linux and Windows.
 
 ### Cleanup
 

@@ -6,12 +6,11 @@
 - [Claude Code](https://claude.com/claude-code), [Codex](https://openai.com/codex/) or
   [Antigravity CLI](https://antigravity.google/) (`agy` `1.5.x`), installed and signed in.
 - [GitHub CLI](https://cli.github.com/) (`gh`), only to open pull requests.
-- A system with GPU graphics: DirectX on Windows, Metal on macOS (13 or later, Apple
-  Silicon), Vulkan on Linux.
+- A system with GPU graphics: DirectX on Windows, Vulkan on Linux.
 
 Chat is [checked](security/verified-clients.md) on Windows with Claude
-Code `2.1.x` and Codex `0.172.x`, and is not verified on macOS and Linux.
-Workflow runs work on Windows, macOS and Linux.
+Code `2.1.x` and Codex `0.172.x`, and is not verified on Linux.
+Workflow runs work on Windows and Linux.
 
 ## Install
 
@@ -23,11 +22,6 @@ Download a file from [GitHub Releases](https://github.com/Swellshinider/SAIO/rel
   administrator rights) or **Install for all users**, and optionally add `saio` to `PATH`.
 - **Portable:** extract `saio-<version>-x86_64-pc-windows-msvc.zip`.
 
-### macOS (Apple Silicon)
-
-- **App:** open `SAIO-<version>-aarch64.dmg` and drag **SAIO** to Applications.
-- **Portable command line:** extract `saio-<version>-aarch64-apple-darwin.tar.gz`.
-
 ### Linux (x64)
 
 - **Debian and Ubuntu:** `sudo apt install ./saio_<version>_amd64.deb`.
@@ -36,8 +30,7 @@ Download a file from [GitHub Releases](https://github.com/Swellshinider/SAIO/rel
 
 ## First launch
 
-The binaries are unsigned, so Windows SmartScreen or macOS Gatekeeper may ask for
-confirmation.
+The binaries are unsigned, so Windows SmartScreen may ask for confirmation.
 
 ## Verify a download
 
@@ -55,7 +48,6 @@ version is available. Downloads are verified against `SHA256SUMS.txt`.
 | You installed | Applying an update |
 | --- | --- |
 | Windows installer or a portable archive | SAIO applies it and restarts |
-| macOS `.dmg` | SAIO opens the downloaded `.dmg` for you to install |
 | Linux `.deb` | SAIO shows the `apt` command to run |
 
 A stable build is offered stable releases. A pre-release build (`alpha`, `beta`, `rc`) is
@@ -79,7 +71,6 @@ cargo install --path .
 | You installed with | To remove |
 | --- | --- |
 | Windows installer | Uninstall **SAIO** from Installed Apps |
-| macOS `.dmg` | Move `SAIO.app` to the Trash |
 | Linux `.deb` | `sudo apt remove saio` |
 | Portable archive | Delete the extracted files |
 | Cargo | `cargo uninstall saio` |
@@ -96,7 +87,6 @@ skills, instructions and downloaded updates:
 | System | Folder |
 | --- | --- |
 | Windows | `%APPDATA%\SAIO` |
-| macOS | `~/Library/Application Support/SAIO` |
 | Linux | `$XDG_CONFIG_HOME/saio`, or `~/.config/saio` |
 
 Set `SAIO_CONFIG_DIR` to use another folder.

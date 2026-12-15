@@ -71,18 +71,6 @@ class IconTests(unittest.TestCase):
             self.assertEqual(data[offset:offset + length],
                              icons["encode_png"](size, fit_to_canvas=True))
 
-    def test_macos_icon_contains_all_sizes(self):
-        data = (assets / "saio.icns").read_bytes()
-        self.assertEqual(struct.unpack_from(">4sI", data), (b"icns", len(data)))
-        offset = 8
-        for tag, size in ((b"icp4", 16), (b"icp5", 32), (b"icp6", 64),
-                          (b"ic07", 128), (b"ic08", 256), (b"ic09", 512)):
-            actual_tag, length = struct.unpack_from(">4sI", data, offset)
-            self.assertEqual(actual_tag, tag)
-            self.assertEqual(data[offset + 8:offset + length], icons["encode_png"](size))
-            offset += length
-        self.assertEqual(offset, len(data))
-
 
 if __name__ == "__main__":
     unittest.main()
