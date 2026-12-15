@@ -149,7 +149,7 @@ save changes something. `.saio/.gitignore` contains `*`, so project data stays o
 repository. A link where SAIO keeps its files (`.saio/`, the database, the lock, `runs/`,
 `worktrees/`, `memory/`, `sessions/`) is refused, because a cloned repository is untrusted
 and could use it to redirect writes. A conversation's folder under `sessions/` is checked
-again each time SAIO opens or deletes it.
+again, along with its id, each time SAIO opens or deletes it.
 
 ## Project memory
 

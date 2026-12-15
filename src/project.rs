@@ -86,15 +86,28 @@ fn is_link(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
 }
 
-/// Where a client keeps the files of one conversation. A link is refused at each use,
-/// because one can appear while the project is open.
+/// Where a client keeps the files of one conversation. The id comes from the project's own
+/// database, which a cloned repository can ship, so it must be a plain folder name. A link
+/// is refused at each use, because one can appear while the project is open.
 pub(crate) fn session_dir(root: &Path, thread_id: &str) -> Result<PathBuf> {
     let sessions = root.join(DIR).join(SESSIONS);
     let dir = sessions.join(thread_id);
-    if is_link(&sessions) || is_link(&dir) {
+    if !crate::run::git::is_safe_name(thread_id) || is_link(&sessions) || is_link(&dir) {
         return Err(Error::Validation("unsafe_path"));
     }
     Ok(dir)
+}
+
+/// Writes a file of SAIO's own in place of whatever has its name, so a link left there is
+/// removed and never written through.
+pub(crate) fn replace_file(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    std::io::Write::write_all(&mut options.open(path)?, contents)
 }
 
 /// Opens an initialized project and takes its lock.
@@ -1127,6 +1140,9 @@ pub(crate) mod tests {
         let (dir, outside) = (Scratch::new("latelink"), Scratch::new("outside"));
         let _workspace = create(&dir.0, plain("x")).unwrap();
         assert!(session_dir(&dir.0, "thread-1").is_ok());
+        for id in ["", "..", "../..", "a/b", "/tmp", r"C:\Users"] {
+            assert!(session_dir(&dir.0, id).is_err(), "{id}");
+        }
         let at = dir.0.join(DIR).join(SESSIONS);
         #[cfg(unix)]
         let made = std::os::unix::fs::symlink(&outside.0, &at);
@@ -1139,6 +1155,22 @@ pub(crate) mod tests {
             session_dir(&dir.0, "thread-1").err(),
             Some(Error::Validation("unsafe_path"))
         );
+    }
+
+    #[test]
+    fn a_link_at_the_name_of_a_file_is_replaced_and_never_written_through() {
+        let (dir, outside) = (Scratch::new("replace"), Scratch::new("outside"));
+        let (target, at) = (outside.0.join("precious.json"), dir.0.join("client.json"));
+        fs::write(&target, "keep").unwrap();
+        replace_file(&at, b"first").unwrap();
+        assert_eq!(fs::read_to_string(&at).unwrap(), "first");
+        fs::remove_file(&at).unwrap();
+        if !link(&target, &at) {
+            return; // this account may not create links here; the Linux run covers it
+        }
+        replace_file(&at, b"second").unwrap();
+        assert_eq!(fs::read_to_string(&at).unwrap(), "second");
+        assert_eq!(fs::read_to_string(&target).unwrap(), "keep");
     }
 
     #[test]
