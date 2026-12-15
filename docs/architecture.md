@@ -48,7 +48,8 @@ project. A folder without `.saio/` starts at setup, which offers copy-from.
 
 Each open project holds `.saio/lock`, exclusive across processes, until its writers have
 stopped. A second process lists that folder as locked, without opening its store or starting
-its workers, and can retry later or remove the entry.
+its workers, and can retry later or remove the entry. A lock that reads as held is tried again for up to 200 ms first, because a process
+another thread starts keeps a just-dropped lock until it runs its program.
 
 The window's project list and the recent projects serve different purposes: the first is
 what the window restores, the second feeds copy-from at setup. A registry with an empty

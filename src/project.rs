@@ -23,6 +23,9 @@ const DB: &str = "saio.db";
 const LOCK: &str = "lock";
 const SESSIONS: &str = "sessions";
 const RECENT_LIMIT: usize = 20;
+/// How long a lock that reads as held is retried (`LOCK_TRIES` tries, `LOCK_WAIT` apart).
+const LOCK_TRIES: u32 = 20;
+const LOCK_WAIT: std::time::Duration = std::time::Duration::from_millis(10);
 
 /// An open project. Holding it keeps the project's lock, so no other SAIO
 /// process can write the same data.
@@ -59,11 +62,17 @@ fn acquire_lock(root: &Path) -> Result<File> {
         .write(true)
         .truncate(false)
         .open(root.join(DIR).join(LOCK))?;
-    match file.try_lock() {
-        Ok(()) => Ok(file),
-        Err(TryLockError::WouldBlock) => Err(Error::Locked),
-        Err(TryLockError::Error(error)) => Err(error.into()),
+    // A process another thread starts keeps a copy of every open file until it runs its
+    // program, and on Linux that copy keeps a lock that was just dropped. The lock is free
+    // again within moments, so a held lock is tried a few times before it is called held.
+    for _ in 0..LOCK_TRIES {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(TryLockError::WouldBlock) => std::thread::sleep(LOCK_WAIT),
+            Err(TryLockError::Error(error)) => return Err(error.into()),
+        }
     }
+    Err(Error::Locked)
 }
 
 /// Refuses a link where SAIO keeps its files, so a project (a cloned repository
