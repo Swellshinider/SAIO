@@ -3,13 +3,104 @@
 use super::*;
 use crate::theme::px;
 
+/// The search field and the priority filter above the columns.
+pub(super) fn render_filters(
+    app: &mut SaioApp,
+    index: usize,
+    root: &Path,
+    window: &mut Window,
+    cx: &mut Context<SaioApp>,
+) -> AnyElement {
+    let locale = app.locale;
+    let input = ensure_search_input(app, index, root, window, cx);
+    let priority = app.projects[index].screens.tasks.priority;
+    let priority_label = move |p: Option<Priority>| match p {
+        Some(p) => label(locale, "tasks.priority", p.key()),
+        None => locale.text("tasks.filter.all_priorities").to_owned(),
+    };
+    let entity = cx.entity().clone();
+    let r_filter = root.to_path_buf();
+    let select = Button::new("tasks-filter-priority")
+        .secondary()
+        .small()
+        .label(priority_label(priority))
+        .dropdown_caret(true)
+        .dropdown_menu(move |mut menu, _, _| {
+            for p in std::iter::once(None).chain(Priority::ALL.map(Some)) {
+                let (h, r) = (entity.clone(), r_filter.clone());
+                menu = menu.item(
+                    PopupMenuItem::new(priority_label(p))
+                        .checked(priority == p)
+                        .on_click(move |_, _, cx| {
+                            h.update(cx, |app, cx| {
+                                if let Some(i) = app.entry_index(&r) {
+                                    app.projects[i].screens.tasks.priority = p;
+                                    cx.notify();
+                                }
+                            });
+                        }),
+                );
+            }
+            menu
+        });
+
+    h_flex()
+        .w_full()
+        .flex_wrap()
+        .gap(px(8.0))
+        .child(
+            div()
+                .w(px(260.0))
+                .child(Input::new(&input).small().cleanable(true)),
+        )
+        .child(select)
+        .into_any_element()
+}
+
+fn ensure_search_input(
+    app: &mut SaioApp,
+    index: usize,
+    root: &Path,
+    window: &mut Window,
+    cx: &mut Context<SaioApp>,
+) -> Entity<InputState> {
+    let placeholder = app.locale.text("tasks.search_placeholder").to_owned();
+    let state = &mut app.projects[index].screens.tasks;
+    if let Some((input, _)) = &state.search_input {
+        return input.clone();
+    }
+    let initial = state.query.clone();
+    let input = cx.new(|cx| {
+        InputState::new(window, cx)
+            .placeholder(placeholder)
+            .default_value(initial)
+    });
+    let root = root.to_path_buf();
+    let sub = cx.subscribe(&input, move |app, input, event: &InputEvent, cx| {
+        if matches!(event, InputEvent::Change)
+            && let Some(i) = app.entry_index(&root)
+        {
+            app.projects[i].screens.tasks.query = input.read(cx).value().to_string();
+            cx.notify();
+        }
+    });
+    app.projects[index].screens.tasks.search_input = Some((input.clone(), sub));
+    input
+}
+
 pub(super) fn render_board(
     tasks: &[Task],
+    filtering: bool,
     root: &Path,
     locale: Locale,
     cx: &mut Context<SaioApp>,
 ) -> impl IntoElement {
     let groups = group(tasks);
+    let empty = if filtering {
+        "tasks.column_no_match"
+    } else {
+        "tasks.column_empty"
+    };
     let s = theme::surfaces(cx);
 
     h_flex()
@@ -85,7 +176,7 @@ pub(super) fn render_board(
                                         .text_center()
                                         .text_xs()
                                         .text_color(s.muted)
-                                        .child(locale.text("tasks.column_empty").to_owned()),
+                                        .child(locale.text(empty).to_owned()),
                                 )
                             })
                             .children(

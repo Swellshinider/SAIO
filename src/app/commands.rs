@@ -63,6 +63,7 @@ impl SaioApp {
         self.instructions_ui.invalidate_inputs();
         for entry in &mut self.projects {
             entry.screens.threads.invalidate_inputs();
+            entry.screens.tasks.invalidate_inputs();
             entry.refresh_summary(locale);
             entry.screens.runs.invalidate_inputs();
         }

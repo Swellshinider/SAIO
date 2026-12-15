@@ -145,8 +145,9 @@ all open workspaces, jumping directly to the matched conversation, task drawer o
 
 ### Tasks
 
-A board with Open, In progress, Blocked and Done. Create and edit tasks in a slide-in
-detail/edit drawer with a title, description, acceptance criteria, priority and labels.
+A board with Open, In progress, Blocked and Done. A search field narrows it by title or label,
+and a filter by priority. Create and edit tasks in a slide-in detail/edit drawer with a title,
+description, acceptance criteria, priority and labels.
 
 Drag a card to another column with native GPUI drag-and-drop, or open the drawer and change its
 status, which is the keyboard path.
