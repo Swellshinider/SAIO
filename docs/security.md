@@ -41,8 +41,7 @@ The processes SAIO can start are:
   [project memory](architecture.md#project-memory) tools that a native client starts when the
   tool is on (see [Project memory](security/sessions.md#project-memory));
 - the updater's hand-off when the operator applies a staged update: the verified Windows
-  installer with fixed arguments, the SAIO executable after a portable swap, or `open` on the
-  verified macOS disk image (see
+  installer with fixed arguments or the SAIO executable after a portable swap (see
   [Auto-updates and packaged releases](#auto-updates-and-packaged-releases)).
 
 SAIO also refuses links inside `.saio/` (the database, the lock, `runs`, `worktrees`, `memory` and
@@ -180,4 +179,4 @@ fail-closed rules for its direct HTTPS client (`ureq` with `rustls` and OS trust
 - **Release provenance.** Every GitHub Release built by `.github/workflows/release.yml` ships
   `SHA256SUMS.txt`, `saio-update-manifest.json`, and GitHub SLSA Build Provenance Attestations
   (`gh attestation verify <file> -R Swellshinider/SAIO`). Release binaries are unsigned:
-  there is no Windows Authenticode or Apple Developer ID certificate.
+  there is no Windows Authenticode certificate.

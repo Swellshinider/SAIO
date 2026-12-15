@@ -46,7 +46,7 @@ jobs:
       - name: Install window libraries (Linux)
         if: runner.os == 'Linux'
         run: |
-          if ! dpkg -s libvulkan1 mesa-vulkan-drivers libfontconfig1-dev libfreetype6-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-shm0-dev libxcb-randr0-dev libxcb-xkb-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcursor-dev libxi-dev >/dev/null 2>&1; then
+          if ! dpkg -s build-essential pkg-config libvulkan1 mesa-vulkan-drivers libfontconfig1-dev libfreetype6-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-shm0-dev libxcb-randr0-dev libxcb-xkb-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcursor-dev libxi-dev >/dev/null 2>&1; then
             sudo apt-get update
             sudo apt-get install -y --no-install-recommends build-essential pkg-config libvulkan1 mesa-vulkan-drivers libfontconfig1-dev libfreetype6-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-shm0-dev libxcb-randr0-dev libxcb-xkb-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcursor-dev libxi-dev
           fi

@@ -527,7 +527,7 @@ mod tests {
         fs::write(
             &exe,
             if cfg!(windows) {
-                ""
+                "not really"
             } else {
                 "#!/nonexistent-saio-interpreter\n"
             },

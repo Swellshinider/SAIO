@@ -70,5 +70,5 @@ See the [architecture](../architecture.md) and the [security model](../security.
   blocking the fan-out.
 - Whether the cost of each step, not only the run's total, should be recorded and shown.
 - Container isolation as an option beside the client sandbox.
-- Code signing and notarization certificates (Windows Authenticode and Apple Developer ID) for
-  the [prebuilt packages](../releasing.md#packages).
+- Code signing certificate (Windows Authenticode) for the
+  [prebuilt packages](../releasing.md#packages).
