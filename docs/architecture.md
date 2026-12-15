@@ -111,7 +111,7 @@ src/run/fake.rs   scripted backend for tests outside the engine (Runs screen and
 src/project.rs    .saio/ directory, lock, copy-from, recent projects, the app database path
 src/memory.rs     project memory: the entries in .saio/memory/, their bounds, and how each client is told to start the tool server
 src/memory/mcp.rs the `saio --memory-mcp <project>` stdio server that gives agents the memory tools
-src/defaults.rs   the default agents and workflows a new project starts with
+src/defaults.rs   the default agents and workflow a new project starts with
 src/providers.rs  provider catalog and the client check
 src/skills.rs     app-wide agent skills: deterministic local token estimator, hybrid activation resolution, bounded prompt injection, SKILL.md import/export, starter templates
 src/instructions.rs app-wide instruction resolution, immutable snapshots and bounded prompt formatting, reusing skill activation and token estimation

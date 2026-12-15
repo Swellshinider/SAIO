@@ -363,14 +363,13 @@ fn markdown_agent_message_and_reasoning_render(cx: &mut TestAppContext) {
             instruction_overrides: Default::default(),
         })
         .unwrap();
-    let shown = thread.clone();
     let items = vec![
         ThreadItem {
             id: "ti-md".into(),
-            thread_id: shown.id.clone(),
+            thread_id: thread.id.clone(),
             turn: 1,
             seq: 1,
-            created_at: shown.created_at.clone(),
+            created_at: thread.created_at.clone(),
             kind: ThreadItemKind::AgentMessage {
                 text: "## Plan\n\n- Check `prepare_run`\n- **Bold** & *italic* & [Docs](https://example.test)\n\n```rust\nfn ok() {}\n```\n\n| A | B |\n| - | - |\n| 1 | 2 |"
                     .into(),
@@ -379,10 +378,10 @@ fn markdown_agent_message_and_reasoning_render(cx: &mut TestAppContext) {
         },
         ThreadItem {
             id: "ti-reason".into(),
-            thread_id: shown.id.clone(),
+            thread_id: thread.id.clone(),
             turn: 1,
             seq: 2,
-            created_at: shown.created_at.clone(),
+            created_at: thread.created_at.clone(),
             kind: ThreadItemKind::Reasoning {
                 summary: "1. First step\n2. Second **step**".into(),
                 streaming: false,
@@ -422,16 +421,21 @@ fn markdown_agent_message_and_reasoning_render(cx: &mut TestAppContext) {
                 .screens
                 .threads
                 .folds
-                .insert(format!("thread:{}:activity:ti-reason", shown.id), true);
+                .insert(format!("thread:{}:activity:ti-reason", thread.id), true);
             app.projects[0]
                 .screens
                 .threads
-                .set_thread_for_test(shown, items);
+                .set_thread_for_test(thread.clone(), items);
             cx.notify();
         })
     });
     visual_cx.run_until_parked();
     visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        visual_cx
+            .debug_bounds("thread-activity-ti-reason")
+            .is_some()
+    );
 }
 
 #[gpui_kit::test]

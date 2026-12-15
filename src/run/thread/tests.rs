@@ -74,3 +74,34 @@ fn failure_code(sup: &ThreadSupervisor, code: &'static str) {
         )
     });
 }
+
+#[test]
+fn without_an_app_database_a_start_is_refused_and_the_other_commands_still_work() {
+    let (dir, ws, profile_id) = setup_project("th-no-app-db", true);
+    let fake = scripted_in(&dir);
+    // The parent of the app database is a file, so it cannot be created.
+    let blocker = dir.0.join("blocker");
+    std::fs::write(&blocker, "").unwrap();
+    let sup = ThreadSupervisor::spawn(
+        &project::db_path(&dir.0),
+        &blocker.join("saio.db"),
+        &dir.0,
+        fake.clone(),
+    )
+    .unwrap();
+    let input = create_input(profile_id, ExecutionLocation::Local);
+    let thread = ws.store.create_thread(input).unwrap();
+
+    sup.send(ThreadCommand::SendMessage {
+        thread_id: thread.id.clone(),
+        text: "Hello".into(),
+        attachments: Vec::new(),
+    });
+    failure_code(&sup, "provider_not_runnable");
+    assert_eq!(fake.sessions.opened.load(Ordering::SeqCst), 0);
+
+    sup.send(ThreadCommand::Archive {
+        thread_id: thread.id.clone(),
+    });
+    wait("archived", || ws.store.thread(&thread.id).unwrap().archived);
+}

@@ -200,11 +200,23 @@ fn threads_crud_controls_archive_lenient_listing_and_crash_recovery() {
 }
 
 #[test]
-fn a_stored_stage_card_is_left_out_of_the_transcript() {
+fn a_stored_stage_card_is_left_out_of_the_transcript_and_deleted_with_it() {
     let store = memory();
+    let agent = store.create_agent(agent_input("Chat", "worker")).unwrap();
+    let thread = store
+        .create_thread(ThreadCreate {
+            profile_id: agent.id,
+            title: None,
+            model_override: None,
+            location: ExecutionLocation::Local,
+            task_id: None,
+            skill_overrides: Default::default(),
+            instruction_overrides: Default::default(),
+        })
+        .unwrap();
     let row = serde_json::json!({
         "id": "ti-old",
-        "thread_id": "th-old",
+        "thread_id": thread.id,
         "turn": 1,
         "seq": 1,
         "created_at": "2026-12-09T08:00:00Z",
@@ -212,9 +224,18 @@ fn a_stored_stage_card_is_left_out_of_the_transcript() {
                  "gate": false, "status": "done"},
     });
     store.put(THREAD_ITEM, "ti-old", &row).unwrap();
-    let (items, skipped) = store.thread_items_lenient("th-old").unwrap();
+    let (items, skipped) = store.thread_items_lenient(&thread.id).unwrap();
     assert!(items.is_empty());
     assert_eq!(skipped, 0, "no unreadable-item notice");
+
+    store.delete_thread(&thread.id).unwrap();
+    let left: i64 = store
+        .conn
+        .query_row("SELECT COUNT(*) FROM docs WHERE id = 'ti-old'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(left, 0, "deleting removes the hidden row too");
 }
 
 #[test]

@@ -16,12 +16,10 @@ use crate::theme;
 const MAX_TEXT: usize = revision::MAX_FEEDBACK_CHARS;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-enum Key {
-    Run {
-        id: String,
-        gate: String,
-        round: u32,
-    },
+struct Key {
+    id: String,
+    gate: String,
+    round: u32,
 }
 
 struct Draft {
@@ -38,12 +36,10 @@ pub(crate) struct State {
 
 impl State {
     pub(crate) fn reconcile_run(&mut self, run: &Run) {
-        self.drafts.retain(|key, _| match key {
-            Key::Run { id, gate, round } if id == &run.id => {
-                run.node(gate).is_some_and(|n| n.round == *round)
-                    && revision::can_request(run, gate)
-            }
-            _ => true,
+        self.drafts.retain(|key, _| {
+            key.id != run.id
+                || run.node(&key.gate).is_some_and(|n| n.round == key.round)
+                    && revision::can_request(run, &key.gate)
         });
     }
 }
@@ -72,7 +68,7 @@ pub(crate) fn render_run(
     render(
         app,
         index,
-        Key::Run {
+        Key {
             id: run.id.clone(),
             gate: gate.to_owned(),
             round: node.round,
@@ -127,9 +123,7 @@ fn render(
     let root = app.projects[index].root.clone();
     let locale = app.locale;
     let draft = app.projects[index].screens.runs.revisions.drafts.get(&key);
-    let prefix = match &key {
-        Key::Run { id, gate, round } => format!("revision-{id}-{gate}-{round}"),
-    };
+    let prefix = format!("revision-{}-{}-{}", key.id, key.gate, key.round);
     if !draft.is_some_and(|draft| draft.open) {
         let key_open = key.clone();
         return Button::new(SharedString::from(format!("{prefix}-open")))
@@ -276,23 +270,19 @@ fn render(
                         if text.is_empty() || text.chars().count() > MAX_TEXT {
                             return;
                         }
-                        match &key {
-                            Key::Run { id, gate, round } => {
-                                let Some(target) = draft.target.clone() else {
-                                    return;
-                                };
-                                if let Some(runner) = &app.projects[index].runner {
-                                    runner.send(Command::RequestChanges {
-                                        run: id.clone(),
-                                        node: gate.clone(),
-                                        round: *round,
-                                        target,
-                                        text,
-                                    });
-                                    app.projects[index].screens.runs.entered();
-                                    app.projects[index].screens.threads.on_run_changed(id);
-                                }
-                            }
+                        let Some(target) = draft.target.clone() else {
+                            return;
+                        };
+                        if let Some(runner) = &app.projects[index].runner {
+                            runner.send(Command::RequestChanges {
+                                run: key.id.clone(),
+                                node: key.gate.clone(),
+                                round: key.round,
+                                target,
+                                text,
+                            });
+                            app.projects[index].screens.runs.entered();
+                            app.projects[index].screens.threads.on_run_changed(&key.id);
                         }
                         app.schedule_poll_if_needed(cx);
                         cx.notify();

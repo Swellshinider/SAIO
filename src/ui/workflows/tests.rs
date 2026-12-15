@@ -174,6 +174,29 @@ fn dismiss_overlay_closes_confirm_leave_modal() {
 }
 
 #[test]
+fn revert_drops_the_edits_and_keeps_the_saved_version() {
+    let dir = Scratch::new("wf-revert");
+    let ws = project::create(&dir.0, plain("Demo")).unwrap();
+    let agent = ws
+        .store
+        .create_agent(agent_input("Planner", "planner"))
+        .unwrap();
+    let flow = ws
+        .store
+        .create_flow(flow_input("Build", &agent.id))
+        .unwrap();
+
+    let mut ed = Editing::from_definition(&flow);
+    ed.form.description = "Changed".into();
+    assert!(ed.dirty());
+
+    revert_edits(&mut ed);
+    assert!(!ed.dirty());
+    assert_eq!(ed.id.as_deref(), Some(flow.id.as_str()));
+    assert_eq!(ed.saved, Some((flow.version, flow.updated_at.clone())));
+}
+
+#[test]
 fn only_a_source_control_step_keeps_its_publishing_settings() {
     // A flow saved without the settings asks for approval and does not merge.
     let old = r#"{"expiry_hours":null,"commands":[],"options":[]}"#;

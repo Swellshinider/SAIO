@@ -77,26 +77,20 @@ impl Worker {
         thread.active_turn = 1;
         thread.usage.turns = 1;
         thread.last_turn_at = Some(now.clone());
-        let mut items = Vec::new();
-        if !cleaned.is_empty() || !attachment_meta.is_empty() {
-            items.push(ThreadItem {
-                id: self.store.new_id("ti")?,
-                thread_id: thread_id.clone(),
-                turn: 1,
-                seq: 1,
-                created_at: now.clone(),
-                kind: ThreadItemKind::OperatorMessage {
-                    text: cleaned.clone(),
-                    attachments: attachment_meta,
-                },
-            });
-        }
+        let message_item = ThreadItem {
+            id: self.store.new_id("ti")?,
+            thread_id: thread_id.clone(),
+            turn: 1,
+            seq: 1,
+            created_at: now,
+            kind: ThreadItemKind::OperatorMessage {
+                text: cleaned.clone(),
+                attachments: attachment_meta,
+            },
+        };
         if let Err(err) = self.store.atomic(|store| {
             store.save_thread(&thread)?;
-            for item in &items {
-                store.save_thread_item(item)?;
-            }
-            Ok(())
+            store.save_thread_item(&message_item)
         }) {
             undo(self);
             return Err(err);
@@ -518,7 +512,7 @@ impl Worker {
             }
             let next_turn = thread.active_turn.saturating_add(1);
             let now = store.now()?;
-            if (thread.title_is_default || thread.title.trim().is_empty()) && !cleaned.is_empty() {
+            if thread.title_is_default || thread.title.trim().is_empty() {
                 let derived = derive_title_from_message(&cleaned);
                 if !derived.is_empty() {
                     thread.title = derived;
@@ -540,20 +534,18 @@ impl Worker {
                 thread.queued_messages.remove(pos);
             }
 
-            if !cleaned.is_empty() || !attachment_meta.is_empty() {
-                let seq = store.next_thread_seq(thread_id)?;
-                store.save_thread_item(&ThreadItem {
-                    id: store.new_id("ti")?,
-                    thread_id: thread_id.to_owned(),
-                    turn: next_turn,
-                    seq,
-                    created_at: now.clone(),
-                    kind: ThreadItemKind::OperatorMessage {
-                        text: cleaned.clone(),
-                        attachments: attachment_meta,
-                    },
-                })?;
-            }
+            let seq = store.next_thread_seq(thread_id)?;
+            store.save_thread_item(&ThreadItem {
+                id: store.new_id("ti")?,
+                thread_id: thread_id.to_owned(),
+                turn: next_turn,
+                seq,
+                created_at: now.clone(),
+                kind: ThreadItemKind::OperatorMessage {
+                    text: cleaned.clone(),
+                    attachments: attachment_meta,
+                },
+            })?;
             store.save_thread(&thread)?;
             Ok((next_turn, thread.permission_mode, thread.model_override))
         })?;
