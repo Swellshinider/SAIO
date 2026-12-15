@@ -160,11 +160,8 @@ pub struct TestResult {
 
 /// The commands of one `TestPipeline` node, already checked against the tool policy.
 pub struct TestJob {
-    // They name the job, as in `AgentJob`. Only a backend that keeps a record of its jobs
-    // reads them, and the real one does not.
-    #[allow(dead_code)]
-    pub run_id: String,
-    #[allow(dead_code)]
+    // Only test backends read `node_id` to record which node ran; the real one does not.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub node_id: String,
     pub commands: Vec<String>,
     /// The tool policy's denied commands. The engine checks the text of a command before it
@@ -232,10 +229,6 @@ pub struct FileDiff {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(
-    dead_code,
-    reason = "B-supervisor consumes merge results after this foundation."
-)]
 pub enum Merged {
     Done { head: String },
     UpToDate,
@@ -250,17 +243,9 @@ pub trait Vcs: Send + Sync {
     fn branch_head(&self, _branch: &str) -> std::result::Result<String, Failure> {
         Err("git_failed")
     }
-    #[allow(
-        dead_code,
-        reason = "B-supervisor calls this after the foundation lands."
-    )]
     fn changes(&self, _dir: &Path, _base: &str) -> std::result::Result<Changes, Failure> {
         Err("git_failed")
     }
-    #[allow(
-        dead_code,
-        reason = "B-supervisor calls this after the foundation lands."
-    )]
     fn file_diff(
         &self,
         _dir: &Path,
@@ -269,10 +254,6 @@ pub trait Vcs: Send + Sync {
     ) -> std::result::Result<FileDiff, Failure> {
         Err("git_failed")
     }
-    #[allow(
-        dead_code,
-        reason = "B-supervisor calls this after the foundation lands."
-    )]
     fn commit_message(
         &self,
         _dir: &Path,
@@ -281,10 +262,6 @@ pub trait Vcs: Send + Sync {
     ) -> std::result::Result<bool, Failure> {
         Err("commit_failed")
     }
-    #[allow(
-        dead_code,
-        reason = "B-supervisor calls this after the foundation lands."
-    )]
     fn merge_into_base(
         &self,
         _dir: &Path,

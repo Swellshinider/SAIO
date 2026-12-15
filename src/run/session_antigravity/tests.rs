@@ -49,7 +49,6 @@ fn turn(number: u32) -> SessionTurn {
         turn: number,
         text: "hi".into(),
         permission_mode: PermissionMode::Ask,
-        model_override: None,
     }
 }
 

@@ -89,7 +89,6 @@ const MAX_HISTORY_ITEM_CHARS: usize = 2_000;
 pub(crate) const MAX_SESSION_INSTRUCTION_CHARS: usize = 4_000;
 
 #[derive(Clone, Debug, PartialEq)]
-#[allow(dead_code, reason = "Git commands are wired by B-supervisor and C-ui.")]
 pub enum ThreadCommand {
     /// Atomically validates, opens the session, creates the thread, and dispatches turn 1.
     /// Avoids creating empty orphan threads when `open_session` fails (e.g. `session_unsupported`).
@@ -196,10 +195,13 @@ pub enum ThreadCommand {
         thread_id: String,
         action: GitJobAction,
     },
+    // Dispatched directly in thread Git tests; the UI uses single-click RequestGit jobs.
+    #[cfg_attr(not(test), allow(dead_code))]
     ApproveGit {
         thread_id: String,
         request_id: String,
     },
+    #[cfg_attr(not(test), allow(dead_code))]
     DenyGit {
         thread_id: String,
         request_id: String,
@@ -217,13 +219,14 @@ pub enum ThreadNotice {
     Archived(String),
     /// Thread and its transcript were deleted by the supervisor.
     Deleted(String),
-    #[allow(
-        dead_code,
-        reason = "B-supervisor emits changes after this foundation."
-    )]
-    Changes { thread_id: String, changes: Changes },
-    #[allow(dead_code, reason = "B-supervisor emits diffs after this foundation.")]
-    Diff { thread_id: String, diff: FileDiff },
+    Changes {
+        thread_id: String,
+        changes: Changes,
+    },
+    Diff {
+        thread_id: String,
+        diff: FileDiff,
+    },
     /// Workspace file listing for the composer `@file` picker.
     Files {
         thread_id: Option<String>,
@@ -403,8 +406,6 @@ impl LiveSession {
 struct PendingApproval {
     turn: u32,
     item_id: String,
-    #[allow(dead_code)]
-    action: ThreadApprovalAction,
 }
 
 /// Handle held by each open project (`ProjectEntry`) alongside `Runner`.

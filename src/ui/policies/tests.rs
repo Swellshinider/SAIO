@@ -1,5 +1,6 @@
 use super::*;
 use crate::i18n::Locale;
+use crate::model::BudgetAction;
 use crate::project::{self, CreateRequest, Workspace, tests::Scratch};
 use crate::ui::Toasts;
 use core::prelude::v1::test;

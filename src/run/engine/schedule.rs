@@ -542,7 +542,6 @@ impl Engine {
         }
         let cancel = Arc::new(AtomicBool::new(false));
         let job = TestJob {
-            run_id: run.id.clone(),
             node_id: node.id.clone(),
             commands: node.config.commands.clone(),
             denied_commands: denied.clone(),

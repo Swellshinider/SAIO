@@ -9,7 +9,6 @@ fn cargo_dir() -> OsString {
 
 pub(super) fn test_job(commands: &[&str], dir: &Path) -> TestJob {
     TestJob {
-        run_id: "run-1".into(),
         node_id: "t".into(),
         commands: commands.iter().map(|c| c.to_string()).collect(),
         denied_commands: Vec::new(),

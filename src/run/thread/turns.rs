@@ -103,7 +103,6 @@ impl Worker {
             &policy,
             model_override,
             permission_mode,
-            location,
             workdir,
             skills_fp,
             instructions_fp,
@@ -140,7 +139,6 @@ impl Worker {
             turn: 1,
             text: first_turn_text,
             permission_mode,
-            model_override: thread.model_override.clone(),
         });
         self.sessions.insert(thread_id.clone(), live);
         if let Err(code) = send_res {
@@ -491,7 +489,7 @@ impl Worker {
             }
         };
 
-        let (next_turn, permission_mode, model_override) = self.store.atomic(|store| {
+        let (next_turn, permission_mode) = self.store.atomic(|store| {
             // Reload inside the transaction so concurrent `Runner::start_for_thread` updates
             // (`task_id`, `RunCard` seq) are never clobbered by a stale `Thread` snapshot.
             let mut thread = store.thread(thread_id)?;
@@ -547,7 +545,7 @@ impl Worker {
                 },
             })?;
             store.save_thread(&thread)?;
-            Ok((next_turn, thread.permission_mode, thread.model_override))
+            Ok((next_turn, thread.permission_mode))
         })?;
         self.paused_queues.remove(thread_id);
         self.take_stop_requested(thread_id);
@@ -564,7 +562,6 @@ impl Worker {
                 &policy,
                 thread.model_override.clone(),
                 thread.permission_mode,
-                thread.location,
                 workdir,
                 skills_fp,
                 instructions_fp,
@@ -594,7 +591,6 @@ impl Worker {
                 turn: next_turn,
                 text: turn_text,
                 permission_mode,
-                model_override,
             })
         };
 

@@ -66,7 +66,6 @@ impl Worker {
         policy: &ToolPolicy,
         model_override: Option<String>,
         permission_mode: PermissionMode,
-        location: ExecutionLocation,
         workdir: PathBuf,
         skills_fingerprint: String,
         instructions_fingerprint: String,
@@ -81,9 +80,7 @@ impl Worker {
             model_override: model_override.clone(),
             policy: policy.clone(),
             permission_mode,
-            location,
             workdir: workdir.clone(),
-            idle_timeout: limits.idle_timeout,
             memory: limits.project_memory,
         };
         let session = self

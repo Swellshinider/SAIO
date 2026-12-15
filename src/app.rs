@@ -156,7 +156,7 @@ pub(crate) enum GlobalView {
     ReleaseNotes,
 }
 
-#[allow(dead_code)]
+#[cfg_attr(any(not(target_os = "windows"), test), allow(dead_code))]
 enum SkillFileJob {
     Import(mpsc::Receiver<Option<PathBuf>>),
     Export {
