@@ -14,7 +14,7 @@ pub(super) fn render_filters(
     let locale = app.locale;
     let input = ensure_search_input(app, index, root, window, cx);
     let priority = app.projects[index].screens.tasks.priority;
-    let priority_label = |p: Option<Priority>| match p {
+    let priority_label = move |p: Option<Priority>| match p {
         Some(p) => label(locale, "tasks.priority", p.key()),
         None => locale.text("tasks.filter.all_priorities").to_owned(),
     };
