@@ -147,7 +147,8 @@ card in the conversation, from the Inbox or from the command palette (`Ctrl+K`).
 
 ## Tasks
 
-Each project has a Tasks board: open the project's `⋯` menu, then **Tasks**.
+Each project has a Tasks board: open the project's `⋯` menu, then **Tasks**. Search it by title
+or label, or filter it by priority.
 
 ## Skills and Instructions
 
