@@ -166,6 +166,8 @@ fn threads_end_to_end_inbox_fleet_concurrent_projects_and_close_guards(cx: &mut 
             .iter()
             .any(|t| t.status == ThreadStatus::AwaitingApproval)
     });
+    let asked = app.read_with(visual_cx, |app, _| app.attention_requests);
+    assert!(asked > 0, "an approval calls the operator");
     visual_cx.update(|window, cx| {
         app.update(cx, |app, cx| {
             app.projects[1]
@@ -341,6 +343,11 @@ fn threads_end_to_end_inbox_fleet_concurrent_projects_and_close_guards(cx: &mut 
             .any(|t| t.id == thread_b && t.status == ThreadStatus::Idle);
         a_idle && b_idle
     });
+    let finished = app.read_with(visual_cx, |app, _| app.attention_requests);
+    assert!(
+        finished > asked,
+        "a conversation that ends calls the operator"
+    );
     visual_cx.update(|_, cx| {
         app.update(cx, |app, _| {
             assert!(!app.work_in_progress());

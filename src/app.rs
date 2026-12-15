@@ -481,6 +481,12 @@ pub struct SaioApp {
     pub(crate) providers_ui: ui::providers::State,
     /// A conversation was working at the last tick.
     turns_running: bool,
+    /// How much waited on the operator and how much was working at the last tick.
+    seen_work: (usize, usize),
+    /// The window to flag when something needs the operator, known after the first frame.
+    window: Option<AnyWindowHandle>,
+    #[cfg(test)]
+    pub(crate) attention_requests: usize,
     /// The App Settings conversation limit fields, made on first render.
     pub(crate) conversation_inputs: Option<ui::app_settings::ConversationInputs>,
     /// The section App Settings shows.
