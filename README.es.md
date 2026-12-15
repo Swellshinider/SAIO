@@ -26,7 +26,7 @@ tarea, usando el cliente de Claude Code, de Codex o de Antigravity que ya usas. 
 
 | | Windows x64 | macOS 13+ (Apple Silicon) | Linux x64 |
 | --- | --- | --- | --- |
-| Chat | Sí | No | No |
+| Chat | Sí | Sin verificar | Sin verificar |
 | Ejecuciones de flujos de trabajo | Sí | Sí | Sí |
 
 El chat está verificado en Windows con Claude Code `2.1.x` y Codex `0.172.x`.
@@ -57,7 +57,7 @@ el disco; consulta [cómo desinstalar](docs/installation.md#uninstall).
    `.saio/` que Git ignora.
 3. Abre **Configuración → Proveedores** y activa Claude Code, Codex o Antigravity.
 4. Haz clic en **Nueva conversación**, elige un agente, describe lo que quieres y pulsa
-   **Enviar**. En macOS y Linux, elige **Flujo** y pulsa **Ejecutar**.
+   **Enviar**. Para ejecutar un flujo de trabajo, elige **Flujo** y pulsa **Ejecutar**.
 
 Los agentes predeterminados usan Claude Code. Si usas otro cliente, cámbialos como se explica
 en la guía de usuario para [Codex](docs/user-guide.md#use-codex-instead-of-claude-code) o

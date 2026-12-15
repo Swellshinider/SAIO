@@ -10,7 +10,7 @@
   Silicon), Vulkan on Linux.
 
 Chat is [checked](security/verified-clients.md) on Windows with Claude
-Code `2.1.x` and Codex `0.172.x`.
+Code `2.1.x` and Codex `0.172.x`, and is not verified on macOS and Linux.
 Workflow runs work on Windows, macOS and Linux.
 
 ## Install

@@ -26,7 +26,7 @@ SAIO está em **Alpha**.
 
 | | Windows x64 | macOS 13+ (Apple Silicon) | Linux x64 |
 | --- | --- | --- | --- |
-| Chat | Sim | Não | Não |
+| Chat | Sim | Não verificado | Não verificado |
 | Execuções de fluxos de trabalho | Sim | Sim | Sim |
 
 O chat é verificado no Windows com o Claude Code `2.1.x` e o Codex `0.172.x`.
@@ -57,7 +57,7 @@ no disco; veja [como desinstalar](docs/installation.md#uninstall).
    `.saio/`, que o Git ignora.
 3. Abra **Configurações → Provedores** e ative o Claude Code, o Codex ou o Antigravity.
 4. Clique em **Nova conversa**, escolha um agente, descreva o que você quer e pressione
-   **Enviar**. No macOS e no Linux, escolha **Fluxo** e pressione **Executar**.
+   **Enviar**. Para executar um fluxo de trabalho, escolha **Fluxo** e pressione **Executar**.
 
 Os agentes padrão usam o Claude Code. Se você usa outro cliente, troque-os como explica o
 guia do usuário para o [Codex](docs/user-guide.md#use-codex-instead-of-claude-code) ou o
