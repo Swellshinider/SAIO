@@ -72,14 +72,12 @@ pub(super) fn open(
     }
     std::fs::create_dir_all(&launch.files)
         .and_then(|()| {
-            std::fs::write(
-                &settings,
-                settings_json(&tools, &controls.deny, user_config, launch.memory.is_some()),
-            )
+            let json = settings_json(&tools, &controls.deny, user_config, launch.memory.is_some());
+            crate::project::replace_file(&settings, json.as_bytes())
         })
         .and_then(|()| {
             launch.memory.as_ref().map_or(Ok(()), |server| {
-                std::fs::write(&mcp, server.claude_config())
+                crate::project::replace_file(&mcp, server.claude_config().as_bytes())
             })
         })
         .map_err(|_| "storage")?;

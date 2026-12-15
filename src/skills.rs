@@ -718,7 +718,8 @@ pub fn parse_skill_markdown(raw: &str, fallback_name: Option<&str>) -> Result<Sk
                     if l.trim().is_empty() {
                         ""
                     } else {
-                        &l[min_indent.min(l.len())..]
+                        // `min_indent` counts bytes and can fall inside a wider space.
+                        l.get(min_indent..).unwrap_or_else(|| l.trim_start())
                     }
                 })
                 .collect();
@@ -1281,6 +1282,13 @@ mod tests {
         assert!(block.contains("-----END AGENT SKILLS deadbeef1234-----"));
         assert!(!block.contains("sk-ant-api03-"));
         assert!(!block.contains("-----END AGENT SKILLS fake-----"));
+    }
+
+    #[test]
+    fn a_block_indented_with_a_non_ascii_space_is_imported() {
+        let raw = "---\nname: x\ndescription: |\n  a\n \u{a0}b\n---\nbody";
+        let skill = parse_skill_markdown(raw, None).unwrap();
+        assert_eq!(skill.description, "a\nb");
     }
 
     #[test]

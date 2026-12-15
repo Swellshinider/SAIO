@@ -480,11 +480,8 @@ impl Backend for RealBackend {
                 &config.policy.inherit_env,
             ),
             version,
-            files: self
-                .root
-                .join(".saio")
-                .join("sessions")
-                .join(&config.thread_id),
+            files: crate::project::session_dir(&self.root, &config.thread_id)
+                .map_err(|_| "unsafe_path")?,
             memory: if config.memory {
                 Some(crate::memory::Server::current(&self.root).ok_or("client_unsafe")?)
             } else {

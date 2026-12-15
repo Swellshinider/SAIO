@@ -45,8 +45,10 @@ The processes SAIO can start are:
   verified macOS disk image (see
   [Auto-updates and packaged releases](#auto-updates-and-packaged-releases)).
 
-SAIO also refuses links inside `.saio/` (the database, the lock, `runs`, `worktrees` and `memory`),
-so project content cannot make it write outside the data directory.
+SAIO also refuses links inside `.saio/` (the database, the lock, `runs`, `worktrees`, `memory` and
+`sessions`), so project content cannot make it write outside the data directory. A conversation's
+folder under `sessions/` is used only when its id is a plain folder name, and the files SAIO writes
+there replace whatever has their name.
 
 The [runner](agents/runner.md) starts the native clients. Each one is found only on the PATH, never in the project
 folder, and starts with an environment allowlist. Clients run in an agent's worktree, and

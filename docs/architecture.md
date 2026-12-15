@@ -146,8 +146,10 @@ JSON documents keep copy-from and schema changes simple: an optional field carri
 and a field moves into a column only when a query needs it.
 Agent profiles and workflow definitions keep a version history that grows only when a
 save changes something. `.saio/.gitignore` contains `*`, so project data stays out of the
-repository. A link where SAIO keeps its files (`.saio/`, the database, the lock) is
-refused, because a cloned repository is untrusted and could use it to redirect writes.
+repository. A link where SAIO keeps its files (`.saio/`, the database, the lock, `runs/`,
+`worktrees/`, `memory/`, `sessions/`) is refused, because a cloned repository is untrusted
+and could use it to redirect writes. A conversation's folder under `sessions/` is checked
+again, along with its id, each time SAIO opens or deletes it.
 
 ## Project memory
 
