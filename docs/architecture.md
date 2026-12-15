@@ -91,7 +91,7 @@ src/run/session_claude.rs  Claude Code stream-json session adapter
 src/run/session_codex.rs   Codex app-server session adapter
 src/run/session_antigravity.rs  Antigravity ACP session adapter
 src/run/thread.rs  per-project ThreadSupervisor: turn admission, live approvals, budget, idle timeout, shutdown, archive/unarchive/delete
-src/run/export.rs  bounded, sanitized, redacted Markdown transcript export for conversations
+src/run/export.rs  bounded, sanitized, redacted Markdown export of a conversation transcript and of a run summary
 src/run/file_context.rs  workspace file discovery, fail-closed @file validation, bounded redacted prompt blocks
 src/run/revision.rs which approval gates take a revision request and which steps it can send back
 src/run/run_context.rs  the bounded, redacted run results block for a chat turn

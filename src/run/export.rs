@@ -1,9 +1,10 @@
-//! Bounded, sanitized, redacted Markdown transcript export for interactive conversations.
+//! Bounded, sanitized, redacted Markdown exports: a conversation transcript and a run summary.
 //!
 //! All text passes through SAIO's redactor and control/invisible-character stripping before
 //! formatting so secrets, terminal escapes, and bidi override characters never reach the
 //! clipboard. Raw contents of `@file` attachments are never persisted and never exported:
-//! only their relative workspace paths appear.
+//! only their relative workspace paths appear. A run summary holds the run's facts and each
+//! step's outcome, never its reports or logs.
 
 use std::fmt::Write as _;
 
@@ -275,11 +276,15 @@ pub fn format_run_markdown(run: &Run, locale: Locale) -> String {
     let mut fact = |label: &str, value: String| {
         let _ = writeln!(out, "- {}: {value}", locale.text(label));
     };
+    // The run header says "Blocked" for a run that waits only on a blocked step.
+    let status = if run.is_blocked() {
+        "blocked"
+    } else {
+        run.status.key()
+    };
     fact(
         "runs.export.status",
-        locale
-            .text(&format!("runs.status.{}", run.status.key()))
-            .to_owned(),
+        locale.text(&format!("runs.status.{status}")).to_owned(),
     );
     fact("runs.export.workflow", line(&run.flow.name));
     fact("runs.meta.started", line(&run.created_at));

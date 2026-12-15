@@ -267,7 +267,9 @@ the same ([agent execution](../agents/agent-execution.md#agent-execution)).
   before returning plain text to the sidebar, command palette or Inbox. `src/run/export.rs`
   formats Markdown transcripts for clipboard copy through `Redactor` and control and bidi
   stripping, capped at 512 KiB, listing `@file` attachment relative paths only (never raw file
-  contents or unredacted tool inputs). Restoring an archived `Worktree` conversation
+  contents or unredacted tool inputs). A run summary goes through the same redaction and
+  stripping and holds only the run's facts and each step's status, verdict and failure code,
+  never its reports or logs. Restoring an archived `Worktree` conversation
   (`Store::unarchive_thread` through `ThreadCommand::Unarchive`) preserves `worktree_branch`,
   `base_commit` and `worktree_checkpoint`, so the next turn validates the tree again and
   rebuilds it through `resume_worktree` under the same Git ownership checks.

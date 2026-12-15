@@ -393,6 +393,17 @@ fn the_run_summary_names_the_outcome_cost_and_steps_and_hides_secrets() {
         .filter(|l| l.starts_with(char::is_numeric))
         .count();
     assert_eq!(steps, run.nodes.len(), "{md}");
+    let mut blocked = run.clone();
+    blocked.status = RunStatus::AwaitingApproval;
+    blocked.budget_approval = None;
+    for node in &mut blocked.nodes {
+        node.status = NodeStatus::Succeeded;
+    }
+    blocked.nodes[0].status = NodeStatus::Blocked;
+    assert!(blocked.is_blocked());
+    let md = crate::run::export::format_run_markdown(&blocked, Locale::English);
+    assert!(md.contains("- Status: Blocked"), "{md}");
+
     let pt = crate::run::export::format_run_markdown(&run, Locale::PortugueseBrazil);
     assert!(
         pt.contains("## Etapas") && pt.contains("- Custo: $2.00"),
