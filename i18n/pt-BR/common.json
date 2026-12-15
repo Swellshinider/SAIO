@@ -205,7 +205,7 @@
   "error.thread_budget_exceeded": "Esta conversa atingiu o limite de orçamento. Aumente o limite para enviar outra mensagem.",
   "error.empty_message": "Escreva uma mensagem antes de enviar.",
   "error.queue_full": "Esta conversa já tem o número máximo de mensagens na fila.",
-  "error.session_unsupported": "As sessões interativas de cliente nativo não estão habilitadas para esta build do cliente: o SAIO só as abre em builds de cliente verificadas.",
+  "error.session_unsupported": "O SAIO não consegue abrir uma conversa com este cliente.",
   "error.approval_stale": "Essa solicitação de aprovação não está mais ativa.",
   "error.policy_denied": "Essa ação é bloqueada pelo perfil do agente ou pela política de ferramentas do projeto.",
   "error.session_closed": "A sessão do cliente terminou inesperadamente. Envie a mensagem de novo para iniciar uma nova sessão.",

@@ -218,7 +218,7 @@
   "error.thread_budget_exceeded": "This conversation reached its budget limit. Extend the limit to send another message.",
   "error.empty_message": "Write a message before sending.",
   "error.queue_full": "This conversation already has the maximum number of queued messages.",
-  "error.session_unsupported": "Interactive native client sessions are not enabled for this client build: SAIO opens them only on verified client builds.",
+  "error.session_unsupported": "SAIO cannot open a conversation with this client.",
   "error.approval_stale": "That approval request is no longer active.",
   "error.policy_denied": "That action is blocked by the agent profile or project tool policy.",
   "error.session_closed": "The client session ended unexpectedly. Send the message again to start a new session.",

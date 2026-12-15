@@ -24,7 +24,7 @@ client you already use. SAIO is in **Alpha**.
 
 | | Windows x64 | macOS 13+ (Apple Silicon) | Linux x64 |
 | --- | --- | --- | --- |
-| Chat | Yes | No | No |
+| Chat | Yes | Not verified | Not verified |
 | Workflow runs | Yes | Yes | Yes |
 
 Chat is checked on Windows with Claude Code `2.1.x` and Codex `0.172.x`.
@@ -54,8 +54,8 @@ Remove SAIO the way you remove any app on your system. Your project data stays o
 2. Give the project a **Name** and click **Create**. SAIO keeps its data in a `.saio/` folder
    that Git ignores.
 3. Open **Settings → Providers** and enable Claude Code, Codex or Antigravity.
-4. Click **New conversation**, pick an agent, describe what you want and press **Send**. On
-   macOS and Linux, choose **Workflow** and press **Run**.
+4. Click **New conversation**, pick an agent, describe what you want and press **Send**. To run
+   a workflow instead, choose **Workflow** and press **Run**.
 
 The default agents use Claude Code. If you use another client, change them as described in the
 user guide for [Codex](docs/user-guide.md#use-codex-instead-of-claude-code) or
