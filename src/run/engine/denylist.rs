@@ -78,21 +78,21 @@ pub(in crate::run) fn normalize(part: &str) -> String {
 /// `.bat` or `.com`, which it also runs without being asked for. This is done on every
 /// platform, so a policy fails closed wherever it is read.
 pub(in crate::run) fn file_name(word: &str) -> String {
-    let mut name = word
+    let lower = word
         .rsplit(['/', '\\'])
         .next()
         .unwrap_or(word)
         .to_lowercase();
+    // Sliced, not copied, at each step: an agent writes the command and its length.
+    let mut name = lower.as_str();
     loop {
         let before = name.len();
-        name = name.trim_end_matches(['.', ' ']).to_owned();
+        name = name.trim_end_matches(['.', ' ']);
         for extension in [".exe", ".cmd", ".bat", ".com"] {
-            if let Some(stem) = name.strip_suffix(extension) {
-                name = stem.to_owned();
-            }
+            name = name.strip_suffix(extension).unwrap_or(name);
         }
         if name.len() == before {
-            return name;
+            return name.to_owned();
         }
     }
 }

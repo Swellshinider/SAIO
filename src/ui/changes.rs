@@ -18,6 +18,8 @@ use crate::run::{Changes, FileDiff};
 use crate::theme::{self, Tone};
 use crate::ui::confirm::{self, Confirm};
 
+mod diff;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Act {
     Refresh,
@@ -49,6 +51,21 @@ struct Snapshot {
     pending: Option<Act>,
     feedback: Option<(String, Tone)>,
     message: String,
+    /// The conversation title was offered as the commit message, which happens once.
+    suggested: bool,
+}
+
+impl Snapshot {
+    /// Offers the conversation title as the commit message of a worktree. A Local commit takes
+    /// in the whole project checkout, so its message is left for the operator to write.
+    fn suggest(&mut self, thread: &Thread) {
+        if !std::mem::replace(&mut self.suggested, true)
+            && self.message.is_empty()
+            && thread.location == ExecutionLocation::Worktree
+        {
+            self.message = thread.title.trim().to_owned();
+        }
+    }
 }
 
 #[derive(Default)]
@@ -464,7 +481,7 @@ pub(crate) fn render_job(
 fn ensure_input(
     app: &mut SaioApp,
     index: usize,
-    id: &str,
+    thread: &Thread,
     window: &mut Window,
     cx: &mut Context<SaioApp>,
 ) {
@@ -472,12 +489,9 @@ fn ensure_input(
     if state.input.is_some() {
         return;
     }
-    let initial = state
-        .snapshots
-        .entry(id.to_owned())
-        .or_default()
-        .message
-        .clone();
+    let snapshot = state.snapshots.entry(thread.id.clone()).or_default();
+    snapshot.suggest(thread);
+    let initial = snapshot.message.clone();
     let placeholder = app.locale.text("threads.git.commit_placeholder").to_owned();
     let entity = cx.new(|cx| {
         TextareaState::new(window, cx)
@@ -486,7 +500,7 @@ fn ensure_input(
             .default_value(initial)
     });
     let root = app.projects[index].root.clone();
-    let tid = id.to_owned();
+    let tid = thread.id.clone();
     let sub = cx.subscribe(&entity, move |app, input, event: &InputEvent, cx| {
         if matches!(event, InputEvent::Change)
             && let Some(index) = app.entry_index(&root)
@@ -505,6 +519,20 @@ fn ensure_input(
     app.projects[index].screens.threads.changes.input = Some((entity, sub));
 }
 
+/// The diff with its added and removed lines in the success and danger colors.
+fn colored(text: &str, cx: &App) -> StyledText {
+    let highlights = diff::lines(text).into_iter().map(|(range, line)| {
+        let tone = match line {
+            diff::Line::Added => Tone::Success,
+            diff::Line::Removed => Tone::Danger,
+            diff::Line::Hunk => Tone::Info,
+        };
+        let color = theme::tone_colors(tone, cx).fg;
+        (range, HighlightStyle::color(color))
+    });
+    StyledText::new(text.to_owned()).with_highlights(highlights)
+}
+
 pub(crate) fn render(
     app: &mut SaioApp,
     index: usize,
@@ -513,7 +541,7 @@ pub(crate) fn render(
     window: &mut Window,
     cx: &mut Context<SaioApp>,
 ) -> AnyElement {
-    ensure_input(app, index, &thread.id, window, cx);
+    ensure_input(app, index, thread, window, cx);
     let s = theme::surfaces(cx);
     let locale = app.locale;
     let state = &app.projects[index].screens.threads.changes;
@@ -567,6 +595,10 @@ pub(crate) fn render(
                     .gap(px(6.0))
                     .items_center()
                     .cursor_pointer()
+                    .tab_index(0)
+                    .border_1()
+                    .border_color(transparent_black())
+                    .focus_visible(|st| st.bg(s.hover).border_color(s.accent))
                     .hover(|st| st.bg(s.hover))
                     .on_click(cx.listener(move |app, _, _, cx| {
                         if let Some(index) = app.entry_index(&root) {
@@ -606,7 +638,24 @@ pub(crate) fn render(
                             .text_xs()
                             .text_color(s.secondary)
                             .font_family(cx.theme().mono_font_family.clone())
-                            .child(diff.text.clone()),
+                            .child(colored(&diff.text, cx)),
+                    );
+                    // The clipboard says it too when the diff is not the whole one.
+                    let mut text = diff.text.clone();
+                    if diff.truncated {
+                        text.push('\n');
+                        text.push_str(locale.text("threads.changes.diff_cut"));
+                    }
+                    row = row.child(
+                        h_flex().child(
+                            Button::new(("changes-copy", position))
+                                .ghost()
+                                .xsmall()
+                                .label(locale.text("threads.changes.copy_diff").to_owned())
+                                .on_click(move |_, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                                }),
+                        ),
                     );
                     if diff.truncated {
                         row = row.child(
@@ -758,6 +807,26 @@ mod tests {
                 detail: (status == GitJobStatus::Failed).then(|| "push_failed".into()),
             },
         }
+    }
+
+    #[test]
+    fn the_title_is_offered_once_and_only_in_a_worktree() {
+        let seed = seeded("changes-suggest", one_agent);
+        let mut thread = thread_in(&seed.ws.store, &seed.profile);
+        let mut snapshot = Snapshot::default();
+        snapshot.suggest(&thread);
+        assert_eq!(snapshot.message, "Changes fixture");
+        snapshot.message.clear();
+        snapshot.suggest(&thread);
+        assert_eq!(
+            snapshot.message, "",
+            "a committed or erased message stays empty"
+        );
+
+        thread.location = ExecutionLocation::Local;
+        let mut local = Snapshot::default();
+        local.suggest(&thread);
+        assert_eq!(local.message, "");
     }
 
     #[test]

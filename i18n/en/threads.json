@@ -129,6 +129,7 @@
   "threads.changes.loading": "Loading changes…",
   "threads.changes.empty": "No changed files.",
   "threads.changes.list_cut": "The file list is cut off.",
+  "threads.changes.copy_diff": "Copy diff",
   "threads.changes.diff_cut": "The diff is cut off.",
   "threads.changes.diff_loading": "Loading diff…",
   "threads.changes.local_note": "A Local conversation commits and discards in the project checkout. Merge, push and pull requests need a Worktree conversation.",

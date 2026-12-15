@@ -180,9 +180,13 @@ impl Vcs for Git {
             }
         }
         let redactor = default_redactor();
+        // Only a line feed starts a line of a diff. Any other break would let the rest of an
+        // added line pass for a removed one.
+        let text = done.stdout.replace("\r\n", "\n");
+        let text = text.replace(['\r', '\u{2028}', '\u{2029}'], "\u{240d}");
         Ok(FileDiff {
             path: sanitize_line(&redactor, path, OUTPUT_LIMIT as usize),
-            text: sanitize_multiline(&redactor, &done.stdout, OUTPUT_LIMIT as usize),
+            text: sanitize_multiline(&redactor, &text, OUTPUT_LIMIT as usize),
             truncated: done.truncated,
         })
     }

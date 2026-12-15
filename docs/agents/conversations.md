@@ -136,15 +136,18 @@ Threads run on the native `claude`, `codex` and `agy` clients. The
 ## Changes and Git actions
 
 - **Changes.** The Inspector's Changes tab lists changed files, including untracked files, with
-  their change kind and added/removed line counts (`+`/`-`). Selecting a file loads a plain-text
-  unified diff; **Refresh** reloads the changes. Worktree diffs compare against the recorded
+  their change kind and added/removed line counts (`+`/`-`). Selecting a file, by click or with
+  Tab and Enter, loads a plain-text unified diff with added and removed lines colored, and
+  **Copy diff** copies the text shown, which is for reading and not a patch to apply.
+  **Refresh** reloads the changes. Worktree diffs compare against the recorded
   base commit, including changes already committed on the thread branch. Local diffs compare the
   project checkout against `HEAD`.
   Diffs are untrusted text, sanitized, redacted and size-capped, with truncation indicated.
 - **Git actions.** An idle, unarchived Worktree thread offers **Commit** with an editable
-  multi-line message, **Merge** into its recorded base branch, **Push**, **Open pull request**,
-  and **Discard** with confirmation. A Local thread offers **Commit** and **Discard**, which act
-  on the project checkout; Merge, Push and Open pull request need a Worktree thread
+  multi-line message that starts as the conversation title, **Merge** into its recorded base
+  branch, **Push**, **Open pull request**, and **Discard** with confirmation. A Local thread
+  offers **Commit** and **Discard**, which act on the project checkout, so its message starts
+  empty; Merge, Push and Open pull request need a Worktree thread
   (`git_action_local_unsupported`).
   - A Worktree thread's commit and discard act only on its registered worktree. A Local
     discard resets tracked files and removes untracked ones, keeping ignored files and `.saio/`.
