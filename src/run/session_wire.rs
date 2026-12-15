@@ -162,9 +162,14 @@ pub(super) fn read(
     });
     std::thread::spawn(move || {
         let mut lines = Lines::up_to(MAX_SESSION_LINE);
+        // What was already read after a cut line belongs to a session that is over.
+        let mut ended = false;
         let mut each = |bytes: &[u8], cut: bool| {
             if cut {
+                ended = true;
                 wire.kill();
+            }
+            if ended {
                 return;
             }
             if let Ok(value) = serde_json::from_slice::<Value>(bytes) {
@@ -206,7 +211,7 @@ mod tests {
     fn a_line_over_the_limit_ends_the_session() {
         let dir = Scratch::new("wire");
         let line = "x".repeat(MAX_SESSION_LINE + 1);
-        std::fs::write(dir.0.join("out"), format!("{line}\n")).unwrap();
+        std::fs::write(dir.0.join("out"), format!("{line}\n{{}}\n")).unwrap();
         // A client that writes the line and then waits, as one with an open request does.
         let (program, args) = if cfg!(windows) {
             let shell = std::env::var_os("ComSpec").unwrap();
@@ -218,8 +223,11 @@ mod tests {
         let env: Vec<_> = std::env::vars_os().collect();
         let (wire, output) = spawn(Path::new(&program), &args, &dir.0, &env).unwrap();
         let (ended, end) = mpsc::channel();
-        read(output, wire, |_| {}, move |_, _| ended.send(()).unwrap());
+        let (seen, lines) = mpsc::channel();
+        let on_line = move |value| seen.send(value).unwrap();
+        read(output, wire, on_line, move |_, _| ended.send(()).unwrap());
         end.recv_timeout(Duration::from_secs(20))
             .expect("the client is stopped");
+        assert_eq!(lines.try_iter().count(), 0, "nothing is read after the cut");
     }
 }
