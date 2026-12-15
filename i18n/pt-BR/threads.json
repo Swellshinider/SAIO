@@ -136,6 +136,7 @@
   "threads.changes.loading": "Carregando alterações…",
   "threads.changes.empty": "Nenhum arquivo alterado.",
   "threads.changes.list_cut": "A lista de arquivos foi truncada.",
+  "threads.changes.copy_diff": "Copiar diff",
   "threads.changes.diff_cut": "O diff foi truncado.",
   "threads.changes.diff_loading": "Carregando diff…",
   "threads.changes.local_note": "Uma conversa Local faz commit e descarta alterações no checkout do projeto. Merge, push e pull requests exigem uma conversa em Worktree.",

@@ -145,6 +145,8 @@ impl Store {
         self.put(APPROVAL, &approval.id, approval)
     }
 
+    /// The approvals of a run, for tests: the app and the engine read `approvals_lenient`.
+    #[cfg(test)]
     pub fn approvals(&self, run_id: &str) -> Result<Vec<Approval>> {
         match self.of_run(APPROVAL, run_id)? {
             (approvals, 0) => Ok(approvals),
@@ -219,7 +221,7 @@ impl Store {
                 }
                 run.status = RunStatus::Interrupted;
                 run.updated_at = store.now()?;
-                for mut approval in store.approvals(&run.id)? {
+                for mut approval in store.approvals_lenient(&run.id)?.0 {
                     if approval.status == ApprovalStatus::Pending {
                         approval.status = ApprovalStatus::Withdrawn;
                         store.save_approval(&approval)?;

@@ -285,6 +285,7 @@ impl Render for SaioApp {
                 window.focus(app.modal_focus.as_ref().unwrap_or(&app.focus_handle), cx);
             })
         });
+        self.window = Some(window.window_handle());
         if std::mem::take(&mut self.pending_activate) {
             window.activate_window();
             window.focus(&self.focus_handle, cx);

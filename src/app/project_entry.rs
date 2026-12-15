@@ -14,6 +14,7 @@ impl ProjectEntry {
             live: false,
             run_live: false,
             thread_live: false,
+            working: 0,
             attention_count: 0,
             run_attention: 0,
             thread_attention: 0,
@@ -88,6 +89,7 @@ impl ProjectEntry {
             self.live = false;
             self.run_live = false;
             self.thread_live = false;
+            self.working = 0;
             self.attention_count = 0;
             self.run_attention = 0;
             self.thread_attention = 0;
@@ -225,6 +227,16 @@ impl ProjectEntry {
         self.run_live = run_live;
         self.thread_live = thread_live;
         self.live = run_live || thread_live;
+        // The whole list, not the page the sidebar shows, and no run or turn that only waits.
+        let turns = active_threads
+            .iter()
+            .filter(|th| th.status == ThreadStatus::Running)
+            .count();
+        let running = self.runner.as_ref().is_some_and(Runner::admitting)
+            || active
+                .as_ref()
+                .is_some_and(|run| matches!(run.status, RunStatus::Queued | RunStatus::Running));
+        self.working = turns + usize::from(running);
         self.sidebar_open_tasks = open_tasks.len();
         self.inbox_tasks = open_tasks;
         self.sidebar_total_runs = recent.total;
@@ -559,6 +571,7 @@ impl ProjectEntry {
                 self.live = false;
                 self.run_live = false;
                 self.thread_live = false;
+                self.working = 0;
                 self.attention_count = 0;
                 self.run_attention = 0;
                 self.thread_attention = 0;
@@ -582,6 +595,7 @@ impl ProjectEntry {
                 self.live = false;
                 self.run_live = false;
                 self.thread_live = false;
+                self.working = 0;
                 self.attention_count = 0;
                 self.run_attention = 0;
                 self.thread_attention = 0;

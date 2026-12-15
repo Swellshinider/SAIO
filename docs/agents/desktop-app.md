@@ -35,7 +35,9 @@ Conversations, including run results in chat, are specified in
   current and latest version/SHA, release date, **Release Notes** button, and download/restart
   action ([auto-updates](../security.md#auto-updates-and-packaged-releases)). Theme and
   language are under Appearance in [App Settings](#app-settings). The window title follows the selected open
-  project.
+  project. While the window is not focused, SAIO asks the system to flag it when something
+  newly waits for the developer, or a conversation or run stops executing (Wayland has no such
+  request).
 - The sidebar is chat-first ([shell and navigation](../architecture.md#shell-and-navigation)).
   - It opens with a compact `SAIO` header holding **Filter** and **Search** triggers
     (`Ctrl+Shift+F` / `Cmd+Shift+F`), followed by global **New conversation**, **Add project**,

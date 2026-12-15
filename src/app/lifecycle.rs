@@ -145,6 +145,10 @@ impl SaioApp {
             app_store,
             providers_ui: ui::providers::State::default(),
             turns_running: false,
+            seen_work: (0, 0),
+            window: None,
+            #[cfg(test)]
+            attention_requests: 0,
             conversation_inputs: None,
             app_settings_section: Default::default(),
             locale,
