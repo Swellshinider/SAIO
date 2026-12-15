@@ -18,6 +18,8 @@ use crate::run::{Changes, FileDiff};
 use crate::theme::{self, Tone};
 use crate::ui::confirm::{self, Confirm};
 
+mod diff;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Act {
     Refresh,
@@ -49,6 +51,8 @@ struct Snapshot {
     pending: Option<Act>,
     feedback: Option<(String, Tone)>,
     message: String,
+    /// The conversation title was offered as the commit message, which happens once.
+    suggested: bool,
 }
 
 #[derive(Default)]
@@ -465,6 +469,7 @@ fn ensure_input(
     app: &mut SaioApp,
     index: usize,
     id: &str,
+    title: &str,
     window: &mut Window,
     cx: &mut Context<SaioApp>,
 ) {
@@ -472,12 +477,11 @@ fn ensure_input(
     if state.input.is_some() {
         return;
     }
-    let initial = state
-        .snapshots
-        .entry(id.to_owned())
-        .or_default()
-        .message
-        .clone();
+    let snapshot = state.snapshots.entry(id.to_owned()).or_default();
+    if !std::mem::replace(&mut snapshot.suggested, true) && snapshot.message.is_empty() {
+        snapshot.message = title.trim().to_owned();
+    }
+    let initial = snapshot.message.clone();
     let placeholder = app.locale.text("threads.git.commit_placeholder").to_owned();
     let entity = cx.new(|cx| {
         TextareaState::new(window, cx)
@@ -505,6 +509,20 @@ fn ensure_input(
     app.projects[index].screens.threads.changes.input = Some((entity, sub));
 }
 
+/// The diff with its added and removed lines in the success and danger colors.
+fn colored(text: &str, cx: &App) -> StyledText {
+    let highlights = diff::lines(text).into_iter().map(|(range, line)| {
+        let tone = match line {
+            diff::Line::Added => Tone::Success,
+            diff::Line::Removed => Tone::Danger,
+            diff::Line::Hunk => Tone::Info,
+        };
+        let color = theme::tone_colors(tone, cx).fg;
+        (range, HighlightStyle::color(color))
+    });
+    StyledText::new(text.to_owned()).with_highlights(highlights)
+}
+
 pub(crate) fn render(
     app: &mut SaioApp,
     index: usize,
@@ -513,7 +531,7 @@ pub(crate) fn render(
     window: &mut Window,
     cx: &mut Context<SaioApp>,
 ) -> AnyElement {
-    ensure_input(app, index, &thread.id, window, cx);
+    ensure_input(app, index, &thread.id, &thread.title, window, cx);
     let s = theme::surfaces(cx);
     let locale = app.locale;
     let state = &app.projects[index].screens.threads.changes;
@@ -567,6 +585,8 @@ pub(crate) fn render(
                     .gap(px(6.0))
                     .items_center()
                     .cursor_pointer()
+                    .tab_index(0)
+                    .focus_visible(|st| st.bg(s.hover))
                     .hover(|st| st.bg(s.hover))
                     .on_click(cx.listener(move |app, _, _, cx| {
                         if let Some(index) = app.entry_index(&root) {
@@ -606,7 +626,19 @@ pub(crate) fn render(
                             .text_xs()
                             .text_color(s.secondary)
                             .font_family(cx.theme().mono_font_family.clone())
-                            .child(diff.text.clone()),
+                            .child(colored(&diff.text, cx)),
+                    );
+                    let text = diff.text.clone();
+                    row = row.child(
+                        h_flex().child(
+                            Button::new(("changes-copy", position))
+                                .ghost()
+                                .xsmall()
+                                .label(locale.text("threads.changes.copy_diff").to_owned())
+                                .on_click(move |_, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                                }),
+                        ),
                     );
                     if diff.truncated {
                         row = row.child(
