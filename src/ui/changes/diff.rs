@@ -14,6 +14,10 @@ pub(super) enum Line {
 pub(super) fn lines(text: &str) -> Vec<(Range<usize>, Line)> {
     let (mut found, mut at, mut in_hunk) = (Vec::new(), 0, false);
     for line in text.split_inclusive('\n') {
+        // A change of file type has a second header.
+        if line.starts_with("diff --git ") {
+            in_hunk = false;
+        }
         let kind = match line.as_bytes().first() {
             _ if line.starts_with("@@") => {
                 in_hunk = true;
@@ -37,7 +41,8 @@ mod tests {
 
     #[test]
     fn only_lines_of_a_hunk_are_changes() {
-        let text = "--- a/é\n+++ b/é\n@@ -1 +1 @@\n context\n--- was\n+é\n";
+        let text = "--- a/é\n+++ b/é\n@@ -1 +1 @@\n context\n--- was\n+é\n\
+                    diff --git a/é b/é\n--- /dev/null\n+++ b/é\n";
         let found: Vec<_> = lines(text)
             .into_iter()
             .map(|(range, kind)| (&text[range], kind))
