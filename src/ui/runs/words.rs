@@ -5,30 +5,11 @@ use super::*;
 // ---- Words -----------------------------------------------------------------
 
 pub(super) fn status_key(status: RunStatus) -> &'static str {
-    match status {
-        RunStatus::Queued => "queued",
-        RunStatus::Running => "running",
-        RunStatus::AwaitingApproval => "awaiting_approval",
-        RunStatus::Interrupted => "interrupted",
-        RunStatus::Succeeded => "succeeded",
-        RunStatus::Failed => "failed",
-        RunStatus::Cancelled => "cancelled",
-    }
+    status.key()
 }
 
 pub(super) fn node_status_key(status: NodeStatus) -> &'static str {
-    match status {
-        NodeStatus::Pending => "pending",
-        NodeStatus::Ready => "ready",
-        NodeStatus::Running => "running",
-        NodeStatus::AwaitingApproval => "awaiting_approval",
-        NodeStatus::AwaitingAnswer => "awaiting_answer",
-        NodeStatus::AwaitingResume => "awaiting_resume",
-        NodeStatus::Succeeded => "succeeded",
-        NodeStatus::Failed => "failed",
-        NodeStatus::Skipped => "skipped",
-        NodeStatus::Blocked => "blocked",
-    }
+    status.key()
 }
 
 pub(super) fn actor_key(actor: Actor) -> &'static str {

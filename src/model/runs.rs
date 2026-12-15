@@ -17,6 +17,19 @@ pub enum RunStatus {
 }
 
 impl RunStatus {
+    /// The code of the status, as in the `runs.status.*` catalog keys.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Queued => "queued",
+            Self::Running => "running",
+            Self::AwaitingApproval => "awaiting_approval",
+            Self::Interrupted => "interrupted",
+            Self::Succeeded => "succeeded",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+        }
+    }
+
     /// A run that still owns the project: only one can exist at a time.
     pub fn is_active(self) -> bool {
         matches!(self, Self::Queued | Self::Running | Self::AwaitingApproval)
@@ -41,6 +54,22 @@ pub enum NodeStatus {
 }
 
 impl NodeStatus {
+    /// The code of the status, as in the `runs.node_status.*` catalog keys.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Ready => "ready",
+            Self::Running => "running",
+            Self::AwaitingApproval => "awaiting_approval",
+            Self::AwaitingAnswer => "awaiting_answer",
+            Self::AwaitingResume => "awaiting_resume",
+            Self::Succeeded => "succeeded",
+            Self::Failed => "failed",
+            Self::Skipped => "skipped",
+            Self::Blocked => "blocked",
+        }
+    }
+
     /// A dependent may start once this node is done or was skipped.
     pub fn satisfies_dependents(self) -> bool {
         matches!(self, Self::Succeeded | Self::Skipped)

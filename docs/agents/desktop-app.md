@@ -297,7 +297,10 @@ use.
   is found with an SQL filter on the status, so finding it does not depend on how many runs
   there are.
 - **A run.** Its header holds the status, the task, the workflow and the run branch, with the
-  cost, the finished steps, Cancel and Resume on the right. A run that waits only on a blocked
+  cost, the finished steps, Cancel and Resume on the right, and **Copy summary**, which puts a
+  sanitized, redacted Markdown summary of the run on the clipboard: the status, workflow, times,
+  branch, base commit, cause, totals and each step's status, verdict and failure code, with no
+  reports or logs. A run that waits only on a blocked
   step reads **Blocked**, here and wherever the run is listed. A run that counted no cost and
   uses a client that reports none reads "Cost unavailable".
   - A finished run also has a line at the bottom with the start and end, the run branch and the
