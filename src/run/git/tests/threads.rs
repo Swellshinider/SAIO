@@ -379,6 +379,13 @@ fn thread_diffs_are_bounded_plain_redacted_text() {
     assert!(!diff.text.contains(['\u{1b}', '\u{202e}']));
     assert!(!diff.text.contains("not-a-real-secret"));
     assert!(diff.text.contains("[redacted]"));
+    fs::write(dir.join("new.txt"), "one\r-two\u{2028}-three\r\n").unwrap();
+    let diff = fx.git.file_diff(&dir, &base, "new.txt").unwrap();
+    assert!(
+        diff.text.contains("+one\u{240d}-two\u{240d}-three\n"),
+        "{}",
+        diff.text
+    );
     fs::write(dir.join("new.txt"), "a\n".repeat(OUTPUT_LIMIT as usize)).unwrap();
     let diff = fx.git.file_diff(&dir, &base, "new.txt").unwrap();
     assert!(diff.truncated);
