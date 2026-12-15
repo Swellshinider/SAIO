@@ -282,5 +282,11 @@
   "runs.inspector.hide": "Ocultar inspector",
   "runs.stream.start_another": "Iniciar otra ejecución",
   "runs.stream.no_activity": "Esperando a que el agente empiece a escribir…",
-  "runs.stream.gate_hint": "Esta etapa espera tu decisión. Revisa el plan y usa las acciones de arriba."
+  "runs.stream.gate_hint": "Esta etapa espera tu decisión. Revisa el plan y usa las acciones de arriba.",
+  "runs.export.status": "Estado",
+  "runs.export.workflow": "Flujo de trabajo",
+  "runs.export.cause": "Causa",
+  "runs.export.steps": "Pasos",
+  "runs.export.copy": "Copiar resumen",
+  "runs.export.copied": "Resumen de la ejecución copiado como Markdown."
 }

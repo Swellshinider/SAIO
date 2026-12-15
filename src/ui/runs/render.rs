@@ -501,6 +501,23 @@ pub(super) fn render_problem_banner(
         .into_any_element()
 }
 
+/// Puts the shown run's Markdown summary on the clipboard.
+pub(super) fn copy_run_summary(app: &mut SaioApp, root: &Path, cx: &mut Context<SaioApp>) {
+    let locale = app.locale;
+    let Some(md) = app
+        .entry(root)
+        .and_then(|entry| entry.screens.runs.data.as_ref())
+        .and_then(|data| data.run())
+        .map(|run| crate::run::export::format_run_markdown(run, locale))
+    else {
+        return;
+    };
+    cx.write_to_clipboard(ClipboardItem::new_string(md));
+    app.toasts
+        .push(locale.text("runs.export.copied"), Tone::Success);
+    cx.notify();
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_run_top_bar(
     run: &Run,
@@ -625,7 +642,18 @@ fn render_run_top_bar(
         "runs.inspector.show"
     });
 
+    let root_copy = root.to_path_buf();
     actions = actions
+        .child(
+            Button::new("runs-copy-summary")
+                .ghost()
+                .xsmall()
+                .icon(theme::icon::COPY)
+                .tooltip(locale.text("runs.export.copy").to_owned())
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    copy_run_summary(app, &root_copy, cx);
+                })),
+        )
         .child(
             Button::new("runs-new-btn")
                 .ghost()

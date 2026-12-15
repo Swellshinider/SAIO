@@ -1,15 +1,16 @@
-//! Bounded, sanitized, redacted Markdown transcript export for interactive conversations.
+//! Bounded, sanitized, redacted Markdown exports: a conversation transcript and a run summary.
 //!
 //! All text passes through SAIO's redactor and control/invisible-character stripping before
 //! formatting so secrets, terminal escapes, and bidi override characters never reach the
 //! clipboard. Raw contents of `@file` attachments are never persisted and never exported:
-//! only their relative workspace paths appear.
+//! only their relative workspace paths appear. A run summary holds the run's facts and each
+//! step's outcome, never its reports or logs.
 
 use std::fmt::Write as _;
 
 use crate::i18n::Locale;
 use crate::model::{
-    GitJobAction, GitJobStatus, Thread, ThreadApprovalAction, ThreadItem, ThreadItemKind,
+    GitJobAction, GitJobStatus, Run, Thread, ThreadApprovalAction, ThreadItem, ThreadItemKind,
 };
 use crate::run::redact::Redactor;
 use crate::run::session::{sanitize_line, sanitize_multiline};
@@ -255,6 +256,93 @@ pub fn format_thread_markdown(thread: &Thread, items: &[ThreadItem], locale: Loc
 
     if truncated {
         out.push_str(&truncated_note);
+    }
+    out
+}
+
+/// Formats the outcome of `run` as a short, redacted Markdown summary: what it was, how it
+/// ended, what it cost and what each step did. Reports and logs are not included.
+pub fn format_run_markdown(run: &Run, locale: Locale) -> String {
+    let redactor = Redactor::new(std::iter::empty());
+    let line = |text: &str| sanitize_line(&redactor, text, MAX_LINE_CHARS);
+    let cost = if run.totals.cost_usd == 0.0 && run.cost_unreported() {
+        locale.text("threads.usage.cost_unavailable").to_owned()
+    } else {
+        format!("${:.2}", run.totals.cost_usd)
+    };
+    let seconds = run.totals.runtime_seconds;
+
+    let mut out = format!("# {}\n\n", line(&run.task.title));
+    let mut fact = |label: &str, value: String| {
+        let _ = writeln!(out, "- {}: {value}", locale.text(label));
+    };
+    // The run header says "Blocked" for a run that waits only on a blocked step.
+    let status = if run.is_blocked() {
+        "blocked"
+    } else {
+        run.status.key()
+    };
+    fact(
+        "runs.export.status",
+        locale.text(&format!("runs.status.{status}")).to_owned(),
+    );
+    fact("runs.export.workflow", line(&run.flow.name));
+    fact("runs.meta.started", line(&run.created_at));
+    if let Some(at) = &run.finished_at {
+        fact("runs.meta.finished", line(at));
+    }
+    if !run.branch.is_empty() {
+        fact("runs.meta.branch", format!("`{}`", line(&run.branch)));
+    }
+    if !run.base_commit.is_empty() {
+        let base: String = run.base_commit.chars().take(10).collect();
+        fact("runs.meta.base", format!("`{}`", line(&base)));
+    }
+    if let Some(cause) = &run.cause {
+        fact("runs.export.cause", format!("`{}`", line(cause)));
+    }
+    fact("runs.totals.cost", cost);
+    fact("runs.totals.tokens", run.totals.tokens.to_string());
+    fact("runs.totals.agent_runs", run.totals.agent_runs.to_string());
+    fact(
+        "runs.totals.runtime",
+        format!("{}m {:02}s", seconds / 60, seconds % 60),
+    );
+
+    let _ = writeln!(out, "\n## {}\n", locale.text("runs.export.steps"));
+    for (index, node) in run.nodes.iter().enumerate() {
+        let flow_node = run.flow_node(&node.node_id);
+        let kind = flow_node.map_or(String::new(), |n| {
+            locale
+                .text(&format!("workflows.kind.{}", n.kind.key()))
+                .to_owned()
+        });
+        let agent = flow_node
+            .and_then(|n| n.profile_id.as_ref())
+            .and_then(|id| run.profiles.iter().find(|p| p.id == *id))
+            .map_or(String::new(), |p| format!(" ({})", line(&p.name)));
+        let _ = write!(
+            out,
+            "{}. **{}{agent}**: {}",
+            index + 1,
+            if kind.is_empty() {
+                line(&node.node_id)
+            } else {
+                kind
+            },
+            locale.text(&format!("runs.node_status.{}", node.status.key())),
+        );
+        if let Some(verdict) = node.verdict {
+            let key = match verdict {
+                crate::model::Verdict::Approved => "approved",
+                crate::model::Verdict::ChangesRequested => "changes_requested",
+            };
+            let _ = write!(out, ", {}", locale.text(&format!("runs.verdict.{key}")));
+        }
+        if let Some(code) = &node.failure {
+            let _ = write!(out, ", `{}`", line(code));
+        }
+        out.push('\n');
     }
     out
 }

@@ -364,3 +364,49 @@ fn hundreds_of_runs_read_only_the_newest_and_show_older_ones_on_request() {
     assert_eq!(state.data.as_ref().unwrap().shown_id(), Some("run-seed1"));
     assert!(cx.toasts.is_empty());
 }
+
+// ---- The summary a run copies -----------------------------------------------------
+
+#[test]
+fn the_run_summary_names_the_outcome_cost_and_steps_and_hides_secrets() {
+    let s = seed("runs-summary");
+    let mut run = s.ws.store.run("run-seed4").unwrap();
+    run.task.title = "Fix \u{202E}login ghp_1234567890abcdefghij1234567890abcdef".into();
+    run.cause = Some("budget_exceeded".into());
+    run.finished_at = Some("2026-05-05T11:00:00Z".into());
+
+    let md = crate::run::export::format_run_markdown(&run, Locale::English);
+
+    assert!(md.starts_with("# Fix "), "{md}");
+    assert!(
+        !md.contains("ghp_1234567890") && !md.contains('\u{202E}'),
+        "{md}"
+    );
+    assert!(md.contains("- Status: "), "{md}");
+    assert!(md.contains("- Cause: `budget_exceeded`"), "{md}");
+    assert!(md.contains(&format!("- Branch: `{}`", run.branch)), "{md}");
+    assert!(md.contains("- Cost: $2.00"), "{md}");
+    assert!(md.contains("- Runtime: 5m 00s"), "{md}");
+    assert!(md.contains("## Steps"), "{md}");
+    let steps = md
+        .lines()
+        .filter(|l| l.starts_with(char::is_numeric))
+        .count();
+    assert_eq!(steps, run.nodes.len(), "{md}");
+    let mut blocked = run.clone();
+    blocked.status = RunStatus::AwaitingApproval;
+    blocked.budget_approval = None;
+    for node in &mut blocked.nodes {
+        node.status = NodeStatus::Succeeded;
+    }
+    blocked.nodes[0].status = NodeStatus::Blocked;
+    assert!(blocked.is_blocked());
+    let md = crate::run::export::format_run_markdown(&blocked, Locale::English);
+    assert!(md.contains("- Status: Blocked"), "{md}");
+
+    let pt = crate::run::export::format_run_markdown(&run, Locale::PortugueseBrazil);
+    assert!(
+        pt.contains("## Etapas") && pt.contains("- Custo: $2.00"),
+        "{pt}"
+    );
+}

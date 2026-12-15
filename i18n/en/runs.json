@@ -282,5 +282,11 @@
   "runs.inspector.show": "Show inspector",
   "runs.inspector.hide": "Hide inspector",
   "runs.stream.start_another": "Start another run",
-  "runs.stream.no_activity": "Waiting for the agent to start writing…"
+  "runs.stream.no_activity": "Waiting for the agent to start writing…",
+  "runs.export.status": "Status",
+  "runs.export.workflow": "Workflow",
+  "runs.export.cause": "Cause",
+  "runs.export.steps": "Steps",
+  "runs.export.copy": "Copy summary",
+  "runs.export.copied": "Run summary copied as Markdown."
 }
