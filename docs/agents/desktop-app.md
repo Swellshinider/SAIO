@@ -36,7 +36,7 @@ Conversations, including run results in chat, are specified in
   action ([auto-updates](../security.md#auto-updates-and-packaged-releases)). Theme and
   language are under Appearance in [App Settings](#app-settings). The window title follows the selected open
   project. While the window is not focused, SAIO asks the system to flag it when something
-  newly waits for the developer, or a conversation or run stops working (Wayland has no such
+  newly waits for the developer, or a conversation or run stops executing (Wayland has no such
   request).
 - The sidebar is chat-first ([shell and navigation](../architecture.md#shell-and-navigation)).
   - It opens with a compact `SAIO` header holding **Filter** and **Search** triggers

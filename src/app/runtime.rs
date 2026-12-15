@@ -77,26 +77,20 @@ impl SaioApp {
 
     /// Flags the window when something newly waits on the operator, or a conversation or
     /// run stops working. The system ignores it while the window is focused.
-    fn call_operator(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn call_operator(&mut self, cx: &mut Context<Self>) {
         let waiting = self.projects.iter().map(|e| e.attention_count).sum();
-        let working = self
-            .projects
-            .iter()
-            .map(|e| {
-                let turns = e.sidebar_threads.iter();
-                turns.filter(|t| t.status == ThreadStatus::Running).count()
-                    + usize::from(e.run_live)
-            })
-            .sum();
+        let working = self.projects.iter().map(|e| e.working).sum();
         let (was_waiting, was_working) = std::mem::replace(&mut self.seen_work, (waiting, working));
-        if self.quit != Quit::Idle || (waiting <= was_waiting && working >= was_working) {
+        // While the close question is up the work goes on, so only quitting is silent.
+        let quitting = matches!(self.quit, Quit::Stopping | Quit::Leaving);
+        if quitting || (waiting <= was_waiting && working >= was_working) {
             return;
         }
-        #[cfg(test)]
-        {
-            self.attention_requests += 1;
-        }
         if let Some(window) = self.window {
+            #[cfg(test)]
+            {
+                self.attention_requests += 1;
+            }
             // Deferred: a tick can run while that window is already being updated.
             cx.defer(move |cx| {
                 let _ = window.update(cx, |_, window, _| window.request_attention());

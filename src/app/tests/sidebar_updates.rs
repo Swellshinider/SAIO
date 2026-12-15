@@ -664,3 +664,47 @@ fn auto_update_restart_respects_close_guard_when_run_active(cx: &mut TestAppCont
     // Stay cancelled the pending update apply, so normal quit must not launch it.
     assert!(updater_ref.applied.lock().unwrap().is_empty());
 }
+
+/// What flags the window: more waiting on the operator, or less work executing. A blocked or
+/// paused run stops being counted as working, so it flags too.
+#[gpui_kit::test]
+fn the_operator_is_called_when_more_waits_or_less_works(cx: &mut TestAppContext) {
+    init_test_app(cx);
+    let fake = Scripted::shared();
+    let seed = seeded("call-operator", flow_nodes);
+    let root = seed.dir.0.clone();
+    let f = factory(&fake);
+    let (window, visual_cx) = cx.add_window_view(|window, cx| {
+        let app = cx.new(|cx| {
+            SaioApp::new_for_test(
+                root.clone(),
+                Some(seed.ws),
+                Locale::English,
+                Registry::default(),
+                f,
+                crate::run::fake::ready_app_db_at(&root),
+                cx,
+            )
+        });
+        gpui_kit::component::Root::new(app, window, cx)
+    });
+    let app = window.read_with(visual_cx, |root, _| {
+        root.view().clone().downcast::<SaioApp>().unwrap()
+    });
+    visual_cx.run_until_parked();
+    visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+    app.update(visual_cx, |app, cx| {
+        let mut called = |waiting, working| {
+            app.projects[0].attention_count = waiting;
+            app.projects[0].working = working;
+            let before = app.attention_requests;
+            app.call_operator(cx);
+            app.attention_requests > before
+        };
+        called(0, 0);
+        assert!(!called(0, 1), "starting work");
+        assert!(called(1, 1), "something new waits");
+        assert!(!called(1, 1), "nothing changed");
+        assert!(called(1, 0), "work stopped");
+    });
+}

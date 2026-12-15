@@ -383,6 +383,9 @@ pub(crate) struct ProjectEntry {
     pub run_live: bool,
     /// An interactive thread turn was active or admitting at the last tick.
     pub thread_live: bool,
+    /// Conversations and runs executing at the last refresh. One that waits on the
+    /// operator does not count.
+    pub working: usize,
     /// Pending approvals + unanswered agent questions across runs and threads.
     pub attention_count: usize,
     /// Pending approvals + unanswered agent questions for workflow runs.
