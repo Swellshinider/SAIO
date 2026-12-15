@@ -21,8 +21,10 @@ rules there apply to people and AI assistants alike.
   `refactor`, `test`, `chore`, `ci`, `build`, `revert`. Mark breaking changes with `!`
   (`feat(store)!: ...`) or a `BREAKING CHANGE:` footer. The `PR policy` check enforces the
   title.
-- PRs into `develop` are squash-merged, so the title becomes the commit and its release-note
-  entry. PRs into `main` and back-merges use merge commits.
+- Every pull request is merged with a **merge commit**, never squashed or rebased. Each commit
+  of the branch stays in the history, and the [release notes](docs/releasing.md#release-notes)
+  are built from the commit subjects, so each subject follows the same convention as the title.
+  A breaking change is marked on a commit, not only on the title.
 - A PR explains the change and the reasoning where it is not obvious. Include a
   screenshot for UI changes and link related issues.
 

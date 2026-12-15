@@ -7,7 +7,7 @@ on:
 permissions: {}
 
 jobs:
-  # Conventional Commit PR titles (they become the squash commit and the release notes)
+  # Conventional Commit PR titles (the same convention as the commits the release notes read)
   # and the branch model from docs/releasing.md: only release/* and hotfix/* reach main.
   pr-policy:
     runs-on: ubuntu-latest

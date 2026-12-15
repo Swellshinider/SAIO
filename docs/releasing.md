@@ -85,8 +85,8 @@ and the local scripts build the same packages:
 | `release/X.Y` | short | Stabilizes `X.Y.0` (beta, rc, final version bump), from `develop`, merged into `main`. |
 | `hotfix/X.Y.Z` | short | Urgent fix of a stable release, from `main`, merged into `main`. |
 
-- `release/*` and `hotfix/*` PRs into `main`, and the back-merge of `main` into `develop`,
-  use a **merge commit**, so the history the release notes read stays intact.
+- Every pull request and the back-merge of `main` into `develop` use a **merge commit**, so
+  the history the release notes read stays intact.
 - The `PR policy` check refuses any PR into `main` that does not come from `release/*` or
   `hotfix/*`.
 
