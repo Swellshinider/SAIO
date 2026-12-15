@@ -397,12 +397,12 @@ pub trait Backend: Send + Sync {
         START.get_or_init(Instant::now).elapsed().as_secs()
     }
     /// Whether `open_session` can succeed. Threads ask first, so nothing is made on disk (a
-    /// worktree) for a session that cannot open. False until an adapter is verified.
+    /// worktree) for a session that cannot open. A backend without sessions keeps this default.
     fn sessions_supported(&self) -> bool {
         false
     }
     /// Opens an interactive multi-turn session for a thread.
-    /// Returns `Err("session_unsupported")` until a real client adapter is verified.
+    /// A backend without sessions returns `Err("session_unsupported")`.
     fn open_session(
         &self,
         _config: session::SessionOpen,
