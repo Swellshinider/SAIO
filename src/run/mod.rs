@@ -15,7 +15,6 @@ mod engine;
 pub mod export;
 pub(crate) mod file_context;
 pub mod git;
-pub mod guide;
 pub mod logs;
 pub mod process;
 pub(crate) mod recovery_profile;

@@ -2,8 +2,8 @@
 
 use super::actions::commit_title_edit;
 use super::activity::{self, Search};
+use super::approvals::render_budget_exceeded_banner;
 use super::composer::render_reply_dock;
-use super::guide_stage::render_budget_exceeded_banner;
 use super::inspector::render_thread_inspector;
 use super::launcher::render_new_thread_launcher;
 use super::*;
@@ -23,12 +23,6 @@ pub(super) fn render_thread_view(
     else {
         return render_new_thread_launcher(app, index, window, cx);
     };
-    app.projects[index]
-        .screens
-        .runs
-        .revisions
-        .reconcile_guide(&thread);
-
     let inspector_open = app.inspector_open;
     let top_bar = render_thread_top_bar(app, index, &thread, inspector_open, cx);
     let stream_pane = render_thread_stream_pane(app, index, &thread, &items, skipped, window, cx);
@@ -192,7 +186,6 @@ pub(crate) fn matching_item_indices(items: &[ThreadItem], query: &str) -> Vec<us
                 } => format!("{name} {summary} {}", output.as_deref().unwrap_or_default()),
                 ThreadItemKind::FileChange { path, .. } => path.clone(),
                 ThreadItemKind::Approval { description, .. } => description.clone(),
-                ThreadItemKind::GuideStage { title, brief, .. } => format!("{title} {brief}"),
                 ThreadItemKind::Error { code, detail } => {
                     format!("{code} {}", detail.as_deref().unwrap_or_default())
                 }

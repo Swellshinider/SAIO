@@ -263,11 +263,6 @@ impl Store {
         input.name = input.name.trim().to_owned();
         input.description = input.description.trim().to_owned();
         for node in &mut input.nodes {
-            node.config.brief = if matches!(node.kind, NodeKind::Agent | NodeKind::HumanApproval) {
-                node.config.brief.trim().to_owned()
-            } else {
-                String::new()
-            };
             if node.kind != NodeKind::SourceControl {
                 node.config.skip_approval = false;
                 node.config.merge_pr = false;

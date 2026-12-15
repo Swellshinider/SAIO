@@ -9,8 +9,7 @@ use std::fmt::Write as _;
 
 use crate::i18n::Locale;
 use crate::model::{
-    GitJobAction, GitJobStatus, GuideStatus, Thread, ThreadApprovalAction, ThreadItem,
-    ThreadItemKind,
+    GitJobAction, GitJobStatus, Thread, ThreadApprovalAction, ThreadItem, ThreadItemKind,
 };
 use crate::run::redact::Redactor;
 use crate::run::session::{sanitize_line, sanitize_multiline};
@@ -206,33 +205,6 @@ pub fn format_thread_markdown(thread: &Thread, items: &[ThreadItem], locale: Loc
                     }
                 }
             }
-            ThreadItemKind::GuideStage {
-                index,
-                total,
-                title,
-                status,
-                ..
-            } => {
-                let stage_header = locale.format(
-                    "threads.guide.stage",
-                    &[
-                        ("index", &(index + 1).to_string()),
-                        ("total", &total.to_string()),
-                        ("title", &clean_line(title)),
-                    ],
-                );
-                let status_key = match status {
-                    GuideStatus::Running => "running",
-                    GuideStatus::Waiting => "waiting",
-                    GuideStatus::Paused => "paused",
-                    GuideStatus::Done => "done",
-                    GuideStatus::Cancelled => "cancelled",
-                };
-                let status_label = locale
-                    .text(&format!("threads.guide.status.{status_key}"))
-                    .to_owned();
-                let _ = writeln!(block, "### {stage_header} ({status_label})\n");
-            }
             ThreadItemKind::RunCard { run_id } => {
                 let card = locale.format("threads.run_card", &[("id", &clean_line(run_id))]);
                 let _ = writeln!(block, "- {card}\n");
@@ -342,7 +314,6 @@ mod tests {
             base_branch: Some("main".into()),
             worktree_checkpoint: None,
             queued_messages: Vec::new(),
-            guide: None,
             archived: false,
             created_at: "2026-12-09T08:00:00Z".into(),
             updated_at: "2026-12-09T08:05:00Z".into(),

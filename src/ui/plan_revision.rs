@@ -1,4 +1,4 @@
-//! The same revision form for workflow gates in Runs and conversations.
+//! The revision form for workflow gates, in Runs and in conversation run cards.
 
 use crate::theme::px;
 use std::collections::HashMap;
@@ -9,8 +9,7 @@ use gpui_kit::component::{Disableable, Selectable, Sizable, h_flex, v_flex};
 use gpui_kit::*;
 
 use crate::app::SaioApp;
-use crate::model::{GuideStatus, Run, Thread};
-use crate::run::thread::{GuideAction, ThreadCommand};
+use crate::model::Run;
 use crate::run::{Command, logs, revision};
 use crate::theme;
 
@@ -22,10 +21,6 @@ enum Key {
         id: String,
         gate: String,
         round: u32,
-    },
-    Guide {
-        thread: String,
-        item: String,
     },
 }
 
@@ -47,17 +42,6 @@ impl State {
             Key::Run { id, gate, round } if id == &run.id => {
                 run.node(gate).is_some_and(|n| n.round == *round)
                     && revision::can_request(run, gate)
-            }
-            _ => true,
-        });
-    }
-
-    pub(crate) fn reconcile_guide(&mut self, thread: &Thread) {
-        self.drafts.retain(|key, _| match key {
-            Key::Guide { thread: id, item } if id == &thread.id => {
-                thread.guide.as_ref().is_some_and(|g| {
-                    g.status == GuideStatus::Waiting && g.item_id.as_ref() == Some(item)
-                })
             }
             _ => true,
         });
@@ -94,7 +78,6 @@ pub(crate) fn render_run(
             round: node.round,
         },
         targets,
-        false,
         cx,
     )
 }
@@ -134,39 +117,11 @@ pub(crate) fn render_history(app: &SaioApp, run: &Run, cx: &mut Context<SaioApp>
     body.into_any_element()
 }
 
-pub(crate) fn render_guide(
-    app: &SaioApp,
-    index: usize,
-    thread: &Thread,
-    cx: &mut Context<SaioApp>,
-) -> AnyElement {
-    let Some(guide) = thread.guide.as_ref().filter(|g| {
-        g.status == GuideStatus::Waiting && g.stages.iter().take(g.current).any(|stage| !stage.gate)
-    }) else {
-        return div().into_any_element();
-    };
-    let Some(item) = guide.item_id.clone() else {
-        return div().into_any_element();
-    };
-    render(
-        app,
-        index,
-        Key::Guide {
-            thread: thread.id.clone(),
-            item,
-        },
-        vec![],
-        thread.status.is_active(),
-        cx,
-    )
-}
-
 fn render(
     app: &SaioApp,
     index: usize,
     key: Key,
     targets: Vec<String>,
-    busy: bool,
     cx: &mut Context<SaioApp>,
 ) -> AnyElement {
     let root = app.projects[index].root.clone();
@@ -174,7 +129,6 @@ fn render(
     let draft = app.projects[index].screens.runs.revisions.drafts.get(&key);
     let prefix = match &key {
         Key::Run { id, gate, round } => format!("revision-{id}-{gate}-{round}"),
-        Key::Guide { item, .. } => format!("revision-{item}"),
     };
     if !draft.is_some_and(|draft| draft.open) {
         let key_open = key.clone();
@@ -182,7 +136,6 @@ fn render(
             .debug_selector(|| "plan-request-changes".into())
             .secondary()
             .small()
-            .disabled(busy)
             .label(locale.text("runs.revision.request").to_owned())
             .on_click(cx.listener(move |app, _, window, cx| {
                 let Some(index) = app.entry_index(&root) else {
@@ -226,8 +179,7 @@ fn render(
     let text = draft.input.read(cx).value().to_string();
     let too_long = text.trim().chars().count() > MAX_TEXT;
     let selected = draft.target.clone();
-    let ready = !busy
-        && !text.trim().is_empty()
+    let ready = !text.trim().is_empty()
         && !too_long
         && (targets.is_empty() || selected.as_ref().is_some_and(|t| targets.contains(t)));
     let s = theme::surfaces(cx);
@@ -253,7 +205,6 @@ fn render(
                     .secondary()
                     .small()
                     .selected(selected.as_ref() == Some(&target))
-                    .disabled(busy)
                     .label(logs::plain(&target))
                     .on_click(cx.listener(move |app, _, _, cx| {
                         if let Some(index) = app.entry_index(&root)
@@ -342,17 +293,6 @@ fn render(
                                     app.projects[index].screens.threads.on_run_changed(id);
                                 }
                             }
-                            Key::Guide { thread, item } => {
-                                if let Some(supervisor) = &app.projects[index].threads {
-                                    supervisor.send(ThreadCommand::Guide {
-                                        thread_id: thread.clone(),
-                                        action: GuideAction::RequestChanges {
-                                            item_id: item.clone(),
-                                            text,
-                                        },
-                                    });
-                                }
-                            }
                         }
                         app.schedule_poll_if_needed(cx);
                         cx.notify();
@@ -411,7 +351,7 @@ mod tests {
             decided_at: None,
             decided_by: None,
         };
-        let mut thread = seed
+        let thread = seed
             .ws
             .store
             .create_thread(ThreadCreate {
@@ -424,42 +364,14 @@ mod tests {
                 instruction_overrides: Default::default(),
             })
             .unwrap();
-        thread.guide = Some(ThreadGuide {
-            flow_id: seed.flow.clone(),
-            flow_name: "Flow".into(),
-            stages: vec![
-                GuideStage {
-                    node_id: "plan".into(),
-                    title: "Plan".into(),
-                    gate: false,
-                    prompt: "Plan".into(),
-                },
-                GuideStage {
-                    node_id: "gate".into(),
-                    title: "Approve".into(),
-                    gate: true,
-                    prompt: String::new(),
-                },
-            ],
-            current: 1,
-            status: GuideStatus::Waiting,
-            stage_turn: None,
-            revision: None,
-            item_id: Some("gate-item".into()),
-        });
         let item = ThreadItem {
-            id: "gate-item".into(),
+            id: "run-item".into(),
             thread_id: thread.id.clone(),
             turn: 1,
             seq: 1,
             created_at: thread.created_at.clone(),
-            kind: ThreadItemKind::GuideStage {
-                index: 1,
-                total: 2,
-                title: "Approve".into(),
-                gate: true,
-                status: GuideStatus::Waiting,
-                brief: String::new(),
+            kind: ThreadItemKind::RunCard {
+                run_id: run.id.clone(),
             },
         };
         let root = seed.dir.0.clone();
@@ -481,62 +393,6 @@ mod tests {
         let app = window.read_with(visual_cx, |root, _| {
             root.view().clone().downcast::<SaioApp>().unwrap()
         });
-        let key = Key::Guide {
-            thread: thread.id.clone(),
-            item: "gate-item".into(),
-        };
-        for pref in [ThemePreference::Light, ThemePreference::Dark] {
-            for locale in Locale::ALL {
-                visual_cx.update(|window, cx| {
-                    app.update(cx, |app, cx| {
-                        app.set_theme(pref, Some(window), cx);
-                        app.locale = locale;
-                        app.projects[0]
-                            .screens
-                            .threads
-                            .set_thread_for_test(thread.clone(), vec![item.clone()]);
-                        let input = cx.new(|cx| {
-                            TextareaState::new(window, cx)
-                                .rows(3)
-                                .default_value("Keep the API unchanged.")
-                        });
-                        let subscription = cx.subscribe(&input, |_, _, _: &InputEvent, _| {});
-                        let state = &mut app.projects[0].screens.runs.revisions;
-                        state.drafts.insert(
-                            key.clone(),
-                            Draft {
-                                input,
-                                _subscription: subscription,
-                                target: None,
-                                open: true,
-                            },
-                        );
-                        state.reconcile_guide(&thread);
-                        assert!(
-                            state.drafts.contains_key(&key),
-                            "a refused send leaves the gate and draft intact"
-                        );
-                        cx.notify();
-                    })
-                });
-                visual_cx.run_until_parked();
-                visual_cx.update(|window, cx| window.draw(cx).clear(cx));
-                assert!(visual_cx.debug_bounds("plan-send-changes").is_some());
-                assert!(visual_cx.debug_bounds("plan-request-changes").is_none());
-            }
-        }
-        visual_cx.update(|_, cx| {
-            app.update(cx, |app, _| {
-                let state = &mut app.projects[0].screens.runs.revisions;
-                let mut moved = thread.clone();
-                moved.guide.as_mut().unwrap().item_id = Some("next-gate".into());
-                state.reconcile_guide(&moved);
-                assert!(
-                    !state.drafts.contains_key(&key),
-                    "accepted revisions clear the old draft"
-                );
-            })
-        });
         for pref in [ThemePreference::Light, ThemePreference::Dark] {
             for locale in Locale::ALL {
                 for blocked in [false, true] {
@@ -556,15 +412,9 @@ mod tests {
                                 gate.failure = Some("approval_rejected".into());
                                 gate.approval_id = None;
                             }
-                            let mut shown_thread = thread.clone();
-                            shown_thread.guide = None;
-                            let mut run_item = item.clone();
-                            run_item.kind = ThreadItemKind::RunCard {
-                                run_id: run.id.clone(),
-                            };
                             if let crate::app::Mode::Project(ws) = &app.projects[0].mode {
-                                ws.store.save_thread(&shown_thread).unwrap();
-                                ws.store.save_thread_item(&run_item).unwrap();
+                                ws.store.save_thread(&thread).unwrap();
+                                ws.store.save_thread_item(&item).unwrap();
                                 ws.store.save_run(&shown).unwrap();
                                 let mut decided = approval.clone();
                                 if blocked {
@@ -575,7 +425,7 @@ mod tests {
                             app.projects[0]
                                 .screens
                                 .threads
-                                .set_thread_for_test(shown_thread, vec![run_item]);
+                                .set_thread_for_test(thread.clone(), vec![item.clone()]);
                             app.projects[0].screens.threads.cached_runs.insert(
                                 run.id.clone(),
                                 (
@@ -634,6 +484,36 @@ mod tests {
             }
         }
 
+        // A draft stays while its gate is open and goes once the gate moves on.
+        visual_cx.update(|window, cx| {
+            app.update(cx, |_, cx| cx.notify());
+            window.draw(cx).clear(cx);
+        });
+        let button = visual_cx.debug_bounds("plan-request-changes").unwrap();
+        visual_cx.simulate_click(button.center(), Modifiers::default());
+        visual_cx.run_until_parked();
+        visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(visual_cx.debug_bounds("plan-send-changes").is_some());
+        visual_cx.update(|_, cx| {
+            app.update(cx, |app, _| {
+                let shown = app.projects[0].screens.threads.cached_runs[&run.id]
+                    .0
+                    .clone();
+                let state = &mut app.projects[0].screens.runs.revisions;
+                state.reconcile_run(&shown);
+                assert_eq!(state.drafts.len(), 1, "an open gate keeps its draft");
+                let mut moved = shown;
+                moved
+                    .nodes
+                    .iter_mut()
+                    .find(|n| n.node_id == "gate")
+                    .unwrap()
+                    .round += 1;
+                state.reconcile_run(&moved);
+                assert!(state.drafts.is_empty(), "a moved gate clears the old draft");
+            })
+        });
+
         // A cancelled run, with a rejected gate and a rejected step that is not a gate.
         let mut ended = run.clone();
         ended.status = RunStatus::Cancelled;
@@ -646,19 +526,13 @@ mod tests {
             node.failure = Some("approval_rejected".into());
             node.approval_id = None;
         }
-        let mut run_item = item.clone();
-        run_item.kind = ThreadItemKind::RunCard {
-            run_id: run.id.clone(),
-        };
         visual_cx.update(|_, cx| {
             app.update(cx, |app, cx| {
                 if let crate::app::Mode::Project(ws) = &app.projects[0].mode {
                     ws.store.save_run(&ended).unwrap();
                 }
-                let mut shown_thread = thread.clone();
-                shown_thread.guide = None;
                 let threads = &mut app.projects[0].screens.threads;
-                threads.set_thread_for_test(shown_thread, vec![run_item.clone()]);
+                threads.set_thread_for_test(thread.clone(), vec![item.clone()]);
                 threads
                     .cached_runs
                     .insert(run.id.clone(), (ended.clone(), vec![]));

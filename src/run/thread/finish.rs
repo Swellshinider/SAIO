@@ -94,30 +94,10 @@ impl Worker {
                 },
             })
         });
-        // What follows the stage is decided before the save and written with it, so the turn and
-        // the guide never disagree on disk. The next stage starts only after the commit.
-        let guide_step = thread
-            .guide
-            .clone()
-            .filter(|g| g.status == GuideStatus::Running && g.stage_turn == Some(turn))
-            .map(|g| {
-                let done = !interrupted && !stop_requested;
-                // Over budget after a finished stage: move on, but do not run the next one.
-                let queue_empty = thread.queued_messages.is_empty() && budget_stop.is_none();
-                (done, guide::next(&g, done, queue_empty), g)
-            });
         let saved = self.store.atomic(|store| {
             store.save_thread(&thread)?;
             if let Some(item) = &summary_item {
                 store.save_thread_item(item)?;
-            }
-            match &guide_step {
-                // Stopped or interrupted: wait at the same stage.
-                Some((false, _, g)) => {
-                    park_guide_in(store, thread_id, g.current, GuideStatus::Paused)?
-                }
-                Some((true, step, g)) => write_step(store, thread_id, g, *step)?,
-                None => {}
             }
             Ok(())
         });
@@ -130,16 +110,6 @@ impl Worker {
             self.paused_queues.insert(thread_id.to_owned());
         } else {
             self.paused_queues.remove(thread_id);
-        }
-        if let Some((true, Step::Dispatch(_), _)) = guide_step {
-            // Parked Paused at the next stage by the commit above; run it like Continue does.
-            let next = self.store.thread(thread_id).ok().and_then(|t| t.guide);
-            if let Some(mut next) = next.filter(|g| g.status == GuideStatus::Paused) {
-                next.status = GuideStatus::Running;
-                if let Err(err) = self.send_message_inner(thread_id, "", &[], None, Some(next)) {
-                    self.emit_failed(Some(thread_id), err, None);
-                }
-            }
         }
         if !interrupted
             && !stop_requested
@@ -223,7 +193,6 @@ impl Worker {
             Ok(())
         });
         self.paused_queues.insert(thread_id.to_owned());
-        self.pause_guide(thread_id);
         self.emit_changed(thread_id);
     }
 
@@ -251,7 +220,6 @@ impl Worker {
             }
             let _ = self.store.save_thread(&thread);
         }
-        self.pause_guide(thread_id);
         self.emit_changed(thread_id);
     }
 
@@ -309,7 +277,6 @@ impl Worker {
             thread.status = ThreadStatus::Interrupted;
             thread.updated_at = now;
             let _ = self.store.save_thread(&thread);
-            self.pause_guide(thread_id);
             self.emit_changed(thread_id);
         }
     }

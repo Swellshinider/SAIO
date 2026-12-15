@@ -14,7 +14,6 @@ pub enum ThreadSearchFilter {
     ArchivedOnly,
     RunningOnly,
     AttentionOnly,
-    GuidedOnly,
 }
 
 /// Bounds and scope for local SQLite search (`Store::search_project`).
@@ -42,7 +41,6 @@ pub struct ThreadSearchHit {
     pub profile_name: String,
     pub status: ThreadStatus,
     pub archived: bool,
-    pub has_guide: bool,
     pub updated_at: String,
     /// Sanitized, redacted plain-text excerpt when a query matched inside message content.
     pub snippet: Option<String>,
@@ -120,7 +118,6 @@ impl Store {
                         && (th.status == ThreadStatus::AwaitingApproval
                             || git_waiting.contains(&th.id))
                 }
-                ThreadSearchFilter::GuidedOnly => !th.archived && th.guide.is_some(),
             })
             .collect();
         let mut message_snippets: HashMap<String, String> = HashMap::new();
@@ -175,7 +172,6 @@ impl Store {
                     ThreadItemKind::OperatorMessage { text, .. }
                     | ThreadItemKind::AgentMessage { text, .. } => Some(text.as_str()),
                     ThreadItemKind::Reasoning { summary, .. } => Some(summary.as_str()),
-                    ThreadItemKind::GuideStage { title, .. } => Some(title.as_str()),
                     _ => None,
                 };
                 let Some(text) = text else {
@@ -207,7 +203,6 @@ impl Store {
                     profile_name: thread.profile_name,
                     status: thread.status,
                     archived: thread.archived,
-                    has_guide: thread.guide.is_some(),
                     updated_at: thread.updated_at,
                     snippet,
                 });

@@ -23,7 +23,7 @@ pub(super) fn render_inspector(
 
     let content: AnyElement = match selected_pos {
         Some(pos) => render_step_inspector(app, ed, pos, root, issues, agents, cx),
-        None => render_flow_inspector(app, ed, root, issues, agents, cx),
+        None => render_flow_inspector(app, ed, root, issues, cx),
     };
 
     v_flex()
@@ -40,7 +40,6 @@ fn render_flow_inspector(
     ed: &Editing,
     root: &Path,
     issues: &[FlowIssue],
-    agents: &[AgentProfile],
     cx: &mut Context<SaioApp>,
 ) -> AnyElement {
     let loc = app.locale;
@@ -100,112 +99,6 @@ fn render_flow_inspector(
             })
             .into_any_element()
     };
-
-    // 1b. Guided conversations eligibility & stage preview.
-    let live_input = ed.form.to_input();
-    let guided_el: AnyElement =
-        match guide::check_guided_input(&live_input.nodes, &live_input.rework_edges, agents) {
-            Ok(stages) => {
-                let mut body = v_flex().w_full().gap(px(6.0)).child(
-                    h_flex()
-                        .w_full()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(8.0))
-                        .child(theme::badge(
-                            Tone::Info,
-                            loc.text("workflows.guided.ready").to_owned(),
-                            cx,
-                        )),
-                );
-                body = body.child(
-                    div()
-                        .text_xs()
-                        .text_color(s.muted)
-                        .child(loc.text("workflows.guided.stages_hint").to_owned()),
-                );
-                for (si, stage) in stages.iter().enumerate() {
-                    let has_brief = ed
-                        .form
-                        .nodes
-                        .iter()
-                        .find(|n| n.node.id == stage.node_id)
-                        .is_some_and(|n| !n.brief.trim().is_empty());
-                    let meta_key = if stage.gate {
-                        "workflows.guided.stage_gate"
-                    } else if has_brief {
-                        "workflows.guided.stage_custom"
-                    } else {
-                        "workflows.guided.stage_profile"
-                    };
-                    let nid = stage.node_id.clone();
-                    let r_go = root.to_path_buf();
-                    body = body.child(
-                        h_flex()
-                            .id(("wf-guided-stage", si))
-                            .w_full()
-                            .px(px(8.0))
-                            .py(px(5.0))
-                            .rounded(px(6.0))
-                            .bg(s.elevated)
-                            .items_center()
-                            .justify_between()
-                            .gap(px(6.0))
-                            .cursor_pointer()
-                            .hover(|st| st.bg(s.hover))
-                            .on_click(cx.listener(move |app, _, _, cx| {
-                                if let Some(i) = app.entry_index(&r_go)
-                                    && let Some(ed) =
-                                        app.projects[i].screens.workflows.editing.as_mut()
-                                {
-                                    ed.selected = Some(nid.clone());
-                                    ed.focus = Some(nid.clone());
-                                    ed.canvas.edge = None;
-                                    ed.step_inputs = None;
-                                    cx.notify();
-                                }
-                            }))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_xs()
-                                    .text_color(s.text)
-                                    .truncate()
-                                    .child(format!("{}. {}", si + 1, stage.title)),
-                            )
-                            .child(theme::chip(loc.text(meta_key).to_owned(), cx)),
-                    );
-                }
-                theme::section(
-                    loc.text("workflows.guided.title").to_owned(),
-                    None,
-                    body,
-                    cx,
-                )
-                .into_any_element()
-            }
-            Err(reason) => theme::section(
-                loc.text("workflows.guided.title").to_owned(),
-                None,
-                v_flex()
-                    .w_full()
-                    .gap(px(6.0))
-                    .child(theme::badge(
-                        Tone::Neutral,
-                        loc.text("workflows.guided.orchestrated_only").to_owned(),
-                        cx,
-                    ))
-                    .child(
-                        div().text_xs().text_color(s.muted).child(
-                            loc.text(&format!("workflows.guided.reason.{}", reason.key()))
-                                .to_owned(),
-                        ),
-                    ),
-                cx,
-            )
-            .into_any_element(),
-        };
 
     // 2. Keyboard-accessible steps list.
     let steps_list = (!ed.form.nodes.is_empty()).then(|| {
@@ -608,7 +501,6 @@ fn render_flow_inspector(
         .w_full()
         .gap(px(12.0))
         .child(validation_el)
-        .child(guided_el)
         .when_some(steps_list, |col, el| col.child(el))
         .when_some(general_and_settings, |col, el| col.child(el))
         .child(theme::section(

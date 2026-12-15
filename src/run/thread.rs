@@ -17,7 +17,6 @@ use std::time::{Duration, Instant};
 
 use super::agent;
 use super::file_context;
-use super::guide::{self, Step};
 use super::redact::Redactor;
 use super::run_context::{format_active_run, format_run_results};
 use super::session::{
@@ -36,7 +35,6 @@ use crate::store::{Store, clean_thread_title};
 mod events;
 mod finish;
 mod git;
-mod guided;
 mod open;
 mod prompt;
 #[cfg(test)]
@@ -45,7 +43,6 @@ mod turns;
 mod worker;
 
 use finish::*;
-use guided::*;
 use prompt::*;
 
 /// Conversation limits the user sets in App Settings. `ThreadSupervisor::set_limits` applies new
@@ -91,25 +88,6 @@ const MAX_HISTORY_TOTAL_CHARS: usize = 12_000;
 const MAX_HISTORY_ITEM_CHARS: usize = 2_000;
 pub(crate) const MAX_SESSION_INSTRUCTION_CHARS: usize = 4_000;
 
-/// What the operator does to a guided conversation.
-#[derive(Clone, Debug, PartialEq)]
-pub enum GuideAction {
-    /// Follow the guided workflow `flow_id`; `text` is an optional first message.
-    Start {
-        flow_id: String,
-        text: String,
-        attachments: Vec<String>,
-    },
-    /// Pass the gate the guide waits at.
-    Approve { item_id: String },
-    /// Revise the preceding agent stage while keeping its gate unapproved.
-    RequestChanges { item_id: String, text: String },
-    /// Run the stage a paused guide stopped at.
-    Continue,
-    /// Leave the guide; the conversation stays a normal chat.
-    Cancel,
-}
-
 #[derive(Clone, Debug, PartialEq)]
 #[allow(dead_code, reason = "Git commands are wired by B-supervisor and C-ui.")]
 pub enum ThreadCommand {
@@ -119,19 +97,6 @@ pub enum ThreadCommand {
         input: ThreadCreate,
         text: String,
         attachments: Vec<String>,
-    },
-    /// Like `StartThread`, and the conversation follows the guided workflow `flow_id`. `text` may
-    /// be empty: the first stage prompt is then the whole message.
-    StartGuided {
-        input: ThreadCreate,
-        flow_id: String,
-        text: String,
-        attachments: Vec<String>,
-    },
-    /// Starts, advances or ends the guide of an existing conversation.
-    Guide {
-        thread_id: String,
-        action: GuideAction,
     },
     SendMessage {
         thread_id: String,
@@ -314,8 +279,6 @@ fn admits(command: &ThreadCommand) -> bool {
     matches!(
         command,
         ThreadCommand::StartThread { .. }
-            | ThreadCommand::StartGuided { .. }
-            | ThreadCommand::Guide { .. }
             | ThreadCommand::SendMessage { .. }
             | ThreadCommand::QueueMessage {
                 auto_send_if_idle: true,

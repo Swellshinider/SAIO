@@ -1,4 +1,4 @@
-//! Send, reply, queue, guide, and workflow-launch actions for threads.
+//! Send, reply, queue, and workflow-launch actions for threads.
 
 use super::inputs::{ensure_data, profile_block_reason, resolved_profile};
 use super::*;
@@ -21,28 +21,12 @@ pub(crate) fn send_new_thread(
     ensure_data(app, index);
 
     let prompt = app.projects[index].screens.threads.prompt.trim().to_owned();
-    let guided = app.projects[index].screens.threads.composer_mode == ComposerMode::Guided;
-    if prompt.is_empty() && !guided {
+    if prompt.is_empty() {
         app.toasts
             .push(app.locale.text("error.empty_message"), Tone::Warning);
         cx.notify();
         return false;
     }
-    let guide_flow = if guided {
-        let state = &app.projects[index].screens.threads;
-        let options = state.cached_guided.clone().unwrap_or_default();
-        let picked = options.get(runs::pick(&state.selected_guide, &options));
-        let Some((flow_id, _)) = picked else {
-            app.toasts
-                .push(app.locale.text("threads.guide.no_flows"), Tone::Warning);
-            cx.notify();
-            return false;
-        };
-        Some(flow_id.clone())
-    } else {
-        None
-    };
-
     let Some(profile) = resolved_profile(&app.projects[index].screens.threads) else {
         app.toasts
             .push(app.locale.text("threads.composer.no_agents"), Tone::Danger);
@@ -112,18 +96,10 @@ pub(crate) fn send_new_thread(
                 .draft_instruction_overrides
                 .clone(),
         };
-        supervisor.send(match guide_flow {
-            Some(flow_id) => ThreadCommand::StartGuided {
-                input,
-                flow_id,
-                text: prompt,
-                attachments,
-            },
-            None => ThreadCommand::StartThread {
-                input,
-                text: prompt,
-                attachments,
-            },
+        supervisor.send(ThreadCommand::StartThread {
+            input,
+            text: prompt,
+            attachments,
         });
     }
 
@@ -219,80 +195,6 @@ pub(crate) fn send_reply(
     app.schedule_poll_if_needed(cx);
     cx.notify();
     true
-}
-
-/// Starts following a guided workflow in the open conversation; the draft is an optional message.
-pub(super) fn start_guide_in_thread(
-    app: &mut SaioApp,
-    root: &Path,
-    flow_id: &str,
-    window: Option<&mut Window>,
-    cx: &mut Context<SaioApp>,
-) {
-    let Some(index) = app.entry_index(root) else {
-        return;
-    };
-    let Some(thread_id) = app.projects[index].screens.threads.selected.clone() else {
-        return;
-    };
-    let text = app.projects[index]
-        .screens
-        .threads
-        .current_reply_draft()
-        .trim()
-        .to_owned();
-    let attachments = app.projects[index]
-        .screens
-        .threads
-        .reply_attachments
-        .remove(&thread_id)
-        .unwrap_or_default();
-    let Some(supervisor) = &app.projects[index].threads else {
-        if !attachments.is_empty() {
-            app.projects[index]
-                .screens
-                .threads
-                .reply_attachments
-                .insert(thread_id, attachments);
-        }
-        app.toasts
-            .push(app.locale.text("threads.unavailable"), Tone::Danger);
-        cx.notify();
-        return;
-    };
-    supervisor.send(ThreadCommand::Guide {
-        thread_id: thread_id.clone(),
-        action: GuideAction::Start {
-            flow_id: flow_id.to_owned(),
-            text,
-            attachments,
-        },
-    });
-    app.projects[index]
-        .screens
-        .threads
-        .reply_drafts
-        .remove(&thread_id);
-    app.projects[index]
-        .screens
-        .threads
-        .file_picker
-        .close(Some(thread_id), false);
-    app.projects[index].screens.threads.context_picker = Default::default();
-    if let (Some(window), Some(input)) = (
-        window,
-        app.projects[index]
-            .screens
-            .threads
-            .reply_input
-            .as_ref()
-            .map(|(e, _)| e.clone()),
-    ) {
-        input.update(cx, |state, cx| state.set_value("", window, cx));
-    }
-    app.projects[index].screens.threads.problem = None;
-    app.schedule_poll_if_needed(cx);
-    cx.notify();
 }
 
 /// Queues a follow-up message on the currently selected thread.

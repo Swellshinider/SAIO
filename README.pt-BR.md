@@ -26,10 +26,10 @@ SAIO está em **Alpha**.
 
 | | Windows x64 | macOS 13+ (Apple Silicon) | Linux x64 |
 | --- | --- | --- | --- |
-| Chat e conversas guiadas | Sim | Não | Não |
+| Chat | Sim | Não | Não |
 | Execuções de fluxos de trabalho | Sim | Sim | Sim |
 
-O chat e as conversas guiadas são verificados no Windows com o Claude Code `2.1.x` e o Codex `0.172.x`.
+O chat é verificado no Windows com o Claude Code `2.1.x` e o Codex `0.172.x`.
 
 ### Instalação
 
@@ -67,7 +67,6 @@ guia do usuário para o [Codex](docs/user-guide.md#use-codex-instead-of-claude-c
 
 - **Conversar com um agente** em uma cópia separada do seu projeto, conferir cada arquivo
   alterado e então fazer commit, merge ou abrir um pull request.
-- **Seguir um fluxo de trabalho guiado:** planejar, aprovar, construir, revisar.
 - **Definir até onde os agentes vão:** a permissão de push é definida por agente, e cada etapa
   do fluxo de trabalho define se faz push, abre e faz merge do pull request com ou sem a sua
   aprovação.

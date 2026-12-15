@@ -221,7 +221,7 @@ fn sidebar_recents_search_filter_palette_inbox_and_thread_search_work_end_to_end
     visual_cx.update(|_, cx| {
         app.update(cx, |app, cx| {
             app.set_recents_collapsed(false);
-            app.sidebar_filter = SidebarThreadFilter::Guided;
+            app.sidebar_filter = SidebarThreadFilter::Active;
             app.projects[0].sidebar_total_threads = 25;
             cx.notify();
         });

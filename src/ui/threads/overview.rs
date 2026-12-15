@@ -1,6 +1,6 @@
 //! Inspector overview tab with metadata rows and budget meters.
 
-use super::guide_stage::default_extend_delta;
+use super::approvals::default_extend_delta;
 use super::*;
 use crate::theme::px;
 
@@ -233,112 +233,6 @@ pub(super) fn render_thread_overview(
             col.child(crate::ui::instructions::resolved_card(
                 &resolved, locale, cx,
             ))
-        })
-        .when_some(thread.guide.as_ref(), |col, guide| {
-            let g_tone = match guide.status {
-                GuideStatus::Running => Tone::Info,
-                GuideStatus::Waiting | GuideStatus::Paused => Tone::Warning,
-                GuideStatus::Done => Tone::Success,
-                GuideStatus::Cancelled => Tone::Neutral,
-            };
-            let g_key = match guide.status {
-                GuideStatus::Running => "running",
-                GuideStatus::Waiting => "waiting",
-                GuideStatus::Paused => "paused",
-                GuideStatus::Done => "done",
-                GuideStatus::Cancelled => "cancelled",
-            };
-            let mut stage_rows = v_flex().w_full().gap(px(5.0));
-            for (si, st) in guide.stages.iter().enumerate() {
-                let done = guide.status == GuideStatus::Done || si < guide.current;
-                let is_current = guide.status != GuideStatus::Done && si == guide.current;
-                let dot_tone = if done {
-                    Tone::Success
-                } else if is_current {
-                    g_tone
-                } else {
-                    Tone::Neutral
-                };
-                let label_color = if is_current {
-                    s.text
-                } else if done {
-                    s.secondary
-                } else {
-                    s.muted
-                };
-                stage_rows = stage_rows.child(
-                    h_flex()
-                        .w_full()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(6.0))
-                        .child(
-                            h_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .items_center()
-                                .gap(px(6.0))
-                                .child(theme::status_dot(dot_tone, cx))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .text_xs()
-                                        .when(is_current, |d| d.font_weight(FontWeight::SEMIBOLD))
-                                        .text_color(label_color)
-                                        .truncate()
-                                        .child(format!("{}. {}", si + 1, st.title)),
-                                ),
-                        )
-                        .when(st.gate, |row| {
-                            row.child(theme::chip(
-                                locale.text("threads.inspector.guide_gate").to_owned(),
-                                cx,
-                            ))
-                        }),
-                );
-            }
-            col.child(
-                v_flex()
-                    .debug_selector(|| "inspector-guide-card".into())
-                    .w_full()
-                    .p(px(12.0))
-                    .gap(px(8.0))
-                    .rounded(px(theme::WIDGET_RADIUS))
-                    .bg(s.surface)
-                    .border_1()
-                    .border_color(s.border)
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(8.0))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(s.text)
-                                    .child(locale.text("threads.inspector.guide").to_owned()),
-                            )
-                            .child(theme::tone_chip(
-                                g_tone,
-                                locale
-                                    .text(&format!("threads.guide.status.{g_key}"))
-                                    .to_owned(),
-                                cx,
-                            )),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(s.secondary)
-                            .truncate()
-                            .child(guide.flow_name.clone()),
-                    )
-                    .child(stage_rows),
-            )
         })
         .when_some(linked_task, |col, task| {
             let r_task = root.to_path_buf();

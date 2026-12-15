@@ -272,19 +272,6 @@ the same ([agent execution](../agents/agent-execution.md#agent-execution)).
   `base_commit` and `worktree_checkpoint`, so the next turn validates the tree again and
   rebuilds it through `resume_worktree` under the same Git ownership checks.
 
-## Guided conversations
-
-[Guided conversations](../agents/conversations.md#guided-conversations) send each stage as an ordinary
-operator turn. The stage text comes from workflow configuration: the node's `brief` (editable
-per `Agent` and `HumanApproval` step in the Workflows editor), or the node profile's role and
-instructions when the brief is empty. It is text only, sanitized, redacted and capped like
-other text a session is given, so a brief can ask for more than the profile allows and the gate
-and the client still refuse it. The conversation's own profile, permission mode, budget and
-workspace stay in charge, and the node's profile adds no permission, tool or approval. The
-effect gate, one-time approvals and budget apply to a stage exactly as to any other turn. A
-gate stage waits for the operator's Approve. Only guide-eligible workflows start
-(`flow_not_guided`), and a second guide is refused (`guide_active`).
-
 ## Run results in chat
 
 When a conversation hosts a multi-agent run (a run card), the next chat turn gets a bounded,

@@ -32,21 +32,20 @@ use crate::i18n::Locale;
 use crate::model::{Priority, Task, *};
 use crate::providers;
 use crate::run::file_context;
-use crate::run::guide::guided_stages;
 use crate::run::session::MAX_OPERATOR_MESSAGE_CHARS;
-use crate::run::thread::{GuideAction, ThreadCommand};
+use crate::run::thread::ThreadCommand;
 use crate::run::{RunTaskSource, RunThreadTarget, Runner};
 use crate::theme::{self, Tone};
 
 mod actions;
 mod activity;
+mod approvals;
 mod chat_composer;
 mod composer;
 #[cfg(test)]
 mod composer_tests;
 mod context_picker;
 mod conversation;
-mod guide_stage;
 mod inputs;
 mod inspector;
 mod instructions_context;
@@ -78,8 +77,6 @@ pub enum ComposerMode {
     #[default]
     Chat,
     Workflow,
-    /// A chat that follows a guided workflow's stages.
-    Guided,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -145,7 +142,7 @@ pub struct State {
     composer_mode: ComposerMode,
     /// Draft text in the New Thread / Workflow launcher composer.
     prompt: String,
-    /// Attached workspace file paths for the New Thread launcher (Chat / Guided).
+    /// Attached workspace file paths for the New Thread launcher (Chat).
     prompt_attachments: Vec<String>,
     selected_profile: Option<String>,
     model_override: Option<String>,
@@ -153,8 +150,6 @@ pub struct State {
     /// `None` creates a new task from `prompt`; `Some(id)` runs an existing task (Workflow mode).
     selected_task: Option<String>,
     selected_flow: Option<String>,
-    /// The guided workflow picked in Guided mode.
-    selected_guide: Option<String>,
     /// Per-conversation global skill overrides for a brand-new thread before turn 1.
     draft_skill_overrides: ThreadSkillOverrides,
     draft_instruction_overrides: ThreadSkillOverrides,
@@ -197,10 +192,6 @@ pub struct State {
     cached_providers: Option<Vec<Provider>>,
     cached_tasks: Option<Vec<Task>>,
     cached_flows: Option<(Vec<WorkflowDefinition>, usize)>,
-    /// `(id, name)` of the workflows a conversation can follow (`guided_stages` accepts them).
-    cached_guided: Option<Vec<(String, String)>>,
-    /// Ordered stage title preview per guided workflow ID (`Plan → Approve plan → Build → Review`).
-    cached_guided_previews: HashMap<String, String>,
     cached_thread: Option<(Thread, Vec<ThreadItem>, usize)>,
     /// Live `(Run, Vec<Approval>)` snapshots for every `RunCard` item in `cached_thread`.
     pub(crate) cached_runs: HashMap<String, (Run, Vec<Approval>)>,
@@ -241,7 +232,6 @@ impl Default for State {
             location: ExecutionLocation::Worktree,
             selected_task: None,
             selected_flow: None,
-            selected_guide: None,
             draft_skill_overrides: ThreadSkillOverrides::default(),
             draft_instruction_overrides: ThreadSkillOverrides::default(),
             reply_drafts: HashMap::new(),
@@ -271,8 +261,6 @@ impl Default for State {
             cached_providers: None,
             cached_tasks: None,
             cached_flows: None,
-            cached_guided: None,
-            cached_guided_previews: HashMap::new(),
             cached_thread: None,
             cached_runs: HashMap::new(),
             cached_active_run: None,
@@ -319,8 +307,6 @@ impl State {
         self.cached_providers = None;
         self.cached_tasks = None;
         self.cached_flows = None;
-        self.cached_guided = None;
-        self.cached_guided_previews.clear();
         self.cached_thread = None;
         self.cached_runs.clear();
         self.cached_active_run = None;

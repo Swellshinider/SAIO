@@ -143,9 +143,6 @@ pub struct NodeConfig {
     pub expiry_hours: Option<u32>,
     pub commands: Vec<String>,
     pub options: Vec<String>,
-    /// Stage instructions a guided thread hands its chat agent (see `run::guide`).
-    #[serde(default)]
-    pub brief: String,
     /// A source control step pushes, opens and merges without asking the operator.
     #[serde(default)]
     pub skip_approval: bool,

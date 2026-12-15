@@ -5,7 +5,6 @@ use crate::store::tests::agent_input;
 
 mod attachments;
 mod git;
-mod guided;
 mod history;
 mod instructions;
 mod queue;

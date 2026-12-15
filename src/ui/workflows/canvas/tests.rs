@@ -21,7 +21,6 @@ fn form(nodes: &[FlowNode], edges: Vec<ReworkEdge>) -> FlowForm {
                 expiry: 0,
                 commands: String::new(),
                 options: String::new(),
-                brief: String::new(),
             })
             .collect(),
         edges,

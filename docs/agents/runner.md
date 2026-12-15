@@ -16,7 +16,7 @@ permission controls, which the runner configures from the profile and the tool p
 
 The related specifications are [Agent execution](agent-execution.md) (clients, permissions,
 tools, logs and test commands), [Dynamic nodes](dynamic-nodes.md),
-[Conversations](conversations.md) (guided conversations and run results in chat) and [the Runs
+[Conversations](conversations.md) (run results in chat) and [the Runs
 screen](desktop-app.md#the-runs-screen).
 
 ## Starting a run
@@ -463,10 +463,8 @@ links rule of [Storage](../architecture.md#storage). A link at either is refused
 
 A new project that does not copy agents starts with the agents Planner (`planner`, read-only,
 `PlanReport.v1`), Builder (`worker`, may write but not delete, `WorkerReport.v1`, up to 4
-instances) and Reviewer (`reviewer`, read-only, `ReviewReport.v1`), and two workflows made in
-`src/defaults.rs`: "Plan, build, review", which runs on the engine, and "Guided: plan, approve,
-build, review", for [guided conversations](conversations.md#guided-conversations). "Plan, build,
-review" is:
+instances) and Reviewer (`reviewer`, read-only, `ReviewReport.v1`), and the workflow "Plan,
+build, review", made in `src/defaults.rs`:
 
 `plan` (Planner) -> `approve_plan` (human approval) -> `fanout` -> `build` (Builder,
 `per_plan_item`, 1 to 4 instances) -> `integrate` -> `review` (Reviewer), with a rework edge
@@ -481,21 +479,12 @@ Claude Code must still be enabled under Providers in App Settings (switching it 
 test) and the test must have found the client before a run can start. That setting is app-wide,
 so a new project needs nothing more.
 
-The guided workflow is a single chain of Agent and human approval nodes (`plan` (Planner),
-`approve_plan`, `build` (Builder), `review` (Reviewer)) with no fan-out, no rework edge and an
-Agent as its first node. It is meant for guided conversations. Each agent node carries a
-`brief`, a short instruction the conversation sends as the stage text: a plan, a small change
-and a review, with the plan and review briefs saying not to change files. The approval node has
-none. A `brief` is part of the node's configuration, edited as the **Stage brief** of an Agent
-or HumanApproval step in the Workflows editor.
-
 ## Errors
 
 Machine-readable codes, translated as `error.<code>`: `provider_not_runnable`,
 `permission_not_enforceable`, `tool_denied`, `tool_runs_written_code`, `tool_git_forbidden`, `tool_command_invalid`, `node_not_runnable`, `not_a_git_repo`, `git_missing`,
 `gh_missing`, `run_active`, `provider_disabled`, `provider_not_checked`, `agent_disabled`, `invalid_state`,
-`merge_conflict`, `approval_decided` and `approval_expired`. Guided conversations add
-`flow_not_guided`, `guide_active` and `guide_state`.
+`merge_conflict`, `approval_decided` and `approval_expired`.
 
 Node failures and blocks carry codes too, such as `timeout`, `cancelled`, `invalid_report`,
 `client_failed`, `client_missing`, `client_unsafe`, `limit_exceeded`, `log_failed`,

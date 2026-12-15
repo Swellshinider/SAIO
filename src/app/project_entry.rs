@@ -352,7 +352,6 @@ impl ProjectEntry {
                     profile_name: th.profile_name,
                     status: th.status,
                     archived: th.archived,
-                    has_guide: th.guide.is_some(),
                     updated_at: th.updated_at,
                     attention_count: attn,
                 }
@@ -366,7 +365,6 @@ impl ProjectEntry {
                 profile_name: th.profile_name,
                 status: th.status,
                 archived: th.archived,
-                has_guide: th.guide.is_some(),
                 updated_at: th.updated_at,
                 attention_count: 0,
             })

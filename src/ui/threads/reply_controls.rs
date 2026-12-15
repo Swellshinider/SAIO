@@ -1,9 +1,8 @@
 //! Reply composer selectors, action buttons, and composer card.
 
-use super::actions::{send_reply, start_guide_in_thread};
+use super::actions::send_reply;
 use super::composer::{render_char_limit_hint, render_composer_attachments};
 use super::context_picker::render_context_summary;
-use super::guide_stage::guide_is_active;
 use super::inputs::send_tooltip;
 use super::*;
 use crate::theme::px;
@@ -153,71 +152,6 @@ fn render_reply_workflow_selector(
             menu
         })
         .into_any_element()
-}
-
-/// The reply dock's "Follow workflow" menu. Hidden while a guide is active.
-#[inline(never)]
-fn render_reply_guide_selector(
-    app: &SaioApp,
-    index: usize,
-    thread: &Thread,
-    cx: &mut Context<SaioApp>,
-) -> Option<AnyElement> {
-    if thread
-        .guide
-        .as_ref()
-        .is_some_and(|g| guide_is_active(g.status))
-    {
-        return None;
-    }
-    let locale = app.locale;
-    let flows = app.projects[index]
-        .screens
-        .threads
-        .cached_guided
-        .clone()
-        .unwrap_or_default();
-    let tip = if thread.status.is_active() {
-        Some(locale.text("threads.guide.busy").to_owned())
-    } else if flows.is_empty() {
-        Some(locale.text("threads.guide.no_flows").to_owned())
-    } else if app.projects[index].threads.is_none() {
-        Some(locale.text("threads.unavailable").to_owned())
-    } else {
-        None
-    };
-    let app_for_guide = cx.entity().clone();
-    let root = app.projects[index].root.clone();
-    let mut button = Button::new("thread-reply-guide")
-        .debug_selector(|| "thread-reply-guide".into())
-        .ghost()
-        .xsmall()
-        .icon(theme::icon::CHECK_CIRCLE)
-        .label(locale.text("threads.guide.follow").to_owned())
-        .dropdown_caret(true)
-        .disabled(tip.is_some());
-    if let Some(tip) = tip {
-        button = button.tooltip(tip);
-    }
-    Some(
-        button
-            .dropdown_menu(move |mut menu, _, _| {
-                for (flow_id, name) in &flows {
-                    let h = app_for_guide.clone();
-                    let r = root.clone();
-                    let id = flow_id.clone();
-                    menu = menu.item(PopupMenuItem::new(name.clone()).on_click(
-                        move |_, window, cx| {
-                            h.update(cx, |app, cx| {
-                                start_guide_in_thread(app, &r, &id, Some(window), cx);
-                            });
-                        },
-                    ));
-                }
-                menu
-            })
-            .into_any_element(),
-    )
 }
 
 #[inline(never)]
@@ -415,7 +349,6 @@ pub(super) fn render_reply_composer_card(
                 .to_owned(),
         );
     let workflow_selector = render_reply_workflow_selector(app, index, thread, cx);
-    let guide_selector = render_reply_guide_selector(app, index, thread, cx);
     let action_btn = render_reply_action_buttons(app, index, thread, cx);
     let usage_chip = app.projects[index]
         .screens
@@ -463,7 +396,6 @@ pub(super) fn render_reply_composer_card(
                         .child(agent_indicator)
                         .child(location_indicator)
                         .child(workflow_selector)
-                        .children(guide_selector)
                         .children(usage_chip),
                 )
                 .child(

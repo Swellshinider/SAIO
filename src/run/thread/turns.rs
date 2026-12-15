@@ -8,14 +8,12 @@ impl Worker {
         input: ThreadCreate,
         raw_text: &str,
         raw_attachments: &[String],
-        guide: Option<ThreadGuide>,
     ) -> Result<()> {
         let cleaned =
             sanitize_multiline(&self.redactor, raw_text.trim(), MAX_OPERATOR_MESSAGE_CHARS);
-        if cleaned.trim().is_empty() && guide.is_none() {
+        if cleaned.trim().is_empty() {
             return Err(Error::Validation("empty_message"));
         }
-        let message = stage_message(&cleaned, guide.as_ref());
         if input.location == ExecutionLocation::Local && self.store.has_active_local_thread(None)? {
             return Err(Error::Validation("local_turn_active"));
         }
@@ -71,12 +69,7 @@ impl Worker {
             self.resolve_thread_instructions(&profile, &thread.instruction_overrides);
         let instructions_fp = crate::skills::fingerprint(&resolved_instructions);
         if thread.title.is_empty() {
-            thread.title = derive_title_from_message(
-                &guide
-                    .as_ref()
-                    .filter(|_| cleaned.is_empty())
-                    .map_or(cleaned.clone(), |g| g.flow_name.clone()),
-            );
+            thread.title = derive_title_from_message(&cleaned);
             thread.title_is_default = false;
         }
         let now = thread.updated_at.clone();
@@ -97,21 +90,6 @@ impl Worker {
                     attachments: attachment_meta,
                 },
             });
-        }
-        if let Some(mut guide) = guide {
-            let card = ThreadItem {
-                id: self.store.new_id("ti")?,
-                thread_id: thread_id.clone(),
-                turn: 1,
-                seq: items.len() as u64 + 1,
-                created_at: now,
-                kind: stage_kind(&guide, GuideStatus::Running),
-            };
-            guide.status = GuideStatus::Running;
-            guide.stage_turn = Some(1);
-            guide.item_id = Some(card.id.clone());
-            thread.guide = Some(guide);
-            items.push(card);
         }
         if let Err(err) = self.store.atomic(|store| {
             store.save_thread(&thread)?;
@@ -161,8 +139,8 @@ impl Worker {
             &self.redactor,
         );
         let first_turn_text = match file_block {
-            Some(files) => format!("{preamble}\n\n{files}\n\nOperator message:\n{message}"),
-            None => format!("{preamble}\n\nOperator message:\n{message}"),
+            Some(files) => format!("{preamble}\n\n{files}\n\nOperator message:\n{cleaned}"),
+            None => format!("{preamble}\n\nOperator message:\n{cleaned}"),
         };
         let send_res = live.session.send_turn(SessionTurn {
             turn: 1,
@@ -203,7 +181,7 @@ impl Worker {
         raw_text: &str,
         raw_attachments: &[String],
     ) -> Result<()> {
-        self.send_message_inner(thread_id, raw_text, raw_attachments, None, None)
+        self.send_message_inner(thread_id, raw_text, raw_attachments, None)
     }
 
     pub(super) fn queue_message(
@@ -253,7 +231,7 @@ impl Worker {
             && thread.budget.exhausted.is_none()
             && !self.paused_queues.contains(thread_id)
         {
-            return self.send_message_inner(thread_id, raw_text, &attachments, None, None);
+            return self.send_message_inner(thread_id, raw_text, &attachments, None);
         }
 
         let max_queued = self.limits().max_queued;
@@ -364,13 +342,7 @@ impl Worker {
         let Some(front) = thread.queued_messages.first().cloned() else {
             return Err(Error::Validation("not_found"));
         };
-        self.send_message_inner(
-            thread_id,
-            &front.text,
-            &front.attachments,
-            Some(&front.id),
-            None,
-        )
+        self.send_message_inner(thread_id, &front.text, &front.attachments, Some(&front.id))
     }
 
     pub(super) fn send_message_inner(
@@ -379,14 +351,12 @@ impl Worker {
         raw_text: &str,
         raw_attachments: &[String],
         pop_queued_id: Option<&str>,
-        stage: Option<ThreadGuide>,
     ) -> Result<()> {
         let cleaned =
             sanitize_multiline(&self.redactor, raw_text.trim(), MAX_OPERATOR_MESSAGE_CHARS);
-        if cleaned.trim().is_empty() && stage.is_none() {
+        if cleaned.trim().is_empty() {
             return Err(Error::Validation("empty_message"));
         }
-        let message = stage_message(&cleaned, stage.as_ref());
 
         let mut thread = self.store.thread(thread_id)?;
         if thread.archived {
@@ -502,11 +472,11 @@ impl Worker {
                 &self.redactor,
                 &prior_items,
                 extra_context.as_deref(),
-                &message,
+                &cleaned,
             )
             .unwrap_or_else(|| match &extra_context {
-                Some(context) => format!("{context}\n\nNew operator message:\n{message}"),
-                None => format!("New operator message:\n{message}"),
+                Some(context) => format!("{context}\n\nNew operator message:\n{cleaned}"),
+                None => format!("New operator message:\n{cleaned}"),
             });
             format!(
                 "{}\n\n{message}",
@@ -522,8 +492,8 @@ impl Worker {
             )
         } else {
             match extra_context {
-                Some(context) => format!("{context}\n\n{message}"),
-                None => message.clone(),
+                Some(context) => format!("{context}\n\n{cleaned}"),
+                None => cleaned.clone(),
             }
         };
 
@@ -583,46 +553,6 @@ impl Worker {
                         attachments: attachment_meta,
                     },
                 })?;
-            }
-            if let Some(mut guide) = stage.clone() {
-                // A paused stage card of this very stage runs again; any other card is finished.
-                let old = guide
-                    .item_id
-                    .as_deref()
-                    .and_then(|id| store.get::<ThreadItem>(crate::store::THREAD_ITEM, id).ok());
-                let mut card = match old {
-                    Some(mut item)
-                        if matches!(
-                            &item.kind,
-                            ThreadItemKind::GuideStage { index, status: GuideStatus::Paused, .. }
-                                if *index == guide.current
-                        ) =>
-                    {
-                        // It lists after the messages that came while it was paused.
-                        item.turn = next_turn;
-                        item.seq = store.next_thread_seq(thread_id)?;
-                        item
-                    }
-                    old => {
-                        if let Some(old) = old {
-                            set_guide_item(store, &old.id, GuideStatus::Done)?;
-                        }
-                        ThreadItem {
-                            id: store.new_id("ti")?,
-                            thread_id: thread_id.to_owned(),
-                            turn: next_turn,
-                            seq: store.next_thread_seq(thread_id)?,
-                            created_at: now,
-                            kind: stage_kind(&guide, GuideStatus::Running),
-                        }
-                    }
-                };
-                card.kind = stage_kind(&guide, GuideStatus::Running);
-                store.save_thread_item(&card)?;
-                guide.status = GuideStatus::Running;
-                guide.stage_turn = Some(next_turn);
-                guide.item_id = Some(card.id);
-                thread.guide = Some(guide);
             }
             store.save_thread(&thread)?;
             Ok((next_turn, thread.permission_mode, thread.model_override))

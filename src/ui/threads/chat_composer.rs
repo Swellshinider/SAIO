@@ -13,7 +13,6 @@ use gpui_kit::component::tooltip::Tooltip;
 pub(super) fn render_chat_launcher_composer(
     app: &mut SaioApp,
     index: usize,
-    guided: bool,
     cx: &mut Context<SaioApp>,
 ) -> AnyElement {
     let s = theme::surfaces(cx);
@@ -48,21 +47,6 @@ pub(super) fn render_chat_launcher_composer(
     let prompt_ready = !app.projects[index].screens.threads.prompt.trim().is_empty();
     let pending_start = app.projects[index].screens.threads.pending_start;
     let has_supervisor = app.projects[index].threads.is_some();
-    let guide_options = app.projects[index]
-        .screens
-        .threads
-        .cached_guided
-        .clone()
-        .unwrap_or_default();
-    let guide_idx = runs::pick(
-        &app.projects[index].screens.threads.selected_guide,
-        &guide_options,
-    );
-    let picked_guide = guide_options.get(guide_idx).cloned();
-    if let Some((id, _)) = &picked_guide {
-        app.projects[index].screens.threads.selected_guide = Some(id.clone());
-    }
-
     let blocked_tip: Option<String> = if !has_supervisor {
         Some(locale.text("threads.unavailable").to_owned())
     } else if pending_start {
@@ -70,9 +54,7 @@ pub(super) fn render_chat_launcher_composer(
     } else if let Some(ref p) = picked {
         if let Some(why) = profile_block_reason(p, &providers_list, locale) {
             Some(why)
-        } else if guided && picked_guide.is_none() {
-            Some(locale.text("threads.guide.no_flows").to_owned())
-        } else if !prompt_ready && !guided {
+        } else if !prompt_ready {
             Some(locale.text("error.empty_message").to_owned())
         } else {
             None
@@ -248,87 +230,6 @@ pub(super) fn render_chat_launcher_composer(
             }
             menu
         });
-
-    // Guided mode: which workflow the conversation follows.
-    let guide_selector = guided.then(|| {
-        let app_for_guide = cx.entity().clone();
-        let root_for_guide = root.clone();
-        let current = picked_guide.as_ref().map(|(id, _)| id.clone());
-        let label = picked_guide.as_ref().map_or_else(
-            || locale.text("threads.guide.pick").to_owned(),
-            |(_, n)| n.clone(),
-        );
-        let options = guide_options.clone();
-        Button::new("thread-composer-guide")
-            .debug_selector(|| "thread-composer-guide".into())
-            .ghost()
-            .xsmall()
-            .icon(theme::icon::WORKFLOW)
-            .label(label)
-            .dropdown_caret(true)
-            .dropdown_menu(move |mut menu, _, _| {
-                for (id, name) in &options {
-                    let h = app_for_guide.clone();
-                    let r = root_for_guide.clone();
-                    let pick = id.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(name.clone())
-                            .checked(current.as_deref() == Some(id.as_str()))
-                            .on_click(move |_, _, cx| {
-                                h.update(cx, |app, cx| {
-                                    if let Some(i) = app.entry_index(&r) {
-                                        app.projects[i].screens.threads.selected_guide =
-                                            Some(pick.clone());
-                                        cx.notify();
-                                    }
-                                });
-                            }),
-                    );
-                }
-                menu
-            })
-    });
-    let guide_stage_preview = guided
-        .then(|| {
-            picked_guide.as_ref().and_then(|(id, _)| {
-                app.projects[index]
-                    .screens
-                    .threads
-                    .cached_guided_previews
-                    .get(id)
-                    .cloned()
-            })
-        })
-        .flatten()
-        .filter(|p| !p.is_empty())
-        .map(|preview| {
-            h_flex()
-                .w_full()
-                .px(px(4.0))
-                .items_center()
-                .gap(px(6.0))
-                .child(
-                    Icon::new(theme::icon::WORKFLOW)
-                        .xsmall()
-                        .text_color(s.muted),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_xs()
-                        .text_color(s.muted)
-                        .truncate()
-                        .child(preview),
-                )
-        });
-    let guide_empty_hint = (guided && guide_options.is_empty()).then(|| {
-        theme::notice(
-            Tone::Info,
-            locale.text("threads.guide.no_flows").to_owned(),
-            cx,
-        )
-    });
 
     let root_send = root.clone();
     let mut send_tip = send_tooltip(
@@ -545,8 +446,7 @@ pub(super) fn render_chat_launcher_composer(
                                 .min_w_0()
                                 .child(model_selector)
                                 .child(agent_selector)
-                                .child(loc_selector)
-                                .children(guide_selector),
+                                .child(loc_selector),
                         )
                         .child(
                             h_flex()
@@ -558,8 +458,6 @@ pub(super) fn render_chat_launcher_composer(
                         ),
                 ),
         )
-        .when_some(guide_stage_preview, |col, preview| col.child(preview))
-        .when_some(guide_empty_hint, |col, hint| col.child(hint))
         .when_some(shell_disabled_hint, |col, hint| col.child(hint))
         .into_any_element()
 }
