@@ -36,12 +36,13 @@ jobs:
           - name: windows
             runs-on: [self-hosted, Windows, X64]
     runs-on: ${{ matrix.runs-on }}
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/../saio-target
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
-      - uses: Swatinem/rust-cache@v2
       - name: Install window libraries (Linux)
         if: runner.os == 'Linux'
         run: |

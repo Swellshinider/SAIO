@@ -76,7 +76,6 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
       - name: Build release binary
         env:
           SAIO_GIT_SHA: ${{ needs.meta.outputs.commit }}
@@ -106,7 +105,6 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
       - name: Install window libraries (Linux)
         run: |
           if ! dpkg -s libvulkan1 mesa-vulkan-drivers libfontconfig1-dev libfreetype6-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-shm0-dev libxcb-randr0-dev libxcb-xkb-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcursor-dev libxi-dev >/dev/null 2>&1; then
