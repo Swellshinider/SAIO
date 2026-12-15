@@ -91,9 +91,25 @@ approval. Worktrees live in `.saio/worktrees/` while the run is active.
 | `cargo fmt --check` | Check formatting. |
 | `cargo clippy --locked --all-targets -- -D warnings` | Lint with warnings denied. |
 | `cargo test --locked` | Run the tests, including the headless UI and catalog checks. |
+| `cargo clean` | Remove `target/` build, test, and documentation artifacts. |
 
 CI runs `cargo fmt --check` on Linux (`ubuntu-latest`), and clippy and the tests on Linux, Windows
 and macOS (`ubuntu-latest`, `windows-latest`, `macos-latest`).
+
+### Cleanup
+
+Rust build and test artifacts (`target/debug/`, `target/release/`, `target/doc/`, incremental caches,
+and build-script outputs) accumulate several gigabytes across runs. Follow a tiered cleanup routine:
+
+- **Scratch directories**: remove any temporary repositories, `SAIO_CONFIG_DIR` folders, or scratch
+  subdirectories created under `target/` during tests or manual checks, and check `git status` so no
+  stray untracked files remain.
+- **During iteration**: use targeted flags when reclaiming space without discarding compiled
+  dependencies — `cargo clean -p saio` clears only the `saio` crate, `cargo clean --doc` clears
+  generated documentation, and `cargo clean --release` clears release artifacts.
+- **After final checks**: run `cargo clean` once the final test and lint pass for a task completes
+  to remove `target/` completely. `cargo clean` leaves `dist/` untouched; remove local packages in
+  `dist/` after verifying them.
 
 ## Packaging and releases
 
