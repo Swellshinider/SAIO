@@ -24,7 +24,8 @@ before changing files.
   Mirror README changes in both translations and keep the language links after
   the introduction in all three.
 - Follow the branch, commit and pull request conventions in
-  [CONTRIBUTING.md](CONTRIBUTING.md). Wait for manual review before committing
+  [CONTRIBUTING.md](CONTRIBUTING.md). Merge pull requests with a merge commit, never
+  squash or rebase. Wait for manual review before committing
   implementation changes. Opening or merging a pull request needs explicit
   authorization.
 
