@@ -314,13 +314,14 @@ fn sidebar_recents_search_filter_palette_inbox_and_thread_search_work_end_to_end
     });
 
     // Prime an Archived sidebar search cache before restoring, then verify restore invalidates it.
-    visual_cx.update(|_, cx| {
+    let before_revision = visual_cx.update(|_, cx| {
         app.update(cx, |app, _| {
             app.sidebar_filter = SidebarThreadFilter::Archived;
             app.sidebar_search_query = "archive".into();
             let (before_rows, _, _) = app.collect_sidebar_recents();
             assert_eq!(before_rows.len(), 1);
-        });
+            app.search_revision
+        })
     });
     visual_cx.update(|_, cx| {
         app.update(cx, |app, cx| {
@@ -334,9 +335,11 @@ fn sidebar_recents_search_filter_palette_inbox_and_thread_search_work_end_to_end
         let Mode::Project(ws) = &app.projects[0].mode else {
             return false;
         };
-        ws.store
-            .thread(&th_a_archived.id)
-            .is_ok_and(|th| !th.archived && th.status == ThreadStatus::Idle)
+        app.search_revision > before_revision
+            && ws
+                .store
+                .thread(&th_a_archived.id)
+                .is_ok_and(|th| !th.archived && th.status == ThreadStatus::Idle)
     });
     visual_cx.update(|_, cx| {
         app.update(cx, |app, _| {
