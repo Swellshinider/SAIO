@@ -2,15 +2,23 @@ use super::*;
 
 // ---- Output ----------------------------------------------------------------
 
-/// Cuts a byte stream into lines, none longer than `MAX_LINE`. What is past the
-/// limit is thrown away and the line is flagged as cut.
+/// Cuts a byte stream into lines, none longer than `MAX_LINE` unless another limit is
+/// given. What is past the limit is thrown away and the line is flagged as cut.
 #[derive(Default)]
 pub struct Lines {
     buffer: Vec<u8>,
     cut: bool,
+    max: Option<usize>,
 }
 
 impl Lines {
+    pub fn up_to(max: usize) -> Self {
+        Self {
+            max: Some(max),
+            ..Self::default()
+        }
+    }
+
     pub fn feed(&mut self, chunk: &[u8], line: &mut dyn FnMut(&[u8], bool)) {
         let mut rest = chunk;
         while let Some(end) = rest.iter().position(|b| *b == b'\n') {
@@ -27,7 +35,10 @@ impl Lines {
     }
 
     fn take(&mut self, bytes: &[u8]) {
-        let room = MAX_LINE.saturating_sub(self.buffer.len());
+        let room = self
+            .max
+            .unwrap_or(MAX_LINE)
+            .saturating_sub(self.buffer.len());
         if bytes.len() > room {
             self.cut = true;
         }

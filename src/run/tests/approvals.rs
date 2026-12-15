@@ -543,3 +543,38 @@ fn the_runner_thread_runs_a_workflow_and_stops_on_drop() {
     );
     drop(runner);
 }
+
+/// Replaces an approval with a record this version cannot read.
+fn damage(rig: &Rig, run: &str, approval: &str) {
+    let broken = serde_json::json!({ "run_id": run });
+    rig.store()
+        .put(crate::store::APPROVAL, approval, &broken)
+        .unwrap();
+}
+
+#[test]
+fn a_gate_whose_approval_cannot_be_read_fails_the_run_and_stays_shut() {
+    let mut rig = Rig::new();
+    let id = gated(&mut rig, None);
+    let approval = pending(&rig, &id);
+    damage(&rig, &id, &approval.id);
+    rig.tick();
+    let run = rig.run(&id);
+    assert_eq!(run.status, RunStatus::Failed);
+    assert_eq!(run.cause.as_deref(), Some("approval_unreadable"));
+    assert_eq!(rig.fake.launched(), vec!["a"]);
+}
+
+#[test]
+fn an_unreadable_approval_does_not_stop_a_run_from_being_interrupted_and_resumed() {
+    let mut rig = Rig::new();
+    let id = gated(&mut rig, None);
+    let approval = pending(&rig, &id);
+    damage(&rig, &id, &approval.id);
+    assert_eq!(rig.store().interrupt_runs().unwrap(), vec![id.clone()]);
+
+    // The gate is asked again, and the record left behind holds nothing up.
+    rig.send(Command::Resume(id.clone()));
+    assert_eq!(rig.run(&id).status, RunStatus::AwaitingApproval);
+    assert_eq!(rig.node(&id, "gate").status, NodeStatus::AwaitingApproval);
+}

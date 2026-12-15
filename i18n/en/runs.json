@@ -246,6 +246,7 @@
   "runs.code.budget_exceeded": "A budget limit was exceeded.",
   "runs.code.budget_stopped": "The run was stopped at the budget threshold.",
   "runs.code.stalled": "Nothing could run and nothing was waiting. This is a bug in SAIO.",
+  "runs.code.approval_unreadable": "An approval this run was waiting for cannot be read, so the run was stopped.",
   "runs.code.crashed": "The step ended unexpectedly.",
   "runs.code.empty_plan": "The plan has no items.",
   "runs.code.too_many_items": "The plan has more items than allowed: 16 for a fan-out, and the step's maximum instances for a per-item step.",

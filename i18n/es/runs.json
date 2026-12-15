@@ -245,6 +245,7 @@
   "runs.code.budget_exceeded": "Se excedió un límite del presupuesto.",
   "runs.code.budget_stopped": "La ejecución se detuvo en el umbral del presupuesto.",
   "runs.code.stalled": "Nada pudo ejecutarse y nada estaba en espera. Esto es un bug de SAIO.",
+  "runs.code.approval_unreadable": "No se puede leer una aprobación que la ejecución esperaba, por eso se detuvo la ejecución.",
   "runs.code.crashed": "El paso terminó de forma inesperada.",
   "runs.code.empty_plan": "El plan no tiene elementos.",
   "runs.code.too_many_items": "El plan tiene más elementos de los permitidos: 16 para un fan-out, y el máximo de instancias del paso para un paso por elemento.",
