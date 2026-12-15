@@ -94,7 +94,6 @@ src/run/thread.rs  per-project ThreadSupervisor: turn admission, live approvals,
 src/run/export.rs  bounded, sanitized, redacted Markdown transcript export for conversations
 src/run/file_context.rs  workspace file discovery, fail-closed @file validation, bounded redacted prompt blocks
 src/run/revision.rs which approval gates take a revision request and which steps it can send back
-src/run/guide.rs   guided conversations: which workflows qualify, the stage prompts, what follows a stage
 src/run/run_context.rs  the bounded, redacted run results block for a chat turn
 src/run/git.rs    the real Git and gh layer: worktrees, commits, merges, push, pull request
 src/run/backend.rs the real backend: Claude Code, Codex and Antigravity clients, test commands, Git
@@ -112,7 +111,7 @@ src/run/fake.rs   scripted backend for tests outside the engine (Runs screen and
 src/project.rs    .saio/ directory, lock, copy-from, recent projects, the app database path
 src/memory.rs     project memory: the entries in .saio/memory/, their bounds, and how each client is told to start the tool server
 src/memory/mcp.rs the `saio --memory-mcp <project>` stdio server that gives agents the memory tools
-src/defaults.rs   the default agents and workflows (including the guided one) a new project starts with
+src/defaults.rs   the default agents and workflow a new project starts with
 src/providers.rs  provider catalog and the client check
 src/skills.rs     app-wide agent skills: deterministic local token estimator, hybrid activation resolution, bounded prompt injection, SKILL.md import/export, starter templates
 src/instructions.rs app-wide instruction resolution, immutable snapshots and bounded prompt formatting, reusing skill activation and token estimation
@@ -342,8 +341,8 @@ as Skills.
 
 `ThreadSupervisor` resolves instructions before a turn and reopens the session with bounded
 history when its effective instruction fingerprint changes. Runs store immutable snapshots in
-`Run.instructions` during preparation and use them for retry and resume. Guided conversations
-use the conversation profile throughout their stages. The prompt declares this guidance order:
+`Run.instructions` during preparation and use them for retry and resume. The prompt declares
+this guidance order:
 runtime rules, the profile's custom text, library Instructions, then Skills. The runtime enforces
 permissions independently of this textual guidance
 ([security rules](security/sessions.md#attached-files-skills-search-and-export)).
@@ -394,8 +393,8 @@ preamble and, on an existing thread, an excerpt of recent messages; SQLite store
 operator's clean message ([session lifecycle](security/sessions.md#session-lifecycle),
 [preamble](security/sessions.md#permission-modes-and-the-effect-gate)).
 
-A Claude Code result with `is_error: true` is a failed turn whatever its subtype, so it pauses
-an active guide even with `subtype: "success"`. Its error detail is the `errors` list, or the
+A Claude Code result with `is_error: true` is a failed turn whatever its subtype, even
+`subtype: "success"`. Its error detail is the `errors` list, or the
 `result` text when there are no errors, sanitized, redacted and length-limited. `success` is
 never used as an error label; without detail, the translated generic error is shown.
 
@@ -441,14 +440,7 @@ run and attaches a `ThreadItemKind::RunCard` to the thread. `src/ui/run_card.rs`
 card live from the same `Store` and `Runner` used by `src/ui/runs.rs`, keeping status, approvals
 and agent questions synced across both views.
 
-### Guided conversations and run results
-
-A conversation can follow a linear workflow of Agent and HumanApproval stages. The
-`ThreadSupervisor` runs the guide (`Thread.guide`, with the eligibility rules and stage
-prompts in `src/run/guide.rs`: `guide::guided_stages`, and `guide::check_guided_input` for the
-editor's live eligibility diagnostics), not the runner engine, and each stage is a turn of the
-same chat session. [Guided conversations](agents/conversations.md#guided-conversations)
-specify the behavior.
+### Run results in chat
 
 When a conversation hosts a multi-agent run (a `RunCard`), the next turn's prompt gets a
 bounded, redacted block of that run's results, built by `src/run/run_context.rs` (called by

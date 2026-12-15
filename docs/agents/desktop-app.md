@@ -6,7 +6,7 @@ Let a solo developer open a project folder, keep its tasks, configure how AI age
 on it, and run a workflow on a task with the native clients they already use. The data is
 real and local.
 
-Conversations, including guided conversations and run results in chat, are specified in
+Conversations, including run results in chat, are specified in
 [Conversations](conversations.md), and runs in the [workflow runner](runner.md).
 
 ## Launch
@@ -48,7 +48,7 @@ Conversations, including guided conversations and run results in chat, are speci
     the right.
   - The English text says "conversation" for what the code calls a thread.
   - **Filter** scopes Recents to all open projects (default) or the selected project and filters
-    by `All`, `Active`, `Needs attention`, `Guided` or `Archived`.
+    by `All`, `Active`, `Needs attention` or `Archived`.
   - Inline sidebar search filters projects and searches conversations (including archived
     threads and sanitized message snippets) via cached local SQLite queries, with **See all** /
     **Show older** pagination.
@@ -83,9 +83,9 @@ Conversations, including guided conversations and run results in chat, are speci
 3. Create the project. It opens at once.
 
 Unselected settings start with defaults. A project that does not copy agents also starts
-with three default agents (Planner, Builder, Reviewer, all on Claude Code) and two workflows,
-"Plan, build, review" and "Guided: plan, approve, build, review", that use them, described in the
-[runner](runner.md#default-workflow). They are ordinary records that can be edited or disabled,
+with three default agents (Planner, Builder, Reviewer, all on Claude Code) and a workflow,
+"Plan, build, review", that uses them, described in the [runner](runner.md#default-workflow).
+They are ordinary records that can be edited or disabled,
 and they are made only when a project is created, never added to an existing one. An invalid combination or a
 missing source shows an error and creates nothing. Tasks and credentials are never copied. The copy has its own ID and folder and changes independently of its source.
 
@@ -179,9 +179,8 @@ What each one does is in [Agent execution](agent-execution.md#permissions) and
 ### Workflows
 
 Cards that show each workflow's status (Ready, Has warnings, Needs fixes, from the same
-validation as the editor), a **Guided** badge when the workflow qualifies for guided
-conversations, its steps grouped by depth and the agents it uses, with Edit and Duplicate, plus
-**New guided** to start from a linear starter template and **New workflow** to start blank.
+validation as the editor), its steps grouped by depth and the agents it uses, with Edit and
+Duplicate, plus **New workflow** to start blank.
 Duplicate opens an unsaved copy in the editor.
 
 The editor draws the workflow on a canvas: each step is a card (its id, kind, agent, spawn
@@ -193,14 +192,11 @@ zooms (Ctrl+scroll), fits the view and lays the steps out again. The arrows on a
 red, and the step the cycle starts at gets the red border. Rework edges are dashed arcs and are
 edited in the side panel.
 
-Clicking a card opens its form in a side panel — including the **Stage brief** field for `Agent`
-and `HumanApproval` steps — and with nothing selected the panel shows the issues, live **Guided
-conversations** eligibility (with the ordered stage preview or the exact reason the workflow is
-orchestrated-only), a list of the steps (a button each, so the steps can be reached from the
-keyboard), the name and description, the settings and the rework edges. A step's form also moves
-it earlier or later in the list: the position on the canvas does not matter to a run, but the
-order does, since the earlier of several ready steps starts first when the agent limit is
-reached.
+Clicking a card opens its form in a side panel, and with nothing selected the panel shows the
+issues, a list of the steps (a button each, so the steps can be reached from the keyboard), the
+name and description, the settings and the rework edges. A step's form also moves it earlier or
+later in the list: the position on the canvas does not matter to a run, but the order does, since
+the earlier of several ready steps starts first when the agent limit is reached.
 
 A source control step's form holds **Ask for approval before push, pull request and merge**,
 **Merge the pull request into its base branch** with its **Merge method** (Merge commit, Squash

@@ -1,6 +1,6 @@
 //! Rendering of individual thread stream items.
 
-use super::guide_stage::{approval_reason_text, approval_target, render_guide_stage};
+use super::approvals::{approval_reason_text, approval_target};
 use super::*;
 use crate::theme::px;
 use crate::ui::activity::OUTPUT_MAX_HEIGHT;
@@ -708,16 +708,6 @@ pub(super) fn render_thread_item(
             changes::render_job(app, index, thread, item, "stream", cx)
         }
         ThreadItemKind::RunCard { run_id } => run_card::render(app, index, &item.id, run_id, cx),
-        ThreadItemKind::GuideStage {
-            index: stage,
-            total,
-            title,
-            gate,
-            status,
-            brief,
-        } => render_guide_stage(
-            app, index, thread, item, *stage, *total, title, *gate, *status, brief, cx,
-        ),
     }
 }
 

@@ -540,22 +540,6 @@ pub(super) fn render_step_inspector(
                 }
             }),
         ))
-        .when(
-            matches!(node.kind, NodeKind::Agent | NodeKind::HumanApproval),
-            |col| {
-                let hint_key = if node.kind == NodeKind::HumanApproval {
-                    "workflows.brief_gate_hint"
-                } else {
-                    "workflows.brief_agent_hint"
-                };
-                col.child(widgets::field(
-                    loc.text("workflows.brief").to_owned(),
-                    Some(loc.text(hint_key).to_owned().into()),
-                    Textarea::new(&si.brief).h(px(96.0)),
-                    cx,
-                ))
-            },
-        )
         .when(node.kind == NodeKind::TestPipeline, |col| {
             col.child(widgets::field(
                 loc.text("workflows.commands").to_owned(),

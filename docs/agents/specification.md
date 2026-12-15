@@ -16,8 +16,8 @@ agent skills once for the whole app, and runs work with Claude Code, Codex or An
 
 ## Conversations
 
-The main view is a multi-turn conversation with a native agent, and workflows run either on
-the workflow engine or as guided stages of one conversation. See
+The main view is a multi-turn conversation with a native agent, and workflows run on the
+workflow engine. See
 [Conversations](conversations.md).
 
 ## Decisions
@@ -57,7 +57,7 @@ See the [architecture](../architecture.md) and the [security model](../security.
 | Specification | Covers |
 | --- | --- |
 | [Desktop app](desktop-app.md) | Launch, setup, shell and sidebar, Inbox, command palette, tasks, the Runs screen, agents, workflows, limits and tools, skills, instructions and App Settings. |
-| [Conversations](conversations.md) | Composer, thread view, worktrees, changes and Git actions, archive, guided conversations and run results in chat. |
+| [Conversations](conversations.md) | Composer, thread view, worktrees, changes and Git actions, archive and run results in chat. |
 | [Workflow runner](runner.md) | Starting and following runs, node kinds, scheduling, approvals, questions, budget, reports, Git, recovery and storage. |
 | [Dynamic nodes](dynamic-nodes.md) | Fan-out, decisions, spawn policies and untrusted agent text. |
 | [Agent execution](agent-execution.md) | Prompt, Claude Code, Codex and Antigravity, limits, permissions, custom tools, environment, logs, test and denied commands. |

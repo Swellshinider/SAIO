@@ -31,7 +31,6 @@ use crate::model::{
     AgentProfile, FailureAction, FlowInput, FlowMode, FlowNode, FlowSettings, MergeMethod,
     NodeConfig, NodeKind, ReworkEdge, SpawnPolicy, WorkflowDefinition, clamp_position,
 };
-use crate::run::guide;
 use crate::theme::{self, Tone};
 
 pub(crate) use editor::render_confirm;
@@ -69,7 +68,6 @@ pub(super) struct StepInputs {
     expiry: Entity<InputState>,
     commands: Entity<TextareaState>,
     options: Entity<TextareaState>,
-    brief: Entity<TextareaState>,
     _subs: Vec<Subscription>,
 }
 
@@ -124,64 +122,6 @@ impl Editing {
             name: String::new(),
             description: String::new(),
             nodes: vec![],
-            rework_edges: vec![],
-            settings: FlowSettings::default(),
-        };
-        Self::new(FlowForm::from_input(&input), None, None)
-    }
-
-    fn guided_template(agents: &[AgentProfile], loc: Locale) -> Self {
-        let pick_role = |role: &str| {
-            agents
-                .iter()
-                .find(|a| a.enabled && a.role == role)
-                .or_else(|| agents.iter().find(|a| a.enabled))
-                .map(|a| a.id.clone())
-        };
-        let step =
-            |id: &str, kind: NodeKind, profile: Option<String>, dep: Option<&str>, brief: &str| {
-                let mut n = FlowNode::new(id, kind);
-                n.profile_id = profile;
-                if let Some(d) = dep {
-                    n.depends_on.push(d.to_owned());
-                }
-                n.config.brief = brief.to_owned();
-                n
-            };
-        let nodes = vec![
-            step(
-                "plan",
-                NodeKind::Agent,
-                pick_role("planner"),
-                None,
-                "Read the task and the code it touches, then write a short plan: what to change, in which files, and how to check it. Do not change any files in this stage.",
-            ),
-            step(
-                "approve_plan",
-                NodeKind::HumanApproval,
-                None,
-                Some("plan"),
-                "",
-            ),
-            step(
-                "build",
-                NodeKind::Agent,
-                pick_role("worker"),
-                Some("approve_plan"),
-                "Carry out the approved plan and nothing else. Keep the change small, follow the conventions of the repository and run the project's checks. Do not commit.",
-            ),
-            step(
-                "review",
-                NodeKind::Agent,
-                pick_role("reviewer"),
-                Some("build"),
-                "Review the change against the task and the plan. Report only real defects or missing requirements, one finding per problem, with the path it concerns. Do not change any files in this stage.",
-            ),
-        ];
-        let input = FlowInput {
-            name: loc.text("workflows.guided.template_name").to_owned(),
-            description: loc.text("workflows.guided.template_description").to_owned(),
-            nodes,
             rework_edges: vec![],
             settings: FlowSettings::default(),
         };

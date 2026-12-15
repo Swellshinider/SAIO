@@ -9,7 +9,7 @@
 - A system with GPU graphics: DirectX on Windows, Metal on macOS (13 or later, Apple
   Silicon), Vulkan on Linux.
 
-Chat and guided conversations are [checked](security/verified-clients.md) on Windows with Claude
+Chat is [checked](security/verified-clients.md) on Windows with Claude
 Code `2.1.x` and Codex `0.172.x`.
 Workflow runs work on Windows, macOS and Linux.
 

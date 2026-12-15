@@ -26,10 +26,10 @@ tarea, usando el cliente de Claude Code, de Codex o de Antigravity que ya usas. 
 
 | | Windows x64 | macOS 13+ (Apple Silicon) | Linux x64 |
 | --- | --- | --- | --- |
-| Chat y conversaciones guiadas | Sí | No | No |
+| Chat | Sí | No | No |
 | Ejecuciones de flujos de trabajo | Sí | Sí | Sí |
 
-El chat y las conversaciones guiadas están verificados en Windows con Claude Code `2.1.x` y Codex `0.172.x`.
+El chat está verificado en Windows con Claude Code `2.1.x` y Codex `0.172.x`.
 
 ### Instalación
 
@@ -67,7 +67,6 @@ en la guía de usuario para [Codex](docs/user-guide.md#use-codex-instead-of-clau
 
 - **Conversar con un agente** sobre una copia aparte de tu proyecto, revisar cada archivo
   modificado y luego hacer commit, merge o abrir un pull request.
-- **Seguir un flujo de trabajo guiado:** planificar, aprobar, construir, revisar.
 - **Decidir hasta dónde llegan los agentes:** el permiso de push se define por agente, y cada
   paso del flujo de trabajo define si hace push, abre y hace merge del pull request con o sin
   tu aprobación.

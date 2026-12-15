@@ -70,18 +70,6 @@ planner receives the feedback and revises the plan, and that building waits for 
 revision. Repeat from a gate blocked by **Reject**, and check the same cycle in a run card inside
 a conversation. Previous usage stays in the run's totals.
 
-To try a guided conversation, in a project made with the default agents and workflows (which
-include "Guided: plan, approve, build, review") and after step 2, choose **New conversation**
-and pick **Guided** in the Chat / Workflow / Guided switch. Choose the agent profile as for
-Chat, choose a workflow (any chain of Agent and approval steps that starts with an agent
-qualifies) and send, with or without a first message. In a conversation that is already open,
-use **Follow workflow** in the reply dock instead. The plan stage runs and the guide waits at
-"Approve plan": choose **Request changes**, describe an adjustment and send it to repeat the plan
-stage. Check that the revised plan waits at the approval gate. Press **Approve** on its card to
-run the build and review stages, or **Cancel** to go back to a normal chat. Each stage runs as a
-turn of that conversation, so it calls the client and uses your subscription like any other
-turn. The seeded agents use Claude Code, so enable that provider first.
-
 The default tool policy is strict on purpose (network off, paths such as `/etc/**`,
 `~/.ssh/**`, `**/.env` and `**/.git/**` and commands such as `sudo *` denied). SAIO refuses to start a run
 whose client cannot enforce what the profile and the policy ask for, instead of dropping the

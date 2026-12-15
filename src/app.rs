@@ -186,25 +186,17 @@ pub(crate) enum SidebarThreadFilter {
     All,
     Active,
     Attention,
-    Guided,
     Archived,
 }
 
 impl SidebarThreadFilter {
-    pub(crate) const ALL: [Self; 5] = [
-        Self::All,
-        Self::Active,
-        Self::Attention,
-        Self::Guided,
-        Self::Archived,
-    ];
+    pub(crate) const ALL: [Self; 4] = [Self::All, Self::Active, Self::Attention, Self::Archived];
 
     pub(crate) const fn key(self) -> &'static str {
         match self {
             Self::All => "nav.sidebar.filter.all",
             Self::Active => "nav.sidebar.filter.active",
             Self::Attention => "nav.sidebar.filter.attention",
-            Self::Guided => "nav.sidebar.filter.guided",
             Self::Archived => "nav.sidebar.filter.archived",
         }
     }
@@ -219,7 +211,6 @@ pub(crate) struct SidebarRecentsRow {
     pub profile_name: String,
     pub status: ThreadStatus,
     pub archived: bool,
-    pub has_guide: bool,
     pub updated_at: String,
     pub attention_count: usize,
     pub snippet: Option<String>,
@@ -242,7 +233,6 @@ pub(crate) struct SidebarThread {
     pub profile_name: String,
     pub status: ThreadStatus,
     pub archived: bool,
-    pub has_guide: bool,
     pub updated_at: String,
     pub attention_count: usize,
 }
@@ -553,7 +543,6 @@ fn matches_sidebar_filter(
     filter: SidebarThreadFilter,
     status: ThreadStatus,
     archived: bool,
-    has_guide: bool,
     attention_count: usize,
 ) -> bool {
     match filter {
@@ -562,7 +551,6 @@ fn matches_sidebar_filter(
         SidebarThreadFilter::Attention => {
             !archived && (attention_count > 0 || status == ThreadStatus::AwaitingApproval)
         }
-        SidebarThreadFilter::Guided => !archived && has_guide,
         SidebarThreadFilter::Archived => archived,
     }
 }

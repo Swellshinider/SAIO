@@ -136,32 +136,8 @@ impl Worker {
                 text,
                 attachments,
             } => {
-                if let Err(err) = self.start_thread(input, &text, &attachments, None) {
+                if let Err(err) = self.start_thread(input, &text, &attachments) {
                     self.emit_failed_with_attachments(None, err, Some(text), attachments);
-                }
-            }
-            ThreadCommand::StartGuided {
-                input,
-                flow_id,
-                text,
-                attachments,
-            } => {
-                let started = self
-                    .new_guide(&flow_id)
-                    .and_then(|guide| self.start_thread(input, &text, &attachments, Some(guide)));
-                if let Err(err) = started {
-                    self.emit_failed_with_attachments(None, err, Some(text), attachments);
-                }
-            }
-            ThreadCommand::Guide { thread_id, action } => {
-                let (restore, restore_att) = match &action {
-                    GuideAction::Start {
-                        text, attachments, ..
-                    } => (Some(text.clone()), attachments.clone()),
-                    _ => (None, Vec::new()),
-                };
-                if let Err(err) = self.guide_action(&thread_id, action) {
-                    self.emit_failed_with_attachments(Some(&thread_id), err, restore, restore_att);
                 }
             }
             ThreadCommand::SendMessage {

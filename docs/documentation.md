@@ -28,7 +28,7 @@ Each topic has one owning doc.
 | Installing SAIO | [installation.md](installation.md) |
 | Using SAIO | [user-guide.md](user-guide.md) |
 | Launch, setup, screens and settings UI | [agents/desktop-app.md](agents/desktop-app.md) |
-| Conversation behaviour, guided workflows, run results in chat | [agents/conversations.md](agents/conversations.md) |
+| Conversation behaviour, run results in chat | [agents/conversations.md](agents/conversations.md) |
 | Run engine | [agents/runner.md](agents/runner.md) |
 | Dynamic nodes | [agents/dynamic-nodes.md](agents/dynamic-nodes.md) |
 | Agent prompt, client arguments, permissions, custom tools, environment, logs, test commands | [agents/agent-execution.md](agents/agent-execution.md) |

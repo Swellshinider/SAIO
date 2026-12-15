@@ -50,7 +50,6 @@ impl Store {
             base_branch: None,
             worktree_checkpoint: None,
             queued_messages: Vec::new(),
-            guide: None,
             archived: false,
             created_at: now.clone(),
             updated_at: now,
@@ -328,7 +327,9 @@ impl Store {
     pub fn thread_items_lenient(&self, thread_id: &str) -> Result<(Vec<ThreadItem>, usize)> {
         let mut statement = self.conn.prepare(
             "SELECT data FROM docs WHERE kind = ?1 AND CASE WHEN json_valid(data)
-             THEN json_extract(data, '$.thread_id') = ?2 ELSE 0 END ORDER BY rowid",
+             THEN json_extract(data, '$.thread_id') = ?2
+                 AND json_extract(data, '$.kind.type') IS NOT 'guide_stage'
+             ELSE 0 END ORDER BY rowid",
         )?;
         let rows = statement.query_map(params![THREAD_ITEM, thread_id], |row| {
             row.get::<_, String>(0)
@@ -408,26 +409,8 @@ impl Store {
                 store.withdraw_thread_git_jobs(&thread.id)?;
                 let was_active = thread.status.is_active();
                 let stale_session = thread.session.as_ref().is_some_and(|s| !s.resumable);
-                let guide_running = thread
-                    .guide
-                    .as_ref()
-                    .is_some_and(|g| g.status == GuideStatus::Running);
-                if !was_active && !stale_session && !guide_running {
+                if !was_active && !stale_session {
                     continue;
-                }
-                // A stage that was running waits for Continue or Cancel after a restart.
-                if guide_running && let Some(guide) = thread.guide.as_mut() {
-                    guide.status = GuideStatus::Paused;
-                    guide.stage_turn = None;
-                    if let Some(id) = guide.item_id.as_deref()
-                        && let Ok(mut item) = store.get::<ThreadItem>(THREAD_ITEM, id)
-                        && let ThreadItemKind::GuideStage { status, .. } = &mut item.kind
-                    {
-                        *status = GuideStatus::Paused;
-                        store.save_thread_item(&item)?;
-                    }
-                    thread.updated_at = now.clone();
-                    changed.push(thread.id.clone());
                 }
                 if was_active {
                     let (mut items, _) = store.thread_items_lenient(&thread.id)?;
@@ -462,9 +445,7 @@ impl Store {
                     }
                     thread.status = ThreadStatus::Interrupted;
                     thread.updated_at = now.clone();
-                    if !guide_running {
-                        changed.push(thread.id.clone());
-                    }
+                    changed.push(thread.id.clone());
                 }
                 if stale_session {
                     thread.session = None;

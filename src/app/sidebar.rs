@@ -542,7 +542,6 @@ impl SaioApp {
                                 filter,
                                 th.status,
                                 th.archived,
-                                th.has_guide,
                                 th.attention_count,
                             )
                         })
@@ -554,7 +553,6 @@ impl SaioApp {
                             profile_name: th.profile_name.clone(),
                             status: th.status,
                             archived: th.archived,
-                            has_guide: th.has_guide,
                             updated_at: th.updated_at.clone(),
                             attention_count: th.attention_count,
                             snippet: None,

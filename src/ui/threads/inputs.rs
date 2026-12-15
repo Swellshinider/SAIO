@@ -16,7 +16,6 @@ pub(crate) fn ensure_data(app: &mut SaioApp, index: usize) {
     let needs_providers = state.cached_providers.is_none();
     let needs_tasks = state.cached_tasks.is_none();
     let needs_flows = state.cached_flows.is_none();
-    let needs_guided = state.cached_guided.is_none();
     let selected = state.selected.clone();
     let needs_thread = selected.is_some() && (state.stale || state.cached_thread.is_none());
 
@@ -25,7 +24,6 @@ pub(crate) fn ensure_data(app: &mut SaioApp, index: usize) {
         && !needs_providers
         && !needs_tasks
         && !needs_flows
-        && !needs_guided
         && !needs_thread
     {
         return;
@@ -43,23 +41,6 @@ pub(crate) fn ensure_data(app: &mut SaioApp, index: usize) {
             runs::startable_flows(&ws.store)
                 .map(|(ok, hidden)| (ok, hidden.len()))
                 .unwrap_or_default()
-        });
-        let guided = needs_guided.then(|| {
-            let agents = ws.store.agents().unwrap_or_default();
-            let mut options = Vec::new();
-            let mut previews = HashMap::new();
-            for f in ws.store.flows().unwrap_or_default() {
-                if let Ok(stages) = guided_stages(&f, &agents) {
-                    let preview = stages
-                        .iter()
-                        .map(|st| st.title.as_str())
-                        .collect::<Vec<_>>()
-                        .join(" → ");
-                    previews.insert(f.id.clone(), preview);
-                    options.push((f.id, f.name));
-                }
-            }
-            (options, previews)
         });
         let thread = if needs_thread {
             selected.as_deref().and_then(|id| {
@@ -86,7 +67,7 @@ pub(crate) fn ensure_data(app: &mut SaioApp, index: usize) {
         } else {
             None
         };
-        (agents, policy, providers, tasks, flows, thread, guided)
+        (agents, policy, providers, tasks, flows, thread)
     };
 
     let zoom = app.registry.zoom as f32 / 100.0;
@@ -105,10 +86,6 @@ pub(crate) fn ensure_data(app: &mut SaioApp, index: usize) {
     }
     if let Some(flows) = fetched.4 {
         state.cached_flows = Some(flows);
-    }
-    if let Some((guided, previews)) = fetched.6 {
-        state.cached_guided = Some(guided);
-        state.cached_guided_previews = previews;
     }
     if needs_thread {
         if let Some((thread, items, skipped, runs_map, active_run)) = fetched.5 {
@@ -154,7 +131,6 @@ pub(super) fn ensure_prompt_input(
     let placeholder_key = match app.projects[index].screens.threads.composer_mode {
         ComposerMode::Chat => "threads.composer.placeholder",
         ComposerMode::Workflow => "threads.workflow.placeholder",
-        ComposerMode::Guided => "threads.guide.placeholder",
     };
     let placeholder = app.locale.text(placeholder_key).to_owned();
     let initial = app.projects[index].screens.threads.prompt.clone();

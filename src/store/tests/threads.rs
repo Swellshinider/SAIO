@@ -200,10 +200,10 @@ fn threads_crud_controls_archive_lenient_listing_and_crash_recovery() {
 }
 
 #[test]
-fn crash_recovery_pauses_a_running_guide_and_its_stage_card() {
+fn a_stored_stage_card_is_left_out_of_the_transcript_and_deleted_with_it() {
     let store = memory();
     let agent = store.create_agent(agent_input("Chat", "worker")).unwrap();
-    let mut thread = store
+    let thread = store
         .create_thread(ThreadCreate {
             profile_id: agent.id,
             title: None,
@@ -214,69 +214,28 @@ fn crash_recovery_pauses_a_running_guide_and_its_stage_card() {
             instruction_overrides: Default::default(),
         })
         .unwrap();
-    let stage = GuideStage {
-        node_id: "plan".into(),
-        title: "Plan".into(),
-        gate: false,
-        prompt: String::new(),
-    };
-    thread.status = ThreadStatus::Running;
-    thread.active_turn = 1;
-    thread.guide = Some(ThreadGuide {
-        flow_id: "f".into(),
-        flow_name: "F".into(),
-        stages: vec![stage],
-        current: 0,
-        status: GuideStatus::Running,
-        stage_turn: Some(1),
-        revision: Some("Revise the tests".into()),
-        item_id: Some("ti-guide".into()),
+    let row = serde_json::json!({
+        "id": "ti-old",
+        "thread_id": thread.id,
+        "turn": 1,
+        "seq": 1,
+        "created_at": "2026-12-09T08:00:00Z",
+        "kind": {"type": "guide_stage", "index": 0, "total": 1, "title": "Plan",
+                 "gate": false, "status": "done"},
     });
-    store.save_thread(&thread).unwrap();
-    store
-        .save_thread_item(&ThreadItem {
-            id: "ti-guide".into(),
-            thread_id: thread.id.clone(),
-            turn: 1,
-            seq: 1,
-            created_at: store.now().unwrap(),
-            kind: ThreadItemKind::GuideStage {
-                index: 0,
-                total: 1,
-                title: "Plan".into(),
-                gate: false,
-                status: GuideStatus::Running,
-                brief: String::new(),
-            },
+    store.put(THREAD_ITEM, "ti-old", &row).unwrap();
+    let (items, skipped) = store.thread_items_lenient(&thread.id).unwrap();
+    assert!(items.is_empty());
+    assert_eq!(skipped, 0, "no unreadable-item notice");
+
+    store.delete_thread(&thread.id).unwrap();
+    let left: i64 = store
+        .conn
+        .query_row("SELECT COUNT(*) FROM docs WHERE id = 'ti-old'", [], |r| {
+            r.get(0)
         })
         .unwrap();
-
-    assert_eq!(store.interrupt_threads().unwrap(), vec![thread.id.clone()]);
-    let recovered = store.thread(&thread.id).unwrap();
-    assert_eq!(recovered.status, ThreadStatus::Interrupted);
-    let guide = recovered.guide.unwrap();
-    assert_eq!(guide.status, GuideStatus::Paused);
-    assert_eq!(guide.current, 0);
-    assert_eq!(guide.revision.as_deref(), Some("Revise the tests"));
-    let (items, _) = store.thread_items_lenient(&thread.id).unwrap();
-    assert!(matches!(
-        items[0].kind,
-        ThreadItemKind::GuideStage {
-            status: GuideStatus::Paused,
-            ..
-        }
-    ));
-
-    // A waiting guide is not touched by a restart.
-    let mut waiting = store.thread(&thread.id).unwrap();
-    waiting.status = ThreadStatus::Idle;
-    waiting.guide.as_mut().unwrap().status = GuideStatus::Waiting;
-    store.save_thread(&waiting).unwrap();
-    assert!(store.interrupt_threads().unwrap().is_empty());
-    assert_eq!(
-        store.thread(&thread.id).unwrap().guide.unwrap().status,
-        GuideStatus::Waiting
-    );
+    assert_eq!(left, 0, "deleting removes the hidden row too");
 }
 
 #[test]

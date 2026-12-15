@@ -45,11 +45,6 @@ pub(super) fn render_new_thread_launcher(
                     "threads.mode.workflow",
                     theme::icon::WORKFLOW,
                 ),
-                (
-                    ComposerMode::Guided,
-                    "threads.mode.guided",
-                    theme::icon::CHECK_CIRCLE,
-                ),
             ]
             .into_iter()
             .map(|(m, key, icon)| {
@@ -108,9 +103,7 @@ pub(super) fn render_new_thread_launcher(
         );
 
     let composer_card = match mode {
-        ComposerMode::Chat | ComposerMode::Guided => {
-            render_chat_launcher_composer(app, index, mode == ComposerMode::Guided, cx)
-        }
+        ComposerMode::Chat => render_chat_launcher_composer(app, index, cx),
         ComposerMode::Workflow => render_workflow_launcher_composer(app, index, cx),
     };
 

@@ -339,7 +339,7 @@ fn queue_edit_reconciles_on_dispatch_and_dismisses_on_escape() {
 }
 
 #[gpui_kit::test]
-fn guided_launcher_picker_and_stage_cards_render_with_their_buttons(cx: &mut TestAppContext) {
+fn markdown_agent_message_and_reasoning_render(cx: &mut TestAppContext) {
     use crate::project::{Registry, ThemePreference};
     use crate::run::fake::{Scripted, one_agent, seeded};
     use std::sync::Arc;
@@ -349,13 +349,13 @@ fn guided_launcher_picker_and_stage_cards_render_with_their_buttons(cx: &mut Tes
         theme::install(ThemePreference::Dark, cx);
         crate::app::bind_keys(cx);
     });
-    let seed = seeded("guide-ui", one_agent);
+    let seed = seeded("threads-md", one_agent);
     let thread = seed
         .ws
         .store
         .create_thread(ThreadCreate {
             profile_id: seed.profile.clone(),
-            title: Some("Guided".into()),
+            title: Some("Markdown".into()),
             model_override: None,
             location: ExecutionLocation::Local,
             task_id: None,
@@ -363,252 +363,28 @@ fn guided_launcher_picker_and_stage_cards_render_with_their_buttons(cx: &mut Tes
             instruction_overrides: Default::default(),
         })
         .unwrap();
-    let root = seed.dir.0.clone();
-    let flow_id = seed.flow.clone();
-    let fake = Scripted::shared();
-    let (window, visual_cx) = cx.add_window_view(|window, cx| {
-        let app = cx.new(|cx| {
-            SaioApp::new_for_test(
-                root.clone(),
-                Some(seed.ws),
-                Locale::English,
-                Registry::default(),
-                Arc::new(move |_| fake.clone()),
-                crate::run::fake::ready_app_db_at(&root),
-                cx,
-            )
-        });
-        window.focus(&app.read(cx).focus_handle(), cx);
-        gpui_kit::component::Root::new(app, window, cx)
-    });
-    let app = window.read_with(visual_cx, |root, _| {
-        root.view().clone().downcast::<SaioApp>().unwrap()
-    });
-    let draw = |vcx: &mut VisualTestContext| {
-        vcx.run_until_parked();
-        vcx.update(|window, cx| window.draw(cx).clear(cx));
-    };
-
-    // The launcher's Guided mode shows the workflow picker for the guided-eligible flows.
-    visual_cx.update(|_, cx| {
-        app.update(cx, |app, cx| {
-            let state = &mut app.projects[0].screens.threads;
-            state.open_new();
-            state.composer_mode = ComposerMode::Guided;
-            cx.notify();
-        })
-    });
-    draw(visual_cx);
-    assert!(visual_cx.debug_bounds("thread-composer-guide").is_some());
-    app.read_with(visual_cx, |app, _| {
-        let guided = app.projects[0].screens.threads.cached_guided.clone();
-        assert_eq!(guided.unwrap(), vec![(flow_id.clone(), "Flow".to_owned())]);
-    });
-    visual_cx.update(|_, cx| {
-        app.update(cx, |app, cx| {
-            app.projects[0].screens.threads.composer_mode = ComposerMode::Chat;
-            cx.notify();
-        })
-    });
-    draw(visual_cx);
-    assert!(visual_cx.debug_bounds("thread-composer-guide").is_none());
-
-    // A stage card shows the buttons its state allows, on the current card only.
-    let guide = |status| ThreadGuide {
-        flow_id: flow_id.clone(),
-        flow_name: "Flow".into(),
-        stages: vec![
-            GuideStage {
-                node_id: "plan".into(),
-                title: "Plan".into(),
-                gate: false,
-                prompt: "Plan the change".into(),
-            },
-            GuideStage {
-                node_id: "a".into(),
-                title: "A".into(),
-                gate: true,
-                prompt: String::new(),
-            },
-        ],
-        current: 1,
-        status,
-        stage_turn: None,
-        revision: None,
-        item_id: Some("ti-guide".into()),
-    };
-    let card = |thread: &Thread, id: &str, status| ThreadItem {
-        id: id.into(),
-        thread_id: thread.id.clone(),
-        turn: 1,
-        seq: 1,
-        created_at: thread.created_at.clone(),
-        kind: ThreadItemKind::GuideStage {
-            index: 1,
-            total: 2,
-            title: "A".into(),
-            gate: true,
-            status,
-            brief: String::new(),
-        },
-    };
-    let show = |vcx: &mut VisualTestContext, status, id: &str| {
-        let mut shown = thread.clone();
-        shown.guide = Some(guide(status));
-        let item = card(&shown, id, status);
-        vcx.update(|_, cx| {
-            app.update(cx, |app, cx| {
-                app.projects[0]
-                    .screens
-                    .threads
-                    .set_thread_for_test(shown, vec![item]);
-                cx.notify();
-            })
-        });
-        draw(vcx);
-    };
-    let has = |vcx: &mut VisualTestContext, name: &'static str| vcx.debug_bounds(name).is_some();
-    for pref in [ThemePreference::Light, ThemePreference::Dark] {
-        visual_cx.update(|window, cx| {
-            app.update(cx, |app, cx| app.set_theme(pref, Some(window), cx));
-        });
-        for locale in Locale::ALL {
-            visual_cx.update(|_, cx| {
-                app.update(cx, |app, _| app.locale = locale);
-            });
-            show(visual_cx, GuideStatus::Waiting, "ti-guide");
-            assert!(has(visual_cx, "guide-approve"));
-            assert!(has(visual_cx, "guide-cancel"));
-            assert!(has(visual_cx, "plan-request-changes"));
-            assert!(!has(visual_cx, "guide-continue"));
-            assert!(
-                !has(visual_cx, "thread-reply-guide"),
-                "hidden while a guide is active"
-            );
-            show(visual_cx, GuideStatus::Paused, "ti-guide");
-            assert!(has(visual_cx, "guide-continue"));
-            assert!(has(visual_cx, "guide-cancel"));
-            assert!(!has(visual_cx, "guide-approve"));
-            assert!(!has(visual_cx, "plan-request-changes"));
-            show(visual_cx, GuideStatus::Running, "ti-guide");
-            assert!(!has(visual_cx, "guide-approve") && !has(visual_cx, "guide-continue"));
-            show(visual_cx, GuideStatus::Waiting, "ti-old");
-            assert!(
-                !has(visual_cx, "guide-approve"),
-                "only the current card acts"
-            );
-            assert!(!has(visual_cx, "plan-request-changes"));
-            show(visual_cx, GuideStatus::Done, "ti-guide");
-            assert!(!has(visual_cx, "guide-approve") && !has(visual_cx, "guide-cancel"));
-            assert!(
-                has(visual_cx, "thread-reply-guide"),
-                "a finished guide can be followed again"
-            );
-        }
-    }
-}
-
-#[gpui_kit::test]
-fn markdown_agent_message_gate_brief_and_inspector_guide_render(cx: &mut TestAppContext) {
-    use crate::project::{Registry, ThemePreference};
-    use crate::run::fake::{Scripted, one_agent, seeded};
-    use std::sync::Arc;
-
-    cx.update(|cx| {
-        gpui_kit::init(cx);
-        theme::install(ThemePreference::Dark, cx);
-        crate::app::bind_keys(cx);
-    });
-    let seed = seeded("threads-md-guide", one_agent);
-    let thread = seed
-        .ws
-        .store
-        .create_thread(ThreadCreate {
-            profile_id: seed.profile.clone(),
-            title: Some("Markdown & Guide".into()),
-            model_override: None,
-            location: ExecutionLocation::Local,
-            task_id: None,
-            skill_overrides: Default::default(),
-            instruction_overrides: Default::default(),
-        })
-        .unwrap();
-    let mut shown = thread.clone();
-    shown.guide = Some(ThreadGuide {
-        flow_id: seed.flow.clone(),
-        flow_name: "Guided flow".into(),
-        stages: vec![
-            GuideStage {
-                node_id: "plan".into(),
-                title: "Plan".into(),
-                gate: false,
-                prompt: "Write a plan.".into(),
-            },
-            GuideStage {
-                node_id: "approve".into(),
-                title: "Approve".into(),
-                gate: true,
-                prompt: "Check tests and changed files before continuing.".into(),
-            },
-        ],
-        current: 1,
-        status: GuideStatus::Waiting,
-        stage_turn: None,
-        revision: None,
-        item_id: Some("ti-gate".into()),
-    });
     let items = vec![
         ThreadItem {
             id: "ti-md".into(),
-            thread_id: shown.id.clone(),
+            thread_id: thread.id.clone(),
             turn: 1,
             seq: 1,
-            created_at: shown.created_at.clone(),
+            created_at: thread.created_at.clone(),
             kind: ThreadItemKind::AgentMessage {
-                text: "## Plan\n\n- Check `guided_stages`\n- **Bold** & *italic* & [Docs](https://example.test)\n\n```rust\nfn ok() {}\n```\n\n| A | B |\n| - | - |\n| 1 | 2 |"
+                text: "## Plan\n\n- Check `prepare_run`\n- **Bold** & *italic* & [Docs](https://example.test)\n\n```rust\nfn ok() {}\n```\n\n| A | B |\n| - | - |\n| 1 | 2 |"
                     .into(),
                 streaming: false,
             },
         },
         ThreadItem {
             id: "ti-reason".into(),
-            thread_id: shown.id.clone(),
+            thread_id: thread.id.clone(),
             turn: 1,
             seq: 2,
-            created_at: shown.created_at.clone(),
+            created_at: thread.created_at.clone(),
             kind: ThreadItemKind::Reasoning {
                 summary: "1. First step\n2. Second **step**".into(),
                 streaming: false,
-            },
-        },
-        ThreadItem {
-            id: "ti-gate".into(),
-            thread_id: shown.id.clone(),
-            turn: 1,
-            seq: 3,
-            created_at: shown.created_at.clone(),
-            kind: ThreadItemKind::GuideStage {
-                index: 1,
-                total: 2,
-                title: "Approve".into(),
-                gate: true,
-                status: GuideStatus::Waiting,
-                brief: "Check tests and changed files before continuing.".into(),
-            },
-        },
-        ThreadItem {
-            id: "ti-old-gate".into(),
-            thread_id: shown.id.clone(),
-            turn: 0,
-            seq: 0,
-            created_at: shown.created_at.clone(),
-            kind: ThreadItemKind::GuideStage {
-                index: 1,
-                total: 2,
-                title: "Old approve".into(),
-                gate: true,
-                status: GuideStatus::Done,
-                brief: String::new(),
             },
         },
     ];
@@ -645,24 +421,21 @@ fn markdown_agent_message_gate_brief_and_inspector_guide_render(cx: &mut TestApp
                 .screens
                 .threads
                 .folds
-                .insert(format!("thread:{}:activity:ti-reason", shown.id), true);
+                .insert(format!("thread:{}:activity:ti-reason", thread.id), true);
             app.projects[0]
                 .screens
                 .threads
-                .set_thread_for_test(shown, items);
+                .set_thread_for_test(thread.clone(), items);
             cx.notify();
         })
     });
     visual_cx.run_until_parked();
     visual_cx.update(|window, cx| window.draw(cx).clear(cx));
-    assert!(visual_cx.debug_bounds("guide-gate-brief-ti-gate").is_some());
     assert!(
         visual_cx
-            .debug_bounds("guide-gate-brief-ti-old-gate")
-            .is_none(),
-        "historical gate card without its own brief must not inherit the newer guide's brief"
+            .debug_bounds("thread-activity-ti-reason")
+            .is_some()
     );
-    assert!(visual_cx.debug_bounds("inspector-guide-card").is_some());
 }
 
 #[gpui_kit::test]

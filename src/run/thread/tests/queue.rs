@@ -748,3 +748,61 @@ fn stop_racing_turn_completed_pauses_queue_and_edge_cases_hold() {
     assert_eq!(after_shutdown.queued_messages.len(), 1);
     assert_eq!(after_shutdown.queued_messages[0].text, "Survive shutdown");
 }
+
+#[test]
+fn a_turn_end_that_cannot_be_saved_does_not_dispatch_the_queue() {
+    let (dir, ws, profile_id) = setup_project("turn-end-save", true);
+    let fake = scripted_in(&dir);
+    let sup = ThreadSupervisor::spawn(
+        &project::db_path(&dir.0),
+        &dir.app_db(),
+        &dir.0,
+        fake.clone(),
+    )
+    .unwrap();
+    let input = create_input(profile_id, ExecutionLocation::Local);
+    let thread = ws.store.create_thread(input).unwrap();
+    // The turn summary is part of the turn-end save, so refusing it fails that save.
+    rusqlite::Connection::open(project::db_path(&dir.0))
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER no_summary BEFORE INSERT ON docs \
+                 WHEN NEW.kind = 'thread_item' AND NEW.data LIKE '%\"type\":\"turn_summary\"%' \
+                 BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+        )
+        .unwrap();
+
+    fake.sessions.hold_turn.store(true, Ordering::SeqCst);
+    fake.sessions.push(ScriptedTurn::Hold {
+        confirm_interrupt: true,
+        initial_delta: None,
+    });
+    sup.send(ThreadCommand::SendMessage {
+        thread_id: thread.id.clone(),
+        text: "Turn 1".into(),
+        attachments: Vec::new(),
+    });
+    wait("turn 1 running", || {
+        ws.store.thread(&thread.id).unwrap().status == ThreadStatus::Running
+    });
+    sup.send(ThreadCommand::QueueMessage {
+        thread_id: thread.id.clone(),
+        text: "Next".into(),
+        attachments: Vec::new(),
+        auto_send_if_idle: true,
+    });
+    wait("message queued", || {
+        ws.store.thread(&thread.id).unwrap().queued_messages.len() == 1
+    });
+    fake.sessions.hold_turn.store(false, Ordering::SeqCst);
+    wait("the turn-end save fails", || {
+        sup.notices()
+            .any(|n| matches!(n, ThreadNotice::Failed { .. }))
+    });
+
+    assert_eq!(
+        ws.store.thread(&thread.id).unwrap().queued_messages.len(),
+        1
+    );
+    assert_eq!(fake.sessions.received_turns.lock().unwrap().len(), 1);
+}

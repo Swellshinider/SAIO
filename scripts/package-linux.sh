@@ -81,7 +81,7 @@ Description: Super AI Orchestrator - local AI workflows for solo developers
  SAIO (Super AI Orchestrator) is a native local AI workflow desktop app
  for solo developers.
  Open project folders, chat with native Claude Code or Codex agents in
- isolated Git worktrees, follow guided workflows, and run multi-agent
+ isolated Git worktrees, and run multi-agent
  workflows locally.
 EOF
 

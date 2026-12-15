@@ -24,10 +24,10 @@ client you already use. SAIO is in **Alpha**.
 
 | | Windows x64 | macOS 13+ (Apple Silicon) | Linux x64 |
 | --- | --- | --- | --- |
-| Chat and guided conversations | Yes | No | No |
+| Chat | Yes | No | No |
 | Workflow runs | Yes | Yes | Yes |
 
-Chat and guided conversations are checked on Windows with Claude Code `2.1.x` and Codex `0.172.x`.
+Chat is checked on Windows with Claude Code `2.1.x` and Codex `0.172.x`.
 
 ### Installation
 
@@ -65,7 +65,6 @@ user guide for [Codex](docs/user-guide.md#use-codex-instead-of-claude-code) or
 
 - **Chat with an agent** on a separate copy of your project, check every changed file, then
   commit, merge or open a pull request.
-- **Follow a guided workflow:** plan, approve, build, review.
 - **Decide how far agents go:** push permission is set per agent, and each workflow step sets
   whether to push, open and merge the pull request with or without your approval.
 - **Hand a task to a team of agents** and follow the run: steps, logs, cost and questions.

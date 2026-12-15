@@ -4,11 +4,9 @@ The main view is a multi-turn conversation with a native agent. A project can ha
 threads (shown as conversations), with or without tasks. The operator follows streaming
 messages, tool activity, changes and usage in the thread, and approves individual effects there.
 
-There are two ways to run a workflow: the workflow engine runs orchestrated [runs](runner.md),
-and [guided conversations](#guided-conversations) walk one conversation through a linear
-workflow of agent and approval stages, which the same chat agent runs one turn at a time. Runs
-started from a thread are also available in Runs, with the same approvals and questions in both
-views, and the next chat turn sees a bounded, redacted summary of their results.
+A workflow runs on the workflow engine as an orchestrated [run](runner.md). Runs started from a
+thread are also available in Runs, with the same approvals and questions in both views, and the
+next chat turn sees a bounded, redacted summary of their results.
 
 The [interactive sessions](../security/sessions.md#interactive-sessions) rules cover client
 verification and live permissions.
@@ -22,8 +20,8 @@ session on the next message.
 ## New conversation
 
 **New conversation** is the main workspace view, which the code calls Threads & Chat: a
-composer centered horizontally and vertically in the available area, with three modes,
-**Chat**, **Workflow** and **Guided**. The view contains the project heading and composer;
+composer centered horizontally and vertically in the available area, with two modes,
+**Chat** and **Workflow**. The view contains the project heading and composer;
 the [Inbox](desktop-app.md#inbox) gathers project activity and open tasks.
 
 The project path above the composer uses `~` for the operator's home directory.
@@ -38,8 +36,6 @@ Stop pressed while the client starts ends the turn without sending it.
   description and acceptance criteria.
 - **Workflow** mode: type a prompt to create a new task and start a workflow, or pick an
   existing task and workflow, opening a linked thread with an embedded live run card.
-- **Guided** mode: pick a guided workflow with a one-line stage preview and an optional first
-  message, opening a conversation that follows it.
 
 The profile determines permissions. One without file-write, file-delete, Git commit or Git push
 permission uses `Read-only`. One with any of them uses `Ask` on Codex and Antigravity and `Auto` on Claude Code,
@@ -82,8 +78,8 @@ that item. Searching does not change the operator's saved folds.
 Opening a thread with an active turn shows its latest output. New output is followed while the
 stream is scrolled to the end; scrolling up keeps the reading position.
 
-A collapsible right-hand Inspector shows conversation metadata, guided workflow stage progress
-when active, any linked task with a jump to Tasks, and budget meters.
+A collapsible right-hand Inspector shows conversation metadata, any linked task with a jump to
+Tasks, and budget meters.
 
 ## Composer
 
@@ -196,77 +192,6 @@ the branch stays; checked, the folder is removed without saving and the branch i
 (`commit_failed`, `worktree_busy`) or delete the branch, the conversation is kept. An active
 conversation refuses with `thread_active`.
 
-## Guided conversations
-
-A conversation (thread) can follow a workflow instead of a run on the engine. Use a run for
-parallel agents, isolated worktrees and integration, and a guided conversation for one agent
-going through ordered stages, with human checks between them, in the conversation that already
-has the context.
-
-Only a workflow whose nodes are all Agent or HumanApproval nodes in one linear chain qualifies:
-the first node is an Agent, not a gate, and there is no rework edge (`guide::guided_stages`;
-`guide::check_guided_input` gives the Workflows editor its live eligibility reason). Anything
-else is refused with `flow_not_guided`, and a conversation with an active guide (Running,
-Waiting or Paused) refuses another with `guide_active`. `guide_state` refuses an action the
-guide's state does not allow.
-
-### On screen
-
-Start one with the **Guided** chip of the New conversation composer (a workflow picker with a
-one-line stage preview and an optional first message), or with **Follow workflow** in the reply
-dock of an open conversation, which uses the drafted reply as an optional first message. The
-dock menu is disabled during a turn or when no workflow qualifies, and hidden while a guide is
-running, waiting or paused.
-
-Each stage and gate appears inline as a stage card ("Stage i/n · Title", a status chip, and any
-optional gate brief note), and the conversation Inspector lists all stages with their progress.
-A gate card offers **Approve**, and the operator can keep chatting meanwhile. A paused card
-offers **Continue** and **Cancel**; **Cancel** is disabled on the card while a turn is active.
-
-### Rules
-
-- The guide is stored on the conversation as `Thread.guide`: the flow, a snapshot of its stages
-  (node id, title, gate flag and prompt), so editing the workflow does not change a conversation
-  in progress, the current index, a status (`GuideStatus`: Running, Waiting, Paused, Done or
-  Cancelled), the turn that runs the current stage and its transcript card
-  (`ThreadItemKind::GuideStage`).
-  - The `ThreadSupervisor` runs it (`src/run/thread.rs`; the rules are in `src/run/guide.rs`).
-  - It does not use the runner's engine, so there is no run, task, report schema, per-stage
-    worktree or per-stage branch. The conversation's own location (Worktree or Local), profile,
-    permission mode and budget apply to every stage.
-- The same chat agent runs every stage as one turn in its native session.
-  - The stage text is the node's `brief`, or the node profile's role and instructions when the
-    brief is empty, under a "Stage i/n: Title" header, sanitized, redacted and capped at 4,000
-    characters. It follows the operator's optional first message and is not stored: only the
-    operator's own text is stored as a message.
-  - It is text only: the node's profile grants no permission ([security
-    rules](../security/sessions.md#guided-conversations)). A gate's text is never sent; a gate
-    brief shows as a note on its card.
-- After a clean turn the next stage is sent. A gate waits for the operator's Approve, and the
-  operator can keep chatting while it waits. An Approve that fails to send leaves the guide
-  waiting.
-- **Request changes** on the current waiting gate takes 1 to 4000 characters of feedback and
-  runs the preceding agent stage again with its stage brief and the operator's comments. The
-  comments stay in the conversation history.
-  - The same conversation agent revises the plan, and the guide waits for approval again after
-    the revision. Costs and conversation limits continue to apply. A failed or interrupted
-    revision pauses at its agent stage, where Continue retries it.
-  - `ThreadGuide.revision` keeps the redacted feedback until the stage advances or the guide
-    ends, so Continue sends the full comment to the agent again, also after reopening, without
-    posting it a second time. A guide without that field has no pending revision feedback.
-  - Approval is bound to the current gate card, so an earlier card cannot approve a revised
-    plan. The gate cannot be approved while the revision runs.
-- Stop, an interrupt, a budget limit or a failure pauses a running guide, and so does reopening
-  the project (a Running guide becomes Paused). The operator chooses Continue or Cancel. A guide
-  waiting at a gate keeps waiting. Cancel is refused with `guide_state` while a turn is active,
-  and returns the conversation to a normal chat.
-- If queued messages exist after a clean stage, the guide advances to the next stage and pauses,
-  so the queued messages run first. After the last stage the guide is Done, whatever is queued.
-- A conversation with a Done or Cancelled guide can start a new one. Starting may carry no text,
-  and then the stage text is the whole message.
-- A guided stage is only as strong as the conversation's own limits: the brief can ask for more
-  than the profile allows, and the gate and the client still refuse it.
-
 ## Run results in chat
 
 When a conversation hosts a multi-agent run (a run card), the next chat turn gets a bounded,
@@ -302,12 +227,6 @@ it is delimited as untrusted data.
   an existing effect, push is never forced, and neither job blocks the supervisor or UI thread.
 - The same run appears in the thread and in Runs. Approvals and answers in either view
   update that run and appear in both views.
-- A conversation follows only a linear Agent and HumanApproval workflow that starts with an
-  Agent (`flow_not_guided` otherwise). Stages run as turns of the same chat agent under its own
-  profile, mode and budget, a gate waits for Approve, and Stop, failure, a budget limit or a
-  restart pauses a running guide until Continue or Cancel. Cancel is refused while a turn is
-  active, a last stage that ends cleanly with queued messages ends the guide as Done, and a
-  new guide can start after Done or Cancelled. No task, run, worktree or branch is made per stage.
 - The turn after a hosted run carries its bounded, redacted results as untrusted data, within
   the [limits](../security/sessions.md#run-results-in-chat), only for runs finished since the
   last turn (or the newest ones in a new session), and each run in progress adds one status

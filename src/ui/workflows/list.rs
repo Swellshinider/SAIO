@@ -24,30 +24,10 @@ pub(super) fn render_list(
         )
     };
 
-    let r_guided = root.to_path_buf();
     let r_new = root.to_path_buf();
     let header_actions = h_flex()
         .items_center()
         .gap(px(8.0))
-        .child(
-            Button::new("workflows-new-guided")
-                .secondary()
-                .small()
-                .icon(theme::icon::WORKFLOW)
-                .label(loc.text("workflows.new_guided").to_owned())
-                .on_click(cx.listener(move |app, _, _, cx| {
-                    if let Some(i) = app.entry_index(&r_guided) {
-                        let loc = app.locale;
-                        let agents = match &app.projects[i].mode {
-                            Mode::Project(ws) => ws.store.agents().unwrap_or_default(),
-                            _ => Vec::new(),
-                        };
-                        app.projects[i].screens.workflows.editing =
-                            Some(Editing::guided_template(&agents, loc));
-                        cx.notify();
-                    }
-                })),
-        )
         .child(
             Button::new("workflows-new")
                 .primary()
@@ -84,8 +64,6 @@ pub(super) fn render_list(
             for chunk in flows.chunks(cols) {
                 let mut row = h_flex().w_full().items_stretch().gap(px(14.0));
                 for flow in chunk {
-                    let is_guided =
-                        agents_ok.is_some_and(|agents| guide::guided_stages(flow, agents).is_ok());
                     let badge = agents_ok.map(|agents| {
                         let issues = flow::validate(&FlowInput::from_definition(flow), agents);
                         let (tone, key) = status_of(&issues);
@@ -173,13 +151,6 @@ pub(super) fn render_list(
                                             .items_center()
                                             .gap(px(6.0))
                                             .flex_shrink_0()
-                                            .when(is_guided, |r| {
-                                                r.child(theme::tone_chip(
-                                                    Tone::Info,
-                                                    loc.text("workflows.guided.badge").to_owned(),
-                                                    cx,
-                                                ))
-                                            })
                                             .when_some(badge, |r, b| r.child(b)),
                                     ),
                             )

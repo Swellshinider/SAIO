@@ -296,12 +296,6 @@ pub(super) fn ensure_step_inputs(
     let expiry = cx.new(|cx| InputState::new(window, cx).default_value(nf.expiry.to_string()));
     let commands = cx.new(|cx| TextareaState::new(window, cx).default_value(nf.commands.clone()));
     let options = cx.new(|cx| TextareaState::new(window, cx).default_value(nf.options.clone()));
-    let brief_placeholder = app.locale.text("workflows.brief_placeholder").to_owned();
-    let brief = cx.new(|cx| {
-        TextareaState::new(window, cx)
-            .placeholder(brief_placeholder)
-            .default_value(nf.brief.clone())
-    });
 
     let mut subs = Vec::new();
     // Step ID: validate live on Change, commit rename on Blur / PressEnter (guarded by entity identity).
@@ -521,27 +515,6 @@ pub(super) fn ensure_step_inputs(
             }),
         );
     }
-    {
-        let r = root;
-        subs.push(
-            cx.subscribe_in(&brief, window, move |app, inp, ev: &InputEvent, _, cx| {
-                if matches!(ev, InputEvent::Change)
-                    && let Some(i) = app.entry_index(&r)
-                    && let Some(ed) = app.projects[i].screens.workflows.editing.as_mut()
-                    && let Some(cur) = ed
-                        .step_inputs
-                        .as_ref()
-                        .filter(|si| si.brief == *inp)
-                        .map(|si| si.node_id.clone())
-                    && let Some(nf) = ed.form.nodes.iter_mut().find(|n| n.node.id == cur)
-                {
-                    nf.brief = inp.read(cx).value().to_string();
-                    cx.notify();
-                }
-            }),
-        );
-    }
-
     if let Some(ed) = app.projects[index].screens.workflows.editing.as_mut() {
         ed.step_inputs = Some(StepInputs {
             node_id: nf.node.id,
@@ -555,7 +528,6 @@ pub(super) fn ensure_step_inputs(
             expiry,
             commands,
             options,
-            brief,
             _subs: subs,
         });
     }

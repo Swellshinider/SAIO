@@ -174,8 +174,8 @@ fn dismiss_overlay_closes_confirm_leave_modal() {
 }
 
 #[test]
-fn editing_stage_brief_persists_bumps_version_and_reverts() {
-    let dir = Scratch::new("wf-brief");
+fn revert_drops_the_edits_and_keeps_the_saved_version() {
+    let dir = Scratch::new("wf-revert");
     let ws = project::create(&dir.0, plain("Demo")).unwrap();
     let agent = ws
         .store
@@ -183,62 +183,17 @@ fn editing_stage_brief_persists_bumps_version_and_reverts() {
         .unwrap();
     let flow = ws
         .store
-        .create_flow(flow_input("Guided", &agent.id))
+        .create_flow(flow_input("Build", &agent.id))
         .unwrap();
-    assert_eq!(flow.version, 1);
 
     let mut ed = Editing::from_definition(&flow);
-    assert!(!ed.dirty());
-    ed.form.nodes[0].brief = "  Focus on tests only.  ".into();
+    ed.form.description = "Changed".into();
     assert!(ed.dirty());
 
-    // Revert restores the original blank brief.
     revert_edits(&mut ed);
     assert!(!ed.dirty());
-    assert!(ed.form.nodes[0].brief.is_empty());
-
-    // Editing and saving trims the brief and creates version 2.
-    ed.form.nodes[0].brief = "  Focus on tests only.  ".into();
-    let mut toasts = Toasts::default();
-    let mut cx = Ctx {
-        ws: &ws,
-        locale: Locale::English,
-        toasts: &mut toasts,
-        root: &dir.0,
-        runner: None,
-    };
-    save_edits(&mut ed, &mut cx);
-    let saved = ws.store.flow(&flow.id).unwrap();
-    assert_eq!(saved.version, 2);
-    assert_eq!(saved.nodes[0].config.brief, "Focus on tests only.");
-    assert!(!ed.dirty());
-}
-
-#[test]
-fn guided_template_is_valid_and_guided_ready() {
-    let dir = Scratch::new("wf-guided-tpl");
-    let ws = project::create(&dir.0, plain("Demo")).unwrap();
-    let planner = ws
-        .store
-        .create_agent(agent_input("Planner", "planner"))
-        .unwrap();
-    let mut worker_in = agent_input("Builder", "worker");
-    worker_in.permissions.filesystem.write = true;
-    let worker = ws.store.create_agent(worker_in).unwrap();
-    let reviewer = ws
-        .store
-        .create_agent(agent_input("Reviewer", "reviewer"))
-        .unwrap();
-    let agents = vec![planner, worker, reviewer];
-
-    let ed = Editing::guided_template(&agents, Locale::English);
-    let input = ed.form.to_input();
-    assert!(ed.id.is_none());
-    let issues = flow::validate(&input, &agents);
-    assert!(!flow::has_errors(&issues), "{issues:?}");
-    let stages = guide::check_guided_input(&input.nodes, &input.rework_edges, &agents).unwrap();
-    let ids: Vec<&str> = stages.iter().map(|s| s.node_id.as_str()).collect();
-    assert_eq!(ids, ["plan", "approve_plan", "build", "review"]);
+    assert_eq!(ed.id.as_deref(), Some(flow.id.as_str()));
+    assert_eq!(ed.saved, Some((flow.version, flow.updated_at.clone())));
 }
 
 #[test]

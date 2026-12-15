@@ -118,13 +118,6 @@ You can search a conversation (`Ctrl+F`), copy its transcript with secrets redac
 it and restore it, or delete it for good (for a worktree conversation, you choose whether its
 branch goes too).
 
-## Guided workflows
-
-A guided workflow takes one conversation through fixed steps, such as the default
-**Guided: plan, approve, build, review**. Each step appears as a card. At an approval step,
-approve to continue or **Request changes** to send your comments back for a revised plan. You
-can pause, or cancel and return to a normal chat. You can edit the steps in **Workflows**.
-
 ## Workflow runs
 
 A run hands a task to a team of agents. Start one from a task, or choose **Workflow** in a new

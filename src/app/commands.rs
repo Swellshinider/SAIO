@@ -240,7 +240,6 @@ impl SaioApp {
                     SidebarThreadFilter::All => ThreadSearchFilter::All,
                     SidebarThreadFilter::Active => ThreadSearchFilter::RunningOnly,
                     SidebarThreadFilter::Attention => ThreadSearchFilter::AttentionOnly,
-                    SidebarThreadFilter::Guided => ThreadSearchFilter::GuidedOnly,
                     SidebarThreadFilter::Archived => ThreadSearchFilter::ArchivedOnly,
                 };
                 let opts = SearchOptions {
@@ -267,13 +266,7 @@ impl SaioApp {
                             .iter()
                             .find(|t| t.id == hit.id)
                             .map_or(0, |t| t.attention_count);
-                        if !matches_sidebar_filter(
-                            filter,
-                            hit.status,
-                            hit.archived,
-                            hit.has_guide,
-                            attn,
-                        ) {
+                        if !matches_sidebar_filter(filter, hit.status, hit.archived, attn) {
                             continue;
                         }
                         rows.push(SidebarRecentsRow {
@@ -284,7 +277,6 @@ impl SaioApp {
                             profile_name: hit.profile_name,
                             status: hit.status,
                             archived: hit.archived,
-                            has_guide: hit.has_guide,
                             updated_at: hit.updated_at,
                             attention_count: attn,
                             snippet: hit.snippet,
@@ -332,13 +324,7 @@ impl SaioApp {
             total_available += entry_total;
             total_loaded += source.len();
             for th in source {
-                if !matches_sidebar_filter(
-                    filter,
-                    th.status,
-                    th.archived,
-                    th.has_guide,
-                    th.attention_count,
-                ) {
+                if !matches_sidebar_filter(filter, th.status, th.archived, th.attention_count) {
                     continue;
                 }
                 rows.push(SidebarRecentsRow {
@@ -349,7 +335,6 @@ impl SaioApp {
                     profile_name: th.profile_name.clone(),
                     status: th.status,
                     archived: th.archived,
-                    has_guide: th.has_guide,
                     updated_at: th.updated_at.clone(),
                     attention_count: th.attention_count,
                     snippet: None,

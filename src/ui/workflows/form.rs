@@ -16,7 +16,6 @@ pub(super) struct NodeForm {
     pub(super) expiry: u32,
     pub(super) commands: String,
     pub(super) options: String,
-    pub(super) brief: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -41,7 +40,6 @@ impl FlowForm {
                     expiry: node.config.expiry_hours.unwrap_or(0),
                     commands: widgets::join(&node.config.commands),
                     options: widgets::join(&node.config.options),
-                    brief: node.config.brief.clone(),
                     node: node.clone(),
                 })
                 .collect(),
@@ -77,11 +75,6 @@ impl FlowForm {
                         widgets::lines(&form.options)
                     } else {
                         vec![]
-                    },
-                    brief: if matches!(node.kind, NodeKind::Agent | NodeKind::HumanApproval) {
-                        form.brief.trim().to_owned()
-                    } else {
-                        String::new()
                     },
                 };
                 if node.kind != NodeKind::Agent {
@@ -224,7 +217,6 @@ impl FlowForm {
             expiry: 0,
             commands: String::new(),
             options: String::new(),
-            brief: String::new(),
         });
         id
     }
