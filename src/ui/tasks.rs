@@ -321,9 +321,11 @@ pub fn render(
 
     let filters = (!tasks.is_empty()).then(|| render_filters(app, index, &root, window, cx));
     let state = &app.projects[index].screens.tasks;
-    let shown = filtered(&tasks, &state.query, state.priority);
+    let filtering = !state.query.trim().is_empty() || state.priority.is_some();
+    let none = tasks.is_empty();
+    let shown = filtered(tasks, &state.query, state.priority);
 
-    let board_area: AnyElement = if tasks.is_empty() {
+    let board_area: AnyElement = if none {
         theme::empty_state(
             theme::icon::CHECK_CIRCLE,
             locale.text("tasks.empty.title").to_owned(),
@@ -333,7 +335,7 @@ pub fn render(
         )
         .into_any_element()
     } else {
-        render_board(&shown, &root, locale, cx).into_any_element()
+        render_board(&shown, filtering, &root, locale, cx).into_any_element()
     };
 
     let drawer: Option<AnyElement> = if app.projects[index].screens.tasks.form.is_some() {

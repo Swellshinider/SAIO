@@ -48,7 +48,11 @@ pub(super) fn render_filters(
         .w_full()
         .flex_wrap()
         .gap(px(8.0))
-        .child(div().w(px(260.0)).child(Input::new(&input).small()))
+        .child(
+            div()
+                .w(px(260.0))
+                .child(Input::new(&input).small().cleanable(true)),
+        )
         .child(select)
         .into_any_element()
 }
@@ -86,11 +90,17 @@ fn ensure_search_input(
 
 pub(super) fn render_board(
     tasks: &[Task],
+    filtering: bool,
     root: &Path,
     locale: Locale,
     cx: &mut Context<SaioApp>,
 ) -> impl IntoElement {
     let groups = group(tasks);
+    let empty = if filtering {
+        "tasks.column_no_match"
+    } else {
+        "tasks.column_empty"
+    };
     let s = theme::surfaces(cx);
 
     h_flex()
@@ -166,7 +176,7 @@ pub(super) fn render_board(
                                         .text_center()
                                         .text_xs()
                                         .text_color(s.muted)
-                                        .child(locale.text("tasks.column_empty").to_owned()),
+                                        .child(locale.text(empty).to_owned()),
                                 )
                             })
                             .children(

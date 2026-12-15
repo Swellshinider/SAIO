@@ -10,15 +10,28 @@ pub(super) fn group(tasks: &[Task]) -> Vec<Vec<&Task>> {
 }
 
 /// The tasks the board shows: `query` is looked up in titles and labels, ignoring case.
-pub(super) fn filtered(tasks: &[Task], query: &str, priority: Option<Priority>) -> Vec<Task> {
+pub(super) fn filtered(mut tasks: Vec<Task>, query: &str, priority: Option<Priority>) -> Vec<Task> {
     let query = query.trim().to_lowercase();
+    if query.is_empty() && priority.is_none() {
+        return tasks;
+    }
     let has = |text: &str| text.to_lowercase().contains(&query);
+    tasks.retain(|t| {
+        priority.is_none_or(|p| t.priority == p)
+            && (has(&t.title) || t.labels.iter().any(|l| has(l)))
+    });
     tasks
-        .iter()
-        .filter(|t| priority.is_none_or(|p| t.priority == p))
-        .filter(|t| has(&t.title) || t.labels.iter().any(|l| has(l)))
-        .cloned()
-        .collect()
+}
+
+impl State {
+    /// A saved task must be on the board: filters that would hide it are cleared.
+    pub(super) fn reveal(&mut self, task: &Task) {
+        if filtered(vec![task.clone()], &self.query, self.priority).is_empty() {
+            self.query.clear();
+            self.priority = None;
+            self.search_input = None;
+        }
+    }
 }
 
 pub(super) fn move_to(current: TaskStatus, target: TaskStatus) -> Option<TaskStatus> {
@@ -149,9 +162,10 @@ pub(super) fn save_form_action(app: &mut SaioApp, root: &Path, cx: &mut Context<
         None => ws.store.create_task(form.to_input()),
     };
     match saved {
-        Ok(_) => {
+        Ok(task) => {
             app.toasts
                 .push(app.locale.text("common.saved"), Tone::Success);
+            screens.tasks.reveal(&task);
             screens.tasks.form = None;
             screens.tasks.inputs = None;
             screens.tasks.tasks = None;

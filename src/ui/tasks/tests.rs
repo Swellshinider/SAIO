@@ -45,7 +45,7 @@ fn the_board_is_narrowed_by_title_label_and_priority() {
     tagged.labels = vec!["Security".into()];
     let tasks = [urgent, tagged];
     let ids = |query, priority| -> Vec<String> {
-        let found = filtered(&tasks, query, priority);
+        let found = filtered(tasks.to_vec(), query, priority);
         found.into_iter().map(|t| t.id).collect()
     };
     assert_eq!(ids("", None), ["Fix LOGIN", "Docs"]);
@@ -53,6 +53,22 @@ fn the_board_is_narrowed_by_title_label_and_priority() {
     assert_eq!(ids("secur", None), ["Docs"]);
     assert_eq!(ids("", Some(Priority::High)), ["Fix LOGIN"]);
     assert!(ids("docs", Some(Priority::High)).is_empty());
+}
+
+#[test]
+fn saving_a_task_the_filters_hide_clears_them() {
+    let mut state = State {
+        query: "docs".into(),
+        priority: Some(Priority::High),
+        ..Default::default()
+    };
+    let mut saved = task("Docs", TaskStatus::Open);
+    saved.priority = Priority::High;
+    state.reveal(&saved);
+    assert_eq!(state.query, "docs", "a task that shows keeps the filters");
+    saved.priority = Priority::Low;
+    state.reveal(&saved);
+    assert!(state.query.is_empty() && state.priority.is_none());
 }
 
 #[test]
