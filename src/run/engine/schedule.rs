@@ -10,6 +10,9 @@ impl Engine {
             return Ok(());
         }
         self.expire_approvals(run)?;
+        if !live(run) {
+            return Ok(());
+        }
         self.check_budget(run)?;
         while live(run) {
             let mut progressed = false;
