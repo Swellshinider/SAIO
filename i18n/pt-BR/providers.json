@@ -10,7 +10,6 @@
   "providers.usage.resets_in": "renova em {time}",
   "providers.usage.reset_passed": "renovado desde a última verificação",
   "providers.usage.checked": "Verificado em {at} UTC",
-  "providers.kind.api": "API",
   "providers.kind.native_client": "Cliente nativo",
   "providers.status.configured": "Não verificado",
   "providers.status.available": "Cliente responde",
@@ -27,7 +26,6 @@
   "providers.recovery.unverified": "A retomada de sessões ainda não foi verificada para esta versão do cliente e plataforma.",
   "providers.recovery.ready": "Perfil de retomada ativo",
   "providers.recovery.failed": "Não foi possível preparar um perfil privado de retomada.",
-  "providers.api_note": "O SAIO não faz chamadas ao provedor, então não há nada a testar aqui.",
   "providers.models": "Modelos sugeridos",
   "providers.models_none": "Sem sugestões. Os agentes podem usar qualquer modelo que este provedor aceite."
 }

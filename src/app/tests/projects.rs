@@ -135,6 +135,8 @@ fn setup_creates_and_opens_the_project(cx: &mut TestAppContext) {
             description: String::new(),
             copy: None,
             defaults: false,
+            default_provider: None,
+            clear_denied_paths: false,
         },
     )
     .unwrap();
@@ -216,6 +218,8 @@ fn async_open_create_duplicate_folder_pick_and_close_while_opening(cx: &mut Test
                 description: String::new(),
                 copy: None,
                 defaults: true,
+                default_provider: None,
+                clear_denied_paths: false,
             },
             cx,
         );

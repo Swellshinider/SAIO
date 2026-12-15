@@ -63,6 +63,8 @@ fn workspace(label: &str) -> (Scratch, Workspace) {
             description: String::new(),
             copy: None,
             defaults: false,
+            default_provider: None,
+            clear_denied_paths: false,
         },
     )
     .unwrap();

@@ -125,6 +125,12 @@ impl Store {
                 self.put(PROVIDER, &provider.id, &provider)?;
             }
         }
+        // Purge legacy non-runnable API provider entries left in older app databases.
+        for existing in self.list::<Provider>(PROVIDER)? {
+            if existing.kind == ProviderKind::Api {
+                self.remove(PROVIDER, &existing.id)?;
+            }
+        }
         Ok(())
     }
 

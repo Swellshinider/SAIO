@@ -10,7 +10,6 @@
   "providers.usage.resets_in": "se restablece en {time}",
   "providers.usage.reset_passed": "restablecido desde la última comprobación",
   "providers.usage.checked": "Comprobado el {at} UTC",
-  "providers.kind.api": "API",
   "providers.kind.native_client": "Cliente nativo",
   "providers.status.configured": "Sin comprobar",
   "providers.status.available": "El cliente responde",
@@ -27,7 +26,6 @@
   "providers.recovery.unverified": "La reanudación de sesiones aún está pendiente de verificar en esta versión del cliente y plataforma.",
   "providers.recovery.ready": "Perfil de reanudación activo",
   "providers.recovery.failed": "No se pudo preparar un perfil privado de reanudación.",
-  "providers.api_note": "SAIO no hace llamadas al proveedor, así que aquí no hay nada que probar.",
   "providers.models": "Modelos sugeridos",
   "providers.models_none": "Sin sugerencias. Los agentes pueden usar cualquier modelo que este proveedor acepte."
 }

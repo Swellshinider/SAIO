@@ -16,7 +16,17 @@ use super::widgets;
 use crate::app::SaioApp;
 use crate::model::Section;
 use crate::project::{CopyRequest, CreateRequest};
+use crate::providers;
+use crate::run::agent::Client;
 use crate::theme::{self, Tone};
+
+fn provider_label(client: Client) -> &'static str {
+    match client {
+        Client::ClaudeCode => "Claude Code",
+        Client::Codex => "Codex",
+        Client::Antigravity => "Antigravity",
+    }
+}
 
 /// Width of the centered setup card column.
 const COLUMN: f32 = 580.0;
@@ -35,6 +45,12 @@ pub struct State {
     source: Option<PathBuf>,
     /// Checked sections, in `Section::ALL` order.
     sections: [bool; Section::ALL.len()],
+    /// Native client for seeded default agents when agents are not copied.
+    default_provider: Client,
+    /// True once the operator picks a provider explicitly in Setup.
+    default_provider_chosen: bool,
+    /// Opt-in to empty the starter `denied_paths` list when seeding Codex or Antigravity.
+    clear_denied_paths: bool,
     inputs: Option<SetupInputs>,
 }
 
@@ -46,6 +62,9 @@ impl Default for State {
             description: String::new(),
             source: None,
             sections: [true; Section::ALL.len()],
+            default_provider: Client::ClaudeCode,
+            default_provider_chosen: false,
+            clear_denied_paths: false,
             inputs: None,
         }
     }
@@ -58,6 +77,14 @@ impl State {
             .zip(self.sections)
             .filter_map(|(section, on)| on.then_some(section))
             .collect()
+    }
+
+    fn seeds_defaults(&self) -> bool {
+        self.source.is_none() || !self.chosen().contains(&Section::Agents)
+    }
+
+    fn copies_policy(&self) -> bool {
+        self.source.is_some() && self.chosen().contains(&Section::ToolPolicy)
     }
 
     /// The error code that blocks Create. Mirrors the checks in `project::create`.
@@ -85,6 +112,11 @@ impl State {
                 sections: self.chosen(),
             }),
             defaults: true,
+            default_provider: Some(self.default_provider),
+            clear_denied_paths: self.clear_denied_paths
+                && self.seeds_defaults()
+                && !self.copies_policy()
+                && matches!(self.default_provider, Client::Codex | Client::Antigravity),
         }
     }
 }
@@ -101,6 +133,11 @@ fn ensure_inputs(
         app.projects[index].setup.name = root
             .file_name()
             .map_or_else(|| "project".into(), |n| n.to_string_lossy().into_owned());
+    }
+    if !app.projects[index].setup.default_provider_chosen
+        && let Ok(list) = app.providers()
+    {
+        app.projects[index].setup.default_provider = providers::preferred_native(&list);
     }
     if let Some(inputs) = &app.projects[index].setup.inputs {
         return (inputs.name.clone(), inputs.description.clone());
@@ -177,6 +214,10 @@ pub fn render(
 
     let source = app.projects[index].setup.source.clone();
     let sections = app.projects[index].setup.sections;
+    let default_provider = app.projects[index].setup.default_provider;
+    let clear_denied_paths = app.projects[index].setup.clear_denied_paths;
+    let seeds_defaults = app.projects[index].setup.seeds_defaults();
+    let copies_policy = app.projects[index].setup.copies_policy();
     let issue = app.projects[index].setup.issue();
     let s = theme::surfaces(cx);
 
@@ -191,6 +232,7 @@ pub fn render(
         .unwrap_or_else(|| locale.text("common.none").to_owned());
 
     let app_handle = cx.entity().clone();
+    let app_handle_for_defaults = app_handle.clone();
     let root_for_menu = root.clone();
     let none_label = locale.text("common.none").to_owned();
     let current_source = source.clone();
@@ -298,6 +340,79 @@ pub fn render(
     });
 
     let root_create = root.clone();
+    let defaults_section = seeds_defaults.then(|| {
+        let h_prov = app_handle_for_defaults.clone();
+        let r_prov = root.clone();
+        let prov_dropdown = Button::new("setup-default-provider")
+            .debug_selector(|| "setup-default-provider".into())
+            .secondary()
+            .small()
+            .label(provider_label(default_provider))
+            .dropdown_caret(true)
+            .dropdown_menu(move |mut menu, _, _| {
+                for client in Client::ALL {
+                    let h = h_prov.clone();
+                    let r = r_prov.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(provider_label(client))
+                            .checked(default_provider == client)
+                            .on_click(move |_, _, cx| {
+                                h.update(cx, |app, cx| {
+                                    if let Some(i) = app.entry_index(&r) {
+                                        let setup = &mut app.projects[i].setup;
+                                        setup.default_provider = client;
+                                        setup.default_provider_chosen = true;
+                                        setup.clear_denied_paths = false;
+                                        cx.notify();
+                                    }
+                                });
+                            }),
+                    );
+                }
+                menu
+            });
+
+        let provider_note_key = if copies_policy {
+            None
+        } else {
+            match default_provider {
+                Client::ClaudeCode => None,
+                Client::Codex => Some("setup.provider_note.codex"),
+                Client::Antigravity => Some("setup.provider_note.antigravity"),
+            }
+        };
+        let r_clear = root.clone();
+        let body = v_flex()
+            .w_full()
+            .gap(px(10.0))
+            .child(widgets::field(
+                locale.text("setup.default_provider").to_owned(),
+                None,
+                prov_dropdown,
+                cx,
+            ))
+            .when_some(provider_note_key, |col, key| {
+                col.child(theme::notice(Tone::Info, locale.text(key).to_owned(), cx))
+                    .child(widgets::checkbox(
+                        "setup-clear-denied-paths",
+                        locale.text("setup.clear_denied_paths").to_owned(),
+                        clear_denied_paths,
+                        cx.listener(move |app, next: &bool, _, cx| {
+                            if let Some(i) = app.entry_index(&r_clear) {
+                                app.projects[i].setup.clear_denied_paths = *next;
+                                cx.notify();
+                            }
+                        }),
+                    ))
+            });
+
+        theme::section(
+            locale.text("setup.defaults_title").to_owned(),
+            None,
+            body,
+            cx,
+        )
+    });
 
     v_flex()
         .size_full()
@@ -372,6 +487,7 @@ pub fn render(
                         .when_some(sections_grid, |col, grid| col.child(grid)),
                     cx,
                 ))
+                .when_some(defaults_section, |col, sec| col.child(sec))
                 .when_some(issue, |col, code| {
                     col.child(theme::notice(
                         Tone::Danger,
@@ -445,9 +561,30 @@ mod tests {
 
         state.sections = [true, false, true, false];
         state.source = Some(PathBuf::from("/other"));
-        let copy = state.request().copy.unwrap();
+        let copy_req = state.request();
+        let copy = copy_req.copy.unwrap();
         assert_eq!(copy.source, Path::new("/other"));
         assert_eq!(copy.sections, vec![Section::Agents, Section::Budget]);
+
+        // Clearing Denied paths is ignored unless seeding Codex or Antigravity without copying ToolPolicy.
+        let mut codex = named("Codex");
+        codex.default_provider = Client::Codex;
+        codex.clear_denied_paths = true;
+        assert_eq!(codex.request().default_provider, Some(Client::Codex));
+        assert!(codex.request().clear_denied_paths);
+
+        codex.default_provider = Client::ClaudeCode;
+        assert!(!codex.request().clear_denied_paths);
+
+        codex.default_provider = Client::Antigravity;
+        codex.source = Some(PathBuf::from("/other"));
+        codex.sections = [false, false, false, true]; // Copy ToolPolicy, seed Agents
+        assert!(codex.copies_policy());
+        assert!(!codex.request().clear_denied_paths);
+
+        codex.sections = [true, false, false, false]; // Copy Agents, no defaults seeded
+        assert!(!codex.seeds_defaults());
+        assert!(!codex.request().clear_denied_paths);
     }
 
     #[test]
@@ -497,6 +634,41 @@ mod tests {
         let app = window.read_with(visual_cx, |r, _| {
             r.view().clone().downcast::<SaioApp>().unwrap()
         });
+
+        // Renders with Codex enabled (pre-selected automatically) + opt-in notice/checkbox across locales.
+        visual_cx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                let store = app.app_store.as_ref().unwrap();
+                store.set_provider_enabled("claude-code", false).unwrap();
+                store.set_provider_enabled("antigravity", false).unwrap();
+                store.set_provider_enabled("codex", true).unwrap();
+                app.providers_changed();
+                cx.notify();
+            });
+        });
+        visual_cx.run_until_parked();
+        app.read_with(visual_cx, |app, _| {
+            assert_eq!(app.projects[0].setup.default_provider, Client::Codex);
+        });
+        assert!(visual_cx.debug_bounds("setup-default-provider").is_some());
+
+        for locale in Locale::ALL {
+            visual_cx.update(|_, cx| {
+                app.update(cx, |app, cx| {
+                    app.locale = locale;
+                    cx.notify();
+                });
+            });
+            visual_cx.run_until_parked();
+        }
+
+        visual_cx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                app.projects[0].setup.default_provider = Client::Antigravity;
+                cx.notify();
+            });
+        });
+        visual_cx.run_until_parked();
 
         for locale in Locale::ALL {
             visual_cx.update(|_, cx| {

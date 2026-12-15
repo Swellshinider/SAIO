@@ -10,7 +10,6 @@
   "providers.usage.resets_in": "resets in {time}",
   "providers.usage.reset_passed": "reset since the last check",
   "providers.usage.checked": "Checked {at} UTC",
-  "providers.kind.api": "API",
   "providers.kind.native_client": "Native client",
   "providers.status.configured": "Not checked",
   "providers.status.available": "Client answers",
@@ -27,7 +26,6 @@
   "providers.recovery.ready": "Recovery profile active",
   "providers.recovery.failed": "Could not prepare a private recovery profile.",
   "providers.checking": "Checking…",
-  "providers.api_note": "SAIO makes no provider calls, so there is nothing to test here.",
   "providers.models": "Suggested models",
   "providers.models_none": "No suggestions. Agents may name any model this provider accepts."
 }

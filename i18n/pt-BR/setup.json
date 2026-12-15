@@ -13,5 +13,10 @@
   "setup.section.budget": "Limites de orçamento",
   "setup.section.tool_policy": "Política de ferramentas",
   "setup.project": "Projeto",
+  "setup.defaults_title": "Agentes padrão",
+  "setup.default_provider": "Cliente para os agentes padrão",
+  "setup.provider_note.codex": "Conversas com o Codex funcionam com as configurações padrão. Execuções de fluxos de trabalho exigem a lista Caminhos negados vazia em Limites e ferramentas.",
+  "setup.provider_note.antigravity": "Conversas com o Antigravity funcionam com as configurações padrão. Execuções de fluxos de trabalho exigem a lista Caminhos negados vazia em Limites e ferramentas.",
+  "setup.clear_denied_paths": "Limpar a lista inicial de Caminhos negados para que as execuções de fluxos de trabalho possam iniciar imediatamente (mantém Comandos negados e o modo de rede Sem rede)",
   "setup.copy_title": "Começar a partir de outro projeto"
 }

@@ -78,6 +78,8 @@ pub fn plain(name: &str) -> CreateRequest {
         description: String::new(),
         copy: None,
         defaults: false,
+        default_provider: None,
+        clear_denied_paths: false,
     }
 }
 
@@ -124,6 +126,102 @@ fn defaults_are_seeded_unless_the_agents_are_copied() {
     .unwrap();
     assert_eq!(copied.store.agents().unwrap().len(), 1);
     assert!(copied.store.flows().unwrap().is_empty());
+}
+
+#[test]
+fn defaults_seed_selected_provider_and_optional_denied_paths_opt_in() {
+    let default_policy = ToolPolicy::default();
+
+    // 1. Codex defaults without opt-in keep strict ToolPolicy::default().
+    let codex_strict = Scratch::new("seed-codex-strict");
+    let ws = create(
+        &codex_strict.0,
+        CreateRequest {
+            defaults: true,
+            default_provider: Some(crate::run::agent::Client::Codex),
+            clear_denied_paths: false,
+            ..plain("CodexStrict")
+        },
+    )
+    .unwrap();
+    let agents = ws.store.agents().unwrap();
+    assert!(agents.iter().all(|a| a.model_policy.provider == "codex"));
+    assert!(agents.iter().all(|a| a.model_policy.model == "default"));
+    let builder = agents.iter().find(|a| a.name == "Builder").unwrap();
+    assert!(builder.permissions.filesystem.write && builder.permissions.filesystem.delete);
+    assert_eq!(ws.store.tool_policy().unwrap(), default_policy);
+
+    // 2. Codex defaults with opt-in clear_denied_paths clear only denied_paths.
+    let codex_ready = Scratch::new("seed-codex-ready");
+    let ws = create(
+        &codex_ready.0,
+        CreateRequest {
+            defaults: true,
+            default_provider: Some(crate::run::agent::Client::Codex),
+            clear_denied_paths: true,
+            ..plain("CodexReady")
+        },
+    )
+    .unwrap();
+    let policy = ws.store.tool_policy().unwrap();
+    assert!(policy.denied_paths.is_empty());
+    assert_eq!(policy.denied_commands, default_policy.denied_commands);
+    assert_eq!(policy.network_mode, NetworkMode::Disabled);
+
+    // 3. Antigravity defaults set delete=false on Builder and respect opt-in.
+    let agy_ready = Scratch::new("seed-agy-ready");
+    let ws = create(
+        &agy_ready.0,
+        CreateRequest {
+            defaults: true,
+            default_provider: Some(crate::run::agent::Client::Antigravity),
+            clear_denied_paths: true,
+            ..plain("AgyReady")
+        },
+    )
+    .unwrap();
+    let agents = ws.store.agents().unwrap();
+    assert!(
+        agents
+            .iter()
+            .all(|a| a.model_policy.provider == "antigravity" && a.model_policy.model == "default")
+    );
+    let builder = agents.iter().find(|a| a.name == "Builder").unwrap();
+    assert!(builder.permissions.filesystem.write && !builder.permissions.filesystem.delete);
+    assert!(ws.store.tool_policy().unwrap().denied_paths.is_empty());
+
+    // 4. clear_denied_paths is ignored for Claude Code and when ToolPolicy is copied.
+    let claude = Scratch::new("seed-claude-strict");
+    let ws = create(
+        &claude.0,
+        CreateRequest {
+            defaults: true,
+            default_provider: Some(crate::run::agent::Client::ClaudeCode),
+            clear_denied_paths: true,
+            ..plain("ClaudeStrict")
+        },
+    )
+    .unwrap();
+    assert_eq!(ws.store.tool_policy().unwrap(), default_policy);
+
+    let src = Scratch::new("seed-src");
+    let _source = source_project(&src);
+    let copied_policy = Scratch::new("seed-copied-policy");
+    let ws = create(
+        &copied_policy.0,
+        CreateRequest {
+            defaults: true,
+            default_provider: Some(crate::run::agent::Client::Codex),
+            clear_denied_paths: true,
+            copy: Some(CopyRequest {
+                source: src.0.clone(),
+                sections: vec![Section::ToolPolicy],
+            }),
+            ..plain("CopiedPolicy")
+        },
+    )
+    .unwrap();
+    assert!(!ws.store.tool_policy().unwrap().denied_paths.is_empty());
 }
 
 #[test]
@@ -225,6 +323,8 @@ fn copy_all(source: &Scratch) -> CreateRequest {
             sections: Section::ALL.to_vec(),
         }),
         defaults: false,
+        default_provider: None,
+        clear_denied_paths: false,
     }
 }
 
@@ -305,6 +405,8 @@ fn tools_are_copied_with_the_policy_and_agents_lose_ids_that_would_dangle() {
             sections: vec![Section::Agents],
         }),
         defaults: false,
+        default_provider: None,
+        clear_denied_paths: false,
     };
     let agents = create(&c.0, request).unwrap();
     assert!(agents.store.tool_policy().unwrap().tools.is_empty());
@@ -328,6 +430,8 @@ fn copying_part_of_the_settings_leaves_the_rest_default() {
             sections: vec![Section::Budget],
         }),
         defaults: false,
+        default_provider: None,
+        clear_denied_paths: false,
     };
     let dest = create(&b.0, request).unwrap();
     assert_eq!(dest.store.budget().unwrap().max_cost_per_task, 42.0);
@@ -351,6 +455,8 @@ fn an_invalid_copy_creates_nothing() {
             sections,
         }),
         defaults: false,
+        default_provider: None,
+        clear_denied_paths: false,
     };
     let cases = [
         (
@@ -476,6 +582,8 @@ fn a_failed_creation_removes_only_what_it_created() {
             sections: vec![Section::Budget],
         }),
         defaults: false,
+        default_provider: None,
+        clear_denied_paths: false,
     };
 
     // A data directory that was already there keeps its files, but no database is left behind.

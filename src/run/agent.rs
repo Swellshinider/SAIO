@@ -96,12 +96,22 @@ pub enum Client {
 }
 
 impl Client {
+    pub const ALL: [Self; 3] = [Self::ClaudeCode, Self::Codex, Self::Antigravity];
+
     pub fn for_provider(id: &str) -> Option<Self> {
         match id {
             "claude-code" => Some(Self::ClaudeCode),
             "codex" => Some(Self::Codex),
             "antigravity" => Some(Self::Antigravity),
             _ => None,
+        }
+    }
+
+    pub fn provider_id(self) -> &'static str {
+        match self {
+            Self::ClaudeCode => "claude-code",
+            Self::Codex => "codex",
+            Self::Antigravity => "antigravity",
         }
     }
 

@@ -174,7 +174,7 @@ impl Default for AgentLimits {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct ModelPolicy {
-    /// Provider id (`claude-code`, `anthropic`, ...).
+    /// Provider id (`claude-code`, `codex`, `antigravity`).
     pub provider: String,
     pub model: String,
     pub fallbacks: Vec<String>,

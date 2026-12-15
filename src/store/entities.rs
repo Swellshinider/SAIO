@@ -282,7 +282,11 @@ impl Store {
     // ---- Providers ---------------------------------------------------------
 
     pub fn providers(&self) -> Result<Vec<Provider>> {
-        self.list(PROVIDER)
+        Ok(self
+            .list::<Provider>(PROVIDER)?
+            .into_iter()
+            .filter(|p| p.kind == ProviderKind::NativeClient)
+            .collect())
     }
 
     pub fn provider(&self, id: &str) -> Result<Provider> {

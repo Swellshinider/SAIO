@@ -20,32 +20,42 @@ You can also start SAIO from a terminal: `saio` restores your last projects, and
 
 ### Use Codex instead of Claude Code
 
-The default agents (Planner, Builder and Reviewer) use Claude Code. Open the project's `⋯`
-menu, then **Project settings → Agents**. Edit each agent, set **Provider** to **Codex** and
-**Model** to `default` (the client's default model), then save.
+Choose **Codex** under **Client for default agents** during [project setup](agents/desktop-app.md#setup)
+to create Planner, Builder and Reviewer on Codex (`default` model, with **Delete files** enabled on
+Builder). When you want workflow runs to start immediately, also check the opt-in **Clear the
+starter Denied paths list...** option in setup (only **Denied paths** is cleared; **Denied
+commands** and **Disabled** network stay intact).
 
-For workflow runs, also configure the project's permissions and tool policy:
+For an existing project, open the project's `⋯` menu, then **Project settings → Agents**. Edit
+each agent and set **Provider** to **Codex** (the model updates from a default suggestion to
+`default`), then save. For workflow runs on an existing project, also configure:
 
 1. In **Agents**, edit Builder and enable **Delete files** alongside **Write files**, then
    save. Codex's patch tool can delete files, so a profile that allows writing must also
    allow deletion.
-2. Open **Limits and tools**, empty **Denied paths** and **Denied commands**, then save.
+2. Open **Limits and tools**, empty **Denied paths** (and **Denied commands** when any agent has
+   **Shell** or custom tools enabled), then save.
 
-These settings allow Builder to delete files in its writable workspace and remove the
-project's path and command deny rules (including `**/.git/**`). Codex runs commands inside its
-sandbox even with **Shell** off. A Codex agent that may write with the network on must also
-have **Git push** set to **Autonomous**, because its sandbox cannot tell a push from other
-traffic. Adding the project's `.git` folder under **Extra writable folders (Codex)** should let
-a Codex agent commit from its worktree (not verified with a real client). Read the [client permission
+These settings allow Builder to delete files in its writable workspace and clear the blocking
+policy rules for Codex. Codex runs commands inside its sandbox even with **Shell** off. A Codex
+agent that may write with the network on must also have **Git push** set to **Autonomous**,
+because its sandbox cannot tell a push from other traffic. Adding the project's `.git` folder
+under **Extra writable folders (Codex)** should let a Codex agent commit from its worktree (not
+verified with a real client). Read the [client permission
 limits](agents/agent-execution.md#permissions) before changing these controls.
 
 ### Use Antigravity instead of Claude Code
 
-In **Project settings → Agents**, set **Provider** to **Antigravity** and **Model** to
-`default`, `gemini-4-neon-medium`, `gemini-4-carbon-medium` or any id that `agy models` lists,
-then save.
+Choose **Antigravity** under **Client for default agents** during
+[project setup](agents/desktop-app.md#setup) to seed the default agents on Antigravity (`default`
+model), and check **Clear the starter Denied paths list...** if you run workflows right away.
 
-- For workflow runs, open **Limits and tools**, empty **Denied paths** and save.
+For an existing project, open **Project settings → Agents**, set **Provider** to **Antigravity**
+and **Model** to `default`, `gemini-4-neon-medium`, `gemini-4-carbon-medium` or any id that
+`agy models` lists, then save.
+
+- For workflow runs on an existing project, open **Limits and tools**, empty **Denied paths** and
+  save.
 - Leave **Load my client configuration** off. SAIO runs `agy` on a configuration folder of its
   own, with your sign-in and none of your `~/.gemini` settings.
 - A repository with hooks, plugins or MCP settings in `.agents`, `.agent`, `_agents` or

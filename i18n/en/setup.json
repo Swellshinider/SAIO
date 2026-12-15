@@ -13,5 +13,10 @@
   "setup.section.budget": "Budget limits",
   "setup.section.tool_policy": "Tool policy",
   "setup.project": "Project",
+  "setup.defaults_title": "Default agents",
+  "setup.default_provider": "Client for default agents",
+  "setup.provider_note.codex": "Codex conversations work with the default settings. Workflow runs require an empty Denied paths list in Limits and tools.",
+  "setup.provider_note.antigravity": "Antigravity conversations work with the default settings. Workflow runs require an empty Denied paths list in Limits and tools.",
+  "setup.clear_denied_paths": "Clear the starter Denied paths list so workflow runs can start right away (keeps Denied commands and Disabled network)",
   "setup.copy_title": "Start from another project"
 }
