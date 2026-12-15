@@ -9,6 +9,18 @@ pub(super) fn group(tasks: &[Task]) -> Vec<Vec<&Task>> {
         .collect()
 }
 
+/// The tasks the board shows: `query` is looked up in titles and labels, ignoring case.
+pub(super) fn filtered(tasks: &[Task], query: &str, priority: Option<Priority>) -> Vec<Task> {
+    let query = query.trim().to_lowercase();
+    let has = |text: &str| text.to_lowercase().contains(&query);
+    tasks
+        .iter()
+        .filter(|t| priority.is_none_or(|p| t.priority == p))
+        .filter(|t| has(&t.title) || t.labels.iter().any(|l| has(l)))
+        .cloned()
+        .collect()
+}
+
 pub(super) fn move_to(current: TaskStatus, target: TaskStatus) -> Option<TaskStatus> {
     (current != target).then_some(target)
 }

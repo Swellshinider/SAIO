@@ -32,10 +32,10 @@ mod tests;
 #[cfg(test)]
 use actions::move_to;
 use actions::{
-    date, ensure_form_inputs, group, label, move_task_action, open_task, priority_tone,
+    date, ensure_form_inputs, filtered, group, label, move_task_action, open_task, priority_tone,
     run_blocked, run_info, save_form_action, split_labels, start_run, status_tone,
 };
-use board::render_board;
+use board::{render_board, render_filters};
 pub(crate) use detail::render_confirm;
 use detail::render_detail_drawer;
 use form::render_form_drawer;
@@ -97,6 +97,10 @@ struct FormInputs {
 pub struct State {
     /// Cached list; `None` after a write so it is read again.
     tasks: Option<Vec<Task>>,
+    /// What the board is narrowed to: text of a title or a label, and a priority.
+    query: String,
+    priority: Option<Priority>,
+    search_input: Option<(Entity<InputState>, Subscription)>,
     /// The task whose detail drawer is open.
     selected: Option<String>,
     /// The delete confirmation of the open task is showing.
@@ -118,6 +122,11 @@ impl State {
     pub fn refresh(&mut self) {
         self.tasks = None;
         self.run = None;
+    }
+
+    /// The placeholder follows the language, so the search field is made again.
+    pub fn invalidate_inputs(&mut self) {
+        self.search_input = None;
     }
 
     pub fn select_task(&mut self, id: String) {
@@ -310,6 +319,10 @@ pub fn render(
                 })),
         );
 
+    let filters = (!tasks.is_empty()).then(|| render_filters(app, index, &root, window, cx));
+    let state = &app.projects[index].screens.tasks;
+    let shown = filtered(&tasks, &state.query, state.priority);
+
     let board_area: AnyElement = if tasks.is_empty() {
         theme::empty_state(
             theme::icon::CHECK_CIRCLE,
@@ -320,7 +333,7 @@ pub fn render(
         )
         .into_any_element()
     } else {
-        render_board(&tasks, &root, locale, cx).into_any_element()
+        render_board(&shown, &root, locale, cx).into_any_element()
     };
 
     let drawer: Option<AnyElement> = if app.projects[index].screens.tasks.form.is_some() {
@@ -341,6 +354,7 @@ pub fn render(
                 .py(px(24.0))
                 .gap(px(theme::SECTION_GAP))
                 .child(header)
+                .children(filters)
                 .child(div().flex_1().min_h_0().w_full().child(board_area)),
         )
         .when_some(drawer, |wrap, sheet| wrap.child(sheet))

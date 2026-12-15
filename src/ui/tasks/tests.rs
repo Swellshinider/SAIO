@@ -38,6 +38,24 @@ fn grouping_is_by_status_in_board_order_and_stable() {
 }
 
 #[test]
+fn the_board_is_narrowed_by_title_label_and_priority() {
+    let mut urgent = task("Fix LOGIN", TaskStatus::Open);
+    urgent.priority = Priority::High;
+    let mut tagged = task("Docs", TaskStatus::Done);
+    tagged.labels = vec!["Security".into()];
+    let tasks = [urgent, tagged];
+    let ids = |query, priority| -> Vec<String> {
+        let found = filtered(&tasks, query, priority);
+        found.into_iter().map(|t| t.id).collect()
+    };
+    assert_eq!(ids("", None), ["Fix LOGIN", "Docs"]);
+    assert_eq!(ids(" login ", None), ["Fix LOGIN"]);
+    assert_eq!(ids("secur", None), ["Docs"]);
+    assert_eq!(ids("", Some(Priority::High)), ["Fix LOGIN"]);
+    assert!(ids("docs", Some(Priority::High)).is_empty());
+}
+
+#[test]
 fn moving_to_the_same_status_writes_nothing() {
     assert_eq!(move_to(TaskStatus::Open, TaskStatus::Open), None);
     assert_eq!(
