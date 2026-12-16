@@ -28,6 +28,56 @@ pub(in crate::ui) struct FlowForm {
     pub(super) layout: BTreeMap<String, [f32; 2]>,
 }
 
+/// A form that counts how often it is borrowed for editing, so the editor re-checks the
+/// workflow only after an edit and not on every pan, zoom or card drag. Any mutable access
+/// counts as an edit except `layout_mut`, which only moves cards.
+pub(in crate::ui) struct Tracked {
+    form: FlowForm,
+    edits: u64,
+    moves: u64,
+}
+
+impl Tracked {
+    pub(super) fn new(form: FlowForm) -> Self {
+        Self {
+            form,
+            edits: 0,
+            moves: 0,
+        }
+    }
+
+    /// Changes whenever the workflow itself may have changed.
+    pub(super) fn edits(&self) -> u64 {
+        self.edits
+    }
+
+    /// Changes whenever the workflow or the position of a card may have changed.
+    pub(super) fn revision(&self) -> (u64, u64) {
+        (self.edits, self.moves)
+    }
+
+    /// Card positions: moving a card is not an edit of the workflow.
+    pub(super) fn layout_mut(&mut self) -> &mut BTreeMap<String, [f32; 2]> {
+        self.moves += 1;
+        &mut self.form.layout
+    }
+}
+
+impl std::ops::Deref for Tracked {
+    type Target = FlowForm;
+
+    fn deref(&self) -> &FlowForm {
+        &self.form
+    }
+}
+
+impl std::ops::DerefMut for Tracked {
+    fn deref_mut(&mut self) -> &mut FlowForm {
+        self.edits += 1;
+        &mut self.form
+    }
+}
+
 impl FlowForm {
     pub(super) fn from_input(input: &FlowInput) -> Self {
         Self {

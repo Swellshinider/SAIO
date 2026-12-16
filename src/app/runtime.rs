@@ -451,6 +451,7 @@ impl SaioApp {
 
     /// Global agents, roles, workflows, skills or instructions changed: refresh open projects.
     pub(crate) fn global_config_changed(&mut self) {
+        self.workflows_ui.agents_changed();
         for entry in &mut self.projects {
             entry.screens.threads.context_changed();
             entry.screens.threads.refresh();

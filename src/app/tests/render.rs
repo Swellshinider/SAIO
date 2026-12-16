@@ -896,6 +896,34 @@ fn global_agents_hub_roles_workflows_and_provider_tabs_work_headless(cx: &mut Te
     });
     visual_cx.update(|window, cx| window.draw(cx).clear(cx));
 
+    // Rendering and panning the editor never edits the form, so its validation stays cached.
+    visual_cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.workflows_ui.open_new();
+            cx.notify();
+        });
+    });
+    visual_cx.run_until_parked();
+    visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+    let edits = app.read_with(visual_cx, |app, _| app.workflows_ui.form_edits());
+    assert!(edits.is_some());
+    for _ in 0..3 {
+        visual_cx.update(|window, cx| {
+            app.update(cx, |_, cx| cx.notify());
+            window.draw(cx).clear(cx);
+        });
+    }
+    assert_eq!(
+        app.read_with(visual_cx, |app, _| app.workflows_ui.form_edits()),
+        edits
+    );
+    visual_cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.workflows_ui.dismiss_overlay();
+            app.open_workflows(cx);
+        });
+    });
+
     // 4. App Settings -> Providers splits Subscription and API Key tabs cleanly.
     for tab in [
         ui::providers::ProviderTab::Subscription,

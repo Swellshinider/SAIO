@@ -133,6 +133,8 @@ pub(super) const SNAP: f32 = 24.0;
 /// Screen-space click distance to select an arrow at 100% zoom.
 pub(super) const EDGE_REACH: f32 = 6.0;
 pub const ZOOM: RangeInclusive<f32> = 0.25..=1.5;
+/// Screen pixels a drag must move before the canvas redraws.
+pub(super) const MIN_MOVE: f32 = 0.5;
 pub(super) const MARGIN: f32 = 56.0;
 pub(super) const MIN_VIEW: Pt = Pt::new(900.0, 560.0);
 
@@ -163,6 +165,7 @@ pub struct State {
     pub viewport_bounds: Bounds<Pixels>,
     pub(super) drag: Option<DragMode>,
     pub(super) focus_handle: Option<FocusHandle>,
+    pub(super) geometry: Option<Geometry>,
 }
 
 impl Default for State {
@@ -178,6 +181,7 @@ impl Default for State {
             viewport_bounds: Bounds::default(),
             drag: None,
             focus_handle: None,
+            geometry: None,
         }
     }
 }

@@ -5,10 +5,12 @@
 
 mod geometry;
 mod layout;
+mod paint;
 
 use crate::theme::px;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::RangeInclusive;
+use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenuItem};
@@ -28,49 +30,10 @@ use crate::theme::{self, Tone};
 use geometry::*;
 use layout::bounds;
 use layout::*;
+use paint::Scene;
 
 pub use geometry::State;
 pub use layout::fill_missing;
-
-// ---- GPU Painting Helpers --------------------------------------------------
-
-fn paint_arrow(
-    window: &mut Window,
-    pts: [Point<Pixels>; 4],
-    stroke_width: f32,
-    color: Hsla,
-    dashed: bool,
-    ui: f32,
-) {
-    let px = gpui_kit::px;
-    let mut pb = PathBuilder::stroke(px(stroke_width * ui));
-    if dashed {
-        pb = pb.dash_array(&[px(6.0 * ui), px(5.0 * ui)]);
-    }
-    pb.move_to(pts[0]);
-    pb.cubic_bezier_to(pts[3], pts[1], pts[2]);
-    if let Ok(path) = pb.build() {
-        window.paint_path(path, color);
-    }
-
-    let tip = Pt::new(pts[3].x.into(), pts[3].y.into());
-    let ctrl = Pt::new(pts[2].x.into(), pts[2].y.into());
-    let along = tip.sub(ctrl).normalized();
-    let across = Pt::new(-along.y, along.x).scale(5.0 * ui);
-    let base = tip.sub(along.scale(10.0 * ui));
-    let mut head = PathBuilder::fill();
-    head.add_polygon(
-        &[
-            point(px(tip.x), px(tip.y)),
-            point(px(base.x + across.x), px(base.y + across.y)),
-            point(px(base.x - across.x), px(base.y - across.y)),
-        ],
-        true,
-    );
-    if let Ok(path) = head.build() {
-        window.paint_path(path, color);
-    }
-}
 
 // ---- Render ----------------------------------------------------------------
 
@@ -84,11 +47,10 @@ pub fn render(
     let s = theme::surfaces(cx);
     let items = add_items(agents, loc);
 
-    // Sync missing positions and apply one-shot focus/fit.
+    // Rebuild the derived geometry only after an edit, a card move, new agents or a language
+    // change, then apply one-shot focus/fit.
     let (
-        cards,
-        dep_edges,
-        rework_arcs,
+        (cards, dep_edges, rework_arcs, cycles, metas),
         zoom,
         pan,
         selected_id,
@@ -101,9 +63,25 @@ pub fn render(
         let Some(ed) = app.workflows_ui.editing.as_mut() else {
             return div().into_any_element();
         };
-        let nodes = ed.form.flow_nodes();
-        fill_missing(&mut ed.form.layout, &nodes);
-        let cards = card_rects(&ed.form);
+        let key_now = |ed: &super::Editing| (ed.form.revision(), ed.agents_gen, loc);
+        if ed
+            .canvas
+            .geometry
+            .as_ref()
+            .is_none_or(|g| g.key != key_now(ed))
+        {
+            let nodes = ed.form.flow_nodes();
+            fill_missing(ed.form.layout_mut(), &nodes);
+            ed.canvas.geometry = Some(Geometry::build(key_now(ed), &ed.form, issues, agents));
+        }
+        let geometry = ed.canvas.geometry.as_ref().expect("built above");
+        let (cards, edges, rework, cycles, metas) = (
+            geometry.cards.clone(),
+            geometry.edges.clone(),
+            geometry.rework.clone(),
+            geometry.cycles.clone(),
+            geometry.metas.clone(),
+        );
         ed.canvas.ui = theme::scale(cx);
         if ed.canvas.fit_pending {
             ed.canvas.fit_to(&cards);
@@ -118,26 +96,12 @@ pub fn render(
             .focus_handle
             .get_or_insert_with(|| cx.focus_handle())
             .clone();
-        let dep_edges = dependency_edges(&ed.form, &cards);
-        let card_lookup = |id: &str| cards.iter().find(|(c, _)| c == id).map(|(_, r)| *r);
-        let rework_arcs: Vec<(Pt, Pt, u32)> = ed
-            .form
-            .edges
-            .iter()
-            .filter_map(|e| {
-                let from = card_lookup(&e.from)?;
-                let to = card_lookup(&e.to)?;
-                Some((port_pos(from, true), port_pos(to, false), e.max_loops))
-            })
-            .collect();
         let snap = ed.canvas.connecting.as_deref().and_then(|from| {
             let ptr = ed.canvas.pointer_scene?;
             drop_target(&cards, from, ptr, ed.canvas.zoom).map(str::to_owned)
         });
         (
-            cards,
-            dep_edges,
-            rework_arcs,
+            (cards, edges, rework, cycles, metas),
             ed.canvas.zoom,
             ed.canvas.pan,
             ed.selected.clone(),
@@ -148,8 +112,6 @@ pub fn render(
             fh,
         )
     };
-
-    let cycles = cycle_edges(issues);
     let danger_color = theme::tone_colors(Tone::Danger, cx).fg;
     let warn_color = theme::tone_colors(Tone::Warning, cx).fg;
     let dot_color = if cx.theme().is_dark() {
@@ -161,10 +123,6 @@ pub fn render(
     let ui = theme::scale(cx);
 
     // Snapshot data for the GPU canvas paint closure.
-    let paint_edges = dep_edges.clone();
-    let paint_rework = rework_arcs.clone();
-    let paint_cycles = cycles.clone();
-    let paint_selected_edge = selected_edge.clone();
     let paint_connecting = connecting.as_ref().and_then(|from| {
         let from_rect = cards.iter().find(|(id, _)| id == from)?.1;
         let start = port_pos(from_rect, true);
@@ -176,6 +134,21 @@ pub fn render(
             .unwrap_or(start);
         Some((start, end))
     });
+    let scene = Scene {
+        zoom,
+        ui,
+        pan,
+        dot_color,
+        muted: s.muted,
+        secondary: s.secondary,
+        accent: s.accent,
+        danger: danger_color,
+        rework: rework_arcs.clone(),
+        edges: dep_edges,
+        cycles,
+        selected_edge,
+        connecting: paint_connecting,
+    };
     let app_bounds_handle = cx.entity().clone();
 
     let vector_layer = canvas(
@@ -193,94 +166,7 @@ pub fn render(
             });
             bounds
         },
-        move |bounds, _, window, _cx| {
-            let origin = bounds.origin;
-            let vw: f32 = bounds.size.width.into();
-            let vh: f32 = bounds.size.height.into();
-            let px = gpui_kit::px;
-            let factor = zoom * ui;
-            let to_win = |p: Pt| -> Point<Pixels> {
-                let ox: f32 = origin.x.into();
-                let oy: f32 = origin.y.into();
-                point(
-                    px(ox + (p.x - pan.x) * factor),
-                    px(oy + (p.y - pan.y) * factor),
-                )
-            };
-
-            // 1. Procedural dot-grid background in scene space.
-            let step = if zoom < 0.45 { 48.0 } else { 24.0 };
-            let start_x = (pan.x / step).floor() * step;
-            let end_x = pan.x + vw / factor + step;
-            let start_y = (pan.y / step).floor() * step;
-            let end_y = pan.y + vh / factor + step;
-            let mut y = start_y;
-            while y <= end_y {
-                let mut x = start_x;
-                while x <= end_x {
-                    let wp = to_win(Pt::new(x, y));
-                    window.paint_quad(fill(
-                        Bounds::new(
-                            point(wp.x - px(ui), wp.y - px(ui)),
-                            size(px(2.0 * ui), px(2.0 * ui)),
-                        ),
-                        dot_color,
-                    ));
-                    x += step;
-                }
-                y += step;
-            }
-
-            // 2. Dashed rework arcs.
-            for (from, to, _) in &paint_rework {
-                let c = arc(*from, *to);
-                paint_arrow(
-                    window,
-                    [to_win(c[0]), to_win(c[1]), to_win(c[2]), to_win(c[3])],
-                    1.5,
-                    s.muted,
-                    true,
-                    ui,
-                );
-            }
-
-            // 3. Dependency curves (red cycles > selected accent > default).
-            for (from_id, to_id, from, to) in &paint_edges {
-                let c = curve(*from, *to);
-                let in_cycle = paint_cycles.contains(&(from_id.clone(), to_id.clone()));
-                let is_sel = paint_selected_edge
-                    .as_ref()
-                    .is_some_and(|(f, t)| f == from_id && t == to_id);
-                let (width, color) = if in_cycle {
-                    (2.5, danger_color)
-                } else if is_sel {
-                    (3.0, s.accent)
-                } else {
-                    (1.75, s.secondary)
-                };
-                paint_arrow(
-                    window,
-                    [to_win(c[0]), to_win(c[1]), to_win(c[2]), to_win(c[3])],
-                    width,
-                    color,
-                    false,
-                    ui,
-                );
-            }
-
-            // 4. Live connection drag preview.
-            if let Some((start, end)) = paint_connecting {
-                let c = curve(start, end);
-                paint_arrow(
-                    window,
-                    [to_win(c[0]), to_win(c[1]), to_win(c[2]), to_win(c[3])],
-                    2.0,
-                    s.accent,
-                    false,
-                    ui,
-                );
-            }
-        },
+        move |bounds, _, window, _cx| paint::paint(&scene, bounds, window),
     )
     .size_full();
 
@@ -308,22 +194,10 @@ pub fn render(
         .collect();
 
     // Build positioned step cards.
-    let nodes_snapshot: Vec<CardMeta> = app
-        .workflows_ui
-        .editing
-        .as_ref()
-        .map(|ed| {
-            ed.form
-                .nodes
-                .iter()
-                .map(|n| card_meta(n, issues, agents, loc))
-                .collect()
-        })
-        .unwrap_or_default();
-
+    let rects: HashMap<&str, Rect2> = cards.iter().map(|(id, r)| (id.as_str(), *r)).collect();
     let mut card_elements: Vec<AnyElement> = Vec::new();
-    for (idx, meta) in nodes_snapshot.into_iter().enumerate() {
-        let Some((_, rect)) = cards.iter().find(|(id, _)| id == &meta.id) else {
+    for (idx, meta) in metas.iter().cloned().enumerate() {
+        let Some(rect) = rects.get(meta.id.as_str()) else {
             continue;
         };
         let local = Pt::new((rect.min.x - pan.x) * zoom, (rect.min.y - pan.y) * zoom);
@@ -782,7 +656,10 @@ pub fn render(
                 return;
             };
             let scene = ed.canvas.screen_to_scene(ev.position);
-            ed.canvas.pointer_scene = Some(scene);
+            let connect_drag = matches!(ed.canvas.drag, Some(DragMode::Connect { .. }));
+            if !connect_drag {
+                ed.canvas.pointer_scene = Some(scene);
+            }
             if ev.pressed_button != Some(MouseButton::Left) {
                 if ed.canvas.drag.take().is_some() || ed.canvas.connecting.take().is_some() {
                     cx.notify();
@@ -792,11 +669,20 @@ pub fn render(
             let Some(drag) = ed.canvas.drag.clone() else {
                 return;
             };
+            // Sub-pixel moves repaint nothing visible, so they do not redraw the window.
+            let factor = ed.canvas.factor();
+            let moved = |dx: f32, dy: f32| dx.abs().max(dy.abs()) * factor >= MIN_MOVE;
             match drag {
                 DragMode::Pan { last_screen } => {
                     let cur = Pt::new(ev.position.x.into(), ev.position.y.into());
-                    let dx = (cur.x - last_screen.x) / ed.canvas.factor();
-                    let dy = (cur.y - last_screen.y) / ed.canvas.factor();
+                    if !moved(
+                        (cur.x - last_screen.x) / factor,
+                        (cur.y - last_screen.y) / factor,
+                    ) {
+                        return;
+                    }
+                    let dx = (cur.x - last_screen.x) / factor;
+                    let dy = (cur.y - last_screen.y) / factor;
                     ed.canvas.pan = Pt::new(ed.canvas.pan.x - dx, ed.canvas.pan.y - dy);
                     ed.canvas.drag = Some(DragMode::Pan { last_screen: cur });
                     cx.notify();
@@ -804,10 +690,20 @@ pub fn render(
                 DragMode::Node { id, offset } => {
                     let next = clamp_position([scene.x - offset.x, scene.y - offset.y])
                         .unwrap_or([0.0, 0.0]);
-                    ed.form.layout.insert(id, next);
+                    let at = ed.form.layout.get(&id).copied().unwrap_or([f32::MAX; 2]);
+                    if !moved(next[0] - at[0], next[1] - at[1]) {
+                        return;
+                    }
+                    ed.form.layout_mut().insert(id, next);
                     cx.notify();
                 }
                 DragMode::Connect { .. } => {
+                    // The pointer is stored only when it redraws, so slow moves add up.
+                    let last = ed.canvas.pointer_scene;
+                    if last.is_some_and(|p| !moved(scene.x - p.x, scene.y - p.y)) {
+                        return;
+                    }
+                    ed.canvas.pointer_scene = Some(scene);
                     cx.notify();
                 }
             }

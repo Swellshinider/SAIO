@@ -222,7 +222,9 @@ press Delete (or use the right-click menu) to remove it, and add a step from the
 right-click menu, where each enabled agent and each other kind is one entry. The canvas pans,
 zooms (Ctrl+scroll), fits the view and lays the steps out again. The arrows on a cycle are drawn
 red, and the step the cycle starts at gets the red border. Rework edges are dashed arcs and are
-edited in the side panel.
+edited in the side panel. The editor validates the workflow again only after an edit or a change
+of the global agents, not while panning, zooming or dragging a step, and the background dots are
+capped in number so a zoomed-out canvas stays cheap.
 
 Clicking a card opens its form in a side panel, and with nothing selected the panel shows the
 issues, a list of the steps (a button each, so the steps can be reached from the keyboard), the

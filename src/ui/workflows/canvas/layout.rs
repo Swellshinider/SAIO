@@ -155,25 +155,85 @@ pub fn bounds(cards: &[(String, Rect2)]) -> Rect2 {
     all.expand_xy(dx, dy)
 }
 
+fn card_index(cards: &[(String, Rect2)]) -> HashMap<&str, Rect2> {
+    cards
+        .iter()
+        .map(|(id, rect)| (id.as_str(), *rect))
+        .collect()
+}
+
 pub(super) fn dependency_edges(
     form: &FlowForm,
     cards: &[(String, Rect2)],
 ) -> Vec<(String, String, Pt, Pt)> {
-    let card = |id: &str| cards.iter().find(|(c, _)| c == id).map(|(_, r)| *r);
+    let index = card_index(cards);
     let mut out = Vec::new();
     for node in &form.nodes {
         for dep in &node.node.depends_on {
-            if let (Some(from), Some(to)) = (card(dep), card(&node.node.id)) {
+            if let (Some(from), Some(to)) =
+                (index.get(dep.as_str()), index.get(node.node.id.as_str()))
+            {
                 out.push((
                     dep.clone(),
                     node.node.id.clone(),
-                    port_pos(from, true),
-                    port_pos(to, false),
+                    port_pos(*from, true),
+                    port_pos(*to, false),
                 ));
             }
         }
     }
     out
+}
+
+/// Rework arcs `(from port, to port, max loops)`.
+fn rework_arcs(form: &FlowForm, cards: &[(String, Rect2)]) -> Vec<(Pt, Pt, u32)> {
+    let index = card_index(cards);
+    form.edges
+        .iter()
+        .filter_map(|e| {
+            let from = index.get(e.from.as_str())?;
+            let to = index.get(e.to.as_str())?;
+            Some((port_pos(*from, true), port_pos(*to, false), e.max_loops))
+        })
+        .collect()
+}
+
+/// What the canvas derives from the form and the issues: rebuilt after an edit or a card
+/// move, not on a pan or zoom.
+pub(super) struct Geometry {
+    pub(super) key: GeometryKey,
+    pub(super) cards: Rc<Vec<(String, Rect2)>>,
+    pub(super) edges: Rc<Vec<(String, String, Pt, Pt)>>,
+    pub(super) rework: Rc<Vec<(Pt, Pt, u32)>>,
+    pub(super) cycles: Rc<HashSet<(String, String)>>,
+    pub(super) metas: Rc<Vec<CardMeta>>,
+}
+
+/// Form edits and card moves, the agents' generation and the language.
+pub(super) type GeometryKey = ((u64, u64), u64, Locale);
+
+impl Geometry {
+    pub(super) fn build(
+        key: GeometryKey,
+        form: &FlowForm,
+        issues: &[FlowIssue],
+        agents: &[AgentProfile],
+    ) -> Self {
+        let cards = card_rects(form);
+        Self {
+            key,
+            edges: Rc::new(dependency_edges(form, &cards)),
+            rework: Rc::new(rework_arcs(form, &cards)),
+            cycles: Rc::new(cycle_edges(issues)),
+            metas: Rc::new(
+                form.nodes
+                    .iter()
+                    .map(|n| card_meta(n, issues, agents, key.2))
+                    .collect(),
+            ),
+            cards: Rc::new(cards),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -227,6 +287,7 @@ pub(super) fn kind_accent(kind: NodeKind, cx: &App) -> Hsla {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct CardMeta {
     pub(super) id: String,
     pub(super) kind: NodeKind,
