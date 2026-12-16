@@ -8,7 +8,7 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::StepAction;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{Sizable, v_flex};
+use gpui_kit::component::{Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
@@ -28,6 +28,17 @@ pub fn scroll_area(id: impl Into<ElementId>, handle: &ScrollHandle, area: impl I
 /// blank tail under the last row.
 pub fn at_end(handle: &ScrollHandle, zoom: f32) -> bool {
     handle.offset().y <= gpui_kit::px(48.0 * zoom) - handle.max_offset().y
+}
+
+/// Two fields side by side that share the width equally; long hints wrap instead of pushing
+/// the right field out of the card.
+pub fn field_row(left: impl IntoElement, right: impl IntoElement) -> Div {
+    h_flex()
+        .w_full()
+        .items_start()
+        .gap(px(16.0))
+        .child(div().flex_1().min_w_0().child(left))
+        .child(div().flex_1().min_w_0().child(right))
 }
 
 /// A labelled form field with an optional small muted hint underneath.
