@@ -13,10 +13,24 @@ pub(super) fn render_editor(
     let loc = app.locale;
     let s = theme::surfaces(cx);
 
-    let (agents, agents_error) = match app.agents() {
-        Ok(a) => (a, None),
-        Err(e) => (Vec::new(), Some(error_text(loc, &e))),
-    };
+    let loaded = app
+        .workflows_ui
+        .editing
+        .as_ref()
+        .is_some_and(|ed| ed.agents.is_none())
+        .then(|| app.agents());
+    let mut agents_error = None;
+    if let Some(result) = loaded {
+        let ed = app.workflows_ui.editing.as_mut();
+        match (result, ed) {
+            (Ok(agents), Some(ed)) => ed.agents = Some(Rc::new(agents)),
+            (Err(e), _) => agents_error = Some(error_text(loc, &e)),
+            _ => {}
+        }
+        if let Some(ed) = app.workflows_ui.editing.as_mut() {
+            ed.agents_gen += 1;
+        }
+    }
 
     ensure_flow_inputs(app, window, cx);
     let selected_step_id = app
@@ -28,7 +42,17 @@ pub(super) fn render_editor(
         ensure_step_inputs(app, sid, window, cx);
     }
 
-    let (input, dirty, is_new, ids_valid, id_input_invalid, saved_info, split_state) = {
+    let (
+        input,
+        issues,
+        agents,
+        dirty,
+        is_new,
+        ids_valid,
+        id_input_invalid,
+        saved_info,
+        split_state,
+    ) = {
         let Some(ed) = app.workflows_ui.editing.as_mut() else {
             return div().into_any_element();
         };
@@ -41,18 +65,24 @@ pub(super) fn render_editor(
             typed.trim() != si.node_id
         });
         let id_invalid = ed.step_inputs.as_ref().is_some_and(|si| si.id_invalid);
+        let agents = ed.agents.clone().unwrap_or_default();
+        let layout_moved = ed.form.layout != ed.layout_saved;
+        let is_new = ed.id.is_none();
+        let saved_info = ed.saved.clone();
+        let checked = ed.checked(&agents);
         (
-            ed.form.to_input(),
-            ed.dirty() || pending_id_dirty,
-            ed.id.is_none(),
-            ed.form.ids_valid(),
+            checked.input.clone(),
+            checked.issues.clone(),
+            agents,
+            checked.input_dirty || layout_moved || pending_id_dirty,
+            is_new,
+            checked.ids_valid,
             id_invalid,
-            ed.saved.clone(),
+            saved_info,
             split,
         )
     };
 
-    let issues = flow::validate(&input, &agents);
     let has_errors = flow::has_errors(&issues);
     let can_save = !has_errors
         && ids_valid
@@ -93,6 +123,7 @@ pub(super) fn render_editor(
                 .gap(px(10.0))
                 .child(
                     Button::new("wf-editor-back")
+                        .debug_selector(|| "wf-editor-back".into())
                         .ghost()
                         .small()
                         .icon(theme::icon::ARROW_LEFT)
@@ -263,13 +294,54 @@ pub(super) fn render_editor(
         .into_any_element()
 }
 
-/// Asks before leaving the editor with unsaved changes.
+/// Asks before deleting a workflow or leaving the editor with unsaved changes.
 pub(crate) fn render_confirm(app: &SaioApp, cx: &mut Context<SaioApp>) -> Option<AnyElement> {
+    let locale = app.locale;
+    if let Some((id, name)) = app.workflows_ui.confirm_delete.clone() {
+        let ask = Confirm {
+            id: "wf-delete",
+            title: locale.text("workflows.delete_title").to_owned(),
+            prompt: locale.text("workflows.delete_body").to_owned(),
+            subject: Some(name),
+            extra: None,
+            back: locale.text("common.cancel").to_owned(),
+            accept: locale.text("common.delete").to_owned(),
+            blocked: false,
+        };
+        return Some(confirm::dialog(
+            ask,
+            |app| app.workflows_ui.confirm_delete = None,
+            move |app, _| {
+                app.workflows_ui.confirm_delete = None;
+                let res = match &app.app_store {
+                    Some(store) => store.delete_flow(&id),
+                    None => Err(Error::Validation("app_db_unavailable")),
+                };
+                match res {
+                    Ok(()) => {
+                        if app
+                            .workflows_ui
+                            .editing
+                            .as_ref()
+                            .and_then(|ed| ed.id.as_deref())
+                            == Some(id.as_str())
+                        {
+                            app.workflows_ui.editing = None;
+                        }
+                        app.toasts
+                            .push(app.locale.text("workflows.deleted"), Tone::Success);
+                        app.global_config_changed();
+                    }
+                    Err(err) => app.toasts.push(error_text(app.locale, &err), Tone::Danger),
+                }
+            },
+            cx,
+        ));
+    }
     let editing = app.workflows_ui.editing.as_ref()?;
     if !editing.confirm_leave {
         return None;
     }
-    let locale = app.locale;
     let ask = Confirm {
         id: "wf-leave",
         title: locale.text("workflows.leave_title").to_owned(),

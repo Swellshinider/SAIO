@@ -360,6 +360,11 @@ impl Store {
         Ok(definition)
     }
 
+    /// Removes a workflow. Runs keep their own snapshot of it.
+    pub fn delete_flow(&self, id: &str) -> Result<()> {
+        self.remove(FLOW, id)
+    }
+
     fn checked_flow(&self, mut input: FlowInput) -> Result<FlowInput> {
         input.name = input.name.trim().to_owned();
         input.description = input.description.trim().to_owned();

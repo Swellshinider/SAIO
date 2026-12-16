@@ -158,12 +158,16 @@ fn duplicating_keeps_positions_and_starts_unsaved() {
 fn dismiss_overlay_closes_confirm_leave_modal() {
     let mut state = State {
         editing: Some(Editing::blank()),
+        ..State::default()
     };
     assert!(!state.dismiss_overlay());
     state.editing.as_mut().unwrap().confirm_leave = true;
     assert!(state.dismiss_overlay());
     assert!(!state.editing.as_ref().unwrap().confirm_leave);
     assert!(!state.dismiss_overlay());
+    state.confirm_delete = Some(("wf".into(), "Flow".into()));
+    assert!(state.dismiss_overlay());
+    assert!(state.confirm_delete.is_none());
 }
 
 #[test]
@@ -227,4 +231,31 @@ fn only_a_source_control_step_keeps_its_publishing_settings() {
     // Any step that asks before it starts keeps its expiry.
     form.nodes[0].node.approval_required = true;
     assert_eq!(form.to_input().nodes[0].config.expiry_hours, Some(6));
+}
+
+#[test]
+fn validation_is_redone_after_an_edit_and_not_after_a_card_move() {
+    let mut ed = Editing::blank();
+    let first = ed.checked(&[]).issues.clone();
+    assert!(Rc::ptr_eq(&first, &ed.checked(&[]).issues), "cached");
+
+    ed.form.layout_mut().insert("ghost".into(), [5.0, 5.0]);
+    assert!(
+        Rc::ptr_eq(&first, &ed.checked(&[]).issues),
+        "a move is not an edit"
+    );
+    assert_eq!(ed.form.revision().1, 1);
+
+    ed.form.add_node(NodeKind::Join, None, [0.0, 0.0]);
+    let (after, dirty, nodes) = {
+        let c = ed.checked(&[]);
+        (c.issues.clone(), c.input_dirty, c.input.nodes.len())
+    };
+    assert!(!Rc::ptr_eq(&first, &after), "an edit validates again");
+    assert!(dirty);
+    assert_eq!(nodes, 1);
+
+    ed.agents_gen += 1;
+    let again = ed.checked(&[]).issues.clone();
+    assert!(!Rc::ptr_eq(&after, &again), "new agents validate again");
 }

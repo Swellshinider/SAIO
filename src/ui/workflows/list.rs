@@ -12,6 +12,7 @@ pub(super) fn render_list(
 ) -> AnyElement {
     let loc = app.locale;
     let s = theme::surfaces(cx);
+    let danger = theme::tone_colors(Tone::Danger, cx).fg;
     let flows_res = app.flows();
     let agents_res = app.agents().map_err(|e| error_text(loc, &e));
 
@@ -94,12 +95,34 @@ pub(super) fn render_list(
                 let updated = loc.format("workflows.updated", &[("date", &date(&flow.updated_at))]);
                 let flow_edit = flow.clone();
                 let flow_dup = flow.clone();
+                let (hover_id, delete_id, delete_name) =
+                    (flow.id.clone(), flow.id.clone(), flow.name.clone());
+                let hovered = app.workflows_ui.hovered_flow.as_deref() == Some(flow.id.as_str());
+                let selector = format!("wf-card-{}", flow.name.to_lowercase());
 
                 grid = grid.child(
                     theme::card(cx)
+                        .id(SharedString::from(format!("wf-card-{}", flow.id)))
+                        .debug_selector(move || selector.clone())
                         .w_full()
                         .min_w_0()
                         .gap(px(10.0))
+                        .hover(|st| st.bg(s.elevated).border_color(s.border_strong))
+                        .cursor_pointer()
+                        .on_hover(cx.listener(move |app, over: &bool, _, cx| {
+                            let current = app.workflows_ui.hovered_flow.as_ref();
+                            if *over && current != Some(&hover_id) {
+                                app.workflows_ui.hovered_flow = Some(hover_id.clone());
+                                cx.notify();
+                            } else if !*over && current == Some(&hover_id) {
+                                app.workflows_ui.hovered_flow = None;
+                                cx.notify();
+                            }
+                        }))
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            app.workflows_ui.editing = Some(Editing::from_definition(&flow_edit));
+                            cx.notify();
+                        }))
                         .child(
                             h_flex()
                                 .w_full()
@@ -152,44 +175,55 @@ pub(super) fn render_list(
                         .child(
                             h_flex()
                                 .w_full()
-                                .pt(px(4.0))
+                                .h(px(24.0))
                                 .items_center()
                                 .justify_between()
                                 .child(div().text_xs().text_color(s.muted).child(updated))
-                                .child(
-                                    h_flex()
-                                        .items_center()
-                                        .gap(px(6.0))
-                                        .child(
-                                            Button::new(SharedString::from(format!(
-                                                "wf-dup-{}",
-                                                flow.id
-                                            )))
-                                            .ghost()
-                                            .xsmall()
-                                            .label(loc.text("workflows.duplicate").to_owned())
-                                            .on_click(cx.listener(move |app, _, _, cx| {
-                                                let loc = app.locale;
-                                                app.workflows_ui.editing =
-                                                    Some(duplicate(&flow_dup, loc));
-                                                cx.notify();
-                                            })),
-                                        )
-                                        .child(
-                                            Button::new(SharedString::from(format!(
-                                                "wf-edit-{}",
-                                                flow.id
-                                            )))
-                                            .secondary()
-                                            .xsmall()
-                                            .label(loc.text("common.edit").to_owned())
-                                            .on_click(cx.listener(move |app, _, _, cx| {
-                                                app.workflows_ui.editing =
-                                                    Some(Editing::from_definition(&flow_edit));
-                                                cx.notify();
-                                            })),
-                                        ),
-                                ),
+                                .when(hovered, |row| {
+                                    row.child(
+                                        h_flex()
+                                            .items_center()
+                                            .gap(px(6.0))
+                                            .child(
+                                                Button::new(SharedString::from(format!(
+                                                    "wf-dup-{}",
+                                                    flow.id
+                                                )))
+                                                .ghost()
+                                                .xsmall()
+                                                .label(loc.text("workflows.duplicate").to_owned())
+                                                .on_click(cx.listener(move |app, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    let loc = app.locale;
+                                                    app.workflows_ui.editing =
+                                                        Some(duplicate(&flow_dup, loc));
+                                                    cx.notify();
+                                                })),
+                                            )
+                                            .child(
+                                                Button::new(SharedString::from(format!(
+                                                    "wf-delete-{}",
+                                                    flow.id
+                                                )))
+                                                .debug_selector(|| "wf-card-delete".into())
+                                                .ghost()
+                                                .xsmall()
+                                                .icon(
+                                                    Icon::new(theme::icon::TRASH)
+                                                        .text_color(danger),
+                                                )
+                                                .tooltip(loc.text("common.delete").to_owned())
+                                                .on_click(cx.listener(move |app, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    app.workflows_ui.confirm_delete = Some((
+                                                        delete_id.clone(),
+                                                        delete_name.clone(),
+                                                    ));
+                                                    cx.notify();
+                                                })),
+                                            ),
+                                    )
+                                }),
                         ),
                 );
             }
