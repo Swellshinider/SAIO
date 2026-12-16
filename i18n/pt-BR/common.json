@@ -5,6 +5,7 @@
   "nav.project_menu": "Opções do projeto",
   "app_settings.appearance": "Aparência",
   "app_settings.appearance_hint": "O tema, o idioma e o zoom são salvos para o seu usuário e valem para todos os projetos.",
+  "app_settings.remember_window": "Lembrar a posição e o tamanho da janela",
   "app_settings.zoom": "Zoom",
   "app_settings.zoom_hint": "Ctrl+Rolagem também aplica zoom (Cmd+Rolagem no macOS).",
   "nav.collapse": "Recolher barra lateral",

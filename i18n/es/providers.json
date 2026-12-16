@@ -2,7 +2,7 @@
   "providers.tab.subscription": "Suscripción",
   "providers.tab.api_key": "Clave de API",
   "providers.intro": "SAIO no hace por sí mismo llamadas a ningún proveedor. Probar ejecuta el cliente nativo con --version, así que muestra que el cliente está instalado. Actualizar pide al cliente los límites de tu suscripción, con tu inicio de sesión y sin ningún turno del modelo.",
-  "providers.api.intro": "Los proveedores por clave de API directa se organizan aparte de los clientes nativos por suscripción. SAIO ejecuta flujos y conversaciones mediante los clientes nativos de la pestaña Suscripción; la ejecución directa por clave de API llegará pronto.",
+  "providers.api.intro": "Próximamente.",
   "providers.api.coming_soon": "Próximamente",
   "providers.api.env_label": "Variable de entorno",
   "providers.usage.title": "Uso de la suscripción",

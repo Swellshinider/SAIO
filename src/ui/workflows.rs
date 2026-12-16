@@ -9,6 +9,7 @@ mod list;
 mod step_inspector;
 
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{
@@ -74,7 +75,7 @@ pub(super) struct StepInputs {
 
 pub(super) struct Editing {
     pub(super) id: Option<String>,
-    pub(super) form: FlowForm,
+    pub(super) form: Tracked,
     baseline: FlowInput,
     saved: Option<(u32, String)>,
     layout_saved: BTreeMap<String, [f32; 2]>,
@@ -86,6 +87,20 @@ pub(super) struct Editing {
     split_state: Option<Entity<ResizableState>>,
     flow_inputs: Option<FlowInputs>,
     pub(super) step_inputs: Option<StepInputs>,
+    /// The global agents the workflow is checked against, read again after `agents_changed`.
+    agents: Option<Rc<Vec<AgentProfile>>>,
+    agents_gen: u64,
+    /// The validation of the form, redone only after an edit or a change of agents.
+    checked: Option<Checked>,
+}
+
+/// What the editor derives from the form for every frame.
+struct Checked {
+    key: (u64, u64),
+    input: FlowInput,
+    issues: Rc<Vec<FlowIssue>>,
+    ids_valid: bool,
+    input_dirty: bool,
 }
 
 impl Editing {
@@ -96,7 +111,10 @@ impl Editing {
             baseline: form.to_input(),
             layout_saved: form.layout.clone(),
             id,
-            form,
+            form: Tracked::new(form),
+            agents: None,
+            agents_gen: 0,
+            checked: None,
             saved,
             selected: None,
             focus: None,
@@ -139,6 +157,22 @@ impl Editing {
         )
     }
 
+    /// The validation of the form against `agents`, redone only when either changed.
+    fn checked(&mut self, agents: &[AgentProfile]) -> &Checked {
+        let key = (self.form.edits(), self.agents_gen);
+        if self.checked.as_ref().is_none_or(|c| c.key != key) {
+            let input = self.form.to_input();
+            self.checked = Some(Checked {
+                key,
+                issues: Rc::new(flow::validate(&input, agents)),
+                ids_valid: self.form.ids_valid(),
+                input_dirty: input != self.baseline,
+                input,
+            });
+        }
+        self.checked.as_ref().expect("checked above")
+    }
+
     fn dirty(&self) -> bool {
         self.form.to_input() != self.baseline || self.form.layout != self.layout_saved
     }
@@ -167,6 +201,10 @@ impl Editing {
 #[derive(Default)]
 pub struct State {
     pub(super) editing: Option<Editing>,
+    /// The workflow card under the pointer, which shows its duplicate and delete buttons.
+    hovered_flow: Option<String>,
+    /// The workflow (id, name) the delete confirmation asks about.
+    pub(crate) confirm_delete: Option<(String, String)>,
 }
 
 impl State {
@@ -183,12 +221,33 @@ impl State {
             .is_some_and(|editing| editing.canvas.viewport_bounds.contains(&at))
     }
 
+    #[cfg(test)]
+    pub(crate) fn is_editing(&self) -> bool {
+        self.editing.is_some()
+    }
+
+    /// The global agents changed: the open editor reads them again.
+    pub(crate) fn agents_changed(&mut self) {
+        if let Some(editing) = &mut self.editing {
+            editing.agents = None;
+        }
+    }
+
+    /// How often the open editor's form was edited, to check that rendering does not edit it.
+    #[cfg(test)]
+    pub(crate) fn form_edits(&self) -> Option<u64> {
+        self.editing.as_ref().map(|ed| ed.form.edits())
+    }
+
     pub fn open_new(&mut self) {
         self.editing = Some(Editing::blank());
     }
 
-    /// Dismisses the unsaved-changes confirmation modal on Escape.
+    /// Dismisses the delete or unsaved-changes confirmation modal on Escape.
     pub fn dismiss_overlay(&mut self) -> bool {
+        if self.confirm_delete.take().is_some() {
+            return true;
+        }
         if let Some(ed) = self.editing.as_mut()
             && ed.confirm_leave
         {

@@ -4,7 +4,7 @@ use std::path::Path;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{InputEvent, InputState, NumberInput, NumberInputEvent};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
-use gpui_kit::component::{Sizable, h_flex, v_flex};
+use gpui_kit::component::{Sizable, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
@@ -284,74 +284,62 @@ pub(super) fn render_budget_section(
     let grid = v_flex()
         .w_full()
         .gap(px(12.0))
-        .child(
-            h_flex()
-                .w_full()
-                .gap(px(16.0))
-                .child(widgets::field(
-                    locale.text("policies.max_cost").to_owned(),
-                    None,
-                    NumberInput::new(&inputs.max_cost).small(),
-                    cx,
-                ))
-                .child(widgets::field(
-                    locale.text("policies.max_runs").to_owned(),
-                    None,
-                    NumberInput::new(&inputs.max_runs).small(),
-                    cx,
-                )),
-        )
-        .child(
-            h_flex()
-                .w_full()
-                .gap(px(16.0))
-                .child(widgets::field(
-                    locale.text("policies.max_tokens").to_owned(),
-                    None,
-                    NumberInput::new(&inputs.max_tokens).small(),
-                    cx,
-                ))
-                .child(widgets::field(
-                    locale.text("policies.max_minutes").to_owned(),
-                    None,
-                    NumberInput::new(&inputs.max_minutes).small(),
-                    cx,
-                )),
-        )
-        .child(
-            h_flex()
-                .w_full()
-                .gap(px(16.0))
-                .child(widgets::field(
-                    locale.text("policies.threshold").to_owned(),
-                    None,
-                    NumberInput::new(&inputs.threshold).small(),
-                    cx,
-                ))
-                .child(widgets::field(
-                    locale.text("policies.on_threshold").to_owned(),
-                    None,
-                    action_select,
-                    cx,
-                )),
-        )
-        .child(
-            h_flex()
-                .w_full()
-                .gap(px(16.0))
-                .child(widgets::field(
-                    locale.text("policies.max_concurrency").to_owned(),
-                    None,
-                    NumberInput::new(&inputs.max_concurrency).small(),
-                    cx,
-                ))
-                .child(widgets::field(
-                    locale.text("policies.max_plan_items").to_owned(),
-                    None,
-                    NumberInput::new(&inputs.max_plan_items).small(),
-                    cx,
-                )),
-        )
+        .child(widgets::field_row(
+            widgets::field(
+                locale.text("policies.max_cost").to_owned(),
+                None,
+                NumberInput::new(&inputs.max_cost).small(),
+                cx,
+            ),
+            widgets::field(
+                locale.text("policies.max_runs").to_owned(),
+                None,
+                NumberInput::new(&inputs.max_runs).small(),
+                cx,
+            ),
+        ))
+        .child(widgets::field_row(
+            widgets::field(
+                locale.text("policies.max_tokens").to_owned(),
+                None,
+                NumberInput::new(&inputs.max_tokens).small(),
+                cx,
+            ),
+            widgets::field(
+                locale.text("policies.max_minutes").to_owned(),
+                None,
+                NumberInput::new(&inputs.max_minutes).small(),
+                cx,
+            ),
+        ))
+        .child(widgets::field_row(
+            widgets::field(
+                locale.text("policies.threshold").to_owned(),
+                None,
+                NumberInput::new(&inputs.threshold).small(),
+                cx,
+            ),
+            widgets::field(
+                locale.text("policies.on_threshold").to_owned(),
+                None,
+                action_select,
+                cx,
+            ),
+        ))
+        .child(widgets::field_row(
+            widgets::field(
+                locale.text("policies.max_concurrency").to_owned(),
+                None,
+                NumberInput::new(&inputs.max_concurrency).small(),
+                cx,
+            ),
+            widgets::field(
+                locale.text("policies.max_plan_items").to_owned(),
+                None,
+                NumberInput::new(&inputs.max_plan_items).small(),
+                cx,
+            ),
+        ))
         .child(div().pt(px(6.0)).child(theme::save_bar(
             "policies-budget-save",
             dirty,

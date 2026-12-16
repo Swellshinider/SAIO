@@ -7,6 +7,8 @@ use gpui_kit::component::input::{
     Input, InputEvent, InputState, NumberInput, NumberInputEvent, Textarea, TextareaState,
 };
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_kit::component::popover::Popover;
+use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::theme::ActiveTheme;
 use gpui_kit::component::{Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
@@ -21,11 +23,13 @@ use crate::model::{
     Provider, SecretsMode,
 };
 use crate::providers;
+use crate::run::report;
 use crate::theme::{self, Tone};
 
 mod detail;
 mod form;
 mod list;
+mod prompt_content;
 #[cfg(test)]
 mod tests;
 
@@ -34,6 +38,15 @@ use form::render_form;
 use list::render_list;
 
 const SPLIT_WIDTH: f32 = 980.0;
+const SCHEMA_HELP_WIDTH: f32 = 360.0;
+const SCHEMA_PREVIEW_MAX_HEIGHT: f32 = 200.0;
+const OUTPUT_SCHEMAS: [&str; 5] = [
+    "",
+    report::PLAN,
+    report::WORKER,
+    report::REVIEW,
+    report::DECISION,
+];
 
 #[derive(Default)]
 enum View {
@@ -46,7 +59,6 @@ enum View {
 struct FormInputs {
     name: Entity<InputState>,
     description: Entity<TextareaState>,
-    preset: Entity<InputState>,
     instructions: Entity<TextareaState>,
     paths: Entity<TextareaState>,
     max_turns: Entity<InputState>,
@@ -55,7 +67,6 @@ struct FormInputs {
     max_instances: Entity<InputState>,
     max_questions: Entity<InputState>,
     writable_roots: Entity<TextareaState>,
-    schema: Entity<TextareaState>,
     _subs: Vec<Subscription>,
 }
 
@@ -81,13 +92,13 @@ struct Form {
     provider: String,
     model: String,
     fallbacks: Vec<String>,
-    preset: String,
     instructions: String,
     permissions: AgentPermissions,
     paths: String,
     writable_roots: String,
     limits: AgentLimits,
     schema: String,
+    stored_schema: Option<String>,
     skill_ids: Vec<String>,
     excluded_skill_ids: Vec<String>,
     instruction_ids: Vec<String>,
@@ -112,20 +123,23 @@ impl Form {
                 fallbacks.push(trimmed.to_owned());
             }
         }
+        let role = input.role.trim().to_lowercase();
+        let instructions = input.instructions.editable_text(&role);
         Self {
             name: input.name.clone(),
             description: input.description.clone(),
-            role: input.role.clone(),
+            role,
             provider: input.model_policy.provider.clone(),
             model: input.model_policy.model.clone(),
             fallbacks,
-            preset: input.instructions.preset.clone(),
-            instructions: input.instructions.custom.clone().unwrap_or_default(),
+            instructions,
             permissions: input.permissions.clone(),
             paths: widgets::join(&input.permissions.filesystem.allowed_paths),
             writable_roots: widgets::join(&input.permissions.writable_roots),
             limits: input.limits.clone(),
             schema: input.output_schema.clone(),
+            stored_schema: (!OUTPUT_SCHEMAS.contains(&input.output_schema.as_str()))
+                .then(|| input.output_schema.clone()),
             skill_ids: input.skill_ids.clone(),
             excluded_skill_ids: input.excluded_skill_ids.clone(),
             instruction_ids: input.instruction_ids.clone(),
@@ -137,12 +151,18 @@ impl Form {
         self.role.trim().to_owned()
     }
 
+    fn output_schema_options(&self) -> Vec<&str> {
+        OUTPUT_SCHEMAS
+            .into_iter()
+            .chain(self.stored_schema.as_deref())
+            .collect()
+    }
+
     fn to_input(&self) -> AgentInput {
         let role = self.role_name();
         let mut permissions = self.permissions.clone();
         permissions.filesystem.allowed_paths = widgets::lines(&self.paths);
         permissions.writable_roots = widgets::lines(&self.writable_roots);
-        let preset = self.preset.trim();
         let custom = self.instructions.trim();
         let mut fallbacks = Vec::new();
         for fb in &self.fallbacks {
@@ -163,11 +183,7 @@ impl Form {
                 fallbacks,
             },
             instructions: Instructions {
-                preset: if preset.is_empty() {
-                    role.clone()
-                } else {
-                    preset.to_owned()
-                },
+                preset: role.clone(),
                 custom: (!custom.is_empty()).then(|| custom.to_owned()),
             },
             role,
@@ -285,26 +301,14 @@ fn enabled_badge(locale: Locale, enabled: bool, cx: &App) -> Div {
     theme::badge(tone, locale.text(key).to_owned(), cx)
 }
 
-fn two_columns(wide: bool, left: impl IntoElement, right: impl IntoElement) -> Div {
+fn two_columns(wide: bool, left: Div, right: Div) -> Div {
     if wide {
         h_flex()
             .w_full()
-            .items_start()
+            .items_stretch()
             .gap(px(theme::SECTION_GAP))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(theme::SECTION_GAP))
-                    .child(left),
-            )
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(theme::SECTION_GAP))
-                    .child(right),
-            )
+            .child(left.flex_1().min_w_0())
+            .child(right.flex_1().min_w_0())
     } else {
         v_flex()
             .w_full()
@@ -312,6 +316,76 @@ fn two_columns(wide: bool, left: impl IntoElement, right: impl IntoElement) -> D
             .child(left)
             .child(right)
     }
+}
+
+fn schema_label(locale: Locale, schema: &str) -> String {
+    if schema.is_empty() {
+        locale.text("agents.schema_free_text").to_owned()
+    } else {
+        schema.to_owned()
+    }
+}
+
+fn schema_section(locale: Locale, schema: &str, body: impl IntoElement, cx: &App) -> Div {
+    let help = locale.text("agents.schema_help").to_owned();
+    let preview =
+        report::schema(schema).and_then(|contract| serde_json::to_string_pretty(&contract).ok());
+    let s = theme::surfaces(cx);
+    theme::card(cx)
+        .w_full()
+        .gap(px(12.0))
+        .debug_selector(|| "agent-output-schema".into())
+        .child(
+            h_flex()
+                .items_center()
+                .gap(px(4.0))
+                .child(
+                    theme::subheading(locale.text("agents.output_schema"), cx).text_size(px(15.0)),
+                )
+                .child(
+                    Popover::new("agent-schema-help-popover")
+                        .trigger(
+                            Button::new("agent-schema-help")
+                                .debug_selector(|| "agent-schema-help".into())
+                                .ghost()
+                                .xsmall()
+                                .icon(theme::icon::INFO)
+                                .accessibility_label(help.clone()),
+                        )
+                        .content(move |_, _, _| {
+                            div()
+                                .max_w(px(SCHEMA_HELP_WIDTH))
+                                .debug_selector(|| "agent-schema-help-text".into())
+                                .child(help.clone())
+                        }),
+                ),
+        )
+        .child(
+            div()
+                .debug_selector(|| "agent-schema-value".into())
+                .child(body),
+        )
+        .when_some(preview, |card, preview| {
+            card.child(
+                div()
+                    .w_full()
+                    .max_h(px(SCHEMA_PREVIEW_MAX_HEIGHT))
+                    .rounded(px(6.0))
+                    .bg(s.elevated)
+                    .overflow_y_scrollbar()
+                    .id(SharedString::from(format!("agent-schema-preview-{schema}")))
+                    .child(
+                        div()
+                            .debug_selector(|| "agent-schema-content".into())
+                            .w_full()
+                            .p(px(10.0))
+                            .font_family(cx.theme().mono_font_family.clone())
+                            .text_xs()
+                            .text_color(s.secondary)
+                            .child(preview),
+                    ),
+            )
+        })
 }
 
 pub fn render(app: &mut SaioApp, window: &mut Window, cx: &mut Context<SaioApp>) -> AnyElement {

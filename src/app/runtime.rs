@@ -45,21 +45,12 @@ impl SaioApp {
         }
 
         // Check if active work ended while the close guard was asking.
-        match self.quit {
-            Quit::Asking if !self.work_in_progress() => {
-                self.leave();
-                soonest = Some(FAST_POLL);
-            }
-            Quit::Stopping if self.projects.is_empty() => {
-                let leaving = self.finalize_leaving();
-                #[cfg(not(test))]
-                if leaving {
-                    cx.quit();
-                }
-                #[cfg(test)]
-                let _ = leaving;
-            }
-            _ => {}
+        if self.quit == Quit::Asking && !self.work_in_progress() {
+            self.leave();
+            soonest = Some(FAST_POLL);
+        }
+        if self.quit == Quit::Stopping && self.projects.is_empty() {
+            self.finish_quit_from_tick(cx);
         }
 
         if let Some(root) = self.project_close.clone()
@@ -140,6 +131,9 @@ impl SaioApp {
 
     pub(crate) fn open_release_notes(&mut self, cx: &mut Context<Self>) {
         self.dismiss_update_popover();
+        if self.global_view != GlobalView::ReleaseNotes {
+            self.release_notes_return_view = self.global_view;
+        }
         self.global_view = GlobalView::ReleaseNotes;
         cx.notify();
     }
@@ -186,14 +180,41 @@ impl SaioApp {
         }
         self.dismiss_update_popover();
         self.pending_update_apply = Some(staged);
-        if self.request_window_close(cx) {
-            #[cfg(not(test))]
+        self.request_window_close(cx);
+    }
+
+    fn finish_quit_from_tick(&mut self, cx: &mut Context<Self>) {
+        if let Some(handle) = self.window {
+            let app = cx.weak_entity();
+            // A close request can tick while GPUI already has the window on the stack.
+            cx.defer(move |cx| {
+                let Some(app) = app.upgrade() else { return };
+                if handle
+                    .update(cx, |_, window, cx| {
+                        app.update(cx, |app, cx| app.quit_after_shutdown(Some(window), cx));
+                    })
+                    .is_err()
+                {
+                    app.update(cx, |app, cx| app.quit_after_shutdown(None, cx));
+                }
+            });
+        } else {
+            self.quit_after_shutdown(None, cx);
+        }
+    }
+
+    fn quit_after_shutdown(&mut self, window: Option<&Window>, cx: &mut Context<Self>) {
+        // A minimized window may never reach the render-time close fallback.
+        if self.quit == Quit::Stopping && self.finalize_leaving(window) && !cfg!(test) {
             cx.quit();
         }
     }
 
     /// Finalizes `Quit::Leaving`, applying any staged update once all project locks are released.
-    fn finalize_leaving(&mut self) -> bool {
+    fn finalize_leaving(&mut self, window: Option<&Window>) -> bool {
+        if let Some(window) = window {
+            self.save_window_bounds(window);
+        }
         if let Some(staged) = self.pending_update_apply.take()
             && let Err(err) = self.updater.apply_staged(&staged)
         {
@@ -212,6 +233,14 @@ impl SaioApp {
             self.window_close_issued = true;
         }
         true
+    }
+
+    fn save_window_bounds(&mut self, window: &Window) {
+        // GPUI reports minimized windows through its visibility API.
+        if self.registry.remember_window && window.is_visible() {
+            self.registry.window_bounds = Some(window.window_bounds().into());
+            self.registry.save();
+        }
     }
 
     /// When the conversations stop working, asks for the subscription limits they moved.
@@ -451,6 +480,7 @@ impl SaioApp {
 
     /// Global agents, roles, workflows, skills or instructions changed: refresh open projects.
     pub(crate) fn global_config_changed(&mut self) {
+        self.workflows_ui.agents_changed();
         for entry in &mut self.projects {
             entry.screens.threads.context_changed();
             entry.screens.threads.refresh();
@@ -498,7 +528,7 @@ impl SaioApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.request_window_close(cx) {
+        if self.close_request(Some(window), cx) {
             self.pending_window_close = false;
             window.remove_window();
             cx.quit();
@@ -510,6 +540,10 @@ impl SaioApp {
 
     /// Test-friendly / windowless close request handler (mirrors minimized/hidden window passes).
     pub(crate) fn request_window_close(&mut self, cx: &mut Context<Self>) -> bool {
+        self.close_request(None, cx)
+    }
+
+    fn close_request(&mut self, window: Option<&Window>, cx: &mut Context<Self>) -> bool {
         if self.quit == Quit::Leaving {
             return true;
         }
@@ -522,7 +556,15 @@ impl SaioApp {
                 self.leave();
             }
         }
-        self.tick(cx);
+        if let Some(window) = window
+            && self.quit == Quit::Stopping
+            && self.projects.is_empty()
+        {
+            self.finalize_leaving(Some(window));
+            cx.notify();
+        } else {
+            self.tick(cx);
+        }
         self.quit == Quit::Leaving
     }
 
@@ -552,9 +594,6 @@ impl SaioApp {
         }
         self.projects
             .retain(|entry| matches!(entry.mode, Mode::Closing(_)));
-        if self.projects.is_empty() {
-            self.finalize_leaving();
-        }
     }
 
     pub(crate) fn request_project_close(&mut self, root: PathBuf, cx: &mut Context<Self>) {

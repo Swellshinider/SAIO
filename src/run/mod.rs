@@ -77,8 +77,8 @@ pub struct AgentJob {
     /// The agent's worktree. It exists when `run_agent` is called, and the
     /// client must run here and nowhere else.
     pub workdir: PathBuf,
-    /// The lower of the node timeout and the profile's runtime limit.
-    pub timeout_seconds: u32,
+    /// The shortest configured timeout, minus the instance's prior runtime.
+    pub timeout_seconds: Option<u32>,
     /// Set when the run is cancelled or interrupted. The backend must then
     /// stop the agent and everything it started.
     pub cancel: Arc<AtomicBool>,
@@ -170,7 +170,7 @@ pub struct TestJob {
     pub denied_commands: Vec<String>,
     /// A worktree holding the work under test. It exists when `run_tests` is called.
     pub workdir: PathBuf,
-    pub timeout_seconds: u32,
+    pub timeout_seconds: Option<u32>,
     pub cancel: Arc<AtomicBool>,
 }
 

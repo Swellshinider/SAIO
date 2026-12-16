@@ -38,7 +38,7 @@ impl SaioApp {
             app.registry.save();
         }
         if upgraded && app.registry.show_release_notes_after_update {
-            app.global_view = GlobalView::ReleaseNotes;
+            app.open_release_notes(cx);
         }
         if app.registry.check_updates_on_startup {
             app.updater.check();
@@ -137,6 +137,7 @@ impl SaioApp {
             projects: Vec::new(),
             selected: None,
             global_view: GlobalView::Project,
+            release_notes_return_view: GlobalView::Project,
             agents_hub_tab: AgentsHubTab::default(),
             inbox: ui::inbox::State::default(),
             agents_ui: ui::agents::State::default(),

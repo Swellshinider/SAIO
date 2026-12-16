@@ -72,6 +72,7 @@ See the [architecture](../architecture.md) and the [security model](../security.
   of blocking the node (it blocks with `too_many_items`, and a Retry plans again), and
   whether a plan with no item should let the per-item nodes after it be skipped instead of
   blocking the fan-out.
+- Behaviour that is present and incomplete is listed in [Known gaps](../pending.md).
 - Whether the cost of each step, not only the run's total, should be recorded and shown.
 - Container isolation as an option beside the client sandbox.
 - Code signing certificate (Windows Authenticode) for the

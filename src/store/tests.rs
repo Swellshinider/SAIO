@@ -124,12 +124,82 @@ fn agent_input_is_validated() {
         store.create_agent(agent_input("A", "")).unwrap_err(),
         Error::Validation("role_required")
     );
-    let mut zero = agent_input("A", "worker");
-    zero.limits.max_turns = 0;
-    assert_eq!(
-        store.create_agent(zero).unwrap_err(),
-        Error::Validation("limits_invalid")
-    );
+}
+
+#[test]
+fn agent_limits_allow_zero_questions_and_require_positive_execution_limits() {
+    let store = memory();
+    let mut input = agent_input("A", "worker");
+    input.limits = AgentLimits {
+        max_turns: None,
+        max_runtime_seconds: None,
+        max_tool_calls: None,
+        max_instances: 1,
+        max_questions: None,
+    };
+    let profile = store.create_agent(input.clone()).unwrap();
+    assert_eq!(store.agent(&profile.id).unwrap().limits, input.limits);
+    for limits in [
+        AgentLimits {
+            max_turns: Some(0),
+            ..input.limits.clone()
+        },
+        AgentLimits {
+            max_runtime_seconds: Some(0),
+            ..input.limits.clone()
+        },
+        AgentLimits {
+            max_tool_calls: Some(0),
+            ..input.limits.clone()
+        },
+        AgentLimits {
+            max_instances: 0,
+            ..input.limits.clone()
+        },
+    ] {
+        let mut invalid = input.clone();
+        invalid.limits = limits;
+        assert_eq!(
+            store.update_agent(&profile.id, invalid).unwrap_err(),
+            Error::Validation("limits_invalid")
+        );
+    }
+    input.limits.max_questions = Some(0);
+    store.update_agent(&profile.id, input.clone()).unwrap();
+    let saved = store.agent(&profile.id).unwrap();
+    assert_eq!(saved.limits, input.limits);
+    store
+        .update_agent(&profile.id, AgentInput::from_profile(&saved))
+        .unwrap();
+}
+
+#[test]
+fn stored_numeric_agent_limits_and_node_timeouts_round_trip() {
+    use serde_json::{from_value, json, to_value};
+
+    let mut limits = json!({
+        "max_turns": 150,
+        "max_runtime_seconds": 1800,
+        "max_tool_calls": 200,
+        "max_instances": 1,
+        "max_questions": 3
+    });
+    let loaded: AgentLimits = from_value(limits.clone()).unwrap();
+    assert_eq!(loaded, AgentLimits::default());
+    assert_eq!(to_value(loaded).unwrap(), limits);
+    limits.as_object_mut().unwrap().remove("max_questions");
+    let loaded: AgentLimits = from_value(limits).unwrap();
+    assert_eq!(loaded.max_questions, Some(3));
+
+    let node = FlowNode::new("step", NodeKind::Agent);
+    assert_eq!(node.timeout_seconds, Some(1800));
+    let mut stored = to_value(&node).unwrap();
+    for value in [Some(1800), Some(0), None] {
+        stored["timeout_seconds"] = json!(value);
+        let loaded: FlowNode = from_value(stored.clone()).unwrap();
+        assert_eq!(loaded.timeout_seconds, value);
+        assert_eq!(to_value(loaded).unwrap(), stored);
+    }
 }
 
 #[test]
@@ -185,6 +255,28 @@ fn a_layout_is_saved_without_a_new_version() {
     assert!(json.as_object_mut().unwrap().remove("layout").is_none());
     let old: WorkflowDefinition = serde_json::from_value(json).unwrap();
     assert!(old.layout.is_empty());
+}
+
+#[test]
+fn a_deleted_flow_is_gone_and_deleting_it_twice_is_not_found() {
+    let store = memory();
+    let agent = store
+        .create_agent(agent_input("Manager", "manager"))
+        .unwrap();
+    let mut node = FlowNode::new("manager", NodeKind::Agent);
+    node.profile_id = Some(agent.id.clone());
+    let created = store
+        .create_flow(FlowInput {
+            name: "Flow".into(),
+            description: String::new(),
+            nodes: vec![node],
+            rework_edges: vec![],
+            settings: FlowSettings::default(),
+        })
+        .unwrap();
+    store.delete_flow(&created.id).unwrap();
+    assert!(store.flows().unwrap().is_empty());
+    assert_eq!(store.delete_flow(&created.id), Err(Error::NotFound));
 }
 
 #[test]
@@ -615,10 +707,11 @@ fn roles_crud_enforces_uniqueness_and_cascades_renames() {
 
     let role = store
         .create_role(RoleInput {
-            name: "Architect".into(),
+            name: " Architect ".into(),
             description: "Designs systems.".into(),
         })
         .unwrap();
+    assert_eq!(role.name, "architect");
     assert_eq!(
         store
             .create_role(RoleInput {
@@ -632,6 +725,7 @@ fn roles_crud_enforces_uniqueness_and_cascades_renames() {
     let agent = store
         .create_agent(agent_input("Lead", "Architect"))
         .unwrap();
+    assert_eq!(agent.role, "architect");
     let skill = store
         .create_skill(
             SkillInput {
@@ -669,23 +763,161 @@ fn roles_crud_enforces_uniqueness_and_cascades_renames() {
             },
         )
         .unwrap();
-    assert_eq!(renamed.name, "System Architect");
-    assert_eq!(store.agent(&agent.id).unwrap().role, "System Architect");
+    assert_eq!(renamed.name, "system architect");
+    assert_eq!(store.agent(&agent.id).unwrap().role, "system architect");
     assert_eq!(
         store.skill(&skill.id).unwrap().activation,
         SkillActivation::ByRole {
-            roles: vec!["System Architect".into()]
+            roles: vec!["system architect".into()]
         }
     );
     assert_eq!(
         store.instruction(&instr.id).unwrap().activation,
         SkillActivation::ByRole {
-            roles: vec!["System Architect".into()]
+            roles: vec!["system architect".into()]
         }
     );
 
     store.delete_role(&role.id).unwrap();
     assert!(store.roles().unwrap().is_empty());
+}
+
+#[test]
+fn role_rename_updates_matching_agent_presets_across_app_reopen() {
+    let dir = crate::project::tests::Scratch::new("app-rename-role");
+    let path = dir.0.join("saio-app.db");
+    let store = Store::open_app_empty(&path).unwrap();
+    let role = store
+        .create_role(RoleInput {
+            name: "planner".into(),
+            description: String::new(),
+        })
+        .unwrap();
+    let mut planner = agent_input("Planner", "planner");
+    planner.instructions.custom = Some("Outline the steps.\nState assumptions.".into());
+    let mut architect = planner.clone();
+    architect.name = "Architect".into();
+    architect.role = "architect".into();
+    architect.instructions.preset = " PLANNER ".into();
+    let mut agents = [
+        store.create_agent(planner).unwrap(),
+        store.create_agent(architect).unwrap(),
+    ];
+
+    store
+        .update_role(
+            &role.id,
+            RoleInput {
+                name: "architect".into(),
+                description: String::new(),
+            },
+        )
+        .unwrap();
+    for agent in &mut agents {
+        agent.role = "architect".into();
+        agent.instructions.preset = "architect".into();
+        assert_eq!(&store.agent(&agent.id).unwrap(), agent);
+    }
+    drop(store);
+
+    let reopened = Store::open_app(&path).unwrap();
+    for agent in agents {
+        assert_eq!(reopened.agent(&agent.id).unwrap(), agent);
+    }
+}
+
+#[test]
+fn open_app_lowercases_saved_roles_and_their_references() {
+    let dir = crate::project::tests::Scratch::new("app-normalize-roles");
+    let path = dir.0.join("saio-app.db");
+    let store = Store::open_app_empty(&path).unwrap();
+    let mut role = AgentRole {
+        id: "role-editor".into(),
+        name: "Éditeur".into(),
+        description: "Reviews drafts.".into(),
+        updated_at: store.now().unwrap(),
+    };
+    store.put(ROLE, &role.id, &role).unwrap();
+
+    let mut agent = store
+        .create_agent(agent_input("Editor", "Éditeur"))
+        .unwrap();
+    agent.role = "ÉDITEUR".into();
+    store.put(AGENT, &agent.id, &agent).unwrap();
+    let mut orphan = store.create_agent(agent_input("Reader", "Reader")).unwrap();
+    orphan.role = "Reader".into();
+    store.put(AGENT, &orphan.id, &orphan).unwrap();
+
+    let activation = SkillActivation::ByRole {
+        roles: vec!["ÉDITEUR".into(), "Éditeur".into(), "another".into()],
+    };
+    let mut skill = store
+        .create_skill(
+            SkillInput {
+                name: "Draft Checklist".into(),
+                description: String::new(),
+                category: String::new(),
+                tags: vec![],
+                content: "Check consistency.".into(),
+                activation: activation.clone(),
+                priority: 0,
+            },
+            SkillChange::Created,
+        )
+        .unwrap();
+    let mut instruction = store
+        .create_instruction(AgentInstructionInput {
+            name: "Editorial Rules".into(),
+            description: String::new(),
+            content: "Preserve headings.".into(),
+            activation,
+            priority: 0,
+        })
+        .unwrap();
+    drop(store);
+
+    role.name = "éditeur".into();
+    agent.role = "éditeur".into();
+    agent.instructions.preset = "éditeur".into();
+    orphan.role = "reader".into();
+    skill.activation = SkillActivation::ByRole {
+        roles: vec!["éditeur".into(), "another".into()],
+    };
+    instruction.activation = skill.activation.clone();
+    for _ in 0..2 {
+        let reopened = Store::open_app(&path).unwrap();
+        assert_eq!(reopened.role(&role.id).unwrap(), role);
+        assert_eq!(reopened.agent(&agent.id).unwrap(), agent);
+        assert_eq!(reopened.agent(&orphan.id).unwrap(), orphan);
+        assert_eq!(reopened.skill(&skill.id).unwrap(), skill);
+        assert_eq!(reopened.instruction(&instruction.id).unwrap(), instruction);
+    }
+}
+
+#[test]
+fn open_app_moves_a_distinct_preset_into_custom_instructions_once() {
+    let dir = crate::project::tests::Scratch::new("app-normalize-presets");
+    let path = dir.0.join("saio-app.db");
+    let store = Store::open_app_empty(&path).unwrap();
+    let mut distinct = agent_input("Checker", "reviewer");
+    distinct.instructions.preset = "Review for regressions.".into();
+    distinct.instructions.custom = Some("Be terse.".into());
+    let distinct = store.create_agent(distinct).unwrap();
+    let mut same = agent_input("Plain", "worker");
+    same.instructions.preset = " WORKER ".into();
+    let same = store.create_agent(same).unwrap();
+    drop(store);
+
+    for _ in 0..2 {
+        let reopened = Store::open_app(&path).unwrap();
+        let moved = reopened.agent(&distinct.id).unwrap();
+        assert_eq!(moved.instructions.preset, "reviewer");
+        assert_eq!(
+            moved.instructions.custom.as_deref(),
+            Some("Review for regressions.\n\nBe terse.")
+        );
+        assert_eq!(reopened.agent(&same.id).unwrap(), same);
+    }
 }
 
 #[test]

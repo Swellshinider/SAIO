@@ -39,8 +39,8 @@ pub(super) use denylist::{file_name, normalize};
 use graph::{
     add_usage, after_integration, author, blocked_node, budget_left, charge, checkpoint_worktrees,
     concurrency_limit, cumulative_cost, dependencies_done, feedback_for, findings_text, flow_node,
-    live, max_questions, node_actor, over, pause_instance, spent, upstream_reports,
-    writer_branches, writes,
+    live, max_questions, node_actor, over, pause_instance, questions_available, spent,
+    upstream_reports, writer_branches, writes,
 };
 pub(super) use graph::{downstream, upstream};
 pub(super) use launch::{Continuation, Launch, execute};
@@ -120,7 +120,7 @@ struct Flight {
     kind: JobKind,
     cancel: Arc<AtomicBool>,
     /// Backend clock second after which the job counts as lost.
-    deadline: u64,
+    deadline: Option<u64>,
     /// The engine told it to stop and only waits for it to end. It still
     /// counts against the concurrency limit, because the process still exists.
     stopping: bool,
@@ -583,6 +583,7 @@ impl Engine {
             .node_index(node)
             .filter(|_| live(run))
             .ok_or_else(invalid)?;
+        let unlimited = max_questions(run, node).is_none();
         let state = &mut run.nodes[i];
         let instance = state
             .agent_instances
@@ -591,7 +592,7 @@ impl Engine {
                 state.round == target.round
                     && instance.question_id == target.question
                     && instance.status == InstanceStatus::AwaitingAnswer
-                    && instance.history.len() < MAX_ANSWER_HISTORY
+                    && (unlimited || instance.history.len() < MAX_ANSWER_HISTORY)
             })
             .ok_or_else(invalid)?;
         let question = instance.question.take().ok_or_else(invalid)?;
@@ -600,6 +601,8 @@ impl Engine {
             answer: text.map_or_else(|| DECLINED.to_owned(), super::redact_answer),
             declined: text.is_none(),
         });
+        let excess = instance.history.len().saturating_sub(MAX_ANSWER_HISTORY);
+        instance.history.drain(..excess);
         instance.status = InstanceStatus::Answered;
         state.status = state.agent_status();
         let event = if text.is_some() {
@@ -641,10 +644,12 @@ impl Engine {
             // What it used beyond its limit is forgiven, so `by` is what it gets.
             let had = instance.extra_limit;
             let usage = &mut instance.usage;
-            usage.turns = usage.turns.min(limits.max_turns.saturating_add(had));
-            usage.tool_calls = usage
-                .tool_calls
-                .min(limits.max_tool_calls.saturating_add(had));
+            if let Some(turns) = limits.max_turns {
+                usage.turns = usage.turns.min(turns.saturating_add(had));
+            }
+            if let Some(calls) = limits.max_tool_calls {
+                usage.tool_calls = usage.tool_calls.min(calls.saturating_add(had));
+            }
             instance.extra_limit = had.saturating_add(by);
             instance.status = InstanceStatus::Answered;
             extended += 1;
@@ -708,7 +713,7 @@ impl Engine {
         let now = self.backend.seconds();
         // Jobs that were told to stop and never ended are given up on.
         self.flights.retain(|f| {
-            let expired = f.stopping && f.deadline <= now;
+            let expired = f.stopping && f.deadline.is_some_and(|deadline| deadline <= now);
             if expired && f.kind == JobKind::Agent {
                 self.late_agents.insert(f.dispatch_key());
             }
@@ -717,7 +722,7 @@ impl Engine {
         let overdue: Vec<_> = self
             .flights
             .iter()
-            .filter(|f| f.deadline <= now)
+            .filter(|f| f.deadline.is_some_and(|deadline| deadline <= now))
             .map(|f| {
                 (
                     f.run_id.clone(),
@@ -980,7 +985,7 @@ impl Engine {
         node_id: &str,
         (round, instance): (u32, u32),
         launch: &Launch,
-        timeout_seconds: u32,
+        timeout_seconds: Option<u32>,
         cancel: Arc<AtomicBool>,
     ) -> Flight {
         Flight {
@@ -995,7 +1000,9 @@ impl Engine {
             },
             kind: launch.kind(),
             cancel,
-            deadline: self.backend.seconds() + u64::from(timeout_seconds) + WATCHDOG_GRACE_SECONDS,
+            deadline: timeout_seconds.map(|seconds| {
+                self.backend.seconds() + u64::from(seconds) + WATCHDOG_GRACE_SECONDS
+            }),
             stopping: false,
         }
     }

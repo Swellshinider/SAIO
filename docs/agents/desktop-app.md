@@ -103,11 +103,12 @@ into four tabs: **Agents**, **Roles**, **Skills** and **Instructions**.
 #### Roles
 
 A global catalog of user-defined roles stored in `<config_dir>/saio.db` (`kind = "role"`). On
-first install, SAIO seeds starter roles (`Planner`, `Worker`, `Reviewer`, `Explorer`,
-`Orchestrator`, `Test Agent`) as editable examples that can be modified or deleted freely.
+first install, SAIO seeds editable roles (`planner`, `worker`, `reviewer`, `explorer`,
+`orchestrator`, `test agent`). Role names are lowercase as you type and when saved.
 Each role card shows its name, description and active usage count across agent profiles, skills
-and instructions. Renaming a role atomically updates matching agent profiles, skills and
-instructions; deleting a role asks for confirmation in a modal dialog (`confirm::dialog`).
+and instructions. The description is for the operator's reference. Renaming a role atomically
+updates matching agent roles and instruction presets, along with role references in skills and
+instructions. Deleting a role asks for confirmation in a modal dialog (`confirm::dialog`).
 
 #### Skills
 
@@ -185,10 +186,26 @@ Global profiles managed under **Agents → Agents** (`<config_dir>/saio.db`), wi
 from the global Roles catalog), provider, model (selected strictly from a combobox of available
 catalog models for the chosen provider, plus optional fallback model checkboxes), instructions,
 permissions and limits, listed as cards. Switching providers automatically updates the selected
-model to the first available model for that provider and filters fallbacks accordingly. The
-detail and the form lay the sections out in two columns (identity and model, permissions and
-limits) with instructions below, and stack them in a narrow window. A change that alters
-something creates a new version. A profile can be disabled or duplicated.
+model to the first available model for that provider and filters fallbacks accordingly.
+The editor and read-only detail place **Identity** and **Model policy** in equal-height
+columns in a wide window and stack them in a narrow window. Below them, full-width sections
+show **Permissions** with its limits, **Custom instructions**, **Instructions** with the
+reusable assignments and total prompt token estimate, **Global skills**, and **Output schema**.
+The estimate includes profile instructions, reusable instructions, and skills. Its pill and
+bar compare that total with the configured reference context window. Each reusable instruction
+and skill shows its own token estimate beside its name. The description is for the operator's
+reference. Saving a change creates a version, and the detail view lists versions below the
+profile. A profile can be disabled or duplicated.
+When editing or duplicating a profile with an instruction preset that differs from its role
+name, that preset text appears at the top of **Custom instructions**. The editor saves the
+selected role name as the preset. Opening the app store moves every such preset into the
+profile's custom instructions the same way and sets the preset to the role name.
+
+**Output schema** offers **Free text** and the structured reports `PlanReport.v1`,
+`WorkerReport.v1`, `ReviewReport.v1` and `DecisionReport.v1`. If a profile has a different
+stored schema, it is also available while editing that profile. The info button beside the
+heading explains when a workflow needs structured output. See
+[Reports](runner.md#reports) for workflow requirements.
 
 On first install, SAIO seeds three starter global agents (Planner, Builder, Reviewer) and a
 starter workflow ("Plan, build, review"), described in the [runner](runner.md#default-workflow).
@@ -199,17 +216,27 @@ each of **Git commit**, **Git push** and **Open pull request**, **Manual** (only
 does it) or **Autonomous** (the agent may do it itself), **Shell with best-effort rules** (a
 guarded shell), **Load my client configuration** (refused for Antigravity) and **Extra writable folders (Codex)**, one
 absolute folder per line. Turning the shell on also turns on file deletion and **Shell with best-effort rules**, and turning
-it off turns those rules off, and file deletion for an agent that cannot write. The limits hold **Maximum questions per step** (default 3, 1 to 20).
+it off turns those rules off, and file deletion for an agent that cannot write.
 What each one does is in [Agent execution](agent-execution.md#permissions) and
 [Interactive sessions](../security/sessions.md#permission-modes-and-the-effect-gate).
+
+Leave **Maximum turns**, **Maximum runtime (seconds)**, **Maximum tool calls** or **Maximum
+questions per step** empty to make that limit unlimited. Enter `0` for **Maximum questions per
+step** to disable questions. The turn, runtime and tool call limits require positive numbers
+when set. **Maximum parallel instances** always requires a positive number. The first stepper
+click on an empty limit fills in the default.
 
 ### Workflows
 
 A global workspace (`GlobalView::Workflows`, linked from **Workflows** in the sidebar, icon rail
 and Command Palette) storing workflow definitions in `<config_dir>/saio.db`. Cards show each
 workflow's status (Ready, Has warnings, Needs fixes, from the same validation as the editor), its
-steps grouped by depth and the global agents it uses, with Edit and Duplicate, plus **New
-workflow** to start blank. Duplicate opens an unsaved copy in the editor.
+steps grouped by depth and the global agents it uses. Clicking a card opens it in the editor.
+While the pointer is over a card it shows **Duplicate**, which opens an unsaved copy in the
+editor, and a red trash button, which asks in a confirmation modal before deleting the workflow
+from `saio.db`. **New workflow** starts a blank one. Past runs keep their own copy of the
+definition, so deleting a workflow leaves them unchanged, and the starter workflow is seeded only
+once, so deleting every workflow does not bring it back.
 
 The editor draws the workflow on a canvas: each step is a card (its id, kind, agent, spawn
 policy and an issue marker) that can be dragged, and the dependencies are arrows. Drag from the
@@ -225,6 +252,10 @@ issues, a list of the steps (a button each, so the steps can be reached from the
 name and description, the settings and the rework edges. A step's form also moves it earlier or
 later in the list: the position on the canvas does not matter to a run, but the order does, since
 the earlier of several ready steps starts first when the agent limit is reached.
+
+Leave **Timeout (seconds)** empty to give the step no timeout of its own. The first stepper
+click on an empty field sets it to 1800 seconds. The
+[runner](runner.md#scheduling) also applies the agent profile's runtime limit when set.
 
 A source control step's form holds **Ask for approval before push, pull request and merge**,
 **Merge the pull request into its base branch** with its **Merge method** (Merge commit, Squash
@@ -448,8 +479,12 @@ section while the app runs. The command palette's **Settings** entry opens Appea
 **Conversations**, **Providers** and **Updates** open their sections.
 
 - **Appearance.** The theme (`System` / `Light` / `Dark`), the language (`English`,
-  `Português (Brasil)`, `Español`) and the zoom, all persisted per user. **Zoom** scales the
-  whole interface in steps: 50, 67, 75, 80, 90, 100, 110, 125, 150, 175 and 200%. `Ctrl+wheel`
+  `Português (Brasil)`, `Español`) and the zoom persist per user. **Remember window position
+  and size** is on by default. SAIO saves the window's position, size and maximized state when
+  its close guard completes while the window is visible. At launch it restores bounds that
+  intersect a connected display, with a minimum size of 800 × 520. With the setting off or no
+  matching bounds, SAIO opens a centered 1280 × 820 window. **Zoom** scales the whole interface
+  in steps: 50, 67, 75, 80, 90, 100, 110, 125, 150, 175 and 200%. `Ctrl+wheel`
   (`Cmd+wheel` on macOS) steps through them from any screen without scrolling it; over the
   workflow canvas the wheel zooms the canvas instead.
 - **Conversations.** Conversation preferences in every project, persisted per user and
@@ -470,7 +505,11 @@ section while the app runs. The command palette's **Settings** entry opens Appea
   `project::app_db_path()`). Switching a native client on runs the Test, which checks that the
   client answers `--version`. An enabled native client's card shows **Subscription usage**: a bar
   for each limit window with the percentage used, the time to its reset, the plan and when it was
-  checked, and **Refresh**, which [asks the client](../architecture.md#providers). When the
+  checked, and **Refresh**, which [asks the client](../architecture.md#providers). Showing the
+  **Subscription** tab asks every enabled native client at once, whether or not it was asked
+  before: on opening Providers, on selecting the tab, and on opening Settings or the command
+  palette entry while Providers is the section on screen. A client that is already being
+  asked is not asked twice. When the
   conversations stop working, SAIO asks again for the enabled providers that answered before, at
   most once a minute each. Provider records in a project database are ignored. The recovery
   profiles (per user, see [Recovery](runner.md#recovery)) are set up here too. A project that
@@ -482,7 +521,9 @@ section while the app runs. The command palette's **Settings** entry opens Appea
   and download/restart actions ([auto-updates](../security.md#auto-updates-and-packaged-releases)).
   Opening **Release Notes** (from App Settings, the Update hover card, the Command Palette, or
   automatically once after an upgrade) renders the sanitized release body in SAIO's safe Markdown
-  renderer alongside the post-update display checkbox and update actions. Restarting to apply a
+  renderer alongside the post-update display checkbox and update actions. **Back** returns to
+  the screen that opened the notes, including the Updates section of App Settings. After an
+  automatic post-update opening, **Back** returns to the project view. Restarting to apply a
   staged update runs through SAIO's close confirmation guard so active runs or turns finish or are
   confirmed before `.saio/lock` is released.
 

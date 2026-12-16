@@ -72,6 +72,11 @@ impl SaioApp {
         self.registry.save();
     }
 
+    pub(crate) fn set_remember_window(&mut self, remember: bool) {
+        self.registry.remember_window = remember;
+        self.registry.save();
+    }
+
     pub(crate) fn set_theme(
         &mut self,
         preference: ThemePreference,
@@ -453,6 +458,7 @@ impl SaioApp {
             PaletteAction::OpenAppSettings(section) => {
                 self.global_view = GlobalView::Settings;
                 self.app_settings_section = section;
+                self.refresh_usage_on_entry();
             }
             PaletteAction::GoTab(tab, stab) => {
                 self.global_view = GlobalView::Project;

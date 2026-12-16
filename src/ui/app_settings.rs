@@ -171,6 +171,7 @@ fn section_nav(app: &SaioApp, compact: bool, cx: &mut Context<SaioApp>) -> Div {
                 })
                 .on_click(cx.listener(move |app, _, _, cx| {
                     app.app_settings_section = section;
+                    app.refresh_usage_on_entry();
                     cx.notify();
                 }))
         }))
@@ -448,13 +449,22 @@ fn appearance(app: &SaioApp, cx: &mut Context<SaioApp>) -> Div {
         languages,
         cx,
     );
+    let remember_window_row = div().w_full().py(px(16.0)).child(widgets::checkbox(
+        "app-remember-window",
+        locale.text("app_settings.remember_window").to_owned(),
+        app.registry.remember_window,
+        cx.listener(|app, checked: &bool, _, cx| {
+            app.set_remember_window(*checked);
+            cx.notify();
+        }),
+    ));
     let zoom_row = row(
         locale.text("app_settings.zoom").to_owned(),
         Some(locale.text("app_settings.zoom_hint")),
         zoom,
         cx,
     );
-    rows([theme_row, language_row, zoom_row], cx)
+    rows([theme_row, language_row, remember_window_row, zoom_row], cx)
 }
 
 fn conversations(app: &mut SaioApp, window: &mut Window, cx: &mut Context<SaioApp>) -> Div {

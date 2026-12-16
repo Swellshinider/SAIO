@@ -170,7 +170,7 @@ pub struct Stream {
     log: Option<std::fs::File>,
     log_bytes: u64,
     log_max: u64,
-    limits: (u32, u32),
+    limits: (Option<u32>, Option<u32>),
     over_limit: Arc<AtomicBool>,
     mismatch: Arc<AtomicBool>,
     closed: bool,

@@ -78,11 +78,10 @@ impl Store {
     }
 
     pub fn create_role(&self, input: RoleInput) -> Result<AgentRole> {
-        let input = clean_role(input)?;
         self.atomic(|store| store.insert_role(input))
     }
 
-    /// Inserts a cleaned role inside an existing transaction (or directly during seeding).
+    /// Validates and inserts a role inside an existing transaction (or directly during seeding).
     pub(crate) fn insert_role(&self, input: RoleInput) -> Result<AgentRole> {
         let input = clean_role(input)?;
         if self
@@ -103,8 +102,8 @@ impl Store {
         Ok(role)
     }
 
-    /// Updates a role. Renaming cascades to global agents, skills and instructions referencing
-    /// the previous name (case-insensitively).
+    /// Updates a role. Renaming cascades to matching agent roles and instruction presets, and
+    /// to skills and instructions referencing the previous name (case-insensitively).
     pub fn update_role(&self, id: &str, input: RoleInput) -> Result<AgentRole> {
         let input = clean_role(input)?;
         self.atomic(|store| {
@@ -136,12 +135,43 @@ impl Store {
         self.remove(ROLE, id)
     }
 
+    pub(super) fn normalize_role_names(&self) -> Result<()> {
+        self.atomic(|store| {
+            for mut role in store.roles()? {
+                let lowercase = role.name.to_lowercase();
+                if role.name != lowercase {
+                    let old_name = std::mem::replace(&mut role.name, lowercase);
+                    store.put(ROLE, &role.id, &role)?;
+                    store.cascade_role_rename(&old_name, &role.name)?;
+                }
+            }
+            for mut agent in store.agents()? {
+                let lowercase = agent.role.to_lowercase();
+                let preset = agent.instructions.preset.trim();
+                let moves_preset = !preset.is_empty() && preset.to_lowercase() != lowercase;
+                if agent.role != lowercase || moves_preset {
+                    agent.role = lowercase;
+                    if moves_preset {
+                        let text = agent.instructions.editable_text(&agent.role);
+                        let text = text.trim();
+                        agent.instructions.custom = (!text.is_empty()).then(|| text.to_owned());
+                        agent.instructions.preset = agent.role.clone();
+                    }
+                    store.put(AGENT, &agent.id, &agent)?;
+                }
+            }
+            Ok(())
+        })
+    }
+
     fn cascade_role_rename(&self, old_name: &str, new_name: &str) -> Result<()> {
+        let old_name = old_name.to_lowercase();
+        let matches_old = |name: &str| name.to_lowercase() == old_name;
         let rewrite_roles = |roles: &mut Vec<String>| -> bool {
             let mut changed = false;
             let mut deduped: Vec<String> = Vec::with_capacity(roles.len());
             for r in roles.iter() {
-                let candidate = if r.eq_ignore_ascii_case(old_name) {
+                let candidate = if matches_old(r) {
                     changed = true;
                     new_name
                 } else {
@@ -159,8 +189,16 @@ impl Store {
             changed
         };
         for mut agent in self.agents()? {
-            if agent.role.eq_ignore_ascii_case(old_name) {
+            let role_changed = agent.role != new_name && matches_old(&agent.role);
+            let preset = &mut agent.instructions.preset;
+            let preset_changed = preset != new_name && matches_old(preset.trim());
+            if role_changed {
                 agent.role = new_name.to_owned();
+            }
+            if preset_changed {
+                *preset = new_name.to_owned();
+            }
+            if role_changed || preset_changed {
                 self.put(AGENT, &agent.id, &agent)?;
             }
         }
@@ -358,6 +396,11 @@ impl Store {
         });
         self.put(FLOW, id, &definition)?;
         Ok(definition)
+    }
+
+    /// Removes a workflow. Runs keep their own snapshot of it.
+    pub fn delete_flow(&self, id: &str) -> Result<()> {
+        self.remove(FLOW, id)
     }
 
     fn checked_flow(&self, mut input: FlowInput) -> Result<FlowInput> {

@@ -14,8 +14,8 @@ fn over_limit(turns: u32, tool_calls: u32) -> Step {
 /// A profile with 5 turns and 4 tool calls.
 fn limited(store: &Store) -> String {
     let mut input = agent_input("Limited", "worker");
-    input.limits.max_turns = 5;
-    input.limits.max_tool_calls = 4;
+    input.limits.max_turns = Some(5);
+    input.limits.max_tool_calls = Some(4);
     input.limits.max_instances = 4;
     store.create_agent(input).unwrap().id
 }
@@ -28,9 +28,78 @@ fn extend(run: &str, node: &str, by: u32) -> Command {
     }
 }
 
-fn turns_and_tool_calls(rig: &Rig) -> Vec<(u32, u32)> {
+fn turns_and_tool_calls(rig: &Rig) -> Vec<(Option<u32>, Option<u32>)> {
     let limits = rig.fake.limits.lock().unwrap();
     limits.iter().map(|l| (l.1, l.2)).collect()
+}
+
+fn unlimited_agent(store: &Store) -> FlowNode {
+    let mut input = agent_input("Unlimited", "worker");
+    input.limits.max_turns = None;
+    input.limits.max_runtime_seconds = None;
+    input.limits.max_tool_calls = None;
+    input.limits.max_questions = None;
+    let profile = store.create_agent(input).unwrap();
+    let mut node = agent("a", &profile.id, &[]);
+    node.timeout_seconds = None;
+    node
+}
+
+#[test]
+fn an_unlimited_step_completes_without_a_watchdog_timeout() {
+    let mut rig = Rig::new();
+    let node = unlimited_agent(rig.store());
+    let id = rig.prepare(vec![node], vec![], FlowSettings::default());
+    rig.engine.handle(Msg::Command(Command::Begin(id.clone())));
+    rig.fake.clock.store(1805, Ordering::SeqCst);
+    rig.tick();
+
+    assert_eq!(rig.run(&id).status, RunStatus::Succeeded);
+    assert_eq!(*rig.fake.limits.lock().unwrap(), [(None, None, None)]);
+}
+
+#[test]
+fn cancel_stops_an_unlimited_step() {
+    let mut rig = Rig::new();
+    let node = unlimited_agent(rig.store());
+    rig.fake.script("a", vec![Step::Hang]);
+    let id = rig.prepare(vec![node], vec![], FlowSettings::default());
+    rig.engine.handle(Msg::Command(Command::Begin(id.clone())));
+    rig.until(|rig| rig.fake.started() == 1);
+    rig.send(Command::Cancel(id.clone()));
+
+    assert_eq!(rig.run(&id).status, RunStatus::Cancelled);
+    assert!(rig.fake.cancels.lock().unwrap()[0].load(Ordering::SeqCst));
+    assert_eq!(rig.engine.in_flight(), 0);
+}
+
+#[test]
+fn either_finite_timeout_can_bound_the_step() {
+    for (node_limit, profile_limit, effective) in [
+        (None, Some(60), Some(60)),
+        (Some(50), None, Some(50)),
+        (Some(50), Some(60), Some(50)),
+    ] {
+        let mut rig = Rig::new();
+        let mut input = agent_input("Worker", "worker");
+        input.limits.max_runtime_seconds = profile_limit;
+        let profile = rig.store().create_agent(input).unwrap();
+        let mut node = agent("a", &profile.id, &[]);
+        node.timeout_seconds = node_limit;
+        let id = rig.start(vec![node], vec![]);
+        assert_eq!(rig.run(&id).status, RunStatus::Succeeded);
+        assert_eq!(rig.fake.limits.lock().unwrap()[0].0, effective);
+    }
+}
+
+#[test]
+fn a_zero_node_timeout_still_expires_before_agent_launch() {
+    let mut rig = Rig::new();
+    let mut node = unlimited_agent(rig.store());
+    node.timeout_seconds = Some(0);
+    let id = rig.start(vec![node], vec![]);
+    assert_eq!(rig.node(&id, "a").failure.as_deref(), Some("timeout"));
+    assert!(rig.fake.launched().is_empty());
 }
 
 #[test]
@@ -79,7 +148,10 @@ fn extending_the_limit_continues_only_the_stopped_instance_on_its_work() {
     assert_eq!(rig.run(&id).status, RunStatus::Succeeded);
     // The one turn it went over by is forgiven, so exactly 50 more turns are left,
     // and the tool calls it had left grow by 50.
-    assert_eq!(turns_and_tool_calls(&rig), [(5, 4), (5, 4), (50, 52)]);
+    assert_eq!(
+        turns_and_tool_calls(&rig),
+        [(Some(5), Some(4)), (Some(5), Some(4)), (Some(50), Some(52))]
+    );
     let trees = rig.fake.vcs.trees.lock().unwrap().clone();
     assert_eq!(trees.len(), 3);
     assert_eq!(trees[2].name, "wide-1");
@@ -92,6 +164,25 @@ fn extending_the_limit_continues_only_the_stopped_instance_on_its_work() {
     let events = rig.store().events(&id).unwrap();
     let extended = events.iter().find(|e| e.kind == EventKind::LimitExtended);
     assert_eq!(extended.unwrap().detail.as_deref(), Some("50"));
+}
+
+#[test]
+fn extending_a_finite_limit_preserves_unlimited_usage() {
+    let mut rig = Rig::new();
+    let mut input = agent_input("Limited", "worker");
+    input.limits.max_turns = Some(5);
+    input.limits.max_tool_calls = None;
+    let profile = rig.store().create_agent(input).unwrap();
+    rig.fake.script("a", vec![over_limit(6, 1000), ok()]);
+    let id = rig.start(vec![agent("a", &profile.id, &[])], vec![]);
+    rig.send(extend(&id, "a", 50));
+
+    assert_eq!(rig.run(&id).status, RunStatus::Succeeded);
+    assert_eq!(
+        turns_and_tool_calls(&rig),
+        [(Some(5), None), (Some(50), None)]
+    );
+    assert_eq!(rig.node(&id, "a").agent_instances[0].usage.tool_calls, 1000);
 }
 
 #[test]
@@ -156,7 +247,7 @@ fn an_interrupted_extension_keeps_the_work_and_the_extension() {
     assert_eq!(rig.run(&id).status, RunStatus::Succeeded);
     let trees = rig.fake.vcs.trees.lock().unwrap().clone();
     assert_eq!(trees[2].start, trees[2].branch);
-    assert_eq!(turns_and_tool_calls(&rig)[2], (55, 54));
+    assert_eq!(turns_and_tool_calls(&rig)[2], (Some(55), Some(54)));
     assert!(prompts_of(&rig, "a")[2].contains(agent::LIMIT_NOTE));
 }
 

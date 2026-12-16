@@ -36,7 +36,7 @@ pub(super) fn clean_task(mut input: TaskInput) -> Result<TaskInput> {
 }
 
 pub(super) fn clean_role(mut input: RoleInput) -> Result<RoleInput> {
-    input.name = input.name.trim().to_owned();
+    input.name = input.name.trim().to_lowercase();
     input.description = input
         .description
         .trim()
@@ -55,7 +55,7 @@ pub(super) fn clean_role(mut input: RoleInput) -> Result<RoleInput> {
 pub(super) fn clean_agent(mut input: AgentInput) -> Result<AgentInput> {
     input.name = input.name.trim().to_owned();
     input.description = input.description.trim().to_owned();
-    input.role = input.role.trim().to_owned();
+    input.role = input.role.trim().to_lowercase();
     input.output_schema = input.output_schema.trim().to_owned();
     input.model_policy.provider = input.model_policy.provider.trim().to_owned();
     input.model_policy.model = input.model_policy.model.trim().to_owned();
@@ -97,13 +97,13 @@ pub(super) fn clean_agent(mut input: AgentInput) -> Result<AgentInput> {
         return Err(Error::Validation("model_invalid"));
     }
     let limits = &input.limits;
-    if [
-        limits.max_turns,
-        limits.max_runtime_seconds,
-        limits.max_tool_calls,
-        limits.max_instances,
-    ]
-    .contains(&0)
+    if limits.max_instances == 0
+        || [
+            limits.max_turns,
+            limits.max_runtime_seconds,
+            limits.max_tool_calls,
+        ]
+        .contains(&Some(0))
     {
         return Err(Error::Validation("limits_invalid"));
     }

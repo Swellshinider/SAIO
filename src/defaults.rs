@@ -10,27 +10,27 @@ use crate::store::Store;
 /// Starter roles seeded once when the app database is initialized.
 pub const DEFAULT_ROLES: [(&str, &str); 6] = [
     (
-        "Planner",
+        "planner",
         "Reads the task and splits it into independent plan items.",
     ),
     (
-        "Worker",
+        "worker",
         "Implements changes for a task or plan item in an isolated worktree.",
     ),
     (
-        "Reviewer",
+        "reviewer",
         "Reviews integrated changes against the task and acceptance criteria.",
     ),
     (
-        "Explorer",
+        "explorer",
         "Inspects the repository and summarizes architecture or relevant context.",
     ),
     (
-        "Orchestrator",
+        "orchestrator",
         "Coordinates decisions and routing across workflow stages.",
     ),
     (
-        "Test Agent",
+        "test agent",
         "Writes and runs automated verification tests.",
     ),
 ];
@@ -128,7 +128,7 @@ pub fn seed_for(store: &Store, client: Client) -> Result<()> {
     let planner = store.create_agent(profile(
         "Planner",
         "Reads the task and splits it into independent items.",
-        "Planner",
+        "planner",
         provider,
         planner_model,
         "Split the task into 1 to 4 independent items. Fewer is better: one item is fine for a \
@@ -140,7 +140,7 @@ pub fn seed_for(store: &Store, client: Client) -> Result<()> {
     let mut builder = profile(
         "Builder",
         "Implements one plan item.",
-        "Worker",
+        "worker",
         provider,
         builder_model,
         "Implement only the plan item you were given and nothing else. Keep the change small and \
@@ -156,7 +156,7 @@ pub fn seed_for(store: &Store, client: Client) -> Result<()> {
     let reviewer = store.create_agent(profile(
         "Reviewer",
         "Reviews the integrated change against the task.",
-        "Reviewer",
+        "reviewer",
         provider,
         reviewer_model,
         "Review the change on the run branch against the task and its acceptance criteria. Ask \

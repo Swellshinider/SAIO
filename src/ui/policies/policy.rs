@@ -485,29 +485,25 @@ pub(super) fn render_policy_section(
                 cx,
             ))
         })
-        .child(
-            h_flex()
-                .w_full()
-                .items_start()
-                .gap(px(16.0))
-                .child(widgets::field(
-                    locale.text("policies.denied_paths").to_owned(),
-                    Some(locale.text("policies.denied_paths_hint").to_owned().into()),
-                    Textarea::new(&inputs.denied_paths).h(px(86.0)),
-                    cx,
-                ))
-                .child(widgets::field(
-                    locale.text("policies.denied_commands").to_owned(),
-                    Some(
-                        locale
-                            .text("policies.denied_commands_hint")
-                            .to_owned()
-                            .into(),
-                    ),
-                    Textarea::new(&inputs.denied_commands).h(px(86.0)),
-                    cx,
-                )),
-        )
+        .child(widgets::field_row(
+            widgets::field(
+                locale.text("policies.denied_paths").to_owned(),
+                Some(locale.text("policies.denied_paths_hint").to_owned().into()),
+                Textarea::new(&inputs.denied_paths).h(px(86.0)),
+                cx,
+            ),
+            widgets::field(
+                locale.text("policies.denied_commands").to_owned(),
+                Some(
+                    locale
+                        .text("policies.denied_commands_hint")
+                        .to_owned()
+                        .into(),
+                ),
+                Textarea::new(&inputs.denied_commands).h(px(86.0)),
+                cx,
+            ),
+        ))
         .child(
             v_flex()
                 .w_full()
@@ -655,29 +651,25 @@ fn clients_and_git(
             locale.text("policies.clients.title").to_owned(),
             cx,
         ))
-        .child(
-            h_flex()
-                .w_full()
-                .items_start()
-                .gap(px(16.0))
-                .child(widgets::field(
-                    locale.text("policies.codex_features").to_owned(),
-                    Some(
-                        locale
-                            .text("policies.codex_features_hint")
-                            .to_owned()
-                            .into(),
-                    ),
-                    Textarea::new(&inputs.codex_features).h(px(86.0)),
-                    cx,
-                ))
-                .child(widgets::field(
-                    locale.text("policies.inherit_env").to_owned(),
-                    Some(locale.text("policies.inherit_env_hint").to_owned().into()),
-                    Textarea::new(&inputs.inherit_env).h(px(86.0)),
-                    cx,
-                )),
-        )
+        .child(widgets::field_row(
+            widgets::field(
+                locale.text("policies.codex_features").to_owned(),
+                Some(
+                    locale
+                        .text("policies.codex_features_hint")
+                        .to_owned()
+                        .into(),
+                ),
+                Textarea::new(&inputs.codex_features).h(px(86.0)),
+                cx,
+            ),
+            widgets::field(
+                locale.text("policies.inherit_env").to_owned(),
+                Some(locale.text("policies.inherit_env_hint").to_owned().into()),
+                Textarea::new(&inputs.inherit_env).h(px(86.0)),
+                cx,
+            ),
+        ))
         .child(theme::subheading(
             locale.text("policies.git.title").to_owned(),
             cx,

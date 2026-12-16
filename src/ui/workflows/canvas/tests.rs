@@ -209,3 +209,41 @@ fn the_camera_maps_window_pixels_at_any_interface_zoom() {
     camera.zoom_at(1.25, at);
     assert_eq!(camera.screen_to_scene(at), Pt::new(100.0, 50.0));
 }
+
+#[test]
+fn the_dot_grid_stays_within_its_budget_at_any_zoom_and_size() {
+    for (zoom, w, h) in [
+        (1.0, 1200.0, 800.0),
+        (0.25, 1200.0, 800.0),
+        (0.25, 8000.0 / 0.25, 4000.0 / 0.25),
+    ] {
+        let step = paint::dot_step(zoom, Pt::new(w, h));
+        let dots = (w / step + 2.0) * (h / step + 2.0);
+        assert!(dots <= 1200.0, "{dots} dots at zoom {zoom}");
+        assert!(
+            step >= 24.0 && (step / 24.0).fract() == 0.0,
+            "aligned to the grid"
+        );
+    }
+}
+
+#[test]
+fn dependency_edges_follow_the_cards_of_a_large_flow() {
+    let nodes: Vec<FlowNode> = (0..200)
+        .map(|i| {
+            let dep = if i == 0 {
+                vec![]
+            } else {
+                vec![format!("n{}", i - 1)]
+            };
+            let mut n = node(&format!("n{i}"), &[]);
+            n.depends_on = dep;
+            n
+        })
+        .collect();
+    let mut f = form(&nodes, vec![]);
+    fill_missing(&mut f.layout, &nodes);
+    let edges = dependency_edges(&f, &card_rects(&f));
+    assert_eq!(edges.len(), 199);
+    assert_eq!((edges[0].0.as_str(), edges[0].1.as_str()), ("n0", "n1"));
+}

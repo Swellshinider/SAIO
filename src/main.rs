@@ -135,12 +135,20 @@ fn main() {
             app::bind_keys(cx);
 
             let mut options = TitleBar::window_options();
-            options.window_bounds = Some(WindowBounds::Windowed(Bounds::centered(
-                None,
-                size(px(1280.0), px(820.0)),
-                cx,
-            )));
-            options.window_min_size = Some(size(px(800.0), px(520.0)));
+            let min_size = size(px(800.0), px(520.0));
+            let displays = cx.displays();
+            let bounds = if let Some((bounds, display)) = restored_window(
+                &registry,
+                min_size,
+                displays.iter().map(|d| (d.id(), d.bounds())),
+            ) {
+                options.display_id = Some(display);
+                bounds
+            } else {
+                WindowBounds::centered(None, size(px(1280.0), px(820.0)), cx)
+            };
+            options.window_bounds = Some(bounds);
+            options.window_min_size = Some(min_size);
 
             let opened = cx.open_window(options, move |window, cx| {
                 let app_view = cx.new(|cx| {
@@ -187,10 +195,69 @@ fn main() {
         });
 }
 
+fn restored_window(
+    registry: &project::Registry,
+    min_size: Size<Pixels>,
+    displays: impl IntoIterator<Item = (DisplayId, Bounds<Pixels>)>,
+) -> Option<(WindowBounds, DisplayId)> {
+    let saved = registry
+        .window_bounds
+        .filter(|_| registry.remember_window)?;
+    let mut bounds = saved.bounds;
+    bounds.size = size(
+        bounds.size.width.max(min_size.width),
+        bounds.size.height.max(min_size.height),
+    );
+    let center = bounds.center();
+    let (display, _) = displays
+        .into_iter()
+        .filter(|(_, display)| saved.bounds.intersects(display))
+        .max_by_key(|(_, display)| display.contains(&center))?;
+    let window_bounds = if saved.maximized {
+        WindowBounds::Maximized(bounds)
+    } else {
+        WindowBounds::Windowed(bounds)
+    };
+    Some((window_bounds, display))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+
+    #[test]
+    fn restores_window_bounds_only_on_a_connected_display_when_enabled() {
+        let min_size = size(px(800.0), px(520.0));
+        let saved = Bounds::new(point(px(-900.0), px(20.0)), size(px(700.0), px(400.0)));
+        let mut registry = project::Registry::default();
+        registry.window_bounds = Some(WindowBounds::Maximized(saved).into());
+        let primary = Bounds::new(point(px(0.0), px(0.0)), size(px(1920.0), px(1080.0)));
+        let secondary = Bounds::new(point(px(-1920.0), px(0.0)), primary.size);
+        let primary_id = DisplayId::new(1);
+        let secondary_id = DisplayId::new(2);
+        let displays = [(primary_id, primary), (secondary_id, secondary)];
+
+        assert_eq!(
+            restored_window(&registry, min_size, displays),
+            Some((
+                WindowBounds::Maximized(Bounds::new(saved.origin, min_size)),
+                secondary_id,
+            )),
+        );
+        assert_eq!(restored_window(&registry, min_size, [displays[0]]), None);
+
+        registry.window_bounds = Some(WindowBounds::Windowed(saved).into());
+        assert_eq!(
+            restored_window(&registry, min_size, displays),
+            Some((
+                WindowBounds::Windowed(Bounds::new(saved.origin, min_size)),
+                secondary_id,
+            )),
+        );
+        registry.remember_window = false;
+        assert_eq!(restored_window(&registry, min_size, displays), None);
+    }
 
     fn args(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| s.to_string()).collect()

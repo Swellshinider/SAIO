@@ -13,7 +13,7 @@ pub(super) fn test_job(commands: &[&str], dir: &Path) -> TestJob {
         commands: commands.iter().map(|c| c.to_string()).collect(),
         denied_commands: Vec::new(),
         workdir: dir.to_path_buf(),
-        timeout_seconds: 120,
+        timeout_seconds: Some(120),
         cancel: Arc::new(AtomicBool::new(false)),
     }
 }
@@ -51,10 +51,11 @@ fn test_commands_run_without_a_shell_and_make_a_report() {
     // Standard error is part of what is kept: that is where a failure says why.
     assert!(!report.results[1].output.is_empty());
 
-    let ok = backend
-        .run_tests(&test_job(&["cargo --version"], &root.0))
-        .unwrap();
+    let mut unlimited = test_job(&["cargo --version", "cargo --version"], &root.0);
+    unlimited.timeout_seconds = None;
+    let ok = backend.run_tests(&unlimited).unwrap();
     assert!(ok.passed && test_report(&ok).passed);
+    assert_eq!(test_report(&ok).results.len(), 2);
 }
 
 #[test]
@@ -156,7 +157,7 @@ fn a_test_command_is_stopped_at_the_timeout_and_on_cancel() {
     fs::write(bin.0.join("scenario.txt"), "hang").unwrap();
     let backend = RealBackend::new(&root.0).with_path(bin.0.clone().into_os_string());
     let mut job = test_job(&["hanger"], &root.0);
-    job.timeout_seconds = 1;
+    job.timeout_seconds = Some(1);
     assert_eq!(backend.run_tests(&job).unwrap_err(), "timeout");
     // Stopped before it starts, it never does.
     let job = test_job(&["hanger"], &root.0);
@@ -164,8 +165,9 @@ fn a_test_command_is_stopped_at_the_timeout_and_on_cancel() {
     assert_eq!(backend.run_tests(&job).unwrap_err(), "cancelled");
 
     // Stopped while it runs, it takes the processes it started with it.
-    fs::write(bin.0.join("scenario.txt"), "child\nhang").unwrap();
-    let job = test_job(&["hanger"], &root.0);
+    fs::write(bin.0.join("scenario.txt"), "child\nsleep 60000").unwrap();
+    let mut job = test_job(&["hanger"], &root.0);
+    job.timeout_seconds = None;
     let cancel = job.cancel.clone();
     let backend = Arc::new(backend);
     let running = {

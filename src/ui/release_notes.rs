@@ -11,7 +11,7 @@ use gpui_kit::component::{Disableable, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use crate::app::{GlobalView, SaioApp};
+use crate::app::SaioApp;
 use crate::theme::{self, Tone};
 use crate::ui::{markdown, widgets};
 use crate::update::{
@@ -67,7 +67,7 @@ pub fn render(app: &mut SaioApp, cx: &mut Context<SaioApp>) -> AnyElement {
                 .icon(theme::icon::ARROW_LEFT)
                 .label(locale.text("common.back").to_owned())
                 .on_click(cx.listener(|app, _, _, cx| {
-                    app.global_view = GlobalView::Project;
+                    app.global_view = app.release_notes_return_view;
                     cx.notify();
                 })),
         )

@@ -30,7 +30,7 @@ struct Form {
 impl Form {
     fn from_role(role: &AgentRole) -> Self {
         Self {
-            name: role.name.clone(),
+            name: role.name.to_lowercase(),
             description: role.description.clone(),
         }
     }
@@ -167,9 +167,17 @@ fn ensure_inputs(app: &mut SaioApp, window: &mut Window, cx: &mut Context<SaioAp
         cx.new(|cx| TextareaState::new(window, cx).default_value(f.description.clone()));
     let mut subs = Vec::new();
     subs.push(
-        cx.subscribe_in(&name, window, |app, inp, ev: &InputEvent, _, cx| {
+        cx.subscribe_in(&name, window, |app, inp, ev: &InputEvent, window, cx| {
             if matches!(ev, InputEvent::Change) {
-                app.roles_ui.form.name = inp.read(cx).value().to_string();
+                let value = inp.read(cx).value();
+                let lowercase = value.to_lowercase();
+                if lowercase != value.as_ref() {
+                    // A single-line input places its caret at the end after set_value.
+                    inp.update(cx, |input, cx| {
+                        input.set_value(lowercase.clone(), window, cx)
+                    });
+                }
+                app.roles_ui.form.name = lowercase;
                 cx.notify();
             }
         }),
