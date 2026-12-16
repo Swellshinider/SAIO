@@ -15,3 +15,8 @@ Behaviour that is present in the app and does not work completely yet.
 - **Role names that differ only by case.** Opening the app store lowercases every role name. Two
   existing roles whose names differ only by case in non-ASCII letters (older uniqueness checks
   compared ASCII case only) both become the same lowercase name.
+- **Window placement on Linux.** The title-bar close button on Linux bypasses SAIO's close
+  handler (`on_window_should_close` in `src/main.rs`), and the window placement is saved only by
+  that handler (`save_window_bounds` in `src/app/runtime.rs`), so closing that way does not save it.
+- **Window placement on Windows.** GPUI can override a saved placement whose center is off-screen
+  (`restored_window` in `src/main.rs` passes it as saved), so the window opens elsewhere.

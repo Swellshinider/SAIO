@@ -216,6 +216,13 @@ and valid spawn settings. A
 definition with errors cannot be saved. A disconnected graph, a disabled profile and a worker
 without a planner and an approval before it are warnings, which do not block saving.
 
+The workflow editor (`src/ui/workflows.rs`) caches what it derives so panning, zooming and
+dragging stay cheap. It validates the definition again only after an edit or a change of the
+global agents. The canvas (`src/ui/workflows/canvas.rs`) rebuilds its scene geometry (cards,
+edges, rework arcs and cycles) only after an edit, a card move, a change of the global agents
+or a change of language, and the dot grid paints at most 1,200 dots (`DOT_BUDGET` in
+`paint.rs`) by widening the dot spacing when the view is zoomed out.
+
 The workflow engine that runs definitions is specified in the
 [workflow runner](agents/runner.md). It runs on its own thread in this process, with
 its own database connection (a separate `saio run` process would put two processes on one
