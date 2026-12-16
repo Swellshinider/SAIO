@@ -21,7 +21,7 @@ fn form_round_trips_the_input() {
     input.permissions.git.pull_request = true;
     input.permissions.guarded_shell = true;
     input.permissions.load_user_config = true;
-    input.limits.max_questions = 7;
+    input.limits.max_questions = Some(7);
     input.instruction_ids = vec!["instruction-assigned".into()];
     input.excluded_instruction_ids = vec!["instruction-global".into()];
     assert_eq!(Form::from_input(&input).to_input(), input);

@@ -94,9 +94,9 @@ fn recovery_resumes_only_the_interrupted_agent_and_keeps_its_usage() {
         ]
     );
     let limits = rig.fake.limits.lock().unwrap();
-    assert_eq!(limits[3].0, limits[0].0 - 6);
-    assert_eq!(limits[3].1, limits[0].1 - 2);
-    assert_eq!(limits[3].2, limits[0].2 - 4);
+    assert_eq!(limits[3].0, limits[0].0.map(|seconds| seconds - 6));
+    assert_eq!(limits[3].1, limits[0].1.map(|turns| turns - 2));
+    assert_eq!(limits[3].2, limits[0].2.map(|calls| calls - 4));
 }
 
 #[test]
@@ -126,7 +126,7 @@ fn exhausted_recovery_allowance_does_not_spawn_a_replacement() {
     rig.fake.native_recovery.store(true, Ordering::SeqCst);
     rig.fake.script("a", vec![Step::SessionLost]);
     let mut node = retrying(agent("a", &p, &[]), 2);
-    node.timeout_seconds = 3;
+    node.timeout_seconds = Some(3);
     let id = rig.start(vec![node], vec![]);
     let dispatch = rig.node(&id, "a").agent_instances[0].dispatch;
     rig.send(Command::ResumeAgent {
@@ -245,7 +245,7 @@ fn the_questions_of_a_step_are_limited_by_its_profile_and_the_last_answer_is_tol
     let mut rig = Rig::new();
     let mut input = agent_input("Asker", "worker");
     input.permissions.can_ask = true;
-    input.limits.max_questions = 2;
+    input.limits.max_questions = Some(2);
     let p = rig.store().create_agent(input).unwrap().id;
     let asked = (0..2).map(|n| asks(&format!("Q{n}")));
     rig.fake
@@ -269,6 +269,28 @@ fn an_agent_whose_profile_does_not_say_so_is_never_offered_a_question() {
     assert_eq!(rig.run(&id).status, RunStatus::Succeeded);
     assert_eq!(started(&rig, "a"), vec![(false, None)]);
     assert!(!prompts_of(&rig, "a")[0].contains("`question`"));
+}
+
+#[test]
+fn unlimited_questions_can_continue_past_the_retained_history() {
+    let mut rig = Rig::new();
+    let mut input = agent_input("Asker", "worker");
+    input.permissions.can_ask = true;
+    input.limits.max_questions = None;
+    let p = rig.store().create_agent(input).unwrap().id;
+    let questions = (0..34).map(|n| asks(&format!("Q{n}?")));
+    rig.fake.script("a", questions.chain([ok()]).collect());
+    let id = rig.start(vec![agent("a", &p, &[])], vec![]);
+    for n in 0..34 {
+        assert_eq!(rig.node(&id, "a").status, NodeStatus::AwaitingAnswer, "{n}");
+        rig.send(answer(&rig, &id, "a", "Go on"));
+    }
+    assert_eq!(rig.run(&id).status, RunStatus::Succeeded);
+    let state = rig.node(&id, "a");
+    let history = &state.agent_instances[0].history;
+    assert_eq!(history.len(), 33);
+    assert_eq!(history.first().unwrap().question, "Q1?");
+    assert_eq!(history.last().unwrap().question, "Q33?");
 }
 
 #[test]
@@ -465,9 +487,9 @@ fn a_continuation_spends_only_the_remaining_limits_and_cumulative_cost_delta() {
     rig.fake.cumulative_cost.store(true, Ordering::SeqCst);
     let mut p = agent_input("Asker", "worker");
     p.permissions.can_ask = true;
-    p.limits.max_turns = 5;
-    p.limits.max_tool_calls = 4;
-    p.limits.max_runtime_seconds = 20;
+    p.limits.max_turns = Some(5);
+    p.limits.max_tool_calls = Some(4);
+    p.limits.max_runtime_seconds = Some(20);
     let p = rig.store().create_agent(p).unwrap().id;
     let first = Step::Ok(AgentResult {
         question: Some("Which?".into()),
@@ -485,7 +507,10 @@ fn a_continuation_spends_only_the_remaining_limits_and_cumulative_cost_delta() {
     rig.send(answer(&rig, &id, "a", "Do it"));
     assert_eq!(rig.run(&id).status, RunStatus::Succeeded);
     assert_eq!(rig.run(&id).totals.cost_usd, 0.375);
-    assert_eq!(*rig.fake.limits.lock().unwrap(), [(20, 5, 4), (13, 3, 0)]);
+    assert_eq!(
+        *rig.fake.limits.lock().unwrap(),
+        [(Some(20), Some(5), Some(4)), (Some(13), Some(3), Some(0))]
+    );
     let briefed = rig.fake.briefed.lock().unwrap();
     assert_eq!(briefed[1].2, briefed[0].2.map(|budget| budget - 0.25));
 }

@@ -289,25 +289,27 @@ impl Engine {
             }
             let timeout_seconds = node
                 .timeout_seconds
-                .min(profile.limits.max_runtime_seconds)
-                .saturating_sub(progress.usage.seconds);
-            profile.limits.max_turns = profile
-                .limits
-                .max_turns
-                .saturating_add(progress.extra_limit)
-                .saturating_sub(progress.usage.turns);
-            profile.limits.max_tool_calls = profile
-                .limits
-                .max_tool_calls
-                .saturating_add(progress.extra_limit)
-                .saturating_sub(progress.usage.tool_calls);
+                .into_iter()
+                .chain(profile.limits.max_runtime_seconds)
+                .min()
+                .map(|seconds| seconds.saturating_sub(progress.usage.seconds));
+            profile.limits.max_turns = profile.limits.max_turns.map(|turns| {
+                turns
+                    .saturating_add(progress.extra_limit)
+                    .saturating_sub(progress.usage.turns)
+            });
+            profile.limits.max_tool_calls = profile.limits.max_tool_calls.map(|calls| {
+                calls
+                    .saturating_add(progress.extra_limit)
+                    .saturating_sub(progress.usage.tool_calls)
+            });
             let budget_left_usd = match (run_budget, progress.budget_usd) {
                 (Some(current), Some(start)) => Some(current.min(start - progress.spent_usd)),
                 (current, _) => current,
             };
-            let failure = if timeout_seconds == 0 {
+            let failure = if timeout_seconds == Some(0) {
                 Some("timeout")
-            } else if profile.limits.max_turns == 0 {
+            } else if profile.limits.max_turns == Some(0) {
                 Some(LIMIT)
             } else if budget_left_usd.is_some_and(|usd| usd <= 0.0) {
                 Some("budget_exceeded")
@@ -325,8 +327,7 @@ impl Engine {
             }
             let instance = index as u32;
             let asking = profile.permissions.can_ask
-                && progress.asked < profile.limits.max_questions
-                && progress.history.len() < MAX_ANSWER_HISTORY;
+                && questions_available(profile.limits.max_questions, progress);
             let recover_work =
                 answered || progress.checkpoint.is_some() || progress.resume_worktree;
             let continuation = recover_work.then(|| Continuation {

@@ -239,7 +239,8 @@ pub(super) fn render_detail(
         cx,
     );
 
-    let seconds = agent.limits.max_runtime_seconds.to_string();
+    let unlimited = || locale.text("agents.unlimited").to_owned();
+    let limit_text = |limit: Option<u32>| limit.map_or_else(unlimited, |value| value.to_string());
     let limits_card = theme::section(
         locale.text("agents.limits").to_owned(),
         None,
@@ -247,19 +248,28 @@ pub(super) fn render_detail(
             &[
                 (
                     locale.text("agents.max_turns"),
-                    agent.limits.max_turns.to_string(),
+                    limit_text(agent.limits.max_turns),
                 ),
                 (
                     locale.text("agents.max_runtime"),
-                    locale.format("agents.seconds", &[("count", &seconds)]),
+                    agent
+                        .limits
+                        .max_runtime_seconds
+                        .map_or_else(unlimited, |seconds| {
+                            locale.format("agents.seconds", &[("count", &seconds.to_string())])
+                        }),
                 ),
                 (
                     locale.text("agents.max_tool_calls"),
-                    agent.limits.max_tool_calls.to_string(),
+                    limit_text(agent.limits.max_tool_calls),
                 ),
                 (
                     locale.text("agents.max_instances"),
                     agent.limits.max_instances.to_string(),
+                ),
+                (
+                    locale.text("agents.max_questions"),
+                    limit_text(agent.limits.max_questions),
                 ),
             ],
             cx,

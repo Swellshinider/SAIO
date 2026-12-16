@@ -120,12 +120,17 @@ nodes](dynamic-nodes.md#dynamic-nodes).
   agents.
 - A node with several instances ends when its last instance does. If any failed, the node
   failed and a retry runs it whole.
-- A node's timeout is the lower of its `timeout_seconds` and the profile's
-  `max_runtime_seconds`. A timeout stops the process tree and counts as a failure. The
-  backend enforces it, and the engine watches too: a job still running 5 seconds after its
-  timeout is told to stop and counted as a `timeout`, and a job that was told to stop and
-  does not end within 5 seconds is given up on. A job being stopped still counts against the
-  concurrency limit, because its process still exists.
+- A node uses the shortest configured timeout from its `timeout_seconds` and the profile's
+  `max_runtime_seconds` when it has a profile. An agent continuation subtracts the instance's
+  runtime already used. With both values unset, the job runs without an execution deadline.
+  The project runtime budget still applies. A timeout stops the process tree and counts as a
+  failure. If a job is still running 5 seconds after its timeout, the engine tells it to stop
+  and records a `timeout`. Cancel stops jobs with or without an execution deadline. The engine
+  gives up on a job that takes more than 5 seconds to stop. During that grace period the job
+  still counts against concurrency.
+- The runner counts turns and tool calls from the event stream and enforces each configured
+  profile limit. Leaving either limit unset allows unlimited usage of that kind within the
+  run's budget.
 - **Failure.**
   - `on_failure` applies: `Retry` runs again up to `max_retries` and then blocks, `Block` stops
     the node and the run waits for the operator, and `AwaitDecision` also lets the operator skip
@@ -235,11 +240,12 @@ instances.
   Continuations count toward run totals and share the originating start's remaining
   time, turns, tool calls and applicable USD allowance.
 - **Reopening and retrying.** Reopen and resume an interrupted run to see its pending
-  questions. Accepted answers stay in the history through automatic and manual retries
+  questions. Retained answers stay in the history through automatic and manual retries
   and are included in fresh prompts. A fresh start after an interruption counts as a new
   start. Rework clears the history. An instance may ask up to its profile's "Maximum
-  questions per step" (`limits.max_questions`, default 3, 1 to 20) per start, with at most 33
-  answered questions in its history.
+  questions per step" (`limits.max_questions`, default 3) per start and can keep up to 33
+  answered questions in its history. With the question limit unset, the instance can keep
+  asking and retains the 33 most recent answers.
 - **Provider sessions.** Answering a question uses a fresh prompt built from the saved
   history. [Recovery](#recovery) covers resuming an interrupted client turn.
 

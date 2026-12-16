@@ -29,6 +29,7 @@ use scheduling::{asking, pipeline, prompts_of, reporting};
 use vcs::{automatic, detail_of, instances, shipping, writer};
 
 type AgentHook = Box<dyn Fn(&AgentJob) + Send + Sync>;
+type JobLimits = (Option<u32>, Option<u32>, Option<u32>);
 
 enum Step {
     Ok(AgentResult),
@@ -88,7 +89,7 @@ struct Fake {
     no_session: AtomicBool,
     native_recovery: AtomicBool,
     cumulative_cost: AtomicBool,
-    limits: Mutex<Vec<(u32, u32, u32)>>,
+    limits: Mutex<Vec<JobLimits>>,
     /// Test jobs that ran, as (node id, commands).
     tested: Mutex<Vec<(String, Vec<String>)>>,
     cancels: Mutex<Vec<Arc<std::sync::atomic::AtomicBool>>>,

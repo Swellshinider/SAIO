@@ -211,11 +211,15 @@ pub(super) fn writes(profile: &AgentProfile) -> bool {
 }
 
 /// Questions an instance of `node_id` may ask: its profile's limit.
-pub(super) fn max_questions(run: &Run, node_id: &str) -> u32 {
+pub(super) fn max_questions(run: &Run, node_id: &str) -> Option<u32> {
     run.flow_node(node_id)
         .and_then(|node| node.profile_id.as_ref())
         .and_then(|id| run.profiles.iter().find(|p| &p.id == id))
-        .map_or(0, |profile| profile.limits.max_questions)
+        .map_or(Some(0), |profile| profile.limits.max_questions)
+}
+
+pub(super) fn questions_available(limit: Option<u32>, instance: &AgentInstance) -> bool {
+    limit.is_none_or(|limit| instance.asked < limit && instance.history.len() < MAX_ANSWER_HISTORY)
 }
 
 /// The profile's name as author, with an address that cannot be a real one.

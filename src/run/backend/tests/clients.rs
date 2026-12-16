@@ -533,7 +533,7 @@ fn a_client_that_never_reads_its_input_is_not_waited_on() {
 fn a_client_that_hangs_is_stopped_at_the_timeout() {
     let fx = Fx::claude("hang");
     let mut job = fx.job(reader());
-    job.timeout_seconds = 1;
+    job.timeout_seconds = Some(1);
     let started = Instant::now();
     assert_eq!(fx.backend.run_agent(&job).unwrap_err(), "timeout");
     assert!(started.elapsed() < Duration::from_secs(30));
@@ -541,8 +541,9 @@ fn a_client_that_hangs_is_stopped_at_the_timeout() {
 
 #[test]
 fn a_stop_ends_the_client_and_everything_it_started() {
-    let fx = Fx::claude("child\nsay {\"type\":\"system\"}\nhang");
-    let job = fx.job(reader());
+    let fx = Fx::claude("child\nsay {\"type\":\"system\"}\nsleep 60000");
+    let mut job = fx.job(reader());
+    job.timeout_seconds = None;
     let cancel = job.cancel.clone();
     let backend = Arc::new(fx.backend);
     let runner = {
@@ -559,9 +560,10 @@ fn a_stop_ends_the_client_and_everything_it_started() {
         .trim()
         .parse()
         .unwrap();
-    assert!(pid_alive(pid));
+    let child_started = pid_alive(pid);
     cancel.store(true, Ordering::SeqCst);
     assert_eq!(runner.join().unwrap().unwrap_err(), "cancelled");
+    assert!(child_started);
     eventually("the child is gone", || !pid_alive(pid));
 }
 
@@ -584,7 +586,7 @@ fn the_profile_limits_stop_a_client_that_goes_on_calling_tools() {
     let script = format!("{}\n{}\n{}\n{}\nhang", tool(1), tool(2), tool(3), tool(4));
     let fx = Fx::claude(&script);
     let mut profile = reader();
-    profile.limits.max_tool_calls = 2;
+    profile.limits.max_tool_calls = Some(2);
     let started = Instant::now();
     let failure = fx.backend.run_agent(&fx.job(profile)).unwrap_err();
     assert_eq!(failure, "limit_exceeded");
@@ -600,7 +602,7 @@ fn a_successful_exit_cannot_hide_a_tool_call_over_the_limit() {
     let tool = r#"say {"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"t1","name":"Read"}]}}"#;
     let fx = Fx::claude(&format!("{tool}\n{result}"));
     let mut job = fx.job(reader());
-    job.profile.limits.max_tool_calls = 0;
+    job.profile.limits.max_tool_calls = Some(0);
     let failure = fx.backend.run_agent(&job).unwrap_err();
     assert_eq!(failure, "limit_exceeded");
     assert_eq!(failure.usage.tool_calls, 1);

@@ -233,8 +233,10 @@ pub(super) fn ensure_step_inputs(
     let concurrency_cap = cx.new(|cx| {
         InputState::new(window, cx).default_value(nf.node.spawn.concurrency_cap.to_string())
     });
-    let timeout =
-        cx.new(|cx| InputState::new(window, cx).default_value(nf.node.timeout_seconds.to_string()));
+    let timeout_text =
+        |value: Option<u32>| value.map(|seconds| seconds.to_string()).unwrap_or_default();
+    let timeout = cx
+        .new(|cx| InputState::new(window, cx).default_value(timeout_text(nf.node.timeout_seconds)));
     let max_retries = cx.new(|cx| {
         InputState::new(window, cx).default_value(nf.node.on_failure.max_retries.to_string())
     });
@@ -379,14 +381,66 @@ pub(super) fn ensure_step_inputs(
         |n: &NodeForm| n.node.spawn.concurrency_cap,
         |n: &mut NodeForm, v| n.node.spawn.concurrency_cap = v
     );
-    bind_node_u32!(
-        timeout,
-        timeout,
-        30,
-        1..=86_400,
-        |n: &NodeForm| n.node.timeout_seconds,
-        |n: &mut NodeForm, v| n.node.timeout_seconds = v
-    );
+    fn node_timeout<'a>(
+        app: &'a mut SaioApp,
+        input: &Entity<InputState>,
+    ) -> Option<&'a mut Option<u32>> {
+        let editor = app.workflows_ui.editing.as_mut()?;
+        let step = editor
+            .step_inputs
+            .as_ref()
+            .filter(|si| si.timeout == *input)?;
+        editor
+            .form
+            .nodes
+            .iter_mut()
+            .find(|n| n.node.id == step.node_id)
+            .map(|n| &mut n.node.timeout_seconds)
+    }
+    const TIMEOUT_RANGE: std::ops::RangeInclusive<u32> = 1..=86_400;
+    subs.push(cx.subscribe_in(
+        &timeout,
+        window,
+        move |app, inp, ev: &InputEvent, window, cx| {
+            if !matches!(
+                ev,
+                InputEvent::Change | InputEvent::Blur | InputEvent::PressEnter { .. }
+            ) {
+                return;
+            }
+            let Some(current) = node_timeout(app, inp) else {
+                return;
+            };
+            let raw = inp.read(cx).value();
+            let raw = raw.trim();
+            if raw.is_empty() {
+                *current = None;
+            } else if let Ok(seconds) = raw.parse::<u32>()
+                && TIMEOUT_RANGE.contains(&seconds)
+            {
+                *current = Some(seconds);
+            } else if !matches!(ev, InputEvent::Change) {
+                let canonical = timeout_text(*current);
+                inp.update(cx, |s, cx| s.set_value(canonical, window, cx));
+            }
+            cx.notify();
+        },
+    ));
+    subs.push(cx.subscribe_in(
+        &timeout,
+        window,
+        |app, inp, ev: &NumberInputEvent, window, cx| {
+            let NumberInputEvent::Step(action) = *ev;
+            if let Some(current) = node_timeout(app, inp) {
+                let next = current.map_or(FlowNode::DEFAULT_TIMEOUT_SECONDS, |seconds| {
+                    widgets::step_u32(seconds, action, 30, TIMEOUT_RANGE)
+                });
+                *current = Some(next);
+                inp.update(cx, |s, cx| s.set_value(next.to_string(), window, cx));
+                cx.notify();
+            }
+        },
+    ));
     bind_node_u32!(
         max_retries,
         max_retries,

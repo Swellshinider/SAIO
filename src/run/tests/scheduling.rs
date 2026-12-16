@@ -668,7 +668,7 @@ fn a_failing_test_blocks_without_a_retry_and_the_operator_can_try_again() {
     let p = worker(rig.store());
     rig.fake.script_tests("tests", vec![Ok(false), Ok(true)]);
     let mut tests = retrying(pipeline("tests", &["a"], &["cargo test"]), 3);
-    tests.timeout_seconds = 60;
+    tests.timeout_seconds = Some(60);
     let id = rig.start(vec![agent("a", &p, &[]), tests], vec![]);
 
     assert_eq!(rig.fake.tested.lock().unwrap().len(), 1, "never retried");

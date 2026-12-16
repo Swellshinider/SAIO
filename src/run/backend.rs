@@ -199,7 +199,7 @@ impl RealBackend {
                 env: &self.env(None, false, &[]),
                 input: None,
                 merge_stderr: false,
-                timeout: Duration::from_secs(2),
+                timeout: Some(Duration::from_secs(2)),
                 drain: None,
                 stop: &|| cancel.load(Ordering::SeqCst).then_some("cancelled"),
             },
@@ -727,7 +727,9 @@ impl Backend for RealBackend {
             env: &env,
             input: Some(line.as_deref().unwrap_or(&job.prompt)),
             merge_stderr: true,
-            timeout: Duration::from_secs(job.timeout_seconds.into()),
+            timeout: job
+                .timeout_seconds
+                .map(|seconds| Duration::from_secs(seconds.into())),
             drain: Some(DRAIN),
             stop: &stop,
         };
@@ -832,16 +834,18 @@ impl Backend for RealBackend {
         let env = self.env(None, false, &[]);
         let redactor = Arc::new(Redactor::new(secret_values(&env)));
         let started = Instant::now();
-        let total = Duration::from_secs(job.timeout_seconds.into());
+        let total = job
+            .timeout_seconds
+            .map(|seconds| Duration::from_secs(seconds.into()));
         let cancel = job.cancel.clone();
         let stop = move || cancel.load(Ordering::SeqCst).then_some("cancelled");
 
         let mut results = Vec::new();
         for (index, (text, program, args)) in commands.iter().enumerate() {
-            let left = total
-                .checked_sub(started.elapsed())
-                .filter(|left| !left.is_zero())
-                .ok_or("timeout")?;
+            let left = total.map(|total| total.saturating_sub(started.elapsed()));
+            if left.is_some_and(|left| left.is_zero()) {
+                return Err("timeout");
+            }
             let tail = Arc::new(Mutex::new(Tail::default()));
             let sink = tail.clone();
             let scrubber = redactor.clone();

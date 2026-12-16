@@ -43,14 +43,14 @@ Every client and test command:
   an extra environment variable for clients in the tool policy. A client whose profile may
   push or open a pull request also gets `SSH_AUTH_SOCK`, `GH_HOST` and `GH_CONFIG_DIR`. SAIO
   never stores or injects provider credentials of its own: a client signs in with its own login.
-- **Runs with a timeout and a stop signal**, and a timeout or a stop ends the process and
-  what it started. Standard error is read with standard output, and both are read to their
-  end by a thread, in chunks. No line over 1 MiB is held, a log stops at 32 MiB, and what a
-  client prints after it ended is ignored.
+- **Runs with a stop signal and any configured timeout.** A timeout or a stop ends the
+  process and what it started. Standard error is read with standard output, and both are read
+  to their end by a thread, in chunks. No line over 1 MiB is held, a log stops at 32 MiB, and
+  what a client prints after it ended is ignored.
 - **Is limited by the client's own controls** as configured from the profile and the tool
   policy, which SAIO refuses to start without (`permission_not_enforceable`), and by the
-  profile's turn and tool-call limits, counted from the event stream. Claude Code and Antigravity are also
-  checked against their own start-up event.
+  profile's configured turn and tool-call limits, counted from the event stream. Claude Code
+  and Antigravity are also checked against their own start-up event.
 - **Writes its output redacted.** The log of an agent is `.saio/runs/<run>/<node>-<n>-<round>.jsonl`.
   It is redacted before it is written (see [Logs and redaction](#logs-and-redaction)), made with the
   folders above it checked for links and the file created new, and events and errors carry
@@ -100,7 +100,7 @@ What remains exposed, and is not neutralized:
   repository's [customization folders](#antigravity-repository-configuration) too.
 - **Test commands run code with the operator's rights and in no sandbox.** They run the
   repository's own tests, which include what an agent just wrote. They get the allowlisted
-  environment, no shell, a timeout and a stop, and nothing else bounds them. Run workflows
+  environment, start directly, and use a stop signal and any configured timeout. Run workflows
   only on repositories and with agents whose output the operator would run.
 - **The redactor is pattern matching.** What it takes out, and what it does not (a secret in a
   sentence, one split over lines other than as a PEM block, hex or percent encodings, an

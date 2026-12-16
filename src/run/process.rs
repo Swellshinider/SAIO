@@ -1,7 +1,7 @@
 //! Starting programs for the runner. `git`, `gh`, the clients and the test
 //! commands all go through here: found only on the PATH, started directly (no
-//! shell) with an environment the caller spells out, run with a timeout and a
-//! stop signal, and stopped with everything they started.
+//! shell) with an environment the caller spells out, an optional timeout and
+//! a stop signal. They are stopped with everything they started.
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -129,9 +129,9 @@ pub struct Spec<'a> {
     pub input: Option<&'a str>,
     /// Standard error goes into the same stream as standard output. Otherwise it is dropped.
     pub merge_stderr: bool,
-    pub timeout: Duration,
+    pub timeout: Option<Duration>,
     /// How long to wait for the output once the program has ended. `None`: the
-    /// time that is left, and at least half a second.
+    /// time left before the deadline, with a minimum of half a second.
     pub drain: Option<Duration>,
     /// Polled while the program runs. A reason stops the program and its tree.
     pub stop: &'a dyn Fn() -> Option<&'static str>,
@@ -201,7 +201,7 @@ pub fn run(spec: &Spec, mut on_chunk: impl FnMut(&[u8]) + Send + 'static) -> Ran
         let _ = done.send(());
     });
 
-    let deadline = Instant::now() + spec.timeout;
+    let deadline = spec.timeout.map(|timeout| Instant::now() + timeout);
     let end = loop {
         match child.try_wait() {
             Ok(Some(status)) => break End::Exit(status.code()),
@@ -212,7 +212,7 @@ pub fn run(spec: &Spec, mut on_chunk: impl FnMut(&[u8]) + Send + 'static) -> Ran
             stop_tree(&mut child);
             break End::Stopped(reason);
         }
-        if Instant::now() >= deadline {
+        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
             stop_tree(&mut child);
             break End::Timeout;
         }
@@ -222,9 +222,14 @@ pub fn run(spec: &Spec, mut on_chunk: impl FnMut(&[u8]) + Send + 'static) -> Ran
     kill_group(child.id());
     let wait = match (end, spec.drain) {
         (End::Exit(_), Some(drain)) => drain,
-        (End::Exit(_), None) => deadline
-            .saturating_duration_since(Instant::now())
-            .max(Duration::from_millis(500)),
+        (End::Exit(_), None) => {
+            let minimum = Duration::from_millis(500);
+            deadline.map_or(minimum, |deadline| {
+                deadline
+                    .saturating_duration_since(Instant::now())
+                    .max(minimum)
+            })
+        }
         // Stopped by force: what is left in the pipe is read, briefly.
         _ => Duration::from_secs(2),
     };
@@ -547,7 +552,7 @@ mod tests {
             env: &[],
             input: None,
             merge_stderr: false,
-            timeout: Duration::from_secs(5),
+            timeout: Some(Duration::from_secs(5)),
             drain: None,
             stop: &|| None,
         };

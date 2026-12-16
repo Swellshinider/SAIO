@@ -188,7 +188,7 @@ pub struct FlowNode {
     /// Ids of the nodes this one waits for.
     pub depends_on: Vec<String>,
     pub spawn: Spawn,
-    pub timeout_seconds: u32,
+    pub timeout_seconds: Option<u32>,
     pub on_failure: OnFailure,
     pub approval_required: bool,
     /// Ignored: kept so older documents still load. Whether a step's changes are kept
@@ -198,6 +198,8 @@ pub struct FlowNode {
 }
 
 impl FlowNode {
+    pub const DEFAULT_TIMEOUT_SECONDS: u32 = 1800;
+
     pub fn new(id: impl Into<String>, kind: NodeKind) -> Self {
         Self {
             id: id.into(),
@@ -205,7 +207,7 @@ impl FlowNode {
             profile_id: None,
             depends_on: Vec::new(),
             spawn: Spawn::default(),
-            timeout_seconds: 1800,
+            timeout_seconds: Some(Self::DEFAULT_TIMEOUT_SECONDS),
             on_failure: OnFailure {
                 action: FailureAction::Block,
                 max_retries: 0,

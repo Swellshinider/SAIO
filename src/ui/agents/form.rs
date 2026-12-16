@@ -1,5 +1,7 @@
 //! The create, edit and duplicate form for app-wide agent profiles.
 
+use std::convert::identity;
+
 use super::*;
 use crate::theme::px;
 
@@ -81,17 +83,18 @@ fn ensure_form_inputs(app: &mut SaioApp, window: &mut Window, cx: &mut Context<S
     let instructions =
         cx.new(|cx| TextareaState::new(window, cx).default_value(f.instructions.clone()));
     let paths = cx.new(|cx| TextareaState::new(window, cx).default_value(f.paths.clone()));
+    let limit_text = |limit: Option<u32>| limit.map(|value| value.to_string()).unwrap_or_default();
     let max_turns =
-        cx.new(|cx| InputState::new(window, cx).default_value(f.limits.max_turns.to_string()));
+        cx.new(|cx| InputState::new(window, cx).default_value(limit_text(f.limits.max_turns)));
     let max_runtime = cx.new(|cx| {
-        InputState::new(window, cx).default_value(f.limits.max_runtime_seconds.to_string())
+        InputState::new(window, cx).default_value(limit_text(f.limits.max_runtime_seconds))
     });
     let max_tool_calls =
-        cx.new(|cx| InputState::new(window, cx).default_value(f.limits.max_tool_calls.to_string()));
+        cx.new(|cx| InputState::new(window, cx).default_value(limit_text(f.limits.max_tool_calls)));
     let max_instances =
         cx.new(|cx| InputState::new(window, cx).default_value(f.limits.max_instances.to_string()));
     let max_questions =
-        cx.new(|cx| InputState::new(window, cx).default_value(f.limits.max_questions.to_string()));
+        cx.new(|cx| InputState::new(window, cx).default_value(limit_text(f.limits.max_questions)));
     let writable_roots =
         cx.new(|cx| TextareaState::new(window, cx).default_value(f.writable_roots.clone()));
     let schema = cx.new(|cx| TextareaState::new(window, cx).default_value(f.schema.clone()));
@@ -117,52 +120,61 @@ fn ensure_form_inputs(app: &mut SaioApp, window: &mut Window, cx: &mut Context<S
     bind_str!(writable_roots, writable_roots);
     bind_str!(schema, schema);
 
+    let parse_optional = |raw: &str| {
+        if raw.is_empty() {
+            Some(None)
+        } else {
+            raw.parse::<u32>().ok().map(Some)
+        }
+    };
+    let parse_required = |raw: &str| raw.parse::<u32>().ok();
     macro_rules! bind_lim {
-        ($inp:expr, $field:ident, $step:expr, $range:expr) => {{
-            subs.push(
-                cx.subscribe_in(
-                    &$inp,
-                    window,
-                    |app, inp, ev: &InputEvent, window, cx| match ev {
-                        InputEvent::Change => {
-                            if let Ok(v) = inp.read(cx).value().trim().parse::<u32>() {
-                                app.agents_ui.form.limits.$field = v;
-                                cx.notify();
-                            }
-                        }
-                        InputEvent::Blur => {
-                            let raw = inp.read(cx).value().to_string();
-                            if let Ok(v) = raw.trim().parse::<u32>() {
-                                app.agents_ui.form.limits.$field = v;
-                            } else {
-                                let canonical = app.agents_ui.form.limits.$field.to_string();
-                                inp.update(cx, |s, cx| s.set_value(canonical, window, cx));
-                            }
-                            cx.notify();
-                        }
-                        _ => {}
-                    },
-                ),
-            );
+        (optional $inp:ident, $field:ident, $step:expr, $range:expr) => {
+            bind_lim!(@bind $inp, $field, $step, $range, parse_optional, identity, Some)
+        };
+        (required $inp:ident, $field:ident, $step:expr, $range:expr) => {
+            bind_lim!(@bind $inp, $field, $step, $range, parse_required, Some, identity)
+        };
+        (@bind $inp:ident, $field:ident, $step:expr, $range:expr, $parse:expr, $view:expr, $wrap:expr) => {{
+            subs.push(cx.subscribe_in(
+                &$inp,
+                window,
+                move |app, inp, ev: &InputEvent, window, cx| {
+                    if !matches!(ev, InputEvent::Change | InputEvent::Blur) {
+                        return;
+                    }
+                    if let Some(v) = ($parse)(inp.read(cx).value().trim()) {
+                        app.agents_ui.form.limits.$field = v;
+                        cx.notify();
+                    } else if matches!(ev, InputEvent::Blur) {
+                        let canonical = limit_text(($view)(app.agents_ui.form.limits.$field));
+                        inp.update(cx, |s, cx| s.set_value(canonical, window, cx));
+                        cx.notify();
+                    }
+                },
+            ));
             subs.push(cx.subscribe_in(
                 &$inp,
                 window,
                 |app, inp, ev: &NumberInputEvent, window, cx| {
                     let NumberInputEvent::Step(action) = *ev;
-                    let cur = app.agents_ui.form.limits.$field;
-                    let next = widgets::step_u32(cur, action, $step, $range);
-                    app.agents_ui.form.limits.$field = next;
+                    let cur: Option<u32> = ($view)(app.agents_ui.form.limits.$field);
+                    let next = cur.map_or_else(
+                        || ($view)(AgentLimits::default().$field).unwrap_or(1),
+                        |value| widgets::step_u32(value, action, $step, $range),
+                    );
+                    app.agents_ui.form.limits.$field = ($wrap)(next);
                     inp.update(cx, |s, cx| s.set_value(next.to_string(), window, cx));
                     cx.notify();
                 },
             ));
         }};
     }
-    bind_lim!(max_turns, max_turns, 5, 1..=1_000_000);
-    bind_lim!(max_runtime, max_runtime_seconds, 60, 1..=1_000_000);
-    bind_lim!(max_tool_calls, max_tool_calls, 10, 1..=1_000_000);
-    bind_lim!(max_instances, max_instances, 1, 1..=1_000_000);
-    bind_lim!(max_questions, max_questions, 1, 1..=20);
+    bind_lim!(optional max_turns, max_turns, 5, 1..=1_000_000);
+    bind_lim!(optional max_runtime, max_runtime_seconds, 60, 1..=1_000_000);
+    bind_lim!(optional max_tool_calls, max_tool_calls, 10, 1..=1_000_000);
+    bind_lim!(required max_instances, max_instances, 1, 1..=1_000_000);
+    bind_lim!(optional max_questions, max_questions, 1, 1..=20);
 
     app.agents_ui.inputs = Some(FormInputs {
         name,
