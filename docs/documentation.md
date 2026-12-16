@@ -36,6 +36,7 @@ Each topic has one owning doc.
 | Implementation internals | [architecture.md](architecture.md) |
 | Versions, packaging and releases | [releasing.md](releasing.md) |
 | Development commands and tests | [development.md](development.md) |
+| Known gaps | [pending.md](pending.md) |
 | Branches and commits | [CONTRIBUTING.md](../CONTRIBUTING.md) |
 
 ## Forbidden
