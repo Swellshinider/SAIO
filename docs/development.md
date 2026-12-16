@@ -97,18 +97,14 @@ CI runs `cargo fmt --check` on Linux, and clippy and the tests on Linux and Wind
 
 ### Cleanup
 
-Rust build and test artifacts (`target/debug/`, `target/release/`, `target/doc/`, incremental caches,
-and build-script outputs) accumulate several gigabytes across runs. Follow a tiered cleanup routine:
-
 - **Scratch directories**: remove any temporary repositories, `SAIO_CONFIG_DIR` folders, or scratch
-  subdirectories created under `target/` during tests or manual checks, and check `git status` so no
-  stray untracked files remain.
-- **During iteration**: use targeted flags when reclaiming space without discarding compiled
-  dependencies — `cargo clean -p saio` clears only the `saio` crate, `cargo clean --doc` clears
-  generated documentation, and `cargo clean --release` clears release artifacts.
-- **After final checks**: run `cargo clean` once the final test and lint pass for a task completes
-  to remove `target/` completely. `cargo clean` leaves `dist/` untouched; remove local packages in
-  `dist/` after verifying them.
+  subdirectories created during tests or manual checks, and check `git status` so no stray
+  untracked files remain.
+- **Local packages**: remove local packages in `dist/` after verifying them.
+- **Cargo build artifacts**: leave `target/` intact so incremental builds reuse compiled
+  dependencies and caches. Cleaning `target/` with `cargo clean` (or targeted flags such as
+  `cargo clean -p saio`, `cargo clean --doc`, or `cargo clean --release`) is a manual step when
+  you want to reclaim disk space.
 
 ## Packaging and releases
 
