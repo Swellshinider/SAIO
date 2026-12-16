@@ -1,4 +1,4 @@
-//! Settings → Agents: the project's agent profiles. A list, a read-only detail
+//! Agents → Agents: app-wide agent profiles. A list, a read-only detail
 //! with the version history, and one form for create, edit and duplicate.
 
 use crate::theme::px;
@@ -13,11 +13,12 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use super::{error_text, widgets};
-use crate::app::{Mode, ProjectEntry, SaioApp};
+use crate::app::{AgentsHubTab, SaioApp};
+use crate::error::Error;
 use crate::i18n::Locale;
 use crate::model::{
-    AgentInput, AgentLimits, AgentPermissions, Instructions, ModelPolicy, NetworkMode, Provider,
-    STANDARD_ROLES, SecretsMode, Tool,
+    AgentInput, AgentLimits, AgentPermissions, AgentRole, Instructions, ModelPolicy, NetworkMode,
+    Provider, SecretsMode,
 };
 use crate::providers;
 use crate::theme::{self, Tone};
@@ -44,10 +45,7 @@ enum View {
 
 struct FormInputs {
     name: Entity<InputState>,
-    custom_role: Entity<InputState>,
     description: Entity<TextareaState>,
-    model: Entity<InputState>,
-    fallbacks: Entity<TextareaState>,
     preset: Entity<InputState>,
     instructions: Entity<TextareaState>,
     paths: Entity<TextareaState>,
@@ -69,8 +67,8 @@ pub struct State {
 }
 
 impl State {
-    pub fn open_new(&mut self, providers: &[Provider]) {
-        self.form = Form::from_input(&blank_input(providers));
+    pub fn open_new(&mut self, providers: &[Provider], roles: &[AgentRole]) {
+        self.form = Form::from_input(&blank_input(providers, roles));
         self.view = View::Form(None);
         self.inputs = None;
     }
@@ -79,11 +77,10 @@ impl State {
 struct Form {
     name: String,
     description: String,
-    role: usize,
-    custom_role: String,
+    role: String,
     provider: String,
     model: String,
-    fallbacks: String,
+    fallbacks: Vec<String>,
     preset: String,
     instructions: String,
     permissions: AgentPermissions,
@@ -99,25 +96,19 @@ struct Form {
 
 impl Default for Form {
     fn default() -> Self {
-        Self::from_input(&blank_input(&[]))
+        Self::from_input(&blank_input(&[], &[]))
     }
 }
 
 impl Form {
     fn from_input(input: &AgentInput) -> Self {
-        let standard = STANDARD_ROLES.iter().position(|r| *r == input.role);
         Self {
             name: input.name.clone(),
             description: input.description.clone(),
-            role: standard.unwrap_or(STANDARD_ROLES.len()),
-            custom_role: if standard.is_some() {
-                String::new()
-            } else {
-                input.role.clone()
-            },
+            role: input.role.clone(),
             provider: input.model_policy.provider.clone(),
             model: input.model_policy.model.clone(),
-            fallbacks: widgets::join(&input.model_policy.fallbacks),
+            fallbacks: input.model_policy.fallbacks.clone(),
             preset: input.instructions.preset.clone(),
             instructions: input.instructions.custom.clone().unwrap_or_default(),
             permissions: input.permissions.clone(),
@@ -133,9 +124,7 @@ impl Form {
     }
 
     fn role_name(&self) -> String {
-        STANDARD_ROLES
-            .get(self.role)
-            .map_or_else(|| self.custom_role.trim().to_owned(), |r| (*r).to_owned())
+        self.role.trim().to_owned()
     }
 
     fn to_input(&self) -> AgentInput {
@@ -151,7 +140,7 @@ impl Form {
             model_policy: ModelPolicy {
                 provider: self.provider.clone(),
                 model: self.model.clone(),
-                fallbacks: widgets::lines(&self.fallbacks),
+                fallbacks: self.fallbacks.clone(),
             },
             instructions: Instructions {
                 preset: if preset.is_empty() {
@@ -189,7 +178,7 @@ impl Form {
     }
 }
 
-fn blank_input(providers: &[Provider]) -> AgentInput {
+fn blank_input(providers: &[Provider], roles: &[AgentRole]) -> AgentInput {
     let provider = providers
         .iter()
         .find(|p| p.enabled)
@@ -198,10 +187,11 @@ fn blank_input(providers: &[Provider]) -> AgentInput {
     let model = providers::models_for(&provider)
         .first()
         .map_or_else(String::new, |m| m.name.to_owned());
+    let role = roles.first().map(|r| r.name.clone()).unwrap_or_default();
     AgentInput {
         name: String::new(),
         description: String::new(),
-        role: STANDARD_ROLES[0].to_owned(),
+        role,
         model_policy: ModelPolicy {
             provider,
             model,
@@ -246,10 +236,11 @@ fn granted(flags: &[(bool, &str)], none: &str) -> String {
 }
 
 fn role_label(locale: Locale, role: &str) -> String {
-    if STANDARD_ROLES.contains(&role) {
-        locale.text(&format!("agents.role.{role}")).to_owned()
+    let trimmed = role.trim();
+    if trimmed.is_empty() {
+        locale.text("common.none").to_owned()
     } else {
-        role.to_owned()
+        trimmed.to_owned()
     }
 }
 
@@ -263,21 +254,6 @@ fn or_none(locale: Locale, text: &str) -> String {
     } else {
         text.to_owned()
     }
-}
-
-fn tool_names(locale: Locale, perms: &AgentPermissions, tools: &[Tool]) -> String {
-    let names: Vec<String> = tools
-        .iter()
-        .filter(|t| perms.tools.contains(&t.id))
-        .map(|t| {
-            if t.enabled {
-                t.name.clone()
-            } else {
-                format!("{} ({})", t.name, locale.text("agents.tool_disabled"))
-            }
-        })
-        .collect();
-    or_none(locale, &names.join(", "))
 }
 
 fn enabled_badge(locale: Locale, enabled: bool, cx: &App) -> Div {
@@ -318,16 +294,11 @@ fn two_columns(wide: bool, left: impl IntoElement, right: impl IntoElement) -> D
     }
 }
 
-pub fn render(
-    app: &mut SaioApp,
-    index: usize,
-    window: &mut Window,
-    cx: &mut Context<SaioApp>,
-) -> AnyElement {
-    let view = match &app.projects[index].screens.agents.view {
-        View::List => return render_list(app, index, window, cx),
+pub fn render(app: &mut SaioApp, window: &mut Window, cx: &mut Context<SaioApp>) -> AnyElement {
+    let view = match &app.agents_ui.view {
+        View::List => return render_list(app, window, cx),
         View::Detail(id) => Some(id.clone()),
-        View::Form(edit) => return render_form(app, index, edit.clone(), window, cx),
+        View::Form(edit) => return render_form(app, edit.clone(), window, cx),
     };
-    render_detail(app, index, &view.unwrap(), window, cx)
+    render_detail(app, &view.unwrap(), window, cx)
 }

@@ -328,7 +328,7 @@ impl State {
         if self.stale || due {
             self.stale = false;
             self.read_at = Some(Instant::now());
-            match load(&cx.ws.store, cx.root, self) {
+            match load(&cx.ws.store, cx.app_store, cx.root, self) {
                 Ok(data) => {
                     self.failed = false;
                     let shown = data.shown_id().map(str::to_owned);
@@ -466,8 +466,12 @@ impl Data {
 
 // ---- Reading ---------------------------------------------------------------
 
-fn load(store: &Store, root: &Path, state: &State) -> Result<Data> {
-    let (mut data, hidden) = store.snapshot(|store| {
+fn load(store: &Store, app_store: Option<&Store>, root: &Path, state: &State) -> Result<Data> {
+    let (flows, hidden) = match app_store {
+        Some(app_store) => startable_flows(app_store)?,
+        None => (Vec::new(), Vec::new()),
+    };
+    let mut data = store.snapshot(|store| {
         let recent = store.recent_runs(state.limit)?;
         let active = store.active_run()?.map(|run| run.id);
         // The picked run may be older than the history reads, so it is read by its id.
@@ -483,8 +487,7 @@ fn load(store: &Store, root: &Path, state: &State) -> Result<Data> {
             let (found, bad) = store.approvals_lenient(&run.id)?;
             (approvals, skipped) = (found, skipped + bad);
         }
-        let (flows, hidden) = startable_flows(store)?;
-        let data = Data {
+        Ok(Data {
             runs: recent.runs,
             #[cfg(test)]
             total: recent.total,
@@ -499,8 +502,7 @@ fn load(store: &Store, root: &Path, state: &State) -> Result<Data> {
             approvals,
             node: None,
             log: Log::default(),
-        };
-        Ok((data, hidden))
+        })
     })?;
     data.hidden_flows = hidden.len();
     data.hidden_reasons = hidden.into_iter().take(MAX_HIDDEN_SHOWN).collect();
@@ -703,8 +705,15 @@ pub fn apply(state: &mut State, cx: &mut Ctx, act: Act) {
             let (Some(task), Some(flow)) = (state.task.clone(), state.flow.clone()) else {
                 return;
             };
+            let Some(app_store) = cx.app_store else {
+                let err = Error::Validation("app_db_unavailable");
+                cx.fail(&err);
+                state.problem(err.code());
+                state.stale = true;
+                return;
+            };
             // What the form shows may be older than the project: look again at the click.
-            if let Some(reason) = check_start(&cx.ws.store, &task, &flow) {
+            if let Some(reason) = check_start(&cx.ws.store, app_store, &task, &flow) {
                 cx.toasts.push(reason.text(cx.locale), Tone::Danger);
                 state.refusal(&reason);
                 return;
@@ -773,6 +782,7 @@ fn dispatch_act(app: &mut SaioApp, root: &Path, act: Act, cx: &mut Context<SaioA
         return;
     };
     let locale = app.locale;
+    let app_store = app.app_store.as_ref();
     let toasts = &mut app.toasts;
     let entry = &mut app.projects[idx];
     let ProjectEntry {
@@ -787,6 +797,7 @@ fn dispatch_act(app: &mut SaioApp, root: &Path, act: Act, cx: &mut Context<SaioA
     };
     let mut ctx = Ctx {
         ws,
+        app_store,
         locale,
         toasts,
         root: project_root,

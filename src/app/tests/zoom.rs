@@ -172,10 +172,8 @@ fn ctrl_wheel_steps_the_zoom_and_scales_the_window(cx: &mut TestAppContext) {
     visual_cx.update(|window, cx| {
         app.update(cx, |app, cx| {
             app.set_zoom(100, cx);
-            app.global_view = GlobalView::Project;
-            app.projects[0].tab = Tab::Settings;
-            app.projects[0].settings_tab = SettingsTab::Workflows;
-            app.projects[0].screens.workflows.open_new();
+            app.global_view = GlobalView::Workflows;
+            app.workflows_ui.open_new();
             cx.notify();
         });
         window.refresh();
@@ -183,9 +181,7 @@ fn ctrl_wheel_steps_the_zoom_and_scales_the_window(cx: &mut TestAppContext) {
     wheel(visual_cx, up, Modifiers::default());
     app.read_with(visual_cx, |app, _| {
         assert!(
-            app.projects[0]
-                .screens
-                .workflows
+            app.workflows_ui
                 .canvas_contains(point(px(600.0), px(400.0))),
             "the pointer is over the canvas"
         );

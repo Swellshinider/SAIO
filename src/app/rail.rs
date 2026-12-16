@@ -11,8 +11,8 @@ impl SaioApp {
         let s = theme::surfaces(cx);
         let locale = self.locale;
         let in_inbox = self.global_view == GlobalView::Inbox;
-        let in_instructions = self.global_view == GlobalView::Instructions;
-        let in_skills = self.global_view == GlobalView::Skills;
+        let in_agents = self.global_view == GlobalView::AgentsHub;
+        let in_workflows = self.global_view == GlobalView::Workflows;
         let (new_thread_root, new_thread_active) = self.new_thread_target();
         let (fleet_running, fleet_attention) = self.fleet_summary();
         let current = self.current();
@@ -147,25 +147,27 @@ impl SaioApp {
             .child(add_project_btn)
             .child(inbox_btn)
             .child(
-                Button::new("rail-skills")
+                Button::new("rail-agents")
+                    .debug_selector(|| "rail-agents".into())
                     .ghost()
-                    .icon(theme::icon::SKILLS)
-                    .tooltip(locale.text("nav.skills").to_owned())
-                    .selected(in_skills)
-                    .when(in_skills, |b| b.bg(s.active_row).text_color(s.text))
+                    .icon(theme::icon::ROBOT)
+                    .tooltip(locale.text("nav.agents").to_owned())
+                    .selected(in_agents)
+                    .when(in_agents, |b| b.bg(s.active_row).text_color(s.text))
                     .on_click(cx.listener(|app, _, _, cx| {
-                        app.open_skills(cx);
+                        app.open_agents_hub(app.agents_hub_tab, cx);
                     })),
             )
             .child(
-                Button::new("rail-instructions")
+                Button::new("rail-workflows")
+                    .debug_selector(|| "rail-workflows".into())
                     .ghost()
-                    .icon(theme::icon::SKILLS)
-                    .tooltip(locale.text("instructions.title").to_owned())
-                    .selected(in_instructions)
-                    .when(in_instructions, |b| b.bg(s.active_row).text_color(s.text))
+                    .icon(theme::icon::WORKFLOW)
+                    .tooltip(locale.text("nav.workflows").to_owned())
+                    .selected(in_workflows)
+                    .when(in_workflows, |b| b.bg(s.active_row).text_color(s.text))
                     .on_click(cx.listener(|app, _, _, cx| {
-                        app.open_instructions(cx);
+                        app.open_workflows(cx);
                     })),
             )
             .child(divider())

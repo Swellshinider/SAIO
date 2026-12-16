@@ -3,6 +3,7 @@
 
 pub(crate) mod activity;
 pub mod agents;
+pub mod agents_hub;
 pub mod app_settings;
 pub mod changes;
 pub mod command_palette;
@@ -15,6 +16,7 @@ pub(crate) mod plan_revision;
 pub mod policies;
 pub mod providers;
 pub mod release_notes;
+pub mod roles;
 pub mod run_card;
 pub mod runs;
 pub mod settings;
@@ -36,6 +38,7 @@ use crate::error::{Error, Result};
 use crate::i18n::Locale;
 use crate::project::Workspace;
 use crate::run::Runner;
+use crate::store::Store;
 use crate::theme::Tone;
 
 const MAX_PENDING_TOASTS: usize = 8;
@@ -88,6 +91,7 @@ impl Toasts {
 /// project folder (where runs keep their logs) and the runner, when it could start.
 pub struct Ctx<'a> {
     pub ws: &'a Workspace,
+    pub app_store: Option<&'a Store>,
     pub locale: Locale,
     pub toasts: &'a mut Toasts,
     pub root: &'a Path,

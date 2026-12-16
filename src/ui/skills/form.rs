@@ -195,6 +195,12 @@ pub(super) fn render_form(
         }),
     );
 
+    let configured_roles: Vec<String> = app
+        .roles()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|r| r.name)
+        .collect();
     let roles_picker = (mode == 1).then(|| {
         v_flex()
             .w_full()
@@ -202,25 +208,27 @@ pub(super) fn render_form(
             .p(px(10.0))
             .rounded(px(theme::WIDGET_RADIUS))
             .bg(s.elevated)
-            .child(h_flex().w_full().flex_wrap().gap(px(10.0)).children(
-                STANDARD_ROLES.into_iter().enumerate().map(|(i, role)| {
-                    let checked = selected_roles.iter().any(|r| r.eq_ignore_ascii_case(role));
-                    let role_owned = role.to_owned();
-                    widgets::checkbox(
-                        ("skill-role-cb", i),
-                        locale.text(&format!("agents.role.{role}")).to_owned(),
-                        checked,
-                        cx.listener(move |app, next: &bool, _, cx| {
-                            let list = &mut app.skills_ui.form.selected_roles;
-                            list.retain(|r| !r.eq_ignore_ascii_case(&role_owned));
-                            if *next {
-                                list.push(role_owned.clone());
-                            }
-                            cx.notify();
-                        }),
-                    )
-                }),
-            ))
+            .when(!configured_roles.is_empty(), |col| {
+                col.child(h_flex().w_full().flex_wrap().gap(px(10.0)).children(
+                    configured_roles.into_iter().enumerate().map(|(i, role)| {
+                        let checked = selected_roles.iter().any(|r| r.eq_ignore_ascii_case(&role));
+                        let role_owned = role.clone();
+                        widgets::checkbox(
+                            ("skill-role-cb", i),
+                            role,
+                            checked,
+                            cx.listener(move |app, next: &bool, _, cx| {
+                                let list = &mut app.skills_ui.form.selected_roles;
+                                list.retain(|r| !r.eq_ignore_ascii_case(&role_owned));
+                                if *next {
+                                    list.push(role_owned.clone());
+                                }
+                                cx.notify();
+                            }),
+                        )
+                    }),
+                ))
+            })
             .child(widgets::field(
                 locale.text("skills.custom_roles").to_owned(),
                 Some(locale.text("skills.custom_roles_hint").to_owned().into()),

@@ -1,5 +1,5 @@
-//! Unified project Settings workspace: a calm top sub-navigation strip hosting Agents,
-//! Workflows, Limits and tools, and Memory so the main sidebar stays uncluttered.
+//! Unified project Settings workspace: a calm top sub-navigation strip hosting Limits and
+//! tools and Memory so the main sidebar stays uncluttered.
 
 use crate::theme::px;
 use gpui_kit::component::{Icon, Sizable, h_flex, v_flex};
@@ -9,13 +9,7 @@ use crate::app::{SaioApp, SettingsTab};
 use crate::theme;
 use crate::ui;
 
-const TABS: [(SettingsTab, &str, gpui_kit::component::IconName); 4] = [
-    (SettingsTab::Agents, "settings.agents", theme::icon::ROBOT),
-    (
-        SettingsTab::Workflows,
-        "settings.workflows",
-        theme::icon::WORKFLOW,
-    ),
+const TABS: [(SettingsTab, &str, gpui_kit::component::IconName); 2] = [
     (
         SettingsTab::Policies,
         "settings.policies",
@@ -31,20 +25,10 @@ pub fn render(
     cx: &mut Context<SaioApp>,
 ) -> AnyElement {
     let active = app.projects[index].settings_tab;
-    let workflow_canvas_open =
-        active == SettingsTab::Workflows && app.projects[index].screens.workflows.is_editing();
-
     let body = match active {
-        SettingsTab::Agents => ui::agents::render(app, index, window, cx),
-        SettingsTab::Workflows => ui::workflows::render(app, index, window, cx),
         SettingsTab::Policies => ui::policies::render(app, index, window, cx),
         SettingsTab::Memory => ui::memory::render(app, index, cx),
     };
-
-    // Give the full vertical viewport to the interactive GPU workflow canvas editor.
-    if workflow_canvas_open {
-        return body;
-    }
 
     let s = theme::surfaces(cx);
     let locale = app.locale;

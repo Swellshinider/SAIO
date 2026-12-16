@@ -87,7 +87,7 @@
   "skills.sim.global_only": "Todas las globales",
   "skills.sim.by_role": "Por rol",
   "skills.sim.role": "Rol: {role}",
-  "skills.sim.project_agents": "Agentes del proyecto actual",
+  "skills.sim.project_agents": "Agentes globales",
   "skills.sim.agent": "Agente: {name}",
   "skills.budget.configure": "Presupuesto de tokens",
   "skills.budget.target": "Tokens objetivo por agente",

@@ -12,7 +12,7 @@ use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use crate::app::{GlobalView, Mode, SaioApp, SettingsTab, Tab};
+use crate::app::{AgentsHubTab, GlobalView, Mode, SaioApp, SettingsTab, Tab};
 use crate::i18n::Locale;
 use crate::project::ThemePreference;
 use crate::store::{SearchOptions, ThreadSearchFilter};
@@ -24,6 +24,10 @@ use crate::ui::threads;
 pub enum PaletteAction {
     JumpAttention(PathBuf),
     OpenInbox,
+    OpenAgents,
+    OpenRoles,
+    NewRole,
+    OpenWorkflows,
     OpenSkills,
     OpenInstructions,
     NewInstruction,
@@ -192,18 +196,96 @@ pub fn build_items(app: &SaioApp) -> Vec<PaletteItem> {
     });
     items.push(PaletteItem {
         group: "nav.palette.group.navigation",
-        label: t("nav.skills"),
+        label: t("nav.agents"),
         detail: None,
+        keywords: format!(
+            "{} agents profiles models roles skills instructions",
+            t("nav.agents")
+        ),
+        icon: theme::icon::ROBOT,
+        shortcut: None,
+        active: app.global_view == GlobalView::AgentsHub
+            && app.agents_hub_tab == AgentsHubTab::Agents,
+        attention: false,
+        pre_matched: false,
+        action: PaletteAction::OpenAgents,
+    });
+    items.push(PaletteItem {
+        group: "nav.palette.group.navigation",
+        label: t("agents_hub.tab.roles"),
+        detail: Some(t("nav.agents")),
+        keywords: format!("{} roles agents", t("agents_hub.tab.roles")),
+        icon: theme::icon::ROLES,
+        shortcut: None,
+        active: app.global_view == GlobalView::AgentsHub
+            && app.agents_hub_tab == AgentsHubTab::Roles,
+        attention: false,
+        pre_matched: false,
+        action: PaletteAction::OpenRoles,
+    });
+    items.push(PaletteItem {
+        group: "nav.palette.group.navigation",
+        label: t("nav.workflows"),
+        detail: None,
+        keywords: format!("{} workflows graph canvas flow", t("nav.workflows")),
+        icon: theme::icon::WORKFLOW,
+        shortcut: None,
+        active: app.global_view == GlobalView::Workflows,
+        attention: false,
+        pre_matched: false,
+        action: PaletteAction::OpenWorkflows,
+    });
+    items.push(PaletteItem {
+        group: "nav.palette.group.navigation",
+        label: t("nav.skills"),
+        detail: Some(t("nav.agents")),
         keywords: format!(
             "{} skills global prompts tokens instructions",
             t("nav.skills")
         ),
         icon: theme::icon::SKILLS,
         shortcut: None,
-        active: app.global_view == GlobalView::Skills,
+        active: app.global_view == GlobalView::AgentsHub
+            && app.agents_hub_tab == AgentsHubTab::Skills,
         attention: false,
         pre_matched: false,
         action: PaletteAction::OpenSkills,
+    });
+    items.push(PaletteItem {
+        group: "nav.palette.group.actions",
+        label: t("nav.palette.new_agent"),
+        detail: Some(t("nav.agents")),
+        keywords: "agent profile create new".into(),
+        icon: theme::icon::ROBOT,
+        shortcut: None,
+        active: false,
+        attention: false,
+        pre_matched: false,
+        action: PaletteAction::NewAgent,
+    });
+    items.push(PaletteItem {
+        group: "nav.palette.group.actions",
+        label: t("roles.new"),
+        detail: Some(t("nav.agents")),
+        keywords: format!("{} role create new", t("roles.new")),
+        icon: theme::icon::ROLES,
+        shortcut: None,
+        active: false,
+        attention: false,
+        pre_matched: false,
+        action: PaletteAction::NewRole,
+    });
+    items.push(PaletteItem {
+        group: "nav.palette.group.actions",
+        label: t("nav.palette.new_workflow"),
+        detail: Some(t("nav.workflows")),
+        keywords: "workflow graph create new".into(),
+        icon: theme::icon::WORKFLOW,
+        shortcut: None,
+        active: false,
+        attention: false,
+        pre_matched: false,
+        action: PaletteAction::NewWorkflow,
     });
     items.push(PaletteItem {
         group: "nav.palette.group.actions",
@@ -378,38 +460,24 @@ pub fn build_items(app: &SaioApp) -> Vec<PaletteItem> {
         for (tab, stab, key, icon, kw) in [
             (
                 Tab::Threads,
-                SettingsTab::Agents,
+                SettingsTab::Policies,
                 "nav.palette.new_thread",
                 theme::icon::PLUS,
                 "chat thread conversation home start composer new run",
             ),
             (
                 Tab::Tasks,
-                SettingsTab::Agents,
+                SettingsTab::Policies,
                 "nav.tasks",
                 theme::icon::CHECK_CIRCLE,
                 "board kanban",
             ),
             (
                 Tab::Runs,
-                SettingsTab::Agents,
+                SettingsTab::Policies,
                 "runs.title",
                 theme::icon::PLAY,
                 "execution logs stream",
-            ),
-            (
-                Tab::Settings,
-                SettingsTab::Agents,
-                "settings.agents",
-                theme::icon::ROBOT,
-                "profiles models",
-            ),
-            (
-                Tab::Settings,
-                SettingsTab::Workflows,
-                "settings.workflows",
-                theme::icon::WORKFLOW,
-                "graph canvas flow",
             ),
             (
                 Tab::Settings,
@@ -417,6 +485,13 @@ pub fn build_items(app: &SaioApp) -> Vec<PaletteItem> {
                 "settings.policies",
                 theme::icon::POLICY,
                 "budget tools limits",
+            ),
+            (
+                Tab::Settings,
+                SettingsTab::Memory,
+                "settings.memory",
+                theme::icon::MEMORY,
+                "project memory notes",
             ),
         ] {
             let active = app.global_view == GlobalView::Project
@@ -462,30 +537,6 @@ pub fn build_items(app: &SaioApp) -> Vec<PaletteItem> {
             attention: false,
             pre_matched: false,
             action: PaletteAction::StartRun,
-        });
-        items.push(PaletteItem {
-            group: "nav.palette.group.actions",
-            label: t("nav.palette.new_agent"),
-            detail: None,
-            keywords: "agent profile create".into(),
-            icon: theme::icon::ROBOT,
-            shortcut: None,
-            active: false,
-            attention: false,
-            pre_matched: false,
-            action: PaletteAction::NewAgent,
-        });
-        items.push(PaletteItem {
-            group: "nav.palette.group.actions",
-            label: t("nav.palette.new_workflow"),
-            detail: None,
-            keywords: "workflow graph create".into(),
-            icon: theme::icon::WORKFLOW,
-            shortcut: None,
-            active: false,
-            attention: false,
-            pre_matched: false,
-            action: PaletteAction::NewWorkflow,
         });
     }
     items.push(PaletteItem {
@@ -1099,7 +1150,7 @@ mod tests {
                 active: false,
                 attention: false,
                 pre_matched: false,
-                action: PaletteAction::GoTab(Tab::Tasks, SettingsTab::Agents),
+                action: PaletteAction::GoTab(Tab::Tasks, SettingsTab::Policies),
             },
             PaletteItem {
                 group: "nav.palette.group.preferences",

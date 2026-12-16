@@ -6,8 +6,6 @@ fn thread_changes_notices_route_and_idle_git_jobs_need_attention(cx: &mut TestAp
     let fake = Scripted::shared();
     let seed = seeded("changes-routing", flow_nodes);
     let thread = seed
-        .ws
-        .store
         .create_thread(ThreadCreate {
             profile_id: seed.profile.clone(),
             title: Some("Git approval".into()),
@@ -89,11 +87,10 @@ fn threads_end_to_end_inbox_fleet_concurrent_projects_and_close_guards(cx: &mut 
     let seed_b = seeded("threads-e2e-b", flow_nodes);
     // Project A permits writing; opaque actions still ask through the project policy.
     let mut edit_a =
-        crate::model::AgentInput::from_profile(&seed_a.ws.store.agent(&seed_a.profile).unwrap());
+        crate::model::AgentInput::from_profile(&seed_a.app_store.agent(&seed_a.profile).unwrap());
     edit_a.permissions.filesystem.write = true;
     seed_a
-        .ws
-        .store
+        .app_store
         .update_agent(&seed_a.profile, edit_a)
         .unwrap();
 
@@ -131,7 +128,7 @@ fn threads_end_to_end_inbox_fleet_concurrent_projects_and_close_guards(cx: &mut 
                 Locale::English,
                 Registry::default(),
                 factory(&fake),
-                crate::run::fake::ready_app_db_at(&root_a),
+                seed_a.app_db.clone(),
                 cx,
             );
             app.projects.push(ProjectEntry::new(root_b.clone()));
@@ -376,12 +373,11 @@ fn phase4_task_to_thread_and_live_run_card_syncs_with_runs(cx: &mut TestAppConte
         vec![gate, ask_node]
     });
     // Enable `can_ask` on the worker profile and enrich the task with description & criteria.
-    let mut worker_profile = seed.ws.store.agent(&seed.profile).unwrap();
+    let mut worker_profile = seed.app_store.agent(&seed.profile).unwrap();
     let mut p_in = AgentInput::from_profile(&worker_profile);
     p_in.permissions.can_ask = true;
     worker_profile = seed
-        .ws
-        .store
+        .app_store
         .update_agent(&worker_profile.id, p_in)
         .unwrap();
     let enriched = seed
@@ -427,7 +423,7 @@ fn phase4_task_to_thread_and_live_run_card_syncs_with_runs(cx: &mut TestAppConte
                 Locale::English,
                 Registry::default(),
                 factory(&fake),
-                crate::run::fake::ready_app_db_at(&root),
+                seed.app_db.clone(),
                 cx,
             )
         });
@@ -672,7 +668,7 @@ fn queued_messages_render_across_states_locales_themes_and_respect_close_guard(
                 Locale::English,
                 Registry::default(),
                 factory(&fake),
-                crate::run::fake::ready_app_db_at(&root),
+                seed.app_db.clone(),
                 cx,
             )
         });

@@ -96,6 +96,7 @@ pub enum Client {
 }
 
 impl Client {
+    #[cfg(test)]
     pub const ALL: [Self; 3] = [Self::ClaudeCode, Self::Codex, Self::Antigravity];
 
     pub fn for_provider(id: &str) -> Option<Self> {

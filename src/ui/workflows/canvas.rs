@@ -9,7 +9,6 @@ mod layout;
 use crate::theme::px;
 use std::collections::{BTreeMap, HashSet};
 use std::ops::RangeInclusive;
-use std::path::Path;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenuItem};
@@ -77,8 +76,6 @@ fn paint_arrow(
 
 pub fn render(
     app: &mut SaioApp,
-    index: usize,
-    root: &Path,
     issues: &[FlowIssue],
     agents: &[AgentProfile],
     cx: &mut Context<SaioApp>,
@@ -101,7 +98,7 @@ pub fn render(
         pointer_scene,
         focus_handle,
     ) = {
-        let Some(ed) = app.projects[index].screens.workflows.editing.as_mut() else {
+        let Some(ed) = app.workflows_ui.editing.as_mut() else {
             return div().into_any_element();
         };
         let nodes = ed.form.flow_nodes();
@@ -180,14 +177,11 @@ pub fn render(
         Some((start, end))
     });
     let app_bounds_handle = cx.entity().clone();
-    let r_bounds = root.to_path_buf();
 
     let vector_layer = canvas(
         move |bounds, _, cx| {
             app_bounds_handle.update(cx, |app, cx| {
-                if let Some(i) = app.entry_index(&r_bounds)
-                    && let Some(ed) = app.projects[i].screens.workflows.editing.as_mut()
-                {
+                if let Some(ed) = app.workflows_ui.editing.as_mut() {
                     let was_empty = ed.canvas.viewport_bounds.size.width <= gpui_kit::px(1.0);
                     ed.canvas.viewport_bounds = bounds;
                     if was_empty && bounds.size.width > gpui_kit::px(40.0) {
@@ -314,9 +308,8 @@ pub fn render(
         .collect();
 
     // Build positioned step cards.
-    let nodes_snapshot: Vec<CardMeta> = app.projects[index]
-        .screens
-        .workflows
+    let nodes_snapshot: Vec<CardMeta> = app
+        .workflows_ui
         .editing
         .as_ref()
         .map(|ed| {
@@ -353,9 +346,6 @@ pub fn render(
         let id_card = meta.id.clone();
         let id_port = meta.id.clone();
         let id_ctx = meta.id.clone();
-        let r_card = root.to_path_buf();
-        let r_port = root.to_path_buf();
-        let r_ctx = root.to_path_buf();
         let app_ctx = cx.entity().clone();
         let remove_label = loc.text("workflows.remove_step").to_owned();
         let fh_card = focus_handle.clone();
@@ -379,9 +369,7 @@ pub fn render(
                 cx.listener(move |app, ev: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
                     window.focus(&fh_card, cx);
-                    if let Some(i) = app.entry_index(&r_card)
-                        && let Some(ed) = app.projects[i].screens.workflows.editing.as_mut()
-                    {
+                    if let Some(ed) = app.workflows_ui.editing.as_mut() {
                         let scene_pt = ed.canvas.screen_to_scene(ev.position);
                         let pos = ed.form.layout.get(&id_card).copied().unwrap_or([0.0, 0.0]);
                         ed.selected = Some(id_card.clone());
@@ -396,7 +384,6 @@ pub fn render(
             )
             .context_menu(move |menu, _, _| {
                 let h = app_ctx.clone();
-                let r = r_ctx.clone();
                 let id = id_ctx.clone();
                 menu.item(
                     PopupMenuItem::new(remove_label.clone())
@@ -404,10 +391,7 @@ pub fn render(
                         .danger()
                         .on_click(move |_, _, cx| {
                             h.update(cx, |app, cx| {
-                                if let Some(i) = app.entry_index(&r)
-                                    && let Some(ed) =
-                                        app.projects[i].screens.workflows.editing.as_mut()
-                                {
+                                if let Some(ed) = app.workflows_ui.editing.as_mut() {
                                     remove_step_from_ed(ed, &id);
                                     cx.notify();
                                 }
@@ -550,9 +534,7 @@ pub fn render(
                         MouseButton::Left,
                         cx.listener(move |app, ev: &MouseDownEvent, _, cx| {
                             cx.stop_propagation();
-                            if let Some(i) = app.entry_index(&r_port)
-                                && let Some(ed) = app.projects[i].screens.workflows.editing.as_mut()
-                            {
+                            if let Some(ed) = app.workflows_ui.editing.as_mut() {
                                 ed.canvas.connecting = Some(id_port.clone());
                                 ed.canvas.pointer_scene =
                                     Some(ed.canvas.screen_to_scene(ev.position));
@@ -588,10 +570,6 @@ pub fn render(
     // Floating top-left toolbar.
     let items_toolbar = items.clone();
     let app_add = cx.entity().clone();
-    let r_add = root.to_path_buf();
-    let r_layout = root.to_path_buf();
-    let r_fit = root.to_path_buf();
-    let r_mermaid = root.to_path_buf();
 
     let floating_toolbar = h_flex()
         .absolute()
@@ -616,16 +594,12 @@ pub fn render(
                 .dropdown_menu(move |mut menu, _, _| {
                     for item in &items_toolbar {
                         let h = app_add.clone();
-                        let r = r_add.clone();
                         let kind = item.kind;
                         let prof = item.profile.clone();
                         menu = menu.item(PopupMenuItem::new(item.label.clone()).on_click(
                             move |_, _, cx| {
                                 h.update(cx, |app, cx| {
-                                    if let Some(i) = app.entry_index(&r)
-                                        && let Some(ed) =
-                                            app.projects[i].screens.workflows.editing.as_mut()
-                                    {
+                                    if let Some(ed) = app.workflows_ui.editing.as_mut() {
                                         let center = ed.canvas.viewport_center_scene();
                                         let at = [center.x - CARD.x * 0.5, center.y - CARD.y * 0.5];
                                         let id = ed.form.add_node(kind, prof.clone(), at);
@@ -646,10 +620,8 @@ pub fn render(
                 .secondary()
                 .xsmall()
                 .label(loc.text("workflows.canvas.auto_layout").to_owned())
-                .on_click(cx.listener(move |app, _, _, cx| {
-                    if let Some(i) = app.entry_index(&r_layout)
-                        && let Some(ed) = app.projects[i].screens.workflows.editing.as_mut()
-                    {
+                .on_click(cx.listener(|app, _, _, cx| {
+                    if let Some(ed) = app.workflows_ui.editing.as_mut() {
                         let nodes = ed.form.flow_nodes();
                         ed.form.layout = auto_layout(&nodes);
                         ed.canvas.fit_pending = true;
@@ -663,10 +635,8 @@ pub fn render(
                 .xsmall()
                 .icon(theme::icon::FIT)
                 .label(loc.text("workflows.canvas.fit").to_owned())
-                .on_click(cx.listener(move |app, _, _, cx| {
-                    if let Some(i) = app.entry_index(&r_fit)
-                        && let Some(ed) = app.projects[i].screens.workflows.editing.as_mut()
-                    {
+                .on_click(cx.listener(|app, _, _, cx| {
+                    if let Some(ed) = app.workflows_ui.editing.as_mut() {
                         ed.canvas.fit_pending = true;
                         cx.notify();
                     }
@@ -678,10 +648,8 @@ pub fn render(
                 .xsmall()
                 .icon(theme::icon::COPY)
                 .label(loc.text("workflows.canvas.mermaid").to_owned())
-                .on_click(cx.listener(move |app, _, _, cx| {
-                    if let Some(i) = app.entry_index(&r_mermaid)
-                        && let Some(ed) = app.projects[i].screens.workflows.editing.as_ref()
-                    {
+                .on_click(cx.listener(|app, _, _, cx| {
+                    if let Some(ed) = app.workflows_ui.editing.as_ref() {
                         let text = mermaid(&ed.form);
                         cx.write_to_clipboard(ClipboardItem::new_string(text));
                         app.toasts.push(
@@ -694,9 +662,6 @@ pub fn render(
         );
 
     // Floating bottom-right zoom bar.
-    let r_zout = root.to_path_buf();
-    let r_zrst = root.to_path_buf();
-    let r_zin = root.to_path_buf();
     let zoom_bar = h_flex()
         .absolute()
         .bottom(px(12.0))
@@ -716,10 +681,8 @@ pub fn render(
                 .xsmall()
                 .icon(theme::icon::MINUS)
                 .tooltip(loc.text("workflows.canvas.zoom_out").to_owned())
-                .on_click(cx.listener(move |app, _, _, cx| {
-                    if let Some(i) = app.entry_index(&r_zout)
-                        && let Some(ed) = app.projects[i].screens.workflows.editing.as_mut()
-                    {
+                .on_click(cx.listener(|app, _, _, cx| {
+                    if let Some(ed) = app.workflows_ui.editing.as_mut() {
                         let b = ed.canvas.viewport_bounds;
                         let center = point(
                             b.origin.x + b.size.width * 0.5,
@@ -736,10 +699,8 @@ pub fn render(
                 .xsmall()
                 .label(format!("{}%", (zoom * 100.0).round() as i32))
                 .tooltip(loc.text("workflows.canvas.reset_zoom").to_owned())
-                .on_click(cx.listener(move |app, _, _, cx| {
-                    if let Some(i) = app.entry_index(&r_zrst)
-                        && let Some(ed) = app.projects[i].screens.workflows.editing.as_mut()
-                    {
+                .on_click(cx.listener(|app, _, _, cx| {
+                    if let Some(ed) = app.workflows_ui.editing.as_mut() {
                         let center = ed.canvas.viewport_center_scene();
                         ed.canvas.zoom = 1.0;
                         ed.canvas.center_on(center);
@@ -753,10 +714,8 @@ pub fn render(
                 .xsmall()
                 .icon(theme::icon::PLUS)
                 .tooltip(loc.text("workflows.canvas.zoom_in").to_owned())
-                .on_click(cx.listener(move |app, _, _, cx| {
-                    if let Some(i) = app.entry_index(&r_zin)
-                        && let Some(ed) = app.projects[i].screens.workflows.editing.as_mut()
-                    {
+                .on_click(cx.listener(|app, _, _, cx| {
+                    if let Some(ed) = app.workflows_ui.editing.as_mut() {
                         let b = ed.canvas.viewport_bounds;
                         let center = point(
                             b.origin.x + b.size.width * 0.5,
@@ -783,13 +742,6 @@ pub fn render(
         .text_color(s.muted)
         .child(loc.text("workflows.canvas.hint").to_owned());
 
-    let r_down = root.to_path_buf();
-    let r_move = root.to_path_buf();
-    let r_up = root.to_path_buf();
-    let r_up_out = root.to_path_buf();
-    let r_wheel = root.to_path_buf();
-    let r_key = root.to_path_buf();
-    let r_ctx_bg = root.to_path_buf();
     let app_ctx_bg = cx.entity().clone();
     let remove_edge_label = loc.text("workflows.canvas.remove_edge").to_owned();
     let fh_bg = focus_handle.clone();
@@ -809,9 +761,7 @@ pub fn render(
             MouseButton::Left,
             cx.listener(move |app, ev: &MouseDownEvent, window, cx| {
                 window.focus(&fh_bg, cx);
-                if let Some(i) = app.entry_index(&r_down)
-                    && let Some(ed) = app.projects[i].screens.workflows.editing.as_mut()
-                {
+                if let Some(ed) = app.workflows_ui.editing.as_mut() {
                     let scene = ed.canvas.screen_to_scene(ev.position);
                     let cards = card_rects(&ed.form);
                     let hit_edge = dependency_edges(&ed.form, &cards)
@@ -827,11 +777,8 @@ pub fn render(
                 }
             }),
         )
-        .on_mouse_move(cx.listener(move |app, ev: &MouseMoveEvent, _, cx| {
-            let Some(i) = app.entry_index(&r_move) else {
-                return;
-            };
-            let Some(ed) = app.projects[i].screens.workflows.editing.as_mut() else {
+        .on_mouse_move(cx.listener(|app, ev: &MouseMoveEvent, _, cx| {
+            let Some(ed) = app.workflows_ui.editing.as_mut() else {
                 return;
             };
             let scene = ed.canvas.screen_to_scene(ev.position);
@@ -867,12 +814,9 @@ pub fn render(
         }))
         .on_mouse_up(
             MouseButton::Left,
-            cx.listener(move |app, ev: &MouseUpEvent, _, cx| {
-                let Some(i) = app.entry_index(&r_up) else {
-                    return;
-                };
+            cx.listener(|app, ev: &MouseUpEvent, _, cx| {
                 let refused = {
-                    let Some(ed) = app.projects[i].screens.workflows.editing.as_mut() else {
+                    let Some(ed) = app.workflows_ui.editing.as_mut() else {
                         return;
                     };
                     let drag = ed.canvas.drag.take();
@@ -902,20 +846,16 @@ pub fn render(
         )
         .on_mouse_up_out(
             MouseButton::Left,
-            cx.listener(move |app, _, _, cx| {
-                if let Some(i) = app.entry_index(&r_up_out)
-                    && let Some(ed) = app.projects[i].screens.workflows.editing.as_mut()
+            cx.listener(|app, _, _, cx| {
+                if let Some(ed) = app.workflows_ui.editing.as_mut()
                     && (ed.canvas.drag.take().is_some() || ed.canvas.connecting.take().is_some())
                 {
                     cx.notify();
                 }
             }),
         )
-        .on_scroll(cx.listener(move |app, ev: &ScrollEvent, _, cx| {
-            let Some(i) = app.entry_index(&r_wheel) else {
-                return;
-            };
-            let Some(ed) = app.projects[i].screens.workflows.editing.as_mut() else {
+        .on_scroll(cx.listener(|app, ev: &ScrollEvent, _, cx| {
+            let Some(ed) = app.workflows_ui.editing.as_mut() else {
                 return;
             };
             let delta = ev.delta.pixel_delta(gpui_kit::px(24.0));
@@ -932,11 +872,8 @@ pub fn render(
             }
             cx.notify();
         }))
-        .on_key_down(cx.listener(move |app, ev: &KeyDownEvent, _, cx| {
-            let Some(i) = app.entry_index(&r_key) else {
-                return;
-            };
-            let Some(ed) = app.projects[i].screens.workflows.editing.as_mut() else {
+        .on_key_down(cx.listener(|app, ev: &KeyDownEvent, _, cx| {
+            let Some(ed) = app.workflows_ui.editing.as_mut() else {
                 return;
             };
             if ed.confirm_leave {
@@ -968,8 +905,9 @@ pub fn render(
             // Compute live target at the current right-click position (never a stale frame snapshot).
             let (live_edge, live_scene) = {
                 let app = app_ctx_bg.read(cx);
-                app.entry_index(&r_ctx_bg)
-                    .and_then(|i| app.projects[i].screens.workflows.editing.as_ref())
+                app.workflows_ui
+                    .editing
+                    .as_ref()
                     .map(|ed| {
                         let scene = ed.canvas.screen_to_scene(window.mouse_position());
                         let cards = card_rects(&ed.form);
@@ -983,17 +921,13 @@ pub fn render(
             };
             if let Some((from, to)) = live_edge {
                 let h = app_ctx_bg.clone();
-                let r = r_ctx_bg.clone();
                 menu = menu.item(
                     PopupMenuItem::new(remove_edge_label.clone())
                         .icon(theme::icon::TRASH)
                         .danger()
                         .on_click(move |_, _, cx| {
                             h.update(cx, |app, cx| {
-                                if let Some(i) = app.entry_index(&r)
-                                    && let Some(ed) =
-                                        app.projects[i].screens.workflows.editing.as_mut()
-                                {
+                                if let Some(ed) = app.workflows_ui.editing.as_mut() {
                                     ed.form.disconnect(&from, &to);
                                     ed.canvas.edge = None;
                                     cx.notify();
@@ -1004,17 +938,13 @@ pub fn render(
             } else {
                 for item in &items {
                     let h = app_ctx_bg.clone();
-                    let r = r_ctx_bg.clone();
                     let kind = item.kind;
                     let prof = item.profile.clone();
                     let at = [live_scene.x - CARD.x * 0.5, live_scene.y - CARD.y * 0.5];
                     menu = menu.item(PopupMenuItem::new(item.label.clone()).on_click(
                         move |_, _, cx| {
                             h.update(cx, |app, cx| {
-                                if let Some(i) = app.entry_index(&r)
-                                    && let Some(ed) =
-                                        app.projects[i].screens.workflows.editing.as_mut()
-                                {
+                                if let Some(ed) = app.workflows_ui.editing.as_mut() {
                                     let id = ed.form.add_node(kind, prof.clone(), at);
                                     ed.selected = Some(id);
                                     ed.canvas.edge = None;

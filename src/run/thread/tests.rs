@@ -22,12 +22,16 @@ fn scripted_in(dir: &Scratch) -> Arc<Scripted> {
 fn setup_project(label: &str, writable: bool) -> (Scratch, project::Workspace, String) {
     let dir = Scratch::new(label);
     let ws = project::create(&dir.0, project::tests::plain("Demo")).unwrap();
-    crate::run::fake::ready_app_db(&dir);
+    let app_db = crate::run::fake::ready_app_db(&dir);
+    let app_store = Store::open_app(&app_db).unwrap();
     let mut input = agent_input("Builder", "worker");
     input.permissions.filesystem.write = writable;
     input.permissions.filesystem.delete = writable;
     input.permissions.shell_execute = writable;
-    let profile = ws.store.create_agent(input).unwrap();
+    let profile = app_store.create_agent(input).unwrap();
+    ws.store
+        .put(crate::store::AGENT, &profile.id, &profile)
+        .unwrap();
     (dir, ws, profile.id)
 }
 

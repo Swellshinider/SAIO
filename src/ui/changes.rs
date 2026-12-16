@@ -771,10 +771,10 @@ mod tests {
     use core::prelude::v1::test;
     use std::sync::Arc;
 
-    fn thread_in(store: &crate::store::Store, profile: &str) -> Thread {
-        let mut thread = store
+    fn thread_in(seed: &crate::run::fake::Seed) -> Thread {
+        let mut thread = seed
             .create_thread(ThreadCreate {
-                profile_id: profile.into(),
+                profile_id: seed.profile.clone(),
                 title: Some("Changes fixture".into()),
                 model_override: None,
                 location: ExecutionLocation::Worktree,
@@ -786,7 +786,7 @@ mod tests {
         thread.worktree_branch = Some("saio/test/test".into());
         thread.base_branch = Some("main".into());
         thread.base_commit = Some("base".into());
-        store.save_thread(&thread).unwrap();
+        seed.ws.store.save_thread(&thread).unwrap();
         thread
     }
 
@@ -812,7 +812,7 @@ mod tests {
     #[test]
     fn the_title_is_offered_once_and_only_in_a_worktree() {
         let seed = seeded("changes-suggest", one_agent);
-        let mut thread = thread_in(&seed.ws.store, &seed.profile);
+        let mut thread = thread_in(&seed);
         let mut snapshot = Snapshot::default();
         snapshot.suggest(&thread);
         assert_eq!(snapshot.message, "Changes fixture");
@@ -832,7 +832,7 @@ mod tests {
     #[test]
     fn enablement_requires_idle_worktree_message_base_and_matching_push_head() {
         let seed = seeded("changes-rules", one_agent);
-        let mut thread = thread_in(&seed.ws.store, &seed.profile);
+        let mut thread = thread_in(&seed);
         let mut snapshot = Snapshot::default();
         assert_eq!(
             block_reason(&thread, &[], &snapshot, &Act::Commit),
@@ -957,7 +957,7 @@ mod tests {
             crate::app::bind_keys(cx);
         });
         let seed = seeded("changes-render", one_agent);
-        let thread = thread_in(&seed.ws.store, &seed.profile);
+        let thread = thread_in(&seed);
         let root = seed.dir.0.clone();
         let fake = Scripted::shared();
         let (window, visual_cx) = cx.add_window_view(|window, cx| {

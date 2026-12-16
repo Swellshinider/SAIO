@@ -30,6 +30,7 @@ fn workflow_runs_keep_instruction_content_from_preparation() {
     };
     let (run, _) = prepare_with_guidance(
         rig.store(),
+        rig.store(),
         rig.fake.vcs(),
         &fake::ready_providers(),
         &[],

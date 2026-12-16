@@ -9,7 +9,7 @@ use gpui_kit::component::{Disableable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use crate::app::{GlobalView, Mode, SaioApp, SettingsTab, Tab};
+use crate::app::{AgentsHubTab, GlobalView, Mode, SaioApp, Tab};
 use crate::theme;
 
 /// What one confirmation asks.
@@ -127,8 +127,13 @@ pub(crate) fn dialog(
 /// The confirmation the screen on show is waiting on, drawn over the whole window.
 pub(crate) fn render(app: &mut SaioApp, cx: &mut Context<SaioApp>) -> Option<AnyElement> {
     match app.global_view {
-        GlobalView::Skills => super::skills::render_confirm(app, cx),
-        GlobalView::Instructions => super::instructions::render_confirm(app, cx),
+        GlobalView::AgentsHub => match app.agents_hub_tab {
+            AgentsHubTab::Roles => super::roles::render_confirm(app, cx),
+            AgentsHubTab::Skills => super::skills::render_confirm(app, cx),
+            AgentsHubTab::Instructions => super::instructions::render_confirm(app, cx),
+            AgentsHubTab::Agents => None,
+        },
+        GlobalView::Workflows => super::workflows::render_confirm(app, cx),
         GlobalView::Project => {
             let index = app.entry_index(app.selected.as_ref()?)?;
             let entry = &app.projects[index];
@@ -139,9 +144,6 @@ pub(crate) fn render(app: &mut SaioApp, cx: &mut Context<SaioApp>) -> Option<Any
                 Tab::Threads => super::threads::render_confirm(app, index, cx),
                 Tab::Tasks => super::tasks::render_confirm(app, index, cx),
                 Tab::Runs => super::runs::render_confirm(app, index, cx),
-                Tab::Settings if entry.settings_tab == SettingsTab::Workflows => {
-                    super::workflows::render_confirm(app, index, cx)
-                }
                 Tab::Settings => None,
             }
         }

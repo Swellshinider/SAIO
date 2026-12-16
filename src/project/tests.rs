@@ -77,8 +77,6 @@ pub fn plain(name: &str) -> CreateRequest {
         name: name.into(),
         description: String::new(),
         copy: None,
-        defaults: false,
-        default_provider: None,
         clear_denied_paths: false,
     }
 }
@@ -96,70 +94,25 @@ fn create_writes_the_data_directory_and_a_gitignore() {
     );
     assert!(workspace.store.providers().unwrap().is_empty());
     assert!(workspace.store.agents().unwrap().is_empty());
+    assert!(workspace.store.flows().unwrap().is_empty());
 }
 
 #[test]
-fn defaults_are_seeded_unless_the_agents_are_copied() {
-    let (a, b, c) = (
-        Scratch::new("src"),
-        Scratch::new("with"),
-        Scratch::new("copied"),
-    );
-    let with_defaults = |name: &str, copy| CreateRequest {
-        defaults: true,
-        copy,
-        ..plain(name)
-    };
-    let seeded = create(&b.0, with_defaults("Fresh", None)).unwrap();
-    assert_eq!(seeded.store.agents().unwrap().len(), 3);
-    assert_eq!(seeded.store.flows().unwrap().len(), 1);
-
-    let _source = source_project(&a);
-    let copy = |sections| CopyRequest {
-        source: a.0.clone(),
-        sections,
-    };
-    let copied = create(
-        &c.0,
-        with_defaults("Copy", Some(copy(vec![Section::Agents]))),
-    )
-    .unwrap();
-    assert_eq!(copied.store.agents().unwrap().len(), 1);
-    assert!(copied.store.flows().unwrap().is_empty());
-}
-
-#[test]
-fn defaults_seed_selected_provider_and_optional_denied_paths_opt_in() {
+fn create_respects_clear_denied_paths_unless_tool_policy_is_copied() {
     let default_policy = ToolPolicy::default();
 
-    // 1. Codex defaults without opt-in keep strict ToolPolicy::default().
-    let codex_strict = Scratch::new("seed-codex-strict");
-    let ws = create(
-        &codex_strict.0,
-        CreateRequest {
-            defaults: true,
-            default_provider: Some(crate::run::agent::Client::Codex),
-            clear_denied_paths: false,
-            ..plain("CodexStrict")
-        },
-    )
-    .unwrap();
-    let agents = ws.store.agents().unwrap();
-    assert!(agents.iter().all(|a| a.model_policy.provider == "codex"));
-    assert!(agents.iter().all(|a| a.model_policy.model == "default"));
-    let builder = agents.iter().find(|a| a.name == "Builder").unwrap();
-    assert!(builder.permissions.filesystem.write && builder.permissions.filesystem.delete);
+    // 1. Default creation keeps ToolPolicy::default().
+    let strict = Scratch::new("seed-strict");
+    let ws = create(&strict.0, plain("Strict")).unwrap();
     assert_eq!(ws.store.tool_policy().unwrap(), default_policy);
 
-    // 2. Codex defaults with opt-in clear_denied_paths clear only denied_paths.
-    let codex_ready = Scratch::new("seed-codex-ready");
+    // 2. Opt-in clear_denied_paths clears only denied_paths.
+    let ready = Scratch::new("seed-ready");
     let ws = create(
-        &codex_ready.0,
+        &ready.0,
         CreateRequest {
-            defaults: true,
-            default_provider: Some(crate::run::agent::Client::Codex),
             clear_denied_paths: true,
-            ..plain("CodexReady")
+            ..plain("Ready")
         },
     )
     .unwrap();
@@ -168,50 +121,13 @@ fn defaults_seed_selected_provider_and_optional_denied_paths_opt_in() {
     assert_eq!(policy.denied_commands, default_policy.denied_commands);
     assert_eq!(policy.network_mode, NetworkMode::Disabled);
 
-    // 3. Antigravity defaults set delete=false on Builder and respect opt-in.
-    let agy_ready = Scratch::new("seed-agy-ready");
-    let ws = create(
-        &agy_ready.0,
-        CreateRequest {
-            defaults: true,
-            default_provider: Some(crate::run::agent::Client::Antigravity),
-            clear_denied_paths: true,
-            ..plain("AgyReady")
-        },
-    )
-    .unwrap();
-    let agents = ws.store.agents().unwrap();
-    assert!(
-        agents
-            .iter()
-            .all(|a| a.model_policy.provider == "antigravity" && a.model_policy.model == "default")
-    );
-    let builder = agents.iter().find(|a| a.name == "Builder").unwrap();
-    assert!(builder.permissions.filesystem.write && !builder.permissions.filesystem.delete);
-    assert!(ws.store.tool_policy().unwrap().denied_paths.is_empty());
-
-    // 4. clear_denied_paths is ignored for Claude Code and when ToolPolicy is copied.
-    let claude = Scratch::new("seed-claude-strict");
-    let ws = create(
-        &claude.0,
-        CreateRequest {
-            defaults: true,
-            default_provider: Some(crate::run::agent::Client::ClaudeCode),
-            clear_denied_paths: true,
-            ..plain("ClaudeStrict")
-        },
-    )
-    .unwrap();
-    assert_eq!(ws.store.tool_policy().unwrap(), default_policy);
-
+    // 3. clear_denied_paths is ignored when ToolPolicy is copied from another project.
     let src = Scratch::new("seed-src");
     let _source = source_project(&src);
     let copied_policy = Scratch::new("seed-copied-policy");
     let ws = create(
         &copied_policy.0,
         CreateRequest {
-            defaults: true,
-            default_provider: Some(crate::run::agent::Client::Codex),
             clear_denied_paths: true,
             copy: Some(CopyRequest {
                 source: src.0.clone(),
@@ -276,28 +192,6 @@ fn open_requires_an_initialized_project() {
 fn source_project(dir: &Scratch) -> Workspace {
     let source = create(&dir.0, plain("Source")).unwrap();
     let store = &source.store;
-    let manager = store
-        .create_agent(agent_input("Manager", "manager"))
-        .unwrap();
-    store
-        .update_agent(
-            &manager.id,
-            AgentInput {
-                description: "edited".into(),
-                ..AgentInput::from_profile(&manager)
-            },
-        )
-        .unwrap();
-    let mut node = FlowNode::new("manager", NodeKind::Agent);
-    node.profile_id = Some(manager.id.clone());
-    let flow = FlowInput {
-        name: "Flow".into(),
-        description: String::new(),
-        nodes: vec![node],
-        rework_edges: vec![],
-        settings: FlowSettings::default(),
-    };
-    store.create_flow(flow).unwrap();
     store
         .save_budget(&Budget {
             max_cost_per_task: 42.0,
@@ -322,8 +216,6 @@ fn copy_all(source: &Scratch) -> CreateRequest {
             source: source.0.clone(),
             sections: Section::ALL.to_vec(),
         }),
-        defaults: false,
-        default_provider: None,
         clear_denied_paths: false,
     }
 }
@@ -334,24 +226,6 @@ fn copy_takes_settings_by_value_and_leaves_everything_else() {
     let source = source_project(&a); // still open: its lock is held and the database is in use
     let dest = create(&b.0, copy_all(&a)).unwrap();
 
-    let agents = dest.store.agents().unwrap();
-    let original = source.store.agents().unwrap();
-    assert_eq!(original[0].version, 2);
-    assert_eq!(
-        (
-            agents.len(),
-            agents[0].id.clone(),
-            agents[0].version,
-            agents[0].versions.len()
-        ),
-        (1, original[0].id.clone(), 1, 1)
-    );
-    let flows = dest.store.flows().unwrap();
-    assert_eq!((flows.len(), flows[0].version), (1, 1));
-    assert_eq!(
-        flows[0].nodes[0].profile_id.as_deref(),
-        Some(agents[0].id.as_str())
-    );
     assert_eq!(dest.store.budget().unwrap().max_cost_per_task, 42.0);
     assert_eq!(
         dest.store.tool_policy().unwrap().network_mode,
@@ -359,23 +233,24 @@ fn copy_takes_settings_by_value_and_leaves_everything_else() {
     );
 
     assert!(dest.store.tasks().unwrap().is_empty());
+    assert!(dest.store.agents().unwrap().is_empty());
+    assert!(dest.store.flows().unwrap().is_empty());
     assert_ne!(dest.info.id, source.info.id);
     assert_eq!(Path::new(&dest.info.path), b.0);
 
     // The copy is independent of its source.
-    let mut edit = AgentInput::from_profile(&agents[0]);
-    edit.description = "changed in the copy".into();
-    dest.store.update_agent(&agents[0].id, edit).unwrap();
-    assert_eq!(source.store.agents().unwrap()[0].description, "edited");
+    dest.store
+        .save_budget(&Budget {
+            max_cost_per_task: 99.0,
+            ..Budget::default()
+        })
+        .unwrap();
+    assert_eq!(source.store.budget().unwrap().max_cost_per_task, 42.0);
 }
 
 #[test]
-fn tools_are_copied_with_the_policy_and_agents_lose_ids_that_would_dangle() {
-    let (a, b, c) = (
-        Scratch::new("src"),
-        Scratch::new("dst-all"),
-        Scratch::new("dst-agents"),
-    );
+fn tools_are_copied_with_the_policy_including_assigned_agent_ids() {
+    let (a, b) = (Scratch::new("src"), Scratch::new("dst-all"));
     let source = source_project(&a);
     let mut policy = source.store.tool_policy().unwrap();
     policy.tools.push(Tool {
@@ -384,38 +259,16 @@ fn tools_are_copied_with_the_policy_and_agents_lose_ids_that_would_dangle() {
         description: "Runs the tests".into(),
         command: "cargo test".into(),
         enabled: true,
+        agent_ids: vec!["global-agent-1".into()],
     });
     let tool_id = source.store.save_tool_policy(&policy).unwrap().tools[0]
         .id
         .clone();
-    let agent = source.store.agents().unwrap().remove(0);
-    let mut edit = AgentInput::from_profile(&agent);
-    edit.permissions.tools = vec![tool_id.clone()];
-    source.store.update_agent(&agent.id, edit).unwrap();
 
     let all = create(&b.0, copy_all(&a)).unwrap();
-    assert_eq!(all.store.tool_policy().unwrap().tools[0].id, tool_id);
-    assert_eq!(all.store.agents().unwrap()[0].permissions.tools, [tool_id]);
-
-    let request = CreateRequest {
-        name: "Agents".into(),
-        description: String::new(),
-        copy: Some(CopyRequest {
-            source: a.0.clone(),
-            sections: vec![Section::Agents],
-        }),
-        defaults: false,
-        default_provider: None,
-        clear_denied_paths: false,
-    };
-    let agents = create(&c.0, request).unwrap();
-    assert!(agents.store.tool_policy().unwrap().tools.is_empty());
-    assert!(
-        agents.store.agents().unwrap()[0]
-            .permissions
-            .tools
-            .is_empty()
-    );
+    let copied_tool = &all.store.tool_policy().unwrap().tools[0];
+    assert_eq!(copied_tool.id, tool_id);
+    assert_eq!(copied_tool.agent_ids, ["global-agent-1"]);
 }
 
 #[test]
@@ -429,14 +282,11 @@ fn copying_part_of_the_settings_leaves_the_rest_default() {
             source: a.0.clone(),
             sections: vec![Section::Budget],
         }),
-        defaults: false,
-        default_provider: None,
         clear_denied_paths: false,
     };
     let dest = create(&b.0, request).unwrap();
     assert_eq!(dest.store.budget().unwrap().max_cost_per_task, 42.0);
     assert_eq!(dest.store.tool_policy().unwrap(), ToolPolicy::default());
-    assert!(dest.store.agents().unwrap().is_empty());
 }
 
 #[test]
@@ -454,23 +304,17 @@ fn an_invalid_copy_creates_nothing() {
             source: source.to_path_buf(),
             sections,
         }),
-        defaults: false,
-        default_provider: None,
         clear_denied_paths: false,
     };
     let cases = [
-        (
-            with(vec![Section::Flows], &a.0),
-            Error::Validation("agents_required"),
-        ),
         (with(vec![], &a.0), Error::Validation("sections_required")),
         (
-            with(vec![Section::Agents], &b.0.join("nowhere")),
+            with(vec![Section::Budget], &b.0.join("nowhere")),
             Error::NotFound,
         ),
-        (with(vec![Section::Agents], &plain_dir.0), Error::NotFound), // a directory, but not a project
+        (with(vec![Section::Budget], &plain_dir.0), Error::NotFound), // a directory, but not a project
         (
-            with(vec![Section::Agents], &b.0),
+            with(vec![Section::Budget], &b.0),
             Error::Validation("source_is_self"),
         ),
     ];
@@ -581,8 +425,6 @@ fn a_failed_creation_removes_only_what_it_created() {
             source: a.0.clone(),
             sections: vec![Section::Budget],
         }),
-        defaults: false,
-        default_provider: None,
         clear_denied_paths: false,
     };
 

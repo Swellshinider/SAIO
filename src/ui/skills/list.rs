@@ -181,18 +181,11 @@ pub(super) fn render_list(
             } else {
                 let avail = theme::viewport_width(window, cx);
                 let cols = theme::grid_columns((avail - 320.0).max(340.0), 360.0, 14.0);
-                let mut rows = v_flex().w_full().gap(px(14.0));
-                for chunk in visible.chunks(cols) {
-                    let mut row = h_flex().w_full().items_stretch().gap(px(14.0));
-                    for (skill, stats) in chunk {
-                        row = row.child(render_skill_card(skill, *stats, &budget, locale, cx));
-                    }
-                    for _ in chunk.len()..cols {
-                        row = row.child(div().flex_1().min_w_0());
-                    }
-                    rows = rows.child(row);
+                let mut grid = div().w_full().grid().grid_cols(cols as u16).gap(px(14.0));
+                for (skill, stats) in &visible {
+                    grid = grid.child(render_skill_card(skill, *stats, &budget, locale, cx));
                 }
-                rows.into_any_element()
+                grid.into_any_element()
             };
 
             v_flex()
@@ -365,7 +358,7 @@ fn render_skill_card(
 
     let mut card = v_flex()
         .id(SharedString::from(format!("skill-card-{}", skill.id)))
-        .flex_1()
+        .w_full()
         .min_w_0()
         .p(px(14.0))
         .gap(px(10.0))

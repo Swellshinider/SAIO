@@ -1,5 +1,10 @@
 {
+  "providers.tab.subscription": "Suscripción",
+  "providers.tab.api_key": "Clave de API",
   "providers.intro": "SAIO no hace por sí mismo llamadas a ningún proveedor. Probar ejecuta el cliente nativo con --version, así que muestra que el cliente está instalado. Actualizar pide al cliente los límites de tu suscripción, con tu inicio de sesión y sin ningún turno del modelo.",
+  "providers.api.intro": "Los proveedores por clave de API directa se organizan aparte de los clientes nativos por suscripción. SAIO ejecuta flujos y conversaciones mediante los clientes nativos de la pestaña Suscripción; la ejecución directa por clave de API llegará pronto.",
+  "providers.api.coming_soon": "Próximamente",
+  "providers.api.env_label": "Variable de entorno",
   "providers.usage.title": "Uso de la suscripción",
   "providers.usage.refresh": "Actualizar",
   "providers.usage.never": "Aún sin comprobar.",
@@ -11,6 +16,7 @@
   "providers.usage.reset_passed": "restablecido desde la última comprobación",
   "providers.usage.checked": "Comprobado el {at} UTC",
   "providers.kind.native_client": "Cliente nativo",
+  "providers.kind.api_key": "Clave de API",
   "providers.status.configured": "Sin comprobar",
   "providers.status.available": "El cliente responde",
   "providers.status.unavailable": "No disponible",
@@ -26,6 +32,6 @@
   "providers.recovery.unverified": "La reanudación de sesiones aún está pendiente de verificar en esta versión del cliente y plataforma.",
   "providers.recovery.ready": "Perfil de reanudación activo",
   "providers.recovery.failed": "No se pudo preparar un perfil privado de reanudación.",
-  "providers.models": "Modelos sugeridos",
+  "providers.models": "Modelos disponibles",
   "providers.models_none": "Sin sugerencias. Los agentes pueden usar cualquier modelo que este proveedor acepte."
 }

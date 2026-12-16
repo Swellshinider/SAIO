@@ -9,6 +9,7 @@ fn tool(id: &str, command: &str) -> Tool {
         description: format!("Does {id}."),
         command: command.into(),
         enabled: true,
+        agent_ids: Vec::new(),
     }
 }
 
@@ -102,7 +103,7 @@ fn a_tool_that_the_policy_denies_is_refused_and_a_disabled_one_is_ignored() {
     let tools = with_tools(ToolPolicy::default(), vec![off]);
     let c = controls(Client::ClaudeCode, &agent, &tools).unwrap();
     assert!(c.allow.is_empty() && !c.shell);
-    assert_eq!(assigned(&agent.permissions, &tools).count(), 0);
+    assert_eq!(assigned(&agent, &tools).count(), 0);
     // A disabled tool is not checked against the policy either.
     let both = with_tools(denying.clone(), tools.tools.clone());
     assert!(controls(Client::ClaudeCode, &agent, &both).is_ok());
@@ -145,7 +146,7 @@ fn the_prompt_lists_the_assigned_tools_as_operator_text_and_bounds_them() {
     let policy = with_tools(ToolPolicy::default(), vec![long, other, off]);
     let agent = assign(profile(|_| {}), &["a", "c"]);
     let dynamic = Dynamic {
-        tools: assigned(&agent.permissions, &policy).collect(),
+        tools: assigned(&agent, &policy).collect(),
         ..Dynamic::default()
     };
     let text = prompt(&task(), &agent, &[], &[], &dynamic);

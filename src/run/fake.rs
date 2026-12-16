@@ -482,22 +482,48 @@ pub struct Seed {
     pub dir: Scratch,
     /// The app database, with the native clients ready.
     pub app_db: PathBuf,
+    pub app_store: Store,
     pub ws: Workspace,
     pub task: String,
     pub flow: String,
     pub profile: String,
 }
 
+impl Seed {
+    pub fn prepare(&self, vcs: &dyn Vcs) -> crate::error::Result<Run> {
+        crate::run::prepare_with_guidance(
+            &self.ws.store,
+            &self.app_store,
+            vcs,
+            &ready_providers(),
+            &[],
+            &[],
+            crate::run::RunTaskSource::Existing(self.task.clone()),
+            &self.flow,
+            None,
+        )
+        .map(|(run, _)| run)
+    }
+
+    pub fn create_thread(&self, input: ThreadCreate) -> crate::error::Result<Thread> {
+        self.ws.store.create_thread_from(&self.app_store, input)
+    }
+}
+
 pub fn seeded(label: &str, nodes: impl FnOnce(&str) -> Vec<FlowNode>) -> Seed {
     let dir = Scratch::new(label);
     let ws = project::create(&dir.0, project::tests::plain("Demo")).unwrap();
-    let app_db = ready_app_db(&dir);
+    let app_db = project::tests::app_db_beside(&dir.0);
+    let app_store = Store::open_app_empty(&app_db).unwrap();
+    for p in ready_providers() {
+        app_store.set_provider_enabled(&p.id, p.enabled).unwrap();
+        app_store.record_check(&p.id, p.status, p.version).unwrap();
+    }
     let mut input = agent_input("Worker", "worker");
     input.limits.max_instances = 2;
-    let profile = ws.store.create_agent(input).unwrap().id;
+    let profile = app_store.create_agent(input).unwrap().id;
     let task = ws.store.create_task(task_input("Do it")).unwrap();
-    let flow = ws
-        .store
+    let flow = app_store
         .create_flow(FlowInput {
             name: "Flow".into(),
             description: String::new(),
@@ -509,6 +535,7 @@ pub fn seeded(label: &str, nodes: impl FnOnce(&str) -> Vec<FlowNode>) -> Seed {
     Seed {
         dir,
         app_db,
+        app_store,
         ws,
         task: task.id,
         flow: flow.id,

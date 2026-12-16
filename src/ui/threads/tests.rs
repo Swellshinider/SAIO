@@ -114,6 +114,7 @@ fn format_profile_capabilities_lists_active_permissions_and_enabled_tools() {
                 description: String::new(),
                 command: "cargo test".into(),
                 enabled: true,
+                agent_ids: Vec::new(),
             },
             Tool {
                 id: "t-off".into(),
@@ -121,6 +122,7 @@ fn format_profile_capabilities_lists_active_permissions_and_enabled_tools() {
                 description: String::new(),
                 command: "cargo clippy".into(),
                 enabled: false,
+                agent_ids: Vec::new(),
             },
         ],
         ..ToolPolicy::default()
@@ -351,8 +353,6 @@ fn markdown_agent_message_and_reasoning_render(cx: &mut TestAppContext) {
     });
     let seed = seeded("threads-md", one_agent);
     let thread = seed
-        .ws
-        .store
         .create_thread(ThreadCreate {
             profile_id: seed.profile.clone(),
             title: Some("Markdown".into()),
@@ -456,8 +456,6 @@ fn composer_file_picker_chips_and_operator_attachments_render(cx: &mut TestAppCo
     std::fs::write(root.join("Cargo.toml"), "[package]\n").unwrap();
 
     let thread = seed
-        .ws
-        .store
         .create_thread(ThreadCreate {
             profile_id: seed.profile.clone(),
             title: Some("File Context UI".into()),

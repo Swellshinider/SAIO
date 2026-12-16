@@ -6,34 +6,28 @@ How to work with SAIO day to day. [Install it](installation.md) first.
 
 1. Click **Add project** and choose a folder. It must be the top level of a Git repository
    with at least one commit.
-2. On **Set up SAIO in this folder**, type a **Name**. You can copy settings from another
-   project: agent profiles, workflows, budget limits and tool policy.
+2. On **Set up SAIO in this folder**, type a **Name**. You can copy budget limits and tool
+   policy from another project.
 3. Click **Create**. SAIO makes a `.saio/` folder that Git ignores.
-4. Open **Settings → Providers** and enable the client you use. This applies to every
-   project. **Test** shows **Client answers** when the client is installed; it does not check
-   that you are signed in. With a subscription, **Refresh** under **Subscription usage** shows how
-   much of each limit you used and when it resets.
+4. Open **Settings → Providers** and enable the native client you use under **Subscription**.
+   This applies to every project. **Test** shows **Client answers** when the client is installed;
+   it does not check that you are signed in. With a subscription, **Refresh** under **Subscription
+   usage** shows how much of each limit you used and when it resets.
 
 You can also start SAIO from a terminal: `saio` restores your last projects, and
 `saio <folder>` opens that folder alone.
 
 ### Use Codex instead of Claude Code
 
-Choose **Codex** under **Client for default agents** during [project setup](agents/desktop-app.md#setup)
-to create Planner, Builder and Reviewer on Codex (`default` model, with **Delete files** enabled on
-Builder). When you want workflow runs to start immediately, also check the opt-in **Clear the
-starter Denied paths list...** option in setup (only **Denied paths** is cleared; **Denied
-commands** and **Disabled** network stay intact).
-
-For an existing project, open the project's `⋯` menu, then **Project settings → Agents**. Edit
-each agent and set **Provider** to **Codex** (the model updates from a default suggestion to
-`default`), then save. For workflow runs on an existing project, also configure:
-
-1. In **Agents**, edit Builder and enable **Delete files** alongside **Write files**, then
-   save. Codex's patch tool can delete files, so a profile that allows writing must also
-   allow deletion.
-2. Open **Limits and tools**, empty **Denied paths** (and **Denied commands** when any agent has
-   **Shell** or custom tools enabled), then save.
+1. Open **Settings → Providers** (**Subscription** tab), enable **Codex** and press **Test**.
+2. Open **Agents** in the sidebar. Edit each agent profile you want on Codex, set **Provider** to
+   **Codex**, choose a model from the **Model** combobox (for example `default`), and enable
+   **Delete files** alongside **Write files** on Builder (Codex's patch tool can delete files, so
+   a profile that allows writing must also allow deletion), then save.
+3. For workflow runs, check the opt-in **Clear the starter Denied paths list...** option during
+   [project setup](agents/desktop-app.md#setup), or open the project's `⋯` menu → **Project
+   settings → Limits and tools**, empty **Denied paths** (and **Denied commands** when any agent
+   has **Shell** or custom tools enabled), then save.
 
 These settings allow Builder to delete files in its writable workspace and clear the blocking
 policy rules for Codex. Codex runs commands inside its sandbox even with **Shell** off. A Codex
@@ -45,16 +39,13 @@ limits](agents/agent-execution.md#permissions) before changing these controls.
 
 ### Use Antigravity instead of Claude Code
 
-Choose **Antigravity** under **Client for default agents** during
-[project setup](agents/desktop-app.md#setup) to seed the default agents on Antigravity (`default`
-model), and check **Clear the starter Denied paths list...** if you run workflows right away.
-
-For an existing project, open **Project settings → Agents**, set **Provider** to **Antigravity**
-and **Model** to `default`, `gemini-4-neon-medium`, `gemini-4-carbon-medium` or any id that
-`agy models` lists, then save.
-
-- For workflow runs on an existing project, open **Limits and tools**, empty **Denied paths** and
-  save.
+1. Open **Settings → Providers** (**Subscription** tab), enable **Antigravity** and press
+   **Test**.
+2. Open **Agents** in the sidebar, set **Provider** to **Antigravity** and choose a model from
+   the **Model** combobox (for example `default`, `gemini-4-neon-medium` or
+   `gemini-4-carbon-medium`), then save.
+3. For workflow runs, check **Clear the starter Denied paths list...** during project setup, or
+   open **Project settings → Limits and tools**, empty **Denied paths** and save.
 - Leave **Load my client configuration** off. SAIO runs `agy` on a configuration folder of its
   own, with your sign-in and none of your `~/.gemini` settings.
 - A repository with hooks, plugins or MCP settings in `.agents`, `.agent`, `_agents` or
@@ -159,10 +150,17 @@ card in the conversation, from the Inbox or from the command palette (`Ctrl+K`).
 Each project has a Tasks board: open the project's `⋯` menu, then **Tasks**. Search it by title
 or label, or filter it by priority.
 
-## Skills and Instructions
+## Agents, Roles, Skills and Instructions
 
-Both are shared by all your projects and are in the sidebar.
+**Agents**, in the sidebar, gathers your global team configuration across four tabs shared by
+all your projects:
 
+- **Agents** defines agent profiles, each with a role from your catalog, a provider, a model
+  picked from the provider's available models combobox, optional fallback models, instructions,
+  permissions and limits.
+- **Roles** lets you define, rename and delete your own roles. SAIO creates starter roles on
+  first install as editable examples; renaming a role updates agent profiles, skills and
+  instructions that reference it.
 - **Skills** are reusable abilities. Apply one to every agent, to a role or to chosen agents.
   A token dashboard shows what they cost, and you can import and export `SKILL.md` files.
 - **Instructions** are your own guidance, with the same targeting, a preview and token
@@ -170,6 +168,12 @@ Both are shared by all your projects and are in the sidebar.
 
 When they disagree, an agent profile's own text wins over Instructions, and Instructions win
 over Skills. Permissions and approvals apply to all of them.
+
+## Workflows
+
+**Workflows**, in the sidebar, holds global workflow definitions shared across all projects.
+Create, edit or duplicate workflows on the visual canvas, wire steps to global agent profiles,
+and run any valid workflow in any open project.
 
 ## Inbox and search
 
@@ -189,9 +193,11 @@ in progress asks you to confirm.
 ## Settings
 
 **Settings**, at the bottom of the sidebar, holds what applies to every project: theme,
-language (English, Portuguese or Spanish), updates, conversation limits and providers. Its sub sidebar splits them
-into **Appearance**, **Conversations**, **Providers** and **Updates**. Each project's `⋯` menu has
-**Project settings** for its agents, workflows, limits and tools.
+language (English, Portuguese or Spanish), updates, conversation limits and providers. Its sub
+sidebar splits them into **Appearance**, **Conversations**, **Providers** (with **Subscription**
+and **API Key** tabs) and **Updates**. Each project's `⋯` menu has **Project settings** for its
+**Limits and tools** (including project-local custom tools and which global agents can run them)
+and **Memory**.
 
 **Zoom**, under **Appearance**, scales the whole interface from 50% to 200%. `Ctrl+Scroll`
 steps through the same levels from any screen. Over the workflow canvas

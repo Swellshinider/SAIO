@@ -10,13 +10,7 @@ use std::sync::Arc;
 #[gpui_kit::test]
 fn inbox_search_shows_the_cost_of_runs_outside_the_sidebar_cache(cx: &mut TestAppContext) {
     let seed = seeded("inbox-search-run-cost", one_agent);
-    let mut run = crate::run::prepare(
-        &seed.ws.store,
-        &ScriptedGit::default(),
-        &seed.task,
-        &seed.flow,
-    )
-    .unwrap();
+    let mut run = seed.prepare(&ScriptedGit::default()).unwrap();
     run.status = RunStatus::Succeeded;
     run.id = "run-unreported".into();
     run.task.title = "Searchable run with unreported cost".into();
@@ -76,18 +70,16 @@ fn inbox_open_tasks_filter_and_open_a_linked_conversation(cx: &mut TestAppContex
         crate::app::bind_keys(cx);
     });
     let seed = seeded("inbox-open-tasks", one_agent);
-    seed.ws
-        .store
-        .create_thread(ThreadCreate {
-            profile_id: seed.profile.clone(),
-            title: Some("Existing conversation".into()),
-            model_override: None,
-            location: ExecutionLocation::Worktree,
-            task_id: None,
-            skill_overrides: Default::default(),
-            instruction_overrides: Default::default(),
-        })
-        .unwrap();
+    seed.create_thread(ThreadCreate {
+        profile_id: seed.profile.clone(),
+        title: Some("Existing conversation".into()),
+        model_override: None,
+        location: ExecutionLocation::Worktree,
+        task_id: None,
+        skill_overrides: Default::default(),
+        instruction_overrides: Default::default(),
+    })
+    .unwrap();
     let root = seed.dir.0.clone();
     let task_id = seed.task.clone();
     let fake = Scripted::shared();

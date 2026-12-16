@@ -38,7 +38,7 @@
   "policies.git_hooks": "Ejecutar los hooks de Git del repositorio",
   "policies.git_signing": "Firmar commits",
   "policies.custom.title": "Herramientas personalizadas",
-  "policies.custom.hint": "Comandos que los agentes pueden ejecutar, exactamente como están escritos. Asígnalos a un agente en Agentes. Solo Claude Code puede permitir únicamente estos comandos; Codex da un shell completo, dentro de su sandbox, a un agente con herramienta. Las herramientas no pueden usar los comandos denegados de arriba.",
+  "policies.custom.hint": "Comandos que los agentes pueden ejecutar, exactamente como están escritos. Selecciona abajo qué agentes globales pueden ejecutar cada herramienta. Solo Claude Code puede permitir únicamente estos comandos; Codex da un shell completo, dentro de su sandbox, a un agente con herramienta. Las herramientas no pueden usar los comandos denegados de arriba.",
   "policies.custom.empty": "Aún no hay herramientas. Añade una o empieza con un ejemplo.",
   "policies.custom.name": "Nombre",
   "policies.custom.description": "Descripción",
@@ -62,5 +62,7 @@
   "policies.example.pnpm_test.description": "Ejecuta el script de pruebas del paquete.",
   "policies.example.pnpm_lint.name": "Analizar con pnpm",
   "policies.example.pnpm_lint.description": "Ejecuta el script de lint del paquete.",
+  "policies.custom.agents": "Agentes permitidos",
+  "policies.custom.agents_empty": "Aún no hay agentes globales. Crea agentes en Agentes en la barra lateral.",
   "policies.custom.example_present": "Ese ejemplo ya está en la lista."
 }

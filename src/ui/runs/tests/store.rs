@@ -97,12 +97,13 @@ fn the_start_form_is_read_again_when_the_screen_is_entered() {
     step(&mut state, &mut cx);
     assert_eq!(state.data.as_ref().unwrap().flows.len(), 1);
 
-    let flow = store.flow(&s.flow).unwrap();
+    let app_store = &s.app_store;
+    let flow = app_store.flow(&s.flow).unwrap();
     let mut input = FlowInput::from_definition(&flow);
     let mut fan = FlowNode::new("fan", NodeKind::DynamicFanout);
     fan.depends_on = vec!["a".into()];
     input.nodes.push(fan);
-    store.save_flow(&s.flow, input).unwrap();
+    app_store.save_flow(&s.flow, input).unwrap();
     step(&mut state, &mut cx);
     assert_eq!(state.data.as_ref().unwrap().flows.len(), 1);
     state.entered();
@@ -110,9 +111,9 @@ fn the_start_form_is_read_again_when_the_screen_is_entered() {
     let data = state.data.as_ref().unwrap();
     assert_eq!((data.flows.len(), data.hidden_flows), (0, 1));
 
-    let mut input = FlowInput::from_definition(&store.flow(&s.flow).unwrap());
+    let mut input = FlowInput::from_definition(&app_store.flow(&s.flow).unwrap());
     input.nodes.pop();
-    store.save_flow(&s.flow, input).unwrap();
+    app_store.save_flow(&s.flow, input).unwrap();
     let extra = store
         .create_task(crate::store::tests::task_input("Second"))
         .unwrap();
@@ -127,6 +128,7 @@ fn the_start_form_is_read_again_when_the_screen_is_entered() {
 fn a_start_is_checked_again_at_the_click_and_refused_clearly() {
     let s = seeded("runs-click", one_agent);
     let store = &s.ws.store;
+    let app_store = &s.app_store;
     let fake = Scripted::shared();
     let runner =
         crate::run::Runner::spawn(&crate::project::db_path(&s.dir.0), &s.app_db, fake.clone())
@@ -135,16 +137,17 @@ fn a_start_is_checked_again_at_the_click_and_refused_clearly() {
     let mut toasts = Toasts::default();
     let mut cx = Ctx {
         ws: &s.ws,
+        app_store: Some(app_store),
         locale: Locale::English,
         toasts: &mut toasts,
         root: &s.dir.0,
         runner: Some(&runner),
     };
     step(&mut state, &mut cx);
-    assert_eq!(check_start(store, &s.task, &s.flow), None);
+    assert_eq!(check_start(store, app_store, &s.task, &s.flow), None);
 
-    let flow = store.flow(&s.flow).unwrap();
-    store.remove(FLOW, &s.flow).unwrap();
+    let flow = app_store.flow(&s.flow).unwrap();
+    app_store.remove(FLOW, &s.flow).unwrap();
     apply(&mut state, &mut cx, Act::Start);
     assert!(state.problem.as_deref() == Some("runs.refusal.flow_gone"));
     assert!(!runner.starting(), "nothing was started");
@@ -153,30 +156,30 @@ fn a_start_is_checked_again_at_the_click_and_refused_clearly() {
     step(&mut state, &mut cx);
     assert!(state.data.as_ref().unwrap().flows.is_empty());
 
-    store.put(FLOW, &s.flow, &flow).unwrap();
+    app_store.put(FLOW, &s.flow, &flow).unwrap();
     let mut input = FlowInput::from_definition(&flow);
     input.settings.max_concurrency = 0;
-    assert_eq!(check_start(store, &s.task, &s.flow), None);
+    assert_eq!(check_start(store, app_store, &s.task, &s.flow), None);
     let mut broken = flow.clone();
     broken.settings = input.settings;
-    store.put(FLOW, &s.flow, &broken).unwrap();
+    app_store.put(FLOW, &s.flow, &broken).unwrap();
     assert_eq!(
-        check_start(store, &s.task, &s.flow)
+        check_start(store, app_store, &s.task, &s.flow)
             .map(|r| r.key)
             .as_deref(),
         Some("runs.refusal.flow_invalid")
     );
-    store.put(FLOW, &s.flow, &flow).unwrap();
+    app_store.put(FLOW, &s.flow, &flow).unwrap();
     store.set_task_status(&s.task, TaskStatus::Done).unwrap();
     assert_eq!(
-        check_start(store, &s.task, &s.flow)
+        check_start(store, app_store, &s.task, &s.flow)
             .map(|r| r.key)
             .as_deref(),
         Some("runs.task.done")
     );
     store.delete_task(&s.task).unwrap();
     assert_eq!(
-        check_start(store, &s.task, &s.flow)
+        check_start(store, app_store, &s.task, &s.flow)
             .map(|r| r.key)
             .as_deref(),
         Some("runs.refusal.task_gone")

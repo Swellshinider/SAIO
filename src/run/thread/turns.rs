@@ -35,7 +35,9 @@ impl Worker {
         let thread_id = self.store.new_id("th")?;
         let location = input.location;
         let model_override = input.model_override.clone();
-        let mut thread = self.store.build_thread(thread_id.clone(), input)?;
+        let mut thread =
+            self.store
+                .build_thread_with_profile(thread_id.clone(), input, &profile)?;
         let worktree = location == ExecutionLocation::Worktree;
         let workdir = if worktree {
             self.ensure_worktree(&mut thread)?
@@ -195,7 +197,11 @@ impl Worker {
         let attachments = if raw_attachments.is_empty() {
             Vec::new()
         } else {
-            let profile = self.store.agent(&thread.profile_id)?;
+            let app_store = self
+                .app_store
+                .as_ref()
+                .ok_or(Error::Validation("app_db_unavailable"))?;
+            let profile = app_store.agent(&thread.profile_id)?;
             let policy = self.store.tool_policy()?;
             let max = self.limits().max_attachments;
             file_context::precheck_attachments(raw_attachments, &profile, &policy, max)

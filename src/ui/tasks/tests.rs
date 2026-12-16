@@ -129,6 +129,7 @@ fn run_cx<'a>(
 ) -> Ctx<'a> {
     Ctx {
         ws: &seed.ws,
+        app_store: Some(&seed.app_store),
         locale: Locale::English,
         toasts,
         root: &seed.dir.0,
@@ -204,8 +205,9 @@ fn starting_from_the_task_opens_the_runs_screen_and_a_stale_choice_is_refused() 
     let mut toasts = Toasts::default();
     state.selected = Some(seed.task.clone());
 
-    let flow = store.flow(&seed.flow).unwrap();
-    store.remove(crate::store::FLOW, &seed.flow).unwrap();
+    let app_store = &seed.app_store;
+    let flow = app_store.flow(&seed.flow).unwrap();
+    app_store.remove(crate::store::FLOW, &seed.flow).unwrap();
     {
         let mut cx = run_cx(&seed, &mut toasts, Some(&runner));
         assert!(start_run(&mut state, &mut cx, &seed.task, &seed.flow));
@@ -214,7 +216,9 @@ fn starting_from_the_task_opens_the_runs_screen_and_a_stale_choice_is_refused() 
     assert!(!state.go_to_runs && state.run.is_none());
     assert!(!runner.starting());
 
-    store.put(crate::store::FLOW, &seed.flow, &flow).unwrap();
+    app_store
+        .put(crate::store::FLOW, &seed.flow, &flow)
+        .unwrap();
     {
         let mut cx = run_cx(&seed, &mut toasts, Some(&runner));
         assert!(!start_run(&mut state, &mut cx, &seed.task, &seed.flow));

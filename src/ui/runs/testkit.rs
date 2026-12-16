@@ -155,8 +155,19 @@ pub fn flow_nodes(profile: &str) -> Vec<FlowNode> {
 
 /// One run per status (ids `run-seed0` and on, oldest first), with steps in every status,
 /// failures with every code, an event of every kind and approvals. Returns the ids.
-pub fn seed_runs(store: &Store, task: &str, flow: &str) -> Vec<String> {
-    let template = crate::run::prepare(store, &ScriptedGit::default(), task, flow).unwrap();
+pub fn seed_runs(store: &Store, app_store: &Store, task: &str, flow: &str) -> Vec<String> {
+    let (template, _) = crate::run::prepare_with_guidance(
+        store,
+        app_store,
+        &ScriptedGit::default(),
+        &crate::run::fake::ready_providers(),
+        &[],
+        &[],
+        crate::run::RunTaskSource::Existing(task.to_owned()),
+        flow,
+        None,
+    )
+    .unwrap();
     let mut ids = Vec::new();
     for (i, status) in RUN_STATUSES.into_iter().enumerate() {
         let mut run = template.clone();

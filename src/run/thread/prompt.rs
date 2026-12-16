@@ -79,7 +79,7 @@ pub(super) fn build_session_preamble_with_guidance(
                 }
                 _ => "\nPermission mode: Auto. Allowed effects are permitted within policy.",
             });
-            let assigned_tools: Vec<&Tool> = assigned(p, policy)
+            let assigned_tools: Vec<&Tool> = assigned(profile, policy)
                 .filter(|tool| {
                     Tool::command_ok(&tool.command)
                         && !matches!(

@@ -236,7 +236,7 @@ fn actions_are_enabled_only_where_the_engine_accepts_them() {
 #[test]
 fn only_workflows_that_can_start_are_offered() {
     let s = seed("runs-startable");
-    let store = &s.ws.store;
+    let store = &s.app_store;
     let (ok, hidden) = startable_flows(store).unwrap();
     assert_eq!((ok.len(), hidden.len()), (1, 0));
 
@@ -273,7 +273,7 @@ fn only_workflows_that_can_start_are_offered() {
 
     let done = Task {
         status: TaskStatus::Done,
-        ..store.tasks().unwrap().remove(0)
+        ..s.ws.store.tasks().unwrap().remove(0)
     };
     assert!(!startable(&done));
     assert!(startable(&Task {

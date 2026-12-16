@@ -72,7 +72,7 @@ pub fn evaluate_effect(
             // An opaque ToolCall cannot be checked against file/net/exec rules: an assigned
             // custom tool whose command clears policy runs in Auto, anything else in Auto is
             // settled by the policy's escalation default, and Ask always asks.
-            let assigned_ok = assigned(p, policy).any(|t| {
+            let assigned_ok = assigned(profile, policy).any(|t| {
                 (t.id == *tool || t.name.eq_ignore_ascii_case(tool))
                     && check_exec_command(&t.command, profile, policy).is_ok()
             });
@@ -182,7 +182,7 @@ fn check_exec_command(
     let single_cmd = parts.len() == 1 && !trimmed.contains([';', '&', '|', '\n', '\r', '\'', '"']);
     let collapsed = trimmed.split_whitespace().collect::<Vec<_>>().join(" ");
     let matches_assigned_tool =
-        single_cmd && assigned(p, policy).any(|tool| tool.command == collapsed);
+        single_cmd && assigned(profile, policy).any(|tool| tool.command == collapsed);
     if !p.shell_execute && !matches_assigned_tool && !git_step_allowed(trimmed, &parts, p) {
         return Err("shell_denied");
     }

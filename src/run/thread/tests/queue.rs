@@ -39,12 +39,13 @@ fn conversation_mode_follows_profile_and_refreshes_legacy_modes_between_turns() 
             .any(|r| r.request_id == "req-auto" && r.approved)
     );
 
-    let profile = ws.store.agent(&profile_id).unwrap();
+    let app_store = Store::open_app(&dir.app_db()).unwrap();
+    let profile = app_store.agent(&profile_id).unwrap();
     let mut input = AgentInput::from_profile(&profile);
     input.permissions.filesystem.write = false;
     input.permissions.filesystem.delete = false;
     input.permissions.shell_execute = false;
-    ws.store.update_agent(&profile_id, input).unwrap();
+    app_store.update_agent(&profile_id, input).unwrap();
     fake.sessions.push(ScriptedTurn::RequestApproval {
         request_id: "req-read-only".into(),
         action: ThreadApprovalAction::WriteFile {
@@ -100,11 +101,12 @@ fn profile_changes_apply_to_queued_turns_without_changing_the_running_turn() {
     wait("first turn runs", || {
         ws.store.thread(&thread.id).unwrap().status == ThreadStatus::Running
     });
-    let mut input = AgentInput::from_profile(&ws.store.agent(&profile_id).unwrap());
+    let app_store = Store::open_app(&dir.app_db()).unwrap();
+    let mut input = AgentInput::from_profile(&app_store.agent(&profile_id).unwrap());
     input.permissions.filesystem.write = false;
     input.permissions.filesystem.delete = false;
     input.permissions.shell_execute = false;
-    ws.store.update_agent(&profile_id, input).unwrap();
+    app_store.update_agent(&profile_id, input).unwrap();
     sup.send(ThreadCommand::QueueMessage {
         thread_id: thread.id.clone(),
         text: "Next turn reads only".into(),

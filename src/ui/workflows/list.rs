@@ -7,24 +7,14 @@ use crate::theme::px;
 
 pub(super) fn render_list(
     app: &mut SaioApp,
-    index: usize,
     window: &mut Window,
     cx: &mut Context<SaioApp>,
 ) -> AnyElement {
     let loc = app.locale;
     let s = theme::surfaces(cx);
-    let root = app.projects[index].root.clone();
-    let (flows_res, agents_res) = {
-        let Mode::Project(ws) = &app.projects[index].mode else {
-            return div().into_any_element();
-        };
-        (
-            ws.store.flows(),
-            ws.store.agents().map_err(|e| error_text(loc, &e)),
-        )
-    };
+    let flows_res = app.flows();
+    let agents_res = app.agents().map_err(|e| error_text(loc, &e));
 
-    let r_new = root.to_path_buf();
     let header_actions = h_flex()
         .items_center()
         .gap(px(8.0))
@@ -34,11 +24,9 @@ pub(super) fn render_list(
                 .small()
                 .icon(theme::icon::PLUS)
                 .label(loc.text("workflows.new").to_owned())
-                .on_click(cx.listener(move |app, _, _, cx| {
-                    if let Some(i) = app.entry_index(&r_new) {
-                        app.projects[i].screens.workflows.open_new();
-                        cx.notify();
-                    }
+                .on_click(cx.listener(|app, _, _, cx| {
+                    app.workflows_ui.open_new();
+                    cx.notify();
                 })),
         )
         .into_any_element();
@@ -61,171 +49,151 @@ pub(super) fn render_list(
             let agents_ok = agents_res.as_deref().ok();
             let avail = theme::viewport_width(window, cx);
             let cols = theme::grid_columns((avail - 320.0).max(340.0), 340.0, 14.0);
-            for chunk in flows.chunks(cols) {
-                let mut row = h_flex().w_full().items_stretch().gap(px(14.0));
-                for flow in chunk {
-                    let badge = agents_ok.map(|agents| {
-                        let issues = flow::validate(&FlowInput::from_definition(flow), agents);
-                        let (tone, key) = status_of(&issues);
-                        theme::badge(tone, loc.text(key).to_owned(), cx)
-                    });
-                    let mut summary =
-                        format!("{} {}", loc.text("workflows.steps"), flow.nodes.len());
-                    let ch = chain(&flow.nodes);
-                    if !ch.is_empty() {
-                        summary = format!("{summary} \u{b7} {ch}");
-                    }
-                    let agent_chips = agents_ok.map(|agents| {
-                        let mut used: Vec<&str> = Vec::new();
-                        for id in flow.nodes.iter().filter_map(|n| n.profile_id.as_deref()) {
-                            if !used.contains(&id) {
-                                used.push(id);
-                            }
+            let mut grid = div().w_full().grid().grid_cols(cols as u16).gap(px(14.0));
+            for flow in &flows {
+                let badge = agents_ok.map(|agents| {
+                    let issues = flow::validate(&FlowInput::from_definition(flow), agents);
+                    let (tone, key) = status_of(&issues);
+                    theme::badge(tone, loc.text(key).to_owned(), cx)
+                });
+                let mut summary = format!("{} {}", loc.text("workflows.steps"), flow.nodes.len());
+                let ch = chain(&flow.nodes);
+                if !ch.is_empty() {
+                    summary = format!("{summary} \u{b7} {ch}");
+                }
+                let agent_chips = agents_ok.map(|agents| {
+                    let mut used: Vec<&str> = Vec::new();
+                    for id in flow.nodes.iter().filter_map(|n| n.profile_id.as_deref()) {
+                        if !used.contains(&id) {
+                            used.push(id);
                         }
-                        if used.is_empty() {
+                    }
+                    if used.is_empty() {
+                        div()
+                            .text_xs()
+                            .text_color(s.muted)
+                            .child(loc.text("workflows.no_agents").to_owned())
+                            .into_any_element()
+                    } else {
+                        h_flex()
+                            .w_full()
+                            .flex_wrap()
+                            .gap(px(5.0))
+                            .children(used.into_iter().map(|id| {
+                                let name = match agents.iter().find(|a| a.id == id) {
+                                    Some(a) if a.enabled => a.name.clone(),
+                                    Some(a) => loc
+                                        .format("workflows.profile_disabled", &[("name", &a.name)]),
+                                    None => loc.text("workflows.agent_missing").to_owned(),
+                                };
+                                theme::chip(name, cx)
+                            }))
+                            .into_any_element()
+                    }
+                });
+                let updated = loc.format("workflows.updated", &[("date", &date(&flow.updated_at))]);
+                let flow_edit = flow.clone();
+                let flow_dup = flow.clone();
+
+                grid = grid.child(
+                    theme::card(cx)
+                        .w_full()
+                        .min_w_0()
+                        .gap(px(10.0))
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(8.0))
+                                .child(
+                                    h_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .items_center()
+                                        .gap(px(8.0))
+                                        .child(theme::mono_chip(format!("v{}", flow.version), cx))
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .text_size(px(15.0))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(s.text)
+                                                .truncate()
+                                                .child(flow.name.clone()),
+                                        ),
+                                )
+                                .child(
+                                    h_flex()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .flex_shrink_0()
+                                        .when_some(badge, |r, b| r.child(b)),
+                                ),
+                        )
+                        .when(!flow.description.is_empty(), |card| {
+                            card.child(
+                                div()
+                                    .text_sm()
+                                    .text_color(s.secondary)
+                                    .truncate()
+                                    .child(flow.description.clone()),
+                            )
+                        })
+                        .child(
                             div()
                                 .text_xs()
                                 .text_color(s.muted)
-                                .child(loc.text("workflows.no_agents").to_owned())
-                                .into_any_element()
-                        } else {
+                                .truncate()
+                                .child(summary),
+                        )
+                        .when_some(agent_chips, |card, chips| card.child(chips))
+                        .child(
                             h_flex()
                                 .w_full()
-                                .flex_wrap()
-                                .gap(px(5.0))
-                                .children(used.into_iter().map(|id| {
-                                    let name = match agents.iter().find(|a| a.id == id) {
-                                        Some(a) if a.enabled => a.name.clone(),
-                                        Some(a) => loc.format(
-                                            "workflows.profile_disabled",
-                                            &[("name", &a.name)],
+                                .pt(px(4.0))
+                                .items_center()
+                                .justify_between()
+                                .child(div().text_xs().text_color(s.muted).child(updated))
+                                .child(
+                                    h_flex()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .child(
+                                            Button::new(SharedString::from(format!(
+                                                "wf-dup-{}",
+                                                flow.id
+                                            )))
+                                            .ghost()
+                                            .xsmall()
+                                            .label(loc.text("workflows.duplicate").to_owned())
+                                            .on_click(cx.listener(move |app, _, _, cx| {
+                                                let loc = app.locale;
+                                                app.workflows_ui.editing =
+                                                    Some(duplicate(&flow_dup, loc));
+                                                cx.notify();
+                                            })),
+                                        )
+                                        .child(
+                                            Button::new(SharedString::from(format!(
+                                                "wf-edit-{}",
+                                                flow.id
+                                            )))
+                                            .secondary()
+                                            .xsmall()
+                                            .label(loc.text("common.edit").to_owned())
+                                            .on_click(cx.listener(move |app, _, _, cx| {
+                                                app.workflows_ui.editing =
+                                                    Some(Editing::from_definition(&flow_edit));
+                                                cx.notify();
+                                            })),
                                         ),
-                                        None => loc.text("workflows.agent_missing").to_owned(),
-                                    };
-                                    theme::chip(name, cx)
-                                }))
-                                .into_any_element()
-                        }
-                    });
-                    let updated =
-                        loc.format("workflows.updated", &[("date", &date(&flow.updated_at))]);
-                    let flow_edit = flow.clone();
-                    let flow_dup = flow.clone();
-                    let r_edit = root.to_path_buf();
-                    let r_dup = root.to_path_buf();
-
-                    row = row.child(
-                        theme::card(cx)
-                            .flex_1()
-                            .min_w_0()
-                            .gap(px(10.0))
-                            .child(
-                                h_flex()
-                                    .w_full()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap(px(8.0))
-                                    .child(
-                                        h_flex()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .items_center()
-                                            .gap(px(8.0))
-                                            .child(theme::mono_chip(
-                                                format!("v{}", flow.version),
-                                                cx,
-                                            ))
-                                            .child(
-                                                div()
-                                                    .flex_1()
-                                                    .min_w_0()
-                                                    .text_size(px(15.0))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(s.text)
-                                                    .truncate()
-                                                    .child(flow.name.clone()),
-                                            ),
-                                    )
-                                    .child(
-                                        h_flex()
-                                            .items_center()
-                                            .gap(px(6.0))
-                                            .flex_shrink_0()
-                                            .when_some(badge, |r, b| r.child(b)),
-                                    ),
-                            )
-                            .when(!flow.description.is_empty(), |card| {
-                                card.child(
-                                    div()
-                                        .text_sm()
-                                        .text_color(s.secondary)
-                                        .truncate()
-                                        .child(flow.description.clone()),
-                                )
-                            })
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(s.muted)
-                                    .truncate()
-                                    .child(summary),
-                            )
-                            .when_some(agent_chips, |card, chips| card.child(chips))
-                            .child(
-                                h_flex()
-                                    .w_full()
-                                    .pt(px(4.0))
-                                    .items_center()
-                                    .justify_between()
-                                    .child(div().text_xs().text_color(s.muted).child(updated))
-                                    .child(
-                                        h_flex()
-                                            .items_center()
-                                            .gap(px(6.0))
-                                            .child(
-                                                Button::new(SharedString::from(format!(
-                                                    "wf-dup-{}",
-                                                    flow.id
-                                                )))
-                                                .ghost()
-                                                .xsmall()
-                                                .label(loc.text("workflows.duplicate").to_owned())
-                                                .on_click(cx.listener(move |app, _, _, cx| {
-                                                    if let Some(i) = app.entry_index(&r_dup) {
-                                                        let loc = app.locale;
-                                                        app.projects[i].screens.workflows.editing =
-                                                            Some(duplicate(&flow_dup, loc));
-                                                        cx.notify();
-                                                    }
-                                                })),
-                                            )
-                                            .child(
-                                                Button::new(SharedString::from(format!(
-                                                    "wf-edit-{}",
-                                                    flow.id
-                                                )))
-                                                .secondary()
-                                                .xsmall()
-                                                .label(loc.text("common.edit").to_owned())
-                                                .on_click(cx.listener(move |app, _, _, cx| {
-                                                    if let Some(i) = app.entry_index(&r_edit) {
-                                                        app.projects[i].screens.workflows.editing =
-                                                            Some(Editing::from_definition(
-                                                                &flow_edit,
-                                                            ));
-                                                        cx.notify();
-                                                    }
-                                                })),
-                                            ),
-                                    ),
-                            ),
-                    );
-                }
-                for _ in chunk.len()..cols {
-                    row = row.child(div().flex_1());
-                }
-                wrap = wrap.child(row);
+                                ),
+                        ),
+                );
             }
+            wrap = wrap.child(grid);
             wrap.into_any_element()
         }
     };

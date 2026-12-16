@@ -7,14 +7,13 @@ pub(super) fn render_top_nav(
     new_thread_active: bool,
     fleet_running: usize,
     fleet_attention: usize,
-    skills_badge: Option<String>,
     cx: &mut Context<SaioApp>,
 ) -> Div {
     let s = theme::surfaces(cx);
     let locale = app.locale;
     let in_inbox = app.global_view == GlobalView::Inbox;
-    let in_instructions = app.global_view == GlobalView::Instructions;
-    let in_skills = app.global_view == GlobalView::Skills;
+    let in_agents = app.global_view == GlobalView::AgentsHub;
+    let in_workflows = app.global_view == GlobalView::Workflows;
     v_flex()
         .w_full()
         .px(px(8.0))
@@ -172,7 +171,8 @@ pub(super) fn render_top_nav(
         )
         .child(
             h_flex()
-                .id("sidebar-skills")
+                .id("sidebar-agents")
+                .debug_selector(|| "sidebar-agents".into())
                 .w_full()
                 .h(px(32.0))
                 .px(px(10.0))
@@ -181,14 +181,14 @@ pub(super) fn render_top_nav(
                 .justify_between()
                 .gap(px(8.0))
                 .cursor_pointer()
-                .bg(if in_skills {
+                .bg(if in_agents {
                     s.active_row
                 } else {
                     hsla(0.0, 0.0, 0.0, 0.0)
                 })
-                .hover(|st| st.bg(if in_skills { s.active_row } else { s.hover }))
+                .hover(|st| st.bg(if in_agents { s.active_row } else { s.hover }))
                 .on_click(cx.listener(|app, _, _, cx| {
-                    app.open_skills(cx);
+                    app.open_agents_hub(app.agents_hub_tab, cx);
                 }))
                 .child(
                     h_flex()
@@ -197,32 +197,30 @@ pub(super) fn render_top_nav(
                         .items_center()
                         .gap(px(8.0))
                         .child(
-                            Icon::new(theme::icon::SKILLS)
+                            Icon::new(theme::icon::ROBOT)
                                 .xsmall()
-                                .text_color(if in_skills { s.text } else { s.secondary }),
+                                .text_color(if in_agents { s.text } else { s.secondary }),
                         )
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
                                 .text_sm()
-                                .font_weight(if in_skills {
+                                .font_weight(if in_agents {
                                     FontWeight::MEDIUM
                                 } else {
                                     FontWeight::NORMAL
                                 })
-                                .text_color(if in_skills { s.text } else { s.secondary })
+                                .text_color(if in_agents { s.text } else { s.secondary })
                                 .truncate()
-                                .child(locale.text("nav.skills").to_owned()),
+                                .child(locale.text("nav.agents").to_owned()),
                         ),
-                )
-                .when_some(skills_badge, |row, label| {
-                    row.child(theme::mono_hint(label, cx))
-                }),
+                ),
         )
         .child(
             h_flex()
-                .id("sidebar-instructions")
+                .id("sidebar-workflows")
+                .debug_selector(|| "sidebar-workflows".into())
                 .w_full()
                 .h(px(32.0))
                 .px(px(10.0))
@@ -231,20 +229,14 @@ pub(super) fn render_top_nav(
                 .justify_between()
                 .gap(px(8.0))
                 .cursor_pointer()
-                .bg(if in_instructions {
+                .bg(if in_workflows {
                     s.active_row
                 } else {
                     hsla(0.0, 0.0, 0.0, 0.0)
                 })
-                .hover(|st| {
-                    st.bg(if in_instructions {
-                        s.active_row
-                    } else {
-                        s.hover
-                    })
-                })
+                .hover(|st| st.bg(if in_workflows { s.active_row } else { s.hover }))
                 .on_click(cx.listener(|app, _, _, cx| {
-                    app.open_instructions(cx);
+                    app.open_workflows(cx);
                 }))
                 .child(
                     h_flex()
@@ -253,23 +245,23 @@ pub(super) fn render_top_nav(
                         .items_center()
                         .gap(px(8.0))
                         .child(
-                            Icon::new(theme::icon::SKILLS)
+                            Icon::new(theme::icon::WORKFLOW)
                                 .xsmall()
-                                .text_color(if in_instructions { s.text } else { s.secondary }),
+                                .text_color(if in_workflows { s.text } else { s.secondary }),
                         )
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
                                 .text_sm()
-                                .font_weight(if in_instructions {
+                                .font_weight(if in_workflows {
                                     FontWeight::MEDIUM
                                 } else {
                                     FontWeight::NORMAL
                                 })
-                                .text_color(if in_instructions { s.text } else { s.secondary })
+                                .text_color(if in_workflows { s.text } else { s.secondary })
                                 .truncate()
-                                .child(locale.text("instructions.title").to_owned()),
+                                .child(locale.text("nav.workflows").to_owned()),
                         ),
                 ),
         )

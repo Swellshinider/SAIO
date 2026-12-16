@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::{BackendFactory, GlobalView, SaioApp};
+use crate::app::{AgentsHubTab, BackendFactory, GlobalView, SaioApp};
 use crate::project::{Registry, ThemePreference, tests::Scratch};
 use crate::run::fake::{Scripted, ready_app_db_at};
 use core::prelude::v1::test;
@@ -60,7 +60,11 @@ fn skills_screen_renders_all_views_across_locales_and_themes(cx: &mut TestAppCon
             visual_cx.run_until_parked();
             assert_eq!(
                 visual_cx.update(|_, cx| app.read(cx).global_view),
-                GlobalView::Skills
+                GlobalView::AgentsHub
+            );
+            assert_eq!(
+                visual_cx.update(|_, cx| app.read(cx).agents_hub_tab),
+                AgentsHubTab::Skills
             );
 
             // Exercise Detail, Form, Templates, and Import views.

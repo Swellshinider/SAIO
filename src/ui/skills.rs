@@ -14,12 +14,11 @@ use gpui_kit::*;
 
 use super::confirm::{self, Confirm};
 use super::{error_text, markdown, widgets};
-use crate::app::{Mode, SaioApp};
+use crate::app::SaioApp;
 use crate::error::Error;
 use crate::i18n::Locale;
 use crate::model::{
-    AgentProfile, STANDARD_ROLES, Skill, SkillActivation, SkillBudgetConfig, SkillChange,
-    SkillInput,
+    AgentProfile, Skill, SkillActivation, SkillBudgetConfig, SkillChange, SkillInput,
 };
 use crate::skills::{self, MAX_SINGLE_SKILL_CHARS, SkillTokenStats};
 use crate::theme::{self, Tone};
@@ -159,21 +158,10 @@ impl Form {
     }
 
     fn from_skill(skill: &Skill) -> Self {
-        let (activation_mode, selected_roles, custom_roles) = match &skill.activation {
-            SkillActivation::Global => (0, Vec::new(), String::new()),
-            SkillActivation::ByRole { roles } => {
-                let mut std_roles = Vec::new();
-                let mut extra = Vec::new();
-                for r in roles {
-                    if STANDARD_ROLES.iter().any(|s| s.eq_ignore_ascii_case(r)) {
-                        std_roles.push(r.to_ascii_lowercase());
-                    } else {
-                        extra.push(r.clone());
-                    }
-                }
-                (1, std_roles, extra.join(", "))
-            }
-            SkillActivation::Assigned => (2, Vec::new(), String::new()),
+        let (activation_mode, selected_roles) = match &skill.activation {
+            SkillActivation::Global => (0, Vec::new()),
+            SkillActivation::ByRole { roles } => (1, roles.clone()),
+            SkillActivation::Assigned => (2, Vec::new()),
         };
         Self {
             name: skill.name.clone(),
@@ -183,7 +171,7 @@ impl Form {
             content: skill.content.clone(),
             activation_mode,
             selected_roles,
-            custom_roles,
+            custom_roles: String::new(),
             priority: skill.priority,
             preview_markdown: false,
         }
@@ -368,12 +356,7 @@ fn weight_badge(stats: SkillTokenStats, locale: Locale, cx: &App) -> Div {
 }
 
 fn current_project_agents(app: &SaioApp) -> Vec<AgentProfile> {
-    app.current()
-        .and_then(|entry| match &entry.mode {
-            Mode::Project(ws) => ws.store.agents().ok(),
-            _ => None,
-        })
-        .unwrap_or_default()
+    app.agents().unwrap_or_default()
 }
 
 pub fn render(app: &mut SaioApp, window: &mut Window, cx: &mut Context<SaioApp>) -> AnyElement {

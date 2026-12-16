@@ -164,6 +164,9 @@ pub struct Tool {
     pub description: String,
     pub command: String,
     pub enabled: bool,
+    /// Global agent profile ids permitted to run this project tool.
+    #[serde(default)]
+    pub agent_ids: Vec<String>,
 }
 
 impl Tool {
@@ -214,13 +217,13 @@ fn default_remote() -> String {
 
 /// The enabled tools of `policy` that `profile` is assigned.
 pub fn assigned<'a>(
-    profile: &'a AgentPermissions,
+    profile: &'a AgentProfile,
     policy: &'a ToolPolicy,
 ) -> impl Iterator<Item = &'a Tool> {
-    policy
-        .tools
-        .iter()
-        .filter(|t| t.enabled && profile.tools.contains(&t.id))
+    policy.tools.iter().filter(|t| {
+        t.enabled
+            && (t.agent_ids.contains(&profile.id) || profile.permissions.tools.contains(&t.id))
+    })
 }
 
 impl Default for ToolPolicy {

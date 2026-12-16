@@ -398,6 +398,7 @@ fn profile_without_shell_permits_only_assigned_custom_tools() {
         description: String::new(),
         command: "cargo test".into(),
         enabled: true,
+        agent_ids: Vec::new(),
     });
 
     assert_eq!(

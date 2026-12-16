@@ -7,13 +7,11 @@ use crate::theme::px;
 
 pub(super) fn render_inspector(
     app: &SaioApp,
-    index: usize,
-    root: &Path,
     issues: &[FlowIssue],
     agents: &[AgentProfile],
     cx: &mut Context<SaioApp>,
 ) -> AnyElement {
-    let Some(ed) = app.projects[index].screens.workflows.editing.as_ref() else {
+    let Some(ed) = app.workflows_ui.editing.as_ref() else {
         return div().into_any_element();
     };
     let selected_pos = ed
@@ -22,8 +20,8 @@ pub(super) fn render_inspector(
         .and_then(|id| ed.form.nodes.iter().position(|n| n.node.id == *id));
 
     let content: AnyElement = match selected_pos {
-        Some(pos) => render_step_inspector(app, ed, pos, root, issues, agents, cx),
-        None => render_flow_inspector(app, ed, root, issues, cx),
+        Some(pos) => render_step_inspector(app, ed, pos, issues, agents, cx),
+        None => render_flow_inspector(app, ed, issues, cx),
     };
 
     v_flex()
@@ -38,7 +36,6 @@ pub(super) fn render_inspector(
 fn render_flow_inspector(
     app: &SaioApp,
     ed: &Editing,
-    root: &Path,
     issues: &[FlowIssue],
     cx: &mut Context<SaioApp>,
 ) -> AnyElement {
@@ -57,14 +54,13 @@ fn render_flow_inspector(
         theme::section(
             loc.text("workflows.validation").to_owned(),
             None,
-            render_issue_list(issues, root, loc, cx),
+            render_issue_list(issues, loc, cx),
             cx,
         )
         .into_any_element()
     } else {
         let count = issues.len().to_string();
         let title = loc.format("workflows.validation_warnings", &[("count", &count)]);
-        let r_warn = root.to_path_buf();
         let open = ed.warnings_open;
         theme::card(cx)
             .w_full()
@@ -75,10 +71,8 @@ fn render_flow_inspector(
                     .cursor_pointer()
                     .items_center()
                     .gap(px(6.0))
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        if let Some(i) = app.entry_index(&r_warn)
-                            && let Some(ed) = app.projects[i].screens.workflows.editing.as_mut()
-                        {
+                    .on_click(cx.listener(|app, _, _, cx| {
+                        if let Some(ed) = app.workflows_ui.editing.as_mut() {
                             ed.warnings_open = !ed.warnings_open;
                             cx.notify();
                         }
@@ -94,9 +88,7 @@ fn render_flow_inspector(
                     )
                     .child(theme::subheading(title, cx)),
             )
-            .when(open, |card| {
-                card.child(render_issue_list(issues, root, loc, cx))
-            })
+            .when(open, |card| card.child(render_issue_list(issues, loc, cx)))
             .into_any_element()
     };
 
@@ -108,16 +100,13 @@ fn render_flow_inspector(
             let kind = loc
                 .text(&format!("workflows.kind.{}", nf.node.kind.key()))
                 .to_owned();
-            let r_go = root.to_path_buf();
             col = col.child(
                 Button::new(("wf-step-jump", idx))
                     .ghost()
                     .xsmall()
                     .label(format!("{id} \u{b7} {kind}"))
                     .on_click(cx.listener(move |app, _, _, cx| {
-                        if let Some(i) = app.entry_index(&r_go)
-                            && let Some(ed) = app.projects[i].screens.workflows.editing.as_mut()
-                        {
+                        if let Some(ed) = app.workflows_ui.editing.as_mut() {
                             ed.selected = Some(id.clone());
                             ed.focus = Some(id.clone());
                             ed.canvas.edge = None;
@@ -134,10 +123,10 @@ fn render_flow_inspector(
     let general_and_settings = ed.flow_inputs.as_ref().map(|fi| {
         let mode = ed.form.settings.mode;
         let def_fail = ed.form.settings.default_on_failure;
-        // The project's own limit, which a run applies on top of the flow's.
+        // The selected project's limit (or default), which a run applies on top of the flow's.
         let cap = app
-            .entry_index(root)
-            .and_then(|i| match &app.projects[i].mode {
+            .current()
+            .and_then(|e| match &e.mode {
                 Mode::Project(ws) => ws.store.budget().ok(),
                 _ => None,
             })
@@ -146,7 +135,6 @@ fn render_flow_inspector(
             .to_string();
 
         let h1 = cx.entity().clone();
-        let r1 = root.to_path_buf();
         let mode_select = Button::new("wf-mode-select")
             .secondary()
             .small()
@@ -158,7 +146,6 @@ fn render_flow_inspector(
             .dropdown_menu(move |mut menu, _, _| {
                 for m in FlowMode::ALL {
                     let h = h1.clone();
-                    let r = r1.clone();
                     menu = menu.item(
                         PopupMenuItem::new(
                             loc.text(&format!("workflows.mode.{}", m.key())).to_owned(),
@@ -166,10 +153,7 @@ fn render_flow_inspector(
                         .checked(mode == m)
                         .on_click(move |_, _, cx| {
                             h.update(cx, |app, cx| {
-                                if let Some(i) = app.entry_index(&r)
-                                    && let Some(ed) =
-                                        app.projects[i].screens.workflows.editing.as_mut()
-                                {
+                                if let Some(ed) = app.workflows_ui.editing.as_mut() {
                                     ed.form.settings.mode = m;
                                     cx.notify();
                                 }
@@ -181,7 +165,6 @@ fn render_flow_inspector(
             });
 
         let h2 = cx.entity().clone();
-        let r2 = root.to_path_buf();
         let fail_select = Button::new("wf-def-fail-select")
             .secondary()
             .small()
@@ -193,7 +176,6 @@ fn render_flow_inspector(
             .dropdown_menu(move |mut menu, _, _| {
                 for fa in FailureAction::ALL {
                     let h = h2.clone();
-                    let r = r2.clone();
                     menu = menu.item(
                         PopupMenuItem::new(
                             loc.text(&format!("workflows.failure.{}", fa.key()))
@@ -202,10 +184,7 @@ fn render_flow_inspector(
                         .checked(def_fail == fa)
                         .on_click(move |_, _, cx| {
                             h.update(cx, |app, cx| {
-                                if let Some(i) = app.entry_index(&r)
-                                    && let Some(ed) =
-                                        app.projects[i].screens.workflows.editing.as_mut()
-                                {
+                                if let Some(ed) = app.workflows_ui.editing.as_mut() {
                                     ed.form.settings.default_on_failure = fa;
                                     cx.notify();
                                 }
@@ -292,18 +271,12 @@ fn render_flow_inspector(
     } else {
         for (ei, edge) in ed.form.edges.iter().enumerate() {
             let h_from = cx.entity().clone();
-            let r_from = root.to_path_buf();
             let ids_from = ids.clone();
             let cur_from = edge.from.clone();
 
             let h_to = cx.entity().clone();
-            let r_to = root.to_path_buf();
             let ids_to = ids.clone();
             let cur_to = edge.to.clone();
-
-            let r_dec = root.to_path_buf();
-            let r_inc = root.to_path_buf();
-            let r_rm = root.to_path_buf();
 
             rework_body = rework_body.child(
                 v_flex()
@@ -333,19 +306,14 @@ fn render_flow_inspector(
                                     .dropdown_menu(move |mut menu, _, _| {
                                         for opt in &ids_from {
                                             let h = h_from.clone();
-                                            let r = r_from.clone();
                                             let val = opt.clone();
                                             menu = menu.item(
                                                 PopupMenuItem::new(opt.clone())
                                                     .checked(*opt == cur_from)
                                                     .on_click(move |_, _, cx| {
                                                         h.update(cx, |app, cx| {
-                                                            if let Some(i) = app.entry_index(&r)
-                                                                && let Some(ed) = app.projects[i]
-                                                                    .screens
-                                                                    .workflows
-                                                                    .editing
-                                                                    .as_mut()
+                                                            if let Some(ed) =
+                                                                app.workflows_ui.editing.as_mut()
                                                                 && let Some(e) =
                                                                     ed.form.edges.get_mut(ei)
                                                             {
@@ -372,19 +340,14 @@ fn render_flow_inspector(
                                     .dropdown_menu(move |mut menu, _, _| {
                                         for opt in &ids_to {
                                             let h = h_to.clone();
-                                            let r = r_to.clone();
                                             let val = opt.clone();
                                             menu = menu.item(
                                                 PopupMenuItem::new(opt.clone())
                                                     .checked(*opt == cur_to)
                                                     .on_click(move |_, _, cx| {
                                                         h.update(cx, |app, cx| {
-                                                            if let Some(i) = app.entry_index(&r)
-                                                                && let Some(ed) = app.projects[i]
-                                                                    .screens
-                                                                    .workflows
-                                                                    .editing
-                                                                    .as_mut()
+                                                            if let Some(ed) =
+                                                                app.workflows_ui.editing.as_mut()
                                                                 && let Some(e) =
                                                                     ed.form.edges.get_mut(ei)
                                                             {
@@ -421,12 +384,7 @@ fn render_flow_inspector(
                                             .icon(theme::icon::MINUS)
                                             .disabled(edge.max_loops <= 1)
                                             .on_click(cx.listener(move |app, _, _, cx| {
-                                                if let Some(i) = app.entry_index(&r_dec)
-                                                    && let Some(ed) = app.projects[i]
-                                                        .screens
-                                                        .workflows
-                                                        .editing
-                                                        .as_mut()
+                                                if let Some(ed) = app.workflows_ui.editing.as_mut()
                                                     && let Some(e) = ed.form.edges.get_mut(ei)
                                                 {
                                                     e.max_loops =
@@ -443,12 +401,7 @@ fn render_flow_inspector(
                                             .icon(theme::icon::PLUS)
                                             .disabled(edge.max_loops >= 10)
                                             .on_click(cx.listener(move |app, _, _, cx| {
-                                                if let Some(i) = app.entry_index(&r_inc)
-                                                    && let Some(ed) = app.projects[i]
-                                                        .screens
-                                                        .workflows
-                                                        .editing
-                                                        .as_mut()
+                                                if let Some(ed) = app.workflows_ui.editing.as_mut()
                                                     && let Some(e) = ed.form.edges.get_mut(ei)
                                                 {
                                                     e.max_loops = (e.max_loops + 1).min(10);
@@ -464,9 +417,7 @@ fn render_flow_inspector(
                                     .icon(theme::icon::CLOSE)
                                     .tooltip(loc.text("common.remove").to_owned())
                                     .on_click(cx.listener(move |app, _, _, cx| {
-                                        if let Some(i) = app.entry_index(&r_rm)
-                                            && let Some(ed) =
-                                                app.projects[i].screens.workflows.editing.as_mut()
+                                        if let Some(ed) = app.workflows_ui.editing.as_mut()
                                             && ei < ed.form.edges.len()
                                         {
                                             ed.form.edges.remove(ei);
@@ -479,7 +430,6 @@ fn render_flow_inspector(
         }
     }
 
-    let r_add_edge = root.to_path_buf();
     rework_body = rework_body.child(
         Button::new("wf-rw-add")
             .secondary()
@@ -487,10 +437,8 @@ fn render_flow_inspector(
             .icon(theme::icon::PLUS)
             .label(loc.text("workflows.rework_add").to_owned())
             .disabled(ed.form.nodes.len() < 2)
-            .on_click(cx.listener(move |app, _, _, cx| {
-                if let Some(i) = app.entry_index(&r_add_edge)
-                    && let Some(ed) = app.projects[i].screens.workflows.editing.as_mut()
-                {
+            .on_click(cx.listener(|app, _, _, cx| {
+                if let Some(ed) = app.workflows_ui.editing.as_mut() {
                     ed.form.add_edge();
                     cx.notify();
                 }
@@ -512,12 +460,7 @@ fn render_flow_inspector(
         .into_any_element()
 }
 
-fn render_issue_list(
-    issues: &[FlowIssue],
-    root: &Path,
-    loc: Locale,
-    cx: &mut Context<SaioApp>,
-) -> Div {
+fn render_issue_list(issues: &[FlowIssue], loc: Locale, cx: &mut Context<SaioApp>) -> Div {
     let mut col = v_flex().w_full().gap(px(6.0));
     for (idx, issue) in issues.iter().enumerate() {
         let tone = match issue.severity {
@@ -531,15 +474,12 @@ fn render_issue_list(
         };
         if let Some(node_id) = &issue.node_id {
             let nid = node_id.clone();
-            let r = root.to_path_buf();
             col = col.child(
                 div()
                     .id(("wf-issue-go", idx))
                     .cursor_pointer()
                     .on_click(cx.listener(move |app, _, _, cx| {
-                        if let Some(i) = app.entry_index(&r)
-                            && let Some(ed) = app.projects[i].screens.workflows.editing.as_mut()
-                        {
+                        if let Some(ed) = app.workflows_ui.editing.as_mut() {
                             ed.selected = Some(nid.clone());
                             ed.focus = Some(nid.clone());
                             ed.canvas.edge = None;

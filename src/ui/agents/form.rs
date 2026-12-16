@@ -1,25 +1,14 @@
-//! The create, edit and duplicate form for agent profiles.
+//! The create, edit and duplicate form for app-wide agent profiles.
 
 use super::*;
 use crate::theme::px;
 
-/// Returns the default model suggestion for `new_provider` when switching providers away from
-/// `old_provider` if `current_model` is empty or matches a suggested model for `old_provider`.
-/// Custom model identifiers entered by the operator are left untouched.
+/// Returns the default available model for `new_provider` when switching away from `old_provider`.
 pub(super) fn model_after_provider_change(
     old_provider: &str,
     new_provider: &str,
-    current_model: &str,
 ) -> Option<String> {
     if old_provider == new_provider {
-        return None;
-    }
-    let trimmed = current_model.trim();
-    let replaces = trimmed.is_empty()
-        || providers::models_for(old_provider)
-            .iter()
-            .any(|m| m.name == trimmed);
-    if !replaces {
         return None;
     }
     Some(
@@ -31,10 +20,9 @@ pub(super) fn model_after_provider_change(
     )
 }
 
-fn render_instruction_assignments(app: &SaioApp, index: usize, cx: &mut Context<SaioApp>) -> Div {
+fn render_instruction_assignments(app: &SaioApp, cx: &mut Context<SaioApp>) -> Div {
     let locale = app.locale;
-    let root = app.projects[index].root.clone();
-    let form = &app.projects[index].screens.agents.form;
+    let form = &app.agents_ui.form;
     let mut body = v_flex().w_full().gap(px(8.0));
     match app.instructions() {
         Err(err) => body = body.child(theme::notice(Tone::Danger, error_text(locale, &err), cx)),
@@ -53,23 +41,20 @@ fn render_instruction_assignments(app: &SaioApp, index: usize, cx: &mut Context<
                     crate::skills::format_tokens(stats.total_tokens)
                 );
                 let id = item.id;
-                let root = root.clone();
                 body = body.child(widgets::checkbox(
                     ("agent-instruction", idx),
                     label,
                     active,
                     cx.listener(move |app, checked: &bool, _, cx| {
-                        if let Some(index) = app.entry_index(&root) {
-                            let form = &mut app.projects[index].screens.agents.form;
-                            form.instruction_ids.retain(|entry| entry != &id);
-                            form.excluded_instruction_ids.retain(|entry| entry != &id);
-                            if *checked && !inherited {
-                                form.instruction_ids.push(id.clone());
-                            } else if !*checked && inherited {
-                                form.excluded_instruction_ids.push(id.clone());
-                            }
-                            cx.notify();
+                        let form = &mut app.agents_ui.form;
+                        form.instruction_ids.retain(|entry| entry != &id);
+                        form.excluded_instruction_ids.retain(|entry| entry != &id);
+                        if *checked && !inherited {
+                            form.instruction_ids.push(id.clone());
+                        } else if !*checked && inherited {
+                            form.excluded_instruction_ids.push(id.clone());
                         }
+                        cx.notify();
                     }),
                 ));
             }
@@ -83,24 +68,15 @@ fn render_instruction_assignments(app: &SaioApp, index: usize, cx: &mut Context<
     )
 }
 
-fn ensure_form_inputs(
-    app: &mut SaioApp,
-    index: usize,
-    window: &mut Window,
-    cx: &mut Context<SaioApp>,
-) {
-    if app.projects[index].screens.agents.inputs.is_some() {
+fn ensure_form_inputs(app: &mut SaioApp, window: &mut Window, cx: &mut Context<SaioApp>) {
+    if app.agents_ui.inputs.is_some() {
         return;
     }
-    let root = app.projects[index].root.clone();
-    let f = &app.projects[index].screens.agents.form;
+    let f = &app.agents_ui.form;
 
     let name = cx.new(|cx| InputState::new(window, cx).default_value(f.name.clone()));
-    let custom_role = cx.new(|cx| InputState::new(window, cx).default_value(f.custom_role.clone()));
     let description =
         cx.new(|cx| TextareaState::new(window, cx).default_value(f.description.clone()));
-    let model = cx.new(|cx| InputState::new(window, cx).default_value(f.model.clone()));
-    let fallbacks = cx.new(|cx| TextareaState::new(window, cx).default_value(f.fallbacks.clone()));
     let preset = cx.new(|cx| InputState::new(window, cx).default_value(f.preset.clone()));
     let instructions =
         cx.new(|cx| TextareaState::new(window, cx).default_value(f.instructions.clone()));
@@ -123,14 +99,10 @@ fn ensure_form_inputs(
     let mut subs = Vec::new();
     macro_rules! bind_str {
         ($inp:expr, $field:ident) => {{
-            let r = root.clone();
             subs.push(
-                cx.subscribe_in(&$inp, window, move |app, inp, ev: &InputEvent, _, cx| {
-                    if matches!(ev, InputEvent::Change)
-                        && let Some(i) = app.entry_index(&r)
-                    {
-                        app.projects[i].screens.agents.form.$field =
-                            inp.read(cx).value().to_string();
+                cx.subscribe_in(&$inp, window, |app, inp, ev: &InputEvent, _, cx| {
+                    if matches!(ev, InputEvent::Change) {
+                        app.agents_ui.form.$field = inp.read(cx).value().to_string();
                         cx.notify();
                     }
                 }),
@@ -138,10 +110,7 @@ fn ensure_form_inputs(
         }};
     }
     bind_str!(name, name);
-    bind_str!(custom_role, custom_role);
     bind_str!(description, description);
-    bind_str!(model, model);
-    bind_str!(fallbacks, fallbacks);
     bind_str!(preset, preset);
     bind_str!(instructions, instructions);
     bind_str!(paths, paths);
@@ -150,54 +119,41 @@ fn ensure_form_inputs(
 
     macro_rules! bind_lim {
         ($inp:expr, $field:ident, $step:expr, $range:expr) => {{
-            let r = root.clone();
-            subs.push(cx.subscribe_in(
-                &$inp,
-                window,
-                move |app, inp, ev: &InputEvent, window, cx| {
-                    let Some(i) = app.entry_index(&r) else {
-                        return;
-                    };
-                    match ev {
+            subs.push(
+                cx.subscribe_in(
+                    &$inp,
+                    window,
+                    |app, inp, ev: &InputEvent, window, cx| match ev {
                         InputEvent::Change => {
                             if let Ok(v) = inp.read(cx).value().trim().parse::<u32>() {
-                                app.projects[i].screens.agents.form.limits.$field = v;
+                                app.agents_ui.form.limits.$field = v;
                                 cx.notify();
                             }
                         }
                         InputEvent::Blur => {
                             let raw = inp.read(cx).value().to_string();
                             if let Ok(v) = raw.trim().parse::<u32>() {
-                                app.projects[i].screens.agents.form.limits.$field = v;
+                                app.agents_ui.form.limits.$field = v;
                             } else {
-                                let canonical = app.projects[i]
-                                    .screens
-                                    .agents
-                                    .form
-                                    .limits
-                                    .$field
-                                    .to_string();
+                                let canonical = app.agents_ui.form.limits.$field.to_string();
                                 inp.update(cx, |s, cx| s.set_value(canonical, window, cx));
                             }
                             cx.notify();
                         }
                         _ => {}
-                    }
-                },
-            ));
-            let r = root.clone();
+                    },
+                ),
+            );
             subs.push(cx.subscribe_in(
                 &$inp,
                 window,
-                move |app, inp, ev: &NumberInputEvent, window, cx| {
+                |app, inp, ev: &NumberInputEvent, window, cx| {
                     let NumberInputEvent::Step(action) = *ev;
-                    if let Some(i) = app.entry_index(&r) {
-                        let cur = app.projects[i].screens.agents.form.limits.$field;
-                        let next = widgets::step_u32(cur, action, $step, $range);
-                        app.projects[i].screens.agents.form.limits.$field = next;
-                        inp.update(cx, |s, cx| s.set_value(next.to_string(), window, cx));
-                        cx.notify();
-                    }
+                    let cur = app.agents_ui.form.limits.$field;
+                    let next = widgets::step_u32(cur, action, $step, $range);
+                    app.agents_ui.form.limits.$field = next;
+                    inp.update(cx, |s, cx| s.set_value(next.to_string(), window, cx));
+                    cx.notify();
                 },
             ));
         }};
@@ -208,12 +164,9 @@ fn ensure_form_inputs(
     bind_lim!(max_instances, max_instances, 1, 1..=1_000_000);
     bind_lim!(max_questions, max_questions, 1, 1..=20);
 
-    app.projects[index].screens.agents.inputs = Some(FormInputs {
+    app.agents_ui.inputs = Some(FormInputs {
         name,
-        custom_role,
         description,
-        model,
-        fallbacks,
         preset,
         instructions,
         paths,
@@ -230,34 +183,25 @@ fn ensure_form_inputs(
 
 pub(super) fn render_form(
     app: &mut SaioApp,
-    index: usize,
     edit: Option<String>,
     window: &mut Window,
     cx: &mut Context<SaioApp>,
 ) -> AnyElement {
     let locale = app.locale;
     let s = theme::surfaces(cx);
-    let root = app.projects[index].root.clone();
 
     let providers = app.providers().unwrap_or_default();
-    let tools = {
-        let Mode::Project(ws) = &app.projects[index].mode else {
-            return div().into_any_element();
-        };
-        ws.store.tool_policy().map(|p| p.tools).unwrap_or_default()
-    };
-    widgets::prune_missing_tools(
-        &tools,
-        &mut app.projects[index].screens.agents.form.permissions.tools,
-    );
-    ensure_form_inputs(app, index, window, cx);
+    let configured_roles = app.roles().unwrap_or_default();
+    ensure_form_inputs(app, window, cx);
 
-    let Some(inputs) = &app.projects[index].screens.agents.inputs else {
+    let Some(inputs) = &app.agents_ui.inputs else {
         return div().into_any_element();
     };
-    let f = &app.projects[index].screens.agents.form;
-    let role_idx = f.role;
+    let f = &app.agents_ui.form;
+    let current_role = f.role.clone();
     let current_provider = f.provider.clone();
+    let current_model = f.model.clone();
+    let current_fallbacks = f.fallbacks.clone();
     let perms = f.permissions.clone();
 
     let title = locale
@@ -271,9 +215,7 @@ pub(super) fn render_form(
         .is_some()
         .then(|| locale.text("agents.versions_note").to_owned().into());
 
-    let r_cancel = root.clone();
     let edit_cancel = edit.clone();
-    let r_save = root.clone();
     let edit_save = edit;
 
     let actions = h_flex()
@@ -285,12 +227,9 @@ pub(super) fn render_form(
                 .small()
                 .label(locale.text("common.cancel").to_owned())
                 .on_click(cx.listener(move |app, _, _, cx| {
-                    if let Some(i) = app.entry_index(&r_cancel) {
-                        app.projects[i].screens.agents.view =
-                            edit_cancel.clone().map_or(View::List, View::Detail);
-                        app.projects[i].screens.agents.inputs = None;
-                        cx.notify();
-                    }
+                    app.agents_ui.view = edit_cancel.clone().map_or(View::List, View::Detail);
+                    app.agents_ui.inputs = None;
+                    cx.notify();
                 })),
         )
         .child(
@@ -299,26 +238,19 @@ pub(super) fn render_form(
                 .small()
                 .label(locale.text("common.save").to_owned())
                 .on_click(cx.listener(move |app, _, _, cx| {
-                    let Some(i) = app.entry_index(&r_save) else {
-                        return;
-                    };
-                    let input = app.projects[i].screens.agents.form.to_input();
-                    let result = {
-                        let Mode::Project(ws) = &app.projects[i].mode else {
-                            return;
-                        };
-                        match &edit_save {
-                            Some(id) => ws.store.update_agent(id, input),
-                            None => ws.store.create_agent(input),
-                        }
+                    let input = app.agents_ui.form.to_input();
+                    let result = match (&app.app_store, &edit_save) {
+                        (Some(store), Some(id)) => store.update_agent(id, input),
+                        (Some(store), None) => store.create_agent(input),
+                        (None, _) => Err(Error::Validation("app_db_unavailable")),
                     };
                     match result {
                         Ok(agent) => {
                             app.toasts
                                 .push(app.locale.text("common.saved"), Tone::Success);
-                            app.projects[i].screens.agents.view = View::Detail(agent.id);
-                            app.projects[i].screens.agents.inputs = None;
-                            app.projects[i].screens.threads.refresh();
+                            app.agents_ui.view = View::Detail(agent.id);
+                            app.agents_ui.inputs = None;
+                            app.global_config_changed();
                         }
                         Err(err) => app.toasts.push(error_text(app.locale, &err), Tone::Danger),
                     }
@@ -327,51 +259,58 @@ pub(super) fn render_form(
         )
         .into_any_element();
 
-    // Role dropdown.
-    let role_text = STANDARD_ROLES.get(role_idx).map_or_else(
-        || locale.text("agents.role_custom").to_owned(),
-        |r| locale.text(&format!("agents.role.{r}")).to_owned(),
-    );
+    // Dynamic role combobox from user-configured roles.
+    let role_text = if current_role.trim().is_empty() {
+        locale.text("agents.role_choose").to_owned()
+    } else {
+        current_role.clone()
+    };
     let app_h1 = cx.entity().clone();
-    let r_role = root.clone();
-    let role_select = Button::new("agent-role-select")
-        .secondary()
-        .small()
-        .label(role_text)
-        .dropdown_caret(true)
-        .dropdown_menu(move |mut menu, _, _| {
-            for (idx, r_name) in STANDARD_ROLES.iter().enumerate() {
-                let h = app_h1.clone();
-                let r = r_role.clone();
-                let label = locale.text(&format!("agents.role.{r_name}")).to_owned();
-                menu = menu.item(PopupMenuItem::new(label).checked(role_idx == idx).on_click(
-                    move |_, _, cx| {
-                        h.update(cx, |app, cx| {
-                            if let Some(i) = app.entry_index(&r) {
-                                app.projects[i].screens.agents.form.role = idx;
-                                cx.notify();
-                            }
-                        });
-                    },
-                ));
-            }
-            let custom_idx = STANDARD_ROLES.len();
-            let h = app_h1.clone();
-            let r = r_role.clone();
-            menu = menu.item(
-                PopupMenuItem::new(locale.text("agents.role_custom").to_owned())
-                    .checked(role_idx == custom_idx)
-                    .on_click(move |_, _, cx| {
-                        h.update(cx, |app, cx| {
-                            if let Some(i) = app.entry_index(&r) {
-                                app.projects[i].screens.agents.form.role = custom_idx;
-                                cx.notify();
-                            }
-                        });
-                    }),
-            );
-            menu
-        });
+    let roles_menu = configured_roles.clone();
+    let cur_role_for_menu = current_role.clone();
+    let role_select = h_flex()
+        .w_full()
+        .items_center()
+        .gap(px(8.0))
+        .child(
+            Button::new("agent-role-select")
+                .debug_selector(|| "agent-role-select".into())
+                .secondary()
+                .small()
+                .label(role_text)
+                .dropdown_caret(true)
+                .dropdown_menu(move |mut menu, _, _| {
+                    if roles_menu.is_empty() {
+                        return menu.label(locale.text("roles.empty_title").to_owned());
+                    }
+                    for role in &roles_menu {
+                        let h = app_h1.clone();
+                        let rname = role.name.clone();
+                        let checked = cur_role_for_menu.eq_ignore_ascii_case(&role.name);
+                        menu = menu.item(
+                            PopupMenuItem::new(role.name.clone())
+                                .checked(checked)
+                                .on_click(move |_, _, cx| {
+                                    h.update(cx, |app, cx| {
+                                        app.agents_ui.form.role = rname.clone();
+                                        cx.notify();
+                                    });
+                                }),
+                        );
+                    }
+                    menu
+                }),
+        )
+        .child(
+            Button::new("agent-manage-roles")
+                .ghost()
+                .xsmall()
+                .icon(theme::icon::ROLES)
+                .label(locale.text("agents.roles_manage").to_owned())
+                .on_click(cx.listener(|app, _, _, cx| {
+                    app.open_agents_hub(AgentsHubTab::Roles, cx);
+                })),
+        );
 
     let identity_section = theme::section(
         locale.text("agents.identity").to_owned(),
@@ -387,18 +326,12 @@ pub(super) fn render_form(
             ))
             .child(widgets::field(
                 locale.text("agents.role").to_owned(),
-                None,
+                configured_roles
+                    .is_empty()
+                    .then(|| locale.text("agents.roles_empty_hint").to_owned().into()),
                 role_select,
                 cx,
             ))
-            .when(role_idx == STANDARD_ROLES.len(), |col| {
-                col.child(widgets::field(
-                    locale.text("agents.role_custom_name").to_owned(),
-                    None,
-                    Input::new(&inputs.custom_role).small(),
-                    cx,
-                ))
-            })
             .child(widgets::field(
                 locale.text("agents.description").to_owned(),
                 None,
@@ -408,19 +341,17 @@ pub(super) fn render_form(
         cx,
     );
 
-    // Provider dropdown + suggestions.
+    // Provider combobox + strict available-model combobox + fallback model checkboxes.
     let prov_label = if current_provider.is_empty() {
         locale.text("common.none").to_owned()
     } else {
         provider_name(&providers, &current_provider)
     };
     let app_h2 = cx.entity().clone();
-    let r_prov = root.clone();
     let prov_list = providers.clone();
     let cur_prov = current_provider.clone();
-    let model_input_entity = inputs.model.clone();
-    let model_input_for_prov = model_input_entity.clone();
     let prov_select = Button::new("agent-provider-select")
+        .debug_selector(|| "agent-provider-select".into())
         .secondary()
         .small()
         .label(prov_label)
@@ -428,37 +359,106 @@ pub(super) fn render_form(
         .dropdown_menu(move |mut menu, _, _| {
             for p in &prov_list {
                 let h = app_h2.clone();
-                let r = r_prov.clone();
                 let pid = p.id.clone();
-                let model_input = model_input_for_prov.clone();
                 menu = menu.item(
                     PopupMenuItem::new(p.name.clone())
                         .checked(cur_prov == p.id)
-                        .on_click(move |_, window, cx| {
-                            let next_model = h.update(cx, |app, cx| {
-                                let i = app.entry_index(&r)?;
-                                let form = &mut app.projects[i].screens.agents.form;
-                                let next =
-                                    model_after_provider_change(&form.provider, &pid, &form.model);
-                                form.provider = pid.clone();
-                                if let Some(ref model) = next {
-                                    form.model = model.clone();
+                        .on_click(move |_, _, cx| {
+                            h.update(cx, |app, cx| {
+                                let form = &mut app.agents_ui.form;
+                                if let Some(next_model) =
+                                    model_after_provider_change(&form.provider, &pid)
+                                {
+                                    form.model = next_model;
+                                    form.fallbacks.clear();
                                 }
+                                form.provider = pid.clone();
                                 cx.notify();
-                                next
                             });
-                            if let Some(next_model) = next_model {
-                                model_input.update(cx, |st, cx| {
-                                    st.set_value(next_model, window, cx);
-                                });
-                            }
                         }),
                 );
             }
             menu
         });
 
-    let suggestions = providers::models_for(&current_provider);
+    let available_models = providers::models_for(&current_provider);
+    let model_label = if current_model.trim().is_empty() {
+        locale.text("agents.model_choose").to_owned()
+    } else {
+        current_model.clone()
+    };
+    let app_h_model = cx.entity().clone();
+    let model_names: Vec<String> = available_models.iter().map(|m| m.name.to_owned()).collect();
+    let cur_model_menu = current_model.clone();
+    let model_select = Button::new("agent-model-select")
+        .debug_selector(|| "agent-model-select".into())
+        .secondary()
+        .small()
+        .label(model_label)
+        .dropdown_caret(true)
+        .dropdown_menu(move |mut menu, _, _| {
+            if model_names.is_empty() {
+                return menu.label(locale.text("providers.models_none").to_owned());
+            }
+            for name in &model_names {
+                let h = app_h_model.clone();
+                let chosen = name.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(name.clone())
+                        .checked(cur_model_menu == *name)
+                        .on_click(move |_, _, cx| {
+                            h.update(cx, |app, cx| {
+                                app.agents_ui.form.model = chosen.clone();
+                                app.agents_ui.form.fallbacks.retain(|fb| fb != &chosen);
+                                cx.notify();
+                            });
+                        }),
+                );
+            }
+            menu
+        });
+
+    let fallback_candidates: Vec<String> = available_models
+        .iter()
+        .map(|m| m.name.to_owned())
+        .filter(|name| name != &current_model)
+        .collect();
+    let fallbacks_control: AnyElement = if fallback_candidates.is_empty() {
+        div()
+            .text_xs()
+            .text_color(s.muted)
+            .child(locale.text("agents.fallbacks_none").to_owned())
+            .into_any_element()
+    } else {
+        h_flex()
+            .w_full()
+            .flex_wrap()
+            .gap(px(10.0))
+            .children(
+                fallback_candidates
+                    .into_iter()
+                    .enumerate()
+                    .map(|(fi, name)| {
+                        let checked = current_fallbacks.contains(&name);
+                        let fb_name = name.clone();
+                        widgets::checkbox(
+                            ("agent-fallback", fi),
+                            name,
+                            checked,
+                            cx.listener(move |app, next: &bool, _, cx| {
+                                let list = &mut app.agents_ui.form.fallbacks;
+                                list.retain(|entry| entry != &fb_name);
+                                if *next {
+                                    list.push(fb_name.clone());
+                                }
+                                cx.notify();
+                            }),
+                        )
+                    }),
+            )
+            .into_any_element()
+    };
+
     let model_section = theme::section(
         locale.text("agents.model_policy").to_owned(),
         None,
@@ -474,45 +474,13 @@ pub(super) fn render_form(
             .child(widgets::field(
                 locale.text("agents.model").to_owned(),
                 None,
-                Input::new(&inputs.model).small(),
+                model_select,
                 cx,
             ))
-            .when(!suggestions.is_empty(), |col| {
-                let mut chips = h_flex()
-                    .w_full()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(6.0))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(s.muted)
-                            .child(locale.text("agents.suggestions").to_owned()),
-                    );
-                for (si, m) in suggestions.iter().enumerate() {
-                    let r_sug = root.clone();
-                    let name = m.name.to_owned();
-                    let mi = model_input_entity.clone();
-                    chips = chips.child(
-                        Button::new(("agent-model-sug", si))
-                            .secondary()
-                            .xsmall()
-                            .label(name.clone())
-                            .on_click(cx.listener(move |app, _, window, cx| {
-                                if let Some(i) = app.entry_index(&r_sug) {
-                                    app.projects[i].screens.agents.form.model = name.clone();
-                                    mi.update(cx, |st, cx| st.set_value(name.clone(), window, cx));
-                                    cx.notify();
-                                }
-                            })),
-                    );
-                }
-                col.child(chips)
-            })
             .child(widgets::field(
                 locale.text("agents.fallbacks").to_owned(),
                 None,
-                Textarea::new(&inputs.fallbacks).h(px(74.0)),
+                fallbacks_control,
                 cx,
             )),
         cx,
@@ -521,17 +489,14 @@ pub(super) fn render_form(
     // Permissions section.
     macro_rules! perm_switch {
         ($id:expr, $key:expr, $val:expr, $set:expr) => {{
-            let r = root.clone();
             widgets::toggle_switch(
                 $id,
                 locale.text($key).to_owned(),
                 $val,
                 false,
                 cx.listener(move |app, next: &bool, _, cx| {
-                    if let Some(i) = app.entry_index(&r) {
-                        ($set)(&mut app.projects[i].screens.agents.form.permissions, *next);
-                        cx.notify();
-                    }
+                    ($set)(&mut app.agents_ui.form.permissions, *next);
+                    cx.notify();
                 }),
             )
         }};
@@ -571,10 +536,6 @@ pub(super) fn render_form(
                     "perm-shell",
                     "agents.shell_run",
                     perms.shell_execute,
-                    // A shell can delete files and reach the network whatever the other switches
-                    // say, so turning it on grants deletion and best-effort rules. Turning it off
-                    // takes the rules back, which would otherwise loosen the tools' commands, and deletion
-                    // from an agent that cannot write.
                     |p: &mut AgentPermissions, v| {
                         p.shell_execute = v;
                         p.guarded_shell = v;
@@ -600,11 +561,9 @@ pub(super) fn render_form(
                 ))),
         );
 
-    // Commit, push and pull request: Manual (the operator does it) or Autonomous (the agent).
     macro_rules! git_mode {
         ($id:expr, $key:expr, $val:expr, $set:expr) => {{
             let h = cx.entity().clone();
-            let r = root.clone();
             let mode = |on: bool| {
                 if on {
                     "agents.git_autonomous"
@@ -619,17 +578,14 @@ pub(super) fn render_form(
                 .dropdown_caret(true)
                 .dropdown_menu(move |mut menu, _, _| {
                     for on in [false, true] {
-                        let (h, r) = (h.clone(), r.clone());
+                        let h = h.clone();
                         menu = menu.item(
                             PopupMenuItem::new(locale.text(mode(on)).to_owned())
                                 .checked($val == on)
                                 .on_click(move |_, _, cx| {
                                     h.update(cx, |app, cx| {
-                                        if let Some(i) = app.entry_index(&r) {
-                                            let p = &mut app.projects[i].screens.agents.form;
-                                            ($set)(&mut p.permissions, on);
-                                            cx.notify();
-                                        }
+                                        ($set)(&mut app.agents_ui.form.permissions, on);
+                                        cx.notify();
                                     });
                                 }),
                         );
@@ -661,10 +617,8 @@ pub(super) fn render_form(
             |p: &mut AgentPermissions, v| p.git.pull_request = v
         ));
 
-    // A checkbox with what it means underneath.
     macro_rules! perm_check {
         ($id:expr, $key:expr, $hint:expr, $val:expr, $set:expr) => {{
-            let r = root.clone();
             v_flex()
                 .w_full()
                 .gap(px(4.0))
@@ -673,10 +627,8 @@ pub(super) fn render_form(
                     locale.text($key).to_owned(),
                     $val,
                     cx.listener(move |app, next: &bool, _, cx| {
-                        if let Some(i) = app.entry_index(&r) {
-                            ($set)(&mut app.projects[i].screens.agents.form.permissions, *next);
-                            cx.notify();
-                        }
+                        ($set)(&mut app.agents_ui.form.permissions, *next);
+                        cx.notify();
                     }),
                 ))
                 .child(
@@ -706,33 +658,25 @@ pub(super) fn render_form(
             |p: &mut AgentPermissions, v| p.load_user_config = v
         ));
 
-    let app_h3 = cx.entity().clone();
-    let r_tools = root.clone();
-    let tools_picker = widgets::tool_picker(
-        "agent-tool",
-        locale,
-        &tools,
-        &perms.tools,
-        move |tool_id, on, _, cx| {
-            app_h3.update(cx, |app, cx| {
-                if let Some(i) = app.entry_index(&r_tools) {
-                    let list = &mut app.projects[i].screens.agents.form.permissions.tools;
-                    if on {
-                        if !list.contains(&tool_id) {
-                            list.push(tool_id);
-                        }
-                    } else {
-                        list.retain(|id| id != &tool_id);
-                    }
-                    cx.notify();
-                }
-            });
-        },
-        cx,
-    );
+    let tools_note = v_flex()
+        .w_full()
+        .gap(px(4.0))
+        .child(
+            div()
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(s.secondary)
+                .child(locale.text("agents.tools").to_owned()),
+        )
+        .child(
+            div()
+                .max_w(px(theme::TEXT_WIDTH))
+                .text_xs()
+                .text_color(s.muted)
+                .child(locale.text("agents.tools_project_hint").to_owned()),
+        );
 
     let app_h4 = cx.entity().clone();
-    let r_net = root.clone();
     let cur_net = perms.network;
     let net_select = Button::new("agent-net-select")
         .secondary()
@@ -746,15 +690,12 @@ pub(super) fn render_form(
         .dropdown_menu(move |mut menu, _, _| {
             for mode in NetworkMode::ALL {
                 let h = app_h4.clone();
-                let r = r_net.clone();
                 let label = locale.text(&format!("network.{}", mode.key())).to_owned();
                 menu = menu.item(PopupMenuItem::new(label).checked(cur_net == mode).on_click(
                     move |_, _, cx| {
                         h.update(cx, |app, cx| {
-                            if let Some(i) = app.entry_index(&r) {
-                                app.projects[i].screens.agents.form.permissions.network = mode;
-                                cx.notify();
-                            }
+                            app.agents_ui.form.permissions.network = mode;
+                            cx.notify();
                         });
                     },
                 ));
@@ -763,7 +704,6 @@ pub(super) fn render_form(
         });
 
     let app_h5 = cx.entity().clone();
-    let r_sec = root.clone();
     let cur_sec = perms.secrets;
     let sec_select = Button::new("agent-sec-select")
         .secondary()
@@ -777,17 +717,14 @@ pub(super) fn render_form(
         .dropdown_menu(move |mut menu, _, _| {
             for mode in SecretsMode::ALL {
                 let h = app_h5.clone();
-                let r = r_sec.clone();
                 let label = locale
                     .text(&format!("agents.secrets.{}", mode.key()))
                     .to_owned();
                 menu = menu.item(PopupMenuItem::new(label).checked(cur_sec == mode).on_click(
                     move |_, _, cx| {
                         h.update(cx, |app, cx| {
-                            if let Some(i) = app.entry_index(&r) {
-                                app.projects[i].screens.agents.form.permissions.secrets = mode;
-                                cx.notify();
-                            }
+                            app.agents_ui.form.permissions.secrets = mode;
+                            cx.notify();
                         });
                     },
                 ));
@@ -804,7 +741,7 @@ pub(super) fn render_form(
             .child(switches)
             .child(git_modes)
             .child(client_checks)
-            .child(tools_picker)
+            .child(tools_note)
             .child(widgets::field(
                 locale.text("agents.paths_hint").to_owned(),
                 None,
@@ -909,7 +846,7 @@ pub(super) fn render_form(
 
     let all_skills = app.skills().unwrap_or_default();
     let skill_budget = app.skill_budget();
-    let draft_input = app.projects[index].screens.agents.form.to_input();
+    let draft_input = app.agents_ui.form.to_input();
     let draft_profile = crate::model::AgentProfile {
         id: "draft".into(),
         name: draft_input.name.clone(),
@@ -1060,7 +997,6 @@ pub(super) fn render_form(
                                 .any(|id| id == &sk.id);
                             let stats = crate::skills::stats_for_skill(&sk);
                             let sid = sk.id.clone();
-                            let r = root.clone();
                             let label = format!(
                                 "{} ({} tok)",
                                 sk.name,
@@ -1071,14 +1007,8 @@ pub(super) fn render_form(
                                 label,
                                 !is_excluded,
                                 cx.listener(move |app, checked: &bool, _, cx| {
-                                    if let Some(i) = app.entry_index(&r) {
-                                        app.projects[i]
-                                            .screens
-                                            .agents
-                                            .form
-                                            .set_inherited_skill(&sid, *checked);
-                                        cx.notify();
-                                    }
+                                    app.agents_ui.form.set_inherited_skill(&sid, *checked);
+                                    cx.notify();
                                 }),
                             )
                         })),
@@ -1100,7 +1030,6 @@ pub(super) fn render_form(
                             let is_assigned = draft_profile.skill_ids.iter().any(|id| id == &sk.id);
                             let stats = crate::skills::stats_for_skill(&sk);
                             let sid = sk.id.clone();
-                            let r = root.clone();
                             let label = format!(
                                 "{} ({} tok)",
                                 sk.name,
@@ -1111,14 +1040,8 @@ pub(super) fn render_form(
                                 label,
                                 is_assigned,
                                 cx.listener(move |app, checked: &bool, _, cx| {
-                                    if let Some(i) = app.entry_index(&r) {
-                                        app.projects[i]
-                                            .screens
-                                            .agents
-                                            .form
-                                            .set_assigned_skill(&sid, *checked);
-                                        cx.notify();
-                                    }
+                                    app.agents_ui.form.set_assigned_skill(&sid, *checked);
+                                    cx.notify();
                                 }),
                             )
                         })),
@@ -1127,7 +1050,7 @@ pub(super) fn render_form(
         cx,
     );
 
-    let reusable_instructions_section = render_instruction_assignments(app, index, cx);
+    let reusable_instructions_section = render_instruction_assignments(app, cx);
 
     let schema_section = theme::section(
         locale.text("agents.output_schema").to_owned(),

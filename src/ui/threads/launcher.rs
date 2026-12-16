@@ -461,7 +461,6 @@ fn render_workflow_launcher_composer(
         );
 
     if flow_options.is_empty() {
-        let r_wf = root.clone();
         stack = stack.child(
             h_flex()
                 .w_full()
@@ -487,12 +486,8 @@ fn render_workflow_launcher_composer(
                         .ghost()
                         .xsmall()
                         .label(locale.text("threads.workflow.configure").to_owned())
-                        .on_click(cx.listener(move |app, _, _, cx| {
-                            if let Some(i) = app.entry_index(&r_wf) {
-                                app.projects[i].tab = Tab::Settings;
-                                app.projects[i].settings_tab = SettingsTab::Workflows;
-                                cx.notify();
-                            }
+                        .on_click(cx.listener(|app, _, _, cx| {
+                            app.open_workflows(cx);
                         })),
                 ),
         );

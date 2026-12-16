@@ -59,6 +59,8 @@ pub mod icon {
     pub const BELL: IconName = IconName::Bell;
     pub const MORE: IconName = IconName::Ellipsis;
     pub const SKILLS: IconName = IconName::File;
+    pub const ROLES: IconName = IconName::User;
+    pub const KEY: IconName = IconName::Globe;
 }
 
 /// The icons the app embeds. The default bundle lacks the bin and archive ones, and a missing

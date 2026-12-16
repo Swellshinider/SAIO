@@ -7,7 +7,6 @@ pub(super) fn render_step_inspector(
     app: &SaioApp,
     ed: &Editing,
     pos: usize,
-    root: &Path,
     issues: &[FlowIssue],
     agents: &[AgentProfile],
     cx: &mut Context<SaioApp>,
@@ -27,16 +26,11 @@ pub(super) fn render_step_inspector(
         .filter(|i| i.node_id.as_deref() == Some(&node_id))
         .collect();
 
-    let r_back = root.to_path_buf();
-    let r_up = root.to_path_buf();
-    let r_down = root.to_path_buf();
-    let r_rm = root.to_path_buf();
     let id_rm = node_id.clone();
     let total_nodes = ed.form.nodes.len();
 
     // Kind dropdown.
     let h_kind = cx.entity().clone();
-    let r_kind = root.to_path_buf();
     let cur_kind = node.kind;
     let kind_select = Button::new("wf-step-kind")
         .secondary()
@@ -49,15 +43,12 @@ pub(super) fn render_step_inspector(
         .dropdown_menu(move |mut menu, _, _| {
             for k in NodeKind::ALL {
                 let h = h_kind.clone();
-                let r = r_kind.clone();
                 menu = menu.item(
                     PopupMenuItem::new(loc.text(&format!("workflows.kind.{}", k.key())).to_owned())
                         .checked(cur_kind == k)
                         .on_click(move |_, _, cx| {
                             h.update(cx, |app, cx| {
-                                if let Some(i) = app.entry_index(&r)
-                                    && let Some(ed) =
-                                        app.projects[i].screens.workflows.editing.as_mut()
+                                if let Some(ed) = app.workflows_ui.editing.as_mut()
                                     && let Some(cur) = ed.selected.clone()
                                     && let Some(n) =
                                         ed.form.nodes.iter_mut().find(|n| n.node.id == cur)
@@ -94,7 +85,6 @@ pub(super) fn render_step_inspector(
                 .unwrap_or_else(|| cur_prof.clone())
         };
         let h_prof = cx.entity().clone();
-        let r_prof = root.to_path_buf();
         let agents_menu = agents.to_vec();
         widgets::field(
             loc.text("workflows.profile").to_owned(),
@@ -107,7 +97,6 @@ pub(super) fn render_step_inspector(
                 .dropdown_menu(move |mut menu, _, _| {
                     for a in &agents_menu {
                         let h = h_prof.clone();
-                        let r = r_prof.clone();
                         let aid = a.id.clone();
                         let label = if a.enabled {
                             a.name.clone()
@@ -119,9 +108,7 @@ pub(super) fn render_step_inspector(
                                 .checked(cur_prof == a.id)
                                 .on_click(move |_, _, cx| {
                                     h.update(cx, |app, cx| {
-                                        if let Some(i) = app.entry_index(&r)
-                                            && let Some(ed) =
-                                                app.projects[i].screens.workflows.editing.as_mut()
+                                        if let Some(ed) = app.workflows_ui.editing.as_mut()
                                             && let Some(cur) = ed.selected.clone()
                                             && let Some(n) =
                                                 ed.form.nodes.iter_mut().find(|n| n.node.id == cur)
@@ -141,7 +128,6 @@ pub(super) fn render_step_inspector(
 
     // Spawn policy dropdown.
     let h_spawn = cx.entity().clone();
-    let r_spawn = root.to_path_buf();
     let cur_spawn = node.spawn.policy;
     let spawn_select = Button::new("wf-step-spawn")
         .secondary()
@@ -154,7 +140,6 @@ pub(super) fn render_step_inspector(
         .dropdown_menu(move |mut menu, _, _| {
             for sp in SpawnPolicy::ALL {
                 let h = h_spawn.clone();
-                let r = r_spawn.clone();
                 menu = menu.item(
                     PopupMenuItem::new(
                         loc.text(&format!("workflows.spawn.{}", sp.key()))
@@ -163,8 +148,7 @@ pub(super) fn render_step_inspector(
                     .checked(cur_spawn == sp)
                     .on_click(move |_, _, cx| {
                         h.update(cx, |app, cx| {
-                            if let Some(i) = app.entry_index(&r)
-                                && let Some(ed) = app.projects[i].screens.workflows.editing.as_mut()
+                            if let Some(ed) = app.workflows_ui.editing.as_mut()
                                 && let Some(cur) = ed.selected.clone()
                                 && let Some(n) = ed.form.nodes.iter_mut().find(|n| n.node.id == cur)
                             {
@@ -180,7 +164,6 @@ pub(super) fn render_step_inspector(
 
     // On failure dropdown.
     let h_fail = cx.entity().clone();
-    let r_fail = root.to_path_buf();
     let cur_fail = node.on_failure.action;
     let fail_select = Button::new("wf-step-fail")
         .secondary()
@@ -193,7 +176,6 @@ pub(super) fn render_step_inspector(
         .dropdown_menu(move |mut menu, _, _| {
             for fa in FailureAction::ALL {
                 let h = h_fail.clone();
-                let r = r_fail.clone();
                 menu = menu.item(
                     PopupMenuItem::new(
                         loc.text(&format!("workflows.failure.{}", fa.key()))
@@ -202,8 +184,7 @@ pub(super) fn render_step_inspector(
                     .checked(cur_fail == fa)
                     .on_click(move |_, _, cx| {
                         h.update(cx, |app, cx| {
-                            if let Some(i) = app.entry_index(&r)
-                                && let Some(ed) = app.projects[i].screens.workflows.editing.as_mut()
+                            if let Some(ed) = app.workflows_ui.editing.as_mut()
                                 && let Some(cur) = ed.selected.clone()
                                 && let Some(n) = ed.form.nodes.iter_mut().find(|n| n.node.id == cur)
                             {
@@ -245,15 +226,13 @@ pub(super) fn render_step_inspector(
         .child(h_flex().w_full().flex_wrap().gap(px(10.0)).children(
             others.into_iter().enumerate().map(|(di, dep_id)| {
                 let on = node.depends_on.contains(&dep_id);
-                let r_dep = root.to_path_buf();
                 let dep_clone = dep_id.clone();
                 widgets::checkbox(
                     ("wf-dep", di),
                     dep_id,
                     on,
                     cx.listener(move |app, next: &bool, _, cx| {
-                        if let Some(i) = app.entry_index(&r_dep)
-                            && let Some(ed) = app.projects[i].screens.workflows.editing.as_mut()
+                        if let Some(ed) = app.workflows_ui.editing.as_mut()
                             && let Some(cur) = ed.selected.clone()
                             && let Some(n) = ed.form.nodes.iter_mut().find(|n| n.node.id == cur)
                         {
@@ -273,7 +252,6 @@ pub(super) fn render_step_inspector(
 
     // How a source control step merges its pull request.
     let h_method = cx.entity().clone();
-    let r_method = root.to_path_buf();
     let cur_method = node.config.merge_method;
     let method_select = Button::new("wf-step-merge-method")
         .secondary()
@@ -286,7 +264,6 @@ pub(super) fn render_step_inspector(
         .dropdown_menu(move |mut menu, _, _| {
             for method in MergeMethod::ALL {
                 let h = h_method.clone();
-                let r = r_method.clone();
                 menu = menu.item(
                     PopupMenuItem::new(
                         loc.text(&format!("workflows.merge_method.{}", method.key()))
@@ -295,8 +272,7 @@ pub(super) fn render_step_inspector(
                     .checked(cur_method == method)
                     .on_click(move |_, _, cx| {
                         h.update(cx, |app, cx| {
-                            if let Some(i) = app.entry_index(&r)
-                                && let Some(ed) = app.projects[i].screens.workflows.editing.as_mut()
+                            if let Some(ed) = app.workflows_ui.editing.as_mut()
                                 && let Some(cur) = ed.selected.clone()
                                 && let Some(n) = ed.form.nodes.iter_mut().find(|n| n.node.id == cur)
                             {
@@ -309,11 +285,6 @@ pub(super) fn render_step_inspector(
             }
             menu
         });
-
-    let r_appr = root.to_path_buf();
-    let r_ask = root.to_path_buf();
-    let r_force = root.to_path_buf();
-    let r_merge = root.to_path_buf();
 
     let card = theme::card(cx)
         .w_full()
@@ -340,10 +311,7 @@ pub(super) fn render_step_inspector(
                                 .tooltip(loc.text("workflows.move_up").to_owned())
                                 .disabled(pos == 0)
                                 .on_click(cx.listener(move |app, _, _, cx| {
-                                    if let Some(i) = app.entry_index(&r_up)
-                                        && let Some(ed) =
-                                            app.projects[i].screens.workflows.editing.as_mut()
-                                    {
+                                    if let Some(ed) = app.workflows_ui.editing.as_mut() {
                                         ed.form.move_node(pos, -1);
                                         cx.notify();
                                     }
@@ -357,10 +325,7 @@ pub(super) fn render_step_inspector(
                                 .tooltip(loc.text("workflows.move_down").to_owned())
                                 .disabled(pos + 1 >= total_nodes)
                                 .on_click(cx.listener(move |app, _, _, cx| {
-                                    if let Some(i) = app.entry_index(&r_down)
-                                        && let Some(ed) =
-                                            app.projects[i].screens.workflows.editing.as_mut()
-                                    {
+                                    if let Some(ed) = app.workflows_ui.editing.as_mut() {
                                         ed.form.move_node(pos, 1);
                                         cx.notify();
                                     }
@@ -373,10 +338,7 @@ pub(super) fn render_step_inspector(
                                 .icon(theme::icon::TRASH)
                                 .tooltip(loc.text("workflows.remove_step").to_owned())
                                 .on_click(cx.listener(move |app, _, _, cx| {
-                                    if let Some(i) = app.entry_index(&r_rm)
-                                        && let Some(ed) =
-                                            app.projects[i].screens.workflows.editing.as_mut()
-                                    {
+                                    if let Some(ed) = app.workflows_ui.editing.as_mut() {
                                         canvas::remove_step_from_ed(ed, &id_rm);
                                         cx.notify();
                                     }
@@ -474,9 +436,8 @@ pub(super) fn render_step_inspector(
                 "wf-step-ask-publish",
                 loc.text("workflows.ask_publish").to_owned(),
                 !node.config.skip_approval,
-                cx.listener(move |app, next: &bool, _, cx| {
-                    if let Some(i) = app.entry_index(&r_ask)
-                        && let Some(ed) = app.projects[i].screens.workflows.editing.as_mut()
+                cx.listener(|app, next: &bool, _, cx| {
+                    if let Some(ed) = app.workflows_ui.editing.as_mut()
                         && let Some(cur) = ed.selected.clone()
                         && let Some(n) = ed.form.nodes.iter_mut().find(|n| n.node.id == cur)
                     {
@@ -489,9 +450,8 @@ pub(super) fn render_step_inspector(
                 "wf-step-force-push",
                 loc.text("workflows.force_push").to_owned(),
                 node.config.force_push,
-                cx.listener(move |app, next: &bool, _, cx| {
-                    if let Some(i) = app.entry_index(&r_force)
-                        && let Some(ed) = app.projects[i].screens.workflows.editing.as_mut()
+                cx.listener(|app, next: &bool, _, cx| {
+                    if let Some(ed) = app.workflows_ui.editing.as_mut()
                         && let Some(cur) = ed.selected.clone()
                         && let Some(n) = ed.form.nodes.iter_mut().find(|n| n.node.id == cur)
                     {
@@ -504,9 +464,8 @@ pub(super) fn render_step_inspector(
                 "wf-step-merge",
                 loc.text("workflows.merge_pr").to_owned(),
                 node.config.merge_pr,
-                cx.listener(move |app, next: &bool, _, cx| {
-                    if let Some(i) = app.entry_index(&r_merge)
-                        && let Some(ed) = app.projects[i].screens.workflows.editing.as_mut()
+                cx.listener(|app, next: &bool, _, cx| {
+                    if let Some(ed) = app.workflows_ui.editing.as_mut()
                         && let Some(cur) = ed.selected.clone()
                         && let Some(n) = ed.form.nodes.iter_mut().find(|n| n.node.id == cur)
                     {
@@ -529,9 +488,8 @@ pub(super) fn render_step_inspector(
             "wf-step-approval",
             loc.text("workflows.approval").to_owned(),
             node.approval_required,
-            cx.listener(move |app, next: &bool, _, cx| {
-                if let Some(i) = app.entry_index(&r_appr)
-                    && let Some(ed) = app.projects[i].screens.workflows.editing.as_mut()
+            cx.listener(|app, next: &bool, _, cx| {
+                if let Some(ed) = app.workflows_ui.editing.as_mut()
                     && let Some(cur) = ed.selected.clone()
                     && let Some(n) = ed.form.nodes.iter_mut().find(|n| n.node.id == cur)
                 {
@@ -563,10 +521,8 @@ pub(super) fn render_step_inspector(
             .xsmall()
             .icon(theme::icon::ARROW_LEFT)
             .label(loc.text("workflows.canvas.flow_panel").to_owned())
-            .on_click(cx.listener(move |app, _, _, cx| {
-                if let Some(i) = app.entry_index(&r_back)
-                    && let Some(ed) = app.projects[i].screens.workflows.editing.as_mut()
-                {
+            .on_click(cx.listener(|app, _, _, cx| {
+                if let Some(ed) = app.workflows_ui.editing.as_mut() {
                     ed.selected = None;
                     ed.step_inputs = None;
                     cx.notify();

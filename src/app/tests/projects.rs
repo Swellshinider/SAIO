@@ -134,8 +134,6 @@ fn setup_creates_and_opens_the_project(cx: &mut TestAppContext) {
             name: "Demo".into(),
             description: String::new(),
             copy: None,
-            defaults: false,
-            default_provider: None,
             clear_denied_paths: false,
         },
     )
@@ -217,8 +215,6 @@ fn async_open_create_duplicate_folder_pick_and_close_while_opening(cx: &mut Test
                 name: "LealFinance".into(),
                 description: String::new(),
                 copy: None,
-                defaults: true,
-                default_provider: None,
                 clear_denied_paths: false,
             },
             cx,
@@ -440,6 +436,7 @@ fn lifecycle_guards_cover_quit_closing_duplicate_active_run_and_stale_flow(
     let seed_runs_dir = seeded("active-run-jump", flow_nodes);
     seed_runs(
         &seed_runs_dir.ws.store,
+        &seed_runs_dir.app_store,
         &seed_runs_dir.task,
         &seed_runs_dir.flow,
     );
@@ -482,8 +479,8 @@ fn lifecycle_guards_cover_quit_closing_duplicate_active_run_and_stale_flow(
             None,
             cx
         ));
-        if let Mode::Project(ws) = &app.projects[0].mode {
-            ws.store.remove(crate::store::FLOW, &stale_flow).unwrap();
+        if let Some(app_store) = &app.app_store {
+            app_store.remove(crate::store::FLOW, &stale_flow).unwrap();
         }
         app.projects[0]
             .screens

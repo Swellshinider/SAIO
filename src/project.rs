@@ -5,9 +5,8 @@ use std::fs::{self, File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
 
 use crate::error::{Error, Result};
-use crate::model::{AgentChange, AgentVersion, FlowVersion, Project, Section};
-use crate::run::agent::Client;
-use crate::store::{self, Store};
+use crate::model::{Project, Section};
+use crate::store::Store;
 
 mod registry;
 #[cfg(test)]
@@ -160,12 +159,8 @@ pub struct CreateRequest {
     pub name: String,
     pub description: String,
     pub copy: Option<CopyRequest>,
-    /// Start with the default agents and workflow, unless the agents are copied.
-    pub defaults: bool,
-    /// Native client for seeded default agents (`None` defaults to `Client::ClaudeCode`).
-    pub default_provider: Option<Client>,
-    /// When seeding Codex or Antigravity defaults without copying `ToolPolicy`, clear the
-    /// starter `denied_paths` list so workflow runs can start without failing on path rules.
+    /// Clear the starter `denied_paths` list when creating a project without copying `ToolPolicy`
+    /// (for Codex or Antigravity workflow runs).
     pub clear_denied_paths: bool,
 }
 
@@ -184,12 +179,8 @@ pub fn create(root: &Path, request: CreateRequest) -> Result<Workspace> {
     let source = match &request.copy {
         None => None,
         Some(copy) => {
-            let has = |s| copy.sections.contains(&s);
             if copy.sections.is_empty() {
                 return Err(Error::Validation("sections_required"));
-            }
-            if has(Section::Flows) && !has(Section::Agents) {
-                return Err(Error::Validation("agents_required"));
             }
             let source = canonical(&copy.source).map_err(|_| Error::NotFound)?;
             if source == root {
@@ -202,27 +193,16 @@ pub fn create(root: &Path, request: CreateRequest) -> Result<Workspace> {
         }
     };
 
-    // Copying the agents brings the source's own, so the defaults would only duplicate them.
-    let defaults = request.defaults
-        && !request
-            .copy
-            .as_ref()
-            .is_some_and(|copy| copy.sections.contains(&Section::Agents));
     let copies_policy = request
         .copy
         .as_ref()
         .is_some_and(|copy| copy.sections.contains(&Section::ToolPolicy));
-    let provider = request.default_provider.unwrap_or(Client::ClaudeCode);
-    let clear_denied_paths = defaults
-        && request.clear_denied_paths
-        && matches!(provider, Client::Codex | Client::Antigravity)
-        && !copies_policy;
+    let clear_denied_paths = request.clear_denied_paths && !copies_policy;
     build(
         &root,
         &name,
         request.description.trim(),
         source,
-        defaults.then_some(provider),
         clear_denied_paths,
     )
 }
@@ -232,7 +212,6 @@ fn build(
     name: &str,
     description: &str,
     source: Option<(Store, &Vec<Section>)>,
-    default_provider: Option<Client>,
     clear_denied_paths: bool,
 ) -> Result<Workspace> {
     check_links(root)?;
@@ -258,10 +237,7 @@ fn build(
                 created_at: now.clone(),
             })?;
             if let Some((source, sections)) = &source {
-                copy_settings(store, source, sections, &now)?;
-            }
-            if let Some(client) = default_provider {
-                crate::defaults::seed_for(store, client)?;
+                copy_settings(store, source, sections)?;
             }
             if clear_denied_paths {
                 let mut policy = store.tool_policy()?;
@@ -296,24 +272,12 @@ fn build(
     })
 }
 
-/// Copies the chosen sections by value. IDs keep their relationships because
-/// the destination starts empty. Versions start over. Tasks, credentials and
-/// providers (app-wide) are never copied.
-fn copy_settings(dest: &Store, source: &Store, sections: &[Section], now: &str) -> Result<()> {
+/// Copies the chosen per-project sections by value. Tasks, credentials and app-wide records
+/// (providers, roles, agents, workflows, skills, instructions) are never copied.
+fn copy_settings(dest: &Store, source: &Store, sections: &[Section]) -> Result<()> {
     let has = |section| sections.contains(&section);
-    // One consistent view, so a workflow never arrives without the agents it names.
-    let (agents, flows, budget, policy) = source.snapshot(|s| {
+    let (budget, policy) = source.snapshot(|s| {
         Ok((
-            if has(Section::Agents) {
-                s.agents()?
-            } else {
-                vec![]
-            },
-            if has(Section::Flows) {
-                s.flows()?
-            } else {
-                vec![]
-            },
             if has(Section::Budget) {
                 Some(s.budget()?)
             } else {
@@ -326,32 +290,6 @@ fn copy_settings(dest: &Store, source: &Store, sections: &[Section], now: &str) 
             },
         ))
     })?;
-    let actor = store::actor();
-    for mut agent in agents {
-        // Its tools live in the tool policy, which may not come along.
-        if !has(Section::ToolPolicy) {
-            agent.permissions.tools.clear();
-        }
-        agent.version = 1;
-        agent.updated_at = now.to_owned();
-        agent.versions = vec![AgentVersion {
-            version: 1,
-            created_at: now.to_owned(),
-            actor: actor.clone(),
-            change: AgentChange::Created,
-        }];
-        dest.put(store::AGENT, &agent.id, &agent)?;
-    }
-    for mut flow in flows {
-        flow.version = 1;
-        flow.updated_at = now.to_owned();
-        flow.versions = vec![FlowVersion {
-            version: 1,
-            created_at: now.to_owned(),
-            actor: actor.clone(),
-        }];
-        dest.put(store::FLOW, &flow.id, &flow)?;
-    }
     if let Some(budget) = budget {
         dest.save_budget(&budget)?;
     }

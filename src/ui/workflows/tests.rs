@@ -126,14 +126,7 @@ fn saving_stores_the_positions_and_a_move_alone_is_no_new_version() {
     assert!(ed.dirty());
 
     let mut toasts = Toasts::default();
-    let mut cx = Ctx {
-        ws: &ws,
-        locale: Locale::English,
-        toasts: &mut toasts,
-        root: &dir.0,
-        runner: None,
-    };
-    save_edits(&mut ed, &mut cx);
+    save_edits(&mut ed, &ws.store, Locale::English, &mut toasts);
     let saved = ws.store.flow(&flow.id).unwrap();
     assert_eq!(saved.version, 1, "moving a node creates no new version");
     assert_eq!(saved.layout.get("step"), Some(&[42.0, 88.0]));

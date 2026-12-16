@@ -6,20 +6,25 @@ impl SaioApp {
         cx.notify();
     }
 
-    pub(crate) fn open_instructions(&mut self, cx: &mut Context<Self>) {
-        for entry in &mut self.projects {
-            entry.screens.threads.context_changed();
-        }
-        self.global_view = GlobalView::Instructions;
+    pub(crate) fn open_agents_hub(&mut self, tab: AgentsHubTab, cx: &mut Context<Self>) {
+        self.global_config_changed();
+        self.agents_hub_tab = tab;
+        self.global_view = GlobalView::AgentsHub;
         cx.notify();
     }
 
-    pub(crate) fn open_skills(&mut self, cx: &mut Context<Self>) {
-        for entry in &mut self.projects {
-            entry.screens.threads.context_changed();
-        }
-        self.global_view = GlobalView::Skills;
+    pub(crate) fn open_workflows(&mut self, cx: &mut Context<Self>) {
+        self.global_config_changed();
+        self.global_view = GlobalView::Workflows;
         cx.notify();
+    }
+
+    pub(crate) fn open_instructions(&mut self, cx: &mut Context<Self>) {
+        self.open_agents_hub(AgentsHubTab::Instructions, cx);
+    }
+
+    pub(crate) fn open_skills(&mut self, cx: &mut Context<Self>) {
+        self.open_agents_hub(AgentsHubTab::Skills, cx);
     }
 
     pub(crate) fn open_app_settings(&mut self, cx: &mut Context<Self>) {

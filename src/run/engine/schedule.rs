@@ -407,7 +407,7 @@ impl Engine {
                     item,
                     options: &options,
                     nonce: None,
-                    tools: assigned(&profile.permissions, &run.tool_policy).collect(),
+                    tools: assigned(&profile, &run.tool_policy).collect(),
                     asking,
                     skills: resolved_skills,
                     instructions: crate::instructions::resolve_run_instructions(

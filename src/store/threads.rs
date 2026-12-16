@@ -13,8 +13,12 @@ pub struct RecentThreads {
 impl Store {
     // ---- Threads -----------------------------------------------------------
 
-    pub fn build_thread(&self, id: String, input: ThreadCreate) -> Result<Thread> {
-        let profile = self.agent(&input.profile_id)?;
+    pub fn build_thread_with_profile(
+        &self,
+        id: String,
+        input: ThreadCreate,
+        profile: &AgentProfile,
+    ) -> Result<Thread> {
         if !profile.enabled {
             return Err(Error::Validation("agent_disabled"));
         }
@@ -23,17 +27,17 @@ impl Store {
             Some(t) if !t.is_empty() => (t, false),
             _ => (String::new(), true),
         };
-        let permission_mode = PermissionMode::default_for(&profile);
+        let permission_mode = PermissionMode::default_for(profile);
         let budget = ThreadBudget::from_project_budget(&self.budget()?);
         let now = self.now()?;
         Ok(Thread {
             id,
             title,
             title_is_default,
-            profile_id: profile.id,
-            profile_name: profile.name,
-            provider_id: profile.model_policy.provider,
-            profile_model: profile.model_policy.model,
+            profile_id: profile.id.clone(),
+            profile_name: profile.name.clone(),
+            provider_id: profile.model_policy.provider.clone(),
+            profile_model: profile.model_policy.model.clone(),
             model_override,
             location: input.location,
             permission_mode,
@@ -58,9 +62,24 @@ impl Store {
     }
 
     #[cfg(test)]
+    pub fn build_thread(&self, id: String, input: ThreadCreate) -> Result<Thread> {
+        let profile = self.agent(&input.profile_id)?;
+        self.build_thread_with_profile(id, input, &profile)
+    }
+
+    #[cfg(test)]
     pub fn create_thread(&self, input: ThreadCreate) -> Result<Thread> {
         let id = self.new_id("th")?;
         let thread = self.build_thread(id, input)?;
+        self.put(THREAD, &thread.id, &thread)?;
+        Ok(thread)
+    }
+
+    #[cfg(test)]
+    pub fn create_thread_from(&self, app_store: &Store, input: ThreadCreate) -> Result<Thread> {
+        let profile = app_store.agent(&input.profile_id)?;
+        let id = self.new_id("th")?;
+        let thread = self.build_thread_with_profile(id, input, &profile)?;
         self.put(THREAD, &thread.id, &thread)?;
         Ok(thread)
     }

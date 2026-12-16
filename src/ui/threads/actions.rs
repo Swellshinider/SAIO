@@ -399,6 +399,7 @@ pub(crate) fn launch_from_composer(
     };
 
     let (target, start_outcome) = {
+        let app_store = app.app_store.as_ref();
         let ProjectEntry {
             mode: Mode::Project(ws),
             runner,
@@ -407,14 +408,17 @@ pub(crate) fn launch_from_composer(
         else {
             return false;
         };
+        let Some(app_store) = app_store else {
+            return false;
+        };
         let refusal = match &task_source {
-            RunTaskSource::Existing(id) => runs::check_start(&ws.store, id, &flow_id),
-            RunTaskSource::Create(_) => runs::check_flow_start(&ws.store, &flow_id),
+            RunTaskSource::Existing(id) => runs::check_start(&ws.store, app_store, id, &flow_id),
+            RunTaskSource::Create(_) => runs::check_flow_start(app_store, &flow_id),
         };
         if let Some(reason) = refusal {
             (None, Err(reason.text(app.locale)))
         } else if let Some(runner) = runner {
-            let target = runs::preferred_thread_profile(&ws.store, &flow_id).map(|profile_id| {
+            let target = runs::preferred_thread_profile(app_store, &flow_id).map(|profile_id| {
                 RunThreadTarget::New {
                     profile_id,
                     title: None,
@@ -544,7 +548,9 @@ pub(crate) fn launch_workflow_in_thread(
         });
         match linked {
             Some(task) => {
-                let refusal = runs::check_start(&ws.store, &task.id, flow_id);
+                let refusal = app.app_store.as_ref().and_then(|app_store| {
+                    runs::check_start(&ws.store, app_store, &task.id, flow_id)
+                });
                 (RunTaskSource::Existing(task.id), false, refusal)
             }
             None => {
@@ -561,7 +567,10 @@ pub(crate) fn launch_workflow_in_thread(
                     return false;
                 };
                 let used_draft = parse_prompt(&draft).is_some();
-                let refusal = runs::check_flow_start(&ws.store, flow_id);
+                let refusal = app
+                    .app_store
+                    .as_ref()
+                    .and_then(|app_store| runs::check_flow_start(app_store, flow_id));
                 (
                     RunTaskSource::Create(TaskInput {
                         title,

@@ -40,7 +40,38 @@ const CATALOG: [Entry; 3] = [
     },
 ];
 
-/// Models SAIO suggests per provider. Agents may name any model the provider accepts.
+/// Static catalog entry for an API-key provider displayed in App Settings → Providers → API Key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ApiProviderInfo {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub env_var: &'static str,
+}
+
+const API_CATALOG: [ApiProviderInfo; 3] = [
+    ApiProviderInfo {
+        id: "anthropic-api",
+        name: "Anthropic API",
+        env_var: "ANTHROPIC_API_KEY",
+    },
+    ApiProviderInfo {
+        id: "openai-api",
+        name: "OpenAI API",
+        env_var: "OPENAI_API_KEY",
+    },
+    ApiProviderInfo {
+        id: "google-gemini-api",
+        name: "Google Gemini API",
+        env_var: "GEMINI_API_KEY",
+    },
+];
+
+/// API-key providers shown under the API Key tab of App Settings → Providers.
+pub fn api_catalog() -> &'static [ApiProviderInfo] {
+    &API_CATALOG
+}
+
+/// Models available per native client provider. Agents pick from this catalog.
 const MODELS: [Model; 7] = [
     Model {
         provider_id: "claude-code",
@@ -119,6 +150,14 @@ pub fn models_for(provider_id: &str) -> Vec<&'static Model> {
         .iter()
         .filter(|m| m.provider_id == provider_id)
         .collect()
+}
+
+/// Whether `model` is an available model in `provider_id`'s catalog.
+pub fn is_known_model(provider_id: &str, model: &str) -> bool {
+    let model = model.trim();
+    MODELS
+        .iter()
+        .any(|m| m.provider_id == provider_id && m.name == model)
 }
 
 /// First enabled native client in catalog order, falling back to Claude Code when none are enabled.

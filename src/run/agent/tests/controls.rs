@@ -240,7 +240,8 @@ fn a_profile_that_cannot_run_is_refused_with_the_code_that_says_why() {
         runnable(claude, &secret, &policy),
         Err("permission_not_enforceable")
     );
-    let model = profile(|i| i.model_policy.model = "opus&calc".into());
+    let mut model = profile(|_| {});
+    model.model_policy.model = "opus&calc".into();
     assert_eq!(runnable(claude, &model, &policy), Err("node_not_runnable"));
 }
 
@@ -314,6 +315,7 @@ fn a_guarded_shell_runs_where_the_client_cannot_hold_it_to_the_rules() {
         description: String::new(),
         command: "cargo test".into(),
         enabled: true,
+        agent_ids: Vec::new(),
     };
     let with_tool = |guarded_shell| {
         let mut p = profile(|i| i.permissions.filesystem.write = true);
@@ -430,6 +432,7 @@ fn antigravity_runs_only_the_exact_commands_of_the_tools() {
             description: String::new(),
             command: "python -m pytest tests/a+b.py".into(),
             enabled: true,
+            agent_ids: Vec::new(),
         }]
     });
     let mut reader = agy(|_| {});

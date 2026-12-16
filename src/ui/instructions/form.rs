@@ -169,8 +169,21 @@ pub(super) fn render(
                     cx.notify();
                 })),
         );
+    let configured_roles: Vec<String> = app
+        .roles()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|r| r.name)
+        .collect();
     let f = &app.instructions_ui.form;
+    let current_roles: Vec<String> = f
+        .roles
+        .split(',')
+        .map(|r| r.trim().to_owned())
+        .filter(|r| !r.is_empty())
+        .collect();
     let inputs = app.instructions_ui.inputs.as_ref().unwrap();
+    let roles_input_for_cb = inputs.roles.clone();
     let activation = f.activation;
     let stats = skills::skill_token_stats(&f.name, &f.description, &f.content);
     let mut body = v_flex()
@@ -222,7 +235,47 @@ pub(super) fn render(
             cx,
         ))
         .when(activation == 1, |col| {
-            col.child(widgets::field(
+            col.when(!configured_roles.is_empty(), |col| {
+                col.child(
+                    h_flex()
+                        .w_full()
+                        .flex_wrap()
+                        .gap(px(10.0))
+                        .p(px(10.0))
+                        .rounded(px(theme::WIDGET_RADIUS))
+                        .bg(s.elevated)
+                        .children(configured_roles.into_iter().enumerate().map(|(i, role)| {
+                            let checked =
+                                current_roles.iter().any(|r| r.eq_ignore_ascii_case(&role));
+                            let role_owned = role.clone();
+                            let roles_inp = roles_input_for_cb.clone();
+                            widgets::checkbox(
+                                ("instruction-role-cb", i),
+                                role,
+                                checked,
+                                cx.listener(move |app, next: &bool, window, cx| {
+                                    let mut list: Vec<String> = app
+                                        .instructions_ui
+                                        .form
+                                        .roles
+                                        .split(',')
+                                        .map(|r| r.trim().to_owned())
+                                        .filter(|r| !r.is_empty())
+                                        .collect();
+                                    list.retain(|r| !r.eq_ignore_ascii_case(&role_owned));
+                                    if *next {
+                                        list.push(role_owned.clone());
+                                    }
+                                    let joined = list.join(", ");
+                                    app.instructions_ui.form.roles = joined.clone();
+                                    roles_inp.update(cx, |st, cx| st.set_value(joined, window, cx));
+                                    cx.notify();
+                                }),
+                            )
+                        })),
+                )
+            })
+            .child(widgets::field(
                 locale.text("instructions.roles").to_owned(),
                 Some(locale.text("instructions.roles_hint").to_owned().into()),
                 Input::new(&inputs.roles).small(),

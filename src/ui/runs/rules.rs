@@ -90,22 +90,27 @@ pub fn start_refusal(flow: &WorkflowDefinition, agents: &[AgentProfile]) -> Opti
         })
 }
 
-/// Why `flow_id` cannot start right now, looking at the store without requiring a task yet.
-pub fn check_flow_start(store: &Store, flow_id: &str) -> Option<Refusal> {
-    let flow = match store.find::<WorkflowDefinition>(crate::store::FLOW, flow_id) {
+/// Why `flow_id` cannot start right now, looking at the app store without requiring a task yet.
+pub fn check_flow_start(app_store: &Store, flow_id: &str) -> Option<Refusal> {
+    let flow = match app_store.find::<WorkflowDefinition>(crate::store::FLOW, flow_id) {
         Ok(Some(flow)) => flow,
         Ok(None) => return Some(Refusal::plain("runs.refusal.flow_gone")),
         Err(_) => return Some(Refusal::plain("runs.refusal.unreadable")),
     };
-    let agents = store.agents().ok()?;
+    let agents = app_store.agents().ok()?;
     start_refusal(&flow, &agents)
 }
 
 /// Why a run of `flow_id` on `task_id` cannot start now, as a catalog key, looking at the
-/// project as it is at this moment. `None` when nothing stands in the way that can be seen
-/// without Git: the rest is decided by `run::prepare`.
-pub fn check_start(store: &Store, task_id: &str, flow_id: &str) -> Option<Refusal> {
-    let task = match store.find::<Task>(crate::store::TASK, task_id) {
+/// project task and global workflow as they are at this moment. `None` when nothing stands in
+/// the way that can be seen without Git: the rest is decided by `run::prepare`.
+pub fn check_start(
+    project_store: &Store,
+    app_store: &Store,
+    task_id: &str,
+    flow_id: &str,
+) -> Option<Refusal> {
+    let task = match project_store.find::<Task>(crate::store::TASK, task_id) {
         Ok(Some(task)) => task,
         Ok(None) => return Some(Refusal::plain("runs.refusal.task_gone")),
         Err(_) => return Some(Refusal::plain("runs.refusal.unreadable")),
@@ -113,7 +118,7 @@ pub fn check_start(store: &Store, task_id: &str, flow_id: &str) -> Option<Refusa
     if !startable(&task) {
         return Some(Refusal::plain("runs.task.done"));
     }
-    check_flow_start(store, flow_id)
+    check_flow_start(app_store, flow_id)
 }
 
 /// A task can take a new run unless it is done.
