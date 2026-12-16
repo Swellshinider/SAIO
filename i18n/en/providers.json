@@ -2,7 +2,7 @@
   "providers.tab.subscription": "Subscription",
   "providers.tab.api_key": "API Key",
   "providers.intro": "SAIO makes no calls to any provider itself. Test runs the native client with --version, which shows that the client is installed. Refresh asks the client for your subscription limits, with your sign-in and no model turn.",
-  "providers.api.intro": "Direct API key providers are organized separately from native subscription clients. SAIO runs workflows and conversations through the native clients on the Subscription tab; direct API key execution is coming soon.",
+  "providers.api.intro": "Coming soon.",
   "providers.api.coming_soon": "Coming soon",
   "providers.api.env_label": "Environment variable",
   "providers.usage.title": "Subscription usage",

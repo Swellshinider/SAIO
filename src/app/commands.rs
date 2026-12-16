@@ -453,6 +453,7 @@ impl SaioApp {
             PaletteAction::OpenAppSettings(section) => {
                 self.global_view = GlobalView::Settings;
                 self.app_settings_section = section;
+                self.refresh_usage_on_entry();
             }
             PaletteAction::GoTab(tab, stab) => {
                 self.global_view = GlobalView::Project;

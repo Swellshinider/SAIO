@@ -171,6 +171,7 @@ fn section_nav(app: &SaioApp, compact: bool, cx: &mut Context<SaioApp>) -> Div {
                 })
                 .on_click(cx.listener(move |app, _, _, cx| {
                     app.app_settings_section = section;
+                    app.refresh_usage_on_entry();
                     cx.notify();
                 }))
         }))
