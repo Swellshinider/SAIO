@@ -102,7 +102,6 @@ pub(super) fn clean_agent(mut input: AgentInput) -> Result<AgentInput> {
             limits.max_turns,
             limits.max_runtime_seconds,
             limits.max_tool_calls,
-            limits.max_questions,
         ]
         .contains(&Some(0))
     {

@@ -127,7 +127,7 @@ fn agent_input_is_validated() {
 }
 
 #[test]
-fn only_finite_agent_limits_and_required_instances_must_be_positive() {
+fn agent_limits_allow_zero_questions_and_require_positive_execution_limits() {
     let store = memory();
     let mut input = agent_input("A", "worker");
     input.limits = AgentLimits {
@@ -156,10 +156,6 @@ fn only_finite_agent_limits_and_required_instances_must_be_positive() {
             max_instances: 0,
             ..input.limits.clone()
         },
-        AgentLimits {
-            max_questions: Some(0),
-            ..input.limits.clone()
-        },
     ] {
         let mut invalid = input.clone();
         invalid.limits = limits;
@@ -168,6 +164,13 @@ fn only_finite_agent_limits_and_required_instances_must_be_positive() {
             Error::Validation("limits_invalid")
         );
     }
+    input.limits.max_questions = Some(0);
+    store.update_agent(&profile.id, input.clone()).unwrap();
+    let saved = store.agent(&profile.id).unwrap();
+    assert_eq!(saved.limits, input.limits);
+    store
+        .update_agent(&profile.id, AgentInput::from_profile(&saved))
+        .unwrap();
 }
 
 #[test]
@@ -780,6 +783,50 @@ fn roles_crud_enforces_uniqueness_and_cascades_renames() {
 }
 
 #[test]
+fn role_rename_updates_matching_agent_presets_across_app_reopen() {
+    let dir = crate::project::tests::Scratch::new("app-rename-role");
+    let path = dir.0.join("saio-app.db");
+    let store = Store::open_app_empty(&path).unwrap();
+    let role = store
+        .create_role(RoleInput {
+            name: "planner".into(),
+            description: String::new(),
+        })
+        .unwrap();
+    let mut planner = agent_input("Planner", "planner");
+    planner.instructions.custom = Some("Outline the steps.\nState assumptions.".into());
+    let mut architect = planner.clone();
+    architect.name = "Architect".into();
+    architect.role = "architect".into();
+    architect.instructions.preset = " PLANNER ".into();
+    let mut agents = [
+        store.create_agent(planner).unwrap(),
+        store.create_agent(architect).unwrap(),
+    ];
+
+    store
+        .update_role(
+            &role.id,
+            RoleInput {
+                name: "architect".into(),
+                description: String::new(),
+            },
+        )
+        .unwrap();
+    for agent in &mut agents {
+        agent.role = "architect".into();
+        agent.instructions.preset = "architect".into();
+        assert_eq!(&store.agent(&agent.id).unwrap(), agent);
+    }
+    drop(store);
+
+    let reopened = Store::open_app(&path).unwrap();
+    for agent in agents {
+        assert_eq!(reopened.agent(&agent.id).unwrap(), agent);
+    }
+}
+
+#[test]
 fn open_app_lowercases_saved_roles_and_their_references() {
     let dir = crate::project::tests::Scratch::new("app-normalize-roles");
     let path = dir.0.join("saio-app.db");
@@ -831,6 +878,7 @@ fn open_app_lowercases_saved_roles_and_their_references() {
 
     role.name = "éditeur".into();
     agent.role = "éditeur".into();
+    agent.instructions.preset = "éditeur".into();
     orphan.role = "reader".into();
     skill.activation = SkillActivation::ByRole {
         roles: vec!["éditeur".into(), "another".into()],

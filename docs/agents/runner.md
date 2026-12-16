@@ -244,8 +244,9 @@ instances.
   and are included in fresh prompts. A fresh start after an interruption counts as a new
   start. Rework clears the history. An instance may ask up to its profile's "Maximum
   questions per step" (`limits.max_questions`, default 3) per start and can keep up to 33
-  answered questions in its history. With the question limit unset, the instance can keep
-  asking and retains the 33 most recent answers.
+  answered questions in its history. A question limit of `0` prevents the instance from asking.
+  With the question limit unset, the instance can keep asking and retains the 33 most recent
+  answers.
 - **Provider sessions.** Answering a question uses a fresh prompt built from the saved
   history. [Recovery](#recovery) covers resuming an interrupted client turn.
 

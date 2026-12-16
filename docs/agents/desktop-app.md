@@ -107,8 +107,8 @@ first install, SAIO seeds editable roles (`planner`, `worker`, `reviewer`, `expl
 `orchestrator`, `test agent`). Role names are lowercase as you type and when saved.
 Each role card shows its name, description and active usage count across agent profiles, skills
 and instructions. The description is for the operator's reference. Renaming a role atomically
-updates matching agent profiles, skills and instructions. Deleting a role asks for confirmation
-in a modal dialog (`confirm::dialog`).
+updates matching agent roles and instruction presets, along with role references in skills and
+instructions. Deleting a role asks for confirmation in a modal dialog (`confirm::dialog`).
 
 #### Skills
 
@@ -221,8 +221,10 @@ What each one does is in [Agent execution](agent-execution.md#permissions) and
 [Interactive sessions](../security/sessions.md#permission-modes-and-the-effect-gate).
 
 Leave **Maximum turns**, **Maximum runtime (seconds)**, **Maximum tool calls** or **Maximum
-questions per step** empty to make that limit unlimited. The first stepper click on an
-empty limit fills in the default. **Maximum parallel instances** requires a positive number.
+questions per step** empty to make that limit unlimited. Enter `0` for **Maximum questions per
+step** to disable questions. The turn, runtime and tool call limits require positive numbers
+when set. **Maximum parallel instances** always requires a positive number. The first stepper
+click on an empty limit fills in the default.
 
 ### Workflows
 

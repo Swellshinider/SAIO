@@ -218,6 +218,53 @@ fn legacy_unknown_fallbacks_are_dropped_when_opening_form() {
 }
 
 #[gpui_kit::test]
+fn editor_accepts_a_typed_zero_question_limit(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        theme::install(ThemePreference::Dark, cx);
+    });
+    let dir = Scratch::new("agent-zero-questions");
+    let app_db = crate::run::fake::ready_app_db_at(&dir.0);
+    let fake = Scripted::shared();
+    let factory: BackendFactory = Arc::new(move |_| fake.clone());
+    let app = cx.new(|cx| {
+        SaioApp::new_for_test(
+            dir.0.clone(),
+            None,
+            Locale::English,
+            Registry::default(),
+            factory,
+            app_db,
+            cx,
+        )
+    });
+    let (_, visual) = cx.add_window_view(|window, cx| Root::new(app.clone(), window, cx));
+    visual.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.open_agents_hub(AgentsHubTab::Agents, cx);
+            let mut input = sample();
+            input.limits.max_questions = None;
+            app.agents_ui.form = Form::from_input(&input);
+            app.agents_ui.view = View::Form(None);
+            cx.notify();
+        });
+        window.draw(cx).clear(cx);
+        let inputs = app.read(cx).agents_ui.inputs.as_ref().unwrap();
+        let field = inputs.max_questions.clone();
+        field.update(cx, |state, cx| state.focus(window, cx));
+        window.draw(cx).clear(cx);
+    });
+    visual.simulate_input("0");
+    app.read_with(visual, |app, _| {
+        assert_eq!(app.agents_ui.form.to_input().limits.max_questions, Some(0));
+    });
+    visual.update(|window, cx| {
+        window.remove_window();
+        app.update(cx, |app, _| app.app_store = None);
+    });
+}
+
+#[gpui_kit::test]
 fn detail_renders_profile_sections_in_order(cx: &mut TestAppContext) {
     assert_profile_layout(cx, false);
 }

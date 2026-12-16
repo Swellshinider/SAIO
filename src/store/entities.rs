@@ -102,8 +102,8 @@ impl Store {
         Ok(role)
     }
 
-    /// Updates a role. Renaming cascades to global agents, skills and instructions referencing
-    /// the previous name (case-insensitively).
+    /// Updates a role. Renaming cascades to matching agent roles and instruction presets, and
+    /// to skills and instructions referencing the previous name (case-insensitively).
     pub fn update_role(&self, id: &str, input: RoleInput) -> Result<AgentRole> {
         let input = clean_role(input)?;
         self.atomic(|store| {
@@ -189,8 +189,16 @@ impl Store {
             changed
         };
         for mut agent in self.agents()? {
-            if matches_old(&agent.role) && agent.role != new_name {
+            let role_changed = agent.role != new_name && matches_old(&agent.role);
+            let preset = &mut agent.instructions.preset;
+            let preset_changed = preset != new_name && matches_old(preset.trim());
+            if role_changed {
                 agent.role = new_name.to_owned();
+            }
+            if preset_changed {
+                *preset = new_name.to_owned();
+            }
+            if role_changed || preset_changed {
                 self.put(AGENT, &agent.id, &agent)?;
             }
         }
