@@ -111,16 +111,19 @@ fn the_limits_count_turns_and_tool_calls() {
     let call =
         r#"{"type":"assistant","message":{"content":[{"type":"tool_use"},{"type":"tool_use"}]}}"#;
     events.line(Client::ClaudeCode, call);
-    assert!(!events.over_limit(5, 2));
+    assert!(!events.over_limit(Some(5), Some(2)));
     events.line(Client::ClaudeCode, call);
-    assert!(events.over_limit(5, 2), "four tool calls");
-    assert!(events.over_limit(1, 100), "two turns");
+    assert!(events.over_limit(Some(5), Some(2)), "four tool calls");
+    assert!(events.over_limit(Some(1), Some(100)), "two turns");
+    assert!(!events.over_limit(None, None));
+    assert!(events.over_limit(None, Some(2)));
+    assert!(events.over_limit(Some(1), None));
     let mut events = Events::default();
     let shell = r#"{"type":"item.completed","item":{"type":"command_execution"}}"#;
     for _ in 0..3 {
         events.line(Client::Codex, shell);
     }
-    assert!(events.over_limit(10, 2));
+    assert!(events.over_limit(Some(10), Some(2)));
 }
 
 #[test]
@@ -170,7 +173,7 @@ fn the_log_stops_at_its_limit_and_the_stream_is_read_to_its_end() {
         Client::ClaudeCode,
         Arc::new(Redactor::new([])),
         Some(file),
-        (100, 1),
+        (Some(100), Some(1)),
         over.clone(),
         (None, Arc::new(AtomicBool::new(false))),
     );
@@ -199,7 +202,7 @@ fn closing_a_stream_reserves_its_last_session_metadata_for_the_caller() {
         Client::Codex,
         Arc::new(Redactor::new([])),
         None,
-        (100, 1),
+        (Some(100), Some(1)),
         Arc::new(AtomicBool::new(false)),
         (None, Arc::new(AtomicBool::new(false))),
     )
@@ -223,7 +226,7 @@ fn logged_with(client: Client, redactor: Redactor, lines: &[String]) -> Vec<Stri
         client,
         Arc::new(redactor),
         Some(fs::File::create(&path).unwrap()),
-        (100, 1),
+        (Some(100), Some(1)),
         Arc::new(AtomicBool::new(false)),
         (None, Arc::new(AtomicBool::new(false))),
     );
@@ -430,18 +433,21 @@ fn claude_code_lines_that_share_a_message_id_are_one_turn() {
         Client::ClaudeCode,
         &line(r#"{"type":"tool_use","id":"tu_1"}"#),
     );
-    assert!(!events.over_limit(1, 1), "one message, one tool call");
-    assert!(events.over_limit(0, 5), "and it is a turn");
+    assert!(
+        !events.over_limit(Some(1), Some(1)),
+        "one message, one tool call"
+    );
+    assert!(events.over_limit(Some(0), Some(5)), "and it is a turn");
     // The same tool use repeated is still one call, a new message is a new turn.
     events.line(
         Client::ClaudeCode,
         &line(r#"{"type":"tool_use","id":"tu_1"}"#),
     );
-    assert!(!events.over_limit(1, 1));
+    assert!(!events.over_limit(Some(1), Some(1)));
     let next = line(r#"{"type":"tool_use","id":"tu_2"}"#).replace("msg_1", "msg_2");
     events.line(Client::ClaudeCode, &next);
-    assert!(events.over_limit(1, 5));
-    assert!(events.over_limit(5, 1));
+    assert!(events.over_limit(Some(1), Some(5)));
+    assert!(events.over_limit(Some(5), Some(1)));
     // What the messages used adds up, for a run that never got to its result.
     assert_eq!(events.used_tokens(), Some(28));
 }
@@ -452,12 +458,12 @@ fn codex_items_count_once_each() {
     let call = r#"{"type":"item.completed","item":{"id":"item_1","type":"command_execution"}}"#;
     events.line(Client::Codex, call);
     events.line(Client::Codex, call);
-    assert!(!events.over_limit(10, 1));
+    assert!(!events.over_limit(Some(10), Some(1)));
     events.line(
         Client::Codex,
         r#"{"type":"item.completed","item":{"id":"item_2","type":"command_execution"}}"#,
     );
-    assert!(events.over_limit(10, 1));
+    assert!(events.over_limit(Some(10), Some(1)));
 }
 
 #[test]
@@ -792,7 +798,7 @@ fn antigravity_has_to_start_in_the_mode_and_with_the_tools_asked_for() {
             Client::Antigravity,
             Arc::new(Redactor::new([])),
             None,
-            (10, 10),
+            (Some(10), Some(10)),
             Arc::new(AtomicBool::new(false)),
             (Some(expect), mismatch),
         );

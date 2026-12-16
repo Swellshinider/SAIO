@@ -62,6 +62,7 @@
   "workflows.max_instances": "Max instances",
   "workflows.concurrency_cap": "Concurrency cap",
   "workflows.timeout": "Timeout (seconds)",
+  "workflows.timeout_hint": "Empty = no timeout",
   "workflows.on_failure": "On failure",
   "workflows.max_retries": "Retries",
   "workflows.approval": "Ask for approval before this step",

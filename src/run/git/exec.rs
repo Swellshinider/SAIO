@@ -166,7 +166,7 @@ impl Git {
             env: &vars,
             input,
             merge_stderr: false,
-            timeout,
+            timeout: Some(timeout),
             drain: None,
             stop: &|| None,
         };

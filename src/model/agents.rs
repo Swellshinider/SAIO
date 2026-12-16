@@ -150,26 +150,26 @@ impl AgentPermissions {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct AgentLimits {
-    pub max_turns: u32,
-    pub max_runtime_seconds: u32,
-    pub max_tool_calls: u32,
+    pub max_turns: Option<u32>,
+    pub max_runtime_seconds: Option<u32>,
+    pub max_tool_calls: Option<u32>,
     /// Most parallel instances a flow may run for this profile.
     pub max_instances: u32,
     /// Questions a step of this agent may ask the operator before it must report.
     #[serde(default = "default_max_questions")]
-    pub max_questions: u32,
+    pub max_questions: Option<u32>,
 }
 
-fn default_max_questions() -> u32 {
-    3
+fn default_max_questions() -> Option<u32> {
+    Some(3)
 }
 
 impl Default for AgentLimits {
     fn default() -> Self {
         Self {
-            max_turns: 150,
-            max_runtime_seconds: 1800,
-            max_tool_calls: 200,
+            max_turns: Some(150),
+            max_runtime_seconds: Some(1800),
+            max_tool_calls: Some(200),
             max_instances: 1,
             max_questions: default_max_questions(),
         }

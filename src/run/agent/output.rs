@@ -308,8 +308,9 @@ impl Events {
     }
 
     /// The profile's limits on turns and tool calls, which neither client takes.
-    pub fn over_limit(&self, max_turns: u32, max_tool_calls: u32) -> bool {
-        self.turns > max_turns || self.tool_calls > max_tool_calls
+    pub fn over_limit(&self, max_turns: Option<u32>, max_tool_calls: Option<u32>) -> bool {
+        max_turns.is_some_and(|max| self.turns > max)
+            || max_tool_calls.is_some_and(|max| self.tool_calls > max)
     }
 
     /// What was used so far: the result's own count, or what the messages add up to.
@@ -426,7 +427,7 @@ impl Stream {
         client: Client,
         redactor: Arc<Redactor>,
         log: Option<std::fs::File>,
-        limits: (u32, u32),
+        limits: (Option<u32>, Option<u32>),
         over_limit: Arc<AtomicBool>,
         (expect, mismatch): (Option<Expect>, Arc<AtomicBool>),
     ) -> Self {

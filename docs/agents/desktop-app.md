@@ -199,9 +199,13 @@ each of **Git commit**, **Git push** and **Open pull request**, **Manual** (only
 does it) or **Autonomous** (the agent may do it itself), **Shell with best-effort rules** (a
 guarded shell), **Load my client configuration** (refused for Antigravity) and **Extra writable folders (Codex)**, one
 absolute folder per line. Turning the shell on also turns on file deletion and **Shell with best-effort rules**, and turning
-it off turns those rules off, and file deletion for an agent that cannot write. The limits hold **Maximum questions per step** (default 3, 1 to 20).
+it off turns those rules off, and file deletion for an agent that cannot write.
 What each one does is in [Agent execution](agent-execution.md#permissions) and
 [Interactive sessions](../security/sessions.md#permission-modes-and-the-effect-gate).
+
+Leave **Maximum turns**, **Maximum runtime (seconds)**, **Maximum tool calls** or **Maximum
+questions per step** empty to make that limit unlimited. **Maximum parallel instances**
+requires a positive number.
 
 ### Workflows
 
@@ -225,6 +229,10 @@ issues, a list of the steps (a button each, so the steps can be reached from the
 name and description, the settings and the rework edges. A step's form also moves it earlier or
 later in the list: the position on the canvas does not matter to a run, but the order does, since
 the earlier of several ready steps starts first when the agent limit is reached.
+
+Leave **Timeout (seconds)** empty to give the step no timeout of its own. The first stepper
+click on an empty field sets it to 1800 seconds. The
+[runner](runner.md#scheduling) also applies the agent profile's runtime limit when set.
 
 A source control step's form holds **Ask for approval before push, pull request and merge**,
 **Merge the pull request into its base branch** with its **Merge method** (Merge commit, Squash

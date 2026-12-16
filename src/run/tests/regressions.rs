@@ -194,7 +194,7 @@ fn an_agent_that_never_reports_is_timed_out_by_the_engine() {
     let p = worker(rig.store());
     rig.fake.script("a", vec![Step::Hang]);
     let mut node = agent("a", &p, &[]);
-    node.timeout_seconds = 10;
+    node.timeout_seconds = Some(10);
     let id = rig.prepare(vec![node], vec![], FlowSettings::default());
     rig.engine.handle(Msg::Command(Command::Begin(id.clone())));
 
@@ -220,9 +220,13 @@ fn an_agent_that_never_reports_is_timed_out_by_the_engine() {
 #[test]
 fn a_job_that_ignores_a_stop_is_given_up_on_after_the_grace() {
     let mut rig = Rig::new();
-    let p = worker(rig.store());
+    let mut input = agent_input("Worker", "worker");
+    input.limits.max_runtime_seconds = None;
+    let profile = rig.store().create_agent(input).unwrap();
+    let mut node = agent("a", &profile.id, &[]);
+    node.timeout_seconds = None;
     rig.fake.script("a", vec![Step::Stuck(Some(0.375))]);
-    let id = rig.prepare(vec![agent("a", &p, &[])], vec![], FlowSettings::default());
+    let id = rig.prepare(vec![node], vec![], FlowSettings::default());
     rig.engine.handle(Msg::Command(Command::Begin(id.clone())));
     rig.until(|rig| rig.fake.started() == 1);
     rig.engine.handle(Msg::Command(Command::Cancel(id.clone())));

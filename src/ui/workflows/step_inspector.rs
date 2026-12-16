@@ -401,7 +401,7 @@ pub(super) fn render_step_inspector(
                 ))
                 .child(widgets::field(
                     loc.text("workflows.timeout").to_owned(),
-                    None,
+                    Some(loc.text("workflows.timeout_hint").to_owned().into()),
                     NumberInput::new(&si.timeout).small(),
                     cx,
                 )),

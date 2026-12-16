@@ -124,12 +124,79 @@ fn agent_input_is_validated() {
         store.create_agent(agent_input("A", "")).unwrap_err(),
         Error::Validation("role_required")
     );
-    let mut zero = agent_input("A", "worker");
-    zero.limits.max_turns = 0;
-    assert_eq!(
-        store.create_agent(zero).unwrap_err(),
-        Error::Validation("limits_invalid")
-    );
+}
+
+#[test]
+fn only_finite_agent_limits_and_required_instances_must_be_positive() {
+    let store = memory();
+    let mut input = agent_input("A", "worker");
+    input.limits = AgentLimits {
+        max_turns: None,
+        max_runtime_seconds: None,
+        max_tool_calls: None,
+        max_instances: 1,
+        max_questions: None,
+    };
+    let profile = store.create_agent(input.clone()).unwrap();
+    assert_eq!(store.agent(&profile.id).unwrap().limits, input.limits);
+    for limits in [
+        AgentLimits {
+            max_turns: Some(0),
+            ..input.limits.clone()
+        },
+        AgentLimits {
+            max_runtime_seconds: Some(0),
+            ..input.limits.clone()
+        },
+        AgentLimits {
+            max_tool_calls: Some(0),
+            ..input.limits.clone()
+        },
+        AgentLimits {
+            max_instances: 0,
+            ..input.limits.clone()
+        },
+        AgentLimits {
+            max_questions: Some(0),
+            ..input.limits.clone()
+        },
+    ] {
+        let mut invalid = input.clone();
+        invalid.limits = limits;
+        assert_eq!(
+            store.update_agent(&profile.id, invalid).unwrap_err(),
+            Error::Validation("limits_invalid")
+        );
+    }
+}
+
+#[test]
+fn stored_numeric_agent_limits_and_node_timeouts_round_trip() {
+    use serde_json::{from_value, json, to_value};
+
+    let mut limits = json!({
+        "max_turns": 150,
+        "max_runtime_seconds": 1800,
+        "max_tool_calls": 200,
+        "max_instances": 1,
+        "max_questions": 3
+    });
+    let loaded: AgentLimits = from_value(limits.clone()).unwrap();
+    assert_eq!(loaded, AgentLimits::default());
+    assert_eq!(to_value(loaded).unwrap(), limits);
+    limits.as_object_mut().unwrap().remove("max_questions");
+    let loaded: AgentLimits = from_value(limits).unwrap();
+    assert_eq!(loaded.max_questions, Some(3));
+
+    let node = FlowNode::new("step", NodeKind::Agent);
+    assert_eq!(node.timeout_seconds, Some(1800));
+    let mut stored = to_value(&node).unwrap();
+    for value in [Some(1800), Some(0), None] {
+        stored["timeout_seconds"] = json!(value);
+        let loaded: FlowNode = from_value(stored.clone()).unwrap();
+        assert_eq!(loaded.timeout_seconds, value);
+        assert_eq!(to_value(loaded).unwrap(), stored);
+    }
 }
 
 #[test]

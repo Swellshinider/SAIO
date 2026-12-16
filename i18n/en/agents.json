@@ -75,6 +75,7 @@
   "agents.writable_roots": "Extra writable folders (Codex)",
   "agents.writable_roots_hint": "One absolute folder per line, written with forward slashes and without spaces.",
   "agents.max_questions": "Maximum questions per step",
+  "agents.unlimited": "Unlimited",
   "agents.limits": "Limits",
   "agents.max_turns": "Maximum turns",
   "agents.max_runtime": "Maximum runtime (seconds)",

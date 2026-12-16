@@ -56,7 +56,7 @@ impl Engine {
                 let max_questions = max_questions(run, &done.node_id);
                 let state = &mut run.nodes[i];
                 let instance = &mut state.agent_instances[index];
-                if instance.asked >= max_questions || instance.history.len() >= MAX_ANSWER_HISTORY {
+                if !questions_available(max_questions, instance) {
                     return self.finish_instance(run, i, index, Some("invalid_report"));
                 }
                 add_usage(instance, result.usage, result.cost_usd);
@@ -66,7 +66,7 @@ impl Engine {
                 instance.session = result.session;
                 instance.session_cost_usd = result.reported_session_cost_usd.unwrap_or(0.0);
                 instance.checkpoint = result.checkpoint;
-                instance.asked += 1;
+                instance.asked = instance.asked.saturating_add(1);
                 state.status = NodeStatus::AwaitingAnswer;
                 return self.event(
                     run,
@@ -684,7 +684,7 @@ impl Engine {
         for flight in self.flights.iter_mut().filter(|f| hit(f)) {
             flight.cancel.store(true, Ordering::SeqCst);
             flight.stopping = true;
-            flight.deadline = deadline;
+            flight.deadline = Some(deadline);
         }
         self.staged.retain(|s| !hit(&s.flight));
     }

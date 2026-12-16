@@ -97,13 +97,14 @@ pub(super) fn clean_agent(mut input: AgentInput) -> Result<AgentInput> {
         return Err(Error::Validation("model_invalid"));
     }
     let limits = &input.limits;
-    if [
-        limits.max_turns,
-        limits.max_runtime_seconds,
-        limits.max_tool_calls,
-        limits.max_instances,
-    ]
-    .contains(&0)
+    if limits.max_instances == 0
+        || [
+            limits.max_turns,
+            limits.max_runtime_seconds,
+            limits.max_tool_calls,
+            limits.max_questions,
+        ]
+        .contains(&Some(0))
     {
         return Err(Error::Validation("limits_invalid"));
     }
