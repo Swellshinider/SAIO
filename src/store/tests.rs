@@ -704,10 +704,11 @@ fn roles_crud_enforces_uniqueness_and_cascades_renames() {
 
     let role = store
         .create_role(RoleInput {
-            name: "Architect".into(),
+            name: " Architect ".into(),
             description: "Designs systems.".into(),
         })
         .unwrap();
+    assert_eq!(role.name, "architect");
     assert_eq!(
         store
             .create_role(RoleInput {
@@ -721,6 +722,7 @@ fn roles_crud_enforces_uniqueness_and_cascades_renames() {
     let agent = store
         .create_agent(agent_input("Lead", "Architect"))
         .unwrap();
+    assert_eq!(agent.role, "architect");
     let skill = store
         .create_skill(
             SkillInput {
@@ -758,23 +760,90 @@ fn roles_crud_enforces_uniqueness_and_cascades_renames() {
             },
         )
         .unwrap();
-    assert_eq!(renamed.name, "System Architect");
-    assert_eq!(store.agent(&agent.id).unwrap().role, "System Architect");
+    assert_eq!(renamed.name, "system architect");
+    assert_eq!(store.agent(&agent.id).unwrap().role, "system architect");
     assert_eq!(
         store.skill(&skill.id).unwrap().activation,
         SkillActivation::ByRole {
-            roles: vec!["System Architect".into()]
+            roles: vec!["system architect".into()]
         }
     );
     assert_eq!(
         store.instruction(&instr.id).unwrap().activation,
         SkillActivation::ByRole {
-            roles: vec!["System Architect".into()]
+            roles: vec!["system architect".into()]
         }
     );
 
     store.delete_role(&role.id).unwrap();
     assert!(store.roles().unwrap().is_empty());
+}
+
+#[test]
+fn open_app_lowercases_saved_roles_and_their_references() {
+    let dir = crate::project::tests::Scratch::new("app-normalize-roles");
+    let path = dir.0.join("saio-app.db");
+    let store = Store::open_app_empty(&path).unwrap();
+    let mut role = AgentRole {
+        id: "role-editor".into(),
+        name: "Éditeur".into(),
+        description: "Reviews drafts.".into(),
+        updated_at: store.now().unwrap(),
+    };
+    store.put(ROLE, &role.id, &role).unwrap();
+
+    let mut agent = store
+        .create_agent(agent_input("Editor", "Éditeur"))
+        .unwrap();
+    agent.role = "ÉDITEUR".into();
+    store.put(AGENT, &agent.id, &agent).unwrap();
+    let mut orphan = store.create_agent(agent_input("Reader", "Reader")).unwrap();
+    orphan.role = "Reader".into();
+    store.put(AGENT, &orphan.id, &orphan).unwrap();
+
+    let activation = SkillActivation::ByRole {
+        roles: vec!["ÉDITEUR".into(), "Éditeur".into(), "another".into()],
+    };
+    let mut skill = store
+        .create_skill(
+            SkillInput {
+                name: "Draft Checklist".into(),
+                description: String::new(),
+                category: String::new(),
+                tags: vec![],
+                content: "Check consistency.".into(),
+                activation: activation.clone(),
+                priority: 0,
+            },
+            SkillChange::Created,
+        )
+        .unwrap();
+    let mut instruction = store
+        .create_instruction(AgentInstructionInput {
+            name: "Editorial Rules".into(),
+            description: String::new(),
+            content: "Preserve headings.".into(),
+            activation,
+            priority: 0,
+        })
+        .unwrap();
+    drop(store);
+
+    role.name = "éditeur".into();
+    agent.role = "éditeur".into();
+    orphan.role = "reader".into();
+    skill.activation = SkillActivation::ByRole {
+        roles: vec!["éditeur".into(), "another".into()],
+    };
+    instruction.activation = skill.activation.clone();
+    for _ in 0..2 {
+        let reopened = Store::open_app(&path).unwrap();
+        assert_eq!(reopened.role(&role.id).unwrap(), role);
+        assert_eq!(reopened.agent(&agent.id).unwrap(), agent);
+        assert_eq!(reopened.agent(&orphan.id).unwrap(), orphan);
+        assert_eq!(reopened.skill(&skill.id).unwrap(), skill);
+        assert_eq!(reopened.instruction(&instruction.id).unwrap(), instruction);
+    }
 }
 
 #[test]

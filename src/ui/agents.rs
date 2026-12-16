@@ -21,6 +21,7 @@ use crate::model::{
     Provider, SecretsMode,
 };
 use crate::providers;
+use crate::run::report;
 use crate::theme::{self, Tone};
 
 mod detail;
@@ -34,6 +35,13 @@ use form::render_form;
 use list::render_list;
 
 const SPLIT_WIDTH: f32 = 980.0;
+const OUTPUT_SCHEMAS: [&str; 5] = [
+    "",
+    report::PLAN,
+    report::WORKER,
+    report::REVIEW,
+    report::DECISION,
+];
 
 #[derive(Default)]
 enum View {
@@ -46,7 +54,6 @@ enum View {
 struct FormInputs {
     name: Entity<InputState>,
     description: Entity<TextareaState>,
-    preset: Entity<InputState>,
     instructions: Entity<TextareaState>,
     paths: Entity<TextareaState>,
     max_turns: Entity<InputState>,
@@ -55,7 +62,6 @@ struct FormInputs {
     max_instances: Entity<InputState>,
     max_questions: Entity<InputState>,
     writable_roots: Entity<TextareaState>,
-    schema: Entity<TextareaState>,
     _subs: Vec<Subscription>,
 }
 
@@ -81,13 +87,13 @@ struct Form {
     provider: String,
     model: String,
     fallbacks: Vec<String>,
-    preset: String,
     instructions: String,
     permissions: AgentPermissions,
     paths: String,
     writable_roots: String,
     limits: AgentLimits,
     schema: String,
+    stored_schema: Option<String>,
     skill_ids: Vec<String>,
     excluded_skill_ids: Vec<String>,
     instruction_ids: Vec<String>,
@@ -112,20 +118,31 @@ impl Form {
                 fallbacks.push(trimmed.to_owned());
             }
         }
+        let role = input.role.trim().to_lowercase();
+        let preset = input.instructions.preset.trim();
+        let custom = input.instructions.custom.as_deref().unwrap_or_default();
+        let instructions = if preset.is_empty() || preset.to_lowercase() == role {
+            custom.to_owned()
+        } else if custom.trim().is_empty() {
+            preset.to_owned()
+        } else {
+            format!("{preset}\n\n{custom}")
+        };
         Self {
             name: input.name.clone(),
             description: input.description.clone(),
-            role: input.role.clone(),
+            role,
             provider: input.model_policy.provider.clone(),
             model: input.model_policy.model.clone(),
             fallbacks,
-            preset: input.instructions.preset.clone(),
-            instructions: input.instructions.custom.clone().unwrap_or_default(),
+            instructions,
             permissions: input.permissions.clone(),
             paths: widgets::join(&input.permissions.filesystem.allowed_paths),
             writable_roots: widgets::join(&input.permissions.writable_roots),
             limits: input.limits.clone(),
             schema: input.output_schema.clone(),
+            stored_schema: (!OUTPUT_SCHEMAS.contains(&input.output_schema.as_str()))
+                .then(|| input.output_schema.clone()),
             skill_ids: input.skill_ids.clone(),
             excluded_skill_ids: input.excluded_skill_ids.clone(),
             instruction_ids: input.instruction_ids.clone(),
@@ -137,12 +154,18 @@ impl Form {
         self.role.trim().to_owned()
     }
 
+    fn output_schema_options(&self) -> Vec<&str> {
+        OUTPUT_SCHEMAS
+            .into_iter()
+            .chain(self.stored_schema.as_deref())
+            .collect()
+    }
+
     fn to_input(&self) -> AgentInput {
         let role = self.role_name();
         let mut permissions = self.permissions.clone();
         permissions.filesystem.allowed_paths = widgets::lines(&self.paths);
         permissions.writable_roots = widgets::lines(&self.writable_roots);
-        let preset = self.preset.trim();
         let custom = self.instructions.trim();
         let mut fallbacks = Vec::new();
         for fb in &self.fallbacks {
@@ -163,11 +186,7 @@ impl Form {
                 fallbacks,
             },
             instructions: Instructions {
-                preset: if preset.is_empty() {
-                    role.clone()
-                } else {
-                    preset.to_owned()
-                },
+                preset: role.clone(),
                 custom: (!custom.is_empty()).then(|| custom.to_owned()),
             },
             role,

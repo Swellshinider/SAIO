@@ -91,6 +91,7 @@ impl Store {
         }
         let store = Self::open(path)?;
         store.ensure_providers()?;
+        store.normalize_role_names()?;
         Ok(store)
     }
 

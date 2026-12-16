@@ -103,11 +103,12 @@ into four tabs: **Agents**, **Roles**, **Skills** and **Instructions**.
 #### Roles
 
 A global catalog of user-defined roles stored in `<config_dir>/saio.db` (`kind = "role"`). On
-first install, SAIO seeds starter roles (`Planner`, `Worker`, `Reviewer`, `Explorer`,
-`Orchestrator`, `Test Agent`) as editable examples that can be modified or deleted freely.
+first install, SAIO seeds editable roles (`planner`, `worker`, `reviewer`, `explorer`,
+`orchestrator`, `test agent`). Role names are lowercase as you type and when saved.
 Each role card shows its name, description and active usage count across agent profiles, skills
-and instructions. Renaming a role atomically updates matching agent profiles, skills and
-instructions; deleting a role asks for confirmation in a modal dialog (`confirm::dialog`).
+and instructions. The description is for the operator's reference. Renaming a role atomically
+updates matching agent profiles, skills and instructions. Deleting a role asks for confirmation
+in a modal dialog (`confirm::dialog`).
 
 #### Skills
 
@@ -185,10 +186,20 @@ Global profiles managed under **Agents → Agents** (`<config_dir>/saio.db`), wi
 from the global Roles catalog), provider, model (selected strictly from a combobox of available
 catalog models for the chosen provider, plus optional fallback model checkboxes), instructions,
 permissions and limits, listed as cards. Switching providers automatically updates the selected
-model to the first available model for that provider and filters fallbacks accordingly. The
-detail and the form lay the sections out in two columns (identity and model, permissions and
-limits) with instructions below, and stack them in a narrow window. A change that alters
-something creates a new version. A profile can be disabled or duplicated.
+model to the first available model for that provider and filters fallbacks accordingly.
+The editor places identity and provider/model side by side in a wide window and stacks them
+in a narrow window. Below them, full-width sections hold permissions and limits, custom
+instructions, reusable instruction assignments with the total prompt token estimate and
+skill budget bar, global skills, and the output schema. The description is for the operator's
+reference. Saving a change creates a version. A profile can be disabled or duplicated.
+When editing or duplicating a profile with an instruction preset that differs from its role
+name, that preset text appears at the top of **Custom instructions**. The editor saves the
+selected role name as the preset.
+
+**Output schema** offers **Free text** and the structured reports `PlanReport.v1`,
+`WorkerReport.v1`, `ReviewReport.v1` and `DecisionReport.v1`. If a profile has a different
+stored schema, it is also available while editing that profile. See
+[Reports](runner.md#reports) for workflow requirements.
 
 On first install, SAIO seeds three starter global agents (Planner, Builder, Reviewer) and a
 starter workflow ("Plan, build, review"), described in the [runner](runner.md#default-workflow).
@@ -204,8 +215,8 @@ What each one does is in [Agent execution](agent-execution.md#permissions) and
 [Interactive sessions](../security/sessions.md#permission-modes-and-the-effect-gate).
 
 Leave **Maximum turns**, **Maximum runtime (seconds)**, **Maximum tool calls** or **Maximum
-questions per step** empty to make that limit unlimited. **Maximum parallel instances**
-requires a positive number.
+questions per step** empty to make that limit unlimited. The first stepper click on an
+empty limit fills in the default. **Maximum parallel instances** requires a positive number.
 
 ### Workflows
 

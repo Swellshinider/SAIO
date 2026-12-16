@@ -282,35 +282,24 @@ pub(super) fn render_detail(
         None,
         v_flex()
             .w_full()
-            .gap(px(10.0))
-            .child(theme::kv_grid(
-                &[(
-                    locale.text("agents.preset"),
-                    agent.instructions.preset.clone(),
-                )],
-                cx,
-            ))
+            .gap(px(4.0))
             .child(
-                v_flex()
-                    .gap(px(4.0))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(s.muted)
-                            .child(locale.text("agents.custom_instructions").to_owned()),
-                    )
-                    .child(
-                        div()
-                            .p(px(10.0))
-                            .rounded(px(6.0))
-                            .bg(s.elevated)
-                            .text_sm()
-                            .text_color(s.text)
-                            .child(or_none(
-                                locale,
-                                agent.instructions.custom.as_deref().unwrap_or_default(),
-                            )),
-                    ),
+                div()
+                    .text_xs()
+                    .text_color(s.muted)
+                    .child(locale.text("agents.custom_instructions").to_owned()),
+            )
+            .child(
+                div()
+                    .p(px(10.0))
+                    .rounded(px(6.0))
+                    .bg(s.elevated)
+                    .text_sm()
+                    .text_color(s.text)
+                    .child(or_none(
+                        locale,
+                        agent.instructions.custom.as_deref().unwrap_or_default(),
+                    )),
             ),
         cx,
     );
