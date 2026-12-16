@@ -17,7 +17,10 @@ fn library_instructions_reopen_sessions_after_edits_and_overrides() {
     let fake = scripted_in(&dir);
     let thread = ws
         .store
-        .create_thread(create_input(profile_id, ExecutionLocation::Local))
+        .create_thread_from(
+            &app_store,
+            create_input(profile_id, ExecutionLocation::Local),
+        )
         .unwrap();
     let sup =
         ThreadSupervisor::spawn(&project::db_path(&dir.0), &app_db, &dir.0, fake.clone()).unwrap();

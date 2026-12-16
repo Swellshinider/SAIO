@@ -33,5 +33,5 @@
   "providers.recovery.ready": "Perfil de reanudación activo",
   "providers.recovery.failed": "No se pudo preparar un perfil privado de reanudación.",
   "providers.models": "Modelos disponibles",
-  "providers.models_none": "Sin sugerencias. Los agentes pueden usar cualquier modelo que este proveedor acepte."
+  "providers.models_none": "No hay modelos disponibles en el catálogo para este proveedor."
 }

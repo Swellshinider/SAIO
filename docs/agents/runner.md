@@ -463,10 +463,10 @@ links rule of [Storage](../architecture.md#storage). A link at either is refused
 
 ## Default workflow
 
-A new project that does not copy agents starts with the agents Planner (`planner`, read-only,
-`PlanReport.v1`), Builder (`worker`, may write but not delete, `WorkerReport.v1`, up to 4
-instances) and Reviewer (`reviewer`, read-only, `ReviewReport.v1`), and the workflow "Plan,
-build, review", made in `src/defaults.rs`:
+On first install, the app database (`<config_dir>/saio.db`) seeds starter roles, the global
+agents Planner (`Planner`, read-only, `PlanReport.v1`), Builder (`Worker`, may write but not
+delete, `WorkerReport.v1`, up to 4 instances) and Reviewer (`Reviewer`, read-only,
+`ReviewReport.v1`), and the global workflow "Plan, build, review", made in `src/defaults.rs`:
 
 `plan` (Planner) -> `approve_plan` (human approval) -> `fanout` -> `build` (Builder,
 `per_plan_item`, 1 to 4 instances) -> `integrate` -> `review` (Reviewer), with a rework edge

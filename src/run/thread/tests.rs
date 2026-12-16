@@ -29,10 +29,12 @@ fn setup_project(label: &str, writable: bool) -> (Scratch, project::Workspace, S
     input.permissions.filesystem.delete = writable;
     input.permissions.shell_execute = writable;
     let profile = app_store.create_agent(input).unwrap();
-    ws.store
-        .put(crate::store::AGENT, &profile.id, &profile)
-        .unwrap();
     (dir, ws, profile.id)
+}
+
+fn app_store_of(ws: &project::Workspace) -> Store {
+    let path = project::tests::app_db_beside(Path::new(&ws.info.path));
+    Store::open_app(&path).unwrap()
 }
 
 // ---- Worktrees ---------------------------------------------------------
@@ -51,7 +53,9 @@ fn create_input(profile_id: String, location: ExecutionLocation) -> ThreadCreate
 
 fn worktree_thread(ws: &project::Workspace, profile_id: String) -> Thread {
     let input = create_input(profile_id, ExecutionLocation::Worktree);
-    ws.store.create_thread(input).unwrap()
+    ws.store
+        .create_thread_from(&app_store_of(ws), input)
+        .unwrap()
 }
 
 fn send_and_settle(
@@ -95,7 +99,10 @@ fn without_an_app_database_a_start_is_refused_and_the_other_commands_still_work(
     )
     .unwrap();
     let input = create_input(profile_id, ExecutionLocation::Local);
-    let thread = ws.store.create_thread(input).unwrap();
+    let thread = ws
+        .store
+        .create_thread_from(&app_store_of(&ws), input)
+        .unwrap();
 
     sup.send(ThreadCommand::SendMessage {
         thread_id: thread.id.clone(),
@@ -104,6 +111,12 @@ fn without_an_app_database_a_start_is_refused_and_the_other_commands_still_work(
     });
     failure_code(&sup, "provider_not_runnable");
     assert_eq!(fake.sessions.opened.load(Ordering::SeqCst), 0);
+
+    sup.send(ThreadCommand::UpdateControls {
+        thread_id: thread.id.clone(),
+        model_override: Some("opus".into()),
+    });
+    failure_code(&sup, "app_db_unavailable");
 
     sup.send(ThreadCommand::Archive {
         thread_id: thread.id.clone(),

@@ -389,8 +389,7 @@ fn permission_modes_enforce_read_only_ask_and_auto() {
 #[test]
 fn profile_without_shell_permits_only_assigned_custom_tools() {
     let dir = Scratch::new("sess-tools");
-    let mut profile = test_profile(false, false, false, NetworkMode::Disabled);
-    profile.permissions.tools = vec!["tool-test".into()];
+    let profile = test_profile(false, false, false, NetworkMode::Disabled);
     let mut policy = ToolPolicy::default();
     policy.tools.push(Tool {
         id: "tool-test".into(),
@@ -398,7 +397,7 @@ fn profile_without_shell_permits_only_assigned_custom_tools() {
         description: String::new(),
         command: "cargo test".into(),
         enabled: true,
-        agent_ids: Vec::new(),
+        agent_ids: vec![profile.id.clone()],
     });
 
     assert_eq!(

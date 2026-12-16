@@ -33,5 +33,5 @@
   "providers.recovery.ready": "Perfil de retomada ativo",
   "providers.recovery.failed": "Não foi possível preparar um perfil privado de retomada.",
   "providers.models": "Modelos disponíveis",
-  "providers.models_none": "Sem sugestões. Os agentes podem usar qualquer modelo que este provedor aceite."
+  "providers.models_none": "Nenhum modelo disponível no catálogo para este provedor."
 }

@@ -79,6 +79,12 @@ impl Store {
 
     pub fn create_role(&self, input: RoleInput) -> Result<AgentRole> {
         let input = clean_role(input)?;
+        self.atomic(|store| store.insert_role(input))
+    }
+
+    /// Inserts a cleaned role inside an existing transaction (or directly during seeding).
+    pub(crate) fn insert_role(&self, input: RoleInput) -> Result<AgentRole> {
+        let input = clean_role(input)?;
         if self
             .roles()?
             .iter()
@@ -114,7 +120,7 @@ impl Store {
                 return Ok(role);
             }
             let old_name = role.name.clone();
-            let renamed = !old_name.eq_ignore_ascii_case(&input.name) || old_name != input.name;
+            let renamed = old_name != input.name;
             role.name = input.name;
             role.description = input.description;
             role.updated_at = store.now()?;
@@ -131,6 +137,27 @@ impl Store {
     }
 
     fn cascade_role_rename(&self, old_name: &str, new_name: &str) -> Result<()> {
+        let rewrite_roles = |roles: &mut Vec<String>| -> bool {
+            let mut changed = false;
+            let mut deduped: Vec<String> = Vec::with_capacity(roles.len());
+            for r in roles.iter() {
+                let candidate = if r.eq_ignore_ascii_case(old_name) {
+                    changed = true;
+                    new_name
+                } else {
+                    r.as_str()
+                };
+                if !deduped.iter().any(|e| e.eq_ignore_ascii_case(candidate)) {
+                    deduped.push(candidate.to_owned());
+                } else {
+                    changed = true;
+                }
+            }
+            if changed {
+                *roles = deduped;
+            }
+            changed
+        };
         for mut agent in self.agents()? {
             if agent.role.eq_ignore_ascii_case(old_name) {
                 agent.role = new_name.to_owned();
@@ -139,32 +166,18 @@ impl Store {
         }
         let (skills, _) = self.skills_lenient()?;
         for mut skill in skills {
-            if let SkillActivation::ByRole { roles } = &mut skill.activation {
-                let mut changed = false;
-                for r in roles.iter_mut() {
-                    if r.eq_ignore_ascii_case(old_name) {
-                        *r = new_name.to_owned();
-                        changed = true;
-                    }
-                }
-                if changed {
-                    self.put(SKILL, &skill.id, &skill)?;
-                }
+            if let SkillActivation::ByRole { roles } = &mut skill.activation
+                && rewrite_roles(roles)
+            {
+                self.put(SKILL, &skill.id, &skill)?;
             }
         }
         let (instructions, _) = self.instructions_lenient()?;
         for mut item in instructions {
-            if let SkillActivation::ByRole { roles } = &mut item.activation {
-                let mut changed = false;
-                for r in roles.iter_mut() {
-                    if r.eq_ignore_ascii_case(old_name) {
-                        *r = new_name.to_owned();
-                        changed = true;
-                    }
-                }
-                if changed {
-                    self.put(INSTRUCTION, &item.id, &item)?;
-                }
+            if let SkillActivation::ByRole { roles } = &mut item.activation
+                && rewrite_roles(roles)
+            {
+                self.put(INSTRUCTION, &item.id, &item)?;
             }
         }
         Ok(())

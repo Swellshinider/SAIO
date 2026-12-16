@@ -220,10 +220,10 @@ pub fn assigned<'a>(
     profile: &'a AgentProfile,
     policy: &'a ToolPolicy,
 ) -> impl Iterator<Item = &'a Tool> {
-    policy.tools.iter().filter(|t| {
-        t.enabled
-            && (t.agent_ids.contains(&profile.id) || profile.permissions.tools.contains(&t.id))
-    })
+    policy
+        .tools
+        .iter()
+        .filter(|t| t.enabled && t.agent_ids.contains(&profile.id))
 }
 
 impl Default for ToolPolicy {

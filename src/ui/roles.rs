@@ -126,25 +126,35 @@ pub(crate) fn render_confirm(app: &mut SaioApp, cx: &mut Context<SaioApp>) -> Op
 }
 
 fn role_usage_count(app: &SaioApp, role_name: &str) -> usize {
-    let agents = app
-        .agents()
-        .unwrap_or_default()
+    let agents = app.agents().unwrap_or_default();
+    let skills = app.skills().unwrap_or_default();
+    let instructions = app.instructions().unwrap_or_default();
+    role_usage_count_in(&agents, &skills, &instructions, role_name)
+}
+
+fn role_usage_count_in(
+    agents: &[crate::model::AgentProfile],
+    skills: &[crate::model::Skill],
+    instructions: &[crate::model::AgentInstruction],
+    role_name: &str,
+) -> usize {
+    let agent_hits = agents
         .iter()
         .filter(|a| a.role.eq_ignore_ascii_case(role_name))
         .count();
-    let skills = app
-        .skills()
-        .unwrap_or_default()
+    let skill_hits = skills
         .iter()
-        .filter(|sk| matches!(&sk.activation, SkillActivation::ByRole { roles } if roles.iter().any(|r| r.eq_ignore_ascii_case(role_name))))
+        .filter(|sk| {
+            matches!(&sk.activation, SkillActivation::ByRole { roles } if roles.iter().any(|r| r.eq_ignore_ascii_case(role_name)))
+        })
         .count();
-    let instructions = app
-        .instructions()
-        .unwrap_or_default()
+    let instruction_hits = instructions
         .iter()
-        .filter(|ins| matches!(&ins.activation, SkillActivation::ByRole { roles } if roles.iter().any(|r| r.eq_ignore_ascii_case(role_name))))
+        .filter(|ins| {
+            matches!(&ins.activation, SkillActivation::ByRole { roles } if roles.iter().any(|r| r.eq_ignore_ascii_case(role_name)))
+        })
         .count();
-    agents + skills + instructions
+    agent_hits + skill_hits + instruction_hits
 }
 
 fn ensure_inputs(app: &mut SaioApp, window: &mut Window, cx: &mut Context<SaioApp>) {
@@ -222,9 +232,12 @@ fn render_list(app: &mut SaioApp, cx: &mut Context<SaioApp>) -> AnyElement {
         )
         .into_any_element(),
         Ok(list) => {
+            let agents = app.agents().unwrap_or_default();
+            let skills = app.skills().unwrap_or_default();
+            let instructions = app.instructions().unwrap_or_default();
             let mut stack = v_flex().w_full().gap(px(10.0));
             for (idx, role) in list.into_iter().enumerate() {
-                let usage = role_usage_count(app, &role.name);
+                let usage = role_usage_count_in(&agents, &skills, &instructions, &role.name);
                 let role_edit = role.clone();
                 let del_id = role.id.clone();
                 let del_name = role.name.clone();

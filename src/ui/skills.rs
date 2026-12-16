@@ -157,11 +157,37 @@ impl Form {
         }
     }
 
-    fn from_skill(skill: &Skill) -> Self {
-        let (activation_mode, selected_roles) = match &skill.activation {
-            SkillActivation::Global => (0, Vec::new()),
-            SkillActivation::ByRole { roles } => (1, roles.clone()),
-            SkillActivation::Assigned => (2, Vec::new()),
+    fn from_skill(skill: &Skill, known_roles: &[crate::model::AgentRole]) -> Self {
+        let (activation_mode, selected_roles, custom_roles) = match &skill.activation {
+            SkillActivation::Global => (0, Vec::new(), String::new()),
+            SkillActivation::ByRole { roles } => {
+                let mut selected = Vec::new();
+                let mut custom = Vec::new();
+                for role in roles {
+                    let trimmed = role.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    if let Some(known) = known_roles
+                        .iter()
+                        .find(|r| r.name.eq_ignore_ascii_case(trimmed))
+                    {
+                        if !selected
+                            .iter()
+                            .any(|s: &String| s.eq_ignore_ascii_case(&known.name))
+                        {
+                            selected.push(known.name.clone());
+                        }
+                    } else if !custom
+                        .iter()
+                        .any(|c: &String| c.eq_ignore_ascii_case(trimmed))
+                    {
+                        custom.push(trimmed.to_owned());
+                    }
+                }
+                (1, selected, custom.join(", "))
+            }
+            SkillActivation::Assigned => (2, Vec::new(), String::new()),
         };
         Self {
             name: skill.name.clone(),
@@ -171,7 +197,7 @@ impl Form {
             content: skill.content.clone(),
             activation_mode,
             selected_roles,
-            custom_roles: String::new(),
+            custom_roles,
             priority: skill.priority,
             preview_markdown: false,
         }
@@ -280,15 +306,20 @@ impl State {
         self.confirm_delete = None;
     }
 
-    pub fn open_edit(&mut self, skill: &Skill) {
-        self.form = Form::from_skill(skill);
+    pub fn open_edit(&mut self, skill: &Skill, known_roles: &[crate::model::AgentRole]) {
+        self.form = Form::from_skill(skill, known_roles);
         self.form_inputs = None;
         self.view = View::Form(Some(skill.id.clone()));
         self.confirm_delete = None;
     }
 
-    pub fn open_duplicate(&mut self, skill: &Skill, locale: Locale) {
-        let mut form = Form::from_skill(skill);
+    pub fn open_duplicate(
+        &mut self,
+        skill: &Skill,
+        known_roles: &[crate::model::AgentRole],
+        locale: Locale,
+    ) {
+        let mut form = Form::from_skill(skill, known_roles);
         form.name = locale.format("skills.copy_of", &[("name", &skill.name)]);
         self.form = form;
         self.form_inputs = None;

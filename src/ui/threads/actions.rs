@@ -409,6 +409,12 @@ pub(crate) fn launch_from_composer(
             return false;
         };
         let Some(app_store) = app_store else {
+            let msg = error_text(
+                app.locale,
+                &crate::error::Error::Validation("app_db_unavailable"),
+            );
+            app.toasts.push(msg, Tone::Danger);
+            cx.notify();
             return false;
         };
         let refusal = match &task_source {

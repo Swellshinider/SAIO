@@ -102,13 +102,23 @@ impl Default for Form {
 
 impl Form {
     fn from_input(input: &AgentInput) -> Self {
+        let mut fallbacks = Vec::new();
+        for fb in &input.model_policy.fallbacks {
+            let trimmed = fb.trim();
+            if providers::is_known_model(&input.model_policy.provider, trimmed)
+                && trimmed != input.model_policy.model.trim()
+                && !fallbacks.iter().any(|existing| existing == trimmed)
+            {
+                fallbacks.push(trimmed.to_owned());
+            }
+        }
         Self {
             name: input.name.clone(),
             description: input.description.clone(),
             role: input.role.clone(),
             provider: input.model_policy.provider.clone(),
             model: input.model_policy.model.clone(),
-            fallbacks: input.model_policy.fallbacks.clone(),
+            fallbacks,
             preset: input.instructions.preset.clone(),
             instructions: input.instructions.custom.clone().unwrap_or_default(),
             permissions: input.permissions.clone(),
@@ -134,13 +144,23 @@ impl Form {
         permissions.writable_roots = widgets::lines(&self.writable_roots);
         let preset = self.preset.trim();
         let custom = self.instructions.trim();
+        let mut fallbacks = Vec::new();
+        for fb in &self.fallbacks {
+            let trimmed = fb.trim();
+            if providers::is_known_model(&self.provider, trimmed)
+                && trimmed != self.model.trim()
+                && !fallbacks.iter().any(|existing| existing == trimmed)
+            {
+                fallbacks.push(trimmed.to_owned());
+            }
+        }
         AgentInput {
             name: self.name.clone(),
             description: self.description.clone(),
             model_policy: ModelPolicy {
                 provider: self.provider.clone(),
                 model: self.model.clone(),
-                fallbacks: self.fallbacks.clone(),
+                fallbacks,
             },
             instructions: Instructions {
                 preset: if preset.is_empty() {

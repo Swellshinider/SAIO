@@ -33,5 +33,5 @@
   "providers.recovery.failed": "Could not prepare a private recovery profile.",
   "providers.checking": "Checking…",
   "providers.models": "Available models",
-  "providers.models_none": "No suggestions. Agents may name any model this provider accepts."
+  "providers.models_none": "No available models in the catalog for this provider."
 }

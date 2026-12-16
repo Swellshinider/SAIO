@@ -211,10 +211,11 @@ impl Store {
     }
 
     /// Updates the model between turns, keeping permissions bound to the agent profile.
-    pub fn update_thread_controls(
+    pub fn update_thread_controls_with_profile(
         &self,
         id: &str,
         model_override: Option<String>,
+        profile: &AgentProfile,
     ) -> Result<Thread> {
         let model_override = clean_model_override(model_override)?;
         let mut thread = self.thread(id)?;
@@ -225,10 +226,21 @@ impl Store {
             return Err(Error::Validation("thread_active"));
         }
         thread.model_override = model_override;
-        thread.permission_mode = PermissionMode::default_for(&self.agent(&thread.profile_id)?);
+        thread.permission_mode = PermissionMode::default_for(profile);
         thread.updated_at = self.now()?;
         self.save_thread(&thread)?;
         Ok(thread)
+    }
+
+    #[cfg(test)]
+    pub fn update_thread_controls(
+        &self,
+        id: &str,
+        model_override: Option<String>,
+    ) -> Result<Thread> {
+        let thread = self.thread(id)?;
+        let profile = self.agent(&thread.profile_id)?;
+        self.update_thread_controls_with_profile(id, model_override, &profile)
     }
 
     /// Updates per-conversation global skill overrides while the thread is idle and unarchived.

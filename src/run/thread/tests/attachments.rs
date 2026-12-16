@@ -157,15 +157,18 @@ fn queued_message_with_attachments_dispatches_and_list_files_and_history_work() 
     let fake = scripted_in(&dir);
     let thread = ws
         .store
-        .create_thread(ThreadCreate {
-            profile_id: profile_id.clone(),
-            title: Some("Queue att".into()),
-            model_override: None,
-            location: ExecutionLocation::Local,
-            task_id: None,
-            skill_overrides: Default::default(),
-            instruction_overrides: Default::default(),
-        })
+        .create_thread_from(
+            &app_store_of(&ws),
+            ThreadCreate {
+                profile_id: profile_id.clone(),
+                title: Some("Queue att".into()),
+                model_override: None,
+                location: ExecutionLocation::Local,
+                task_id: None,
+                skill_overrides: Default::default(),
+                instruction_overrides: Default::default(),
+            },
+        )
         .unwrap();
     let sup = ThreadSupervisor::spawn(
         &project::db_path(&dir.0),
@@ -265,15 +268,18 @@ fn unarchive_worktree_thread_resumes_branch_on_next_turn() {
     let fake = scripted_in(&dir);
     let thread = ws
         .store
-        .create_thread(ThreadCreate {
-            profile_id,
-            title: Some("Archived worktree".into()),
-            model_override: None,
-            location: ExecutionLocation::Worktree,
-            task_id: None,
-            skill_overrides: Default::default(),
-            instruction_overrides: Default::default(),
-        })
+        .create_thread_from(
+            &app_store_of(&ws),
+            ThreadCreate {
+                profile_id,
+                title: Some("Archived worktree".into()),
+                model_override: None,
+                location: ExecutionLocation::Worktree,
+                task_id: None,
+                skill_overrides: Default::default(),
+                instruction_overrides: Default::default(),
+            },
+        )
         .unwrap();
     let sup = ThreadSupervisor::spawn(
         &project::db_path(&dir.0),
@@ -367,15 +373,18 @@ fn global_skills_inject_into_preamble_and_reopen_session_on_override_change() {
     let fake = scripted_in(&dir);
     let thread = ws
         .store
-        .create_thread(ThreadCreate {
-            profile_id,
-            title: Some("Skill test".into()),
-            model_override: None,
-            location: ExecutionLocation::Local,
-            task_id: None,
-            skill_overrides: ThreadSkillOverrides::default(),
-            instruction_overrides: Default::default(),
-        })
+        .create_thread_from(
+            &app_store_of(&ws),
+            ThreadCreate {
+                profile_id,
+                title: Some("Skill test".into()),
+                model_override: None,
+                location: ExecutionLocation::Local,
+                task_id: None,
+                skill_overrides: ThreadSkillOverrides::default(),
+                instruction_overrides: Default::default(),
+            },
+        )
         .unwrap();
     let sup =
         ThreadSupervisor::spawn(&project::db_path(&dir.0), &app_db, &dir.0, fake.clone()).unwrap();

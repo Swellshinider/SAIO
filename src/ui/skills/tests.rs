@@ -78,7 +78,8 @@ fn skills_screen_renders_all_views_across_locales_and_themes(cx: &mut TestAppCon
 
             visual_cx.update(|_, cx| {
                 app.update(cx, |app, cx| {
-                    app.skills_ui.open_edit(&created);
+                    let roles = app.roles().unwrap_or_default();
+                    app.skills_ui.open_edit(&created, &roles);
                     cx.notify();
                 });
             });
@@ -105,4 +106,43 @@ fn skills_screen_renders_all_views_across_locales_and_themes(cx: &mut TestAppCon
             visual_cx.run_until_parked();
         }
     }
+}
+
+#[test]
+fn skill_form_splits_unknown_or_deleted_roles_into_custom_roles() {
+    let known = vec![crate::model::AgentRole {
+        id: "r-worker".into(),
+        name: "Worker".into(),
+        description: String::new(),
+        updated_at: String::new(),
+    }];
+    let skill = Skill {
+        id: "sk-1".into(),
+        name: "Focused".into(),
+        description: String::new(),
+        category: String::new(),
+        tags: vec![],
+        content: "Stay focused.".into(),
+        activation: SkillActivation::ByRole {
+            roles: vec!["worker".into(), "LegacyAuditor".into()],
+        },
+        enabled: true,
+        priority: 0,
+        version: 1,
+        created_at: String::new(),
+        updated_at: String::new(),
+        versions: vec![],
+    };
+    let mut form = Form::from_skill(&skill, &known);
+    assert_eq!(form.selected_roles, vec!["Worker"]);
+    assert_eq!(form.custom_roles, "LegacyAuditor");
+
+    // Removing the custom role from the editable field removes it from the saved activation.
+    form.custom_roles.clear();
+    assert_eq!(
+        form.to_input().activation,
+        SkillActivation::ByRole {
+            roles: vec!["Worker".into()]
+        }
+    );
 }

@@ -149,3 +149,19 @@ fn duplicate_is_saved_as_a_new_profile() {
     assert_eq!(copy.version, 1);
     assert_eq!(store.agents().unwrap().len(), 2);
 }
+
+#[test]
+fn legacy_unknown_fallbacks_are_dropped_when_opening_form() {
+    let dir = Scratch::new("agents-legacy-fb");
+    let store = Store::open_app_empty(&dir.0.join("saio-app.db")).unwrap();
+    let mut input = sample();
+    input.model_policy.fallbacks = vec![
+        "opus".into(),
+        "legacy-removed-model".into(),
+        "sonnet".into(), // same as primary model
+    ];
+    let form = Form::from_input(&input);
+    assert_eq!(form.fallbacks, vec!["opus"]);
+    let saved = store.create_agent(form.to_input()).unwrap();
+    assert_eq!(saved.model_policy.fallbacks, vec!["opus"]);
+}

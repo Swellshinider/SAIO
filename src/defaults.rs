@@ -93,7 +93,7 @@ pub fn seed_roles(store: &Store) -> Result<()> {
         return Ok(());
     }
     for (name, description) in DEFAULT_ROLES {
-        store.create_role(RoleInput {
+        store.insert_role(RoleInput {
             name: name.into(),
             description: description.into(),
         })?;

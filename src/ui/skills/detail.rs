@@ -76,7 +76,8 @@ pub(super) fn render_detail(
                 .small()
                 .label(locale.text("skills.duplicate").to_owned())
                 .on_click(cx.listener(move |app, _, _, cx| {
-                    app.skills_ui.open_duplicate(&sk_dup, app.locale);
+                    let roles = app.roles().unwrap_or_default();
+                    app.skills_ui.open_duplicate(&sk_dup, &roles, app.locale);
                     cx.notify();
                 })),
         )
@@ -110,7 +111,8 @@ pub(super) fn render_detail(
                 .small()
                 .label(locale.text("common.edit").to_owned())
                 .on_click(cx.listener(move |app, _, _, cx| {
-                    app.skills_ui.open_edit(&sk_edit);
+                    let roles = app.roles().unwrap_or_default();
+                    app.skills_ui.open_edit(&sk_edit, &roles);
                     cx.notify();
                 })),
         )

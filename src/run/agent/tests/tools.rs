@@ -2,6 +2,8 @@ use super::*;
 
 // ---- Custom tools ---------------------------------------------------------------------------
 
+const TOOLED_AGENT: &str = "agent-tooled";
+
 fn tool(id: &str, command: &str) -> Tool {
     Tool {
         id: id.into(),
@@ -9,13 +11,19 @@ fn tool(id: &str, command: &str) -> Tool {
         description: format!("Does {id}."),
         command: command.into(),
         enabled: true,
-        agent_ids: Vec::new(),
+        agent_ids: vec![TOOLED_AGENT.into()],
     }
 }
 
-/// The profile with these tool ids, which the store would refuse for a project without them.
-fn assign(mut profile: AgentProfile, ids: &[&str]) -> AgentProfile {
-    profile.permissions.tools = ids.iter().map(|id| (*id).to_owned()).collect();
+fn unassigned_tool(id: &str, command: &str) -> Tool {
+    let mut t = tool(id, command);
+    t.agent_ids.clear();
+    t
+}
+
+/// Gives `profile` the ID referenced by `tool(...)` entries in these tests.
+fn assign(mut profile: AgentProfile, _ids: &[&str]) -> AgentProfile {
+    profile.id = TOOLED_AGENT.into();
     profile
 }
 
@@ -28,7 +36,7 @@ fn with_tools(mut policy: ToolPolicy, tools: Vec<Tool>) -> ToolPolicy {
 fn claude_code_read_only_with_a_tool_gets_bash_and_one_exact_rule() {
     let tools = with_tools(
         ToolPolicy::default(),
-        vec![tool("t", "cargo test"), tool("u", "git status")],
+        vec![tool("t", "cargo test"), unassigned_tool("u", "git status")],
     );
     let agent = assign(profile(|_| {}), &["t"]);
     let c = controls(Client::ClaudeCode, &agent, &tools).unwrap();
@@ -140,7 +148,7 @@ fn codex_cannot_list_commands_so_a_tool_means_a_shell_with_the_usual_refusals() 
 fn the_prompt_lists_the_assigned_tools_as_operator_text_and_bounds_them() {
     let mut long = tool("a", "cargo test");
     long.description = format!("Runs\nthe tests. {}", "x".repeat(1000));
-    let other = tool("b", "git status");
+    let other = unassigned_tool("b", "git status");
     let mut off = tool("c", "git diff");
     off.enabled = false;
     let policy = with_tools(ToolPolicy::default(), vec![long, other, off]);

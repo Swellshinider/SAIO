@@ -641,7 +641,7 @@ fn roles_crud_enforces_uniqueness_and_cascades_renames() {
                 tags: vec![],
                 content: "Check boundaries.".into(),
                 activation: SkillActivation::ByRole {
-                    roles: vec!["architect".into()],
+                    roles: vec!["architect".into(), "System Architect".into()],
                 },
                 priority: 0,
             },

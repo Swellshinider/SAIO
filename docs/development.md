@@ -58,9 +58,9 @@ you signed in with, so it uses your subscription. Use a scratch repository:
    client's provider. It applies to every project. Switching it on runs the Test
    at once (press Test to repeat it). A run is refused with `provider_disabled` while the
    provider is off and with `provider_not_checked` until the client was found.
-3. Under Project settings (the `⋯` menu on the project row, or the command palette), Agents,
-   make a profile that uses it (for example a worker that may read and write), and under
-   Workflows a workflow with that agent. Add a task.
+3. Open **Agents** in the sidebar to create or edit a global profile that uses that provider
+   (for example a worker that may read and write), and open **Workflows** in the sidebar to
+   create a global workflow with that agent. Add a task in the project.
 4. Open Runs (from the project's `⋯` menu, the rail or the command palette, or Run in the task
    editor), pick the task and the workflow and start.
 
@@ -78,7 +78,7 @@ agent with a shell needs every permission, no denied path and an open network in
 policy (or a guarded shell, whose rules are best effort), and Codex cannot enforce denied paths or commands, so it is refused until you empty
 both lists under Limits and tools (Antigravity needs only
 the denied paths empty). To let a read-only Claude Code agent run a command such as `cargo test`, add it as a tool under
-Limits and tools and tick it in the agent's permissions. The table under
+Project settings → Limits and tools and tick the agent under **Allowed agents**. The table under
 [Permissions](agents/agent-execution.md#permissions) lists what each client can enforce. The run ends
 on the local branch `saio/<task>-<run>`, and a push or a pull request waits for your
 approval. Worktrees live in `.saio/worktrees/` while the run is active.

@@ -222,11 +222,22 @@ impl Worker {
                     self.emit_failed(Some(&thread_id), Error::Validation("thread_active"), None);
                     return;
                 }
-                match self
-                    .store
-                    .update_thread_controls(&thread_id, model_override)
-                {
-                    Ok(_) => self.emit_changed(&thread_id),
+                let updated = (|| -> crate::error::Result<()> {
+                    let app_store = self
+                        .app_store
+                        .as_ref()
+                        .ok_or(Error::Validation("app_db_unavailable"))?;
+                    let thread = self.store.thread(&thread_id)?;
+                    let profile = app_store.agent(&thread.profile_id)?;
+                    self.store.update_thread_controls_with_profile(
+                        &thread_id,
+                        model_override,
+                        &profile,
+                    )?;
+                    Ok(())
+                })();
+                match updated {
+                    Ok(()) => self.emit_changed(&thread_id),
                     Err(err) => self.emit_failed(Some(&thread_id), err, None),
                 }
             }

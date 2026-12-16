@@ -592,22 +592,30 @@ fn a_nodes_report_is_stored_and_told_to_the_steps_after_it() {
 fn the_tools_of_an_agent_are_in_its_prompt_and_in_no_other() {
     let mut rig = Rig::new();
     let store = rig.store();
+    let tooled = store
+        .create_agent(agent_input("Tooled", "worker"))
+        .unwrap()
+        .id;
+    let plain_agent = worker(store);
     let mut policy = store.tool_policy().unwrap();
-    for (name, command) in [("Tests", "cargo test"), ("Status", "git status")] {
+    for (i, (name, command)) in [("Tests", "cargo test"), ("Status", "git status")]
+        .into_iter()
+        .enumerate()
+    {
         policy.tools.push(Tool {
             id: String::new(),
             name: name.into(),
             description: String::new(),
             command: command.into(),
             enabled: true,
-            agent_ids: Vec::new(),
+            agent_ids: if i == 0 {
+                vec![tooled.clone()]
+            } else {
+                Vec::new()
+            },
         });
     }
-    let policy = store.save_tool_policy(&policy).unwrap();
-    let mut input = agent_input("Tooled", "worker");
-    input.permissions.tools = vec![policy.tools[0].id.clone()];
-    let tooled = store.create_agent(input).unwrap().id;
-    let plain_agent = worker(store);
+    store.save_tool_policy(&policy).unwrap();
     let id = rig.start(
         vec![
             agent("tooled", &tooled, &[]),

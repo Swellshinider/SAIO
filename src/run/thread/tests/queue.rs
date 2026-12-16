@@ -151,15 +151,18 @@ fn queued_messages_auto_dispatch_in_fifo_order_with_edit_remove_redaction_and_li
     });
     let thread = ws
         .store
-        .create_thread(ThreadCreate {
-            profile_id,
-            title: Some("Queue FIFO".into()),
-            model_override: None,
-            location: ExecutionLocation::Worktree,
-            task_id: None,
-            skill_overrides: Default::default(),
-            instruction_overrides: Default::default(),
-        })
+        .create_thread_from(
+            &app_store_of(&ws),
+            ThreadCreate {
+                profile_id,
+                title: Some("Queue FIFO".into()),
+                model_override: None,
+                location: ExecutionLocation::Worktree,
+                task_id: None,
+                skill_overrides: Default::default(),
+                instruction_overrides: Default::default(),
+            },
+        )
         .unwrap();
 
     // Turn 1 waits on an inline approval so the thread stays active while we manipulate the queue.
@@ -318,15 +321,18 @@ fn queued_messages_pause_on_stop_failure_budget_and_preserve_item_on_failed_disp
     .unwrap();
     let mut thread = ws
         .store
-        .create_thread(ThreadCreate {
-            profile_id: profile_id.clone(),
-            title: Some("Pause tests".into()),
-            model_override: None,
-            location: ExecutionLocation::Local,
-            task_id: None,
-            skill_overrides: Default::default(),
-            instruction_overrides: Default::default(),
-        })
+        .create_thread_from(
+            &app_store_of(&ws),
+            ThreadCreate {
+                profile_id: profile_id.clone(),
+                title: Some("Pause tests".into()),
+                model_override: None,
+                location: ExecutionLocation::Local,
+                task_id: None,
+                skill_overrides: Default::default(),
+                instruction_overrides: Default::default(),
+            },
+        )
         .unwrap();
     // Allow 3 turns initially so we can test Stop, Fail, and BudgetExceeded in sequence.
     thread.budget.max_turns = 3;
@@ -367,15 +373,18 @@ fn queued_messages_pause_on_stop_failure_budget_and_preserve_item_on_failed_disp
     // 2. Atomic pop safety: if another Local turn blocks dispatch, front item stays in queue.
     let other_local = ws
         .store
-        .create_thread(ThreadCreate {
-            profile_id,
-            title: Some("Other local".into()),
-            model_override: None,
-            location: ExecutionLocation::Local,
-            task_id: None,
-            skill_overrides: Default::default(),
-            instruction_overrides: Default::default(),
-        })
+        .create_thread_from(
+            &app_store_of(&ws),
+            ThreadCreate {
+                profile_id,
+                title: Some("Other local".into()),
+                model_override: None,
+                location: ExecutionLocation::Local,
+                task_id: None,
+                skill_overrides: Default::default(),
+                instruction_overrides: Default::default(),
+            },
+        )
         .unwrap();
     fake.sessions.push(ScriptedTurn::Hold {
         confirm_interrupt: true,
@@ -544,15 +553,18 @@ fn stop_racing_turn_completed_pauses_queue_and_edge_cases_hold() {
     .unwrap();
     let thread = ws
         .store
-        .create_thread(ThreadCreate {
-            profile_id: profile_id.clone(),
-            title: Some("Stop race".into()),
-            model_override: None,
-            location: ExecutionLocation::Local,
-            task_id: None,
-            skill_overrides: Default::default(),
-            instruction_overrides: Default::default(),
-        })
+        .create_thread_from(
+            &app_store_of(&ws),
+            ThreadCreate {
+                profile_id: profile_id.clone(),
+                title: Some("Stop race".into()),
+                model_override: None,
+                location: ExecutionLocation::Local,
+                task_id: None,
+                skill_overrides: Default::default(),
+                instruction_overrides: Default::default(),
+            },
+        )
         .unwrap();
 
     // 1. Stop racing with a client that finishes naturally (`TurnCompleted`) MUST NOT
@@ -658,15 +670,18 @@ fn stop_racing_turn_completed_pauses_queue_and_edge_cases_hold() {
     // with `local_turn_active`) when another Local thread holds the checkout.
     let other_local = ws
         .store
-        .create_thread(ThreadCreate {
-            profile_id,
-            title: Some("Holding local".into()),
-            model_override: None,
-            location: ExecutionLocation::Local,
-            task_id: None,
-            skill_overrides: Default::default(),
-            instruction_overrides: Default::default(),
-        })
+        .create_thread_from(
+            &app_store_of(&ws),
+            ThreadCreate {
+                profile_id,
+                title: Some("Holding local".into()),
+                model_override: None,
+                location: ExecutionLocation::Local,
+                task_id: None,
+                skill_overrides: Default::default(),
+                instruction_overrides: Default::default(),
+            },
+        )
         .unwrap();
     fake.sessions.hold_turn.store(true, Ordering::SeqCst);
     fake.sessions.push(ScriptedTurn::Hold {
@@ -694,15 +709,18 @@ fn stop_racing_turn_completed_pauses_queue_and_edge_cases_hold() {
     // Clear paused state isn't even needed — make a fresh idle Local thread to test fast path.
     let fresh_local = ws
         .store
-        .create_thread(ThreadCreate {
-            profile_id: thread.profile_id.clone(),
-            title: Some("Fresh local".into()),
-            model_override: None,
-            location: ExecutionLocation::Local,
-            task_id: None,
-            skill_overrides: Default::default(),
-            instruction_overrides: Default::default(),
-        })
+        .create_thread_from(
+            &app_store_of(&ws),
+            ThreadCreate {
+                profile_id: thread.profile_id.clone(),
+                title: Some("Fresh local".into()),
+                model_override: None,
+                location: ExecutionLocation::Local,
+                task_id: None,
+                skill_overrides: Default::default(),
+                instruction_overrides: Default::default(),
+            },
+        )
         .unwrap();
     sup.send(ThreadCommand::QueueMessage {
         thread_id: fresh_local.id.clone(),
@@ -763,7 +781,10 @@ fn a_turn_end_that_cannot_be_saved_does_not_dispatch_the_queue() {
     )
     .unwrap();
     let input = create_input(profile_id, ExecutionLocation::Local);
-    let thread = ws.store.create_thread(input).unwrap();
+    let thread = ws
+        .store
+        .create_thread_from(&app_store_of(&ws), input)
+        .unwrap();
     // The turn summary is part of the turn-end save, so refusing it fails that save.
     rusqlite::Connection::open(project::db_path(&dir.0))
         .unwrap()

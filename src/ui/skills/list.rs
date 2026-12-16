@@ -515,7 +515,8 @@ fn render_skill_card(
                             .xsmall()
                             .label(locale.text("common.edit").to_owned())
                             .on_click(cx.listener(move |app, _, _, cx| {
-                                app.skills_ui.open_edit(&sid_edit);
+                                let roles = app.roles().unwrap_or_default();
+                                app.skills_ui.open_edit(&sid_edit, &roles);
                                 cx.notify();
                             })),
                     ),
