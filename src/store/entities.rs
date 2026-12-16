@@ -78,11 +78,10 @@ impl Store {
     }
 
     pub fn create_role(&self, input: RoleInput) -> Result<AgentRole> {
-        let input = clean_role(input)?;
         self.atomic(|store| store.insert_role(input))
     }
 
-    /// Inserts a cleaned role inside an existing transaction (or directly during seeding).
+    /// Validates and inserts a role inside an existing transaction (or directly during seeding).
     pub(crate) fn insert_role(&self, input: RoleInput) -> Result<AgentRole> {
         let input = clean_role(input)?;
         if self
@@ -136,12 +135,35 @@ impl Store {
         self.remove(ROLE, id)
     }
 
+    pub(super) fn normalize_role_names(&self) -> Result<()> {
+        self.atomic(|store| {
+            for mut role in store.roles()? {
+                let lowercase = role.name.to_lowercase();
+                if role.name != lowercase {
+                    let old_name = std::mem::replace(&mut role.name, lowercase);
+                    store.put(ROLE, &role.id, &role)?;
+                    store.cascade_role_rename(&old_name, &role.name)?;
+                }
+            }
+            for mut agent in store.agents()? {
+                let lowercase = agent.role.to_lowercase();
+                if agent.role != lowercase {
+                    agent.role = lowercase;
+                    store.put(AGENT, &agent.id, &agent)?;
+                }
+            }
+            Ok(())
+        })
+    }
+
     fn cascade_role_rename(&self, old_name: &str, new_name: &str) -> Result<()> {
+        let old_name = old_name.to_lowercase();
+        let matches_old = |name: &str| name.to_lowercase() == old_name;
         let rewrite_roles = |roles: &mut Vec<String>| -> bool {
             let mut changed = false;
             let mut deduped: Vec<String> = Vec::with_capacity(roles.len());
             for r in roles.iter() {
-                let candidate = if r.eq_ignore_ascii_case(old_name) {
+                let candidate = if matches_old(r) {
                     changed = true;
                     new_name
                 } else {
@@ -159,7 +181,7 @@ impl Store {
             changed
         };
         for mut agent in self.agents()? {
-            if agent.role.eq_ignore_ascii_case(old_name) {
+            if matches_old(&agent.role) && agent.role != new_name {
                 agent.role = new_name.to_owned();
                 self.put(AGENT, &agent.id, &agent)?;
             }

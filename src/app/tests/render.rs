@@ -71,6 +71,21 @@ fn every_screen_renders_headless_in_all_locales_and_both_themes(cx: &mut TestApp
                 });
                 visual_cx.run_until_parked();
             }
+            for width in [800.0, 1280.0] {
+                visual_cx.simulate_resize(size(gpui_kit::px(width), gpui_kit::px(800.0)));
+                visual_cx.update(|_, cx| {
+                    app.update(cx, |app, cx| {
+                        let providers = app.providers().unwrap();
+                        let roles = app.roles().unwrap();
+                        app.open_agents_hub(AgentsHubTab::Agents, cx);
+                        app.agents_ui.open_new(&providers, &roles);
+                        cx.notify();
+                    });
+                });
+                visual_cx.run_until_parked();
+                visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+                assert!(visual_cx.debug_bounds("agent-role-select").is_some());
+            }
             visual_cx.update(|window, cx| {
                 app.update(cx, |app, cx| {
                     app.set_theme(pref, Some(window), cx);

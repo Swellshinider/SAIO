@@ -6,7 +6,7 @@ use crate::store::tests::agent_input;
 use core::prelude::v1::test;
 
 fn sample() -> AgentInput {
-    let mut input = agent_input("Reviewer", "Reviewer");
+    let mut input = agent_input("Reviewer", "reviewer");
     input.description = "Reads code".into();
     input.model_policy.fallbacks = vec!["opus".into(), "haiku".into()];
     input.instructions.custom = Some("Be terse.\nCite files.".into());
@@ -36,7 +36,7 @@ fn assigning_skill_clears_stale_exclusion_after_role_change() {
     form.set_inherited_skill("sk-review", false);
     assert_eq!(form.excluded_skill_ids, vec!["sk-review"]);
 
-    form.role = "Worker".into();
+    form.role = "worker".into();
     form.set_assigned_skill("sk-review", true);
     assert_eq!(form.skill_ids, vec!["sk-review"]);
     assert!(form.excluded_skill_ids.is_empty());
@@ -47,19 +47,66 @@ fn assigning_skill_clears_stale_exclusion_after_role_change() {
 }
 
 #[test]
-fn lists_blanks_and_presets_are_cleaned() {
+fn lists_and_blank_custom_instructions_are_cleaned() {
     let dir = Scratch::new("agents-clean");
     let store = Store::open_app_empty(&dir.0.join("saio-app.db")).unwrap();
     let mut form = Form::from_input(&sample());
     form.fallbacks = vec!["opus".into(), "sonnet".into()];
     form.paths = "x/**\n  ".into();
     form.instructions = "  \n ".into();
-    form.preset = "  ".into();
     let saved = store.create_agent(form.to_input()).unwrap();
     assert_eq!(saved.model_policy.fallbacks, vec!["opus"]);
     assert_eq!(saved.permissions.filesystem.allowed_paths, vec!["x/**"]);
     assert_eq!(saved.instructions.custom, None);
-    assert_eq!(saved.instructions.preset, "Reviewer");
+    assert_eq!(saved.instructions.preset, "reviewer");
+}
+
+#[test]
+fn form_preserves_a_distinct_preset_as_custom_instructions() {
+    let mut input = sample();
+    input.instructions.preset = "Review for regressions.\nInspect the tests.".into();
+    let mut form = Form::from_input(&input);
+    assert_eq!(
+        form.instructions,
+        "Review for regressions.\nInspect the tests.\n\nBe terse.\nCite files."
+    );
+    form.role = "worker".into();
+    let saved = form.to_input();
+    assert_eq!(saved.instructions.preset, "worker");
+    assert_eq!(Form::from_input(&saved).instructions, form.instructions);
+
+    input.instructions.custom = None;
+    assert_eq!(
+        Form::from_input(&input).instructions,
+        input.instructions.preset
+    );
+    input.instructions.preset = " REVIEWER ".into();
+    assert!(Form::from_input(&input).instructions.is_empty());
+    input.instructions.preset = " ".into();
+    assert!(Form::from_input(&input).instructions.is_empty());
+}
+
+#[test]
+fn output_schema_choices_round_trip_including_an_unknown_stored_value() {
+    let store = crate::store::tests::memory();
+    let original = store.create_agent(sample()).unwrap();
+    let mut form = Form::from_input(&AgentInput::from_profile(&original));
+    let mut options = OUTPUT_SCHEMAS.to_vec();
+    options.push(&original.output_schema);
+    assert_eq!(form.output_schema_options(), options);
+    assert_eq!(form.to_input().output_schema, original.output_schema);
+
+    for schema in options {
+        form.schema = schema.to_owned();
+        assert!(form.output_schema_options().contains(&schema));
+        let saved = store.update_agent(&original.id, form.to_input()).unwrap();
+        let reopened = Form::from_input(&AgentInput::from_profile(&saved));
+        assert_eq!(reopened.schema, schema);
+        assert_eq!(reopened.to_input().output_schema, schema);
+        if OUTPUT_SCHEMAS.contains(&schema) {
+            assert_eq!(reopened.output_schema_options(), OUTPUT_SCHEMAS);
+        }
+    }
 }
 
 #[test]
