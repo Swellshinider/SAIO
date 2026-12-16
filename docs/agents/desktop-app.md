@@ -448,8 +448,12 @@ section while the app runs. The command palette's **Settings** entry opens Appea
 **Conversations**, **Providers** and **Updates** open their sections.
 
 - **Appearance.** The theme (`System` / `Light` / `Dark`), the language (`English`,
-  `Português (Brasil)`, `Español`) and the zoom, all persisted per user. **Zoom** scales the
-  whole interface in steps: 50, 67, 75, 80, 90, 100, 110, 125, 150, 175 and 200%. `Ctrl+wheel`
+  `Português (Brasil)`, `Español`) and the zoom persist per user. **Remember window position
+  and size** is on by default. SAIO saves the window's position, size and maximized state when
+  its close guard completes while the window is visible. At launch it restores bounds that
+  intersect a connected display, with a minimum size of 800 × 520. With the setting off or no
+  matching bounds, SAIO opens a centered 1280 × 820 window. **Zoom** scales the whole interface
+  in steps: 50, 67, 75, 80, 90, 100, 110, 125, 150, 175 and 200%. `Ctrl+wheel`
   (`Cmd+wheel` on macOS) steps through them from any screen without scrolling it; over the
   workflow canvas the wheel zooms the canvas instead.
 - **Conversations.** Conversation preferences in every project, persisted per user and
@@ -482,7 +486,9 @@ section while the app runs. The command palette's **Settings** entry opens Appea
   and download/restart actions ([auto-updates](../security.md#auto-updates-and-packaged-releases)).
   Opening **Release Notes** (from App Settings, the Update hover card, the Command Palette, or
   automatically once after an upgrade) renders the sanitized release body in SAIO's safe Markdown
-  renderer alongside the post-update display checkbox and update actions. Restarting to apply a
+  renderer alongside the post-update display checkbox and update actions. **Back** returns to
+  the screen that opened the notes, including the Updates section of App Settings. After an
+  automatic post-update opening, **Back** returns to the project view. Restarting to apply a
   staged update runs through SAIO's close confirmation guard so active runs or turns finish or are
   confirmed before `.saio/lock` is released.
 

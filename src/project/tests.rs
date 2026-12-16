@@ -572,16 +572,25 @@ fn registry_defaults_theme_to_system_and_round_trips_preferences() {
     let file = dir.0.join("recent.json");
     fs::write(&file, r#"{"projects":[],"locale":"en"}"#).unwrap();
     let loaded = Registry::load_from(&file);
+    assert_eq!(loaded.locale.as_deref(), Some("en"));
     assert_eq!(loaded.theme, ThemePreference::System);
     assert!(loaded.send_with_enter);
     assert!(loaded.project_memory);
     assert!(loaded.check_updates_on_startup);
     assert!(loaded.show_release_notes_after_update);
     assert_eq!(loaded.last_seen_version, None);
+    assert!(loaded.remember_window);
+    assert_eq!(loaded.window_bounds, None);
 
     for pref in ThemePreference::ALL {
+        let bounds = gpui_kit::Bounds::new(
+            gpui_kit::point(gpui_kit::px(-1600.0), gpui_kit::px(40.0)),
+            gpui_kit::size(gpui_kit::px(900.0), gpui_kit::px(650.0)),
+        );
         let reg = Registry {
             theme: pref,
+            remember_window: false,
+            window_bounds: Some(gpui_kit::WindowBounds::Maximized(bounds).into()),
             send_with_enter: false,
             project_memory: false,
             check_updates_on_startup: false,
@@ -592,6 +601,8 @@ fn registry_defaults_theme_to_system_and_round_trips_preferences() {
         reg.save_to(&file).unwrap();
         let round = Registry::load_from(&file);
         assert_eq!(round.theme, pref);
+        assert!(!round.remember_window);
+        assert_eq!(round.window_bounds, reg.window_bounds);
         assert!(!round.send_with_enter);
         assert!(!round.project_memory);
         assert!(!round.check_updates_on_startup);

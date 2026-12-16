@@ -118,6 +118,7 @@
   "nav.project_menu": "Project options",
   "app_settings.appearance": "Appearance",
   "app_settings.appearance_hint": "Theme, language and zoom are saved for your user and apply to every project.",
+  "app_settings.remember_window": "Remember window position and size",
   "app_settings.zoom": "Zoom",
   "app_settings.zoom_hint": "Ctrl+Scroll also zooms (Cmd+Scroll on macOS).",
   "nav.collapse": "Collapse sidebar",
