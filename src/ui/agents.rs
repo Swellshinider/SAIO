@@ -7,6 +7,8 @@ use gpui_kit::component::input::{
     Input, InputEvent, InputState, NumberInput, NumberInputEvent, Textarea, TextareaState,
 };
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_kit::component::popover::Popover;
+use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::theme::ActiveTheme;
 use gpui_kit::component::{Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
@@ -27,6 +29,7 @@ use crate::theme::{self, Tone};
 mod detail;
 mod form;
 mod list;
+mod prompt_content;
 #[cfg(test)]
 mod tests;
 
@@ -35,6 +38,8 @@ use form::render_form;
 use list::render_list;
 
 const SPLIT_WIDTH: f32 = 980.0;
+const SCHEMA_HELP_WIDTH: f32 = 360.0;
+const SCHEMA_PREVIEW_MAX_HEIGHT: f32 = 200.0;
 const OUTPUT_SCHEMAS: [&str; 5] = [
     "",
     report::PLAN,
@@ -296,26 +301,14 @@ fn enabled_badge(locale: Locale, enabled: bool, cx: &App) -> Div {
     theme::badge(tone, locale.text(key).to_owned(), cx)
 }
 
-fn two_columns(wide: bool, left: impl IntoElement, right: impl IntoElement) -> Div {
+fn two_columns(wide: bool, left: Div, right: Div) -> Div {
     if wide {
         h_flex()
             .w_full()
-            .items_start()
+            .items_stretch()
             .gap(px(theme::SECTION_GAP))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(theme::SECTION_GAP))
-                    .child(left),
-            )
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(theme::SECTION_GAP))
-                    .child(right),
-            )
+            .child(left.flex_1().min_w_0())
+            .child(right.flex_1().min_w_0())
     } else {
         v_flex()
             .w_full()
@@ -323,6 +316,76 @@ fn two_columns(wide: bool, left: impl IntoElement, right: impl IntoElement) -> D
             .child(left)
             .child(right)
     }
+}
+
+fn schema_label(locale: Locale, schema: &str) -> String {
+    if schema.is_empty() {
+        locale.text("agents.schema_free_text").to_owned()
+    } else {
+        schema.to_owned()
+    }
+}
+
+fn schema_section(locale: Locale, schema: &str, body: impl IntoElement, cx: &App) -> Div {
+    let help = locale.text("agents.schema_help").to_owned();
+    let preview =
+        report::schema(schema).and_then(|contract| serde_json::to_string_pretty(&contract).ok());
+    let s = theme::surfaces(cx);
+    theme::card(cx)
+        .w_full()
+        .gap(px(12.0))
+        .debug_selector(|| "agent-output-schema".into())
+        .child(
+            h_flex()
+                .items_center()
+                .gap(px(4.0))
+                .child(
+                    theme::subheading(locale.text("agents.output_schema"), cx).text_size(px(15.0)),
+                )
+                .child(
+                    Popover::new("agent-schema-help-popover")
+                        .trigger(
+                            Button::new("agent-schema-help")
+                                .debug_selector(|| "agent-schema-help".into())
+                                .ghost()
+                                .xsmall()
+                                .icon(theme::icon::INFO)
+                                .accessibility_label(help.clone()),
+                        )
+                        .content(move |_, _, _| {
+                            div()
+                                .max_w(px(SCHEMA_HELP_WIDTH))
+                                .debug_selector(|| "agent-schema-help-text".into())
+                                .child(help.clone())
+                        }),
+                ),
+        )
+        .child(
+            div()
+                .debug_selector(|| "agent-schema-value".into())
+                .child(body),
+        )
+        .when_some(preview, |card, preview| {
+            card.child(
+                div()
+                    .w_full()
+                    .max_h(px(SCHEMA_PREVIEW_MAX_HEIGHT))
+                    .rounded(px(6.0))
+                    .bg(s.elevated)
+                    .overflow_y_scrollbar()
+                    .id(SharedString::from(format!("agent-schema-preview-{schema}")))
+                    .child(
+                        div()
+                            .debug_selector(|| "agent-schema-content".into())
+                            .w_full()
+                            .p(px(10.0))
+                            .font_family(cx.theme().mono_font_family.clone())
+                            .text_xs()
+                            .text_color(s.secondary)
+                            .child(preview),
+                    ),
+            )
+        })
 }
 
 pub fn render(app: &mut SaioApp, window: &mut Window, cx: &mut Context<SaioApp>) -> AnyElement {

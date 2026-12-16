@@ -2,12 +2,14 @@
 
 use super::*;
 use crate::theme::px;
+use crate::ui::agents::prompt_content::{
+    assignment_label, instructions_section, prompt_counter, skills_section,
+};
 
 fn render_instruction_assignments(
     app: &SaioApp,
     items: crate::error::Result<Vec<crate::model::AgentInstruction>>,
-    overhead_summary: String,
-    overhead_bar: Div,
+    counter: Div,
     cx: &mut Context<SaioApp>,
 ) -> Div {
     let locale = app.locale;
@@ -16,19 +18,15 @@ fn render_instruction_assignments(
     match items {
         Err(err) => body = body.child(theme::notice(Tone::Danger, error_text(locale, &err), cx)),
         Ok(items) => {
+            let role = form.role_name();
             for (idx, item) in items.into_iter().filter(|item| item.enabled).enumerate() {
                 let inherited =
-                    crate::skills::activation_matches_role(&item.activation, &form.role_name())
-                        .is_some();
+                    crate::skills::activation_matches_role(&item.activation, &role).is_some();
                 let active = !form.excluded_instruction_ids.contains(&item.id)
                     && (inherited || form.instruction_ids.contains(&item.id));
                 let stats =
                     crate::skills::skill_token_stats(&item.name, &item.description, &item.content);
-                let label = format!(
-                    "{} ({} tok)",
-                    item.name,
-                    crate::skills::format_tokens(stats.total_tokens)
-                );
+                let label = assignment_label(&item.name, stats.total_tokens);
                 let id = item.id;
                 body = body.child(widgets::checkbox(
                     ("agent-instruction", idx),
@@ -49,20 +47,11 @@ fn render_instruction_assignments(
             }
         }
     }
-    theme::section(
-        locale.text("instructions.title").to_owned(),
+    instructions_section(
+        locale,
         Some(locale.text("instructions.profile_hint").to_owned().into()),
-        v_flex()
-            .w_full()
-            .gap(px(12.0))
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(theme::surfaces(cx).muted)
-                    .child(overhead_summary),
-            )
-            .child(overhead_bar)
-            .child(body),
+        body,
+        counter,
         cx,
     )
 }
@@ -72,7 +61,6 @@ pub(super) fn render_assignments(app: &SaioApp, cx: &mut Context<SaioApp>) -> (D
     let s = theme::surfaces(cx);
     let items = app.instructions();
     let all_skills = app.skills().unwrap_or_default();
-    let skill_budget = app.skill_budget();
     let draft_input = app.agents_ui.form.to_input();
     let draft_profile = crate::model::AgentProfile {
         id: "draft".into(),
@@ -100,65 +88,14 @@ pub(super) fn render_assignments(app: &SaioApp, cx: &mut Context<SaioApp>) -> (D
         None,
     )
     .total_tokens;
-    let target = skill_budget.target_tokens_per_agent.max(1);
-    let bar_denom = (target.max(draft_overhead.skills_tokens) as f32).max(1.0);
-    let form_segments: Vec<(f32, Hsla)> = draft_overhead
-        .resolved
-        .items
-        .iter()
-        .enumerate()
-        .map(|(i, sk)| {
-            (
-                sk.estimated_tokens as f32 / bar_denom,
-                theme::segment_color(i, cx),
-            )
-        })
-        .collect();
-    let form_skill_tone = crate::skills::budget_tone(draft_overhead.skills_tokens, &skill_budget);
-
-    let overhead_summary = locale.format(
-        "instructions.overhead",
-        &[
-            (
-                "base",
-                &crate::skills::format_tokens(draft_overhead.instructions_tokens),
-            ),
-            (
-                "skills",
-                &crate::skills::format_tokens(draft_overhead.skills_tokens),
-            ),
-            (
-                "instructions",
-                &crate::skills::format_tokens(reusable_tokens),
-            ),
-            (
-                "total",
-                &crate::skills::format_tokens(
-                    draft_overhead.total_tokens.saturating_add(reusable_tokens),
-                ),
-            ),
-        ],
+    let counter = prompt_counter(
+        locale,
+        &draft_overhead,
+        reusable_tokens,
+        app.skill_budget().reference_context_tokens,
+        cx,
     );
-    let overhead_bar = v_flex()
-        .w_full()
-        .gap(px(8.0))
-        .child(div().child(theme::badge(
-            form_skill_tone,
-            format!(
-                "{} / {} tok",
-                crate::skills::format_tokens(draft_overhead.skills_tokens),
-                crate::skills::format_tokens(target)
-            ),
-            cx,
-        )))
-        .child(theme::token_bar(
-            &form_segments,
-            7.0,
-            draft_overhead.skills_tokens > target,
-            cx,
-        ));
-    let instructions_section =
-        render_instruction_assignments(app, items, overhead_summary, overhead_bar, cx);
+    let instructions_section = render_instruction_assignments(app, items, counter, cx);
 
     let (inherited_skills, assignable_skills): (Vec<_>, Vec<_>) = all_skills
         .into_iter()
@@ -167,29 +104,11 @@ pub(super) fn render_assignments(app: &SaioApp, cx: &mut Context<SaioApp>) -> (D
             crate::skills::activation_matches_role(&sk.activation, &draft_profile.role).is_some()
         });
 
-    let skills_section = theme::section(
-        locale.text("agents.skills").to_owned(),
-        None,
+    let skills_section = skills_section(
+        locale,
         v_flex()
             .w_full()
             .gap(px(12.0))
-            .child(
-                h_flex()
-                    .w_full()
-                    .items_center()
-                    .justify_end()
-                    .gap(px(8.0))
-                    .child(
-                        Button::new("agent-form-manage-skills")
-                            .ghost()
-                            .xsmall()
-                            .icon(theme::icon::SKILLS)
-                            .label(locale.text("agents.skills_manage").to_owned())
-                            .on_click(cx.listener(|app, _, _, cx| {
-                                app.open_skills(cx);
-                            })),
-                    ),
-            )
             .when(
                 inherited_skills.is_empty() && assignable_skills.is_empty(),
                 |col| {
@@ -220,11 +139,7 @@ pub(super) fn render_assignments(app: &SaioApp, cx: &mut Context<SaioApp>) -> (D
                                 .any(|id| id == &sk.id);
                             let stats = crate::skills::stats_for_skill(&sk);
                             let sid = sk.id.clone();
-                            let label = format!(
-                                "{} ({} tok)",
-                                sk.name,
-                                crate::skills::format_tokens(stats.total_tokens)
-                            );
+                            let label = assignment_label(&sk.name, stats.total_tokens);
                             widgets::checkbox(
                                 ("agent-skill-inherited", idx),
                                 label,
@@ -253,11 +168,7 @@ pub(super) fn render_assignments(app: &SaioApp, cx: &mut Context<SaioApp>) -> (D
                             let is_assigned = draft_profile.skill_ids.iter().any(|id| id == &sk.id);
                             let stats = crate::skills::stats_for_skill(&sk);
                             let sid = sk.id.clone();
-                            let label = format!(
-                                "{} ({} tok)",
-                                sk.name,
-                                crate::skills::format_tokens(stats.total_tokens)
-                            );
+                            let label = assignment_label(&sk.name, stats.total_tokens);
                             widgets::checkbox(
                                 ("agent-skill-assigned", idx),
                                 label,

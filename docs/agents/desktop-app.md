@@ -187,11 +187,15 @@ from the global Roles catalog), provider, model (selected strictly from a combob
 catalog models for the chosen provider, plus optional fallback model checkboxes), instructions,
 permissions and limits, listed as cards. Switching providers automatically updates the selected
 model to the first available model for that provider and filters fallbacks accordingly.
-The editor places identity and provider/model side by side in a wide window and stacks them
-in a narrow window. Below them, full-width sections hold permissions and limits, custom
-instructions, reusable instruction assignments with the total prompt token estimate and
-skill budget bar, global skills, and the output schema. The description is for the operator's
-reference. Saving a change creates a version. A profile can be disabled or duplicated.
+The editor and read-only detail place **Identity** and **Model policy** in equal-height
+columns in a wide window and stack them in a narrow window. Below them, full-width sections
+show **Permissions** with its limits, **Custom instructions**, **Instructions** with the
+reusable assignments and total prompt token estimate, **Global skills**, and **Output schema**.
+The estimate includes profile instructions, reusable instructions, and skills. Its pill and
+bar compare that total with the configured reference context window. Each reusable instruction
+and skill shows its own token estimate beside its name. The description is for the operator's
+reference. Saving a change creates a version, and the detail view lists versions below the
+profile. A profile can be disabled or duplicated.
 When editing or duplicating a profile with an instruction preset that differs from its role
 name, that preset text appears at the top of **Custom instructions**. The editor saves the
 selected role name as the preset. Opening the app store moves every such preset into the
@@ -199,7 +203,8 @@ profile's custom instructions the same way and sets the preset to the role name.
 
 **Output schema** offers **Free text** and the structured reports `PlanReport.v1`,
 `WorkerReport.v1`, `ReviewReport.v1` and `DecisionReport.v1`. If a profile has a different
-stored schema, it is also available while editing that profile. See
+stored schema, it is also available while editing that profile. The info button beside the
+heading explains when a workflow needs structured output. See
 [Reports](runner.md#reports) for workflow requirements.
 
 On first install, SAIO seeds three starter global agents (Planner, Builder, Reviewer) and a

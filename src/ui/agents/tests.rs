@@ -1,9 +1,13 @@
 use super::*;
-use crate::model::AgentChange;
-use crate::project::tests::Scratch;
+use crate::app::BackendFactory;
+use crate::model::{AgentChange, AgentInstructionInput, SkillActivation};
+use crate::project::{Registry, ThemePreference, tests::Scratch};
+use crate::run::fake::Scripted;
 use crate::store::Store;
 use crate::store::tests::agent_input;
 use core::prelude::v1::test;
+use gpui_kit::component::Root;
+use std::sync::Arc;
 
 fn sample() -> AgentInput {
     let mut input = agent_input("Reviewer", "reviewer");
@@ -211,4 +215,176 @@ fn legacy_unknown_fallbacks_are_dropped_when_opening_form() {
     assert_eq!(form.fallbacks, vec!["opus"]);
     let saved = store.create_agent(form.to_input()).unwrap();
     assert_eq!(saved.model_policy.fallbacks, vec!["opus"]);
+}
+
+#[gpui_kit::test]
+fn detail_renders_profile_sections_in_order(cx: &mut TestAppContext) {
+    assert_profile_layout(cx, false);
+}
+
+#[gpui_kit::test]
+fn editor_renders_profile_sections_in_order(cx: &mut TestAppContext) {
+    assert_profile_layout(cx, true);
+}
+
+fn assert_profile_layout(cx: &mut TestAppContext, editing: bool) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        theme::install(ThemePreference::Dark, cx);
+    });
+    let dir = Scratch::new("agent-profile-layout");
+    let app_db = crate::run::fake::ready_app_db_at(&dir.0);
+    let store = Store::open_app(&app_db).unwrap();
+    let mut input = sample();
+    input.name = "Layout reviewer".into();
+    input.output_schema = report::PLAN.into();
+    let agent = store.create_agent(input).unwrap();
+    store
+        .create_instruction(AgentInstructionInput {
+            name: "Layout instruction".into(),
+            description: String::new(),
+            content: "Cite the lines that support each finding.".into(),
+            activation: SkillActivation::Global,
+            priority: 0,
+        })
+        .unwrap();
+    let fake = Scripted::shared();
+    let factory: BackendFactory = Arc::new(move |_| fake.clone());
+    let app = cx.new(|cx| {
+        SaioApp::new_for_test(
+            dir.0.clone(),
+            None,
+            Locale::English,
+            Registry::default(),
+            factory,
+            app_db,
+            cx,
+        )
+    });
+    let (_, visual) = cx.add_window_view(|window, cx| Root::new(app.clone(), window, cx));
+    visual.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.open_agents_hub(AgentsHubTab::Agents, cx);
+            app.agents_ui.view = if editing {
+                app.agents_ui.form = Form::from_input(&AgentInput::from_profile(&agent));
+                View::Form(Some(agent.id.clone()))
+            } else {
+                View::Detail(agent.id.clone())
+            };
+            cx.notify();
+        });
+    });
+
+    for (width, wide) in [(1_500.0, true), (800.0, false)] {
+        visual.simulate_resize(size(gpui_kit::px(width), gpui_kit::px(2_500.0)));
+        visual.run_until_parked();
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        let bounds = |visual: &mut VisualTestContext, selector| {
+            visual.debug_bounds(selector).expect(selector)
+        };
+        let identity = bounds(visual, "agent-identity");
+        let model = bounds(visual, "agent-model-policy");
+        if wide {
+            assert_eq!(identity.top(), model.top());
+            assert_eq!(identity.bottom(), model.bottom());
+            assert!(identity.right() < model.left());
+        } else {
+            assert!(identity.bottom() < model.top());
+        }
+
+        let permissions = bounds(visual, "agent-permissions");
+        let custom = bounds(visual, "agent-custom-instructions");
+        let instructions = bounds(visual, "agent-instructions");
+        let skills = bounds(visual, "agent-global-skills");
+        let schema = bounds(visual, "agent-output-schema");
+        for pair in [model, permissions, custom, instructions, skills, schema].windows(2) {
+            assert!(pair[0].bottom() < pair[1].top(), "{pair:?}");
+        }
+        for section in [custom, instructions, skills, schema] {
+            assert_eq!(section.left(), permissions.left());
+            assert_eq!(section.right(), permissions.right());
+        }
+
+        let skills_heading = bounds(visual, "agent-global-skills-heading");
+        let manage_skills = bounds(visual, "agent-manage-skills");
+        assert!(skills_heading.right() < manage_skills.left());
+        assert!((skills_heading.center().y - manage_skills.center().y).abs() <= gpui_kit::px(1.0));
+
+        let schema_value = bounds(visual, "agent-schema-value");
+        let schema_content = bounds(visual, "agent-schema-content");
+        assert!(schema_value.bottom() < schema_content.top());
+        assert!(schema_content.size.height > schema_value.size.height);
+
+        for (section, child) in [
+            (permissions, "agent-limits"),
+            (instructions, "agent-prompt-counter"),
+            (schema, "agent-schema-help"),
+        ] {
+            let child = bounds(visual, child);
+            assert!(section.top() < child.top() && child.bottom() < section.bottom());
+        }
+
+        // The narrow layout puts the schema card below the window, so only the wide one is clickable.
+        if wide {
+            assert!(visual.debug_bounds("agent-schema-help-text").is_none());
+            let help = bounds(visual, "agent-schema-help");
+            visual.simulate_click(help.center(), gpui_kit::Modifiers::none());
+            visual.run_until_parked();
+            visual.update(|window, cx| window.draw(cx).clear(cx));
+            assert!(visual.debug_bounds("agent-schema-help-text").is_some());
+            visual.simulate_click(
+                gpui_kit::point(gpui_kit::px(2.0), gpui_kit::px(2.0)),
+                gpui_kit::Modifiers::none(),
+            );
+            visual.run_until_parked();
+            visual.update(|window, cx| window.draw(cx).clear(cx));
+            assert!(visual.debug_bounds("agent-schema-help-text").is_none());
+        }
+
+        let bar = bounds(visual, "agent-prompt-counter-bar");
+        visual.update(|window, _| {
+            // Rounded tracks paint several quads at the same bounds. A second track has a different position.
+            let bar = bar.scale(window.scale_factor());
+            let quads = window.painted_quads();
+            let track = quads.iter().find(|quad| quad.bounds == bar).unwrap();
+            assert!(
+                quads
+                    .iter()
+                    .filter(|quad| {
+                        quad.bounds.size == track.bounds.size
+                            && quad.bounds.left() == track.bounds.left()
+                            && quad.background == track.background
+                    })
+                    .all(|quad| quad.bounds == bar),
+                "the total token counter appears more than once"
+            );
+        });
+    }
+
+    for name in ["", "UnknownReport.v1"] {
+        let mut input = AgentInput::from_profile(&agent);
+        input.output_schema = name.into();
+        if !editing {
+            store.update_agent(&agent.id, input.clone()).unwrap();
+        }
+        visual.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                if editing {
+                    app.agents_ui.form = Form::from_input(&input);
+                }
+                cx.notify();
+            });
+        });
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(visual.debug_bounds("agent-schema-value").is_some());
+        assert!(
+            visual.debug_bounds("agent-schema-content").is_none(),
+            "{name:?}"
+        );
+    }
+
+    visual.update(|window, cx| {
+        window.remove_window();
+        app.update(cx, |app, _| app.app_store = None);
+    });
 }

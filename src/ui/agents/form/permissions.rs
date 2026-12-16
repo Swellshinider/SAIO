@@ -287,21 +287,16 @@ pub(super) fn render_permissions(
             .child(render_limits(locale, inputs, wide, cx)),
         cx,
     )
+    .debug_selector(|| "agent-permissions".into())
 }
 
 fn render_limits(locale: Locale, inputs: &FormInputs, wide: bool, cx: &App) -> Div {
-    let s = theme::surfaces(cx);
     let unlimited = locale.text("agents.unlimited").to_owned();
     v_flex()
         .w_full()
         .gap(px(12.0))
-        .child(
-            div()
-                .text_size(px(15.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(s.text)
-                .child(locale.text("agents.limits").to_owned()),
-        )
+        .debug_selector(|| "agent-limits".into())
+        .child(theme::subheading(locale.text("agents.limits"), cx))
         .child(two_columns(
             wide,
             widgets::field(

@@ -299,7 +299,8 @@ pub(super) fn render_form(
                 cx,
             )),
         cx,
-    );
+    )
+    .debug_selector(|| "agent-identity".into());
 
     // Provider combobox + strict available-model combobox + fallback model checkboxes.
     let prov_label = if current_provider.is_empty() {
@@ -444,7 +445,8 @@ pub(super) fn render_form(
                 cx,
             )),
         cx,
-    );
+    )
+    .debug_selector(|| "agent-model-policy".into());
 
     let wide = theme::viewport_width(window, cx) >= SPLIT_WIDTH;
     let permissions_section =
@@ -454,7 +456,8 @@ pub(super) fn render_form(
         None,
         Textarea::new(&inputs.instructions).h(px(220.0)),
         cx,
-    );
+    )
+    .debug_selector(|| "agent-custom-instructions".into());
     let (instruction_assignments, global_skills) = assignments::render_assignments(app, cx);
 
     let body = v_flex()
@@ -478,24 +481,17 @@ fn render_output_schema(locale: Locale, form: &Form, cx: &mut Context<SaioApp>) 
         .map(str::to_owned)
         .collect();
     let app = cx.entity().clone();
-    let label = move |schema: &str| {
-        if schema.is_empty() {
-            locale.text("agents.schema_free_text").to_owned()
-        } else {
-            schema.to_owned()
-        }
-    };
     let select = Button::new("agent-schema-select")
         .debug_selector(|| "agent-schema-select".into())
         .secondary()
         .small()
-        .label(label(&current))
+        .label(schema_label(locale, &current))
         .dropdown_caret(true)
         .dropdown_menu(move |mut menu, _, _| {
             for schema in &options {
                 let app = app.clone();
                 let selected = schema == &current;
-                let name = label(schema);
+                let name = schema_label(locale, schema);
                 let schema = schema.clone();
                 menu = menu.item(PopupMenuItem::new(name).checked(selected).on_click(
                     move |_, _, cx| {
@@ -508,33 +504,5 @@ fn render_output_schema(locale: Locale, form: &Form, cx: &mut Context<SaioApp>) 
             }
             menu
         });
-    let s = theme::surfaces(cx);
-    theme::section(
-        "",
-        None,
-        v_flex()
-            .w_full()
-            .gap(px(12.0))
-            .child(
-                h_flex()
-                    .items_center()
-                    .gap(px(4.0))
-                    .child(
-                        div()
-                            .text_size(px(15.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(s.text)
-                            .child(locale.text("agents.output_schema").to_owned()),
-                    )
-                    .child(
-                        Button::new("agent-schema-help")
-                            .ghost()
-                            .xsmall()
-                            .label("(?)")
-                            .tooltip(locale.text("agents.schema_help").to_owned()),
-                    ),
-            )
-            .child(div().child(select)),
-        cx,
-    )
+    schema_section(locale, &form.schema, select, cx)
 }
