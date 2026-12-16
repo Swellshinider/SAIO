@@ -40,19 +40,6 @@ impl SaioApp {
 
         let s = theme::surfaces(cx);
         let locale = self.locale;
-        let skills_badge = self.skills().ok().and_then(|list| {
-            let enabled: Vec<&Skill> = list.iter().filter(|sk| sk.enabled).collect();
-            if enabled.is_empty() {
-                None
-            } else {
-                let global_tok = crate::skills::resolve_for_role(&list, None).total_tokens;
-                if global_tok > 0 {
-                    Some(format!("{} tok", crate::skills::format_tokens(global_tok)))
-                } else {
-                    Some(enabled.len().to_string())
-                }
-            }
-        });
         let app_handle = cx.entity().clone();
         let (fleet_running, fleet_attention) = self.fleet_summary();
         let scope = self.sidebar_scope;
@@ -240,7 +227,6 @@ impl SaioApp {
             new_thread_active,
             fleet_running,
             fleet_attention,
-            skills_badge,
             cx,
         );
         let projects_list = projects::render_projects_list(self, &recents_rows, &search_query, cx);

@@ -30,18 +30,20 @@ pub(crate) fn ensure_data(app: &mut SaioApp, index: usize) {
     }
 
     let providers = needs_providers.then(|| app.providers().unwrap_or_default());
+    let agents = needs_agents.then(|| app.agents().unwrap_or_default());
+    let flows = needs_flows.then(|| {
+        app.app_store
+            .as_ref()
+            .and_then(|s| runs::startable_flows(s).ok())
+            .map(|(ok, hidden)| (ok, hidden.len()))
+            .unwrap_or_default()
+    });
     let fetched = {
         let Mode::Project(ws) = &app.projects[index].mode else {
             return;
         };
-        let agents = needs_agents.then(|| ws.store.agents().unwrap_or_default());
         let policy = needs_policy.then(|| ws.store.tool_policy().unwrap_or_default());
         let tasks = needs_tasks.then(|| ws.store.tasks().unwrap_or_default());
-        let flows = needs_flows.then(|| {
-            runs::startable_flows(&ws.store)
-                .map(|(ok, hidden)| (ok, hidden.len()))
-                .unwrap_or_default()
-        });
         let thread = if needs_thread {
             selected.as_deref().and_then(|id| {
                 ws.store

@@ -153,6 +153,12 @@ pub(super) fn render_token_dashboard(
         .collect();
 
     let app_handle = cx.entity().clone();
+    let roles_for_menu: Vec<String> = app
+        .roles()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|r| r.name)
+        .collect();
     let agents_for_menu: Vec<(String, String)> = project_agents
         .iter()
         .map(|a| (a.id.clone(), a.name.clone()))
@@ -179,22 +185,24 @@ pub(super) fn render_token_dashboard(
                         });
                     }),
             );
-            menu = menu.separator();
-            menu = menu.label(locale.text("skills.sim.by_role").to_owned());
-            for role in ["planner", "worker", "reviewer", "explorer"] {
-                let h = app_handle.clone();
-                let r_owned = role.to_owned();
-                let checked = cur_scope == SimScope::Role(r_owned.clone());
-                menu = menu.item(
-                    PopupMenuItem::new(locale.format("skills.sim.role", &[("role", role)]))
-                        .checked(checked)
-                        .on_click(move |_, _, cx| {
-                            h.update(cx, |app, cx| {
-                                app.skills_ui.sim_scope = SimScope::Role(r_owned.clone());
-                                cx.notify();
-                            });
-                        }),
-                );
+            if !roles_for_menu.is_empty() {
+                menu = menu.separator();
+                menu = menu.label(locale.text("skills.sim.by_role").to_owned());
+                for role in &roles_for_menu {
+                    let h = app_handle.clone();
+                    let r_owned = role.clone();
+                    let checked = cur_scope == SimScope::Role(r_owned.clone());
+                    menu = menu.item(
+                        PopupMenuItem::new(locale.format("skills.sim.role", &[("role", role)]))
+                            .checked(checked)
+                            .on_click(move |_, _, cx| {
+                                h.update(cx, |app, cx| {
+                                    app.skills_ui.sim_scope = SimScope::Role(r_owned.clone());
+                                    cx.notify();
+                                });
+                            }),
+                    );
+                }
             }
             if !agents_for_menu.is_empty() {
                 menu = menu.separator();

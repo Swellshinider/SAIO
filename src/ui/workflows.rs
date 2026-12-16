@@ -9,7 +9,6 @@ mod list;
 mod step_inspector;
 
 use std::collections::BTreeMap;
-use std::path::Path;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{
@@ -23,14 +22,16 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use super::confirm::{self, Confirm};
-use super::{Ctx, error_text, widgets};
-use crate::app::{Mode, ProjectEntry, SaioApp};
+use super::{error_text, widgets};
+use crate::app::{Mode, SaioApp};
+use crate::error::Error;
 use crate::flow::{self, FlowIssue, Severity};
 use crate::i18n::Locale;
 use crate::model::{
     AgentProfile, FailureAction, FlowInput, FlowMode, FlowNode, FlowSettings, MergeMethod,
     NodeConfig, NodeKind, ReworkEdge, SpawnPolicy, WorkflowDefinition, clamp_position,
 };
+use crate::store::Store;
 use crate::theme::{self, Tone};
 
 pub(crate) use editor::render_confirm;
@@ -186,10 +187,6 @@ impl State {
         self.editing = Some(Editing::blank());
     }
 
-    pub fn is_editing(&self) -> bool {
-        self.editing.is_some()
-    }
-
     /// Dismisses the unsaved-changes confirmation modal on Escape.
     pub fn dismiss_overlay(&mut self) -> bool {
         if let Some(ed) = self.editing.as_mut()
@@ -277,42 +274,48 @@ fn revert_edits(ed: &mut Editing) {
     *ed = fresh;
 }
 
-fn save_edits(ed: &mut Editing, cx: &mut Ctx) {
+fn save_edits(ed: &mut Editing, store: &Store, locale: Locale, toasts: &mut super::Toasts) -> bool {
     let input = ed.form.to_input();
     let was_new = ed.id.is_none();
     let result = match &ed.id {
-        Some(id) => cx.ws.store.save_flow(id, input),
-        None => cx.ws.store.create_flow(input),
+        Some(id) => store.save_flow(id, input),
+        None => store.create_flow(input),
     };
-    let Some(def) = cx.handle(result) else { return };
+    let def = match result {
+        Ok(def) => def,
+        Err(err) => {
+            toasts.push(error_text(locale, &err), Tone::Danger);
+            return false;
+        }
+    };
     ed.id = Some(def.id.clone());
     ed.saved = Some((def.version, def.updated_at.clone()));
     ed.baseline = FlowInput::from_definition(&def);
     let def = if was_new || ed.form.layout != ed.layout_saved {
-        cx.handle(cx.ws.store.save_flow_layout(&def.id, &ed.form.layout))
+        match store.save_flow_layout(&def.id, &ed.form.layout) {
+            Ok(def) => def,
+            Err(err) => {
+                toasts.push(error_text(locale, &err), Tone::Danger);
+                return false;
+            }
+        }
     } else {
-        Some(def)
+        def
     };
-    if let Some(def) = def {
-        cx.ok("common.saved");
-        let mut fresh = Editing::from_definition(&def);
-        fresh.carry(ed);
-        *ed = fresh;
-    }
+    toasts.push(locale.text("common.saved"), Tone::Success);
+    let mut fresh = Editing::from_definition(&def);
+    fresh.carry(ed);
+    *ed = fresh;
+    true
 }
 
 // ---- Render Entry ----------------------------------------------------------
 
-pub fn render(
-    app: &mut SaioApp,
-    index: usize,
-    window: &mut Window,
-    cx: &mut Context<SaioApp>,
-) -> AnyElement {
-    if app.projects[index].screens.workflows.editing.is_some() {
-        render_editor(app, index, window, cx)
+pub fn render(app: &mut SaioApp, window: &mut Window, cx: &mut Context<SaioApp>) -> AnyElement {
+    if app.workflows_ui.editing.is_some() {
+        render_editor(app, window, cx)
     } else {
-        render_list(app, index, window, cx)
+        render_list(app, window, cx)
     }
 }
 

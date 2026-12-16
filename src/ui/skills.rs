@@ -14,12 +14,11 @@ use gpui_kit::*;
 
 use super::confirm::{self, Confirm};
 use super::{error_text, markdown, widgets};
-use crate::app::{Mode, SaioApp};
+use crate::app::SaioApp;
 use crate::error::Error;
 use crate::i18n::Locale;
 use crate::model::{
-    AgentProfile, STANDARD_ROLES, Skill, SkillActivation, SkillBudgetConfig, SkillChange,
-    SkillInput,
+    AgentProfile, Skill, SkillActivation, SkillBudgetConfig, SkillChange, SkillInput,
 };
 use crate::skills::{self, MAX_SINGLE_SKILL_CHARS, SkillTokenStats};
 use crate::theme::{self, Tone};
@@ -158,20 +157,35 @@ impl Form {
         }
     }
 
-    fn from_skill(skill: &Skill) -> Self {
+    fn from_skill(skill: &Skill, known_roles: &[crate::model::AgentRole]) -> Self {
         let (activation_mode, selected_roles, custom_roles) = match &skill.activation {
             SkillActivation::Global => (0, Vec::new(), String::new()),
             SkillActivation::ByRole { roles } => {
-                let mut std_roles = Vec::new();
-                let mut extra = Vec::new();
-                for r in roles {
-                    if STANDARD_ROLES.iter().any(|s| s.eq_ignore_ascii_case(r)) {
-                        std_roles.push(r.to_ascii_lowercase());
-                    } else {
-                        extra.push(r.clone());
+                let mut selected = Vec::new();
+                let mut custom = Vec::new();
+                for role in roles {
+                    let trimmed = role.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    if let Some(known) = known_roles
+                        .iter()
+                        .find(|r| r.name.eq_ignore_ascii_case(trimmed))
+                    {
+                        if !selected
+                            .iter()
+                            .any(|s: &String| s.eq_ignore_ascii_case(&known.name))
+                        {
+                            selected.push(known.name.clone());
+                        }
+                    } else if !custom
+                        .iter()
+                        .any(|c: &String| c.eq_ignore_ascii_case(trimmed))
+                    {
+                        custom.push(trimmed.to_owned());
                     }
                 }
-                (1, std_roles, extra.join(", "))
+                (1, selected, custom.join(", "))
             }
             SkillActivation::Assigned => (2, Vec::new(), String::new()),
         };
@@ -292,15 +306,20 @@ impl State {
         self.confirm_delete = None;
     }
 
-    pub fn open_edit(&mut self, skill: &Skill) {
-        self.form = Form::from_skill(skill);
+    pub fn open_edit(&mut self, skill: &Skill, known_roles: &[crate::model::AgentRole]) {
+        self.form = Form::from_skill(skill, known_roles);
         self.form_inputs = None;
         self.view = View::Form(Some(skill.id.clone()));
         self.confirm_delete = None;
     }
 
-    pub fn open_duplicate(&mut self, skill: &Skill, locale: Locale) {
-        let mut form = Form::from_skill(skill);
+    pub fn open_duplicate(
+        &mut self,
+        skill: &Skill,
+        known_roles: &[crate::model::AgentRole],
+        locale: Locale,
+    ) {
+        let mut form = Form::from_skill(skill, known_roles);
         form.name = locale.format("skills.copy_of", &[("name", &skill.name)]);
         self.form = form;
         self.form_inputs = None;
@@ -368,12 +387,7 @@ fn weight_badge(stats: SkillTokenStats, locale: Locale, cx: &App) -> Div {
 }
 
 fn current_project_agents(app: &SaioApp) -> Vec<AgentProfile> {
-    app.current()
-        .and_then(|entry| match &entry.mode {
-            Mode::Project(ws) => ws.store.agents().ok(),
-            _ => None,
-        })
-        .unwrap_or_default()
+    app.agents().unwrap_or_default()
 }
 
 pub fn render(app: &mut SaioApp, window: &mut Window, cx: &mut Context<SaioApp>) -> AnyElement {

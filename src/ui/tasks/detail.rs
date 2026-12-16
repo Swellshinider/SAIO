@@ -15,6 +15,7 @@ pub(super) fn render_detail_drawer(
     let overlay_bg = cx.theme().overlay;
 
     let (blocked_reason, flows, picked_index, linked_threads) = {
+        let app_store = app.app_store.as_ref();
         let ProjectEntry {
             root: entry_root,
             runner,
@@ -28,6 +29,7 @@ pub(super) fn render_detail_drawer(
         let run = screens.tasks.run.as_ref().expect("run info initialized");
         let ctx = Ctx {
             ws,
+            app_store,
             locale: app.locale,
             toasts: &mut app.toasts,
             root: entry_root,
@@ -137,6 +139,7 @@ pub(super) fn render_detail_drawer(
                     return;
                 };
                 let (go_to_runs, go_to_threads) = {
+                    let app_store = app.app_store.as_ref();
                     let ProjectEntry {
                         root: entry_root,
                         runner,
@@ -149,6 +152,7 @@ pub(super) fn render_detail_drawer(
                     };
                     let mut ctx = Ctx {
                         ws,
+                        app_store,
                         locale: app.locale,
                         toasts: &mut app.toasts,
                         root: entry_root,

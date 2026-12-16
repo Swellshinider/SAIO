@@ -78,19 +78,22 @@ pub(super) fn open_task(state: &mut State, id: String) {
 }
 
 pub(super) fn start_run(state: &mut State, cx: &mut Ctx, task_id: &str, flow_id: &str) -> bool {
-    if let Some(reason) = runs::check_start(&cx.ws.store, task_id, flow_id) {
+    let Some(app_store) = cx.app_store else {
+        cx.fail(&Error::Validation("app_db_unavailable"));
+        return false;
+    };
+    if let Some(reason) = runs::check_start(&cx.ws.store, app_store, task_id, flow_id) {
         cx.toasts.push(reason.text(cx.locale), Tone::Danger);
         state.run = None;
         state.flow = None;
         return true;
     }
-    let target = runs::preferred_thread_profile(&cx.ws.store, flow_id).map(|profile_id| {
-        RunThreadTarget::New {
+    let target =
+        runs::preferred_thread_profile(app_store, flow_id).map(|profile_id| RunThreadTarget::New {
             profile_id,
             title: None,
             location: ExecutionLocation::Worktree,
-        }
-    });
+        });
     let opens_thread = target.is_some();
     let started = match cx.runner {
         Some(runner) => {
@@ -114,7 +117,8 @@ pub(super) fn start_run(state: &mut State, cx: &mut Ctx, task_id: &str, flow_id:
 
 pub(super) fn run_info(cx: &mut Ctx, task_id: &str) -> RunInfo {
     let flows = cx
-        .handle(runs::startable_flows(&cx.ws.store))
+        .app_store
+        .and_then(|store| cx.handle(runs::startable_flows(store)))
         .map(|(flows, _)| flows.into_iter().map(|f| (f.id, f.name)).collect())
         .unwrap_or_default();
     let active = cx

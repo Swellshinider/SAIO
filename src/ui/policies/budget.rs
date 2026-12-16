@@ -365,6 +365,7 @@ pub(super) fn render_budget_section(
                 let Some(i) = app.entry_index(&r_save) else {
                     return;
                 };
+                let app_store = app.app_store.as_ref();
                 let ProjectEntry {
                     root,
                     runner,
@@ -378,6 +379,7 @@ pub(super) fn render_budget_section(
                 if let Some(edit) = &mut screens.policies.budget {
                     let mut ctx = Ctx {
                         ws,
+                        app_store,
                         locale: app.locale,
                         toasts: &mut app.toasts,
                         root,

@@ -9,6 +9,7 @@ use core::prelude::v1::test;
 fn ctx_of<'a>(seed: &'a Seed, toasts: &'a mut Toasts) -> Ctx<'a> {
     Ctx {
         ws: &seed.ws,
+        app_store: Some(&seed.app_store),
         locale: Locale::English,
         toasts,
         root: &seed.dir.0,
@@ -28,7 +29,7 @@ fn step(state: &mut State, cx: &mut Ctx) {
 
 fn seed(label: &str) -> Seed {
     let seed = seeded(label, flow_nodes);
-    seed_runs(&seed.ws.store, &seed.task, &seed.flow);
+    seed_runs(&seed.ws.store, &seed.app_store, &seed.task, &seed.flow);
     seed
 }
 

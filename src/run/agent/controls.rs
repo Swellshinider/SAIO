@@ -233,7 +233,7 @@ pub fn controls(
     };
     // A tool is a command the operator wrote. It must still clear the policy of this run,
     // which may have changed since the tool was saved.
-    let tools: Vec<&Tool> = assigned(p, policy).collect();
+    let tools: Vec<&Tool> = assigned(profile, policy).collect();
     if tools
         .iter()
         .any(|t| is_denied(&t.command, &policy.denied_commands))
@@ -437,5 +437,8 @@ pub(crate) fn session_uuid(id: &str) -> bool {
 
 /// Whether this role must answer with a `ReviewReport`, because its verdict gates the run.
 pub fn needs_review_report(profile: &AgentProfile) -> bool {
-    REVIEW_ROLES.contains(&profile.role.as_str()) && profile.output_schema.trim() != report::REVIEW
+    REVIEW_ROLES
+        .iter()
+        .any(|role| profile.role.eq_ignore_ascii_case(role))
+        && profile.output_schema.trim() != report::REVIEW
 }

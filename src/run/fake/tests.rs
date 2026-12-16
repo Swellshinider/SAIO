@@ -10,8 +10,6 @@ fn thread_records_only_a_safe_base_branch_when_its_tree_is_first_made() {
         let fake = Scripted::shared();
         *fake.git.current_branch_result.lock().unwrap() = Ok(branch.map(str::to_owned));
         let thread = seed
-            .ws
-            .store
             .create_thread(ThreadCreate {
                 profile_id: seed.profile.clone(),
                 title: None,
@@ -223,7 +221,7 @@ mod runner_tests {
         let seed = seeded("resume-admitting", one_agent);
         let fake = Scripted::shared();
         let store = &seed.ws.store;
-        let run = crate::run::prepare(store, fake.git.as_ref(), &seed.task, &seed.flow).unwrap();
+        let run = seed.prepare(fake.git.as_ref()).unwrap();
         store.interrupt_runs().unwrap();
         let runner =
             Runner::spawn(&project::db_path(&seed.dir.0), &seed.app_db, fake.clone()).unwrap();
@@ -246,7 +244,7 @@ mod runner_tests {
         let seed = seeded("begin-closing", one_agent);
         let fake = Scripted::shared();
         let store = &seed.ws.store;
-        let run = crate::run::prepare(store, fake.git.as_ref(), &seed.task, &seed.flow).unwrap();
+        let run = seed.prepare(fake.git.as_ref()).unwrap();
         let (tx, rx) = mpsc::channel();
         let (notices, _) = mpsc::channel();
         let engine_store = Store::open(&project::db_path(&seed.dir.0)).unwrap();
@@ -269,15 +267,10 @@ mod runner_tests {
 
     #[test]
     fn a_run_left_queued_by_a_closed_app_is_interrupted_when_the_project_opens() {
-        let Seed {
-            dir,
-            ws,
-            task,
-            flow,
-            ..
-        } = seeded("queued-reopen", one_agent);
+        let seed = seeded("queued-reopen", one_agent);
         // What a close in the instant between a start and its begin leaves behind.
-        let run = crate::run::prepare(&ws.store, &ScriptedGit::default(), &task, &flow).unwrap();
+        let run = seed.prepare(&ScriptedGit::default()).unwrap();
+        let Seed { dir, ws, .. } = seed;
         assert_eq!(ws.store.run(&run.id).unwrap().status, RunStatus::Queued);
         drop(ws);
         let reopened = project::tests::open_when_free(&dir.0);
@@ -293,7 +286,7 @@ mod runner_tests {
         let seed = seeded("sweep", one_agent);
         let store = &seed.ws.store;
         let fake = Scripted::shared();
-        let left = crate::run::prepare(store, fake.git.as_ref(), &seed.task, &seed.flow).unwrap();
+        let left = seed.prepare(fake.git.as_ref()).unwrap();
         store.interrupt_runs().unwrap();
         let mut done = store.run(&left.id).unwrap();
         done.id = "run-finished".into();

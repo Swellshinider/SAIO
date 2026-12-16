@@ -1,11 +1,39 @@
-//! The agents and workflow a new project starts with. They are plain records: the operator
-//! edits or disables them like any other, and nothing else in SAIO knows they are defaults.
+//! First-install global defaults: starter roles, agents and workflow. They are plain
+//! records: the operator edits, renames, disables or deletes them like any other.
 
 use crate::error::Result;
 use crate::model::*;
 use crate::run::agent::Client;
 use crate::run::report;
 use crate::store::Store;
+
+/// Starter roles seeded once when the app database is initialized.
+pub const DEFAULT_ROLES: [(&str, &str); 6] = [
+    (
+        "Planner",
+        "Reads the task and splits it into independent plan items.",
+    ),
+    (
+        "Worker",
+        "Implements changes for a task or plan item in an isolated worktree.",
+    ),
+    (
+        "Reviewer",
+        "Reviews integrated changes against the task and acceptance criteria.",
+    ),
+    (
+        "Explorer",
+        "Inspects the repository and summarizes architecture or relevant context.",
+    ),
+    (
+        "Orchestrator",
+        "Coordinates decisions and routing across workflow stages.",
+    ),
+    (
+        "Test Agent",
+        "Writes and runs automated verification tests.",
+    ),
+];
 
 /// The tools the Limits and tools screen offers to add: an id for the catalog keys
 /// `policies.example.<id>.name` and `.description`, and the command.
@@ -59,15 +87,38 @@ fn node(id: &str, kind: NodeKind, profile_id: Option<&str>, depends_on: &[&str])
     }
 }
 
+/// Seeds the starter roles into `store` if none exist yet.
+pub fn seed_roles(store: &Store) -> Result<()> {
+    if !store.roles()?.is_empty() {
+        return Ok(());
+    }
+    for (name, description) in DEFAULT_ROLES {
+        store.insert_role(RoleInput {
+            name: name.into(),
+            description: description.into(),
+        })?;
+    }
+    Ok(())
+}
+
+/// Seeds starter roles, default agents and the "Plan, build, review" workflow once for a fresh
+/// app database.
+pub fn seed_app_defaults(store: &Store, client: Client) -> Result<()> {
+    seed_roles(store)?;
+    if store.agents()?.is_empty() && store.flows()?.is_empty() {
+        seed_for(store, client)?;
+    }
+    Ok(())
+}
+
 /// Creates the default agents configured for `ClaudeCode` and the "Plan, build, review" workflow.
 #[cfg(test)]
 pub fn seed(store: &Store) -> Result<()> {
+    seed_roles(store)?;
     seed_for(store, Client::ClaudeCode)
 }
 
 /// Creates the default agents configured for `client` and the "Plan, build, review" workflow.
-/// Meant to run inside the transaction that creates the project, on a store with no agents or
-/// workflows.
 pub fn seed_for(store: &Store, client: Client) -> Result<()> {
     let provider = client.provider_id();
     let (planner_model, builder_model, reviewer_model) = match client {
@@ -77,7 +128,7 @@ pub fn seed_for(store: &Store, client: Client) -> Result<()> {
     let planner = store.create_agent(profile(
         "Planner",
         "Reads the task and splits it into independent items.",
-        "planner",
+        "Planner",
         provider,
         planner_model,
         "Split the task into 1 to 4 independent items. Fewer is better: one item is fine for a \
@@ -89,7 +140,7 @@ pub fn seed_for(store: &Store, client: Client) -> Result<()> {
     let mut builder = profile(
         "Builder",
         "Implements one plan item.",
-        "worker",
+        "Worker",
         provider,
         builder_model,
         "Implement only the plan item you were given and nothing else. Keep the change small and \
@@ -105,7 +156,7 @@ pub fn seed_for(store: &Store, client: Client) -> Result<()> {
     let reviewer = store.create_agent(profile(
         "Reviewer",
         "Reviews the integrated change against the task.",
-        "reviewer",
+        "Reviewer",
         provider,
         reviewer_model,
         "Review the change on the run branch against the task and its acceptance criteria. Ask \
@@ -172,6 +223,7 @@ mod tests {
                 description: String::new(),
                 command: (*command).to_owned(),
                 enabled: true,
+                agent_ids: Vec::new(),
             })
             .collect();
         let policy = ToolPolicy {

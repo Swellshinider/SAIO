@@ -62,11 +62,8 @@ impl Store {
         Ok(policy)
     }
 
-    // ponytail: the checks and the write are not one transaction, and `known_tools` reads the
-    // policy before the agent is written. That is safe under the single UI thread and the
-    // project lock; wrap them in `atomic` if a second writer ever appears.
     /// Checks the tools of `policy` against its denied commands and each other, gives new
-    /// ones an id, and refuses to remove one an agent still lists.
+    /// ones an id, and cleans their global agent grants.
     fn clean_tools(&self, policy: &mut ToolPolicy) -> Result<()> {
         let mut names = std::collections::HashSet::new();
         let mut ids = std::collections::HashSet::new();
@@ -74,6 +71,7 @@ impl Store {
             tool.name = tool.name.trim().to_owned();
             tool.description = tool.description.trim().to_owned();
             tool.command = tool.command.trim().to_owned();
+            tool.agent_ids = super::validate::dedup_trimmed(std::mem::take(&mut tool.agent_ids));
             if tool.name.is_empty() || tool.name.chars().count() > MAX_TOOL_NAME {
                 return Err(Error::Validation("tool_name_required"));
             }
@@ -98,21 +96,6 @@ impl Store {
             if !ids.insert(tool.id.clone()) {
                 return Err(Error::Validation("policy_invalid"));
             }
-        }
-        let removed: Vec<String> = self
-            .tool_policy()?
-            .tools
-            .into_iter()
-            .map(|t| t.id)
-            .filter(|id| !ids.contains(id))
-            .collect();
-        let in_use = !removed.is_empty()
-            && self
-                .agents()?
-                .iter()
-                .any(|a| a.permissions.tools.iter().any(|id| removed.contains(id)));
-        if in_use {
-            return Err(Error::Validation("tool_in_use"));
         }
         Ok(())
     }

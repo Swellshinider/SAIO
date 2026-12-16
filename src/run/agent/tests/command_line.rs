@@ -172,14 +172,14 @@ fn codex_is_started_with_a_sandbox_and_no_prompts() {
     // A free-form profile has no schema file.
     assert!(!a.contains(&"--output-schema".to_owned()) && p.schema.is_none());
 
-    let writer = codex(|i| {
+    let mut writer = codex(|i| {
         i.permissions.filesystem.write = true;
         i.permissions.filesystem.delete = true;
         i.permissions.shell_execute = true;
         i.permissions.git.push = true;
-        i.model_policy.model = "gpt-5.1".into();
         i.output_schema = "WorkerReport.v1".into();
     });
+    writer.model_policy.model = "gpt-5.1".into();
     let p = args(Client::Codex, &writer, &open(), true);
     let a = &p.args;
     assert_eq!(value(a, "--sandbox"), Some("workspace-write"));

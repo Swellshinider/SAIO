@@ -50,11 +50,12 @@ Remove SAIO the way you remove any app on your system. Your project data stays o
 ## First steps
 
 1. Open SAIO, click **Add project** and choose your project folder.
-2. Give the project a **Name**, pick the native client for its default agents (**Claude Code**,
-   **Codex** or **Antigravity**) and click **Create**. SAIO keeps its data in a `.saio/` folder
-   that Git ignores.
-3. Open **Settings → Providers** and enable the native clients you use.
-4. Click **New conversation**, pick an agent, describe what you want and press **Send**. To run
+2. Give the project a **Name** and click **Create**. SAIO keeps its project data in a `.saio/`
+   folder that Git ignores.
+3. Open **Settings → Providers** and enable the native clients you use under **Subscription**.
+4. Review or customize your global agents, roles, skills and instructions under **Agents**, and
+   your global workflows under **Workflows**.
+5. Click **New conversation**, pick an agent, describe what you want and press **Send**. To run
    a workflow instead, choose **Workflow** and press **Run**.
 
 See the user guide for [Codex](docs/user-guide.md#use-codex-instead-of-claude-code) and
@@ -69,9 +70,10 @@ details.
   whether to push, open and merge the pull request with or without your approval.
 - **Hand a task to a team of agents** and follow the run: steps, logs, cost and questions.
 - **Work on several projects** in one window, each with its own tasks.
-- **Reuse skills and instructions** across projects, with token estimates.
+- **Reuse agents, roles, workflows, skills and instructions** across projects, with token
+  estimates and per-project limits and tools.
 - **See what is waiting for you** in the Inbox.
-- **Make it yours:** define your own agents, permissions, workflows and limits.
+- **Make it yours:** define your own roles, agents, permissions, workflows and limits.
 
 The [user guide](docs/user-guide.md) explains each of these.
 

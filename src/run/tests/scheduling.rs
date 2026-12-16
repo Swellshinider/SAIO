@@ -40,10 +40,11 @@ fn a_run_is_refused_when_it_cannot_run_and_nothing_is_created() {
         Error::Validation("node_not_runnable")
     );
 
-    let mut api = agent_input("Api", "worker");
+    let mut api = store.create_agent(agent_input("Api", "worker")).unwrap();
     api.model_policy.provider = "anthropic".into();
     api.model_policy.model = "claude".into();
-    let api = store.create_agent(api).unwrap().id;
+    store.put(crate::store::AGENT, &api.id, &api).unwrap();
+    let api = api.id;
     assert_eq!(
         refused(&make(vec![agent("a", &api, &[])])),
         Error::Validation("provider_not_runnable")
@@ -110,7 +111,7 @@ fn a_run_is_refused_when_the_client_cannot_enforce_a_permission() {
     let make = |provider: &str, edit: &dyn Fn(&mut crate::model::AgentInput)| {
         let mut input = agent_input("Picky", "worker");
         input.model_policy.provider = provider.into();
-        if provider == "codex" {
+        if matches!(provider, "codex" | "antigravity") {
             input.model_policy.model = "default".into();
         }
         edit(&mut input);
@@ -135,9 +136,14 @@ fn a_run_is_refused_when_the_client_cannot_enforce_a_permission() {
         assert_eq!(prepare_it(&flow).unwrap_err(), not_enforceable);
     }
     // A model name that is not plain text is never put on a command line.
-    let flow = make("claude-code", &|i| {
-        i.model_policy.model = "opus&calc".into()
-    });
+    let mut bad_agent = store
+        .create_agent(agent_input("BadModel", "worker"))
+        .unwrap();
+    bad_agent.model_policy.model = "opus&calc".into();
+    store
+        .put(crate::store::AGENT, &bad_agent.id, &bad_agent)
+        .unwrap();
+    let flow = flow_of(&bad_agent.id);
     assert_eq!(
         prepare_it(&flow).unwrap_err(),
         Error::Validation("node_not_runnable")
@@ -586,21 +592,30 @@ fn a_nodes_report_is_stored_and_told_to_the_steps_after_it() {
 fn the_tools_of_an_agent_are_in_its_prompt_and_in_no_other() {
     let mut rig = Rig::new();
     let store = rig.store();
+    let tooled = store
+        .create_agent(agent_input("Tooled", "worker"))
+        .unwrap()
+        .id;
+    let plain_agent = worker(store);
     let mut policy = store.tool_policy().unwrap();
-    for (name, command) in [("Tests", "cargo test"), ("Status", "git status")] {
+    for (i, (name, command)) in [("Tests", "cargo test"), ("Status", "git status")]
+        .into_iter()
+        .enumerate()
+    {
         policy.tools.push(Tool {
             id: String::new(),
             name: name.into(),
             description: String::new(),
             command: command.into(),
             enabled: true,
+            agent_ids: if i == 0 {
+                vec![tooled.clone()]
+            } else {
+                Vec::new()
+            },
         });
     }
-    let policy = store.save_tool_policy(&policy).unwrap();
-    let mut input = agent_input("Tooled", "worker");
-    input.permissions.tools = vec![policy.tools[0].id.clone()];
-    let tooled = store.create_agent(input).unwrap().id;
-    let plain_agent = worker(store);
+    store.save_tool_policy(&policy).unwrap();
     let id = rig.start(
         vec![
             agent("tooled", &tooled, &[]),

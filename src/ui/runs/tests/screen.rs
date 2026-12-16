@@ -93,7 +93,7 @@ fn an_empty_project_shows_the_empty_state(cx: &mut TestAppContext) {
     }
     app.read_with(visual_cx, |app, _| {
         let data = app.projects[0].screens.runs.data.as_ref().unwrap();
-        assert!(data.runs.is_empty() && data.shown.is_none() && data.flows.is_empty());
+        assert!(data.runs.is_empty() && data.shown.is_none());
         assert!(app.toasts.is_empty());
     });
 }
@@ -188,7 +188,7 @@ fn the_log_of_a_step_is_read_from_the_run_folder() {
         node: Some("a".into()),
         ..State::default()
     };
-    let data = load(&s.ws.store, &s.dir.0, &state).unwrap();
+    let data = load(&s.ws.store, Some(&s.app_store), &s.dir.0, &state).unwrap();
     assert_eq!(data.node.as_deref(), Some("a"));
     assert_eq!(data.log.files.len(), 2);
     assert_eq!(data.log.tail.as_ref().unwrap().lines, ["second"]);
@@ -196,14 +196,14 @@ fn the_log_of_a_step_is_read_from_the_run_folder() {
         round: 0,
         instance: 0,
     });
-    let data = load(&s.ws.store, &s.dir.0, &state).unwrap();
+    let data = load(&s.ws.store, Some(&s.app_store), &s.dir.0, &state).unwrap();
     assert_eq!(data.log.tail.unwrap().lines, ["{\"n\":1}", "{\"n\":2}"]);
 
     state.node = Some("join".into());
-    let data = load(&s.ws.store, &s.dir.0, &state).unwrap();
+    let data = load(&s.ws.store, Some(&s.app_store), &s.dir.0, &state).unwrap();
     assert!(data.log.files.is_empty() && data.log.tail.is_none());
     state.node = Some("elsewhere".into());
-    let data = load(&s.ws.store, &s.dir.0, &state).unwrap();
+    let data = load(&s.ws.store, Some(&s.app_store), &s.dir.0, &state).unwrap();
     assert_ne!(data.node.as_deref(), Some("elsewhere"));
 }
 
@@ -217,6 +217,7 @@ fn the_start_form_picks_the_first_task_and_workflow() {
     let mut state = State::default();
     let mut cx = Ctx {
         ws: &s.ws,
+        app_store: Some(&s.app_store),
         locale: Locale::English,
         toasts: &mut toasts,
         root: &s.dir.0,

@@ -411,6 +411,7 @@ fn tool(name: &str, command: &str) -> Tool {
         description: String::new(),
         command: command.into(),
         enabled: true,
+        agent_ids: Vec::new(),
     }
 }
 
@@ -540,45 +541,180 @@ fn a_tool_never_matches_a_denied_command() {
 }
 
 #[test]
-fn a_tool_an_agent_lists_stays_and_unknown_ones_are_refused() {
+fn tools_assign_global_agents_and_can_be_disabled_or_removed() {
     let store = memory();
-    let saved = store
-        .save_tool_policy(&with_tools(vec![tool("Tests", "cargo test")]))
+    let agent = store
+        .create_agent(agent_input("Checker", "Reviewer"))
         .unwrap();
-    let id = saved.tools[0].id.clone();
+    let other = store
+        .create_agent(agent_input("Builder", "Worker"))
+        .unwrap();
 
-    let mut input = agent_input("Checker", "reviewer");
-    input.permissions.tools = vec!["nope".into()];
-    assert_eq!(
-        store.create_agent(input.clone()).unwrap_err(),
-        Error::Validation("tool_unknown")
-    );
-    input.permissions.tools = vec![id.clone(), id.clone()];
-    let agent = store.create_agent(input).unwrap();
-    assert_eq!(agent.permissions.tools, std::slice::from_ref(&id));
+    let mut t = tool("Tests", "cargo test");
+    t.agent_ids = vec![agent.id.clone(), agent.id.clone()];
+    let saved = store.save_tool_policy(&with_tools(vec![t])).unwrap();
+    assert_eq!(saved.tools[0].agent_ids, vec![agent.id.clone()]);
+    assert_eq!(crate::model::assigned(&agent, &saved).count(), 1);
+    assert_eq!(crate::model::assigned(&other, &saved).count(), 0);
 
-    let mut edit = AgentInput::from_profile(&agent);
-    edit.permissions.tools = vec!["gone".into()];
-    assert_eq!(
-        store.update_agent(&agent.id, edit).unwrap_err(),
-        Error::Validation("tool_unknown")
-    );
-
-    // Disabling is fine, removing is not while the agent lists it.
+    // Disabling hides the tool from assignment; removing succeeds cleanly.
     let mut policy = saved.clone();
     policy.tools[0].enabled = false;
-    store.save_tool_policy(&policy).unwrap();
+    let disabled = store.save_tool_policy(&policy).unwrap();
+    assert_eq!(crate::model::assigned(&agent, &disabled).count(), 0);
     policy.tools.clear();
-    assert_eq!(
-        store.save_tool_policy(&policy).unwrap_err(),
-        Error::Validation("tool_in_use")
-    );
-    let mut edit = AgentInput::from_profile(&agent);
-    edit.permissions.tools.clear();
-    let after = store.update_agent(&agent.id, edit).unwrap();
-    assert_eq!(after.version, 2, "the tools are part of a version");
     store.save_tool_policy(&policy).unwrap();
     assert!(store.tool_policy().unwrap().tools.is_empty());
+}
+
+#[test]
+fn agent_models_and_fallbacks_must_belong_to_provider_catalog() {
+    let store = memory();
+    let mut bad = agent_input("BadModel", "Worker");
+    bad.model_policy.model = "nonexistent-model-99".into();
+    assert_eq!(
+        store.create_agent(bad).unwrap_err(),
+        Error::Validation("model_invalid")
+    );
+
+    let mut bad_fb = agent_input("BadFallback", "Worker");
+    bad_fb.model_policy.fallbacks = vec!["gpt-5.4".into()];
+    assert_eq!(
+        store.create_agent(bad_fb).unwrap_err(),
+        Error::Validation("model_invalid")
+    );
+
+    let mut good = agent_input("Good", "Worker");
+    good.model_policy.model = "sonnet".into();
+    good.model_policy.fallbacks = vec!["opus".into(), "sonnet".into(), "opus".into()];
+    let saved = store.create_agent(good).unwrap();
+    assert_eq!(saved.model_policy.fallbacks, vec!["opus"]);
+}
+
+#[test]
+fn roles_crud_enforces_uniqueness_and_cascades_renames() {
+    let store = memory();
+    assert_eq!(
+        store
+            .create_role(RoleInput {
+                name: "   ".into(),
+                description: String::new(),
+            })
+            .unwrap_err(),
+        Error::Validation("role_name_required")
+    );
+    assert_eq!(
+        store
+            .create_role(RoleInput {
+                name: "x".repeat(MAX_ROLE_NAME + 1),
+                description: String::new(),
+            })
+            .unwrap_err(),
+        Error::Validation("role_name_too_long")
+    );
+
+    let role = store
+        .create_role(RoleInput {
+            name: "Architect".into(),
+            description: "Designs systems.".into(),
+        })
+        .unwrap();
+    assert_eq!(
+        store
+            .create_role(RoleInput {
+                name: "architect".into(),
+                description: String::new(),
+            })
+            .unwrap_err(),
+        Error::Validation("role_name_taken")
+    );
+
+    let agent = store
+        .create_agent(agent_input("Lead", "Architect"))
+        .unwrap();
+    let skill = store
+        .create_skill(
+            SkillInput {
+                name: "Design Checklist".into(),
+                description: String::new(),
+                category: String::new(),
+                tags: vec![],
+                content: "Check boundaries.".into(),
+                activation: SkillActivation::ByRole {
+                    roles: vec!["architect".into(), "System Architect".into()],
+                },
+                priority: 0,
+            },
+            SkillChange::Created,
+        )
+        .unwrap();
+    let instr = store
+        .create_instruction(AgentInstructionInput {
+            name: "Design Rules".into(),
+            description: String::new(),
+            content: "Document invariants.".into(),
+            activation: SkillActivation::ByRole {
+                roles: vec!["Architect".into()],
+            },
+            priority: 0,
+        })
+        .unwrap();
+
+    let renamed = store
+        .update_role(
+            &role.id,
+            RoleInput {
+                name: "System Architect".into(),
+                description: "Designs distributed systems.".into(),
+            },
+        )
+        .unwrap();
+    assert_eq!(renamed.name, "System Architect");
+    assert_eq!(store.agent(&agent.id).unwrap().role, "System Architect");
+    assert_eq!(
+        store.skill(&skill.id).unwrap().activation,
+        SkillActivation::ByRole {
+            roles: vec!["System Architect".into()]
+        }
+    );
+    assert_eq!(
+        store.instruction(&instr.id).unwrap().activation,
+        SkillActivation::ByRole {
+            roles: vec!["System Architect".into()]
+        }
+    );
+
+    store.delete_role(&role.id).unwrap();
+    assert!(store.roles().unwrap().is_empty());
+}
+
+#[test]
+fn open_app_seeds_global_defaults_once_and_does_not_reseed_after_deletion() {
+    let dir = crate::project::tests::Scratch::new("app-seed-once");
+    let path = dir.0.join("saio-app.db");
+    let store = Store::open_app(&path).unwrap();
+    assert_eq!(
+        store.roles().unwrap().len(),
+        crate::defaults::DEFAULT_ROLES.len()
+    );
+    assert_eq!(store.agents().unwrap().len(), 3);
+    assert_eq!(store.flows().unwrap().len(), 1);
+
+    for role in store.roles().unwrap() {
+        store.delete_role(&role.id).unwrap();
+    }
+    for flow in store.flows().unwrap() {
+        store.remove(FLOW, &flow.id).unwrap();
+    }
+    for agent in store.agents().unwrap() {
+        store.remove(AGENT, &agent.id).unwrap();
+    }
+    drop(store);
+
+    let reopened = Store::open_app(&path).unwrap();
+    assert!(reopened.roles().unwrap().is_empty());
+    assert!(reopened.agents().unwrap().is_empty());
+    assert!(reopened.flows().unwrap().is_empty());
 }
 
 #[test]

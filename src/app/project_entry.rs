@@ -8,7 +8,7 @@ impl ProjectEntry {
             threads: None,
             mode: Mode::Setup,
             tab: Tab::Threads,
-            settings_tab: SettingsTab::Agents,
+            settings_tab: SettingsTab::Policies,
             screens: Screens::default(),
             setup: ui::setup::State::default(),
             live: false,

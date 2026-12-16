@@ -264,6 +264,38 @@ impl SaioApp {
             .providers()
     }
 
+    /// The app-wide user-configured agent roles.
+    pub(crate) fn roles(&self) -> crate::error::Result<Vec<AgentRole>> {
+        self.app_store
+            .as_ref()
+            .ok_or(Error::Validation("app_db_unavailable"))?
+            .roles()
+    }
+
+    /// The app-wide agent profiles.
+    pub(crate) fn agents(&self) -> crate::error::Result<Vec<AgentProfile>> {
+        self.app_store
+            .as_ref()
+            .ok_or(Error::Validation("app_db_unavailable"))?
+            .agents()
+    }
+
+    /// One app-wide agent profile.
+    pub(crate) fn agent(&self, id: &str) -> crate::error::Result<AgentProfile> {
+        self.app_store
+            .as_ref()
+            .ok_or(Error::Validation("app_db_unavailable"))?
+            .agent(id)
+    }
+
+    /// The app-wide workflow definitions.
+    pub(crate) fn flows(&self) -> crate::error::Result<Vec<WorkflowDefinition>> {
+        self.app_store
+            .as_ref()
+            .ok_or(Error::Validation("app_db_unavailable"))?
+            .flows()
+    }
+
     pub(crate) fn instructions(&self) -> crate::error::Result<Vec<crate::model::AgentInstruction>> {
         self.app_store
             .as_ref()
@@ -414,6 +446,16 @@ impl SaioApp {
     pub(crate) fn providers_changed(&mut self) {
         for entry in &mut self.projects {
             entry.screens.threads.providers_changed();
+        }
+    }
+
+    /// Global agents, roles, workflows, skills or instructions changed: refresh open projects.
+    pub(crate) fn global_config_changed(&mut self) {
+        for entry in &mut self.projects {
+            entry.screens.threads.context_changed();
+            entry.screens.threads.refresh();
+            entry.screens.tasks.refresh();
+            entry.screens.runs.entered();
         }
     }
 

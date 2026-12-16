@@ -196,7 +196,10 @@ fn local_threads_work_in_the_project_folder_and_make_no_worktree() {
     let (dir, ws, profile_id) = setup_project("th-tree-local", true);
     let fake = scripted_in(&dir);
     let input = create_input(profile_id, ExecutionLocation::Local);
-    let thread = ws.store.create_thread(input).unwrap();
+    let thread = ws
+        .store
+        .create_thread_from(&app_store_of(&ws), input)
+        .unwrap();
     let sup = ThreadSupervisor::spawn(
         &project::db_path(&dir.0),
         &dir.app_db(),

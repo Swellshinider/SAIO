@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use crate::flow;
 
-use super::validate::{clean_agent, clean_skill, clean_skill_budget, clean_task, slug};
+use super::validate::{clean_agent, clean_role, clean_skill, clean_skill_budget, clean_task, slug};
 use super::*;
 
 impl Store {
@@ -67,7 +67,123 @@ impl Store {
         self.remove(TASK, id)
     }
 
-    // ---- Agent profiles ----------------------------------------------------
+    // ---- Agent roles (app database) ----------------------------------------
+
+    pub fn roles(&self) -> Result<Vec<AgentRole>> {
+        self.list(ROLE)
+    }
+
+    pub fn role(&self, id: &str) -> Result<AgentRole> {
+        self.get(ROLE, id)
+    }
+
+    pub fn create_role(&self, input: RoleInput) -> Result<AgentRole> {
+        let input = clean_role(input)?;
+        self.atomic(|store| store.insert_role(input))
+    }
+
+    /// Inserts a cleaned role inside an existing transaction (or directly during seeding).
+    pub(crate) fn insert_role(&self, input: RoleInput) -> Result<AgentRole> {
+        let input = clean_role(input)?;
+        if self
+            .roles()?
+            .iter()
+            .any(|r| r.name.eq_ignore_ascii_case(&input.name))
+        {
+            return Err(Error::Validation("role_name_taken"));
+        }
+        let now = self.now()?;
+        let role = AgentRole {
+            id: self.new_id(&format!("role-{}", slug(&input.name, "role")))?,
+            name: input.name,
+            description: input.description,
+            updated_at: now,
+        };
+        self.put(ROLE, &role.id, &role)?;
+        Ok(role)
+    }
+
+    /// Updates a role. Renaming cascades to global agents, skills and instructions referencing
+    /// the previous name (case-insensitively).
+    pub fn update_role(&self, id: &str, input: RoleInput) -> Result<AgentRole> {
+        let input = clean_role(input)?;
+        self.atomic(|store| {
+            let mut role = store.role(id)?;
+            if store
+                .roles()?
+                .iter()
+                .any(|r| r.id != id && r.name.eq_ignore_ascii_case(&input.name))
+            {
+                return Err(Error::Validation("role_name_taken"));
+            }
+            if role.name == input.name && role.description == input.description {
+                return Ok(role);
+            }
+            let old_name = role.name.clone();
+            let renamed = old_name != input.name;
+            role.name = input.name;
+            role.description = input.description;
+            role.updated_at = store.now()?;
+            store.put(ROLE, id, &role)?;
+            if renamed {
+                store.cascade_role_rename(&old_name, &role.name)?;
+            }
+            Ok(role)
+        })
+    }
+
+    pub fn delete_role(&self, id: &str) -> Result<()> {
+        self.remove(ROLE, id)
+    }
+
+    fn cascade_role_rename(&self, old_name: &str, new_name: &str) -> Result<()> {
+        let rewrite_roles = |roles: &mut Vec<String>| -> bool {
+            let mut changed = false;
+            let mut deduped: Vec<String> = Vec::with_capacity(roles.len());
+            for r in roles.iter() {
+                let candidate = if r.eq_ignore_ascii_case(old_name) {
+                    changed = true;
+                    new_name
+                } else {
+                    r.as_str()
+                };
+                if !deduped.iter().any(|e| e.eq_ignore_ascii_case(candidate)) {
+                    deduped.push(candidate.to_owned());
+                } else {
+                    changed = true;
+                }
+            }
+            if changed {
+                *roles = deduped;
+            }
+            changed
+        };
+        for mut agent in self.agents()? {
+            if agent.role.eq_ignore_ascii_case(old_name) {
+                agent.role = new_name.to_owned();
+                self.put(AGENT, &agent.id, &agent)?;
+            }
+        }
+        let (skills, _) = self.skills_lenient()?;
+        for mut skill in skills {
+            if let SkillActivation::ByRole { roles } = &mut skill.activation
+                && rewrite_roles(roles)
+            {
+                self.put(SKILL, &skill.id, &skill)?;
+            }
+        }
+        let (instructions, _) = self.instructions_lenient()?;
+        for mut item in instructions {
+            if let SkillActivation::ByRole { roles } = &mut item.activation
+                && rewrite_roles(roles)
+            {
+                self.put(INSTRUCTION, &item.id, &item)?;
+            }
+        }
+        Ok(())
+    }
+
+    // ---- Agent profiles (app database) -------------------------------------
 
     pub fn agents(&self) -> Result<Vec<AgentProfile>> {
         self.list(AGENT)
@@ -78,7 +194,7 @@ impl Store {
     }
 
     pub fn create_agent(&self, input: AgentInput) -> Result<AgentProfile> {
-        let input = self.known_tools(clean_agent(input)?)?;
+        let input = clean_agent(input)?;
         let now = self.now()?;
         let profile = AgentProfile {
             id: self.new_id(&slug(&input.name, "agent"))?,
@@ -110,7 +226,7 @@ impl Store {
 
     /// Saves an edit. A save that changes nothing creates no version.
     pub fn update_agent(&self, id: &str, input: AgentInput) -> Result<AgentProfile> {
-        let input = self.known_tools(clean_agent(input)?)?;
+        let input = clean_agent(input)?;
         let mut profile = self.agent(id)?;
         if AgentInput::from_profile(&profile) == input {
             return Ok(profile);
@@ -147,21 +263,6 @@ impl Store {
             self.put(AGENT, id, &profile)?;
         }
         Ok(profile)
-    }
-
-    // ponytail: not transactional with the write that follows, see `clean_tools`.
-    /// Drops repeated tool ids and refuses one the project has no tool for.
-    fn known_tools(&self, mut input: AgentInput) -> Result<AgentInput> {
-        let mut seen = std::collections::HashSet::new();
-        input.permissions.tools.retain(|id| seen.insert(id.clone()));
-        if !input.permissions.tools.is_empty() {
-            let policy = self.tool_policy()?;
-            let known = |id: &String| policy.tools.iter().any(|t| &t.id == id);
-            if !input.permissions.tools.iter().all(known) {
-                return Err(Error::Validation("tool_unknown"));
-            }
-        }
-        Ok(input)
     }
 
     fn bump_agent(&self, profile: &mut AgentProfile, change: AgentChange) -> Result<()> {

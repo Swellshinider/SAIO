@@ -310,13 +310,7 @@ mod tests {
             theme::install(ThemePreference::Dark, cx);
         });
         let seed = seeded("revision-form", crate::ui::runs::testkit::flow_nodes);
-        let mut run = crate::run::prepare(
-            &seed.ws.store,
-            &ScriptedGit::default(),
-            &seed.task,
-            &seed.flow,
-        )
-        .unwrap();
+        let mut run = seed.prepare(&ScriptedGit::default()).unwrap();
         run.status = RunStatus::AwaitingApproval;
         for node in run
             .nodes
@@ -342,8 +336,6 @@ mod tests {
             decided_by: None,
         };
         let thread = seed
-            .ws
-            .store
             .create_thread(ThreadCreate {
                 profile_id: seed.profile.clone(),
                 title: Some("Plan".into()),

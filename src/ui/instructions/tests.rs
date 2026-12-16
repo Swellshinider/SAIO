@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::{BackendFactory, GlobalView};
+use crate::app::{AgentsHubTab, BackendFactory, GlobalView};
 use crate::i18n::Locale;
 use crate::project::{Registry, ThemePreference, tests::Scratch};
 use crate::run::fake::{Scripted, ready_app_db_at};
@@ -54,7 +54,11 @@ fn instruction_views_render_across_locales_and_themes(cx: &mut TestAppContext) {
             visual.run_until_parked();
             assert_eq!(
                 visual.update(|_, cx| app.read(cx).global_view),
-                GlobalView::Instructions
+                GlobalView::AgentsHub
+            );
+            assert_eq!(
+                visual.update(|_, cx| app.read(cx).agents_hub_tab),
+                AgentsHubTab::Instructions
             );
             for view in 0..4 {
                 visual.update(|_, cx| {

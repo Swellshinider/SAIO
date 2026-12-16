@@ -35,6 +35,23 @@ pub(super) fn clean_task(mut input: TaskInput) -> Result<TaskInput> {
     Ok(input)
 }
 
+pub(super) fn clean_role(mut input: RoleInput) -> Result<RoleInput> {
+    input.name = input.name.trim().to_owned();
+    input.description = input
+        .description
+        .trim()
+        .chars()
+        .take(MAX_ROLE_DESCRIPTION)
+        .collect();
+    if input.name.is_empty() {
+        return Err(Error::Validation("role_name_required"));
+    }
+    if input.name.chars().count() > MAX_ROLE_NAME {
+        return Err(Error::Validation("role_name_too_long"));
+    }
+    Ok(input)
+}
+
 pub(super) fn clean_agent(mut input: AgentInput) -> Result<AgentInput> {
     input.name = input.name.trim().to_owned();
     input.description = input.description.trim().to_owned();
@@ -42,7 +59,7 @@ pub(super) fn clean_agent(mut input: AgentInput) -> Result<AgentInput> {
     input.output_schema = input.output_schema.trim().to_owned();
     input.model_policy.provider = input.model_policy.provider.trim().to_owned();
     input.model_policy.model = input.model_policy.model.trim().to_owned();
-    input.model_policy.fallbacks = trimmed(input.model_policy.fallbacks);
+    input.model_policy.fallbacks = dedup_trimmed(input.model_policy.fallbacks);
     input.permissions.filesystem.allowed_paths =
         trimmed(input.permissions.filesystem.allowed_paths);
     input.skill_ids = dedup_trimmed(input.skill_ids);
@@ -63,6 +80,21 @@ pub(super) fn clean_agent(mut input: AgentInput) -> Result<AgentInput> {
     }
     if input.model_policy.provider.is_empty() || input.model_policy.model.is_empty() {
         return Err(Error::Validation("model_required"));
+    }
+    if !providers::is_known_model(&input.model_policy.provider, &input.model_policy.model) {
+        return Err(Error::Validation("model_invalid"));
+    }
+    input
+        .model_policy
+        .fallbacks
+        .retain(|m| m != &input.model_policy.model);
+    if !input
+        .model_policy
+        .fallbacks
+        .iter()
+        .all(|m| providers::is_known_model(&input.model_policy.provider, m))
+    {
+        return Err(Error::Validation("model_invalid"));
     }
     let limits = &input.limits;
     if [

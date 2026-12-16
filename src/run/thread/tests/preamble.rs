@@ -11,8 +11,8 @@ fn session_preamble_describes_planner_and_builder_boundaries() {
     let redactor = default_redactor();
 
     let text = build_session_preamble(planner, &policy, PermissionMode::ReadOnly, &redactor);
-    assert!(text.starts_with("# Session context\nProfile: Planner (role: planner)"));
-    assert!(text.contains("Instruction preset: planner"));
+    assert!(text.starts_with("# Session context\nProfile: Planner (role: Planner)"));
+    assert!(text.contains("Instruction preset: Planner"));
     assert!(text.contains(planner.instructions.custom.as_deref().unwrap()));
     assert!(text.contains("Permission mode: Read-only"));
     assert!(text.contains("Read and search files only"));
@@ -22,7 +22,7 @@ fn session_preamble_describes_planner_and_builder_boundaries() {
 
     for mode in [PermissionMode::Ask, PermissionMode::Auto] {
         let text = build_session_preamble(builder, &policy, mode, &redactor);
-        assert!(text.contains("Profile: Builder (role: worker)"));
+        assert!(text.contains("Profile: Builder (role: Worker)"));
         assert!(text.contains(builder.instructions.custom.as_deref().unwrap()));
         assert!(text.contains("Active capabilities (within project policy): Read, Write."));
         assert!(
@@ -75,9 +75,8 @@ fn session_preamble_capabilities_respect_profile_policy_and_read_only_mode() {
         description: String::new(),
         command: "cargo test".into(),
         enabled: true,
+        agent_ids: vec![profile.id.clone()],
     });
-    let mut profile = profile;
-    profile.permissions.tools.push("custom-test".into());
     let text = build_session_preamble(&profile, &policy, PermissionMode::ReadOnly, &redactor);
     assert!(text.contains("Permission mode: Read-only"));
     assert!(!text.contains("Active capabilities"));
@@ -121,12 +120,6 @@ fn session_preamble_honors_assigned_custom_commands_without_contradiction() {
     input.permissions.filesystem.write = false;
     input.permissions.shell_execute = false;
     let mut profile = store.create_agent(input).unwrap();
-    profile.permissions.tools = vec![
-        "t-ok".into(),
-        "t-off".into(),
-        "t-denied".into(),
-        "t-push".into(),
-    ];
     let policy = ToolPolicy {
         tools: vec![
             Tool {
@@ -135,6 +128,7 @@ fn session_preamble_honors_assigned_custom_commands_without_contradiction() {
                 description: "Run tests\ntoken=example-secret-value".into(),
                 command: "cargo test".into(),
                 enabled: true,
+                agent_ids: vec![profile.id.clone()],
             },
             Tool {
                 id: "t-off".into(),
@@ -142,6 +136,7 @@ fn session_preamble_honors_assigned_custom_commands_without_contradiction() {
                 description: "Disabled".into(),
                 command: "cargo clippy".into(),
                 enabled: false,
+                agent_ids: vec![profile.id.clone()],
             },
             Tool {
                 id: "t-unassigned".into(),
@@ -149,6 +144,7 @@ fn session_preamble_honors_assigned_custom_commands_without_contradiction() {
                 description: "Not assigned".into(),
                 command: "git status".into(),
                 enabled: true,
+                agent_ids: Vec::new(),
             },
             Tool {
                 id: "t-denied".into(),
@@ -156,6 +152,7 @@ fn session_preamble_honors_assigned_custom_commands_without_contradiction() {
                 description: "Denied by policy".into(),
                 command: "sudo ls".into(),
                 enabled: true,
+                agent_ids: vec![profile.id.clone()],
             },
             Tool {
                 id: "t-push".into(),
@@ -163,6 +160,7 @@ fn session_preamble_honors_assigned_custom_commands_without_contradiction() {
                 description: "Forbidden git push".into(),
                 command: "git push".into(),
                 enabled: true,
+                agent_ids: vec![profile.id.clone()],
             },
         ],
         ..ToolPolicy::default()
@@ -282,15 +280,18 @@ fn toggling_project_memory_reopens_the_session_and_reaches_it() {
     let fake = scripted_in(&dir);
     let thread = ws
         .store
-        .create_thread(ThreadCreate {
-            profile_id,
-            title: Some("Memory test".into()),
-            model_override: None,
-            location: ExecutionLocation::Local,
-            task_id: None,
-            skill_overrides: ThreadSkillOverrides::default(),
-            instruction_overrides: Default::default(),
-        })
+        .create_thread_from(
+            &app_store_of(&ws),
+            ThreadCreate {
+                profile_id,
+                title: Some("Memory test".into()),
+                model_override: None,
+                location: ExecutionLocation::Local,
+                task_id: None,
+                skill_overrides: ThreadSkillOverrides::default(),
+                instruction_overrides: Default::default(),
+            },
+        )
         .unwrap();
     let sup = ThreadSupervisor::spawn(
         &project::db_path(&dir.0),

@@ -39,8 +39,6 @@ fn the_stream_reveals_matches_and_follows_the_end_only_from_the_end(cx: &mut Tes
     });
     let seed = seeded("thread-scroll", one_agent);
     let mut thread = seed
-        .ws
-        .store
         .create_thread(ThreadCreate {
             profile_id: seed.profile.clone(),
             title: Some("Scroll".into()),

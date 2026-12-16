@@ -37,15 +37,18 @@ fn multi_turn_streaming_tools_files_and_secret_redaction() {
 
     let thread = ws
         .store
-        .create_thread(ThreadCreate {
-            profile_id,
-            title: None,
-            model_override: None,
-            location: ExecutionLocation::Worktree,
-            task_id: None,
-            skill_overrides: Default::default(),
-            instruction_overrides: Default::default(),
-        })
+        .create_thread_from(
+            &app_store_of(&ws),
+            ThreadCreate {
+                profile_id,
+                title: None,
+                model_override: None,
+                location: ExecutionLocation::Worktree,
+                task_id: None,
+                skill_overrides: Default::default(),
+                instruction_overrides: Default::default(),
+            },
+        )
         .unwrap();
 
     let sup = ThreadSupervisor::spawn(
@@ -302,15 +305,18 @@ fn policy_escalation_approval_stale_reply_and_path_denial() {
 
     let thread = ws
         .store
-        .create_thread(ThreadCreate {
-            profile_id,
-            title: Some("Approvals".into()),
-            model_override: None,
-            location: ExecutionLocation::Worktree,
-            task_id: None,
-            skill_overrides: Default::default(),
-            instruction_overrides: Default::default(),
-        })
+        .create_thread_from(
+            &app_store_of(&ws),
+            ThreadCreate {
+                profile_id,
+                title: Some("Approvals".into()),
+                model_override: None,
+                location: ExecutionLocation::Worktree,
+                task_id: None,
+                skill_overrides: Default::default(),
+                instruction_overrides: Default::default(),
+            },
+        )
         .unwrap();
     let sup = ThreadSupervisor::spawn(
         &project::db_path(&dir.0),
@@ -401,15 +407,18 @@ fn stop_confirmed_and_unconfirmed_reconciles_thread_and_keeps_it_usable() {
 
     let thread = ws
         .store
-        .create_thread(ThreadCreate {
-            profile_id,
-            title: Some("Stop test".into()),
-            model_override: None,
-            location: ExecutionLocation::Worktree,
-            task_id: None,
-            skill_overrides: Default::default(),
-            instruction_overrides: Default::default(),
-        })
+        .create_thread_from(
+            &app_store_of(&ws),
+            ThreadCreate {
+                profile_id,
+                title: Some("Stop test".into()),
+                model_override: None,
+                location: ExecutionLocation::Worktree,
+                task_id: None,
+                skill_overrides: Default::default(),
+                instruction_overrides: Default::default(),
+            },
+        )
         .unwrap();
     let sup = ThreadSupervisor::spawn(
         &project::db_path(&dir.0),
@@ -479,27 +488,33 @@ fn local_turn_limit_idle_timeout_budget_extension_and_shutdown_withdraws_pending
 
     let th_a = ws
         .store
-        .create_thread(ThreadCreate {
-            profile_id: profile_id.clone(),
-            title: Some("Local A".into()),
-            model_override: None,
-            location: ExecutionLocation::Local,
-            task_id: None,
-            skill_overrides: Default::default(),
-            instruction_overrides: Default::default(),
-        })
+        .create_thread_from(
+            &app_store_of(&ws),
+            ThreadCreate {
+                profile_id: profile_id.clone(),
+                title: Some("Local A".into()),
+                model_override: None,
+                location: ExecutionLocation::Local,
+                task_id: None,
+                skill_overrides: Default::default(),
+                instruction_overrides: Default::default(),
+            },
+        )
         .unwrap();
     let th_b = ws
         .store
-        .create_thread(ThreadCreate {
-            profile_id,
-            title: Some("Local B".into()),
-            model_override: None,
-            location: ExecutionLocation::Local,
-            task_id: None,
-            skill_overrides: Default::default(),
-            instruction_overrides: Default::default(),
-        })
+        .create_thread_from(
+            &app_store_of(&ws),
+            ThreadCreate {
+                profile_id,
+                title: Some("Local B".into()),
+                model_override: None,
+                location: ExecutionLocation::Local,
+                task_id: None,
+                skill_overrides: Default::default(),
+                instruction_overrides: Default::default(),
+            },
+        )
         .unwrap();
 
     let sup = ThreadSupervisor::spawn_with_timeouts(
@@ -618,7 +633,7 @@ fn reconcile_turn_usage_never_double_counts_or_drops_runtime() {
 #[test]
 fn start_thread_rename_model_change_and_archive_via_supervisor() {
     let (dir, ws, profile_id) = setup_project("th-sup-cmds", true);
-    let profile = ws.store.agent(&profile_id).unwrap();
+    let profile = app_store_of(&ws).agent(&profile_id).unwrap();
     let fake = scripted_in(&dir);
     let sup = ThreadSupervisor::spawn(
         &project::db_path(&dir.0),
@@ -740,15 +755,18 @@ fn session_closed_mid_turn_cleans_up_streaming_tools_and_pending_approvals() {
     });
     let thread = ws
         .store
-        .create_thread(ThreadCreate {
-            profile_id,
-            title: Some("Crash test".into()),
-            model_override: None,
-            location: ExecutionLocation::Worktree,
-            task_id: None,
-            skill_overrides: Default::default(),
-            instruction_overrides: Default::default(),
-        })
+        .create_thread_from(
+            &app_store_of(&ws),
+            ThreadCreate {
+                profile_id,
+                title: Some("Crash test".into()),
+                model_override: None,
+                location: ExecutionLocation::Worktree,
+                task_id: None,
+                skill_overrides: Default::default(),
+                instruction_overrides: Default::default(),
+            },
+        )
         .unwrap();
     let sup =
         ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.app_db(), &dir.0, fake).unwrap();
@@ -817,15 +835,18 @@ fn pause_for_approval_budget_warning_blocks_thread_on_warning_dimension() {
     });
     let thread = ws
         .store
-        .create_thread(ThreadCreate {
-            profile_id,
-            title: Some("Budget warn".into()),
-            model_override: None,
-            location: ExecutionLocation::Worktree,
-            task_id: None,
-            skill_overrides: Default::default(),
-            instruction_overrides: Default::default(),
-        })
+        .create_thread_from(
+            &app_store_of(&ws),
+            ThreadCreate {
+                profile_id,
+                title: Some("Budget warn".into()),
+                model_override: None,
+                location: ExecutionLocation::Worktree,
+                task_id: None,
+                skill_overrides: Default::default(),
+                instruction_overrides: Default::default(),
+            },
+        )
         .unwrap();
     let sup =
         ThreadSupervisor::spawn(&project::db_path(&dir.0), &dir.app_db(), &dir.0, fake).unwrap();

@@ -240,7 +240,8 @@ fn a_profile_that_cannot_run_is_refused_with_the_code_that_says_why() {
         runnable(claude, &secret, &policy),
         Err("permission_not_enforceable")
     );
-    let model = profile(|i| i.model_policy.model = "opus&calc".into());
+    let mut model = profile(|_| {});
+    model.model_policy.model = "opus&calc".into();
     assert_eq!(runnable(claude, &model, &policy), Err("node_not_runnable"));
 }
 
@@ -308,18 +309,19 @@ fn a_guarded_shell_runs_where_the_client_cannot_hold_it_to_the_rules() {
         assert!(c.deny.contains(&rule.to_owned()), "{rule}: {:?}", c.deny);
     }
     // A writer whose tools could run what it writes.
+    let with_tool = |guarded_shell| {
+        let mut p = profile(|i| i.permissions.filesystem.write = true);
+        p.id = "writer-tooled".into();
+        p.permissions.guarded_shell = guarded_shell;
+        p
+    };
     let tool = Tool {
         id: "t".into(),
         name: "Test".into(),
         description: String::new(),
         command: "cargo test".into(),
         enabled: true,
-    };
-    let with_tool = |guarded_shell| {
-        let mut p = profile(|i| i.permissions.filesystem.write = true);
-        p.permissions.tools = vec!["t".into()];
-        p.permissions.guarded_shell = guarded_shell;
-        p
+        agent_ids: vec!["writer-tooled".into()],
     };
     let tools = open().tap(|p| p.tools = vec![tool.clone()]);
     assert_eq!(
@@ -423,6 +425,7 @@ fn antigravity_refuses_what_its_rules_cannot_say() {
 
 #[test]
 fn antigravity_runs_only_the_exact_commands_of_the_tools() {
+    let mut reader = agy(|_| {});
     let tools = open().tap(|p| {
         p.tools = vec![Tool {
             id: "t".into(),
@@ -430,10 +433,9 @@ fn antigravity_runs_only_the_exact_commands_of_the_tools() {
             description: String::new(),
             command: "python -m pytest tests/a+b.py".into(),
             enabled: true,
+            agent_ids: vec![reader.id.clone()],
         }]
     });
-    let mut reader = agy(|_| {});
-    reader.permissions.tools = vec!["t".into()];
     let c = controls(Client::Antigravity, &reader, &tools).unwrap();
     assert_eq!(c.allow, [r"command(regex:python -m pytest tests/a\+b\.py)"]);
     assert!(!c.deny.contains(&"command(*)".to_owned()));

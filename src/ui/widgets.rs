@@ -12,8 +12,6 @@ use gpui_kit::component::{Sizable, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use crate::i18n::Locale;
-use crate::model::Tool;
 use crate::theme;
 
 /// `area` scrolled by a handle the caller keeps, with its scrollbar. `overflow_y_scrollbar`
@@ -91,61 +89,6 @@ pub fn checkbox(
         .label(label.into())
         .checked(checked)
         .on_change(on_change)
-}
-
-/// Drops orphaned tool IDs (when tools are present) and renders checkboxes for each project tool.
-pub fn prune_missing_tools(tools: &[Tool], selected: &mut Vec<String>) {
-    if !tools.is_empty() {
-        selected.retain(|id| tools.iter().any(|t| &t.id == id));
-    }
-}
-
-/// Renders the custom-tool assignment checkboxes for an agent profile.
-pub fn tool_picker(
-    id_prefix: &'static str,
-    locale: Locale,
-    tools: &[Tool],
-    selected: &[String],
-    on_toggle: impl Fn(String, bool, &mut Window, &mut App) + Clone + 'static,
-    cx: &App,
-) -> Div {
-    let s = theme::surfaces(cx);
-    v_flex()
-        .w_full()
-        .gap(px(6.0))
-        .child(
-            div()
-                .text_xs()
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(s.secondary)
-                .child(locale.text("agents.tools").to_owned()),
-        )
-        .when(tools.is_empty(), |col| {
-            col.child(
-                div()
-                    .text_xs()
-                    .text_color(s.muted)
-                    .child(locale.text("agents.tools_none").to_owned()),
-            )
-        })
-        .children(tools.iter().enumerate().map(|(index, tool)| {
-            let checked = selected.contains(&tool.id);
-            let label = if tool.enabled {
-                tool.name.clone()
-            } else {
-                format!("{} ({})", tool.name, locale.text("agents.tool_disabled"))
-            };
-            let tool_id = tool.id.clone();
-            let on_toggle = on_toggle.clone();
-            checkbox(
-                (id_prefix, index),
-                label,
-                checked,
-                move |next, window, cx| {
-                    on_toggle(tool_id.clone(), *next, window, cx);
-                },
-            )
-        }))
 }
 
 /// Applies a `NumberInput` stepper increment/decrement clamped to `range`.

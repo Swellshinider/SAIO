@@ -131,11 +131,11 @@ impl SaioApp {
         if self.global_view == GlobalView::Inbox {
             return ui::inbox::render(self, window, cx);
         }
-        if self.global_view == GlobalView::Instructions {
-            return ui::instructions::render(self, window, cx);
+        if self.global_view == GlobalView::AgentsHub {
+            return ui::agents_hub::render(self, window, cx);
         }
-        if self.global_view == GlobalView::Skills {
-            return ui::skills::render(self, window, cx);
+        if self.global_view == GlobalView::Workflows {
+            return ui::workflows::render(self, window, cx);
         }
         if self.global_view == GlobalView::Settings {
             return ui::app_settings::render(self, available_width, window, cx);
@@ -476,12 +476,21 @@ impl Render for SaioApp {
                 }
                 if app.quit == Quit::Asking || app.project_close.is_some() {
                     app.answer(Answer::Stay, cx);
-                } else if modal_shown && app.global_view == GlobalView::Skills {
-                    app.skills_ui.dismiss_confirm();
+                } else if modal_shown && app.global_view == GlobalView::AgentsHub {
+                    match app.agents_hub_tab {
+                        AgentsHubTab::Roles => app.roles_ui.dismiss_confirm(),
+                        AgentsHubTab::Skills => app.skills_ui.dismiss_confirm(),
+                        AgentsHubTab::Instructions => app.instructions_ui.dismiss_confirm(),
+                        AgentsHubTab::Agents => {}
+                    }
                     cx.notify();
-                } else if modal_shown && app.global_view == GlobalView::Instructions {
-                    app.instructions_ui.dismiss_confirm();
-                    cx.notify();
+                } else if app.global_view == GlobalView::Workflows {
+                    if app.workflows_ui.dismiss_overlay() {
+                        if !modal_shown {
+                            window.focus(&app.focus_handle, cx);
+                        }
+                        cx.notify();
+                    }
                 } else if !modal_shown && app.palette.open {
                     app.close_palette(window, cx);
                 } else if !modal_shown
@@ -498,16 +507,12 @@ impl Render for SaioApp {
                     && let Some(idx) = app.entry_index(&root)
                 {
                     let tab = app.projects[idx].tab;
-                    let settings_tab = app.projects[idx].settings_tab;
                     let was_file_picker =
                         tab == Tab::Threads && app.projects[idx].screens.threads.file_picker_open();
                     let handled = match tab {
                         Tab::Threads => app.projects[idx].screens.threads.dismiss_overlay(),
                         Tab::Tasks => app.projects[idx].screens.tasks.dismiss_overlay(),
                         Tab::Runs => app.projects[idx].screens.runs.dismiss_overlay(),
-                        Tab::Settings if settings_tab == SettingsTab::Workflows => {
-                            app.projects[idx].screens.workflows.dismiss_overlay()
-                        }
                         Tab::Settings => false,
                     };
                     if handled {

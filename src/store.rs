@@ -34,6 +34,7 @@ const SCHEMA_VERSION: i64 = 1;
 
 pub const PROJECT: &str = "project";
 pub const TASK: &str = "task";
+pub const ROLE: &str = "role";
 pub const AGENT: &str = "agent";
 pub const FLOW: &str = "flow";
 pub const PROVIDER: &str = "provider";
@@ -48,9 +49,12 @@ pub const THREAD_ITEM: &str = "thread_item";
 const BUDGET_ID: &str = "budget";
 const POLICY_ID: &str = "tool_policy";
 const SKILL_BUDGET_ID: &str = "skill_budget";
+const GLOBAL_DEFAULTS_SEEDED_ID: &str = "global_defaults_seeded";
 
 const MAX_ENTRY: usize = 120;
 const MAX_TOOL_NAME: usize = 120;
+const MAX_ROLE_NAME: usize = 60;
+const MAX_ROLE_DESCRIPTION: usize = 300;
 pub const MAX_THREAD_TITLE: usize = 120;
 
 pub struct Store {
@@ -69,8 +73,15 @@ impl Store {
         Ok(store)
     }
 
-    /// Opens or creates the app-wide database (provider settings), with its directory.
+    /// Opens or creates the app-wide database (providers, roles, agents, workflows, skills and
+    /// instructions), seeding starter defaults once on first install.
     pub fn open_app(path: &Path) -> Result<Self> {
+        let store = Self::open_app_unseeded(path)?;
+        store.ensure_global_defaults()?;
+        Ok(store)
+    }
+
+    fn open_app_unseeded(path: &Path) -> Result<Self> {
         // SQLite would open an empty path as a private temporary database.
         if path.as_os_str().is_empty() {
             return Err(Error::Validation("app_db_unavailable"));
@@ -80,6 +91,15 @@ impl Store {
         }
         let store = Self::open(path)?;
         store.ensure_providers()?;
+        Ok(store)
+    }
+
+    /// Opens an app database with providers only (marking defaults as already seeded so tests
+    /// can build an exact set of agents and workflows).
+    #[cfg(test)]
+    pub fn open_app_empty(path: &Path) -> Result<Self> {
+        let store = Self::open_app_unseeded(path)?;
+        store.put(SETTINGS, GLOBAL_DEFAULTS_SEEDED_ID, &true)?;
         Ok(store)
     }
 
@@ -132,6 +152,22 @@ impl Store {
             }
         }
         Ok(())
+    }
+
+    /// Seeds starter roles, default agents and the default workflow once on first install.
+    fn ensure_global_defaults(&self) -> Result<()> {
+        if self.find::<bool>(SETTINGS, GLOBAL_DEFAULTS_SEEDED_ID)? == Some(true) {
+            return Ok(());
+        }
+        self.atomic(|store| {
+            if store.find::<bool>(SETTINGS, GLOBAL_DEFAULTS_SEEDED_ID)? == Some(true) {
+                return Ok(());
+            }
+            let client = providers::preferred_native(&store.providers()?);
+            crate::defaults::seed_app_defaults(store, client)?;
+            store.put(SETTINGS, GLOBAL_DEFAULTS_SEEDED_ID, &true)?;
+            Ok(())
+        })
     }
 
     /// Runs `work` in one transaction. Nothing is kept if it fails.

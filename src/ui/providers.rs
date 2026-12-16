@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::theme::ActiveTheme;
-use gpui_kit::component::{Sizable, h_flex, v_flex};
+use gpui_kit::component::{Icon, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
@@ -27,8 +27,16 @@ use crate::theme::{self, Tone};
 /// The least time between two automatic usage queries of a provider.
 const USAGE_PAUSE: Duration = Duration::from_secs(60);
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ProviderTab {
+    #[default]
+    Subscription,
+    ApiKey,
+}
+
 #[derive(Default)]
 pub struct State {
+    pub(crate) tab: ProviderTab,
     /// Checks still running, by provider id.
     pending: Vec<(String, Receiver<CheckResult>)>,
     /// Usage queries still running, by provider id.
@@ -122,7 +130,8 @@ fn status_tone(status: ProviderStatus) -> Tone {
 
 fn kind_key(kind: ProviderKind) -> &'static str {
     match kind {
-        ProviderKind::NativeClient | ProviderKind::Api => "providers.kind.native_client",
+        ProviderKind::NativeClient => "providers.kind.native_client",
+        ProviderKind::Api => "providers.kind.api_key",
     }
 }
 
@@ -131,25 +140,161 @@ pub(super) fn minute(iso: &str) -> String {
     iso.get(..16).unwrap_or(iso).replace('T', " ")
 }
 
-/// The provider cards and recovery profiles, shown in a section of App Settings.
+/// The provider tabs (Subscription vs API Key), shown in a section of App Settings.
 pub fn render(app: &mut SaioApp, cx: &mut Context<SaioApp>) -> AnyElement {
     let locale = app.locale;
-    match app.providers() {
-        Ok(list) => {
-            let mut stack = v_flex().w_full().gap(px(theme::SECTION_GAP));
-            for (idx, provider) in list.iter().enumerate() {
-                let checking = app.providers_ui.is_checking(&provider.id);
-                let usage_section = (provider.enabled
-                    && provider.kind == ProviderKind::NativeClient)
-                    .then(|| super::usage::section(app, idx, provider, cx));
-                stack = stack.child(
-                    render_card(idx, provider, checking, locale, cx).children(usage_section),
-                );
+    let s = theme::surfaces(cx);
+    let active_tab = app.providers_ui.tab;
+
+    let tabs = h_flex().items_center().gap(px(4.0)).children(
+        [
+            (
+                ProviderTab::Subscription,
+                "providers-tab-subscription",
+                "providers.tab.subscription",
+                theme::icon::PROVIDER,
+            ),
+            (
+                ProviderTab::ApiKey,
+                "providers-tab-api-key",
+                "providers.tab.api_key",
+                theme::icon::KEY,
+            ),
+        ]
+        .into_iter()
+        .map(|(tab, id, key, icon)| {
+            let selected = active_tab == tab;
+            h_flex()
+                .id(id)
+                .debug_selector(move || id.to_owned())
+                .px(px(12.0))
+                .py(px(6.0))
+                .rounded(px(theme::WIDGET_RADIUS))
+                .gap(px(6.0))
+                .items_center()
+                .cursor_pointer()
+                .bg(if selected {
+                    s.active_row
+                } else {
+                    hsla(0.0, 0.0, 0.0, 0.0)
+                })
+                .hover(|st| st.bg(if selected { s.active_row } else { s.hover }))
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    app.providers_ui.tab = tab;
+                    cx.notify();
+                }))
+                .child(
+                    Icon::new(icon)
+                        .xsmall()
+                        .text_color(if selected { s.text } else { s.muted }),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(if selected {
+                            FontWeight::MEDIUM
+                        } else {
+                            FontWeight::NORMAL
+                        })
+                        .text_color(if selected { s.text } else { s.secondary })
+                        .child(locale.text(key).to_owned()),
+                )
+        }),
+    );
+
+    let tab_body: AnyElement = match active_tab {
+        ProviderTab::Subscription => match app.providers() {
+            Ok(list) => {
+                let mut stack = v_flex().w_full().gap(px(theme::SECTION_GAP));
+                for (idx, provider) in list.iter().enumerate() {
+                    let checking = app.providers_ui.is_checking(&provider.id);
+                    let usage_section = (provider.enabled
+                        && provider.kind == ProviderKind::NativeClient)
+                        .then(|| super::usage::section(app, idx, provider, cx));
+                    stack = stack.child(
+                        render_card(idx, provider, checking, locale, cx).children(usage_section),
+                    );
+                }
+                stack.into_any_element()
             }
-            stack.into_any_element()
-        }
-        Err(e) => theme::notice(Tone::Danger, error_text(locale, &e), cx).into_any_element(),
+            Err(e) => theme::notice(Tone::Danger, error_text(locale, &e), cx).into_any_element(),
+        },
+        ProviderTab::ApiKey => render_api_key_tab(locale, cx).into_any_element(),
+    };
+
+    v_flex()
+        .w_full()
+        .gap(px(theme::SECTION_GAP))
+        .child(
+            div()
+                .w_full()
+                .pb(px(10.0))
+                .border_b_1()
+                .border_color(s.border)
+                .child(tabs),
+        )
+        .child(tab_body)
+        .into_any_element()
+}
+
+fn render_api_key_tab(locale: crate::i18n::Locale, cx: &App) -> Div {
+    let s = theme::surfaces(cx);
+    let mut stack = v_flex()
+        .w_full()
+        .gap(px(theme::SECTION_GAP))
+        .child(theme::notice(
+            Tone::Info,
+            locale.text("providers.api.intro").to_owned(),
+            cx,
+        ));
+    for entry in providers::api_catalog() {
+        stack = stack.child(
+            theme::card(cx)
+                .w_full()
+                .gap(px(10.0))
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.0))
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap(px(10.0))
+                                .child(
+                                    div()
+                                        .text_size(px(16.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(s.text)
+                                        .child(entry.name),
+                                )
+                                .child(theme::chip(
+                                    locale.text(kind_key(ProviderKind::Api)).to_owned(),
+                                    cx,
+                                )),
+                        )
+                        .child(theme::badge(
+                            Tone::Neutral,
+                            locale.text("providers.api.coming_soon").to_owned(),
+                            cx,
+                        )),
+                )
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(s.muted)
+                                .child(locale.text("providers.api.env_label").to_owned()),
+                        )
+                        .child(theme::mono_chip(entry.env_var, cx)),
+                ),
+        );
     }
+    stack
 }
 
 fn render_card(

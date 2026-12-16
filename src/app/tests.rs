@@ -69,6 +69,7 @@ fn first_run(app: &SaioApp) -> Option<Run> {
 fn act(app: &Entity<SaioApp>, action: ui::runs::Act, cx: &mut TestAppContext) {
     app.update(cx, |app, cx| {
         let idx = app.current_index().expect("project selected");
+        let app_store = app.app_store.as_ref();
         let ProjectEntry {
             root,
             runner,
@@ -81,6 +82,7 @@ fn act(app: &Entity<SaioApp>, action: ui::runs::Act, cx: &mut TestAppContext) {
         };
         let mut ctx = Ctx {
             ws,
+            app_store,
             locale: app.locale,
             toasts: &mut app.toasts,
             root,

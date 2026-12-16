@@ -77,7 +77,7 @@ Search, history and transcript export make no network call.
 ```text
 src/main.rs       arguments (--version/--help/path, and the hidden --memory-mcp <project>), startup errors, Windows GUI console attach, GPUI application and window setup
 src/app.rs        shell (children in src/app/): title bar (with VS Code-style Update pill & hover card), chat-first workspace sidebar, command palette, App Settings, Release Notes, project-owned screens/runners, the app-level store, close guards
-src/ui/           one module per screen, large screens with children in a folder of the same name (threads.rs, run_card.rs, changes.rs, inbox.rs, runs.rs, tasks.rs, settings.rs, app_settings.rs, release_notes.rs, plan_revision.rs, ...), markdown.rs (safe Markdown renderer for agent text and release notes), command palette, the confirmation modal (confirm.rs), plus shared widgets
+src/ui/           one module per screen, large screens with children in a folder of the same name (threads.rs, run_card.rs, changes.rs, inbox.rs, runs.rs, tasks.rs, agents_hub.rs, agents.rs, roles.rs, skills.rs, instructions.rs, workflows.rs, settings.rs, app_settings.rs, providers.rs, release_notes.rs, plan_revision.rs, ...), markdown.rs (safe Markdown renderer for agent text and release notes), command palette, the confirmation modal (confirm.rs), plus shared widgets
 src/update.rs     strictly allowlisted, SHA-256 verified GitHub Releases auto-update worker (`UpdateBackend` trait + fake for tests)
 src/error.rs      machine-readable error codes the UI translates as error.<code>
 src/model.rs      domain types, serialized as the stored JSON
@@ -112,7 +112,7 @@ src/run/fake.rs   scripted backend for tests outside the engine (Runs screen and
 src/project.rs    .saio/ directory, lock, copy-from, recent projects, the app database path
 src/memory.rs     project memory: the entries in .saio/memory/, their bounds, and how each client is told to start the tool server
 src/memory/mcp.rs the `saio --memory-mcp <project>` stdio server that gives agents the memory tools
-src/defaults.rs   the default agents and workflow a new project starts with
+src/defaults.rs   first-install starter roles, agents and workflow seeded into the app database, plus custom tool examples
 src/providers.rs  provider catalog and the client check
 src/skills.rs     app-wide agent skills: deterministic local token estimator, hybrid activation resolution, bounded prompt injection, SKILL.md import/export, starter templates
 src/instructions.rs app-wide instruction resolution, immutable snapshots and bounded prompt formatting, reusing skill activation and token estimation
@@ -126,16 +126,16 @@ UI translates, so no stored or logged value carries user-facing prose.
 
 ## Projects and configuration
 
-Each project has its own identity and folder, with settings for agents, workflow
-definitions, budget and tool policy. Workflow definitions refer to agents in the same
-project. Providers are not project settings: they are [app-wide](#providers).
+Each project has its own identity, folder, tasks, conversations, runs, memory, budget and tool
+policy (including project-local custom tools). Providers, roles, agent profiles, workflow
+definitions, skills and instructions are app-wide in `<config_dir>/saio.db` and shared across
+every project.
 
-When creating a project the operator may copy settings from another one
-([setup](agents/desktop-app.md#setup)). Settings are copied by value and keep their IDs, which
-stay valid because the new project starts empty. Versions start over. Tasks, credentials and
-credential references are never copied. The source is read in one consistent snapshot, so a
-workflow never arrives without its agents. Creation is all or nothing: a refused request
-writes nothing, and a failure removes only what that attempt created.
+When creating a project the operator may copy project settings (budget and tool policy) from
+another one ([setup](agents/desktop-app.md#setup)). Settings are copied by value. Tasks,
+credentials and credential references are never copied. The source is read in one consistent
+snapshot. Creation is all or nothing: a refused request writes nothing, and a failure removes
+only what that attempt created.
 
 ## Storage
 
@@ -189,13 +189,18 @@ The config directory is `SAIO_CONFIG_DIR`, else `%APPDATA%\SAIO` on Windows and
 
 The same directory holds the app database, `<config_dir>/saio.db`, opened with the same
 `Store` type and the same WAL mode and schema version rules as a project database. It holds
-the provider configuration (enabled flag, client check result and version) and app-wide agent
-skills (`kind = "skill"`), reusable instructions (`kind = "instruction"`) and soft skill token
-budget preferences (`kind = "settings"`, `id = "skill_budget"`, see
-[Agent skills](#agent-skills)). Provider records in a project database are ignored, and a new
-project database gets none. Provider credentials are in neither database. The app opens it with
+the provider configuration (enabled flag, client check result and version), user-defined roles
+(`kind = "role"`), global agent profiles (`kind = "agent"`), global workflow definitions
+(`kind = "flow"`), app-wide agent skills (`kind = "skill"`), reusable instructions
+(`kind = "instruction"`) and soft skill token budget preferences (`kind = "settings"`,
+`id = "skill_budget"`, see [Agent skills](#agent-skills)). On first install, `Store::open_app`
+seeds starter roles, three starter agent profiles (Planner, Builder, Reviewer) and a starter
+workflow ("Plan, build, review") once, recorded under `kind = "settings"`,
+`id = "global_defaults_seeded"`; editing or deleting those starter records never recreates them.
+Provider, agent and workflow records in a project database are ignored, and a new project
+database gets none. Provider credentials are in neither database. The app opens it with
 `Store::open_app` at `project::app_db_path()`, and passes that path to each project's runner and
-thread supervisor. If it cannot be opened, SAIO shows the error and the providers stay
+thread supervisor. If it cannot be opened, SAIO shows the error and global configuration stays
 unavailable.
 
 The recovery profiles are per user as well. Their overlap guard (a project may not hold the
@@ -283,11 +288,13 @@ by the test run, never a provider.
 
 ## Providers
 
-The catalog lists the runnable native clients: Claude Code, Codex and Antigravity. The operator
-enables the ones they use once, in App Settings, for every project, and the choice is stored in the
-app database. A run or a thread reads it from there. Testing a client runs `<client> --version`
-under the [local access](security.md#local-access) rules, and stops it, with what it started, at a
-timeout. It proves the client is installed and nothing about sign-in.
+The **Subscription** tab lists the runnable native clients: Claude Code, Codex and Antigravity.
+The **API Key** tab lists direct API key providers (Anthropic API, OpenAI API, Google Gemini
+API) separately; direct API key execution is not active. The operator enables the native clients
+they use once, in App Settings, for every project, and the choice is stored in the app database.
+A run or a thread reads providers, agents and workflows from the app database. Testing a client
+runs `<client> --version` under the [local access](security.md#local-access) rules, and stops it,
+with what it started, at a timeout. It proves the client is installed and nothing about sign-in.
 
 Subscription usage comes from the client (`src/run/usage.rs`), with its own sign-in and no model
 turn: Claude Code answers the `get_usage` control request (experimental, so a build may answer
@@ -298,16 +305,16 @@ within 45 seconds. The window length, model group, percentage, reset time and pl
 is stored, on the provider in the app database. A client without subscription limits, such as one
 on an API key, is reported as unavailable, and the last stored answer stays.
 
-Providers are app-wide because they belong to the machine and the operator: a client is
-installed once and signed in once. Agents, workflows, budget and tool policy stay per
-project, so a project still decides what its agents may do. Every SAIO process on the machine
-shares the app database, so a check result is a fact about the machine that any of them may
-refresh. Losing the app database loses only the enabled flags, check results and usage answers.
+Providers, roles, agents, workflows, skills and instructions are app-wide in `<config_dir>/saio.db`
+so the operator configures their team once and uses it across projects. Budget, tool policy,
+custom tools and memory stay per project, so each project decides its own limits, allowed hosts,
+denied paths/commands and which global agents can invoke each project tool (`Tool::agent_ids`).
+Every SAIO process on the machine shares the app database.
 
 ## Agent skills
 
 Agent skills are app-wide, reusable instructions (`src/skills.rs`), stored as `Skill`
-documents in the app database and managed in the global **Skills** view. SAIO resolves and
+documents in the app database and managed under **Agents → Skills**. SAIO resolves and
 injects these skills itself. Native client configuration follows the profile's "Load my client
 configuration" option and the adapter's capabilities (see
 [Agent execution](agents/agent-execution.md#agent-execution) and the
@@ -337,7 +344,7 @@ description, Markdown content, activation rule, priority, enabled state and vers
 Activation follows the same global, role-based, profile assignment and conversation override
 rules as [agent skills](#agent-skills), with independent selections and limits.
 
-The [Instructions view](agents/desktop-app.md#workspace) manages the library, and agent
+The [Instructions tab](agents/desktop-app.md#agents-hub) manages the library, and agent
 profiles and conversations select from it. Estimates use the same deterministic local estimator
 as Skills.
 

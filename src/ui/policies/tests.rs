@@ -33,6 +33,7 @@ fn form_and_policy_convert_both_ways() {
             description: String::new(),
             command: "cargo test".into(),
             enabled: false,
+            agent_ids: Vec::new(),
         }],
         codex_features: vec!["hooks".into()],
         inherit_env: vec!["JAVA_HOME".into()],
@@ -62,8 +63,6 @@ fn workspace(label: &str) -> (Scratch, Workspace) {
             name: "Demo".into(),
             description: String::new(),
             copy: None,
-            defaults: false,
-            default_provider: None,
             clear_denied_paths: false,
         },
     )
@@ -77,6 +76,7 @@ fn save_writes_valid_drafts_and_keeps_invalid_ones_inline() {
     let mut toasts = Toasts::default();
     let mut cx = Ctx {
         ws: &ws,
+        app_store: None,
         locale: Locale::English,
         toasts: &mut toasts,
         root: std::path::Path::new(""),
@@ -121,6 +121,7 @@ fn tools_are_saved_with_ids_and_a_bad_one_stays_inline() {
     let mut toasts = Toasts::default();
     let mut cx = Ctx {
         ws: &ws,
+        app_store: None,
         locale: Locale::English,
         toasts: &mut toasts,
         root: std::path::Path::new(""),
@@ -138,6 +139,7 @@ fn tools_are_saved_with_ids_and_a_bad_one_stays_inline() {
         description: String::new(),
         command: command.into(),
         enabled: true,
+        agent_ids: Vec::new(),
     };
     edit.draft.add_tool(blank(" Tests ", "pipe | me"));
     save_policy(&mut edit, &mut cx);
@@ -159,16 +161,35 @@ fn tools_are_saved_with_ids_and_a_bad_one_stays_inline() {
 }
 
 #[test]
-fn tool_picker_drops_missing_tool_ids() {
-    let tool = |id: &str, enabled: bool| Tool {
-        id: id.into(),
-        name: format!("Tool {id}"),
-        description: String::new(),
-        command: "git status".into(),
-        enabled,
+fn tools_preserve_assigned_global_agent_ids_on_save() {
+    let (_dir, ws) = workspace("policies-agent-ids");
+    let mut toasts = Toasts::default();
+    let mut cx = Ctx {
+        ws: &ws,
+        app_store: None,
+        locale: Locale::English,
+        toasts: &mut toasts,
+        root: std::path::Path::new(""),
+        runner: None,
     };
-    let tools = [tool("a", true), tool("b", false)];
-    let mut selected = vec!["b".to_owned(), "gone".to_owned()];
-    widgets::prune_missing_tools(&tools, &mut selected);
-    assert_eq!(selected, ["b"]);
+    let saved = ws.store.tool_policy().unwrap();
+    let mut edit = Edit {
+        draft: PolicyForm::from_policy(&saved),
+        saved,
+        error: None,
+    };
+    edit.draft.add_tool(Tool {
+        id: String::new(),
+        name: "Tests".into(),
+        description: String::new(),
+        command: "cargo test".into(),
+        enabled: true,
+        agent_ids: vec!["agent-1".into(), "agent-1".into(), "agent-2".into()],
+    });
+    save_policy(&mut edit, &mut cx);
+    assert_eq!(edit.error, None);
+    assert_eq!(
+        ws.store.tool_policy().unwrap().tools[0].agent_ids,
+        vec!["agent-1", "agent-2"]
+    );
 }

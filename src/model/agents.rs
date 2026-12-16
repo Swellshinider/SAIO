@@ -2,21 +2,25 @@ use serde::{Deserialize, Serialize};
 
 use super::*;
 
-// ---- Agent profiles --------------------------------------------------------
+// ---- Agent roles -----------------------------------------------------------
 
-/// Roles SAIO ships names for. Custom roles are allowed.
-pub const STANDARD_ROLES: [&str; 10] = [
-    "manager",
-    "orchestrator",
-    "explorer",
-    "context_synthesizer",
-    "planner",
-    "worker",
-    "integrator",
-    "test_agent",
-    "reviewer",
-    "review_synthesizer",
-];
+/// A user-configurable role label shared across agents, skills and instructions.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AgentRole {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub updated_at: Iso8601,
+}
+
+/// What the operator edits on a role.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RoleInput {
+    pub name: String,
+    pub description: String,
+}
+
+// ---- Agent profiles --------------------------------------------------------
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]

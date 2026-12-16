@@ -34,9 +34,9 @@ use gpui_kit::*;
 use crate::error::Error;
 use crate::i18n::Locale;
 use crate::model::{
-    ApprovalAction, ApprovalStatus, GitJobAction, GitJobStatus, InstanceStatus, NodeStatus,
-    Provider, RunStatus, Skill, SkillBudgetConfig, TaskStatus, ThreadApprovalStatus,
-    ThreadItemKind, ThreadStatus,
+    AgentProfile, AgentRole, ApprovalAction, ApprovalStatus, GitJobAction, GitJobStatus,
+    InstanceStatus, NodeStatus, Provider, RunStatus, Skill, SkillBudgetConfig, TaskStatus,
+    ThreadApprovalStatus, ThreadItemKind, ThreadStatus, WorkflowDefinition,
 };
 use crate::project::{self, Registry, ThemePreference, Workspace};
 use crate::run::logs;
@@ -150,10 +150,19 @@ pub(crate) enum GlobalView {
     #[default]
     Project,
     Inbox,
-    Skills,
-    Instructions,
+    AgentsHub,
+    Workflows,
     Settings,
     ReleaseNotes,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum AgentsHubTab {
+    #[default]
+    Agents,
+    Roles,
+    Skills,
+    Instructions,
 }
 
 #[cfg_attr(any(not(target_os = "windows"), test), allow(dead_code))]
@@ -283,8 +292,6 @@ pub(crate) struct AttentionItem {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SettingsTab {
-    Agents,
-    Workflows,
     Policies,
     Memory,
 }
@@ -360,8 +367,6 @@ pub(crate) struct Screens {
     pub threads: ui::threads::State,
     pub tasks: ui::tasks::State,
     pub runs: ui::runs::State,
-    pub agents: ui::agents::State,
-    pub workflows: ui::workflows::State,
     pub policies: ui::policies::State,
     pub memory: ui::memory::State,
 }
@@ -472,9 +477,13 @@ pub struct SaioApp {
     pub(crate) projects: Vec<ProjectEntry>,
     pub(crate) selected: Option<PathBuf>,
     pub(crate) global_view: GlobalView,
+    pub(crate) agents_hub_tab: AgentsHubTab,
     pub(crate) inbox: ui::inbox::State,
+    pub(crate) agents_ui: ui::agents::State,
+    pub(crate) roles_ui: ui::roles::State,
     pub(crate) skills_ui: ui::skills::State,
     pub(crate) instructions_ui: ui::instructions::State,
+    pub(crate) workflows_ui: ui::workflows::State,
     pub(crate) backend: BackendFactory,
     /// The app-wide database that holds the provider settings.
     pub(crate) app_db: PathBuf,

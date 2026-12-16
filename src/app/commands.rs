@@ -93,10 +93,10 @@ impl SaioApp {
         theme::set_zoom(percent, cx);
         // Resizable panels keep their size in window pixels: make them anew.
         self.sidebar_resize = None;
+        self.workflows_ui.reset_split();
         for entry in &mut self.projects {
             entry.screens.runs.reset_split();
             entry.screens.threads.reset_split();
-            entry.screens.workflows.reset_split();
         }
         cx.notify();
     }
@@ -124,14 +124,7 @@ impl SaioApp {
     }
 
     fn over_workflow_canvas(&self, at: Point<Pixels>) -> bool {
-        self.global_view == GlobalView::Project
-            && self
-                .selected
-                .as_deref()
-                .and_then(|root| self.entry_index(root))
-                .map(|i| &self.projects[i])
-                .filter(|e| e.tab == Tab::Settings && e.settings_tab == SettingsTab::Workflows)
-                .is_some_and(|e| e.screens.workflows.canvas_contains(at))
+        self.global_view == GlobalView::Workflows && self.workflows_ui.canvas_contains(at)
     }
 
     pub(crate) fn set_sidebar_open(&mut self, open: bool) {
@@ -405,33 +398,57 @@ impl SaioApp {
             PaletteAction::OpenInbox => {
                 self.global_view = GlobalView::Inbox;
             }
+            PaletteAction::OpenAgents => {
+                self.open_agents_hub(AgentsHubTab::Agents, cx);
+                return;
+            }
+            PaletteAction::OpenRoles => {
+                self.open_agents_hub(AgentsHubTab::Roles, cx);
+                return;
+            }
+            PaletteAction::NewRole => {
+                self.roles_ui.open_new();
+                self.open_agents_hub(AgentsHubTab::Roles, cx);
+                return;
+            }
+            PaletteAction::OpenWorkflows => {
+                self.open_workflows(cx);
+                return;
+            }
             PaletteAction::OpenInstructions => {
                 self.instructions_ui.open_list();
                 self.open_instructions(cx);
+                return;
             }
             PaletteAction::NewInstruction => {
                 self.instructions_ui.open_new();
                 self.open_instructions(cx);
+                return;
             }
             PaletteAction::OpenInstruction(id) => {
                 self.instructions_ui.open_detail(id);
                 self.open_instructions(cx);
+                return;
             }
             PaletteAction::OpenSkills => {
                 self.skills_ui.open_list();
                 self.open_skills(cx);
+                return;
             }
             PaletteAction::NewSkill => {
                 self.skills_ui.open_new();
                 self.open_skills(cx);
+                return;
             }
             PaletteAction::ImportSkill => {
                 self.skills_ui.open_import();
                 self.open_skills(cx);
+                return;
             }
             PaletteAction::OpenSkill(id) => {
                 self.skills_ui.open_detail(id);
                 self.open_skills(cx);
+                return;
             }
             PaletteAction::OpenAppSettings(section) => {
                 self.global_view = GlobalView::Settings;
@@ -483,23 +500,16 @@ impl SaioApp {
                 }
             }
             PaletteAction::NewAgent => {
-                self.global_view = GlobalView::Project;
-                if let Some(idx) = self.current_index() {
-                    self.projects[idx].tab = Tab::Settings;
-                    self.projects[idx].settings_tab = SettingsTab::Agents;
-                    if matches!(self.projects[idx].mode, Mode::Project(_)) {
-                        let providers = self.providers().unwrap_or_default();
-                        self.projects[idx].screens.agents.open_new(&providers);
-                    }
-                }
+                let providers = self.providers().unwrap_or_default();
+                let roles = self.roles().unwrap_or_default();
+                self.agents_ui.open_new(&providers, &roles);
+                self.open_agents_hub(AgentsHubTab::Agents, cx);
+                return;
             }
             PaletteAction::NewWorkflow => {
-                self.global_view = GlobalView::Project;
-                if let Some(idx) = self.current_index() {
-                    self.projects[idx].tab = Tab::Settings;
-                    self.projects[idx].settings_tab = SettingsTab::Workflows;
-                    self.projects[idx].screens.workflows.open_new();
-                }
+                self.workflows_ui.open_new();
+                self.open_workflows(cx);
+                return;
             }
             PaletteAction::ToggleSidebar => {
                 self.set_sidebar_open(!self.sidebar_open);

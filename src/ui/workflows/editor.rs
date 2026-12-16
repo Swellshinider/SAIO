@@ -7,37 +7,29 @@ use crate::theme::px;
 
 pub(super) fn render_editor(
     app: &mut SaioApp,
-    index: usize,
     window: &mut Window,
     cx: &mut Context<SaioApp>,
 ) -> AnyElement {
     let loc = app.locale;
     let s = theme::surfaces(cx);
-    let root = app.projects[index].root.clone();
 
-    let (agents, agents_error) = {
-        let Mode::Project(ws) = &app.projects[index].mode else {
-            return div().into_any_element();
-        };
-        match ws.store.agents() {
-            Ok(a) => (a, None),
-            Err(e) => (Vec::new(), Some(error_text(loc, &e))),
-        }
+    let (agents, agents_error) = match app.agents() {
+        Ok(a) => (a, None),
+        Err(e) => (Vec::new(), Some(error_text(loc, &e))),
     };
 
-    ensure_flow_inputs(app, index, window, cx);
-    let selected_step_id = app.projects[index]
-        .screens
-        .workflows
+    ensure_flow_inputs(app, window, cx);
+    let selected_step_id = app
+        .workflows_ui
         .editing
         .as_ref()
         .and_then(|ed| ed.selected.clone());
     if let Some(sid) = &selected_step_id {
-        ensure_step_inputs(app, index, sid, window, cx);
+        ensure_step_inputs(app, sid, window, cx);
     }
 
     let (input, dirty, is_new, ids_valid, id_input_invalid, saved_info, split_state) = {
-        let Some(ed) = app.projects[index].screens.workflows.editing.as_mut() else {
+        let Some(ed) = app.workflows_ui.editing.as_mut() else {
             return div().into_any_element();
         };
         let split = ed
@@ -83,10 +75,6 @@ pub(super) fn render_editor(
         input.name.clone()
     };
 
-    let r_back = root.to_path_buf();
-    let r_rev = root.to_path_buf();
-    let r_save = root.to_path_buf();
-
     let header = h_flex()
         .w_full()
         .px(px(20.0))
@@ -109,14 +97,12 @@ pub(super) fn render_editor(
                         .small()
                         .icon(theme::icon::ARROW_LEFT)
                         .label(loc.text("common.back").to_owned())
-                        .on_click(cx.listener(move |app, _, _, cx| {
-                            if let Some(i) = app.entry_index(&r_back)
-                                && let Some(ed) = app.projects[i].screens.workflows.editing.as_mut()
-                            {
+                        .on_click(cx.listener(|app, _, _, cx| {
+                            if let Some(ed) = app.workflows_ui.editing.as_mut() {
                                 if ed.dirty() {
                                     ed.confirm_leave = true;
                                 } else {
-                                    app.projects[i].screens.workflows.editing = None;
+                                    app.workflows_ui.editing = None;
                                 }
                                 cx.notify();
                             }
@@ -165,10 +151,8 @@ pub(super) fn render_editor(
                         .small()
                         .label(loc.text("workflows.revert").to_owned())
                         .disabled(!dirty)
-                        .on_click(cx.listener(move |app, _, _, cx| {
-                            if let Some(i) = app.entry_index(&r_rev)
-                                && let Some(ed) = app.projects[i].screens.workflows.editing.as_mut()
-                            {
+                        .on_click(cx.listener(|app, _, _, cx| {
+                            if let Some(ed) = app.workflows_ui.editing.as_mut() {
                                 revert_edits(ed);
                                 cx.notify();
                             }
@@ -180,28 +164,26 @@ pub(super) fn render_editor(
                         .small()
                         .label(loc.text("common.save").to_owned())
                         .disabled(!can_save)
-                        .on_click(cx.listener(move |app, _, _, cx| {
-                            let Some(i) = app.entry_index(&r_save) else {
-                                return;
-                            };
-                            let pending_rename = app.projects[i]
-                                .screens
-                                .workflows
+                        .on_click(cx.listener(|app, _, _, cx| {
+                            let pending_rename = app
+                                .workflows_ui
                                 .editing
                                 .as_ref()
                                 .and_then(|ed| ed.step_inputs.as_ref())
                                 .map(|si| (si.node_id.clone(), si.id.read(cx).value().to_string()));
-                            let ProjectEntry {
-                                root: entry_root,
-                                runner,
-                                mode: Mode::Project(ws),
-                                screens,
-                                ..
-                            } = &mut app.projects[i]
-                            else {
+                            let Some(store) = app.app_store.as_ref() else {
+                                app.toasts.push(
+                                    error_text(
+                                        app.locale,
+                                        &Error::Validation("app_db_unavailable"),
+                                    ),
+                                    Tone::Danger,
+                                );
+                                cx.notify();
                                 return;
                             };
-                            if let Some(ed) = screens.workflows.editing.as_mut() {
+                            let mut saved = false;
+                            if let Some(ed) = app.workflows_ui.editing.as_mut() {
                                 // Commit any pending step ID edit before saving; block if invalid.
                                 if let Some((cur_id, typed)) = pending_rename {
                                     let trimmed = typed.trim();
@@ -225,22 +207,18 @@ pub(super) fn render_editor(
                                         }
                                     }
                                 }
-                                let mut ctx = Ctx {
-                                    ws,
-                                    locale: app.locale,
-                                    toasts: &mut app.toasts,
-                                    root: entry_root,
-                                    runner: runner.as_ref(),
-                                };
-                                save_edits(ed, &mut ctx);
+                                saved = save_edits(ed, store, app.locale, &mut app.toasts);
+                            }
+                            if saved {
+                                app.global_config_changed();
                             }
                             cx.notify();
                         })),
                 ),
         );
 
-    let canvas_el = canvas::render(app, index, &root, &issues, &agents, cx);
-    let inspector_el = render_inspector(app, index, &root, &issues, &agents, cx);
+    let canvas_el = canvas::render(app, &issues, &agents, cx);
+    let inspector_el = render_inspector(app, &issues, &agents, cx);
 
     let room = theme::viewport_width(window, cx);
     let max_panel = (room * 0.55).min(room - MIN_CANVAS).max(MIN_PANEL);
@@ -286,17 +264,12 @@ pub(super) fn render_editor(
 }
 
 /// Asks before leaving the editor with unsaved changes.
-pub(crate) fn render_confirm(
-    app: &SaioApp,
-    index: usize,
-    cx: &mut Context<SaioApp>,
-) -> Option<AnyElement> {
-    let editing = app.projects[index].screens.workflows.editing.as_ref()?;
+pub(crate) fn render_confirm(app: &SaioApp, cx: &mut Context<SaioApp>) -> Option<AnyElement> {
+    let editing = app.workflows_ui.editing.as_ref()?;
     if !editing.confirm_leave {
         return None;
     }
     let locale = app.locale;
-    let root = app.projects[index].root.clone();
     let ask = Confirm {
         id: "wf-leave",
         title: locale.text("workflows.leave_title").to_owned(),
@@ -307,20 +280,15 @@ pub(crate) fn render_confirm(
         accept: locale.text("workflows.leave").to_owned(),
         blocked: false,
     };
-    let r_close = root.clone();
     Some(confirm::dialog(
         ask,
-        move |app| {
-            if let Some(i) = app.entry_index(&r_close)
-                && let Some(ed) = app.projects[i].screens.workflows.editing.as_mut()
-            {
+        |app| {
+            if let Some(ed) = app.workflows_ui.editing.as_mut() {
                 ed.confirm_leave = false;
             }
         },
-        move |app, _| {
-            if let Some(i) = app.entry_index(&root) {
-                app.projects[i].screens.workflows.editing = None;
-            }
+        |app, _| {
+            app.workflows_ui.editing = None;
         },
         cx,
     ))

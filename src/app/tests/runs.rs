@@ -94,7 +94,12 @@ fn sidebar_summary_inbox_aggregation_and_open_run_work_across_projects(cx: &mut 
     init_test_app(cx);
     let fake = Scripted::shared();
     let seed_a = seeded("inbox-a", flow_nodes);
-    seed_runs(&seed_a.ws.store, &seed_a.task, &seed_a.flow);
+    seed_runs(
+        &seed_a.ws.store,
+        &seed_a.app_store,
+        &seed_a.task,
+        &seed_a.flow,
+    );
     let seed_b = seeded("inbox-b", flow_nodes);
     let root_a = project::canonical(&seed_a.dir.0).unwrap();
     let root_b = project::canonical(&seed_b.dir.0).unwrap();
@@ -253,13 +258,9 @@ fn runs_inspector_tabs_stay_decoupled_and_test_results_render_in_both_panes(
         t.config.commands = vec!["cargo test".into()];
         vec![a, t]
     });
-    let mut run = crate::run::prepare(
-        &seed.ws.store,
-        &crate::run::fake::ScriptedGit::default(),
-        &seed.task,
-        &seed.flow,
-    )
-    .unwrap();
+    let mut run = seed
+        .prepare(&crate::run::fake::ScriptedGit::default())
+        .unwrap();
     run.id = "run-tests-1".into();
     run.status = RunStatus::Failed;
     run.nodes[0].status = NodeStatus::Succeeded;

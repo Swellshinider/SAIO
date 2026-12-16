@@ -22,12 +22,17 @@ impl SaioApp {
         let mut crumb = Breadcrumb::new().child(BreadcrumbItem::new("SAIO"));
         if self.global_view == GlobalView::Inbox {
             crumb = crumb.child(BreadcrumbItem::new(locale.text("nav.inbox").to_owned()));
-        } else if self.global_view == GlobalView::Instructions {
-            crumb = crumb.child(BreadcrumbItem::new(
-                locale.text("instructions.title").to_owned(),
-            ));
-        } else if self.global_view == GlobalView::Skills {
-            crumb = crumb.child(BreadcrumbItem::new(locale.text("nav.skills").to_owned()));
+        } else if self.global_view == GlobalView::AgentsHub {
+            crumb = crumb.child(BreadcrumbItem::new(locale.text("nav.agents").to_owned()));
+            let sub_key = match self.agents_hub_tab {
+                AgentsHubTab::Agents => "agents_hub.tab.agents",
+                AgentsHubTab::Roles => "agents_hub.tab.roles",
+                AgentsHubTab::Skills => "agents_hub.tab.skills",
+                AgentsHubTab::Instructions => "agents_hub.tab.instructions",
+            };
+            crumb = crumb.child(BreadcrumbItem::new(locale.text(sub_key).to_owned()));
+        } else if self.global_view == GlobalView::Workflows {
+            crumb = crumb.child(BreadcrumbItem::new(locale.text("nav.workflows").to_owned()));
         } else if self.global_view == GlobalView::Settings {
             crumb = crumb.child(BreadcrumbItem::new(locale.text("nav.settings").to_owned()));
         } else if self.global_view == GlobalView::ReleaseNotes {
@@ -47,8 +52,6 @@ impl SaioApp {
                     }
                     (Tab::Tasks, _) => locale.text("nav.tasks"),
                     (Tab::Runs, _) => locale.text("runs.title"),
-                    (Tab::Settings, SettingsTab::Agents) => locale.text("settings.agents"),
-                    (Tab::Settings, SettingsTab::Workflows) => locale.text("settings.workflows"),
                     (Tab::Settings, SettingsTab::Policies) => locale.text("settings.policies"),
                     (Tab::Settings, SettingsTab::Memory) => locale.text("settings.memory"),
                 };

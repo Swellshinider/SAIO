@@ -256,6 +256,7 @@ pub fn render(
         }
         Some(task) if app.projects[index].screens.tasks.run.is_none() => {
             let task_id = task.id.clone();
+            let app_store = app.app_store.as_ref();
             let ProjectEntry {
                 root: entry_root,
                 runner,
@@ -268,6 +269,7 @@ pub fn render(
             };
             let mut ctx = Ctx {
                 ws,
+                app_store,
                 locale: app.locale,
                 toasts: &mut app.toasts,
                 root: entry_root,

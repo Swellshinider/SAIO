@@ -178,7 +178,9 @@ mod tests {
                 // Shared prefixes (error, flow, network, ...) live in the area that owns them.
                 let owns = |p: &str| area == "common" || prefix == p;
                 assert!(
-                    owns(area) || area == "workflows" && prefix == "flow",
+                    owns(area)
+                        || (area == "workflows" && prefix == "flow")
+                        || (area == "agents" && prefix == "roles"),
                     "{area}: {key} belongs elsewhere"
                 );
             }

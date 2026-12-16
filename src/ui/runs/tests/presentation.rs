@@ -117,9 +117,10 @@ fn a_dynamic_workflow_can_start_once_its_steps_are_wired() {
     use crate::store::tests::agent_input;
     let s = seed("runs-dynamic-start");
     let store = &s.ws.store;
+    let app_store = &s.app_store;
     let mut input = agent_input("Pia Planner", "planner");
     input.output_schema = crate::run::report::PLAN.into();
-    let planner = store.create_agent(input).unwrap().id;
+    let planner = app_store.create_agent(input).unwrap().id;
     let mut plan = FlowNode::new("plan", NodeKind::Agent);
     plan.profile_id = Some(planner);
     let mut fan = FlowNode::new("fan", NodeKind::DynamicFanout);
@@ -134,7 +135,7 @@ fn a_dynamic_workflow_can_start_once_its_steps_are_wired() {
         concurrency_cap: 2,
     };
     let make = |nodes: Vec<FlowNode>| {
-        store
+        app_store
             .create_flow(FlowInput {
                 name: format!("Dynamic {}", nodes.len()),
                 description: String::new(),
@@ -145,9 +146,9 @@ fn a_dynamic_workflow_can_start_once_its_steps_are_wired() {
             .unwrap()
     };
     let wired = make(vec![plan.clone(), fan.clone(), each.clone()]);
-    let agents = store.agents().unwrap();
+    let agents = app_store.agents().unwrap();
     assert_eq!(start_refusal(&wired, &agents), None);
-    assert_eq!(check_start(store, &s.task, &wired.id), None);
+    assert_eq!(check_start(store, app_store, &s.task, &wired.id), None);
 
     each.depends_on = vec!["plan".into()];
     let unwired = make(vec![plan, each]);
@@ -156,8 +157,11 @@ fn a_dynamic_workflow_can_start_once_its_steps_are_wired() {
         (refusal.key.as_str(), refusal.node.as_str()),
         ("runs.refusal.rule.per_item_fanout", "each")
     );
-    assert_eq!(check_start(store, &s.task, &unwired.id), Some(refusal));
-    let (offered, hidden) = startable_flows(store).unwrap();
+    assert_eq!(
+        check_start(store, app_store, &s.task, &unwired.id),
+        Some(refusal)
+    );
+    let (offered, hidden) = startable_flows(app_store).unwrap();
     assert!(offered.iter().any(|f| f.id == wired.id));
     assert!(!offered.iter().any(|f| f.id == unwired.id));
     assert!(hidden.iter().any(|(name, _)| *name == unwired.name));
@@ -300,7 +304,7 @@ fn the_plan_items_the_decisions_and_the_skipped_steps_are_cleaned_and_bounded() 
 #[test]
 fn a_workflow_that_cannot_start_records_the_step_and_reason() {
     let s = seed("runs-hidden-why");
-    let store = &s.ws.store;
+    let store = &s.app_store;
     let mut fan = FlowNode::new("fan", NodeKind::DynamicFanout);
     fan.depends_on = vec!["a".into()];
     let mut nodes = flow_nodes(&s.profile);
@@ -581,7 +585,7 @@ fn a_failed_agent_step_parses_client_error_message() {
         node: Some("a".into()),
         ..State::default()
     };
-    let data = load(&s.ws.store, &s.dir.0, &state).unwrap();
+    let data = load(&s.ws.store, Some(&s.app_store), &s.dir.0, &state).unwrap();
     assert!(data.log.chat.iter().any(|entry| matches!(
         entry,
         Entry::Finished {

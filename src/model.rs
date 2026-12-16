@@ -34,25 +34,16 @@ pub struct Project {
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Section {
-    Agents,
-    Flows,
     Budget,
     ToolPolicy,
 }
 
 impl Section {
-    pub const ALL: [Section; 4] = [
-        Section::Agents,
-        Section::Flows,
-        Section::Budget,
-        Section::ToolPolicy,
-    ];
+    pub const ALL: [Section; 2] = [Section::Budget, Section::ToolPolicy];
 
     /// Catalog key suffix: `setup.section.<key>`.
     pub fn key(self) -> &'static str {
         match self {
-            Self::Agents => "agents",
-            Self::Flows => "flows",
             Self::Budget => "budget",
             Self::ToolPolicy => "tool_policy",
         }

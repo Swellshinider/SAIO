@@ -41,13 +41,13 @@ Conversations, including run results in chat, are specified in
 - The sidebar is chat-first ([shell and navigation](../architecture.md#shell-and-navigation)).
   - It opens with a compact `SAIO` header holding **Filter** and **Search** triggers
     (`Ctrl+Shift+F` / `Cmd+Shift+F`), followed by global **New conversation**, **Add project**,
-    **Inbox**, **Skills** and **Instructions** navigation, an expandable **Projects** list (only
-    the selected project starts expanded while other projects stay collapsed with `>` chevrons
-    and live status dots; expanding a project reveals its conversations right below it, and each
-    project's `⋯` menu — tooltip **Project options** — opens **Tasks**, **Runs**, **Project
-    settings**, **New conversation** and **Close project**), and a collapsible **Recents**
-    section below (`Registry.recents_collapsed` persisted per user) with a live status dot on
-    the right.
+    **Inbox**, **Agents** (hosting Agents, Roles, Skills and Instructions) and **Workflows**
+    navigation, an expandable **Projects** list (only the selected project starts expanded while
+    other projects stay collapsed with `>` chevrons and live status dots; expanding a project
+    reveals its conversations right below it, and each project's `⋯` menu — tooltip **Project
+    options** — opens **Tasks**, **Runs**, **Project settings**, **New conversation** and **Close
+    project**), and a collapsible **Recents** section below (`Registry.recents_collapsed`
+    persisted per user) with a live status dot on the right.
   - The English text says "conversation" for what the code calls a thread.
   - **Filter** scopes Recents to all open projects (default) or the selected project and filters
     by `All`, `Active`, `Needs attention` or `Archived`.
@@ -55,7 +55,7 @@ Conversations, including run results in chat, are specified in
     threads and sanitized message snippets) via cached local SQLite queries, with **See all** /
     **Show older** pagination.
   - A pinned footer holds **Settings** (the global [App Settings](#app-settings)). The project
-    settings hold Agents, Workflows, Limits and tools and Memory.
+    settings hold **Limits and tools** and **Memory**.
   - Selecting a different project leaves its runs, threads and screen state in place. Closing a
     project removes it from the saved list and keeps it in the recent list for setup.
 - The sidebar folds to a narrow icon rail (`56` points) with the **Collapse sidebar** button above
@@ -66,7 +66,7 @@ Conversations, including run results in chat, are specified in
     Runs right-hand inspector panel state (`Ctrl+\` / `Cmd+\`) — are kept per user, with the
     recent projects, theme and language.
   - The rail mirrors the expanded sidebar in the same order: Search, New conversation, **Add
-    project**, Inbox, Skills and Instructions, then a project switcher and a pinned **Settings**
+    project**, Inbox, Agents and Workflows, then a project switcher and a pinned **Settings**
     button that opens App Settings. The switcher menu lists the projects and, for the open one,
     **Tasks**, **Runs** and **Project settings**. The expand button sits above the **Settings**
     divider.
@@ -79,51 +79,61 @@ Conversations, including run results in chat, are specified in
 ## Setup
 
 1. Enter the project name (the folder name by default) and an optional description.
-2. When not copying agent profiles from another project, choose the native client for the seeded
-   default agents (**Claude Code**, **Codex** or **Antigravity**; pre-selected from enabled
-   providers in App Settings). When **Codex** or **Antigravity** is selected and tool policy is
-   not copied, setup displays an informational notice and an unchecked opt-in checkbox to clear
-   the starter **Denied paths** list for workflow runs while keeping **Denied commands** and
-   disabled network.
-3. Optionally choose another project, from those opened on this machine, and the
-   settings to copy: agents, workflows, budget and tool policy. Workflows require agents.
-   Providers are app-wide, so there is nothing to copy for them.
+2. Optionally choose another project, from those opened on this machine, and the project
+   settings to copy: **Budget limits** and **Tool policy**. Providers, roles, agents, workflows,
+   skills and instructions are app-wide, so there is nothing to copy for them.
+3. When **Codex** or **Antigravity** is the preferred enabled native client in App Settings and
+   tool policy is not copied, setup displays an informational notice and an unchecked opt-in
+   checkbox to clear the starter **Denied paths** list for workflow runs while keeping **Denied
+   commands** and disabled network.
 4. Create the project. It opens at once.
 
-Unselected settings start with defaults. A project that does not copy agents also starts
-with three default agents (Planner, Builder, Reviewer, configured for the chosen client) and a
-workflow, "Plan, build, review", that uses them, described in the [runner](runner.md#default-workflow).
-They are ordinary records that can be edited or disabled,
-and they are made only when a project is created, never added to an existing one. An invalid combination or a
-missing source shows an error and creates nothing. Tasks and credentials are never copied. The copy has its own ID and folder and changes independently of its source.
+Unselected settings start with defaults. An invalid combination or a missing source shows an
+error and creates nothing. Tasks and credentials are never copied. The copy has its own ID and
+folder and changes independently of its source.
 
 ## Workspace
 
-### Skills
+### Agents hub
 
-A dedicated global workspace (`GlobalView::Skills`, linked from the sidebar, icon rail and
-Command Palette) managing app-wide reusable instructions (`<config_dir>/saio.db`, see [agent
-skills](../architecture.md#agent-skills)).
+A dedicated global workspace (`GlobalView::AgentsHub`, linked from **Agents** in the sidebar,
+icon rail and Command Palette) organizing app-wide agent configuration (`<config_dir>/saio.db`)
+into four tabs: **Agents**, **Roles**, **Skills** and **Instructions**.
+
+#### Roles
+
+A global catalog of user-defined roles stored in `<config_dir>/saio.db` (`kind = "role"`). On
+first install, SAIO seeds starter roles (`Planner`, `Worker`, `Reviewer`, `Explorer`,
+`Orchestrator`, `Test Agent`) as editable examples that can be modified or deleted freely.
+Each role card shows its name, description and active usage count across agent profiles, skills
+and instructions. Renaming a role atomically updates matching agent profiles, skills and
+instructions; deleting a role asks for confirmation in a modal dialog (`confirm::dialog`).
+
+#### Skills
+
+Managed in **Agents → Skills** (`<config_dir>/saio.db`, see
+[agent skills](../architecture.md#agent-skills)).
 
 Features a visual **Token footprint** dashboard with a proportional stacked bar, configurable
 soft token budget, per-role/agent impact simulator, search/filter/sort controls, per-card token
 weight meters, a split editor with real-time token metering and safe Markdown preview, optional
 starter templates, and portable `SKILL.md` import/export.
 
-Agent profiles (Settings → Agents) display combined prompt token overhead and let the operator
+Agent profiles (**Agents → Agents**) display combined prompt token overhead and let the operator
 assign or opt out of global skills; conversations add skills through `/` autocomplete in the
 composer and list active skills with token weights in the Inspector. A selected skill's tooltip
 shows its description for mouse and keyboard navigation.
 
-### Instructions
+#### Instructions
 
-A global library alongside Skills, with search, activation/state filters, create/edit/duplicate
-actions, enable/disable and confirmed deletion. Each entry has a name, optional description,
-Markdown content, activation and priority, with live token estimates and safe preview. Profiles
-can assign or exclude instructions; composers toggle per-conversation overrides through `/`
-autocomplete, with explicit enabled/disabled states. The Inspector lists effective instructions,
-their source and token subtotal separately from Skills. Runtime permissions bound all guidance, and the order of
-precedence is in [agent instructions](../architecture.md#agent-instructions).
+Managed in **Agents → Instructions**, with search, activation/state filters,
+create/edit/duplicate actions, enable/disable and confirmed deletion. Each entry has a name,
+optional description, Markdown content, activation and priority, with live token estimates and
+safe preview. Profiles can assign or exclude instructions; composers toggle per-conversation
+overrides through `/` autocomplete, with explicit enabled/disabled states. The Inspector lists
+effective instructions, their source and token subtotal separately from Skills. Runtime
+permissions bound all guidance, and the order of precedence is in
+[agent instructions](../architecture.md#agent-instructions).
 
 ![Conversation with active instructions and a changed verification marker](../images/instructions.png)
 
@@ -171,12 +181,20 @@ In progress or Blocked.
 
 ### Agents
 
-Profiles with role, provider and model, instructions, permissions and limits, listed as cards.
-The detail and the form lay the sections out in two columns (identity and model, permissions and
+Global profiles managed under **Agents → Agents** (`<config_dir>/saio.db`), with role (chosen
+from the global Roles catalog), provider, model (selected strictly from a combobox of available
+catalog models for the chosen provider, plus optional fallback model checkboxes), instructions,
+permissions and limits, listed as cards. Switching providers automatically updates the selected
+model to the first available model for that provider and filters fallbacks accordingly. The
+detail and the form lay the sections out in two columns (identity and model, permissions and
 limits) with instructions below, and stack them in a narrow window. A change that alters
 something creates a new version. A profile can be disabled or duplicated.
 
-Besides the file, shell, network and tool switches, the permissions hold **Git read** and, for
+On first install, SAIO seeds three starter global agents (Planner, Builder, Reviewer) and a
+starter workflow ("Plan, build, review"), described in the [runner](runner.md#default-workflow).
+They are ordinary records that can be edited or disabled.
+
+Besides the file, shell and network switches, the permissions hold **Git read** and, for
 each of **Git commit**, **Git push** and **Open pull request**, **Manual** (only the operator
 does it) or **Autonomous** (the agent may do it itself), **Shell with best-effort rules** (a
 guarded shell), **Load my client configuration** (refused for Antigravity) and **Extra writable folders (Codex)**, one
@@ -187,10 +205,11 @@ What each one does is in [Agent execution](agent-execution.md#permissions) and
 
 ### Workflows
 
-Cards that show each workflow's status (Ready, Has warnings, Needs fixes, from the same
-validation as the editor), its steps grouped by depth and the agents it uses, with Edit and
-Duplicate, plus **New workflow** to start blank.
-Duplicate opens an unsaved copy in the editor.
+A global workspace (`GlobalView::Workflows`, linked from **Workflows** in the sidebar, icon rail
+and Command Palette) storing workflow definitions in `<config_dir>/saio.db`. Cards show each
+workflow's status (Ready, Has warnings, Needs fixes, from the same validation as the editor), its
+steps grouped by depth and the global agents it uses, with Edit and Duplicate, plus **New
+workflow** to start blank. Duplicate opens an unsaved copy in the editor.
 
 The editor draws the workflow on a canvas: each step is a card (its id, kind, agent, spawn
 policy and an issue marker) that can be dragged, and the dependencies are arrows. Drag from the
@@ -231,12 +250,11 @@ The budget (with **Max concurrent agents**, 1 to 64, default 8, and **Max plan i
 escalation), a **Clients** group (**Codex features to keep on** and **Extra environment
 variables for clients**, one name per line), a **Git** group (**Remote**, default `origin`,
 **Run repository Git hooks** and **Sign commits**, both off by default) and the project's
-custom tools. A tool has a name, a description, one plain command
-and an enabled switch. Add a blank tool or one of the examples (`cargo test`, `cargo clippy`,
-`cargo fmt --check`, `git status`, `git diff`, `pnpm test`, `pnpm lint`), edit it, switch it off
-or delete it, and Save checks it with the rest of the policy. A tool is assigned to an agent
-with a checkbox under the agent's permissions, and the agent's detail lists its tools. A tool an
-agent still lists cannot be deleted.
+custom tools. A tool has a name, a description, one plain command, a list of allowed global
+agents (`Tool::agent_ids`, edited with checkboxes on the tool card) and an enabled switch. Add a
+blank tool or one of the examples (`cargo test`, `cargo clippy`, `cargo fmt --check`, `git status`,
+`git diff`, `pnpm test`, `pnpm lint`), edit it, assign global agents, switch it off or delete it,
+and Save checks it with the rest of the policy.
 
 ## Screens
 
@@ -443,19 +461,21 @@ section while the app runs. The command palette's **Settings** entry opens Appea
   **Give agents a project memory** (on by default) gives run steps and conversations the
   [memory tools](../architecture.md#project-memory); it applies to the next run step and reopens
   a conversation's session.
-- **Providers.** Enable the providers once for every project. The enabled flag and the client
-  check result and version are stored in the app database `<config_dir>/saio.db` (the same
-  `Store` type as a project database, opened by `project::app_db_path()`). Switching a
-  native client on runs the Test, which checks that the client answers `--version`. An enabled native
-  client's card shows
-  **Subscription usage**: a bar for each limit window with the percentage used, the time to its
-  reset, the plan and when it was checked, and **Refresh**, which
-  [asks the client](../architecture.md#providers). When the conversations stop working, SAIO
-  asks again for the enabled providers that answered before, at most once a minute each.
-  Provider records in a project database are ignored. The recovery profiles
-  (per user, see [Recovery](runner.md#recovery)) are set up here too. A project that holds the
-  recovery home, or sits inside it, is only detected when a run starts, and it then gets no
-  recovery profile. SAIO never reads or stores provider credentials.
+- **Providers.** Split into two tabs: **Subscription** (the runnable native CLI clients: Claude
+  Code, Codex and Antigravity) and **API Key** (a catalog of direct API key providers — Anthropic
+  API, OpenAI API and Google Gemini API — organized separately, marked as coming soon with no
+  API key storage or direct provider calls). Under **Subscription**, enable the native clients
+  once for every project. The enabled flag and the client check result and version are stored in
+  the app database `<config_dir>/saio.db` (the same `Store` type as a project database, opened by
+  `project::app_db_path()`). Switching a native client on runs the Test, which checks that the
+  client answers `--version`. An enabled native client's card shows **Subscription usage**: a bar
+  for each limit window with the percentage used, the time to its reset, the plan and when it was
+  checked, and **Refresh**, which [asks the client](../architecture.md#providers). When the
+  conversations stop working, SAIO asks again for the enabled providers that answered before, at
+  most once a minute each. Provider records in a project database are ignored. The recovery
+  profiles (per user, see [Recovery](runner.md#recovery)) are set up here too. A project that
+  holds the recovery home, or sits inside it, is only detected when a run starts, and it then
+  gets no recovery profile. SAIO never reads or stores provider credentials.
 - **Updates.** Shows the current SAIO version and short commit SHA with a live status badge,
   per-user switches for **Check for updates on startup** (enabled by default) and **Show release
   notes after an update** (enabled by default), manual **Check for updates**, **Release Notes**,
@@ -471,24 +491,25 @@ section while the app runs. The command palette's **Settings** entry opens Appea
 - Opening a project restores its tasks and settings exactly as left, after a restart.
 - Projects can run workflows concurrently in one window. A second process on a held
   project shows it as locked and can retry after the holder closes it.
-- Creating a project by copying keeps agent references in the copied workflows, skips
+- Creating a project by copying copies the selected budget and tool policy settings, skips
   tasks, and leaves source and copy independent.
 - A save that changes nothing creates no version.
-- A workflow with a cycle, an unbounded rework edge or an unknown agent cannot be saved.
+- A workflow with a cycle, an unbounded rework edge or an unknown global agent cannot be saved.
 - Moving a node creates no version.
 - Starting a run never freezes the window, even while Git is slow, and a second start
   while one is under way is refused. Neither does stopping a run to quit.
-- The Runs screen lists the current tasks and workflows every time it is opened, and a damaged
-  run record does not stop it or flood the window with messages.
+- The Runs screen lists the current project tasks and global workflows every time it is opened,
+  and a damaged run record does not stop it or flood the window with messages.
 - A run that is waiting on an approval shows it, with the plan or report it asks about, before
   Approve and Reject. A run whose agent asked a question shows it, as plain text, with a box
   for the answer. Which agents may ask is a switch of their permissions. A run left active by a
   closed window comes back as interrupted and can be resumed or cancelled.
 - Every visible string exists in all three catalogs, and the tests check key and
   placeholder parity.
-- Enabling a provider once in App Settings makes it available in every project, and a provider
-  record in a project database changes nothing. Copy-from has no Providers section. Theme and
-  language are set in App Settings.
+- Enabling a provider, creating a role, editing an agent or saving a workflow in the global views
+  makes it available in every project, and provider, agent or workflow records in a
+  project database change nothing. Copy-from copies only project-scoped settings (budget and tool
+  policy). Theme and language are set in App Settings.
 - The sidebar lists conversations per project. Tasks and Runs open from the project's `⋯` menu
   and the command palette.
 - Automated checks use fake clients, never real `claude`, `codex`, `agy`, `gh` or the network. All

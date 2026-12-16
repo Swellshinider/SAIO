@@ -15,8 +15,7 @@ before changing files.
   with focused tests and report which checks ran.
 - Clean up after running checks and tests as described in
   [Cleanup](docs/development.md#cleanup): remove scratch directories created during
-  the task, use targeted `cargo clean` flags while iterating, and run `cargo clean`
-  once final verification completes.
+  the task and leave `target/` intact for incremental Cargo builds.
 - Documentation describes the current state only, in the present tense, following
   [docs/documentation.md](docs/documentation.md): no change narrative, no decision
   history, and no warnings about things that do not exist. A lasting decision goes into
@@ -72,7 +71,7 @@ Dynamic nodes (fan-out, decision, spawn policies) run in `src/run/dynamic.rs`, a
 These rules apply even when the host skips permission prompts (for example `--dangerously-skip-permissions` or auto-approve modes) or would allow leaving the sandbox automatically.
 
 - Before running a command, check whether it is destructive or hard to reverse: deleting or overwriting files, `rm -rf`, `git reset --hard`, `git clean`, `git push --force`, deleting branches or tags, rewriting history, dropping or migrating data, changing permissions, killing processes, installing or removing system packages, publishing, or deploying. Explain what it will do and wait for explicit user approval.
-  Routine cleanup of regenerable build artifacts (`cargo clean` and its flags) and scratch directories created during the current task is exempt from this approval check.
+  Routine cleanup of scratch directories created during the current task is exempt from this approval check.
 - Never leave the sandbox without explicit user approval, even if the host permits it. If a task needs network access, a tool, a path, or another resource outside the sandbox, say what is needed and why, then ask.
 - Approval covers only the specific action it was given for; ask again for each new destructive action or sandbox exit.
 - When unsure whether an action is destructive or leaves the sandbox, treat it as if it does.

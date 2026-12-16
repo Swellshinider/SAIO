@@ -261,6 +261,7 @@ pub fn render(
 
     // Refresh store snapshot if stale or due.
     let next_wait = {
+        let app_store = app.app_store.as_ref();
         let toasts = &mut app.toasts;
         let entry = &mut app.projects[index];
         let ProjectEntry {
@@ -274,6 +275,7 @@ pub fn render(
             Mode::Project(ws) => {
                 let mut ctx = Ctx {
                     ws,
+                    app_store,
                     locale,
                     toasts,
                     root: project_root,

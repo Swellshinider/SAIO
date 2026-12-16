@@ -382,13 +382,7 @@ mod tests {
             theme::install(ThemePreference::Dark, cx);
         });
         let seed = seeded("runs-activity-render", one_agent);
-        let mut run = crate::run::prepare(
-            &seed.ws.store,
-            &ScriptedGit::default(),
-            &seed.task,
-            &seed.flow,
-        )
-        .unwrap();
+        let mut run = seed.prepare(&ScriptedGit::default()).unwrap();
         run.status = RunStatus::Succeeded;
         run.nodes[0].status = NodeStatus::Succeeded;
         seed.ws.store.save_run(&run).unwrap();

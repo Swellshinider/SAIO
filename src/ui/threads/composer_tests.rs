@@ -64,8 +64,6 @@ fn real_composer_keys_follow_both_presets_in_launcher_and_replies(cx: &mut TestA
     let seed = seeded("composer-shortcuts", one_agent);
     let root = seed.dir.0.clone();
     let thread = seed
-        .ws
-        .store
         .create_thread(ThreadCreate {
             profile_id: seed.profile.clone(),
             title: Some("Keyboard checks".into()),
@@ -268,8 +266,6 @@ fn context_menu_supports_keyboard_mouse_additive_skills_and_instruction_toggles(
         })
         .unwrap();
     let thread = seed
-        .ws
-        .store
         .create_thread(ThreadCreate {
             profile_id: seed.profile.clone(),
             title: Some("Context checks".into()),
@@ -598,8 +594,6 @@ fn clicking_the_title_edits_it_and_only_enter_saves(cx: &mut TestAppContext) {
     let seed = seeded("title-edit", one_agent);
     let root = seed.dir.0.clone();
     let thread = seed
-        .ws
-        .store
         .create_thread(ThreadCreate {
             profile_id: seed.profile.clone(),
             title: Some("Old title".into()),

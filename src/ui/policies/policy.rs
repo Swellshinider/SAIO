@@ -234,6 +234,7 @@ pub(super) fn render_policy_section(
         });
 
     // Custom tools cards.
+    let global_agents = app.agents().unwrap_or_default();
     let mut tools_list = v_flex().w_full().gap(px(10.0));
     if edit.draft.tools.is_empty() {
         tools_list = tools_list.child(
@@ -250,6 +251,46 @@ pub(super) fn render_policy_section(
             let key_val = *key;
             let r_toggle = root.to_path_buf();
             let r_del = root.to_path_buf();
+            let agents_control: AnyElement = if global_agents.is_empty() {
+                div()
+                    .text_xs()
+                    .text_color(s.muted)
+                    .child(locale.text("policies.custom.agents_empty").to_owned())
+                    .into_any_element()
+            } else {
+                h_flex()
+                    .w_full()
+                    .flex_wrap()
+                    .gap(px(12.0))
+                    .children(global_agents.iter().enumerate().map(|(agent_idx, agent)| {
+                        let checked = tool.agent_ids.contains(&agent.id);
+                        let agent_id = agent.id.clone();
+                        let r_agent = root.to_path_buf();
+                        widgets::checkbox(
+                            ("policy-tool-agent", (key_val as usize) * 1024 + agent_idx),
+                            agent.name.clone(),
+                            checked,
+                            cx.listener(move |app, next: &bool, _, cx| {
+                                if let Some(i) = app.entry_index(&r_agent)
+                                    && let Some(edit) = &mut app.projects[i].screens.policies.policy
+                                    && let Some(pos) =
+                                        edit.draft.tool_keys.iter().position(|k| *k == key_val)
+                                {
+                                    let ids = &mut edit.draft.tools[pos].agent_ids;
+                                    if *next {
+                                        if !ids.contains(&agent_id) {
+                                            ids.push(agent_id.clone());
+                                        }
+                                    } else {
+                                        ids.retain(|id| id != &agent_id);
+                                    }
+                                    cx.notify();
+                                }
+                            }),
+                        )
+                    }))
+                    .into_any_element()
+            };
             tools_list = tools_list.child(
                 v_flex()
                     .w_full()
@@ -288,6 +329,12 @@ pub(super) fn render_policy_section(
                             .w_full()
                             .font_family(cx.theme().mono_font_family.clone())
                             .child(Input::new(&row_inputs.command).small()),
+                        cx,
+                    ))
+                    .child(widgets::field(
+                        locale.text("policies.custom.agents").to_owned(),
+                        None,
+                        agents_control,
                         cx,
                     ))
                     .child(
@@ -362,6 +409,7 @@ pub(super) fn render_policy_section(
                             description: String::new(),
                             command: String::new(),
                             enabled: true,
+                            agent_ids: Vec::new(),
                         });
                         cx.notify();
                     }
@@ -404,6 +452,7 @@ pub(super) fn render_policy_section(
                                                 description: description.clone(),
                                                 command: cmd.clone(),
                                                 enabled: true,
+                                                agent_ids: Vec::new(),
                                             });
                                         }
                                         cx.notify();
@@ -506,6 +555,7 @@ pub(super) fn render_policy_section(
                 let Some(i) = app.entry_index(&r_save) else {
                     return;
                 };
+                let app_store = app.app_store.as_ref();
                 let ProjectEntry {
                     root,
                     runner,
@@ -519,6 +569,7 @@ pub(super) fn render_policy_section(
                 if let Some(edit) = &mut screens.policies.policy {
                     let mut ctx = Ctx {
                         ws,
+                        app_store,
                         locale: app.locale,
                         toasts: &mut app.toasts,
                         root,

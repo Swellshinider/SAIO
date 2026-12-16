@@ -6,21 +6,18 @@ use super::*;
 
 pub(super) fn ensure_flow_inputs(
     app: &mut SaioApp,
-    index: usize,
     window: &mut Window,
     cx: &mut Context<SaioApp>,
 ) {
-    let root = app.projects[index].root.clone();
-    let needs = app.projects[index]
-        .screens
-        .workflows
+    let needs = app
+        .workflows_ui
         .editing
         .as_ref()
         .is_some_and(|ed| ed.flow_inputs.is_none());
     if !needs {
         return;
     }
-    let Some(ed) = app.projects[index].screens.workflows.editing.as_ref() else {
+    let Some(ed) = app.workflows_ui.editing.as_ref() else {
         return;
     };
     let f = &ed.form;
@@ -38,207 +35,158 @@ pub(super) fn ensure_flow_inputs(
     });
 
     let mut subs = Vec::new();
-    {
-        let r = root.to_path_buf();
-        subs.push(
-            cx.subscribe_in(&name, window, move |app, inp, ev: &InputEvent, _, cx| {
-                if matches!(ev, InputEvent::Change)
-                    && let Some(i) = app.entry_index(&r)
-                    && let Some(ed) = app.projects[i].screens.workflows.editing.as_mut()
-                {
-                    ed.form.name = inp.read(cx).value().to_string();
-                    cx.notify();
-                }
-            }),
-        );
-    }
-    {
-        let r = root.to_path_buf();
-        subs.push(cx.subscribe_in(
-            &description,
-            window,
-            move |app, inp, ev: &InputEvent, _, cx| {
-                if matches!(ev, InputEvent::Change)
-                    && let Some(i) = app.entry_index(&r)
-                    && let Some(ed) = app.projects[i].screens.workflows.editing.as_mut()
-                {
-                    ed.form.description = inp.read(cx).value().to_string();
-                    cx.notify();
-                }
-            },
-        ));
-    }
-    {
-        let r = root.to_path_buf();
-        subs.push(cx.subscribe_in(
-            &max_concurrency,
-            window,
-            move |app, inp, ev: &InputEvent, window, cx| {
-                let Some(i) = app.entry_index(&r) else {
-                    return;
-                };
-                let Some(ed) = app.projects[i].screens.workflows.editing.as_mut() else {
-                    return;
-                };
-                match ev {
-                    InputEvent::Change => {
-                        if let Ok(v) = inp.read(cx).value().trim().parse::<u32>() {
-                            ed.form.settings.max_concurrency = v;
-                            cx.notify();
-                        }
-                    }
-                    InputEvent::Blur => {
-                        let raw = inp.read(cx).value().to_string();
-                        if let Ok(v) = raw.trim().parse::<u32>() {
-                            ed.form.settings.max_concurrency = v;
-                        } else {
-                            let canonical = ed.form.settings.max_concurrency.to_string();
-                            inp.update(cx, |s, cx| s.set_value(canonical, window, cx));
-                        }
+    subs.push(
+        cx.subscribe_in(&name, window, |app, inp, ev: &InputEvent, _, cx| {
+            if matches!(ev, InputEvent::Change)
+                && let Some(ed) = app.workflows_ui.editing.as_mut()
+            {
+                ed.form.name = inp.read(cx).value().to_string();
+                cx.notify();
+            }
+        }),
+    );
+    subs.push(
+        cx.subscribe_in(&description, window, |app, inp, ev: &InputEvent, _, cx| {
+            if matches!(ev, InputEvent::Change)
+                && let Some(ed) = app.workflows_ui.editing.as_mut()
+            {
+                ed.form.description = inp.read(cx).value().to_string();
+                cx.notify();
+            }
+        }),
+    );
+    subs.push(cx.subscribe_in(
+        &max_concurrency,
+        window,
+        |app, inp, ev: &InputEvent, window, cx| {
+            let Some(ed) = app.workflows_ui.editing.as_mut() else {
+                return;
+            };
+            match ev {
+                InputEvent::Change => {
+                    if let Ok(v) = inp.read(cx).value().trim().parse::<u32>() {
+                        ed.form.settings.max_concurrency = v;
                         cx.notify();
                     }
-                    _ => {}
                 }
-            },
-        ));
-        let r = root.to_path_buf();
-        subs.push(cx.subscribe_in(
-            &max_concurrency,
-            window,
-            move |app, inp, ev: &NumberInputEvent, window, cx| {
-                let NumberInputEvent::Step(action) = *ev;
-                if let Some(i) = app.entry_index(&r)
-                    && let Some(ed) = app.projects[i].screens.workflows.editing.as_mut()
-                {
-                    let next = widgets::step_u32(
-                        ed.form.settings.max_concurrency,
-                        action,
-                        1,
-                        1..=u32::MAX,
-                    );
-                    ed.form.settings.max_concurrency = next;
-                    inp.update(cx, |s, cx| s.set_value(next.to_string(), window, cx));
+                InputEvent::Blur => {
+                    let raw = inp.read(cx).value().to_string();
+                    if let Ok(v) = raw.trim().parse::<u32>() {
+                        ed.form.settings.max_concurrency = v;
+                    } else {
+                        let canonical = ed.form.settings.max_concurrency.to_string();
+                        inp.update(cx, |s, cx| s.set_value(canonical, window, cx));
+                    }
                     cx.notify();
                 }
-            },
-        ));
-    }
-    {
-        let r = root.to_path_buf();
-        subs.push(cx.subscribe_in(
-            &max_loops,
-            window,
-            move |app, inp, ev: &InputEvent, window, cx| {
-                let Some(i) = app.entry_index(&r) else {
-                    return;
-                };
-                let Some(ed) = app.projects[i].screens.workflows.editing.as_mut() else {
-                    return;
-                };
-                match ev {
-                    InputEvent::Change => {
-                        if let Ok(v) = inp.read(cx).value().trim().parse::<u32>() {
-                            ed.form.settings.max_rework_loops = v;
-                            cx.notify();
-                        }
-                    }
-                    InputEvent::Blur => {
-                        let raw = inp.read(cx).value().to_string();
-                        if let Ok(v) = raw.trim().parse::<u32>() {
-                            ed.form.settings.max_rework_loops = v;
-                        } else {
-                            let canonical = ed.form.settings.max_rework_loops.to_string();
-                            inp.update(cx, |s, cx| s.set_value(canonical, window, cx));
-                        }
+                _ => {}
+            }
+        },
+    ));
+    subs.push(cx.subscribe_in(
+        &max_concurrency,
+        window,
+        |app, inp, ev: &NumberInputEvent, window, cx| {
+            let NumberInputEvent::Step(action) = *ev;
+            if let Some(ed) = app.workflows_ui.editing.as_mut() {
+                let next =
+                    widgets::step_u32(ed.form.settings.max_concurrency, action, 1, 1..=u32::MAX);
+                ed.form.settings.max_concurrency = next;
+                inp.update(cx, |s, cx| s.set_value(next.to_string(), window, cx));
+                cx.notify();
+            }
+        },
+    ));
+    subs.push(cx.subscribe_in(
+        &max_loops,
+        window,
+        |app, inp, ev: &InputEvent, window, cx| {
+            let Some(ed) = app.workflows_ui.editing.as_mut() else {
+                return;
+            };
+            match ev {
+                InputEvent::Change => {
+                    if let Ok(v) = inp.read(cx).value().trim().parse::<u32>() {
+                        ed.form.settings.max_rework_loops = v;
                         cx.notify();
                     }
-                    _ => {}
                 }
-            },
-        ));
-        let r = root.to_path_buf();
-        subs.push(cx.subscribe_in(
-            &max_loops,
-            window,
-            move |app, inp, ev: &NumberInputEvent, window, cx| {
-                let NumberInputEvent::Step(action) = *ev;
-                if let Some(i) = app.entry_index(&r)
-                    && let Some(ed) = app.projects[i].screens.workflows.editing.as_mut()
-                {
-                    let next = widgets::step_u32(
-                        ed.form.settings.max_rework_loops,
-                        action,
-                        1,
-                        1..=u32::MAX,
-                    );
-                    ed.form.settings.max_rework_loops = next;
-                    inp.update(cx, |s, cx| s.set_value(next.to_string(), window, cx));
+                InputEvent::Blur => {
+                    let raw = inp.read(cx).value().to_string();
+                    if let Ok(v) = raw.trim().parse::<u32>() {
+                        ed.form.settings.max_rework_loops = v;
+                    } else {
+                        let canonical = ed.form.settings.max_rework_loops.to_string();
+                        inp.update(cx, |s, cx| s.set_value(canonical, window, cx));
+                    }
                     cx.notify();
                 }
-            },
-        ));
-    }
-    {
-        let r = root.to_path_buf();
-        subs.push(cx.subscribe_in(
-            &budget_usd,
-            window,
-            move |app, inp, ev: &InputEvent, window, cx| {
-                let Some(i) = app.entry_index(&r) else {
-                    return;
-                };
-                let Some(ed) = app.projects[i].screens.workflows.editing.as_mut() else {
-                    return;
-                };
-                match ev {
-                    InputEvent::Change => {
-                        if let Ok(v) = inp.read(cx).value().trim().parse::<f64>()
-                            && v.is_finite()
-                        {
-                            ed.form.settings.budget_usd = v;
-                            cx.notify();
-                        }
-                    }
-                    InputEvent::Blur => {
-                        let raw = inp.read(cx).value().to_string();
-                        if let Ok(v) = raw.trim().parse::<f64>()
-                            && v.is_finite()
-                        {
-                            ed.form.settings.budget_usd = v;
-                        } else {
-                            let canonical = format!("{:.2}", ed.form.settings.budget_usd);
-                            inp.update(cx, |s, cx| s.set_value(canonical, window, cx));
-                        }
+                _ => {}
+            }
+        },
+    ));
+    subs.push(cx.subscribe_in(
+        &max_loops,
+        window,
+        |app, inp, ev: &NumberInputEvent, window, cx| {
+            let NumberInputEvent::Step(action) = *ev;
+            if let Some(ed) = app.workflows_ui.editing.as_mut() {
+                let next =
+                    widgets::step_u32(ed.form.settings.max_rework_loops, action, 1, 1..=u32::MAX);
+                ed.form.settings.max_rework_loops = next;
+                inp.update(cx, |s, cx| s.set_value(next.to_string(), window, cx));
+                cx.notify();
+            }
+        },
+    ));
+    subs.push(cx.subscribe_in(
+        &budget_usd,
+        window,
+        |app, inp, ev: &InputEvent, window, cx| {
+            let Some(ed) = app.workflows_ui.editing.as_mut() else {
+                return;
+            };
+            match ev {
+                InputEvent::Change => {
+                    if let Ok(v) = inp.read(cx).value().trim().parse::<f64>()
+                        && v.is_finite()
+                    {
+                        ed.form.settings.budget_usd = v;
                         cx.notify();
                     }
-                    _ => {}
                 }
-            },
-        ));
-        let r = root;
-        subs.push(cx.subscribe_in(
-            &budget_usd,
-            window,
-            move |app, inp, ev: &NumberInputEvent, window, cx| {
-                let NumberInputEvent::Step(action) = *ev;
-                if let Some(i) = app.entry_index(&r)
-                    && let Some(ed) = app.projects[i].screens.workflows.editing.as_mut()
-                {
-                    let next = widgets::step_f64(
-                        ed.form.settings.budget_usd,
-                        action,
-                        1.0,
-                        0.01..=1_000_000.0,
-                    );
-                    ed.form.settings.budget_usd = next;
-                    inp.update(cx, |s, cx| s.set_value(format!("{next:.2}"), window, cx));
+                InputEvent::Blur => {
+                    let raw = inp.read(cx).value().to_string();
+                    if let Ok(v) = raw.trim().parse::<f64>()
+                        && v.is_finite()
+                    {
+                        ed.form.settings.budget_usd = v;
+                    } else {
+                        let canonical = format!("{:.2}", ed.form.settings.budget_usd);
+                        inp.update(cx, |s, cx| s.set_value(canonical, window, cx));
+                    }
                     cx.notify();
                 }
-            },
-        ));
-    }
+                _ => {}
+            }
+        },
+    ));
+    subs.push(cx.subscribe_in(
+        &budget_usd,
+        window,
+        |app, inp, ev: &NumberInputEvent, window, cx| {
+            let NumberInputEvent::Step(action) = *ev;
+            if let Some(ed) = app.workflows_ui.editing.as_mut() {
+                let next =
+                    widgets::step_f64(ed.form.settings.budget_usd, action, 1.0, 0.01..=1_000_000.0);
+                ed.form.settings.budget_usd = next;
+                inp.update(cx, |s, cx| s.set_value(format!("{next:.2}"), window, cx));
+                cx.notify();
+            }
+        },
+    ));
 
-    if let Some(ed) = app.projects[index].screens.workflows.editing.as_mut() {
+    if let Some(ed) = app.workflows_ui.editing.as_mut() {
         ed.flow_inputs = Some(FlowInputs {
             name,
             description,
@@ -252,15 +200,12 @@ pub(super) fn ensure_flow_inputs(
 
 pub(super) fn ensure_step_inputs(
     app: &mut SaioApp,
-    index: usize,
     node_id: &str,
     window: &mut Window,
     cx: &mut Context<SaioApp>,
 ) {
-    let root = app.projects[index].root.clone();
-    let already = app.projects[index]
-        .screens
-        .workflows
+    let already = app
+        .workflows_ui
         .editing
         .as_ref()
         .and_then(|ed| ed.step_inputs.as_ref())
@@ -269,7 +214,7 @@ pub(super) fn ensure_step_inputs(
         return;
     }
     let nf = {
-        let Some(ed) = app.projects[index].screens.workflows.editing.as_ref() else {
+        let Some(ed) = app.workflows_ui.editing.as_ref() else {
             return;
         };
         let Some(nf) = ed.form.nodes.iter().find(|n| n.node.id == node_id) else {
@@ -299,72 +244,60 @@ pub(super) fn ensure_step_inputs(
 
     let mut subs = Vec::new();
     // Step ID: validate live on Change, commit rename on Blur / PressEnter (guarded by entity identity).
-    {
-        let r = root.to_path_buf();
-        subs.push(cx.subscribe_in(
-            &id_input,
-            window,
-            move |app, inp, ev: &InputEvent, window, cx| {
-                let Some(i) = app.entry_index(&r) else {
-                    return;
-                };
-                let Some(ed) = app.projects[i].screens.workflows.editing.as_mut() else {
-                    return;
-                };
-                let Some(cur_id) = ed
-                    .step_inputs
-                    .as_ref()
-                    .filter(|si| si.id == *inp)
-                    .map(|si| si.node_id.clone())
-                else {
-                    return;
-                };
-                let Some(pos) = ed.form.nodes.iter().position(|n| n.node.id == cur_id) else {
-                    return;
-                };
-                let typed = inp.read(cx).value().to_string();
-                let trimmed = typed.trim();
-                let invalid = trimmed.is_empty() || ed.form.id_taken(trimmed, pos);
-                match ev {
-                    InputEvent::Change => {
-                        if let Some(si) = ed.step_inputs.as_mut() {
-                            si.id_invalid = invalid;
-                        }
-                        cx.notify();
+    subs.push(cx.subscribe_in(
+        &id_input,
+        window,
+        |app, inp, ev: &InputEvent, window, cx| {
+            let Some(ed) = app.workflows_ui.editing.as_mut() else {
+                return;
+            };
+            let Some(cur_id) = ed
+                .step_inputs
+                .as_ref()
+                .filter(|si| si.id == *inp)
+                .map(|si| si.node_id.clone())
+            else {
+                return;
+            };
+            let Some(pos) = ed.form.nodes.iter().position(|n| n.node.id == cur_id) else {
+                return;
+            };
+            let typed = inp.read(cx).value().to_string();
+            let trimmed = typed.trim();
+            let invalid = trimmed.is_empty() || ed.form.id_taken(trimmed, pos);
+            match ev {
+                InputEvent::Change => {
+                    if let Some(si) = ed.step_inputs.as_mut() {
+                        si.id_invalid = invalid;
                     }
-                    InputEvent::Blur | InputEvent::PressEnter { .. } => {
-                        if !invalid && trimmed != cur_id && ed.form.rename_node(pos, trimmed) {
-                            let new_id = trimmed.to_owned();
-                            ed.renamed(&cur_id, &new_id);
-                            if let Some(si) = ed.step_inputs.as_mut() {
-                                si.node_id = new_id;
-                                si.id_invalid = false;
-                            }
-                        } else if invalid {
-                            inp.update(cx, |s, cx| s.set_value(cur_id.clone(), window, cx));
-                            if let Some(si) = ed.step_inputs.as_mut() {
-                                si.id_invalid = false;
-                            }
-                        }
-                        cx.notify();
-                    }
-                    _ => {}
+                    cx.notify();
                 }
-            },
-        ));
-    }
+                InputEvent::Blur | InputEvent::PressEnter { .. } => {
+                    if !invalid && trimmed != cur_id && ed.form.rename_node(pos, trimmed) {
+                        let new_id = trimmed.to_owned();
+                        ed.renamed(&cur_id, &new_id);
+                        if let Some(si) = ed.step_inputs.as_mut() {
+                            si.node_id = new_id;
+                            si.id_invalid = false;
+                        }
+                    } else if invalid {
+                        inp.update(cx, |s, cx| s.set_value(cur_id.clone(), window, cx));
+                        if let Some(si) = ed.step_inputs.as_mut() {
+                            si.id_invalid = false;
+                        }
+                    }
+                    cx.notify();
+                }
+                _ => {}
+            }
+        },
+    ));
 
     macro_rules! bind_node_u32 {
         ($field:ident, $inp:expr, $step:expr, $range:expr, $get:expr, $set:expr) => {{
-            let r = root.to_path_buf();
-            subs.push(cx.subscribe_in(
-                &$inp,
-                window,
-                move |app, inp, ev: &InputEvent, window, cx| {
-                    let Some(i) = app.entry_index(&r) else {
-                        return;
-                    };
-                    let Some(ed) = app.projects[i].screens.workflows.editing.as_mut() else {
+            subs.push(
+                cx.subscribe_in(&$inp, window, |app, inp, ev: &InputEvent, window, cx| {
+                    let Some(ed) = app.workflows_ui.editing.as_mut() else {
                         return;
                     };
                     let Some(cur) = ed
@@ -397,16 +330,14 @@ pub(super) fn ensure_step_inputs(
                         }
                         _ => {}
                     }
-                },
-            ));
-            let r = root.to_path_buf();
+                }),
+            );
             subs.push(cx.subscribe_in(
                 &$inp,
                 window,
-                move |app, inp, ev: &NumberInputEvent, window, cx| {
+                |app, inp, ev: &NumberInputEvent, window, cx| {
                     let NumberInputEvent::Step(action) = *ev;
-                    if let Some(i) = app.entry_index(&r)
-                        && let Some(ed) = app.projects[i].screens.workflows.editing.as_mut()
+                    if let Some(ed) = app.workflows_ui.editing.as_mut()
                         && let Some(cur) = ed
                             .step_inputs
                             .as_ref()
@@ -473,49 +404,39 @@ pub(super) fn ensure_step_inputs(
         |n: &mut NodeForm, v| n.expiry = v
     );
 
-    {
-        let r = root.to_path_buf();
-        subs.push(cx.subscribe_in(
-            &commands,
-            window,
-            move |app, inp, ev: &InputEvent, _, cx| {
-                if matches!(ev, InputEvent::Change)
-                    && let Some(i) = app.entry_index(&r)
-                    && let Some(ed) = app.projects[i].screens.workflows.editing.as_mut()
-                    && let Some(cur) = ed
-                        .step_inputs
-                        .as_ref()
-                        .filter(|si| si.commands == *inp)
-                        .map(|si| si.node_id.clone())
-                    && let Some(nf) = ed.form.nodes.iter_mut().find(|n| n.node.id == cur)
-                {
-                    nf.commands = inp.read(cx).value().to_string();
-                    cx.notify();
-                }
-            },
-        ));
-    }
-    {
-        let r = root.to_path_buf();
-        subs.push(
-            cx.subscribe_in(&options, window, move |app, inp, ev: &InputEvent, _, cx| {
-                if matches!(ev, InputEvent::Change)
-                    && let Some(i) = app.entry_index(&r)
-                    && let Some(ed) = app.projects[i].screens.workflows.editing.as_mut()
-                    && let Some(cur) = ed
-                        .step_inputs
-                        .as_ref()
-                        .filter(|si| si.options == *inp)
-                        .map(|si| si.node_id.clone())
-                    && let Some(nf) = ed.form.nodes.iter_mut().find(|n| n.node.id == cur)
-                {
-                    nf.options = inp.read(cx).value().to_string();
-                    cx.notify();
-                }
-            }),
-        );
-    }
-    if let Some(ed) = app.projects[index].screens.workflows.editing.as_mut() {
+    subs.push(
+        cx.subscribe_in(&commands, window, |app, inp, ev: &InputEvent, _, cx| {
+            if matches!(ev, InputEvent::Change)
+                && let Some(ed) = app.workflows_ui.editing.as_mut()
+                && let Some(cur) = ed
+                    .step_inputs
+                    .as_ref()
+                    .filter(|si| si.commands == *inp)
+                    .map(|si| si.node_id.clone())
+                && let Some(nf) = ed.form.nodes.iter_mut().find(|n| n.node.id == cur)
+            {
+                nf.commands = inp.read(cx).value().to_string();
+                cx.notify();
+            }
+        }),
+    );
+    subs.push(
+        cx.subscribe_in(&options, window, |app, inp, ev: &InputEvent, _, cx| {
+            if matches!(ev, InputEvent::Change)
+                && let Some(ed) = app.workflows_ui.editing.as_mut()
+                && let Some(cur) = ed
+                    .step_inputs
+                    .as_ref()
+                    .filter(|si| si.options == *inp)
+                    .map(|si| si.node_id.clone())
+                && let Some(nf) = ed.form.nodes.iter_mut().find(|n| n.node.id == cur)
+            {
+                nf.options = inp.read(cx).value().to_string();
+                cx.notify();
+            }
+        }),
+    );
+    if let Some(ed) = app.workflows_ui.editing.as_mut() {
         ed.step_inputs = Some(StepInputs {
             node_id: nf.node.id,
             id: id_input,

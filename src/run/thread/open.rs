@@ -8,14 +8,14 @@ impl Worker {
         profile_id: &str,
         model_override: Option<&str>,
     ) -> Result<(AgentProfile, ToolPolicy)> {
-        let profile = self.store.agent(profile_id)?;
-        if !profile.enabled {
-            return Err(Error::Validation("agent_disabled"));
-        }
         let app_store = self
             .app_store
             .as_ref()
             .ok_or(Error::Validation("provider_not_runnable"))?;
+        let profile = app_store.agent(profile_id)?;
+        if !profile.enabled {
+            return Err(Error::Validation("agent_disabled"));
+        }
         if let Some(code) =
             providers::not_ready(&app_store.providers()?, &profile.model_policy.provider)
         {
@@ -254,13 +254,15 @@ impl Worker {
             });
             return;
         };
-        let profile = profile_id
-            .and_then(|pid| self.store.agent(pid).ok())
-            .or_else(|| {
-                thread_id
-                    .and_then(|tid| self.store.thread(tid).ok())
-                    .and_then(|th| self.store.agent(&th.profile_id).ok())
-            });
+        let profile = self.app_store.as_ref().and_then(|app_store| {
+            profile_id
+                .and_then(|pid| app_store.agent(pid).ok())
+                .or_else(|| {
+                    thread_id
+                        .and_then(|tid| self.store.thread(tid).ok())
+                        .and_then(|th| app_store.agent(&th.profile_id).ok())
+                })
+        });
         if profile
             .as_ref()
             .is_some_and(|p| !p.permissions.filesystem.read)

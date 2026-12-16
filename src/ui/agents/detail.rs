@@ -5,22 +5,16 @@ use crate::theme::px;
 
 pub(super) fn render_detail(
     app: &mut SaioApp,
-    index: usize,
     id: &str,
     window: &mut Window,
     cx: &mut Context<SaioApp>,
 ) -> AnyElement {
     let locale = app.locale;
     let s = theme::surfaces(cx);
-    let root = app.projects[index].root.clone();
-    let Mode::Project(ws) = &app.projects[index].mode else {
-        return div().into_any_element();
-    };
 
-    let agent = match ws.store.agent(id) {
+    let agent = match app.agent(id) {
         Ok(agent) => agent,
         Err(e) => {
-            let r_back = root.clone();
             return theme::page(
                 locale.text("settings.agents").to_owned(),
                 None,
@@ -34,11 +28,9 @@ pub(super) fn render_detail(
                             .small()
                             .icon(theme::icon::ARROW_LEFT)
                             .label(locale.text("common.back").to_owned())
-                            .on_click(cx.listener(move |app, _, _, cx| {
-                                if let Some(i) = app.entry_index(&r_back) {
-                                    app.projects[i].screens.agents.view = View::List;
-                                    cx.notify();
-                                }
+                            .on_click(cx.listener(|app, _, _, cx| {
+                                app.agents_ui.view = View::List;
+                                cx.notify();
                             })),
                     )
                     .child(theme::notice(Tone::Danger, error_text(locale, &e), cx)),
@@ -49,7 +41,6 @@ pub(super) fn render_detail(
     };
 
     let providers = app.providers().unwrap_or_default();
-    let tools = ws.store.tool_policy().map(|p| p.tools).unwrap_or_default();
 
     let subtitle = format!(
         "{} · v{} · {}",
@@ -61,10 +52,6 @@ pub(super) fn render_detail(
         )
     );
 
-    let r_back = root.clone();
-    let r_toggle = root.clone();
-    let r_dup = root.clone();
-    let r_edit = root.clone();
     let agent_toggle_id = agent.id.clone();
     let next_enabled = !agent.enabled;
     let agent_for_dup = agent.clone();
@@ -87,21 +74,15 @@ pub(super) fn render_detail(
                         .to_owned(),
                 )
                 .on_click(cx.listener(move |app, _, _, cx| {
-                    let Some(i) = app.entry_index(&r_toggle) else {
-                        return;
+                    let res = match &app.app_store {
+                        Some(store) => store.set_agent_enabled(&agent_toggle_id, next_enabled),
+                        None => Err(Error::Validation("app_db_unavailable")),
                     };
-                    let ProjectEntry {
-                        mode: Mode::Project(ws),
-                        ..
-                    } = &app.projects[i]
-                    else {
-                        return;
-                    };
-                    match ws.store.set_agent_enabled(&agent_toggle_id, next_enabled) {
+                    match res {
                         Ok(_) => {
                             app.toasts
                                 .push(app.locale.text("common.saved"), Tone::Success);
-                            app.projects[i].screens.threads.refresh();
+                            app.global_config_changed();
                         }
                         Err(err) => app.toasts.push(error_text(app.locale, &err), Tone::Danger),
                     }
@@ -115,14 +96,12 @@ pub(super) fn render_detail(
                 .icon(theme::icon::COPY)
                 .label(locale.text("agents.duplicate").to_owned())
                 .on_click(cx.listener(move |app, _, _, cx| {
-                    if let Some(i) = app.entry_index(&r_dup) {
-                        let mut input = AgentInput::from_profile(&agent_for_dup);
-                        input.name = copy_name(app.locale, &agent_for_dup.name);
-                        app.projects[i].screens.agents.form = Form::from_input(&input);
-                        app.projects[i].screens.agents.view = View::Form(None);
-                        app.projects[i].screens.agents.inputs = None;
-                        cx.notify();
-                    }
+                    let mut input = AgentInput::from_profile(&agent_for_dup);
+                    input.name = copy_name(app.locale, &agent_for_dup.name);
+                    app.agents_ui.form = Form::from_input(&input);
+                    app.agents_ui.view = View::Form(None);
+                    app.agents_ui.inputs = None;
+                    cx.notify();
                 })),
         )
         .child(
@@ -131,14 +110,11 @@ pub(super) fn render_detail(
                 .small()
                 .label(locale.text("common.edit").to_owned())
                 .on_click(cx.listener(move |app, _, _, cx| {
-                    if let Some(i) = app.entry_index(&r_edit) {
-                        app.projects[i].screens.agents.form =
-                            Form::from_input(&AgentInput::from_profile(&agent_for_edit));
-                        app.projects[i].screens.agents.view =
-                            View::Form(Some(agent_for_edit.id.clone()));
-                        app.projects[i].screens.agents.inputs = None;
-                        cx.notify();
-                    }
+                    app.agents_ui.form =
+                        Form::from_input(&AgentInput::from_profile(&agent_for_edit));
+                    app.agents_ui.view = View::Form(Some(agent_for_edit.id.clone()));
+                    app.agents_ui.inputs = None;
+                    cx.notify();
                 })),
         )
         .into_any_element();
@@ -221,7 +197,7 @@ pub(super) fn render_detail(
                 ),
                 (
                     locale.text("agents.tools"),
-                    tool_names(locale, perms, &tools),
+                    locale.text("agents.tools_project_hint").to_owned(),
                 ),
                 (
                     locale.text("agents.git"),
@@ -553,11 +529,9 @@ pub(super) fn render_detail(
                         .small()
                         .icon(theme::icon::ARROW_LEFT)
                         .label(locale.text("common.back").to_owned())
-                        .on_click(cx.listener(move |app, _, _, cx| {
-                            if let Some(i) = app.entry_index(&r_back) {
-                                app.projects[i].screens.agents.view = View::List;
-                                cx.notify();
-                            }
+                        .on_click(cx.listener(|app, _, _, cx| {
+                            app.agents_ui.view = View::List;
+                            cx.notify();
                         })),
                 )
                 .child(enabled_badge(locale, agent.enabled, cx)),

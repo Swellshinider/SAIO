@@ -45,8 +45,8 @@ fn sidebar_recents_search_filter_palette_inbox_and_thread_search_work_end_to_end
     let root_b = seed_b.dir.0.clone();
     let reg_file = seed_a.dir.0.join("registry.json");
 
-    let agent_a = seed_a.ws.store.agents().unwrap()[0].id.clone();
-    let agent_b = seed_b.ws.store.agents().unwrap()[0].id.clone();
+    let agent_a = seed_a.profile.clone();
+    let agent_b = seed_b.profile.clone();
     let task_a = seed_a
         .ws
         .store
@@ -59,8 +59,6 @@ fn sidebar_recents_search_filter_palette_inbox_and_thread_search_work_end_to_end
         })
         .unwrap();
     let th_a_active = seed_a
-        .ws
-        .store
         .create_thread(crate::model::ThreadCreate {
             profile_id: agent_a.clone(),
             title: Some("Alpha active chat".into()),
@@ -87,8 +85,6 @@ fn sidebar_recents_search_filter_palette_inbox_and_thread_search_work_end_to_end
         })
         .unwrap();
     let th_a_archived = seed_a
-        .ws
-        .store
         .create_thread(crate::model::ThreadCreate {
             profile_id: agent_a,
             title: Some("Alpha old archive".into()),
@@ -102,8 +98,6 @@ fn sidebar_recents_search_filter_palette_inbox_and_thread_search_work_end_to_end
     seed_a.ws.store.archive_thread(&th_a_archived.id).unwrap();
 
     let th_b = seed_b
-        .ws
-        .store
         .create_thread(crate::model::ThreadCreate {
             profile_id: agent_b,
             title: Some("Beta cross-project chat".into()),
@@ -621,7 +615,7 @@ fn auto_update_restart_respects_close_guard_when_run_active(cx: &mut TestAppCont
             unreachable!();
         };
         let task = ws.store.tasks().unwrap()[0].id.clone();
-        let flow = ws.store.flows().unwrap()[0].id.clone();
+        let flow = app.flows().unwrap()[0].id.clone();
         app.projects[0]
             .runner
             .as_ref()

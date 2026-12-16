@@ -338,7 +338,7 @@ pub fn validate(flow: &FlowInput, profiles: &[AgentProfile]) -> Vec<FlowIssue> {
                             vec![("profile", profile.id.clone())],
                         );
                     }
-                    if profile.role == "worker" {
+                    if profile.role.eq_ignore_ascii_case("worker") {
                         let (mut planner, mut approval) = (false, false);
                         for ancestor in ancestors_of(&node.id) {
                             let a = by_id[ancestor];
@@ -347,7 +347,7 @@ pub fn validate(flow: &FlowInput, profiles: &[AgentProfile]) -> Vec<FlowIssue> {
                                 && a.profile_id
                                     .as_deref()
                                     .and_then(|id| profiles_by_id.get(id))
-                                    .is_some_and(|p| p.role == "planner");
+                                    .is_some_and(|p| p.role.eq_ignore_ascii_case("planner"));
                         }
                         if !planner || !approval {
                             let missing = match (planner, approval) {

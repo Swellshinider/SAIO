@@ -27,7 +27,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use super::{changes, error_text, markdown, run_card, runs, widgets};
-use crate::app::{INSPECTOR_RANGE, Mode, ProjectEntry, SaioApp, SettingsTab, SubmitComposer, Tab};
+use crate::app::{INSPECTOR_RANGE, Mode, ProjectEntry, SaioApp, SubmitComposer};
 use crate::i18n::Locale;
 use crate::model::{Priority, Task, *};
 use crate::providers;
@@ -829,7 +829,7 @@ pub(crate) fn format_profile_capabilities(
         parts.push(locale.text("agents.network").to_owned());
     }
     let tool_count = match policy {
-        Some(pol) => assigned(p, pol).count(),
+        Some(pol) => assigned(profile, pol).count(),
         None => p.tools.len(),
     };
     if tool_count > 0 {

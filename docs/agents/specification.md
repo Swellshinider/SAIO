@@ -3,15 +3,17 @@
 ## Intent
 
 SAIO helps a solo developer coordinate AI agents on software projects on their own
-machine. Each project has its own configuration, which a developer can copy to another
-project. One window brings conversations, workflows and project settings for several
-projects together.
+machine. Global roles, agent profiles, workflows, skills, instructions and providers are
+configured once and shared across projects, while each project keeps its own tasks,
+conversations, runs, memory, budget and tool policy. One window brings conversations,
+workflows and project settings for several projects together.
 
 ## The app
 
-A native Rust desktop app that stores each project's data in `.saio/`. The developer manages
-tasks, agent profiles, workflows, budget and tool policy per project, enables providers and
-agent skills once for the whole app, and runs work with Claude Code, Codex or Antigravity. The
+A native Rust desktop app that stores each project's data in `.saio/` and shared app-wide
+configuration in `<config_dir>/saio.db`. The developer manages tasks, budget, tool policy and
+memory per project, configures providers, roles, agent profiles, workflows, skills and
+instructions once for the whole app, and runs work with Claude Code, Codex or Antigravity. The
 [desktop app specification](desktop-app.md) covers launch and the screens.
 
 ## Conversations
@@ -31,9 +33,11 @@ workflow engine. See
 - Project memory is plain files in `.saio/memory/`, reached by agents only through a stdio MCP
   server that is the SAIO executable. Entries are never put in a prompt; it is on by default
   and one App Settings checkbox turns it off ([project memory](../architecture.md#project-memory)).
-- Providers, agent skills and instructions are app-wide, stored in `<config_dir>/saio.db`
-  ([providers](../architecture.md#providers), [agent skills](../architecture.md#agent-skills),
-  [instructions](../architecture.md#agent-instructions)).
+- Providers, roles, agent profiles, workflow definitions, agent skills and instructions are
+  app-wide, stored in `<config_dir>/saio.db` ([providers](../architecture.md#providers),
+  [agent skills](../architecture.md#agent-skills),
+  [instructions](../architecture.md#agent-instructions)). First-install starter roles, agents
+  and a starter workflow are seeded once as ordinary editable records.
 - Agents run in the app process, each in its own Git worktree under the client's own
   sandbox. A run ends on a local branch unless the workflow has a source control step. How far
   agents go (Git rights, shell, client configuration, approvals, merging, limits) is configured

@@ -52,11 +52,12 @@ no disco; veja [como desinstalar](docs/installation.md#uninstall).
 ## Primeiros passos
 
 1. Abra o SAIO, clique em **Adicionar projeto** e escolha a pasta do seu projeto.
-2. Dê um **Nome** ao projeto, escolha o cliente nativo para os agentes padrão (**Claude Code**,
-   **Codex** ou **Antigravity**) e clique em **Criar**. O SAIO guarda os dados dele em uma pasta
+2. Dê um **Nome** ao projeto e clique em **Criar**. O SAIO guarda os dados do projeto em uma pasta
    `.saio/`, que o Git ignora.
-3. Abra **Configurações → Provedores** e ative os clientes nativos que você usa.
-4. Clique em **Nova conversa**, escolha um agente, descreva o que você quer e pressione
+3. Abra **Configurações → Provedores** e ative os clientes nativos que você usa em **Assinatura**.
+4. Revise ou personalize seus agentes, funções, habilidades e instruções globais em **Agentes**, e
+   seus fluxos de trabalho globais em **Fluxos**.
+5. Clique em **Nova conversa**, escolha um agente, descreva o que você quer e pressione
    **Enviar**. Para executar um fluxo de trabalho, escolha **Fluxo** e pressione **Executar**.
 
 Veja o guia do usuário para detalhes de configuração e política de fluxos de trabalho do
@@ -73,10 +74,11 @@ Veja o guia do usuário para detalhes de configuração e política de fluxos de
 - **Entregar uma tarefa a uma equipe de agentes** e acompanhar a execução: etapas, logs, custo
   e perguntas.
 - **Trabalhar em vários projetos** em uma só janela, cada um com as próprias tarefas.
-- **Reaproveitar habilidades e instruções** entre projetos, com estimativas de tokens.
+- **Reaproveitar agentes, funções, fluxos de trabalho, habilidades e instruções** entre projetos,
+  com estimativas de tokens e limites e ferramentas por projeto.
 - **Ver o que está esperando por você** na Caixa de entrada.
-- **Deixar do seu jeito:** defina os seus próprios agentes, permissões, fluxos de trabalho e
-  limites.
+- **Deixar do seu jeito:** defina as suas próprias funções, agentes, permissões, fluxos de trabalho
+  e limites.
 
 O [guia do usuário](docs/user-guide.md) explica cada um desses recursos.
 

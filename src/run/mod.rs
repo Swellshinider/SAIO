@@ -692,6 +692,7 @@ impl Runner {
                     .unwrap_or_default();
                 let (run, thread_id) = prepare_with_guidance(
                     &store,
+                    &app_store,
                     backend.vcs(),
                     &provider_list,
                     &global_skills,
@@ -823,6 +824,7 @@ pub fn prepare_with_skills(
 ) -> Result<(Run, Option<String>)> {
     prepare_with_guidance(
         store,
+        store,
         vcs,
         provider_list,
         global_skills,
@@ -836,6 +838,7 @@ pub fn prepare_with_skills(
 #[allow(clippy::too_many_arguments)]
 pub fn prepare_with_guidance(
     store: &Store,
+    app_store: &Store,
     vcs: &dyn Vcs,
     provider_list: &[Provider],
     global_skills: &[Skill],
@@ -854,12 +857,11 @@ pub fn prepare_with_guidance(
         .flatten()
         .filter(|b| git::is_safe_branch(b))
         .unwrap_or_default();
+    let (flow, agents) = app_store.snapshot(|app| Ok((app.flow(flow_id)?, app.agents()?)))?;
     store.atomic(|store| {
         if store.active_run()?.is_some() {
             return Err(Error::Validation("run_active"));
         }
-        let flow = store.flow(flow_id)?;
-        let agents = store.agents()?;
         let policy = store.tool_policy()?;
         if flow::has_errors(&flow::validate(&FlowInput::from_definition(&flow), &agents)) {
             return Err(Error::Validation("flow_invalid"));
@@ -1013,8 +1015,12 @@ pub fn prepare_with_guidance(
                 }),
                 _,
             ) => {
+                let thread_profile = agents
+                    .iter()
+                    .find(|a| a.id == profile_id)
+                    .ok_or(Error::NotFound)?;
                 let thread_id = store.new_id("th")?;
-                let thread = store.build_thread(
+                let thread = store.build_thread_with_profile(
                     thread_id,
                     ThreadCreate {
                         profile_id,
@@ -1025,6 +1031,7 @@ pub fn prepare_with_guidance(
                         skill_overrides: ThreadSkillOverrides::default(),
                         instruction_overrides: Default::default(),
                     },
+                    thread_profile,
                 )?;
                 store.save_thread(&thread)?;
                 let item = ThreadItem {

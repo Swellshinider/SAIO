@@ -87,7 +87,7 @@ fn changes_and_diffs_use_the_thread_base_or_local_head_even_during_a_turn() {
         let fake = scripted_in(&dir);
         let th = ws
             .store
-            .create_thread(create_input(profile, location))
+            .create_thread_from(&app_store_of(&ws), create_input(profile, location))
             .unwrap();
         let sup = ThreadSupervisor::spawn(
             &project::db_path(&dir.0),
@@ -355,7 +355,10 @@ fn mutating_git_actions_refuse_local_active_and_archived_threads() {
     let fake = scripted_in(&dir);
     let local = ws
         .store
-        .create_thread(create_input(profile.clone(), ExecutionLocation::Local))
+        .create_thread_from(
+            &app_store_of(&ws),
+            create_input(profile.clone(), ExecutionLocation::Local),
+        )
         .unwrap();
     let mut th = worktree_thread(&ws, profile);
     let sup = ThreadSupervisor::spawn(
@@ -417,7 +420,10 @@ fn merge_waits_for_a_local_turn_that_works_in_the_checkout() {
     let fake = scripted_in(&dir);
     let mut local = ws
         .store
-        .create_thread(create_input(profile.clone(), ExecutionLocation::Local))
+        .create_thread_from(
+            &app_store_of(&ws),
+            create_input(profile.clone(), ExecutionLocation::Local),
+        )
         .unwrap();
     local.status = ThreadStatus::Running;
     ws.store.save_thread(&local).unwrap();
@@ -444,11 +450,17 @@ fn local_commit_and_discard_wait_for_another_local_turn() {
     let fake = scripted_in(&dir);
     let idle = ws
         .store
-        .create_thread(create_input(profile.clone(), ExecutionLocation::Local))
+        .create_thread_from(
+            &app_store_of(&ws),
+            create_input(profile.clone(), ExecutionLocation::Local),
+        )
         .unwrap();
     let active = ws
         .store
-        .create_thread(create_input(profile, ExecutionLocation::Local))
+        .create_thread_from(
+            &app_store_of(&ws),
+            create_input(profile, ExecutionLocation::Local),
+        )
         .unwrap();
     fake.sessions.hold_turn.store(true, Ordering::SeqCst);
     fake.sessions.push(ScriptedTurn::Hold {
@@ -527,7 +539,10 @@ fn commit_and_discard_on_a_local_thread_work_in_the_project_checkout() {
     let fake = scripted_in(&dir);
     let local = ws
         .store
-        .create_thread(create_input(profile, ExecutionLocation::Local))
+        .create_thread_from(
+            &app_store_of(&ws),
+            create_input(profile, ExecutionLocation::Local),
+        )
         .unwrap();
     let sup = ThreadSupervisor::spawn(
         &project::db_path(&dir.0),
@@ -758,7 +773,10 @@ fn shutdown_stops_sessions_before_waiting_for_git_and_persists_the_result() {
     let th = worktree_thread(&ws, profile.clone());
     let other = ws
         .store
-        .create_thread(create_input(profile, ExecutionLocation::Local))
+        .create_thread_from(
+            &app_store_of(&ws),
+            create_input(profile, ExecutionLocation::Local),
+        )
         .unwrap();
     let sup = ThreadSupervisor::spawn(
         &project::db_path(&dir.0),

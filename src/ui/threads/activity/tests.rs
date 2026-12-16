@@ -102,8 +102,6 @@ fn groups_reveal_search_results_and_preserve_folds_in_all_languages_and_themes(
     });
     let seed = seeded("thread-activity", one_agent);
     let thread = seed
-        .ws
-        .store
         .create_thread(ThreadCreate {
             profile_id: seed.profile.clone(),
             title: Some("Activity".into()),

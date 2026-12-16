@@ -52,11 +52,12 @@ el disco; consulta [cómo desinstalar](docs/installation.md#uninstall).
 ## Primeros pasos
 
 1. Abre SAIO, haz clic en **Añadir proyecto** y elige la carpeta de tu proyecto.
-2. Ponle un **Nombre** al proyecto, elige el cliente nativo para los agentes predeterminados
-   (**Claude Code**, **Codex** o **Antigravity**) y haz clic en **Crear**. SAIO guarda sus
-   datos en una carpeta `.saio/` que Git ignora.
-3. Abre **Configuración → Proveedores** y activa los clientes nativos que usas.
-4. Haz clic en **Nueva conversación**, elige un agente, describe lo que quieres y pulsa
+2. Ponle un **Nombre** al proyecto y haz clic en **Crear**. SAIO guarda los datos del proyecto en
+   una carpeta `.saio/` que Git ignora.
+3. Abre **Configuración → Proveedores** y activa los clientes nativos que usas en **Suscripción**.
+4. Revisa o personaliza tus agentes, roles, habilidades e instrucciones globales en **Agentes**, y
+   tus flujos de trabajo globales en **Flujos**.
+5. Haz clic en **Nueva conversación**, elige un agente, describe lo que quieres y pulsa
    **Enviar**. Para ejecutar un flujo de trabajo, elige **Flujo** y pulsa **Ejecutar**.
 
 Consulta la guía de usuario para ver los detalles de configuración y de política de flujos de
@@ -73,9 +74,10 @@ trabajo de [Codex](docs/user-guide.md#use-codex-instead-of-claude-code) y
 - **Encargar una tarea a un equipo de agentes** y seguir la ejecución: pasos, registros, costo
   y preguntas.
 - **Trabajar en varios proyectos** en una sola ventana, cada uno con sus propias tareas.
-- **Reutilizar habilidades e instrucciones** entre proyectos, con estimaciones de tokens.
+- **Reutilizar agentes, roles, flujos de trabajo, habilidades e instrucciones** entre proyectos,
+  con estimaciones de tokens y límites y herramientas por proyecto.
 - **Ver lo que está esperando por ti** en la Bandeja de entrada.
-- **Hacerlo tuyo:** define tus propios agentes, permisos, flujos de trabajo y límites.
+- **Hacerlo tuyo:** define tus propios roles, agentes, permisos, flujos de trabajo y límites.
 
 La [guía de usuario](docs/user-guide.md) explica cada una de estas funciones.
 

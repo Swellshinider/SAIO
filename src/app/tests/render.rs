@@ -5,7 +5,7 @@ fn every_screen_renders_headless_in_all_locales_and_both_themes(cx: &mut TestApp
     init_test_app(cx);
     let fake = Scripted::shared();
     let seed = seeded("render-all", flow_nodes);
-    seed_runs(&seed.ws.store, &seed.task, &seed.flow);
+    seed_runs(&seed.ws.store, &seed.app_store, &seed.task, &seed.flow);
     let root = seed.dir.0.clone();
     let f = factory(&fake);
 
@@ -31,11 +31,9 @@ fn every_screen_renders_headless_in_all_locales_and_both_themes(cx: &mut TestApp
     for pref in [ThemePreference::Light, ThemePreference::Dark] {
         for locale in Locale::ALL {
             for (tab, stab) in [
-                (Tab::Threads, SettingsTab::Agents),
-                (Tab::Tasks, SettingsTab::Agents),
-                (Tab::Runs, SettingsTab::Agents),
-                (Tab::Settings, SettingsTab::Agents),
-                (Tab::Settings, SettingsTab::Workflows),
+                (Tab::Threads, SettingsTab::Policies),
+                (Tab::Tasks, SettingsTab::Policies),
+                (Tab::Runs, SettingsTab::Policies),
                 (Tab::Settings, SettingsTab::Policies),
                 (Tab::Settings, SettingsTab::Memory),
             ] {
@@ -54,6 +52,50 @@ fn every_screen_renders_headless_in_all_locales_and_both_themes(cx: &mut TestApp
                     });
                     visual_cx.run_until_parked();
                 }
+            }
+            // Render the global Agents hub (all 4 tabs) and global Workflows view.
+            for hub_tab in [
+                AgentsHubTab::Agents,
+                AgentsHubTab::Roles,
+                AgentsHubTab::Skills,
+                AgentsHubTab::Instructions,
+            ] {
+                visual_cx.update(|window, cx| {
+                    app.update(cx, |app, cx| {
+                        app.set_theme(pref, Some(window), cx);
+                        app.locale = locale;
+                        app.global_view = GlobalView::AgentsHub;
+                        app.agents_hub_tab = hub_tab;
+                        cx.notify();
+                    });
+                });
+                visual_cx.run_until_parked();
+            }
+            visual_cx.update(|window, cx| {
+                app.update(cx, |app, cx| {
+                    app.set_theme(pref, Some(window), cx);
+                    app.locale = locale;
+                    app.global_view = GlobalView::Workflows;
+                    cx.notify();
+                });
+            });
+            visual_cx.run_until_parked();
+            // Render Providers Subscription and API Key tabs.
+            for ptab in [
+                ui::providers::ProviderTab::Subscription,
+                ui::providers::ProviderTab::ApiKey,
+            ] {
+                visual_cx.update(|window, cx| {
+                    app.update(cx, |app, cx| {
+                        app.set_theme(pref, Some(window), cx);
+                        app.locale = locale;
+                        app.global_view = GlobalView::Settings;
+                        app.app_settings_section = ui::app_settings::Section::Providers;
+                        app.providers_ui.tab = ptab;
+                        cx.notify();
+                    });
+                });
+                visual_cx.run_until_parked();
             }
             // Also render the global Inbox view across all locales, themes, and filter tabs.
             for filter in ui::inbox::Filter::ALL {
@@ -672,4 +714,142 @@ fn shortcuts_keep_working_after_the_focused_control_disappears(cx: &mut TestAppC
     visual_cx.simulate_keystrokes(shortcut);
     visual_cx.run_until_parked();
     assert_eq!(app.read_with(visual_cx, |app, _| app.sidebar_open), !before);
+}
+
+#[gpui_kit::test]
+fn global_agents_hub_roles_workflows_and_provider_tabs_work_headless(cx: &mut TestAppContext) {
+    init_test_app(cx);
+    let fake = Scripted::shared();
+    let dir = Scratch::new("global-hub-ui");
+    let ws = project::create(&dir.0, project::tests::plain("Demo")).unwrap();
+    let app_db = crate::run::fake::ready_app_db_at(&dir.0);
+    let root = dir.0.clone();
+    let f = factory(&fake);
+
+    let (window, visual_cx) = cx.add_window_view(|window, cx| {
+        let app = cx.new(|cx| {
+            SaioApp::new_for_test(
+                root.clone(),
+                Some(ws),
+                Locale::English,
+                Registry::default(),
+                f,
+                app_db,
+                cx,
+            )
+        });
+        let focus = app.read(cx).focus_handle();
+        window.focus(&focus, cx);
+        gpui_kit::component::Root::new(app, window, cx)
+    });
+    let app = window.read_with(visual_cx, |root, _| {
+        root.view().clone().downcast::<SaioApp>().unwrap()
+    });
+
+    // 1. Agents hub -> Roles: seeded starter roles appear, form renders, delete uses confirm modal.
+    visual_cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            assert_eq!(
+                app.roles().unwrap().len(),
+                crate::defaults::DEFAULT_ROLES.len()
+            );
+            assert_eq!(app.agents().unwrap().len(), 3);
+            assert_eq!(app.flows().unwrap().len(), 1);
+            app.open_agents_hub(AgentsHubTab::Roles, cx);
+            app.roles_ui.open_new();
+            cx.notify();
+        });
+    });
+    visual_cx.run_until_parked();
+
+    visual_cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            let role = app.roles().unwrap()[0].clone();
+            app.roles_ui.open_list();
+            app.roles_ui.confirm_delete = Some((role.id, role.name));
+            cx.notify();
+        });
+    });
+    visual_cx.run_until_parked();
+    app.read_with(visual_cx, |app, _| {
+        assert!(app.roles_ui.confirm_delete.is_some());
+    });
+    visual_cx.simulate_keystrokes("escape");
+    visual_cx.run_until_parked();
+    app.read_with(visual_cx, |app, _| {
+        assert!(app.roles_ui.confirm_delete.is_none());
+    });
+
+    // 2. Agents hub -> Agents: card grid aligns every column evenly, and new-agent form renders.
+    visual_cx.simulate_resize(size(gpui_kit::px(1100.0), gpui_kit::px(760.0)));
+    visual_cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.open_agents_hub(AgentsHubTab::Agents, cx);
+            cx.notify();
+        });
+    });
+    visual_cx.run_until_parked();
+    visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+    let planner = visual_cx
+        .debug_bounds("agent-card-planner")
+        .expect("planner card bounds");
+    let builder = visual_cx
+        .debug_bounds("agent-card-builder")
+        .expect("builder card bounds");
+    let reviewer = visual_cx
+        .debug_bounds("agent-card-reviewer")
+        .expect("reviewer card bounds");
+    assert!(
+        (f32::from(planner.size.width) - f32::from(builder.size.width)).abs() <= 1.0,
+        "row 1 cards should share equal width: planner={planner:?}, builder={builder:?}"
+    );
+    assert!(
+        (f32::from(planner.size.width) - f32::from(reviewer.size.width)).abs() <= 1.0,
+        "row 2 card should match row 1 column width: planner={planner:?}, reviewer={reviewer:?}"
+    );
+    assert!(
+        (f32::from(planner.origin.x) - f32::from(reviewer.origin.x)).abs() <= 1.0,
+        "column 1 cards should align vertically: planner={planner:?}, reviewer={reviewer:?}"
+    );
+
+    visual_cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            let providers = app.providers().unwrap();
+            let roles = app.roles().unwrap();
+            app.agents_ui.open_new(&providers, &roles);
+            cx.notify();
+        });
+    });
+    visual_cx.run_until_parked();
+
+    // 3. Global Workflows view opens and renders the seeded global workflow.
+    visual_cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.open_workflows(cx);
+            cx.notify();
+        });
+    });
+    visual_cx.run_until_parked();
+    app.read_with(visual_cx, |app, _| {
+        assert_eq!(app.global_view, GlobalView::Workflows);
+    });
+
+    // 4. App Settings -> Providers splits Subscription and API Key tabs cleanly.
+    for tab in [
+        ui::providers::ProviderTab::Subscription,
+        ui::providers::ProviderTab::ApiKey,
+    ] {
+        visual_cx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                app.global_view = GlobalView::Settings;
+                app.app_settings_section = ui::app_settings::Section::Providers;
+                app.providers_ui.tab = tab;
+                cx.notify();
+            });
+        });
+        visual_cx.run_until_parked();
+    }
+    app.read_with(visual_cx, |app, _| {
+        assert!(app.toasts.is_empty());
+    });
 }

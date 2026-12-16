@@ -58,9 +58,9 @@ you signed in with, so it uses your subscription. Use a scratch repository:
    client's provider. It applies to every project. Switching it on runs the Test
    at once (press Test to repeat it). A run is refused with `provider_disabled` while the
    provider is off and with `provider_not_checked` until the client was found.
-3. Under Project settings (the `⋯` menu on the project row, or the command palette), Agents,
-   make a profile that uses it (for example a worker that may read and write), and under
-   Workflows a workflow with that agent. Add a task.
+3. Open **Agents** in the sidebar to create or edit a global profile that uses that provider
+   (for example a worker that may read and write), and open **Workflows** in the sidebar to
+   create a global workflow with that agent. Add a task in the project.
 4. Open Runs (from the project's `⋯` menu, the rail or the command palette, or Run in the task
    editor), pick the task and the workflow and start.
 
@@ -78,7 +78,7 @@ agent with a shell needs every permission, no denied path and an open network in
 policy (or a guarded shell, whose rules are best effort), and Codex cannot enforce denied paths or commands, so it is refused until you empty
 both lists under Limits and tools (Antigravity needs only
 the denied paths empty). To let a read-only Claude Code agent run a command such as `cargo test`, add it as a tool under
-Limits and tools and tick it in the agent's permissions. The table under
+Project settings → Limits and tools and tick the agent under **Allowed agents**. The table under
 [Permissions](agents/agent-execution.md#permissions) lists what each client can enforce. The run ends
 on the local branch `saio/<task>-<run>`, and a push or a pull request waits for your
 approval. Worktrees live in `.saio/worktrees/` while the run is active.
@@ -97,18 +97,14 @@ CI runs `cargo fmt --check` on Linux, and clippy and the tests on Linux and Wind
 
 ### Cleanup
 
-Rust build and test artifacts (`target/debug/`, `target/release/`, `target/doc/`, incremental caches,
-and build-script outputs) accumulate several gigabytes across runs. Follow a tiered cleanup routine:
-
 - **Scratch directories**: remove any temporary repositories, `SAIO_CONFIG_DIR` folders, or scratch
-  subdirectories created under `target/` during tests or manual checks, and check `git status` so no
-  stray untracked files remain.
-- **During iteration**: use targeted flags when reclaiming space without discarding compiled
-  dependencies — `cargo clean -p saio` clears only the `saio` crate, `cargo clean --doc` clears
-  generated documentation, and `cargo clean --release` clears release artifacts.
-- **After final checks**: run `cargo clean` once the final test and lint pass for a task completes
-  to remove `target/` completely. `cargo clean` leaves `dist/` untouched; remove local packages in
-  `dist/` after verifying them.
+  subdirectories created during tests or manual checks, and check `git status` so no stray
+  untracked files remain.
+- **Local packages**: remove local packages in `dist/` after verifying them.
+- **Cargo build artifacts**: leave `target/` intact so incremental builds reuse compiled
+  dependencies and caches. Cleaning `target/` with `cargo clean` (or targeted flags such as
+  `cargo clean -p saio`, `cargo clean --doc`, or `cargo clean --release`) is a manual step when
+  you want to reclaim disk space.
 
 ## Packaging and releases
 
