@@ -470,7 +470,11 @@ section while the app runs. The command palette's **Settings** entry opens Appea
   `project::app_db_path()`). Switching a native client on runs the Test, which checks that the
   client answers `--version`. An enabled native client's card shows **Subscription usage**: a bar
   for each limit window with the percentage used, the time to its reset, the plan and when it was
-  checked, and **Refresh**, which [asks the client](../architecture.md#providers). When the
+  checked, and **Refresh**, which [asks the client](../architecture.md#providers). Showing the
+  **Subscription** tab asks every enabled native client at once, whether or not it was asked
+  before: on opening Providers, on selecting the tab, and on opening Settings or the command
+  palette entry while Providers is the section on screen. A client that is already being
+  asked is not asked twice. When the
   conversations stop working, SAIO asks again for the enabled providers that answered before, at
   most once a minute each. Provider records in a project database are ignored. The recovery
   profiles (per user, see [Recovery](runner.md#recovery)) are set up here too. A project that

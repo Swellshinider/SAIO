@@ -29,7 +29,22 @@ impl SaioApp {
 
     pub(crate) fn open_app_settings(&mut self, cx: &mut Context<Self>) {
         self.global_view = GlobalView::Settings;
+        self.refresh_usage_on_entry();
         cx.notify();
+    }
+
+    /// Asks the enabled clients for their subscription limits when the Subscription tab of
+    /// Providers comes on screen.
+    pub(crate) fn refresh_usage_on_entry(&mut self) {
+        if self.global_view == GlobalView::Settings
+            && self.app_settings_section == ui::app_settings::Section::Providers
+            && self.providers_ui.tab == ui::providers::ProviderTab::Subscription
+            && let Ok(list) = self.providers()
+        {
+            let roots = self.project_roots();
+            self.providers_ui.refresh_usage_now(&list, &roots);
+            self.notify_wake();
+        }
     }
 
     /// Selects the project and shows one of its screens (Tasks, Runs or Settings).

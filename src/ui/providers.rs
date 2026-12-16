@@ -103,6 +103,17 @@ impl State {
         }
     }
 
+    /// Asks every enabled native client now, whatever it answered or was asked before.
+    /// `usage` is `None` until the first answer, so a client never asked is included.
+    pub(crate) fn refresh_usage_now(&mut self, list: &[Provider], projects: &[PathBuf]) {
+        for provider in list
+            .iter()
+            .filter(|p| p.enabled && p.kind == ProviderKind::NativeClient)
+        {
+            self.query_usage(&provider.id, projects);
+        }
+    }
+
     pub(super) fn is_querying(&self, id: &str) -> bool {
         self.usage_pending.iter().any(|(pending, _)| pending == id)
     }
@@ -181,6 +192,7 @@ pub fn render(app: &mut SaioApp, cx: &mut Context<SaioApp>) -> AnyElement {
                 .hover(|st| st.bg(if selected { s.active_row } else { s.hover }))
                 .on_click(cx.listener(move |app, _, _, cx| {
                     app.providers_ui.tab = tab;
+                    app.refresh_usage_on_entry();
                     cx.notify();
                 }))
                 .child(
@@ -649,6 +661,28 @@ mod tests {
                 assert_ne!(locale.text(&key), key);
             }
         }
+    }
+
+    #[test]
+    fn entering_the_tab_asks_every_enabled_native_client_once() {
+        let mut list = providers::catalog();
+        list[0].enabled = true;
+        list[1].enabled = true;
+        let mut state = State::default();
+        state.usage_asked.insert(list[0].id.clone(), Instant::now());
+        state.refresh_usage_now(&list, &[]);
+        state.refresh_usage_now(&list, &[]);
+        let native = |p: &&Provider| p.enabled && p.kind == ProviderKind::NativeClient;
+        assert_eq!(
+            state.usage_pending.len(),
+            list.iter().filter(native).count()
+        );
+        assert!(list.iter().filter(native).all(|p| state.is_querying(&p.id)));
+        assert!(
+            list.iter()
+                .filter(|p| !p.enabled)
+                .all(|p| !state.is_querying(&p.id))
+        );
     }
 
     #[test]
