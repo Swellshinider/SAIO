@@ -147,8 +147,16 @@ impl Store {
             }
             for mut agent in store.agents()? {
                 let lowercase = agent.role.to_lowercase();
-                if agent.role != lowercase {
+                let preset = agent.instructions.preset.trim();
+                let moves_preset = !preset.is_empty() && preset.to_lowercase() != lowercase;
+                if agent.role != lowercase || moves_preset {
                     agent.role = lowercase;
+                    if moves_preset {
+                        let text = agent.instructions.editable_text(&agent.role);
+                        let text = text.trim();
+                        agent.instructions.custom = (!text.is_empty()).then(|| text.to_owned());
+                        agent.instructions.preset = agent.role.clone();
+                    }
                     store.put(AGENT, &agent.id, &agent)?;
                 }
             }

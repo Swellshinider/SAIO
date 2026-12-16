@@ -194,7 +194,8 @@ skill budget bar, global skills, and the output schema. The description is for t
 reference. Saving a change creates a version. A profile can be disabled or duplicated.
 When editing or duplicating a profile with an instruction preset that differs from its role
 name, that preset text appears at the top of **Custom instructions**. The editor saves the
-selected role name as the preset.
+selected role name as the preset. Opening the app store moves every such preset into the
+profile's custom instructions the same way and sets the preset to the role name.
 
 **Output schema** offers **Free text** and the structured reports `PlanReport.v1`,
 `WorkerReport.v1`, `ReviewReport.v1` and `DecisionReport.v1`. If a profile has a different

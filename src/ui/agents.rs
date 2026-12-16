@@ -119,15 +119,7 @@ impl Form {
             }
         }
         let role = input.role.trim().to_lowercase();
-        let preset = input.instructions.preset.trim();
-        let custom = input.instructions.custom.as_deref().unwrap_or_default();
-        let instructions = if preset.is_empty() || preset.to_lowercase() == role {
-            custom.to_owned()
-        } else if custom.trim().is_empty() {
-            preset.to_owned()
-        } else {
-            format!("{preset}\n\n{custom}")
-        };
+        let instructions = input.instructions.editable_text(&role);
         Self {
             name: input.name.clone(),
             description: input.description.clone(),

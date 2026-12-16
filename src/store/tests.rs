@@ -847,6 +847,32 @@ fn open_app_lowercases_saved_roles_and_their_references() {
 }
 
 #[test]
+fn open_app_moves_a_distinct_preset_into_custom_instructions_once() {
+    let dir = crate::project::tests::Scratch::new("app-normalize-presets");
+    let path = dir.0.join("saio-app.db");
+    let store = Store::open_app_empty(&path).unwrap();
+    let mut distinct = agent_input("Checker", "reviewer");
+    distinct.instructions.preset = "Review for regressions.".into();
+    distinct.instructions.custom = Some("Be terse.".into());
+    let distinct = store.create_agent(distinct).unwrap();
+    let mut same = agent_input("Plain", "worker");
+    same.instructions.preset = " WORKER ".into();
+    let same = store.create_agent(same).unwrap();
+    drop(store);
+
+    for _ in 0..2 {
+        let reopened = Store::open_app(&path).unwrap();
+        let moved = reopened.agent(&distinct.id).unwrap();
+        assert_eq!(moved.instructions.preset, "reviewer");
+        assert_eq!(
+            moved.instructions.custom.as_deref(),
+            Some("Review for regressions.\n\nBe terse.")
+        );
+        assert_eq!(reopened.agent(&same.id).unwrap(), same);
+    }
+}
+
+#[test]
 fn open_app_seeds_global_defaults_once_and_does_not_reseed_after_deletion() {
     let dir = crate::project::tests::Scratch::new("app-seed-once");
     let path = dir.0.join("saio-app.db");

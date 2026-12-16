@@ -190,6 +190,22 @@ pub struct Instructions {
     pub custom: Option<String>,
 }
 
+impl Instructions {
+    /// The instruction text the agent editor shows for `role` (lowercase): a preset that
+    /// differs from the role name leads the custom text, one that equals it adds nothing.
+    pub fn editable_text(&self, role: &str) -> String {
+        let preset = self.preset.trim();
+        let custom = self.custom.as_deref().unwrap_or_default();
+        if preset.is_empty() || preset.to_lowercase() == role {
+            custom.to_owned()
+        } else if custom.trim().is_empty() {
+            preset.to_owned()
+        } else {
+            format!("{preset}\n\n{custom}")
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentChange {
