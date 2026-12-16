@@ -3,6 +3,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use gpui_kit::{Bounds, Pixels, WindowBounds};
 use serde::{Deserialize, Serialize};
 
 use super::RECENT_LIMIT;
@@ -71,8 +72,22 @@ fn default_true() -> bool {
     true
 }
 
-/// Per-user state kept outside any project: recent projects, the language, theme, sidebar
-/// layout and update preferences.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+pub struct SavedWindowBounds {
+    pub bounds: Bounds<Pixels>,
+    pub maximized: bool,
+}
+
+impl From<WindowBounds> for SavedWindowBounds {
+    fn from(window: WindowBounds) -> Self {
+        Self {
+            bounds: window.get_bounds(),
+            maximized: matches!(window, WindowBounds::Maximized(_)),
+        }
+    }
+}
+
+/// Per-user state kept outside any project, including recent projects and app preferences.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Registry {
     pub locale: Option<String>,
@@ -81,6 +96,11 @@ pub struct Registry {
     /// Interface scale in percent, one of `ZOOM_LEVELS`.
     #[serde(default = "default_zoom")]
     pub zoom: u32,
+    #[serde(default = "default_true")]
+    pub remember_window: bool,
+    /// Windowed bounds, including the restore rectangle of a maximized window.
+    #[serde(default)]
+    pub window_bounds: Option<SavedWindowBounds>,
     pub projects: Vec<Recent>,
     #[serde(default)]
     pub open_projects: Vec<PathBuf>,
@@ -136,6 +156,8 @@ impl Default for Registry {
             locale: None,
             theme: ThemePreference::default(),
             zoom: default_zoom(),
+            remember_window: true,
+            window_bounds: None,
             projects: Vec::new(),
             open_projects: Vec::new(),
             selected_project: None,

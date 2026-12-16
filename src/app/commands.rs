@@ -72,6 +72,11 @@ impl SaioApp {
         self.registry.save();
     }
 
+    pub(crate) fn set_remember_window(&mut self, remember: bool) {
+        self.registry.remember_window = remember;
+        self.registry.save();
+    }
+
     pub(crate) fn set_theme(
         &mut self,
         preference: ThemePreference,

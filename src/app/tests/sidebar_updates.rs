@@ -541,6 +541,106 @@ fn auto_update_startup_check_hover_card_release_notes_and_apply(cx: &mut TestApp
 }
 
 #[gpui_kit::test]
+fn release_notes_back_returns_to_updates_after_reopening_notes(cx: &mut TestAppContext) {
+    init_test_app(cx);
+    let config = Scratch::new("release-notes-back");
+    let (window, visual_cx) = cx.add_window_view(|window, cx| {
+        let app = cx.new(|cx| {
+            let mut app = SaioApp::empty(
+                Locale::English,
+                Registry::default(),
+                factory(&Scripted::shared()),
+                Arc::new(update::FakeUpdateBackend::idle_up_to_date()),
+                config.app_db(),
+                cx,
+            );
+            app.global_view = GlobalView::Settings;
+            app.app_settings_section = ui::app_settings::Section::Updates;
+            app
+        });
+        gpui_kit::component::Root::new(app, window, cx)
+    });
+    let app = window.read_with(visual_cx, |root, _| {
+        root.view().clone().downcast::<SaioApp>().unwrap()
+    });
+    let click = |vcx: &mut VisualTestContext, selector: &'static str| {
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+        let at = vcx.debug_bounds(selector).expect(selector).center();
+        vcx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+    };
+
+    click(visual_cx, "app-updates-release-notes");
+    app.update(visual_cx, |app, cx| {
+        assert_eq!(app.global_view, GlobalView::ReleaseNotes);
+        app.open_release_notes(cx);
+    });
+    click(visual_cx, "release-notes-back");
+    app.read_with(visual_cx, |app, _| {
+        assert_eq!(app.global_view, GlobalView::Settings);
+        assert_eq!(app.app_settings_section, ui::app_settings::Section::Updates);
+    });
+}
+
+#[gpui_kit::test]
+fn quit_saves_window_bounds_only_when_visible_and_enabled(cx: &mut TestAppContext) {
+    init_test_app(cx);
+    let config = Scratch::new("window-bounds-on-quit");
+    for (i, (enabled, visibility, native_close)) in [
+        (true, WindowVisibility::Visible, true),
+        (true, WindowVisibility::Visible, false),
+        (true, WindowVisibility::Hidden, false),
+        (false, WindowVisibility::Visible, true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let file = config.0.join(format!("recent-{i}.json"));
+        let (window, visual_cx) = cx.add_window_view(|window, cx| {
+            let app = cx.new(|cx| {
+                let mut app = SaioApp::empty(
+                    Locale::English,
+                    Registry::default().saving_to(file.clone()),
+                    factory(&Scripted::shared()),
+                    Arc::new(update::FakeUpdateBackend::idle_up_to_date()),
+                    config.app_db(),
+                    cx,
+                );
+                app.set_remember_window(enabled);
+                app
+            });
+            gpui_kit::component::Root::new(app, window, cx)
+        });
+        let app = window.read_with(visual_cx, |root, _| {
+            root.view().clone().downcast::<SaioApp>().unwrap()
+        });
+        let bounds = visual_cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.window_bounds()
+        });
+        visual_cx.simulate_visibility_change(visibility);
+        visual_cx.update(|window, cx| {
+            assert_eq!(window.visibility(), visibility);
+            app.update(cx, |app, cx| {
+                if native_close {
+                    assert!(app.handle_window_close_request(window, cx));
+                } else {
+                    app.request_window_close(cx);
+                }
+            });
+        });
+        visual_cx.run_until_parked();
+
+        let saved = Registry::load_from(&file);
+        assert_eq!(saved.remember_window, enabled);
+        assert_eq!(
+            saved.window_bounds,
+            (enabled && visibility.is_visible()).then(|| bounds.into()),
+        );
+    }
+}
+
+#[gpui_kit::test]
 fn auto_update_skips_startup_check_when_disabled_and_opens_notes_after_upgrade(
     cx: &mut TestAppContext,
 ) {
@@ -570,6 +670,7 @@ fn auto_update_skips_startup_check_when_disabled_and_opens_notes_after_upgrade(
 
     app.read_with(cx, |app, _| {
         assert_eq!(app.global_view, GlobalView::ReleaseNotes);
+        assert_eq!(app.release_notes_return_view, GlobalView::Project);
         assert_eq!(app.update_state, UpdateState::Idle);
         assert_eq!(
             app.registry.last_seen_version.as_deref(),

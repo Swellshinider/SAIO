@@ -477,6 +477,7 @@ pub struct SaioApp {
     pub(crate) projects: Vec<ProjectEntry>,
     pub(crate) selected: Option<PathBuf>,
     pub(crate) global_view: GlobalView,
+    pub(crate) release_notes_return_view: GlobalView,
     pub(crate) agents_hub_tab: AgentsHubTab,
     pub(crate) inbox: ui::inbox::State,
     pub(crate) agents_ui: ui::agents::State,
