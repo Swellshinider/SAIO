@@ -2,7 +2,7 @@
   "providers.tab.subscription": "Assinatura",
   "providers.tab.api_key": "Chave de API",
   "providers.intro": "O próprio SAIO não faz chamadas a nenhum provedor. Testar executa o cliente nativo com --version e mostra que o cliente está instalado. Atualizar pede ao cliente os limites da sua assinatura, com o seu login e sem nenhum turno do modelo.",
-  "providers.api.intro": "Os provedores por chave de API direta ficam organizados separadamente dos clientes nativos por assinatura. O SAIO executa fluxos e conversas pelos clientes nativos na aba Assinatura; a execução direta por chave de API chegará em breve.",
+  "providers.api.intro": "Em breve.",
   "providers.api.coming_soon": "Em breve",
   "providers.api.env_label": "Variável de ambiente",
   "providers.usage.title": "Uso da assinatura",
