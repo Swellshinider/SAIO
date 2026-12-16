@@ -208,8 +208,12 @@ What each one does is in [Agent execution](agent-execution.md#permissions) and
 A global workspace (`GlobalView::Workflows`, linked from **Workflows** in the sidebar, icon rail
 and Command Palette) storing workflow definitions in `<config_dir>/saio.db`. Cards show each
 workflow's status (Ready, Has warnings, Needs fixes, from the same validation as the editor), its
-steps grouped by depth and the global agents it uses, with Edit and Duplicate, plus **New
-workflow** to start blank. Duplicate opens an unsaved copy in the editor.
+steps grouped by depth and the global agents it uses. Clicking a card opens it in the editor.
+While the pointer is over a card it shows **Duplicate**, which opens an unsaved copy in the
+editor, and a red trash button, which asks in a confirmation modal before deleting the workflow
+from `saio.db`. **New workflow** starts a blank one. Past runs keep their own copy of the
+definition, so deleting a workflow leaves them unchanged, and the starter workflow is seeded only
+once, so deleting every workflow does not bring it back.
 
 The editor draws the workflow on a canvas: each step is a card (its id, kind, agent, spawn
 policy and an issue marker) that can be dragged, and the dependencies are arrows. Drag from the

@@ -93,6 +93,7 @@ pub(super) fn render_editor(
                 .gap(px(10.0))
                 .child(
                     Button::new("wf-editor-back")
+                        .debug_selector(|| "wf-editor-back".into())
                         .ghost()
                         .small()
                         .icon(theme::icon::ARROW_LEFT)
@@ -263,13 +264,54 @@ pub(super) fn render_editor(
         .into_any_element()
 }
 
-/// Asks before leaving the editor with unsaved changes.
+/// Asks before deleting a workflow or leaving the editor with unsaved changes.
 pub(crate) fn render_confirm(app: &SaioApp, cx: &mut Context<SaioApp>) -> Option<AnyElement> {
+    let locale = app.locale;
+    if let Some((id, name)) = app.workflows_ui.confirm_delete.clone() {
+        let ask = Confirm {
+            id: "wf-delete",
+            title: locale.text("workflows.delete_title").to_owned(),
+            prompt: locale.text("workflows.delete_body").to_owned(),
+            subject: Some(name),
+            extra: None,
+            back: locale.text("common.cancel").to_owned(),
+            accept: locale.text("common.delete").to_owned(),
+            blocked: false,
+        };
+        return Some(confirm::dialog(
+            ask,
+            |app| app.workflows_ui.confirm_delete = None,
+            move |app, _| {
+                app.workflows_ui.confirm_delete = None;
+                let res = match &app.app_store {
+                    Some(store) => store.delete_flow(&id),
+                    None => Err(Error::Validation("app_db_unavailable")),
+                };
+                match res {
+                    Ok(()) => {
+                        if app
+                            .workflows_ui
+                            .editing
+                            .as_ref()
+                            .and_then(|ed| ed.id.as_deref())
+                            == Some(id.as_str())
+                        {
+                            app.workflows_ui.editing = None;
+                        }
+                        app.toasts
+                            .push(app.locale.text("workflows.deleted"), Tone::Success);
+                        app.global_config_changed();
+                    }
+                    Err(err) => app.toasts.push(error_text(app.locale, &err), Tone::Danger),
+                }
+            },
+            cx,
+        ));
+    }
     let editing = app.workflows_ui.editing.as_ref()?;
     if !editing.confirm_leave {
         return None;
     }
-    let locale = app.locale;
     let ask = Confirm {
         id: "wf-leave",
         title: locale.text("workflows.leave_title").to_owned(),

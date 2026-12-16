@@ -834,6 +834,68 @@ fn global_agents_hub_roles_workflows_and_provider_tabs_work_headless(cx: &mut Te
         assert_eq!(app.global_view, GlobalView::Workflows);
     });
 
+    // The whole card opens the editor, and its delete button asks before removing the workflow.
+    visual_cx.simulate_resize(size(gpui_kit::px(1100.0), gpui_kit::px(760.0)));
+    visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(visual_cx.debug_bounds("wf-card-delete").is_none());
+    let card = visual_cx
+        .debug_bounds("wf-card-plan, build, review")
+        .expect("workflow card bounds");
+    visual_cx.simulate_mouse_move(card.center(), None, Modifiers::default());
+    visual_cx.run_until_parked();
+    visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+    let trash = visual_cx
+        .debug_bounds("wf-card-delete")
+        .expect("delete button shows while the card is hovered");
+    visual_cx.simulate_click(trash.center(), Modifiers::default());
+    visual_cx.run_until_parked();
+    app.read_with(visual_cx, |app, _| {
+        assert!(app.workflows_ui.confirm_delete.is_some());
+        assert!(
+            !app.workflows_ui.is_editing(),
+            "the button does not open the card"
+        );
+    });
+    visual_cx.simulate_keystrokes("escape");
+    visual_cx.run_until_parked();
+    app.read_with(visual_cx, |app, _| {
+        assert!(app.workflows_ui.confirm_delete.is_none());
+    });
+    visual_cx.simulate_click(
+        card.origin + point(gpui_kit::px(40.0), gpui_kit::px(8.0)),
+        Modifiers::default(),
+    );
+    visual_cx.run_until_parked();
+    app.read_with(visual_cx, |app, _| {
+        assert!(app.workflows_ui.is_editing(), "the card opens the editor");
+    });
+    visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+    let back = visual_cx
+        .debug_bounds("wf-editor-back")
+        .expect("back button");
+    visual_cx.simulate_click(back.center(), Modifiers::default());
+    visual_cx.run_until_parked();
+    visual_cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            let flow = app.flows().unwrap().remove(0);
+            app.workflows_ui.confirm_delete = Some((flow.id, flow.name));
+            cx.notify();
+        });
+    });
+    visual_cx.run_until_parked();
+    visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+    let confirm = visual_cx
+        .debug_bounds("wf-delete-confirm")
+        .expect("delete confirmation is a modal");
+    visual_cx.simulate_click(confirm.center(), Modifiers::default());
+    visual_cx.run_until_parked();
+    app.read_with(visual_cx, |app, _| {
+        assert!(app.flows().unwrap().is_empty());
+        assert_eq!(app.toasts.len(), 1, "the delete toast");
+        assert!(app.workflows_ui.confirm_delete.is_none());
+    });
+    visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+
     // 4. App Settings -> Providers splits Subscription and API Key tabs cleanly.
     for tab in [
         ui::providers::ProviderTab::Subscription,
@@ -850,6 +912,6 @@ fn global_agents_hub_roles_workflows_and_provider_tabs_work_headless(cx: &mut Te
         visual_cx.run_until_parked();
     }
     app.read_with(visual_cx, |app, _| {
-        assert!(app.toasts.is_empty());
+        assert_eq!(app.toasts.len(), 1, "only the delete toast");
     });
 }

@@ -167,6 +167,10 @@ impl Editing {
 #[derive(Default)]
 pub struct State {
     pub(super) editing: Option<Editing>,
+    /// The workflow card under the pointer, which shows its duplicate and delete buttons.
+    hovered_flow: Option<String>,
+    /// The workflow (id, name) the delete confirmation asks about.
+    pub(crate) confirm_delete: Option<(String, String)>,
 }
 
 impl State {
@@ -183,12 +187,19 @@ impl State {
             .is_some_and(|editing| editing.canvas.viewport_bounds.contains(&at))
     }
 
+    pub(crate) fn is_editing(&self) -> bool {
+        self.editing.is_some()
+    }
+
     pub fn open_new(&mut self) {
         self.editing = Some(Editing::blank());
     }
 
-    /// Dismisses the unsaved-changes confirmation modal on Escape.
+    /// Dismisses the delete or unsaved-changes confirmation modal on Escape.
     pub fn dismiss_overlay(&mut self) -> bool {
+        if self.confirm_delete.take().is_some() {
+            return true;
+        }
         if let Some(ed) = self.editing.as_mut()
             && ed.confirm_leave
         {

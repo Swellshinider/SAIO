@@ -188,6 +188,28 @@ fn a_layout_is_saved_without_a_new_version() {
 }
 
 #[test]
+fn a_deleted_flow_is_gone_and_deleting_it_twice_is_not_found() {
+    let store = memory();
+    let agent = store
+        .create_agent(agent_input("Manager", "manager"))
+        .unwrap();
+    let mut node = FlowNode::new("manager", NodeKind::Agent);
+    node.profile_id = Some(agent.id.clone());
+    let created = store
+        .create_flow(FlowInput {
+            name: "Flow".into(),
+            description: String::new(),
+            nodes: vec![node],
+            rework_edges: vec![],
+            settings: FlowSettings::default(),
+        })
+        .unwrap();
+    store.delete_flow(&created.id).unwrap();
+    assert!(store.flows().unwrap().is_empty());
+    assert_eq!(store.delete_flow(&created.id), Err(Error::NotFound));
+}
+
+#[test]
 fn flows_are_validated_and_versioned() {
     let store = memory();
     let agent = store
