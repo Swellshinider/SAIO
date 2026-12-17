@@ -79,6 +79,15 @@ pub(super) fn ensure_budget_inputs(
     });
 }
 
+/// The fixed prompt text of a profile: runtime, its own instructions and the resolved reusable
+/// instructions, as the agent editor counts them. Skills stay apart for the skills budget.
+fn profile_base_tokens(breakdown: &skills::PromptTokenBreakdown, reusable_tokens: u32) -> u32 {
+    breakdown
+        .runtime_tokens
+        .saturating_add(breakdown.instructions_tokens)
+        .saturating_add(reusable_tokens)
+}
+
 pub(super) fn render_token_dashboard(
     app: &SaioApp,
     all_skills: &[Skill],
@@ -112,9 +121,15 @@ pub(super) fn render_token_dashboard(
         SimScope::Profile(pid) => {
             if let Some(prof) = project_agents.iter().find(|p| &p.id == pid) {
                 let breakdown = skills::profile_prompt_overhead(prof, all_skills, None);
+                let reusable = match app.instructions() {
+                    Ok(items) => {
+                        crate::instructions::resolve_instructions(&items, prof, None).total_tokens
+                    }
+                    Err(_) => 0,
+                };
                 (
                     locale.format("skills.sim.agent", &[("name", &prof.name)]),
-                    breakdown.instructions_tokens,
+                    profile_base_tokens(&breakdown, reusable),
                     breakdown.resolved,
                 )
             } else {
@@ -131,10 +146,8 @@ pub(super) fn render_token_dashboard(
     let target = budget.target_tokens_per_agent.max(1);
     let tone = skills::budget_tone(sim_skills_tok, budget);
     let budget_pct = skills::percent_of(sim_skills_tok, target);
-    let ctx_pct = skills::percent_of(
-        sim_skills_tok.saturating_add(sim_instructions_tok),
-        budget.reference_context_tokens,
-    );
+    let sim_total_tok = sim_skills_tok.saturating_add(sim_instructions_tok);
+    let ctx_pct = skills::percent_of(sim_total_tok, budget.reference_context_tokens);
     let overflow = sim_skills_tok > target;
 
     // Sort segments largest-first for visual clarity.
@@ -329,10 +342,7 @@ pub(super) fn render_token_dashboard(
                     "skills.tokens.with_instructions",
                     &[
                         ("base", &skills::format_tokens(sim_instructions_tok)),
-                        (
-                            "total",
-                            &skills::format_tokens(sim_skills_tok + sim_instructions_tok),
-                        ),
+                        ("total", &skills::format_tokens(sim_total_tok)),
                     ],
                 )
             } else {
@@ -517,4 +527,28 @@ pub(super) fn render_token_dashboard(
         .child(legend)
         .when_some(alert, |col, banner| col.child(banner))
         .when_some(budget_editor, |col, ed| col.child(ed))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn profile_base_counts_runtime_instructions_and_reusable_with_saturation() {
+        let breakdown = skills::PromptTokenBreakdown {
+            runtime_tokens: 100,
+            instructions_tokens: 20,
+            skills_tokens: 500,
+            ..Default::default()
+        };
+        // Skills are not part of Base, so the skills-only budget target is unchanged.
+        assert_eq!(profile_base_tokens(&breakdown, 30), 150);
+        let huge = skills::PromptTokenBreakdown {
+            runtime_tokens: u32::MAX,
+            instructions_tokens: 1,
+            ..Default::default()
+        };
+        assert_eq!(profile_base_tokens(&huge, 1), u32::MAX);
+    }
 }
