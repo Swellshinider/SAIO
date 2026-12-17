@@ -136,13 +136,16 @@ impl Store {
     }
 
     /// Lowercases every role name and the references to it, in one transaction. Legacy names
-    /// that collide once lowercased keep the lowercase original first, then the lowest id; the
-    /// rest get `-2`, `-3`, ... after every name is reserved. A reference follows the exact
-    /// original name it carries, otherwise it falls back to the canonical lowercase name.
+    /// that collide once lowercased (and cut to `MAX_ROLE_NAME` when lowercasing expands them)
+    /// keep the lowercase original first, then the lowest id; the rest get `-2`, `-3`, ... after
+    /// every name is reserved. A reference follows the exact original name it carries,
+    /// otherwise it falls back to the canonical lowercase name. Agents are always migrated;
+    /// skills and instructions are only visited when a role is renamed.
     pub(super) fn normalize_role_names(&self) -> Result<()> {
         self.atomic(|store| {
             let mut roles = store.roles()?;
             let names = RoleNames::plan(&roles);
+            let renames = names.renames(&roles);
             for (role, new_name) in roles.iter_mut().zip(&names.assigned) {
                 if role.name != *new_name {
                     role.name = new_name.clone();
@@ -180,6 +183,10 @@ impl Store {
                     agent.role = new_role;
                     store.put(AGENT, &agent.id, &agent)?;
                 }
+            }
+            // Skills and instructions only carry role names, so they change only with a rename.
+            if !renames {
+                return Ok(());
             }
             let rewrite = |roles: &mut Vec<String>| -> bool {
                 let mut mapped: Vec<String> = Vec::with_capacity(roles.len());
@@ -641,26 +648,33 @@ struct RoleNames {
     assigned: Vec<String>,
     /// New name by exact original name.
     exact: BTreeMap<String, String>,
-    /// Lowercase names whose group had a role renamed, so a loose spelling resolves to it.
-    renamed: BTreeSet<String>,
+    /// Full lowercase name of every role in a group that had a role renamed, mapped to the
+    /// group's bounded lowercase name, so a loose or expanded spelling resolves to it.
+    canonical: BTreeMap<String, String>,
 }
 
 impl RoleNames {
     fn plan(roles: &[AgentRole]) -> Self {
         let lower: Vec<String> = roles.iter().map(|r| r.name.to_lowercase()).collect();
+        // Lowercasing can expand a name (`İ` becomes two characters), so the base is cut back
+        // to the limit. Roles sharing a base collide.
+        let base: Vec<String> = lower
+            .iter()
+            .map(|l| l.chars().take(MAX_ROLE_NAME).collect())
+            .collect();
         let mut order: Vec<usize> = (0..roles.len()).collect();
-        order.sort_by_key(|&i| (&lower[i], roles[i].name != lower[i], &roles[i].id, i));
-        // Every lowercase name is reserved before a suffix is tried.
-        let mut taken: BTreeSet<String> = lower.iter().cloned().collect();
-        let mut assigned = lower.clone();
+        order.sort_by_key(|&i| (&base[i], roles[i].name != base[i], &roles[i].id, i));
+        // Every base name is reserved before a suffix is tried.
+        let mut taken: BTreeSet<String> = base.iter().cloned().collect();
+        let mut assigned = base.clone();
         for pair in order.windows(2) {
             let (previous, i) = (pair[0], pair[1]);
-            if lower[previous] == lower[i] {
+            if base[previous] == base[i] {
                 assigned[i] = (2..)
                     .map(|n| {
                         let suffix = format!("-{n}");
                         let keep = MAX_ROLE_NAME.saturating_sub(suffix.len());
-                        let head: String = lower[i].chars().take(keep).collect();
+                        let head: String = base[i].chars().take(keep).collect();
                         format!("{}{suffix}", head.trim_end())
                     })
                     .find(|name| taken.insert(name.clone()))
@@ -674,22 +688,31 @@ impl RoleNames {
                 .entry(roles[i].name.clone())
                 .or_insert_with(|| assigned[i].clone());
             if assigned[i] != roles[i].name {
-                renamed.insert(lower[i].clone());
+                renamed.insert(&base[i]);
             }
         }
+        let canonical = (0..roles.len())
+            .filter(|&i| renamed.contains(&base[i]))
+            .map(|i| (lower[i].clone(), base[i].clone()))
+            .collect();
         Self {
             assigned,
             exact,
-            renamed,
+            canonical,
         }
+    }
+
+    /// Whether any role gets a name other than the one it has.
+    fn renames(&self, roles: &[AgentRole]) -> bool {
+        roles.iter().zip(&self.assigned).any(|(r, n)| r.name != *n)
     }
 
     /// The new name a reference points to, or `None` when it names no saved role.
     fn lookup(&self, reference: &str) -> Option<String> {
         let reference = reference.trim();
-        self.exact.get(reference).cloned().or_else(|| {
-            let lower = reference.to_lowercase();
-            self.renamed.contains(&lower).then_some(lower)
-        })
+        self.exact
+            .get(reference)
+            .or_else(|| self.canonical.get(&reference.to_lowercase()))
+            .cloned()
     }
 }

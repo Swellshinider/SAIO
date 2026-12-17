@@ -215,6 +215,106 @@ fn already_normalized_references_to_an_ambiguous_name_stay_canonical() {
 }
 
 #[test]
+fn names_that_lowercase_into_more_than_the_limit_are_bounded_and_references_follow() {
+    let dir = crate::project::tests::Scratch::new("app-role-expanding");
+    let path = dir.0.join("saio-app.db");
+    let store = Store::open_app_empty(&path).unwrap();
+    // `İ` lowercases to two characters, so this name doubles in length.
+    let wide = "İ".repeat(MAX_ROLE_NAME);
+    let expanded = wide.to_lowercase();
+    let base: String = expanded.chars().take(MAX_ROLE_NAME).collect();
+    put_role(&store, "role-a", &wide, "wide");
+    put_role(&store, "role-b", &base, "already bounded");
+    put_role(&store, "role-c", &wide, "wide again");
+    // This one expands to exactly the limit, so it is only lowercased.
+    let fits = format!("AB{}", "İ".repeat((MAX_ROLE_NAME - 2) / 2));
+    put_role(&store, "role-s", &fits, "fits");
+    let exact = put_agent(&store, "Exact", &wide, &wide, None);
+    let canonical = put_agent(&store, "Canonical", &expanded, &expanded, None);
+    let bounded = put_agent(&store, "Bounded", &base, &base, None);
+    let short = put_agent(&store, "Short", &fits, "", None);
+    let activation = SkillActivation::ByRole {
+        roles: vec![wide.clone(), expanded.clone()],
+    };
+    let skill = store
+        .create_skill(
+            SkillInput {
+                name: "Checklist".into(),
+                description: String::new(),
+                category: String::new(),
+                tags: vec![],
+                content: "Check.".into(),
+                activation,
+                priority: 0,
+            },
+            SkillChange::Created,
+        )
+        .unwrap();
+    drop(store);
+
+    let head: String = base.chars().take(MAX_ROLE_NAME - 2).collect();
+    let (second, third) = (format!("{head}-2"), format!("{head}-3"));
+    for _ in 0..2 {
+        let store = reopen(&path);
+        let saved = names(&store);
+        let name = |id: &str| saved.iter().find(|r| r.0 == id).unwrap().1.clone();
+        assert_eq!(name("role-b"), base);
+        assert_eq!(name("role-a"), second);
+        assert_eq!(name("role-c"), third);
+        assert_eq!(name("role-s"), fits.to_lowercase());
+        assert!(saved.iter().all(|r| r.1.chars().count() <= MAX_ROLE_NAME));
+        let role = |id: &str| store.agent(id).unwrap().role;
+        assert_eq!(role(&exact), second);
+        assert_eq!(store.agent(&exact).unwrap().instructions.preset, second);
+        assert_eq!(role(&canonical), base);
+        assert_eq!(role(&bounded), base);
+        assert_eq!(role(&short), name("role-s"));
+        assert_eq!(
+            roles_of(&store.skill(&skill.id).unwrap().activation),
+            [second.as_str(), base.as_str()]
+        );
+    }
+}
+
+#[test]
+fn skills_and_instructions_are_left_alone_when_no_role_is_renamed() {
+    let dir = crate::project::tests::Scratch::new("app-role-no-rename");
+    let path = dir.0.join("saio-app.db");
+    let store = Store::open_app_empty(&path).unwrap();
+    put_role(&store, "role-r", "reader", "");
+    let orphan = put_agent(&store, "Orphan", "Writer", "Writer", None);
+    let mut skill = store
+        .create_skill(
+            SkillInput {
+                name: "Checklist".into(),
+                description: String::new(),
+                category: String::new(),
+                tags: vec![],
+                content: "Check.".into(),
+                activation: SkillActivation::Global,
+                priority: 0,
+            },
+            SkillChange::Created,
+        )
+        .unwrap();
+    // A hand-edited list that the role migration would otherwise deduplicate.
+    skill.activation = SkillActivation::ByRole {
+        roles: vec!["Reader".into(), "reader".into()],
+    };
+    store.put(SKILL, &skill.id, &skill).unwrap();
+    drop(store);
+
+    let store = reopen(&path);
+    assert_eq!(
+        roles_of(&store.skill(&skill.id).unwrap().activation),
+        ["Reader", "reader"]
+    );
+    let agent = store.agent(&orphan).unwrap();
+    assert_eq!(agent.role, "writer");
+    assert_eq!(agent.instructions.preset, "Writer");
+}
+
+#[test]
 fn a_failed_normalization_keeps_every_saved_name() {
     let dir = crate::project::tests::Scratch::new("app-role-collision-rollback");
     let store = Store::open_app_empty(&dir.0.join("saio-app.db")).unwrap();
