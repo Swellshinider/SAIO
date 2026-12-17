@@ -58,6 +58,7 @@ mod commands;
 mod dialogs_windows;
 mod lifecycle;
 mod navigation;
+mod placement;
 mod project_entry;
 mod projects;
 mod rail;
