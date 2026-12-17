@@ -14,6 +14,8 @@ const SETTLE: Duration = Duration::from_millis(400);
 #[derive(Default)]
 struct Pending {
     latest: Option<WindowBounds>,
+    /// The saved placement when `latest` was seen; a different one means a newer save won.
+    base: Option<(Bounds<Pixels>, bool)>,
     timer_running: bool,
 }
 
@@ -31,6 +33,7 @@ impl SaioApp {
     pub fn remember_window_placement(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let pending = Shared::default();
         let observed = pending.clone();
+        let released = pending.clone();
         let moved = cx.observe_window_bounds(window, move |app, window, cx| {
             app.note_window_bounds(window, &observed, cx);
         });
@@ -39,8 +42,17 @@ impl SaioApp {
             app.flush_window_bounds(&pending);
             async {}
         });
+        // The quit hook skips an app already released, so the release flushes too.
+        cx.on_release(move |app, _| app.flush_window_bounds(&released))
+            .detach();
         self.hold_subscription(moved);
         self.hold_subscription(on_quit);
+    }
+
+    fn saved_stamp(&self) -> Option<(Bounds<Pixels>, bool)> {
+        self.registry
+            .window_bounds
+            .map(|saved| (saved.bounds, saved.maximized))
     }
 
     fn note_window_bounds(&mut self, window: &Window, pending: &Shared, cx: &mut Context<Self>) {
@@ -49,8 +61,10 @@ impl SaioApp {
         if !self.registry.remember_window || !window.is_visible() || !usable(&bounds) {
             return;
         }
+        let base = self.saved_stamp();
         let mut state = pending.borrow_mut();
         state.latest = Some(bounds);
+        state.base = base;
         if std::mem::replace(&mut state.timer_running, true) {
             return;
         }
@@ -69,6 +83,10 @@ impl SaioApp {
         let Some(bounds) = state.latest.take() else {
             return;
         };
+        // The close handler saves the live placement; an older pending one must not replace it.
+        if self.saved_stamp() != state.base {
+            return;
+        }
         if self.registry.remember_window && self.registry.window_bounds != Some(bounds.into()) {
             self.registry.window_bounds = Some(bounds.into());
             self.registry.save();
@@ -154,6 +172,43 @@ mod tests {
         // What the Linux title-bar close ends in, without passing the close handler.
         visual_cx.cx.update(|cx| cx.shutdown());
         assert_eq!(Registry::load_from(&file).window_bounds, Some(last.into()));
+    }
+
+    #[gpui_kit::test]
+    fn releasing_the_app_before_the_timer_flushes_the_placement(cx: &mut TestAppContext) {
+        let scratch = Scratch::new("placement-release");
+        let file = scratch.0.join("recent.json");
+        let (app, mut visual_cx) = window_saving_to(&file, true, &scratch, cx);
+
+        let last = resize(&mut visual_cx, 1234.0);
+        assert_eq!(Registry::load_from(&file).window_bounds, None);
+        // The last view goes first, so the weak quit hook finds nothing to flush.
+        drop(app);
+        visual_cx.update(|window, _| window.remove_window());
+        visual_cx.run_until_parked();
+        assert_eq!(Registry::load_from(&file).window_bounds, Some(last.into()));
+    }
+
+    #[gpui_kit::test]
+    fn a_newer_save_is_not_overwritten_by_the_pending_placement(cx: &mut TestAppContext) {
+        let scratch = Scratch::new("placement-stale");
+        let file = scratch.0.join("recent.json");
+        let (app, mut visual_cx) = window_saving_to(&file, true, &scratch, cx);
+
+        resize(&mut visual_cx, 1000.0);
+        // What the close handler does with the live placement.
+        let fresh = WindowBounds::Windowed(Bounds::new(
+            point(gpui_kit::px(10.0), gpui_kit::px(20.0)),
+            size(gpui_kit::px(900.0), gpui_kit::px(700.0)),
+        ));
+        app.update(&mut visual_cx, |app, _| {
+            app.registry.window_bounds = Some(fresh.into());
+            app.registry.save();
+        });
+        visual_cx.cx.update(|cx| cx.shutdown());
+        visual_cx.executor().advance_clock(SETTLE);
+        visual_cx.run_until_parked();
+        assert_eq!(Registry::load_from(&file).window_bounds, Some(fresh.into()));
     }
 
     #[gpui_kit::test]
