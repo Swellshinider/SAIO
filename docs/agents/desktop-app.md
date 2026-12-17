@@ -105,7 +105,8 @@ into four tabs: **Agents**, **Roles**, **Skills** and **Instructions**.
 A global catalog of user-defined roles stored in `<config_dir>/saio.db` (`kind = "role"`). On
 first install, SAIO seeds editable roles (`planner`, `worker`, `reviewer`, `explorer`,
 `orchestrator`, `test agent`). Role names are lowercase as you type and when saved. Opening
-the app store lowercases every saved role name. Roles that become the same name keep it in
+the app store lowercases saved names and trims any Unicode expansion to the name limit.
+Roles that become the same name keep it in
 this order: the one already lowercase, then the lowest id. The others get `-2`, `-3`, and so on.
 References in agents, skills and instructions follow the exact name they carry, else the
 lowercase name. Each role card shows its name, description and active usage count across agent profiles, skills
@@ -489,7 +490,8 @@ section while the app runs. The command palette's **Settings** entry opens Appea
   after the window moves or resizes while it is visible, when the app quits and when its close
   guard completes, so every way of closing the window keeps it. At launch it restores bounds
   that intersect a connected display, with a minimum size of 800 × 520, and moves bounds whose
-  center is off-screen onto that display. With the setting off or no
+  center is off-screen onto that display. A dimension more than twice the display's size
+  shrinks to fit, subject to the minimum. With the setting off or no
   matching bounds, SAIO opens a centered 1280 × 820 window. **Zoom** scales the whole interface
   in steps: 50, 67, 75, 80, 90, 100, 110, 125, 150, 175 and 200%. `Ctrl+wheel`
   (`Cmd+wheel` on macOS) steps through them from any screen without scrolling it; over the
