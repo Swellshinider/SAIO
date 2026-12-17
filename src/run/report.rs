@@ -720,6 +720,38 @@ mod tests {
     }
 
     #[test]
+    fn a_test_report_is_the_runners_alone_and_no_agent_can_return_it() {
+        let report = TestReport::new(
+            vec![CommandResult {
+                command: "cargo test".into(),
+                exit_code: Some(1),
+                passed: false,
+                output: "boom".into(),
+            }],
+            2,
+        );
+        let text = serde_json::to_string(&report).unwrap();
+        // What the runner stores is read back whole, with its own version.
+        let stored: TestReport = serde_json::from_str(&text).unwrap();
+        assert_eq!((stored.version.as_str(), stored.not_run), (TEST, 2));
+        assert_eq!(stored, report);
+        // An agent is neither handed its schema nor accepted with that report.
+        assert!(!known(TEST));
+        assert!(schema(TEST).is_none());
+        assert_eq!(
+            asking_schema(TEST)["properties"]["report"]["anyOf"][0],
+            string()
+        );
+        assert_eq!(validate(TEST, &text), Err("invalid_report"));
+        let envelope = format!(r#"{{"question": null, "report": {text}}}"#);
+        assert_eq!(read_asking(TEST, &envelope), Err("invalid_report"));
+        // Nor can it pass the report off as one of the agent reports.
+        for name in [PLAN, WORKER, REVIEW, DECISION] {
+            assert_eq!(validate(name, &text), Err("invalid_report"), "{name}");
+        }
+    }
+
+    #[test]
     fn the_asking_schema_wraps_the_report_and_requires_both_fields() {
         for name in [PLAN, WORKER, REVIEW, DECISION, "free"] {
             let schema = asking_schema(name);

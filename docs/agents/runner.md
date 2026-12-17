@@ -295,7 +295,7 @@ The profile's `output_schema` names the report the agent returns:
 
 - `PlanReport.v1`, `WorkerReport.v1`, `ReviewReport.v1` and `DecisionReport.v1` are validated,
   and the schema is handed to the client (Claude Code and Antigravity `--json-schema`, Codex `--output-schema`).
-- Any other name, including an empty one, is **free-form**. Nothing is refused at start,
+- Any other name, including an empty one and `TestReport.v1`, is **free-form**. Nothing is refused at start,
   because profiles with names such as `ManagerAnalysis.v1` already exist. The client is
   asked for a short summary and its final message is kept as text. No verdict can be read
   from it, so a rework edge from such a node never fires.
