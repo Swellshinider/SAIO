@@ -35,7 +35,7 @@ pub use output::Lines;
 pub use plan::Plan;
 pub use plan::{Ask, Expect, Paths, plan, shim_safe};
 pub(super) use prompt::append_question_history;
-pub use prompt::{Dynamic, LIMIT_NOTE, answer_prompt, prompt, recovery_prompt};
+pub use prompt::{Dynamic, LIMIT_NOTE, answer_prompt, prompt, recovery_prompt, runtime_text};
 use prompt::{cut, shorten};
 pub(crate) use prompt::{neutralised, nonce};
 

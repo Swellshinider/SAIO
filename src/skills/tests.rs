@@ -267,3 +267,37 @@ fn resolution_applies_prompt_char_cap_matching_format_skills_block() {
     assert!(!block.contains("## SmallSkill3"));
     assert!(block.contains("2 additional skill(s) omitted"));
 }
+
+#[test]
+fn the_prompt_overhead_counts_the_runtime_text_once() {
+    let mut p = make_profile("worker", &[], &[]);
+    let skill = make_skill("sk-1", "Skill1", SkillActivation::Global, 1);
+    let all = [skill.clone()];
+    let base = profile_prompt_overhead(&p, &all, None);
+    assert!(base.runtime_tokens > 0);
+    assert_eq!(base.skills_tokens, stats_for_skill(&skill).total_tokens);
+    assert_eq!(
+        base.total_tokens,
+        base.runtime_tokens + base.instructions_tokens + base.skills_tokens
+    );
+    // The runtime text is the real fixed text of the prompt, apart from the preset.
+    let fixed = estimate_tokens(&agent::runtime_text(&p, false, false));
+    assert_eq!(
+        base.runtime_tokens + estimate_tokens(&p.instructions.preset),
+        fixed
+    );
+
+    // A profile that may ask carries the longer runtime text, and its schema grows it.
+    p.permissions.can_ask = true;
+    let asking = profile_prompt_overhead(&p, &all, None);
+    assert!(asking.runtime_tokens > base.runtime_tokens);
+    p.limits.max_questions = Some(0);
+    assert_eq!(
+        profile_prompt_overhead(&p, &all, None).runtime_tokens,
+        base.runtime_tokens
+    );
+    p.permissions.can_ask = false;
+    p.limits.max_questions = None;
+    p.output_schema = "WorkerReport.v1".into();
+    assert!(profile_prompt_overhead(&p, &all, None).runtime_tokens > base.runtime_tokens);
+}

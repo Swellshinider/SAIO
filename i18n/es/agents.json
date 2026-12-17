@@ -93,7 +93,6 @@
   "agents.tools_project_hint": "Asignadas por proyecto en Configuración del proyecto → Límites y herramientas.",
   "agents.tool_disabled": "desactivada",
   "agents.skills": "Habilidades globales",
-  "agents.skills_overhead": "Instrucciones base {base} + habilidades {skills} = {total} tok",
   "agents.skills_manage": "Gestionar habilidades",
   "agents.skills_none_active": "No hay habilidades globales activas para este perfil.",
   "agents.skills_none_library": "Aún no hay habilidades globales activadas. Créalas o impórtalas en Agentes → Habilidades.",

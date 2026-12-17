@@ -24,7 +24,7 @@
   "instructions.write": "Escribir",
   "instructions.preview": "Vista previa",
   "instructions.tokens_note": "Los tokens son estimaciones locales. Las instrucciones nunca conceden permisos ni aprueban acciones.",
-  "instructions.overhead": "Perfil {base} + Instrucciones {instructions} + Habilidades {skills} = {total} tok",
+  "instructions.overhead": "Texto del sistema {runtime} + Perfil {base} + Instrucciones {instructions} + Habilidades {skills} = {total} tok",
   "instructions.duplicate": "Duplicar",
   "instructions.duplicate_name": "{name} (copia)",
   "instructions.delete_confirm": "¿Eliminar esta instrucción de la biblioteca? Las ejecuciones existentes conservan su copia fija.",

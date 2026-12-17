@@ -88,9 +88,13 @@ pub struct ResolvedSkills {
     pub omitted_count: usize,
 }
 
-/// Breakdown of estimated prompt overhead for an agent profile (base instructions + active skills).
+/// Breakdown of estimated prompt overhead for an agent profile: the fixed runtime text, the
+/// profile's own instructions and the active skills. `total_tokens` is their sum.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PromptTokenBreakdown {
+    /// The text every prompt of the profile carries (`agent::runtime_text`), without the
+    /// instruction preset, which `instructions_tokens` counts.
+    pub runtime_tokens: u32,
     pub instructions_tokens: u32,
     pub skills_tokens: u32,
     pub total_tokens: u32,
@@ -332,22 +336,30 @@ fn finalize_resolved(mut matched: Vec<ResolvedSkill>) -> ResolvedSkills {
     }
 }
 
-/// Computes the combined estimated prompt overhead of a profile's own instructions + resolved skills.
+/// Computes the combined estimated prompt overhead of the fixed runtime text, a profile's own
+/// instructions and resolved skills. The runtime text is the one a run builds for the profile,
+/// as it asks questions when the profile may, and without the project memory note, which
+/// depends on the project.
 pub fn profile_prompt_overhead(
     profile: &AgentProfile,
     all_skills: &[Skill],
     overrides: Option<&ThreadSkillOverrides>,
 ) -> PromptTokenBreakdown {
-    let mut base = estimate_tokens(&profile.instructions.preset);
+    let preset = estimate_tokens(&profile.instructions.preset);
+    let mut base = preset;
     if let Some(custom) = profile.instructions.custom.as_deref() {
         base = base.saturating_add(estimate_tokens(custom));
     }
+    let asking = profile.permissions.can_ask && profile.limits.max_questions != Some(0);
+    let runtime =
+        estimate_tokens(&agent::runtime_text(profile, asking, false)).saturating_sub(preset);
     let resolved = resolve_skills(all_skills, profile, overrides);
     let skills_tokens = resolved.total_tokens;
     PromptTokenBreakdown {
+        runtime_tokens: runtime,
         instructions_tokens: base,
         skills_tokens,
-        total_tokens: base.saturating_add(skills_tokens),
+        total_tokens: runtime.saturating_add(base).saturating_add(skills_tokens),
         resolved,
     }
 }

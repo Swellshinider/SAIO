@@ -47,6 +47,7 @@ pub(super) fn prompt_counter(
     let summary = locale.format(
         "instructions.overhead",
         &[
+            ("runtime", &format_tokens(overhead.runtime_tokens)),
             ("base", &format_tokens(overhead.instructions_tokens)),
             ("instructions", &format_tokens(reusable_tokens)),
             ("skills", &format_tokens(overhead.skills_tokens)),
