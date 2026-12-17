@@ -346,3 +346,39 @@ fn the_memory_note_is_in_the_prompt_only_when_the_tool_is_on() {
         off
     );
 }
+
+#[test]
+fn the_runtime_text_is_the_fixed_part_of_the_prompt() {
+    let mut empty = task();
+    empty.title.clear();
+    empty.description.clear();
+    empty.acceptance_criteria.clear();
+    for (guarded, asking, memory, schema) in [
+        (false, false, false, ""),
+        (true, false, true, "WorkerReport.v1"),
+        (false, true, false, "WorkerReport.v1"),
+        (true, true, true, ""),
+    ] {
+        let p = profile(|i| {
+            i.permissions.guarded_shell = guarded;
+            i.output_schema = schema.into();
+            i.instructions.custom = None;
+        });
+        let full = prompt(
+            &empty,
+            &p,
+            &[],
+            &[],
+            &Dynamic {
+                asking,
+                memory,
+                ..Dynamic::default()
+            },
+        );
+        // Only the task section is left out of the runtime text.
+        assert_eq!(
+            full.replacen("# Task\n\nTitle: \n", "", 1),
+            runtime_text(&p, asking, memory)
+        );
+    }
+}

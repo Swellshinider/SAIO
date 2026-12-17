@@ -76,7 +76,7 @@ Search, history and transcript export make no network call.
 
 ```text
 src/main.rs       arguments (--version/--help/path, and the hidden --memory-mcp <project>), startup errors, Windows GUI console attach, GPUI application and window setup
-src/app.rs        shell (children in src/app/): title bar (with VS Code-style Update pill & hover card), chat-first workspace sidebar, command palette, App Settings, Release Notes, project-owned screens/runners, the app-level store, close guards
+src/app.rs        shell (children in src/app/): title bar (with VS Code-style Update pill & hover card), chat-first workspace sidebar, command palette, App Settings, Release Notes, project-owned screens/runners, the app-level store, close guards, window placement saved as it changes (placement.rs)
 src/ui/           one module per screen, large screens with children in a folder of the same name (threads.rs, run_card.rs, changes.rs, inbox.rs, runs.rs, tasks.rs, agents_hub.rs, agents.rs, roles.rs, skills.rs, instructions.rs, workflows.rs, settings.rs, app_settings.rs, providers.rs, release_notes.rs, plan_revision.rs, ...), markdown.rs (safe Markdown renderer for agent text and release notes), command palette, the confirmation modal (confirm.rs), plus shared widgets
 src/update.rs     strictly allowlisted, SHA-256 verified GitHub Releases auto-update worker (`UpdateBackend` trait + fake for tests)
 src/error.rs      machine-readable error codes the UI translates as error.<code>
@@ -339,7 +339,9 @@ configuration" option and the adapter's capabilities (see
   bounded, redacted and delimited, and never grants a permission
   ([security rules](security/sessions.md#attached-files-skills-search-and-export)).
 - **Token estimates.** A deterministic local estimator shows `~N tok` per skill, agent and
-  conversation, and the Skills view compares the total with a soft budget. These are
+  conversation, and the Skills view compares the total with a soft budget. An agent's estimate
+  adds the fixed runtime text of its prompt (`agent::runtime_text`, without the project memory
+  note) to its instructions and skills. These are
   estimates, separate from the billed usage reported in `ThreadUsage` and `RunTotals`.
 - **Files.** `SKILL.md` import and export, and optional starter templates.
 

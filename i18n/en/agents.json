@@ -93,7 +93,6 @@
   "agents.tools_project_hint": "Assigned per project under Project settings → Limits and tools.",
   "agents.tool_disabled": "disabled",
   "agents.skills": "Global skills",
-  "agents.skills_overhead": "Base instructions {base} + skills {skills} = {total} tok",
   "agents.skills_manage": "Manage skills",
   "agents.skills_none_active": "No global skills active for this profile.",
   "agents.skills_none_library": "No enabled global skills yet. Create or import them under Agents → Skills.",

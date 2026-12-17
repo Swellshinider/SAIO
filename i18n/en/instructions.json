@@ -32,5 +32,5 @@
   "instructions.none_active": "No active instructions.",
   "instructions.omitted": "{count} instruction(s) omitted by context limits.",
   "instructions.profile_hint": "Global and role instructions are inherited. Uncheck to exclude, or select additional instructions.",
-  "instructions.overhead": "Profile {base} + Instructions {instructions} + Skills {skills} = {total} tok"
+  "instructions.overhead": "System text {runtime} + Profile {base} + Instructions {instructions} + Skills {skills} = {total} tok"
 }

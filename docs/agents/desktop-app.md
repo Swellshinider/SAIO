@@ -104,8 +104,12 @@ into four tabs: **Agents**, **Roles**, **Skills** and **Instructions**.
 
 A global catalog of user-defined roles stored in `<config_dir>/saio.db` (`kind = "role"`). On
 first install, SAIO seeds editable roles (`planner`, `worker`, `reviewer`, `explorer`,
-`orchestrator`, `test agent`). Role names are lowercase as you type and when saved.
-Each role card shows its name, description and active usage count across agent profiles, skills
+`orchestrator`, `test agent`). Role names are lowercase as you type and when saved. Opening
+the app store lowercases saved names and trims any Unicode expansion to the name limit.
+Roles that become the same name keep it in
+this order: the one already lowercase, then the lowest id. The others get `-2`, `-3`, and so on.
+References in agents, skills and instructions follow the exact name they carry, else the
+lowercase name. Each role card shows its name, description and active usage count across agent profiles, skills
 and instructions. The description is for the operator's reference. Renaming a role atomically
 updates matching agent roles and instruction presets, along with role references in skills and
 instructions. Deleting a role asks for confirmation in a modal dialog (`confirm::dialog`).
@@ -120,7 +124,9 @@ soft token budget, per-role/agent impact simulator, search/filter/sort controls,
 weight meters, a split editor with real-time token metering and safe Markdown preview, optional
 starter templates, and portable `SKILL.md` import/export.
 
-Agent profiles (**Agents → Agents**) display combined prompt token overhead and let the operator
+Agent profiles (**Agents → Agents**) display combined prompt token overhead, which counts the
+fixed runtime text of the agent prompt (with the question rules when the profile may ask, and
+without the project memory note), the profile's instructions and its skills, and let the operator
 assign or opt out of global skills; conversations add skills through `/` autocomplete in the
 composer and list active skills with token weights in the Inspector. A selected skill's tooltip
 shows its description for mouse and keyboard navigation.
@@ -480,9 +486,12 @@ section while the app runs. The command palette's **Settings** entry opens Appea
 
 - **Appearance.** The theme (`System` / `Light` / `Dark`), the language (`English`,
   `Português (Brasil)`, `Español`) and the zoom persist per user. **Remember window position
-  and size** is on by default. SAIO saves the window's position, size and maximized state when
-  its close guard completes while the window is visible. At launch it restores bounds that
-  intersect a connected display, with a minimum size of 800 × 520. With the setting off or no
+  and size** is on by default. SAIO saves the window's position, size and maximized state shortly
+  after the window moves or resizes while it is visible, when the app quits and when its close
+  guard completes, so every way of closing the window keeps it. At launch it restores bounds
+  that intersect a connected display, with a minimum size of 800 × 520, and moves bounds whose
+  center is off-screen onto that display. A dimension more than twice the display's size
+  shrinks to fit, subject to the minimum. With the setting off or no
   matching bounds, SAIO opens a centered 1280 × 820 window. **Zoom** scales the whole interface
   in steps: 50, 67, 75, 80, 90, 100, 110, 125, 150, 175 and 200%. `Ctrl+wheel`
   (`Cmd+wheel` on macOS) steps through them from any screen without scrolling it; over the

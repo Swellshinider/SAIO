@@ -167,6 +167,7 @@ fn main() {
                 window.set_window_title(&title);
                 let focus = app_view.read(cx).focus_handle();
                 window.focus(&focus, cx);
+                app_view.update(cx, |app, cx| app.remember_window_placement(window, cx));
 
                 let close_view = app_view.clone();
                 window.on_window_should_close(cx, move |window, cx| {
@@ -209,10 +210,42 @@ fn restored_window(
         bounds.size.height.max(min_size.height),
     );
     let center = bounds.center();
-    let (display, _) = displays
+    // The display holding the center, else the one the saved window overlaps the most.
+    let (display, display_bounds) = displays
         .into_iter()
         .filter(|(_, display)| saved.bounds.intersects(display))
-        .max_by_key(|(_, display)| display.contains(&center))?;
+        .max_by_key(|(_, display)| {
+            let overlap = saved.bounds.intersect(display).size;
+            let area = f32::from(overlap.width) * f32::from(overlap.height);
+            (display.contains(&center), area as i64)
+        })?;
+    // A window far larger than its display is shrunk to it, never below the minimum.
+    if bounds.size.width > display_bounds.size.width * 2.0 {
+        bounds.size.width = display_bounds.size.width.max(min_size.width);
+    }
+    if bounds.size.height > display_bounds.size.height * 2.0 {
+        bounds.size.height = display_bounds.size.height.max(min_size.height);
+    }
+    // GPUI replaces a placement whose center is off-screen, so move it onto the display.
+    if !display_bounds.contains(&bounds.center()) {
+        let fit = |at: Pixels, len: Pixels, start: Pixels, room: Pixels| {
+            at.min(start + room - len).max(start)
+        };
+        bounds.origin = point(
+            fit(
+                bounds.origin.x,
+                bounds.size.width,
+                display_bounds.origin.x,
+                display_bounds.size.width,
+            ),
+            fit(
+                bounds.origin.y,
+                bounds.size.height,
+                display_bounds.origin.y,
+                display_bounds.size.height,
+            ),
+        );
+    }
     let window_bounds = if saved.maximized {
         WindowBounds::Maximized(bounds)
     } else {
@@ -257,6 +290,70 @@ mod tests {
         );
         registry.remember_window = false;
         assert_eq!(restored_window(&registry, min_size, displays), None);
+    }
+
+    #[test]
+    fn restores_a_window_whose_center_is_off_screen_onto_the_display_it_overlaps() {
+        let min_size = size(px(800.0), px(520.0));
+        let primary = Bounds::new(point(px(0.0), px(0.0)), size(px(1920.0), px(1080.0)));
+        let primary_id = DisplayId::new(1);
+        let secondary = Bounds::new(point(px(2400.0), px(0.0)), primary.size);
+        let secondary_id = DisplayId::new(2);
+        let displays = [(primary_id, primary), (secondary_id, secondary)];
+        // The center (2200, 1260) is on no display, and the primary overlaps more.
+        let saved = Bounds::new(point(px(1800.0), px(1000.0)), size(px(700.0), px(400.0)));
+        let mut registry = project::Registry::default();
+
+        registry.window_bounds = Some(WindowBounds::Windowed(saved).into());
+        assert_eq!(
+            restored_window(&registry, min_size, displays),
+            Some((
+                // The larger overlap wins, and the window keeps its size.
+                WindowBounds::Windowed(Bounds::new(point(px(1120.0), px(560.0)), min_size)),
+                primary_id,
+            )),
+        );
+        registry.window_bounds = Some(WindowBounds::Maximized(saved).into());
+        assert_eq!(
+            restored_window(&registry, min_size, displays),
+            Some((
+                WindowBounds::Maximized(Bounds::new(point(px(1120.0), px(560.0)), min_size)),
+                primary_id,
+            )),
+        );
+        // A placement that is fully off-screen still falls back to the default window.
+        let away = Bounds::new(point(px(9000.0), px(9000.0)), saved.size);
+        registry.window_bounds = Some(WindowBounds::Windowed(away).into());
+        assert_eq!(restored_window(&registry, min_size, displays), None);
+    }
+
+    #[test]
+    fn shrinks_a_window_far_larger_than_its_display_and_keeps_its_center_visible() {
+        let min_size = size(px(800.0), px(520.0));
+        let display = Bounds::new(point(px(0.0), px(0.0)), size(px(1920.0), px(1080.0)));
+        let id = DisplayId::new(1);
+        let mut registry = project::Registry::default();
+
+        // Oversized on both axes; the center (3000, 2000) is off the display.
+        let huge = Bounds::new(point(px(-500.0), px(-400.0)), size(px(7000.0), px(4800.0)));
+        registry.window_bounds = Some(WindowBounds::Windowed(huge).into());
+        let (restored, display_id) = restored_window(&registry, min_size, [(id, display)]).unwrap();
+        let WindowBounds::Windowed(fit) = restored else {
+            panic!("a windowed placement stays windowed");
+        };
+        assert_eq!(display_id, id);
+        assert_eq!(fit.size, display.size);
+        assert!(display.contains(&fit.center()));
+
+        // Only the oversized axis shrinks; up to twice the display is kept.
+        let wide = Bounds::new(point(px(0.0), px(100.0)), size(px(3900.0), px(600.0)));
+        registry.window_bounds = Some(WindowBounds::Windowed(wide).into());
+        let (restored, _) = restored_window(&registry, min_size, [(id, display)]).unwrap();
+        assert_eq!(restored.get_bounds().size, size(px(1920.0), px(600.0)));
+        let kept = Bounds::new(point(px(0.0), px(100.0)), size(px(3840.0), px(600.0)));
+        registry.window_bounds = Some(WindowBounds::Windowed(kept).into());
+        let (restored, _) = restored_window(&registry, min_size, [(id, display)]).unwrap();
+        assert_eq!(restored.get_bounds().size, kept.size);
     }
 
     fn args(list: &[&str]) -> Vec<String> {
