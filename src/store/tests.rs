@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use super::*;
 
+mod roles;
 mod threads;
 
 pub fn memory() -> Store {
