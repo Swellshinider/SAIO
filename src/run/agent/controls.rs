@@ -217,6 +217,10 @@ pub fn controls(
 ) -> Result<Controls, Refusal> {
     let p = &profile.permissions;
     let fs = &p.filesystem;
+    // The operator's own settings could point a local server's client at another host.
+    if p.load_user_config && crate::providers::is_local(&profile.model_policy.provider) {
+        return Err("user_config");
+    }
     // Neither client has a place for credentials, and SAIO has none to give.
     if p.secrets != SecretsMode::None {
         return Err("secrets");
@@ -407,15 +411,17 @@ pub fn runnable(
         })
 }
 
-/// A model name that is only letters, digits and `. _ - :`, so it is the same
-/// to every shell and to the client.
+/// A model name that is only letters, digits and `. _ - : / @`, so it is the same
+/// to every shell and to the client. Local servers name models like `openai/gpt-oss-20b`
+/// or `qwen/qwen3@q4_k_m`.
 pub fn safe_model(model: &str) -> bool {
-    // Not a leading `-`, which a client would read as an option.
-    (1..=64).contains(&model.len())
-        && !model.starts_with('-')
-        && model
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b':'))
+    // Not a leading `-`, which a client would read as an option, a leading `/`, a path, nor a
+    // leading `@`, which some programs read as a file of arguments.
+    (1..=128).contains(&model.len())
+        && !model.starts_with(['-', '/', '@'])
+        && model.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b':' | b'/' | b'@')
+        })
 }
 
 /// A client session id as it is passed back to the client: letters, digits and hyphens, not

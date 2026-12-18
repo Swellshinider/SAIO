@@ -472,7 +472,9 @@ pub fn ready_app_db_at(root: &Path) -> PathBuf {
     let store = Store::open_app(&path).unwrap();
     for p in ready_providers() {
         store.set_provider_enabled(&p.id, p.enabled).unwrap();
-        store.record_check(&p.id, p.status, p.version).unwrap();
+        store
+            .record_check(&p.id, p.status, p.version, p.models)
+            .unwrap();
     }
     path
 }
@@ -517,7 +519,9 @@ pub fn seeded(label: &str, nodes: impl FnOnce(&str) -> Vec<FlowNode>) -> Seed {
     let app_store = Store::open_app_empty(&app_db).unwrap();
     for p in ready_providers() {
         app_store.set_provider_enabled(&p.id, p.enabled).unwrap();
-        app_store.record_check(&p.id, p.status, p.version).unwrap();
+        app_store
+            .record_check(&p.id, p.status, p.version, p.models)
+            .unwrap();
     }
     let mut input = agent_input("Worker", "worker");
     input.limits.max_instances = 2;

@@ -189,6 +189,7 @@
   "error.app_db_unavailable": "SAIO could not find a place for its app settings, so global configuration is unavailable.",
   "error.provider_disabled": "An agent's provider is disabled. Enable it under Providers.",
   "error.provider_not_checked": "An agent's provider has not passed its test. Press Test under Providers.",
+  "error.endpoint_invalid": "The server address must be http:// on localhost, 127.0.0.1 or [::1], with an optional port and nothing after it.",
   "error.node_not_runnable": "A step of the workflow cannot run as it is set up: a name or model that is not plain text, a reviewer without a review report, or a dynamic step that is missing what it reads.",
   "error.agent_disabled": "The workflow uses a disabled agent. Enable it first.",
   "error.approval_decided": "That approval was already decided.",

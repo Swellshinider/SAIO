@@ -1,6 +1,7 @@
 //! App Settings → Providers: which providers are enabled and whether the native clients answer.
-//! SAIO makes no provider calls itself. Test runs `<client> --version`, and Refresh asks the
-//! client for its subscription limits (`run::usage`).
+//! SAIO makes no calls to hosted providers. Test runs `<client> --version` (and lists a local
+//! server's models over loopback), and Refresh asks the client for its subscription limits
+//! (`run::usage`).
 
 use crate::theme::px;
 use std::collections::HashMap;
@@ -9,6 +10,7 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::theme::ActiveTheme;
 use gpui_kit::component::{Icon, Sizable, h_flex, v_flex};
@@ -31,6 +33,7 @@ const USAGE_PAUSE: Duration = Duration::from_secs(60);
 pub enum ProviderTab {
     #[default]
     Subscription,
+    Local,
     ApiKey,
 }
 
@@ -44,6 +47,8 @@ pub struct State {
     usage_asked: HashMap<String, Instant>,
     /// Why the last query of a provider failed.
     usage_errors: HashMap<String, &'static str>,
+    /// The endpoint field of each local server, by provider id.
+    endpoints: HashMap<String, Entity<InputState>>,
 }
 
 impl State {
@@ -53,11 +58,16 @@ impl State {
         self.pending
             .retain(|(_, receiver)| match receiver.try_recv() {
                 Ok(result) => {
-                    done.push(store.record_check(
-                        &result.provider_id,
-                        result.status,
-                        result.version,
-                    ));
+                    // A local server's address may have changed while it was checked.
+                    let current = store.provider(&result.provider_id).map(|p| p.endpoint);
+                    if current.is_ok_and(|endpoint| endpoint == result.endpoint) {
+                        done.push(store.record_check(
+                            &result.provider_id,
+                            result.status,
+                            result.version,
+                            result.models,
+                        ));
+                    }
                     false
                 }
                 Err(TryRecvError::Empty) => true,
@@ -126,6 +136,20 @@ impl State {
         self.pending.iter().any(|(pending, _)| pending == id)
     }
 
+    /// Starts a provider's check, unless one is running.
+    fn check(&mut self, provider: &Provider) {
+        if !self.is_checking(&provider.id) {
+            let receiver = providers::spawn_check(&provider.id, provider.endpoint.as_deref());
+            self.pending.push((provider.id.clone(), receiver));
+        }
+    }
+
+    /// Starts a provider's check now, dropping one that was running for an older address.
+    fn recheck(&mut self, provider: &Provider) {
+        self.pending.retain(|(id, _)| id != &provider.id);
+        self.check(provider);
+    }
+
     pub(crate) fn has_pending(&self) -> bool {
         !self.pending.is_empty() || !self.usage_pending.is_empty()
     }
@@ -142,6 +166,7 @@ fn status_tone(status: ProviderStatus) -> Tone {
 fn kind_key(kind: ProviderKind) -> &'static str {
     match kind {
         ProviderKind::NativeClient => "providers.kind.native_client",
+        ProviderKind::LocalServer => "providers.kind.local_server",
         ProviderKind::Api => "providers.kind.api_key",
     }
 }
@@ -151,8 +176,8 @@ pub(super) fn minute(iso: &str) -> String {
     iso.get(..16).unwrap_or(iso).replace('T', " ")
 }
 
-/// The provider tabs (Subscription vs API Key), shown in a section of App Settings.
-pub fn render(app: &mut SaioApp, cx: &mut Context<SaioApp>) -> AnyElement {
+/// The provider tabs (Subscription, Local and API Key), shown in a section of App Settings.
+pub fn render(app: &mut SaioApp, window: &mut Window, cx: &mut Context<SaioApp>) -> AnyElement {
     let locale = app.locale;
     let s = theme::surfaces(cx);
     let active_tab = app.providers_ui.tab;
@@ -164,6 +189,12 @@ pub fn render(app: &mut SaioApp, cx: &mut Context<SaioApp>) -> AnyElement {
                 "providers-tab-subscription",
                 "providers.tab.subscription",
                 theme::icon::PROVIDER,
+            ),
+            (
+                ProviderTab::Local,
+                "providers-tab-local",
+                "providers.tab.local",
+                theme::icon::ROBOT,
             ),
             (
                 ProviderTab::ApiKey,
@@ -192,6 +223,8 @@ pub fn render(app: &mut SaioApp, cx: &mut Context<SaioApp>) -> AnyElement {
                 .hover(|st| st.bg(if selected { s.active_row } else { s.hover }))
                 .on_click(cx.listener(move |app, _, _, cx| {
                     app.providers_ui.tab = tab;
+                    // An unsaved address is dropped; the field shows the stored one again.
+                    app.providers_ui.endpoints.clear();
                     app.refresh_usage_on_entry();
                     cx.notify();
                 }))
@@ -215,16 +248,32 @@ pub fn render(app: &mut SaioApp, cx: &mut Context<SaioApp>) -> AnyElement {
     );
 
     let tab_body: AnyElement = match active_tab {
-        ProviderTab::Subscription => match app.providers() {
+        ProviderTab::Subscription | ProviderTab::Local => match app.providers() {
             Ok(list) => {
+                let kind = if active_tab == ProviderTab::Local {
+                    ProviderKind::LocalServer
+                } else {
+                    ProviderKind::NativeClient
+                };
                 let mut stack = v_flex().w_full().gap(px(theme::SECTION_GAP));
-                for (idx, provider) in list.iter().enumerate() {
+                if kind == ProviderKind::LocalServer {
+                    stack = stack.child(theme::notice(
+                        Tone::Info,
+                        locale.text("providers.local.intro").to_owned(),
+                        cx,
+                    ));
+                }
+                for (idx, provider) in list.iter().enumerate().filter(|(_, p)| p.kind == kind) {
                     let checking = app.providers_ui.is_checking(&provider.id);
                     let usage_section = (provider.enabled
                         && provider.kind == ProviderKind::NativeClient)
                         .then(|| super::usage::section(app, idx, provider, cx));
+                    let endpoint = (kind == ProviderKind::LocalServer)
+                        .then(|| render_endpoint(app, idx, provider, window, cx));
                     stack = stack.child(
-                        render_card(idx, provider, checking, locale, cx).children(usage_section),
+                        render_card(idx, provider, checking, locale, cx)
+                            .children(endpoint)
+                            .children(usage_section),
                     );
                 }
                 stack.into_any_element()
@@ -322,6 +371,7 @@ fn render_card(
     let enabled = provider.enabled;
     let status = provider.status;
     let id_toggle = id.clone();
+    let toggled = provider.clone();
 
     let header = h_flex()
         .w_full()
@@ -357,14 +407,8 @@ fn render_card(
                     Some(store) => store.set_provider_enabled(&id_toggle, *next),
                     None => Err(Error::Validation("invalid_state")),
                 };
-                if saved.is_ok()
-                    && *next
-                    && kind == ProviderKind::NativeClient
-                    && !app.providers_ui.is_checking(&id_toggle)
-                {
-                    app.providers_ui
-                        .pending
-                        .push((id_toggle.clone(), providers::spawn_check(&id_toggle)));
+                if saved.is_ok() && *next && kind != ProviderKind::Api {
+                    app.providers_ui.check(&toggled);
                 }
                 if let Err(err) = saved {
                     app.toasts.push(error_text(app.locale, &err), Tone::Danger);
@@ -429,7 +473,7 @@ fn render_card(
             )),
     );
 
-    let id_test = id.clone();
+    let tested = provider.clone();
 
     let controls: Div = {
         let test_row: AnyElement = if checking {
@@ -451,26 +495,36 @@ fn render_card(
                 .icon(theme::icon::REFRESH)
                 .label(locale.text("providers.test").to_owned())
                 .on_click(cx.listener(move |app, _, _, cx| {
-                    if !app.providers_ui.is_checking(&id_test) {
-                        app.providers_ui
-                            .pending
-                            .push((id_test.clone(), providers::spawn_check(&id_test)));
-                        app.notify_wake();
-                        cx.notify();
-                    }
+                    app.providers_ui.check(&tested);
+                    app.notify_wake();
+                    cx.notify();
                 }))
                 .into_any_element()
         };
 
-        let recovery_block = render_recovery(idx, provider, locale, cx);
+        // A local server keeps no client session to recover.
+        let recovery_block = (kind == ProviderKind::NativeClient)
+            .then(|| render_recovery(idx, provider, locale, cx));
         v_flex()
             .w_full()
             .gap(px(10.0))
             .child(test_row)
-            .child(recovery_block)
+            .children(recovery_block)
     };
 
-    let models = providers::models_for(&provider.id);
+    let models: Vec<String> = if kind == ProviderKind::LocalServer {
+        provider.models.clone()
+    } else {
+        providers::models_for(&provider.id)
+            .iter()
+            .map(|m| m.name.to_owned())
+            .collect()
+    };
+    let none_key = if kind == ProviderKind::LocalServer {
+        "providers.local.models_none"
+    } else {
+        "providers.models_none"
+    };
     let models_block = v_flex()
         .w_full()
         .pt(px(4.0))
@@ -483,14 +537,14 @@ fn render_card(
             div()
                 .text_sm()
                 .text_color(s.muted)
-                .child(locale.text("providers.models_none").to_owned())
+                .child(locale.text(none_key).to_owned())
                 .into_any_element()
         } else {
             h_flex()
                 .w_full()
                 .flex_wrap()
                 .gap(px(6.0))
-                .children(models.iter().map(|m| theme::mono_chip(m.name, cx)))
+                .children(models.into_iter().map(|m| theme::mono_chip(m, cx)))
                 .into_any_element()
         });
 
@@ -501,6 +555,86 @@ fn render_card(
         .child(facts)
         .child(controls)
         .child(models_block)
+}
+
+/// A local server's address: the field and its Save button. Saving a new address checks the
+/// server again when the provider is on.
+fn render_endpoint(
+    app: &mut SaioApp,
+    idx: usize,
+    provider: &Provider,
+    window: &mut Window,
+    cx: &mut Context<SaioApp>,
+) -> Div {
+    let s = theme::surfaces(cx);
+    let locale = app.locale;
+    let input = app
+        .providers_ui
+        .endpoints
+        .entry(provider.id.clone())
+        .or_insert_with(|| {
+            let value = provider.endpoint.clone().unwrap_or_default();
+            cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder("http://127.0.0.1:8080")
+                    .default_value(value)
+            })
+        })
+        .clone();
+    let id = provider.id.clone();
+    let field = input.clone();
+    v_flex()
+        .w_full()
+        .gap(px(6.0))
+        .child(
+            div()
+                .text_sm()
+                .text_color(s.muted)
+                .child(locale.text("providers.local.endpoint").to_owned()),
+        )
+        .child(
+            h_flex()
+                .w_full()
+                .gap(px(8.0))
+                .child(div().flex_1().min_w_0().child(Input::new(&input).small()))
+                .child(
+                    Button::new(("provider-endpoint-save", idx))
+                        .secondary()
+                        .small()
+                        .label(locale.text("common.save").to_owned())
+                        .on_click(cx.listener(move |app, _, window, cx| {
+                            let raw = field.read(cx).value().to_string();
+                            let saved = match &app.app_store {
+                                Some(store) => store.set_provider_endpoint(&id, &raw),
+                                None => Err(Error::Validation("invalid_state")),
+                            };
+                            match saved {
+                                Ok(provider) => {
+                                    // The field shows the address as it was stored.
+                                    let stored = provider.endpoint.clone().unwrap_or_default();
+                                    field.update(cx, |state, cx| {
+                                        state.set_value(stored, window, cx)
+                                    });
+                                    if provider.enabled {
+                                        app.providers_ui.recheck(&provider);
+                                    }
+                                }
+                                Err(err) => {
+                                    app.toasts.push(error_text(app.locale, &err), Tone::Danger)
+                                }
+                            }
+                            app.providers_changed();
+                            app.notify_wake();
+                            cx.notify();
+                        })),
+                ),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(s.muted)
+                .child(locale.text("providers.local.endpoint_hint").to_owned()),
+        )
 }
 
 fn render_recovery(
@@ -646,7 +780,7 @@ mod tests {
     #[test]
     fn labels_exist_for_every_variant() {
         for locale in Locale::ALL {
-            let keys = [ProviderKind::NativeClient]
+            let keys = [ProviderKind::NativeClient, ProviderKind::LocalServer]
                 .map(|k| kind_key(k).to_owned())
                 .into_iter()
                 .chain(
@@ -727,6 +861,34 @@ mod tests {
     }
 
     #[test]
+    fn a_check_of_an_address_that_changed_meanwhile_is_dropped() {
+        let dir = Scratch::new("providers-poll-stale");
+        let store = Store::open_app(&dir.app_db()).unwrap();
+        store
+            .set_provider_endpoint("lm-studio", "http://127.0.0.1:5555")
+            .unwrap();
+        let (old_tx, old_rx) = mpsc::channel();
+        old_tx
+            .send(CheckResult {
+                provider_id: "lm-studio".into(),
+                status: ProviderStatus::Available,
+                version: Some("2".into()),
+                models: vec!["qwen3".into()],
+                endpoint: Some("http://127.0.0.1:1234".into()),
+            })
+            .unwrap();
+        let mut state = State {
+            pending: vec![("lm-studio".into(), old_rx)],
+            ..State::default()
+        };
+        assert!(state.poll(&store).is_empty());
+        assert!(!state.is_checking("lm-studio"));
+        let lm = store.provider("lm-studio").unwrap();
+        assert_eq!(lm.status, ProviderStatus::Configured);
+        assert!(lm.models.is_empty());
+    }
+
+    #[test]
     fn poll_records_finished_checks_and_keeps_waiting_ones() {
         let dir = Scratch::new("providers-poll");
         let store = Store::open_app(&dir.app_db()).unwrap();
@@ -739,6 +901,8 @@ mod tests {
                 provider_id: "codex".into(),
                 status: ProviderStatus::Available,
                 version: Some("codex 1.0".into()),
+                models: Vec::new(),
+                endpoint: None,
             })
             .unwrap();
         let mut state = State {

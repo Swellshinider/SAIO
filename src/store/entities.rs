@@ -487,8 +487,33 @@ impl Store {
         Ok(self
             .list::<Provider>(PROVIDER)?
             .into_iter()
-            .filter(|p| p.kind == ProviderKind::NativeClient)
+            .filter(|p| {
+                matches!(
+                    p.kind,
+                    ProviderKind::NativeClient | ProviderKind::LocalServer
+                )
+            })
             .collect())
+    }
+
+    /// Sets a local server's address. A new address clears the models and the check, which
+    /// belonged to the old one.
+    pub fn set_provider_endpoint(&self, id: &str, raw: &str) -> Result<Provider> {
+        let mut provider = self.provider(id)?;
+        if provider.kind != ProviderKind::LocalServer {
+            return Err(Error::Validation("provider_not_runnable"));
+        }
+        let endpoint =
+            providers::local::endpoint(raw).ok_or(Error::Validation("endpoint_invalid"))?;
+        if provider.endpoint.as_deref() != Some(endpoint.as_str()) {
+            provider.endpoint = Some(endpoint);
+            provider.models.clear();
+            provider.status = ProviderStatus::Configured;
+            provider.version = None;
+            provider.last_checked_at = None;
+            self.put(PROVIDER, id, &provider)?;
+        }
+        Ok(provider)
     }
 
     pub fn provider(&self, id: &str) -> Result<Provider> {
@@ -510,10 +535,15 @@ impl Store {
         id: &str,
         status: ProviderStatus,
         version: Option<String>,
+        models: Vec<String>,
     ) -> Result<Provider> {
         let mut provider = self.provider(id)?;
         provider.status = status;
         provider.version = version;
+        // A failed check keeps the last list, so the agent form still offers it.
+        if status == ProviderStatus::Available {
+            provider.models = models;
+        }
         provider.last_checked_at = Some(self.now()?);
         self.put(PROVIDER, id, &provider)?;
         Ok(provider)

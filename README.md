@@ -19,7 +19,10 @@ client you already use. SAIO is in **Alpha**.
 - [Git](https://git-scm.com/), and a project folder that is a Git repository with at least one
   commit.
 - [Claude Code](https://claude.com/claude-code), [Codex](https://openai.com/codex/) or
-  [Antigravity CLI](https://antigravity.google/) (`agy` `1.5.x`), installed and signed in.
+  [Antigravity CLI](https://antigravity.google/) (`agy` `1.5.x`), installed and signed in. To run
+  a model on your own computer instead, Claude Code with a
+  [llama.cpp](https://github.com/ggml-org/llama.cpp) `llama-server` or
+  [LM Studio](https://lmstudio.ai/) server ([local models](docs/user-guide.md#use-a-local-model-llamacpp-or-lm-studio)).
 - [GitHub CLI](https://cli.github.com/) (`gh`), only to open and merge pull requests.
 
 | | Windows x64 | Linux x64 |

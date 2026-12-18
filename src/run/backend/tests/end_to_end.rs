@@ -500,6 +500,7 @@ fn two_agents_of_a_run_can_start_together() {
                     session: None,
                     recovery_checkpoint: None,
                     memory: false,
+                    endpoint: None,
                 };
                 barrier.wait();
                 RunFiles::new(&root, &job).map(|_| ())

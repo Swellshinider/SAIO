@@ -4,10 +4,17 @@ use super::*;
 
 #[test]
 fn the_providers_of_the_catalog_are_the_clients() {
-    for id in ["claude-code", "codex", "antigravity"] {
+    for id in [
+        "claude-code",
+        "codex",
+        "antigravity",
+        "llama-cpp",
+        "lm-studio",
+    ] {
         let client = Client::for_provider(id).unwrap();
         assert_eq!(crate::providers::command(id), Some(client.program()));
     }
+    assert_eq!(Client::for_provider("lm-studio"), Some(Client::ClaudeCode));
     assert_eq!(Client::for_provider("anthropic"), None);
     assert_eq!(Client::for_provider("openai"), None);
 }
@@ -267,6 +274,9 @@ fn model_names_are_plain() {
         "gpt-5.1-codex",
         "o3:high",
         "default",
+        "openai/gpt-oss-20b",
+        "qwen/qwen3-coder@q4_k_m",
+        &"m".repeat(128),
     ] {
         assert!(safe_model(good), "{good}");
     }
@@ -278,10 +288,12 @@ fn model_names_are_plain() {
         "%X%",
         "a^b",
         "a\nb",
-        "a/b",
+        "/models/a",
+        "@args",
+        "a\\b",
         "a;b",
         "é",
-        &"m".repeat(65),
+        &"m".repeat(129),
     ] {
         assert!(!safe_model(bad), "{bad:?}");
     }
@@ -454,4 +466,21 @@ fn antigravity_runs_only_the_exact_commands_of_the_tools() {
         refused(Client::Antigravity, &reader, &tools),
         "tool_runs_written_code"
     );
+}
+
+#[test]
+fn a_local_server_profile_never_loads_the_operators_client_configuration() {
+    let local = profile(|i| {
+        i.model_policy.provider = "lm-studio".into();
+        i.model_policy.model = "qwen3".into();
+        i.permissions.load_user_config = true;
+    });
+    assert_eq!(
+        controls(Client::ClaudeCode, &local, &ToolPolicy::default()).unwrap_err(),
+        "user_config"
+    );
+    let mut native = local.clone();
+    native.model_policy.provider = "claude-code".into();
+    native.model_policy.model = "sonnet".into();
+    assert!(controls(Client::ClaudeCode, &native, &ToolPolicy::default()).is_ok());
 }

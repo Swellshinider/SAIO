@@ -23,14 +23,20 @@ fn render_reply_model_selector(
         ),
         None,
     )];
+    let listed = app.projects[index]
+        .screens
+        .threads
+        .cached_providers
+        .as_deref()
+        .unwrap_or_default();
     models.extend(
-        providers::models_for(&thread.provider_id)
+        providers::model_names(listed, &thread.provider_id)
             .into_iter()
             .filter(|model| {
-                model.name != thread.profile_model
-                    || current_override.as_deref() == Some(model.name)
+                *model != thread.profile_model
+                    || current_override.as_deref() == Some(model.as_str())
             })
-            .map(|model| (model.name.to_owned(), Some(model.name.to_owned()))),
+            .map(|model| (model.clone(), Some(model))),
     );
     let handle = cx.entity().clone();
     let root = app.projects[index].root.clone();

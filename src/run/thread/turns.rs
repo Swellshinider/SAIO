@@ -446,6 +446,7 @@ impl Worker {
                     || live.skills_fingerprint != skills_fp
                     || live.instructions_fingerprint != instructions_fp
                     || live.memory != self.limits().project_memory
+                    || live.endpoint != self.local_endpoint(&profile)
                     || (live.permission_mode != thread.permission_mode
                         && !live
                             .session

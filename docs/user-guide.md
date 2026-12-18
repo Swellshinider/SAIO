@@ -51,6 +51,23 @@ limits](agents/agent-execution.md#permissions) before changing these controls.
 - A repository with hooks, plugins or MCP settings in `.agents`, `.agent`, `_agents` or
   `_agent` is refused ([why](security/agent-processes.md#antigravity-repository-configuration)).
 
+### Use a local model (llama.cpp or LM Studio)
+
+SAIO runs a local model through Claude Code, which talks to the server's Anthropic Messages
+endpoint (`/v1/messages`). Claude Code must be installed; no Anthropic sign-in is used.
+
+1. Start the server: `llama-server -m <model.gguf> --alias <name>` (port 8080 by default; without
+   `--alias` the model is named after its file), or start the LM Studio server (port 1234, version
+   0.4.1 or later) and load a model.
+2. Open **Settings → Providers** (**Local** tab). Check the **Server address**, press **Save** if
+   you changed it, enable **llama.cpp** or **LM Studio** and press **Test**. The card lists the
+   models the server reported.
+3. Open **Agents** in the sidebar, set **Provider** to that server and choose one of its models
+   from the **Model** combobox, then save.
+
+The agent has the same permissions and controls as a Claude Code agent, except **Load my client
+configuration**, which a local server refuses.
+
 ## Conversations
 
 Chat is checked on Windows ([verified clients](security/verified-clients.md)). Click **New conversation**, pick an agent and send your request.
@@ -194,8 +211,8 @@ in progress asks you to confirm.
 
 **Settings**, at the bottom of the sidebar, holds what applies to every project: theme,
 language (English, Portuguese or Spanish), updates, conversation limits and providers. Its sub
-sidebar splits them into **Appearance**, **Conversations**, **Providers** (with **Subscription**
-and **API Key** tabs) and **Updates**. Each project's `⋯` menu has **Project settings** for its
+sidebar splits them into **Appearance**, **Conversations**, **Providers** (with **Subscription**,
+**Local** and **API Key** tabs) and **Updates**. Each project's `⋯` menu has **Project settings** for its
 **Limits and tools** (including project-local custom tools and which global agents can run them)
 and **Memory**.
 

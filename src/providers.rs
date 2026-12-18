@@ -1,7 +1,10 @@
 //! Built-in provider catalog and the real local check.
 //!
-//! SAIO makes no provider calls. "Test" on a native client only runs
-//! `<client> --version`.
+//! SAIO makes no calls to hosted providers. "Test" on a native client only runs
+//! `<client> --version`; on a local server it also lists the server's models over loopback
+//! ([`local`]).
+
+pub mod local;
 
 use std::io::Read;
 use std::path::PathBuf;
@@ -17,26 +20,45 @@ struct Entry {
     kind: ProviderKind,
     /// The client to run for the check. `None` for API providers.
     command: Option<&'static str>,
+    /// A local server's default address.
+    endpoint: Option<&'static str>,
 }
 
-const CATALOG: [Entry; 3] = [
+const CATALOG: [Entry; 5] = [
     Entry {
         id: "claude-code",
         name: "Claude Code",
         kind: ProviderKind::NativeClient,
         command: Some("claude"),
+        endpoint: None,
     },
     Entry {
         id: "codex",
         name: "Codex",
         kind: ProviderKind::NativeClient,
         command: Some("codex"),
+        endpoint: None,
     },
     Entry {
         id: "antigravity",
         name: "Antigravity",
         kind: ProviderKind::NativeClient,
         command: Some("agy"),
+        endpoint: None,
+    },
+    Entry {
+        id: "llama-cpp",
+        name: "llama.cpp",
+        kind: ProviderKind::LocalServer,
+        command: Some("claude"),
+        endpoint: Some("http://127.0.0.1:8080"),
+    },
+    Entry {
+        id: "lm-studio",
+        name: "LM Studio",
+        kind: ProviderKind::LocalServer,
+        command: Some("claude"),
+        endpoint: Some("http://127.0.0.1:1234"),
     },
 ];
 
@@ -116,8 +138,17 @@ pub fn catalog() -> Vec<Provider> {
             last_checked_at: None,
             version: None,
             usage: None,
+            endpoint: e.endpoint.map(str::to_owned),
+            models: Vec::new(),
         })
         .collect()
+}
+
+/// Whether `provider_id` is a local model server, which runs on Claude Code.
+pub fn is_local(provider_id: &str) -> bool {
+    CATALOG
+        .iter()
+        .any(|e| e.id == provider_id && e.kind == ProviderKind::LocalServer)
 }
 
 /// The client a provider's check runs, if it has one.
@@ -134,7 +165,11 @@ pub fn not_ready(list: &[Provider], id: &str) -> Option<&'static str> {
     let Some(p) = list.iter().find(|p| p.id == id) else {
         return Some("provider_not_runnable");
     };
-    if p.kind != ProviderKind::NativeClient || command(&p.id).is_none() {
+    let runnable = matches!(
+        p.kind,
+        ProviderKind::NativeClient | ProviderKind::LocalServer
+    );
+    if !runnable || command(&p.id).is_none() {
         Some("provider_not_runnable")
     } else if !p.enabled {
         Some("provider_disabled")
@@ -152,9 +187,29 @@ pub fn models_for(provider_id: &str) -> Vec<&'static Model> {
         .collect()
 }
 
-/// Whether `model` is an available model in `provider_id`'s catalog.
+/// The model names to offer for `provider_id`: what a local server listed at its last check,
+/// or the catalog's.
+pub fn model_names(list: &[Provider], provider_id: &str) -> Vec<String> {
+    if is_local(provider_id) {
+        return list
+            .iter()
+            .find(|p| p.id == provider_id)
+            .map(|p| p.models.clone())
+            .unwrap_or_default();
+    }
+    models_for(provider_id)
+        .iter()
+        .map(|m| m.name.to_owned())
+        .collect()
+}
+
+/// Whether `model` is an available model in `provider_id`'s catalog. A local server takes any
+/// safe name: the server, not SAIO, knows what it has loaded.
 pub fn is_known_model(provider_id: &str, model: &str) -> bool {
     let model = model.trim();
+    if is_local(provider_id) {
+        return crate::run::agent::safe_model(model);
+    }
     MODELS
         .iter()
         .any(|m| m.provider_id == provider_id && m.name == model)
@@ -173,24 +228,41 @@ pub struct CheckResult {
     pub provider_id: String,
     pub status: ProviderStatus,
     pub version: Option<String>,
+    /// The models a local server listed. Empty for a native client.
+    pub models: Vec<String>,
+    /// The address a local server was checked at, so a result for an old one is dropped.
+    pub endpoint: Option<String>,
 }
 
 const TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Runs the provider's check on a thread. The receiver yields one result.
-pub fn spawn_check(provider_id: &str) -> mpsc::Receiver<CheckResult> {
+/// Runs the provider's check on a thread. The receiver yields one result. A local server
+/// (`endpoint`) is available only when its client answers and the server lists its models.
+pub fn spawn_check(provider_id: &str, endpoint: Option<&str>) -> mpsc::Receiver<CheckResult> {
     let (sender, receiver) = mpsc::channel();
     let id = provider_id.to_owned();
     let command = command(provider_id);
+    let endpoint = endpoint
+        .filter(|_| is_local(provider_id))
+        .map(str::to_owned);
     std::thread::spawn(move || {
-        let (status, version) = match command {
+        let (mut status, version) = match command {
             Some(command) => check_client(command),
             None => (ProviderStatus::Configured, None),
         };
+        let mut models = Vec::new();
+        if is_local(&id) && status == ProviderStatus::Available {
+            match endpoint.as_deref().map(local::list_models) {
+                Some(Ok(listed)) => models = listed,
+                _ => status = ProviderStatus::Unavailable,
+            }
+        }
         let _ = sender.send(CheckResult {
             provider_id: id,
             status,
             version,
+            models,
+            endpoint,
         });
     });
     receiver
@@ -296,15 +368,23 @@ mod tests {
     #[test]
     fn catalog_matches_commands_and_models() {
         let providers = catalog();
-        assert_eq!(providers.len(), 3);
+        assert_eq!(providers.len(), 5);
         for provider in &providers {
             assert_eq!(
                 command(&provider.id).is_some(),
-                provider.kind == ProviderKind::NativeClient,
+                provider.kind != ProviderKind::Api,
+                "{}",
+                provider.id
+            );
+            assert_eq!(
+                provider.endpoint.is_some(),
+                provider.kind == ProviderKind::LocalServer,
                 "{}",
                 provider.id
             );
         }
+        assert!(is_local("llama-cpp") && is_local("lm-studio") && !is_local("claude-code"));
+        assert!(models_for("lm-studio").is_empty());
         assert!(
             MODELS
                 .iter()
@@ -344,6 +424,8 @@ mod tests {
             last_checked_at: None,
             version: None,
             usage: None,
+            endpoint: None,
+            models: Vec::new(),
         });
         let code = |list: &[Provider], id| not_ready(list, id);
         assert_eq!(code(&list, "nope"), Some("provider_not_runnable"));
@@ -356,6 +438,19 @@ mod tests {
         assert_eq!(code(&list, "codex"), Some("provider_not_checked"));
         list[1].status = ProviderStatus::Available;
         assert_eq!(code(&list, "codex"), None);
+        // A local server is runnable like a native client.
+        assert_eq!(code(&list, "lm-studio"), Some("provider_disabled"));
+        list[4].enabled = true;
+        list[4].status = ProviderStatus::Available;
+        assert_eq!(code(&list, "lm-studio"), None);
+    }
+
+    #[test]
+    fn a_local_server_takes_any_safe_model_name() {
+        assert!(is_known_model("llama-cpp", "qwen3-coder"));
+        assert!(is_known_model("lm-studio", "openai/gpt-oss-20b"));
+        assert!(!is_known_model("lm-studio", "a b"));
+        assert!(!is_known_model("claude-code", "openai/gpt-oss-20b"));
     }
 
     #[test]
@@ -380,13 +475,15 @@ mod tests {
 
     #[test]
     fn unknown_providers_are_not_checked() {
-        let result = spawn_check("anthropic").recv().unwrap();
+        let result = spawn_check("anthropic", None).recv().unwrap();
         assert_eq!(
             result,
             CheckResult {
                 provider_id: "anthropic".into(),
                 status: ProviderStatus::Configured,
-                version: None
+                version: None,
+                models: Vec::new(),
+                endpoint: None,
             }
         );
     }

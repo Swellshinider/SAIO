@@ -220,7 +220,7 @@ They are ordinary records that can be edited or disabled.
 Besides the file, shell and network switches, the permissions hold **Git read** and, for
 each of **Git commit**, **Git push** and **Open pull request**, **Manual** (only the operator
 does it) or **Autonomous** (the agent may do it itself), **Shell with best-effort rules** (a
-guarded shell), **Load my client configuration** (refused for Antigravity) and **Extra writable folders (Codex)**, one
+guarded shell), **Load my client configuration** (refused for Antigravity and local servers) and **Extra writable folders (Codex)**, one
 absolute folder per line. Turning the shell on also turns on file deletion and **Shell with best-effort rules**, and turning
 it off turns those rules off, and file deletion for an agent that cannot write.
 What each one does is in [Agent execution](agent-execution.md#permissions) and
@@ -505,8 +505,9 @@ section while the app runs. The command palette's **Settings** entry opens Appea
   **Give agents a project memory** (on by default) gives run steps and conversations the
   [memory tools](../architecture.md#project-memory); it applies to the next run step and reopens
   a conversation's session.
-- **Providers.** Split into two tabs: **Subscription** (the runnable native CLI clients: Claude
-  Code, Codex and Antigravity) and **API Key** (a catalog of direct API key providers — Anthropic
+- **Providers.** Split into three tabs: **Subscription** (the runnable native CLI clients: Claude
+  Code, Codex and Antigravity), **Local** (llama.cpp and LM Studio, local model servers that run on
+  Claude Code) and **API Key** (a catalog of direct API key providers — Anthropic
   API, OpenAI API and Google Gemini API — organized separately, marked as coming soon with no
   API key storage or direct provider calls). Under **Subscription**, enable the native clients
   once for every project. The enabled flag and the client check result and version are stored in
@@ -521,7 +522,13 @@ section while the app runs. The command palette's **Settings** entry opens Appea
   asked is not asked twice. When the
   conversations stop working, SAIO asks again for the enabled providers that answered before, at
   most once a minute each. Provider records in a project database are ignored. The recovery
-  profiles (per user, see [Recovery](runner.md#recovery)) are set up here too. A project that
+  profiles (per user, see [Recovery](runner.md#recovery)) are set up here too. Under **Local**,
+  each server's card has a **Server address** field (`http://127.0.0.1:8080` for llama.cpp and
+  `http://127.0.0.1:1234` for LM Studio by default) saved with **Save**; a new address clears the
+  model list and the check, and checks again when the provider is on. Its Test also reads the
+  server's models ([local servers](../security/agent-processes.md#local-servers)), which the card
+  lists and the agent form and the conversation model selector offer. It has no usage or
+  recovery section. A project that
   holds the recovery home, or sits inside it, is only detected when a run starts, and it then
   gets no recovery profile. SAIO never reads or stores provider credentials.
 - **Updates.** Shows the current SAIO version and short commit SHA with a live status badge,

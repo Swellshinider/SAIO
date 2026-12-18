@@ -23,7 +23,7 @@ turn.
   [Verified clients](verified-clients.md#verified-clients)): a lost or closed process is never resumed. The next
   message opens a fresh session, and the conversation stays available in the project.
 - When a new session process opens on an existing thread (after idle shutdown, a restart, or a
-  profile, policy, model, mode or skills change that needs a fresh process), SAIO prepends a
+  profile, policy, model, mode, skills or local server address change that needs a fresh process), SAIO prepends a
   bounded (at most 12,000 characters total, 2,000 per message), freshly sanitized and redacted
   excerpt of recent conversation messages wrapped in
   `-----BEGIN CONVERSATION HISTORY <nonce>-----` / `-----END CONVERSATION HISTORY <nonce>-----`
@@ -147,8 +147,8 @@ its own, so Merge, Push and Open pull request need a `Worktree` thread
 build. Each adapter's startup checks close a session whose client does not come up with the controls
 asked for (`client_mismatch`); the builds checked by hand are listed in
 [verified clients](verified-clients.md#verified-clients). The client is found and started the way the runner starts it: the PATH lookup, plain
-arguments for a `.cmd` shim, the environment allowlist, and a process-tree kill on shutdown,
-close or crash. Every message goes over stdin. SAIO opens no network listener, and the only
+arguments for a `.cmd` shim, the environment allowlist (with the [local server](agent-processes.md#local-servers)
+variables for a local server provider), and a process-tree kill on shutdown, close or crash. Every message goes over stdin. SAIO opens no network listener, and the only
 MCP server it offers a client is the stdio [project memory](#project-memory) server. The wire format alone cannot certify a permission mode, so each adapter checks the
 client's start-up controls before it accepts a turn.
 

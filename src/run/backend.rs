@@ -257,6 +257,25 @@ fn child_env(
     env
 }
 
+/// Points a local server provider's client at its server: the variables that could send it
+/// elsewhere go, and the server's are added. Nothing changes for another provider.
+fn local_server(
+    env: &mut Vec<(OsString, OsString)>,
+    provider: &str,
+    endpoint: Option<&str>,
+    model: &str,
+) -> std::result::Result<(), &'static str> {
+    if !crate::providers::is_local(provider) {
+        return Ok(());
+    }
+    let endpoint = endpoint
+        .and_then(crate::providers::local::endpoint)
+        .ok_or("endpoint_invalid")?;
+    env.retain(|(name, _)| !crate::providers::local::replaces(&name.to_string_lossy()));
+    env.extend(crate::providers::local::env(&endpoint, model));
+    Ok(())
+}
+
 /// The client program and its environment for a query that belongs to no project. No `PATH`
 /// entry inside one of the `excluded` folders is used.
 pub(super) fn app_client(
@@ -471,14 +490,20 @@ impl Backend for RealBackend {
         {
             return Err("unsafe_path");
         }
+        let mut env = self.env(
+            Some(client),
+            pushes(&config.profile),
+            &config.policy.inherit_env,
+        );
+        let model = config
+            .model_override
+            .as_deref()
+            .unwrap_or(&config.profile.model_policy.model);
+        local_server(&mut env, provider, config.endpoint.as_deref(), model)?;
         let launch = Launch {
             program: program.path,
             shim: program.shim,
-            env: self.env(
-                Some(client),
-                pushes(&config.profile),
-                &config.policy.inherit_env,
-            ),
+            env,
             version,
             files: crate::project::session_dir(&self.root, &config.thread_id)
                 .map_err(|_| "unsafe_path")?,
@@ -621,6 +646,12 @@ impl Backend for RealBackend {
             return Err("session_unavailable".into());
         }
         let mut env = self.env(Some(client), pushes(profile), &job.policy.inherit_env);
+        local_server(
+            &mut env,
+            &profile.model_policy.provider,
+            job.endpoint.as_deref(),
+            &profile.model_policy.model,
+        )?;
         let fresh_id = if home.is_some() && resume.is_none() && client == Client::ClaudeCode {
             Some(claude_session_id()?)
         } else {

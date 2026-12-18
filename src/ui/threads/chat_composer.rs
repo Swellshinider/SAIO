@@ -126,10 +126,7 @@ pub(super) fn render_chat_launcher_composer(
             default_model_name.clone()
         }
     });
-    let catalog_models: Vec<String> = providers::models_for(&provider_id)
-        .into_iter()
-        .map(|m| m.name.to_owned())
-        .collect();
+    let catalog_models = providers::model_names(&providers_list, &provider_id);
     let app_for_model = cx.entity().clone();
     let root_for_model = root.clone();
     let current_override = model_override.clone();

@@ -32,8 +32,8 @@ checks:
 - Every provider the workflow uses is enabled app-wide (in App Settings, stored in the app
   database, see [Providers](../architecture.md#providers)) and its client was found on the
   PATH by a provider test.
-- Every agent's model name is plain text (letters, digits and `. _ - :`, at most 64
-  characters, not starting with `-`), or the run is refused with `node_not_runnable`, because it is passed to the
+- Every agent's model name is plain text (letters, digits and `. _ - : / @`, at most 128
+  characters, not starting with `-`, `/` or `@`), or the run is refused with `node_not_runnable`, because it is passed to the
   client on its command line.
 - The client of every agent can enforce what the profile and the tool policy ask for, or the run
   is refused with `permission_not_enforceable`. The table is in

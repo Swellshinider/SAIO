@@ -106,6 +106,8 @@ pub struct SessionOpen {
     pub workdir: PathBuf,
     /// The client gets the project memory tool.
     pub memory: bool,
+    /// The local server the client talks to, for a local server provider.
+    pub endpoint: Option<String>,
 }
 
 /// One operator turn dispatched into an already-open `InteractiveSession`.

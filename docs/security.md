@@ -17,9 +17,13 @@ fake client. One local operator controls each instance (see the
 
 ## Local access
 
-The app opens no network port and makes no provider calls, so there is no listener to
+The app opens no network port and makes no calls to hosted providers, so there is no listener to
 protect. The only direct outbound HTTPS requests SAIO itself makes are opt-out auto-update checks
-and downloads against allowlisted GitHub Releases hosts (see [Auto-updates and packaged releases](#auto-updates-and-packaged-releases)). A process may own several projects, each with an exclusive lock on its data
+and downloads against allowlisted GitHub Releases hosts (see [Auto-updates and packaged releases](#auto-updates-and-packaged-releases)).
+The one other request is **Test** on a local server provider: `GET /v1/models` to the loopback
+address the operator saved ([local servers](security/agent-processes.md#local-servers)), with no
+proxy, no redirect, a 5 second timeout and a body of at most 1 MiB, of which at most 200 model
+ids that pass the model name check are kept. A process may own several projects, each with an exclusive lock on its data
 directory. A locked entry starts no workers and opens no store. Closing an owned project
 waits for workers that can write its state before releasing the lock. Project data lives in
 `.saio/` inside the project and stays out of version control through its own

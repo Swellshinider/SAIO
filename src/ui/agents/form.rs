@@ -342,14 +342,14 @@ pub(super) fn render_form(
             menu
         });
 
-    let available_models = providers::models_for(&current_provider);
+    let available_models = providers::model_names(&providers, &current_provider);
     let model_label = if current_model.trim().is_empty() {
         locale.text("agents.model_choose").to_owned()
     } else {
         current_model.clone()
     };
     let app_h_model = cx.entity().clone();
-    let model_names: Vec<String> = available_models.iter().map(|m| m.name.to_owned()).collect();
+    let model_names = available_models.clone();
     let cur_model_menu = current_model.clone();
     let model_select = Button::new("agent-model-select")
         .debug_selector(|| "agent-model-select".into())
@@ -380,8 +380,7 @@ pub(super) fn render_form(
         });
 
     let fallback_candidates: Vec<String> = available_models
-        .iter()
-        .map(|m| m.name.to_owned())
+        .into_iter()
         .filter(|name| name != &current_model)
         .collect();
     let fallbacks_control: AnyElement = if fallback_candidates.is_empty() {

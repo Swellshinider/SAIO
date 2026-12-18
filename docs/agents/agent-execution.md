@@ -253,7 +253,9 @@ A client or a test command starts with the [environment
 allowlist](../security/agent-processes.md#client-environment) and nothing else of SAIO's
 environment. A client also gets the variables the tool policy names under "Extra environment
 variables for clients" (`ToolPolicy::inherit_env`), read from SAIO's own environment. No
-provider key passes unless the user names it there: the client signs in with its own login.
+provider key passes unless the user names it there: the client signs in with its own login. A
+profile on a local server provider runs Claude Code with the server's address and a placeholder
+key instead ([local servers](../security/agent-processes.md#local-servers)).
 
 ## Starting the client
 

@@ -91,6 +91,8 @@ pub struct AgentJob {
     pub recovery_checkpoint: Option<String>,
     /// The agent gets the project memory tool (App Settings → Conversations).
     pub memory: bool,
+    /// The local server the client talks to, for a local server provider.
+    pub endpoint: Option<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -948,6 +950,12 @@ pub fn prepare_with_guidance(
         let branch = git::run_branch(&task.id, &id).ok_or(Error::Validation("invalid_state"))?;
         let skills = crate::skills::snapshot_for_run(global_skills, &profiles);
         let instructions = crate::instructions::snapshot_for_run(global_instructions, &profiles);
+        let endpoints = provider_list
+            .iter()
+            .filter(|p| providers::is_local(&p.id))
+            .filter(|p| profiles.iter().any(|a| a.model_policy.provider == p.id))
+            .filter_map(|p| Some((p.id.clone(), p.endpoint.clone()?)))
+            .collect();
         let run = Run {
             id,
             branch,
@@ -964,6 +972,7 @@ pub fn prepare_with_guidance(
             instructions,
             budget: store.budget()?,
             tool_policy: policy,
+            endpoints,
             status: RunStatus::Queued,
             totals: RunTotals::default(),
             budget_noticed: false,

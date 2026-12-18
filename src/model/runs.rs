@@ -375,6 +375,10 @@ pub struct Run {
     pub instructions: Vec<InstructionSnapshot>,
     pub budget: Budget,
     pub tool_policy: ToolPolicy,
+    /// The address of each local server provider the run's agents use, by provider id, as it
+    /// was when the run started.
+    #[serde(default)]
+    pub endpoints: std::collections::BTreeMap<String, String>,
     pub status: RunStatus,
     /// `HEAD` of the project when the run started. Agents work from this commit.
     #[serde(default)]
