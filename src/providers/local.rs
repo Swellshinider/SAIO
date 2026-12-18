@@ -35,7 +35,8 @@ pub fn endpoint(raw: &str) -> Option<String> {
 }
 
 /// The model ids the server at `endpoint` lists at `GET /v1/models`. No proxy, a short timeout
-/// and a bounded body. The error is a code the UI translates.
+/// and a bounded body. The error is a code (`endpoint_invalid`, `server_unreachable`); the
+/// provider check turns any of them into `Unavailable`.
 pub fn list_models(endpoint: &str) -> Result<Vec<String>, &'static str> {
     let endpoint = self::endpoint(endpoint).ok_or("endpoint_invalid")?;
     let config = ureq::Agent::config_builder()
@@ -65,8 +66,9 @@ pub fn list_models(endpoint: &str) -> Result<Vec<String>, &'static str> {
     parse_models(&body).ok_or("server_unreachable")
 }
 
-/// The ids of an OpenAI-style model list, `{"data":[{"id":…}]}`. A path, as `llama-server`
-/// reports a model started without `--alias`, becomes its file name without `.gguf`. Ids that are
+/// The ids of an OpenAI-style model list, `{"data":[{"id":…}]}`. A file path (absolute, with a
+/// drive or a backslash), as `llama-server` reports a model started without `--alias`, becomes its
+/// file name without `.gguf`; an id such as `publisher/name.gguf` is kept as the server names it. Ids that are
 /// not safe model names are dropped. `None` when the body is not such a list.
 pub fn parse_models(body: &[u8]) -> Option<Vec<String>> {
     let value: serde_json::Value = serde_json::from_slice(body).ok()?;
@@ -76,7 +78,8 @@ pub fn parse_models(body: &[u8]) -> Option<Vec<String>> {
             continue;
         };
         let id = id.trim();
-        let id = if id.contains('\\') || id.to_ascii_lowercase().ends_with(".gguf") {
+        let path = id.contains('\\') || id.starts_with('/') || id.get(1..2) == Some(":");
+        let id = if path {
             let name = id.rsplit(['/', '\\']).next().unwrap_or(id);
             name.get(..name.len().saturating_sub(5))
                 .filter(|_| name.to_ascii_lowercase().ends_with(".gguf"))
@@ -95,10 +98,12 @@ pub fn parse_models(body: &[u8]) -> Option<Vec<String>> {
 }
 
 /// Whether the client's environment loses `name` for a local server: the proxies, so the request
-/// stays on loopback, and anything that would point Claude Code elsewhere.
+/// stays on loopback, and anything that would point Claude Code elsewhere (`ANTHROPIC_*`, and
+/// `CLAUDE_CODE_USE_*`, which picks a cloud provider over the base URL).
 pub fn replaces(name: &str) -> bool {
     let name = name.to_ascii_uppercase();
     name.starts_with("ANTHROPIC_")
+        || name.starts_with("CLAUDE_CODE_USE_")
         || matches!(
             name.as_str(),
             "HTTP_PROXY" | "HTTPS_PROXY" | "ALL_PROXY" | "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"
@@ -163,6 +168,9 @@ mod tests {
             {"id":"qwen/qwen3-coder@q4_k_m"},
             {"id":"C:\\models\\Qwen3-8B-Q4_K_M.gguf"},
             {"id":"/home/me/models/gemma-3.GGUF"},
+            {"id":"/srv/models/llama3"},
+            {"id":"lmstudio-community/phi-4.gguf"},
+            {"id":"@argfile"},
             {"id":"has space"},
             {"id":"openai/gpt-oss-20b"},
             {"name":"no id"}
@@ -174,6 +182,8 @@ mod tests {
                 "qwen/qwen3-coder@q4_k_m",
                 "Qwen3-8B-Q4_K_M",
                 "gemma-3",
+                "llama3",
+                "lmstudio-community/phi-4.gguf",
             ]
         );
         assert_eq!(parse_models(b"not json"), None);
@@ -199,6 +209,7 @@ mod tests {
                 .all(|(name, _)| replaces(&name.to_string_lossy()))
         );
         assert!(replaces("https_proxy") && replaces("ANTHROPIC_API_KEY"));
+        assert!(replaces("CLAUDE_CODE_USE_BEDROCK") && replaces("claude_code_use_vertex"));
         assert!(!replaces("NO_PROXY") && !replaces("PATH"));
     }
 

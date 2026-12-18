@@ -30,6 +30,16 @@ impl Worker {
         Ok((profile, policy))
     }
 
+    /// The address of a local server provider's server, as the app database holds it now.
+    pub(super) fn local_endpoint(&self, profile: &AgentProfile) -> Option<String> {
+        let provider = &profile.model_policy.provider;
+        self.app_store
+            .as_ref()
+            .filter(|_| providers::is_local(provider))
+            .and_then(|store| store.provider(provider).ok())
+            .and_then(|provider| provider.endpoint)
+    }
+
     pub(super) fn resolve_thread_skills(
         &self,
         profile: &AgentProfile,
@@ -74,6 +84,7 @@ impl Worker {
         self.next_epoch += 1;
         let (ev_tx, ev_rx) = mpsc::channel();
         let limits = self.limits();
+        let config_endpoint = self.local_endpoint(profile);
         let config = SessionOpen {
             thread_id: thread_id.to_owned(),
             profile: profile.clone(),
@@ -82,12 +93,7 @@ impl Worker {
             permission_mode,
             workdir: workdir.clone(),
             memory: limits.project_memory,
-            endpoint: self
-                .app_store
-                .as_ref()
-                .filter(|_| providers::is_local(&profile.model_policy.provider))
-                .and_then(|store| store.provider(&profile.model_policy.provider).ok())
-                .and_then(|provider| provider.endpoint),
+            endpoint: config_endpoint.clone(),
         };
         let session = self
             .backend
@@ -120,6 +126,7 @@ impl Worker {
             skills_fingerprint,
             instructions_fingerprint,
             memory: limits.project_memory,
+            endpoint: config_endpoint,
             active_turn: None,
             active_segment_started: None,
             turn_active_elapsed: Duration::ZERO,

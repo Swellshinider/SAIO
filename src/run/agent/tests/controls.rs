@@ -289,6 +289,7 @@ fn model_names_are_plain() {
         "a^b",
         "a\nb",
         "/models/a",
+        "@args",
         "a\\b",
         "a;b",
         "é",
@@ -465,4 +466,21 @@ fn antigravity_runs_only_the_exact_commands_of_the_tools() {
         refused(Client::Antigravity, &reader, &tools),
         "tool_runs_written_code"
     );
+}
+
+#[test]
+fn a_local_server_profile_never_loads_the_operators_client_configuration() {
+    let local = profile(|i| {
+        i.model_policy.provider = "lm-studio".into();
+        i.model_policy.model = "qwen3".into();
+        i.permissions.load_user_config = true;
+    });
+    assert_eq!(
+        controls(Client::ClaudeCode, &local, &ToolPolicy::default()).unwrap_err(),
+        "user_config"
+    );
+    let mut native = local.clone();
+    native.model_policy.provider = "claude-code".into();
+    native.model_policy.model = "sonnet".into();
+    assert!(controls(Client::ClaudeCode, &native, &ToolPolicy::default()).is_ok());
 }

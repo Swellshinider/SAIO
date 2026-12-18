@@ -69,7 +69,7 @@
   "agents.guarded_shell": "Shell with best-effort rules",
   "agents.guarded_shell_hint": "Runs the shell even where the client cannot fully hold it to the file, path and network rules. Destructive commands are denied in a workflow and ask you in a conversation.",
   "agents.load_user_config": "Load my client configuration",
-  "agents.load_user_config_hint": "The client also loads your own settings, MCP servers, hooks, rules and commands, which can allow more than this profile. Not available with Antigravity.",
+  "agents.load_user_config_hint": "The client also loads your own settings, MCP servers, hooks, rules and commands, which can allow more than this profile. Not available with Antigravity or a local server.",
   "agents.writable_roots": "Extra writable folders (Codex)",
   "agents.writable_roots_hint": "One absolute folder per line, written with forward slashes and without spaces.",
   "agents.max_questions": "Maximum questions per step",

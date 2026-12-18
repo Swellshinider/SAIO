@@ -220,7 +220,8 @@ provider's address, which is `http://` on `localhost`, `127.0.0.1` or `[::1]` wi
 port and nothing after it (`endpoint_invalid` otherwise, checked when it is saved and again when
 the client starts). A run uses the address it snapshotted when it started; a conversation reads
 it when its session opens. The client loses the proxy variables (`HTTP_PROXY`, `HTTPS_PROXY`,
-`ALL_PROXY`, either case), every `ANTHROPIC_*` variable it would otherwise get, and
+`ALL_PROXY`, either case), every `ANTHROPIC_*` and `CLAUDE_CODE_USE_*` variable it would otherwise
+get (a `CLAUDE_CODE_USE_*` switch sends it to a cloud provider instead of the base URL), and
 `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, and gets:
 
 - `ANTHROPIC_BASE_URL`, the address;
@@ -231,7 +232,13 @@ it when its session opens. The client loses the proxy variables (`HTTP_PROXY`, `
   model the server has;
 - `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`.
 
+A profile with "Load my client configuration" is refused on a local server provider
+(`permission_not_enforceable`), because the operator's own settings could set another address.
 A local server provider has no subscription usage query and no recovery profile.
+
+A check result is stored only when the provider still has the address it checked, so a check
+that finishes after the address changed is dropped. A conversation's session reopens when the
+address changes.
 
 ## Subscription usage query
 

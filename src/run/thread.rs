@@ -313,6 +313,8 @@ struct LiveSession {
     instructions_fingerprint: String,
     /// Whether the session process was opened with the project memory tool.
     memory: bool,
+    /// The local server address the session process was opened with.
+    endpoint: Option<String>,
     /// Active turn number if a turn is currently in progress.
     active_turn: Option<u32>,
     /// Active runtime accumulator (paused while awaiting operator approval).

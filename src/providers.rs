@@ -230,6 +230,8 @@ pub struct CheckResult {
     pub version: Option<String>,
     /// The models a local server listed. Empty for a native client.
     pub models: Vec<String>,
+    /// The address a local server was checked at, so a result for an old one is dropped.
+    pub endpoint: Option<String>,
 }
 
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -260,6 +262,7 @@ pub fn spawn_check(provider_id: &str, endpoint: Option<&str>) -> mpsc::Receiver<
             status,
             version,
             models,
+            endpoint,
         });
     });
     receiver
@@ -480,6 +483,7 @@ mod tests {
                 status: ProviderStatus::Configured,
                 version: None,
                 models: Vec::new(),
+                endpoint: None,
             }
         );
     }

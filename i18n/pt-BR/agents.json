@@ -69,7 +69,7 @@
   "agents.guarded_shell": "Shell com regras de melhor esforço",
   "agents.guarded_shell_hint": "Executa o shell mesmo onde o cliente não consegue garantir totalmente as regras de arquivos, caminhos e rede. Comandos destrutivos são negados em um fluxo e pedem sua confirmação em uma conversa.",
   "agents.load_user_config": "Carregar minha configuração do cliente",
-  "agents.load_user_config_hint": "O cliente também carrega suas próprias configurações, servidores MCP, hooks, regras e comandos, que podem permitir mais do que este perfil. Não disponível com o Antigravity.",
+  "agents.load_user_config_hint": "O cliente também carrega suas próprias configurações, servidores MCP, hooks, regras e comandos, que podem permitir mais do que este perfil. Não disponível com o Antigravity ou um servidor local.",
   "agents.writable_roots": "Pastas graváveis extras (Codex)",
   "agents.writable_roots_hint": "Uma pasta absoluta por linha, escrita com barras normais (/) e sem espaços.",
   "agents.max_questions": "Máximo de perguntas por etapa",

@@ -65,7 +65,8 @@ endpoint (`/v1/messages`). Claude Code must be installed; no Anthropic sign-in i
 3. Open **Agents** in the sidebar, set **Provider** to that server and choose one of its models
    from the **Model** combobox, then save.
 
-The agent has the same permissions and controls as a Claude Code agent.
+The agent has the same permissions and controls as a Claude Code agent, except **Load my client
+configuration**, which a local server refuses.
 
 ## Conversations
 

@@ -220,7 +220,7 @@ They are ordinary records that can be edited or disabled.
 Besides the file, shell and network switches, the permissions hold **Git read** and, for
 each of **Git commit**, **Git push** and **Open pull request**, **Manual** (only the operator
 does it) or **Autonomous** (the agent may do it itself), **Shell with best-effort rules** (a
-guarded shell), **Load my client configuration** (refused for Antigravity) and **Extra writable folders (Codex)**, one
+guarded shell), **Load my client configuration** (refused for Antigravity and local servers) and **Extra writable folders (Codex)**, one
 absolute folder per line. Turning the shell on also turns on file deletion and **Shell with best-effort rules**, and turning
 it off turns those rules off, and file deletion for an agent that cannot write.
 What each one does is in [Agent execution](agent-execution.md#permissions) and

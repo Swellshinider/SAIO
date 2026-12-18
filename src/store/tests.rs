@@ -1143,6 +1143,7 @@ fn a_local_server_keeps_a_checked_loopback_address_and_its_models() {
         .unwrap();
     assert_eq!(moved.endpoint.as_deref(), Some("http://localhost:5555"));
     assert!(moved.models.is_empty() && moved.status == ProviderStatus::Configured);
+    assert!(moved.last_checked_at.is_none());
 }
 
 #[test]

@@ -58,12 +58,16 @@ impl State {
         self.pending
             .retain(|(_, receiver)| match receiver.try_recv() {
                 Ok(result) => {
-                    done.push(store.record_check(
-                        &result.provider_id,
-                        result.status,
-                        result.version,
-                        result.models,
-                    ));
+                    // A local server's address may have changed while it was checked.
+                    let current = store.provider(&result.provider_id).map(|p| p.endpoint);
+                    if current.is_ok_and(|endpoint| endpoint == result.endpoint) {
+                        done.push(store.record_check(
+                            &result.provider_id,
+                            result.status,
+                            result.version,
+                            result.models,
+                        ));
+                    }
                     false
                 }
                 Err(TryRecvError::Empty) => true,
@@ -140,6 +144,12 @@ impl State {
         }
     }
 
+    /// Starts a provider's check now, dropping one that was running for an older address.
+    fn recheck(&mut self, provider: &Provider) {
+        self.pending.retain(|(id, _)| id != &provider.id);
+        self.check(provider);
+    }
+
     pub(crate) fn has_pending(&self) -> bool {
         !self.pending.is_empty() || !self.usage_pending.is_empty()
     }
@@ -213,6 +223,8 @@ pub fn render(app: &mut SaioApp, window: &mut Window, cx: &mut Context<SaioApp>)
                 .hover(|st| st.bg(if selected { s.active_row } else { s.hover }))
                 .on_click(cx.listener(move |app, _, _, cx| {
                     app.providers_ui.tab = tab;
+                    // An unsaved address is dropped; the field shows the stored one again.
+                    app.providers_ui.endpoints.clear();
                     app.refresh_usage_on_entry();
                     cx.notify();
                 }))
@@ -590,7 +602,7 @@ fn render_endpoint(
                         .secondary()
                         .small()
                         .label(locale.text("common.save").to_owned())
-                        .on_click(cx.listener(move |app, _, _, cx| {
+                        .on_click(cx.listener(move |app, _, window, cx| {
                             let raw = field.read(cx).value().to_string();
                             let saved = match &app.app_store {
                                 Some(store) => store.set_provider_endpoint(&id, &raw),
@@ -598,8 +610,13 @@ fn render_endpoint(
                             };
                             match saved {
                                 Ok(provider) => {
+                                    // The field shows the address as it was stored.
+                                    let stored = provider.endpoint.clone().unwrap_or_default();
+                                    field.update(cx, |state, cx| {
+                                        state.set_value(stored, window, cx)
+                                    });
                                     if provider.enabled {
-                                        app.providers_ui.check(&provider);
+                                        app.providers_ui.recheck(&provider);
                                     }
                                 }
                                 Err(err) => {
@@ -844,6 +861,34 @@ mod tests {
     }
 
     #[test]
+    fn a_check_of_an_address_that_changed_meanwhile_is_dropped() {
+        let dir = Scratch::new("providers-poll-stale");
+        let store = Store::open_app(&dir.app_db()).unwrap();
+        store
+            .set_provider_endpoint("lm-studio", "http://127.0.0.1:5555")
+            .unwrap();
+        let (old_tx, old_rx) = mpsc::channel();
+        old_tx
+            .send(CheckResult {
+                provider_id: "lm-studio".into(),
+                status: ProviderStatus::Available,
+                version: Some("2".into()),
+                models: vec!["qwen3".into()],
+                endpoint: Some("http://127.0.0.1:1234".into()),
+            })
+            .unwrap();
+        let mut state = State {
+            pending: vec![("lm-studio".into(), old_rx)],
+            ..State::default()
+        };
+        assert!(state.poll(&store).is_empty());
+        assert!(!state.is_checking("lm-studio"));
+        let lm = store.provider("lm-studio").unwrap();
+        assert_eq!(lm.status, ProviderStatus::Configured);
+        assert!(lm.models.is_empty());
+    }
+
+    #[test]
     fn poll_records_finished_checks_and_keeps_waiting_ones() {
         let dir = Scratch::new("providers-poll");
         let store = Store::open_app(&dir.app_db()).unwrap();
@@ -857,6 +902,7 @@ mod tests {
                 status: ProviderStatus::Available,
                 version: Some("codex 1.0".into()),
                 models: Vec::new(),
+                endpoint: None,
             })
             .unwrap();
         let mut state = State {

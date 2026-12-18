@@ -510,6 +510,7 @@ impl Store {
             provider.models.clear();
             provider.status = ProviderStatus::Configured;
             provider.version = None;
+            provider.last_checked_at = None;
             self.put(PROVIDER, id, &provider)?;
         }
         Ok(provider)
