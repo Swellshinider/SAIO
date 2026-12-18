@@ -422,6 +422,7 @@ impl Engine {
             if stopped_at_limit {
                 prompt.push_str(agent::LIMIT_NOTE);
             }
+            let endpoint = run.endpoints.get(&profile.model_policy.provider).cloned();
             let job = AgentJob {
                 run_id: run.id.clone(),
                 node_id: node.id.clone(),
@@ -438,6 +439,7 @@ impl Engine {
                 session,
                 recovery_checkpoint: native_recovery.then(String::new),
                 memory,
+                endpoint,
             };
             run.totals.agent_runs += 1;
             let launch = Launch::Agent {

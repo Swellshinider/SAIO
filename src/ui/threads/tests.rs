@@ -236,6 +236,7 @@ fn cancel_confirm_survives_run_changed_ticks_until_uncancellable() {
         instructions: vec![],
         budget: Budget::default(),
         tool_policy: ToolPolicy::default(),
+        endpoints: Default::default(),
         status,
         base_commit: String::new(),
         base_branch: String::new(),

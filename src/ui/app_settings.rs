@@ -99,7 +99,7 @@ pub fn render(
     let body = match section {
         Section::Appearance => appearance(app, cx).into_any_element(),
         Section::Conversations => conversations(app, window, cx).into_any_element(),
-        Section::Providers => providers::render(app, cx),
+        Section::Providers => providers::render(app, window, cx),
         Section::Updates => updates(app, cx).into_any_element(),
     };
     let compact = available_width < MIN_CONTENT_WIDTH + SECTION_NAV_WIDTH;

@@ -407,15 +407,16 @@ pub fn runnable(
         })
 }
 
-/// A model name that is only letters, digits and `. _ - :`, so it is the same
-/// to every shell and to the client.
+/// A model name that is only letters, digits and `. _ - : / @`, so it is the same
+/// to every shell and to the client. Local servers name models like `openai/gpt-oss-20b`
+/// or `qwen/qwen3@q4_k_m`.
 pub fn safe_model(model: &str) -> bool {
-    // Not a leading `-`, which a client would read as an option.
-    (1..=64).contains(&model.len())
-        && !model.starts_with('-')
-        && model
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b':'))
+    // Not a leading `-`, which a client would read as an option, nor a leading `/`, a path.
+    (1..=128).contains(&model.len())
+        && !model.starts_with(['-', '/'])
+        && model.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b':' | b'/' | b'@')
+        })
 }
 
 /// A client session id as it is passed back to the client: letters, digits and hyphens, not

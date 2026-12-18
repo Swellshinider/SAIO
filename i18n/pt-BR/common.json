@@ -176,6 +176,7 @@
   "error.app_db_unavailable": "O SAIO não encontrou onde guardar as configurações do app, então a configuração global está indisponível.",
   "error.provider_disabled": "O provedor de um agente está desabilitado. Habilite-o em Provedores.",
   "error.provider_not_checked": "O provedor de um agente não passou no teste. Pressione Testar em Provedores.",
+  "error.endpoint_invalid": "O endereço do servidor deve ser http:// em localhost, 127.0.0.1 ou [::1], com uma porta opcional e nada depois dela.",
   "error.node_not_runnable": "Uma etapa do fluxo não pode executar da forma como está configurada: um nome ou modelo que não é texto simples, um revisor sem relatório de revisão, ou uma etapa dinâmica que não tem o que ela lê.",
   "error.agent_disabled": "O fluxo usa um agente desabilitado. Habilite-o primeiro.",
   "error.approval_decided": "Essa aprovação já foi decidida.",

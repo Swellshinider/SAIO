@@ -718,7 +718,7 @@ fn a_model_name_with_shell_syntax_never_reaches_a_client() {
         "a>b",
         "x'y",
         "..\\x",
-        &"m".repeat(65),
+        &"m".repeat(129),
     ] {
         let mut profile = reader();
         profile.model_policy.model = model.into();
@@ -803,4 +803,69 @@ fn antigravity_gets_a_folder_of_rules_and_the_prompt_as_one_line() {
     assert!(read("antigravity-cli/settings.json").contains("request-review"));
     assert!(read("config/hooks.json").contains("PreToolUse"));
     assert!(!dir.join("config/mcp_config.json").exists());
+}
+
+#[test]
+fn a_local_server_job_points_claude_at_the_server_and_nowhere_else() {
+    let fx = Fx::claude(&format!("env\nargv\n{}\nexit 0", claude_result("ok")));
+    let mut profile = reader();
+    profile.model_policy.provider = "lm-studio".into();
+    profile.model_policy.model = "openai/gpt-oss-20b".into();
+    let mut job = fx.job(profile.clone());
+    job.endpoint = Some("http://127.0.0.1:1234".into());
+    fx.backend.run_agent(&job).unwrap();
+    let names = fx.saw("env-0.txt");
+    for name in [
+        "ANTHROPIC_BASE_URL",
+        "ANTHROPIC_AUTH_TOKEN",
+        "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+    ] {
+        assert!(names.lines().any(|n| n == name), "{name}");
+    }
+    assert!(fx.saw("argv-0.txt").contains("openai/gpt-oss-20b"));
+    // Without its address a local server job never starts the client.
+    let mut job = fx.job(profile);
+    job.endpoint = Some("http://10.0.0.1:1234".into());
+    assert_eq!(fx.backend.run_agent(&job).unwrap_err(), "endpoint_invalid");
+}
+
+#[test]
+fn a_local_server_drops_proxies_and_inherited_anthropic_variables() {
+    let mut env: Vec<(OsString, OsString)> = [
+        ("HOME", "/h"),
+        ("https_proxy", "http://proxy:3128"),
+        ("ANTHROPIC_API_KEY", "sk-ant-canary"),
+        ("ANTHROPIC_BASE_URL", "https://elsewhere"),
+        ("NO_PROXY", "corp"),
+    ]
+    .map(|(n, v)| (OsString::from(n), OsString::from(v)))
+    .to_vec();
+    let untouched = env.clone();
+    local_server(&mut env, "claude-code", None, "sonnet").unwrap();
+    assert_eq!(env, untouched);
+    local_server(
+        &mut env,
+        "llama-cpp",
+        Some("http://localhost:8080/"),
+        "qwen3",
+    )
+    .unwrap();
+    let get = |name: &str| {
+        env.iter()
+            .filter(|(n, _)| n == name)
+            .map(|(_, v)| v.to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(get("ANTHROPIC_BASE_URL"), ["http://localhost:8080"]);
+    assert!(get("ANTHROPIC_API_KEY").is_empty() && get("https_proxy").is_empty());
+    assert_eq!(get("HOME"), ["/h"]);
+    assert_eq!(get("NO_PROXY"), ["corp"]);
+    assert_eq!(get("ANTHROPIC_DEFAULT_SONNET_MODEL"), ["qwen3"]);
+    // The placeholder key is redacted like any secret-looking value.
+    assert!(secret_values(&env).contains(&"saio-local".to_owned()));
+    assert_eq!(
+        local_server(&mut env, "lm-studio", None, "m").unwrap_err(),
+        "endpoint_invalid"
+    );
 }

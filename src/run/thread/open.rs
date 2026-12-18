@@ -82,6 +82,12 @@ impl Worker {
             permission_mode,
             workdir: workdir.clone(),
             memory: limits.project_memory,
+            endpoint: self
+                .app_store
+                .as_ref()
+                .filter(|_| providers::is_local(&profile.model_policy.provider))
+                .and_then(|store| store.provider(&profile.model_policy.provider).ok())
+                .and_then(|provider| provider.endpoint),
         };
         let session = self
             .backend

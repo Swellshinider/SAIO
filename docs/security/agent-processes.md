@@ -17,7 +17,7 @@ These are the processes:
 
 | Process | When | Arguments | Constraints |
 | --- | --- | --- | --- |
-| `claude` | An agent node whose profile uses Claude Code (a tool's command runs inside it, as `Bash`, and is never an argument) | Fixed flags, a checked model name, a number and a path relative to the worktree (`../../../runs/<run>/<file>`), and the inline schema where the program is started directly. See [Permissions](../agents/agent-execution.md#permissions). | The agent's worktree. The prompt on standard input. |
+| `claude` | An agent node whose profile uses Claude Code or a local server (llama.cpp, LM Studio) (a tool's command runs inside it, as `Bash`, and is never an argument) | Fixed flags, a checked model name, a number and a path relative to the worktree (`../../../runs/<run>/<file>`), and the inline schema where the program is started directly. See [Permissions](../agents/agent-execution.md#permissions). | The agent's worktree. The prompt on standard input. |
 | `codex` | An agent node whose profile uses Codex | Fixed flags and `-c key=value` settings from a fixed set, a checked model name, `-`, and the same relative path. | The same. |
 | `agy` | An agent node whose profile uses Antigravity | Fixed flags, a checked model name, and the absolute paths of its configuration folder and schema file under `.saio/runs/<run>/`. | The same. |
 | A test command | A `TestPipeline` node | The words of the operator's command, with quotes grouping and nothing expanded. | The test worktree. No shell, a bare program name from the PATH, no input. |
@@ -42,7 +42,9 @@ Every client and test command:
   `GITHUB_TOKEN`, no `NODE_OPTIONS`, and no provider key passes**, unless the user names it as
   an extra environment variable for clients in the tool policy. A client whose profile may
   push or open a pull request also gets `SSH_AUTH_SOCK`, `GH_HOST` and `GH_CONFIG_DIR`. SAIO
-  never stores or injects provider credentials of its own: a client signs in with its own login.
+  never stores or injects provider credentials of its own: a client signs in with its own login,
+  and a local server's client gets a fixed placeholder key
+  ([Local servers](#local-servers)).
 - **Runs with a stop signal and any configured timeout.** A timeout or a stop ends the
   process and what it started. Standard error is read with standard output, and both are read
   to their end by a thread, in chunks. No line over 1 MiB is held, a log stops at 32 MiB, and
@@ -210,6 +212,26 @@ in SAIO's environment reaches a client only when the user lists its name as an e
 environment variable.
 The agent process still shares the operator's account, and the client's own sign-in is
 available to it by design.
+
+### Local servers
+
+A profile on a local server provider (`llama-cpp`, `lm-studio`) runs `claude` with the
+provider's address, which is `http://` on `localhost`, `127.0.0.1` or `[::1]` with an optional
+port and nothing after it (`endpoint_invalid` otherwise, checked when it is saved and again when
+the client starts). A run uses the address it snapshotted when it started; a conversation reads
+it when its session opens. The client loses the proxy variables (`HTTP_PROXY`, `HTTPS_PROXY`,
+`ALL_PROXY`, either case), every `ANTHROPIC_*` variable it would otherwise get, and
+`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, and gets:
+
+- `ANTHROPIC_BASE_URL`, the address;
+- `ANTHROPIC_AUTH_TOKEN`, the fixed placeholder `saio-local`, which the servers do not check and
+  which keeps Claude Code from asking for its own sign-in;
+- `ANTHROPIC_DEFAULT_OPUS_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL` and
+  `ANTHROPIC_DEFAULT_HAIKU_MODEL`, the profile's model, so the client's internal requests name a
+  model the server has;
+- `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`.
+
+A local server provider has no subscription usage query and no recovery profile.
 
 ## Subscription usage query
 

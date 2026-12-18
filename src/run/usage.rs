@@ -31,7 +31,9 @@ const MAX_WINDOWS: usize = 12;
 /// Asks on a thread. The receiver yields one answer. No folder in `projects` supplies the client.
 pub fn spawn_query(provider_id: &str, projects: &[PathBuf]) -> Receiver<Query> {
     let (sender, receiver) = mpsc::channel();
-    let client = Client::for_provider(provider_id);
+    // A local server has no subscription; its client would answer for Claude's.
+    let client =
+        Client::for_provider(provider_id).filter(|_| !crate::providers::is_local(provider_id));
     let projects = projects.to_vec();
     std::thread::spawn(move || {
         // No test ever starts a real client.

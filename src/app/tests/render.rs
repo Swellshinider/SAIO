@@ -95,9 +95,10 @@ fn every_screen_renders_headless_in_all_locales_and_both_themes(cx: &mut TestApp
                 });
             });
             visual_cx.run_until_parked();
-            // Render Providers Subscription and API Key tabs.
+            // Render Providers Subscription, Local and API Key tabs.
             for ptab in [
                 ui::providers::ProviderTab::Subscription,
+                ui::providers::ProviderTab::Local,
                 ui::providers::ProviderTab::ApiKey,
             ] {
                 visual_cx.update(|window, cx| {

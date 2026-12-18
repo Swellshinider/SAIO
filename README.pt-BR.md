@@ -21,7 +21,9 @@ SAIO está em **Alpha**.
   um commit.
 - [Claude Code](https://claude.com/claude-code), [Codex](https://openai.com/codex/) ou
   [Antigravity CLI](https://antigravity.google/) (`agy` `1.5.x`), instalado e com a sua conta
-  conectada.
+  conectada. Para executar um modelo no seu próprio computador, o Claude Code com um
+  `llama-server` do [llama.cpp](https://github.com/ggml-org/llama.cpp) ou um servidor do
+  [LM Studio](https://lmstudio.ai/) ([modelos locais](docs/user-guide.md#use-a-local-model-llamacpp-or-lm-studio)).
 - [GitHub CLI](https://cli.github.com/) (`gh`), apenas para abrir pull requests e fazer merge deles.
 
 | | Windows x64 | Linux x64 |

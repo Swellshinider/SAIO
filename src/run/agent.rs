@@ -99,9 +99,11 @@ impl Client {
     #[cfg(test)]
     pub const ALL: [Self; 3] = [Self::ClaudeCode, Self::Codex, Self::Antigravity];
 
+    /// The client that runs `id`'s agents. Local servers run on Claude Code, so this is not the
+    /// inverse of [`Client::provider_id`].
     pub fn for_provider(id: &str) -> Option<Self> {
         match id {
-            "claude-code" => Some(Self::ClaudeCode),
+            "claude-code" | "llama-cpp" | "lm-studio" => Some(Self::ClaudeCode),
             "codex" => Some(Self::Codex),
             "antigravity" => Some(Self::Antigravity),
             _ => None,

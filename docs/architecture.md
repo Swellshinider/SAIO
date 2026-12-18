@@ -114,6 +114,7 @@ src/memory.rs     project memory: the entries in .saio/memory/, their bounds, an
 src/memory/mcp.rs the `saio --memory-mcp <project>` stdio server that gives agents the memory tools
 src/defaults.rs   first-install starter roles, agents and workflow seeded into the app database, plus custom tool examples
 src/providers.rs  provider catalog and the client check
+src/providers/local.rs  local model servers: the loopback address check, the model list and the client environment
 src/skills.rs     app-wide agent skills: deterministic local token estimator, hybrid activation resolution, bounded prompt injection, SKILL.md import/export, starter templates
 src/instructions.rs app-wide instruction resolution, immutable snapshots and bounded prompt formatting, reusing skill activation and token estimation
 src/i18n.rs       catalogs; the text lives in i18n/<language>/<area>.json
@@ -302,6 +303,15 @@ they use once, in App Settings, for every project, and the choice is stored in t
 A run or a thread reads providers, agents and workflows from the app database. Testing a client
 runs `<client> --version` under the [local access](security.md#local-access) rules, and stops it,
 with what it started, at a timeout. It proves the client is installed and nothing about sign-in.
+
+The **Local** tab lists the local model servers, llama.cpp (`llama-server`) and LM Studio
+(`ProviderKind::LocalServer`). Their agents run on Claude Code (`Client::for_provider` maps both
+to `ClaudeCode`) pointed at the server's Anthropic Messages endpoint. The provider record holds the
+server's loopback address and the model ids its last check read from `GET /v1/models`
+(`src/providers/local.rs`); an agent takes any checked model name for such a provider, since the
+server decides what is loaded. A run snapshots the addresses it uses in `Run.endpoints`, and a
+conversation reads the address when its session opens; the backend then sets the client's
+environment ([local servers](security/agent-processes.md#local-servers)).
 
 Subscription usage comes from the client (`src/run/usage.rs`), with its own sign-in and no model
 turn: Claude Code answers the `get_usage` control request (experimental, so a build may answer

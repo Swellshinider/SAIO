@@ -9,14 +9,16 @@ use super::*;
 pub enum ProviderKind {
     Api,
     NativeClient,
+    /// A local model server (llama.cpp, LM Studio) that Claude Code talks to.
+    LocalServer,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ProviderStatus {
-    /// Never checked. API providers stay here: SAIO makes no provider calls.
+    /// Never checked. API providers stay here: SAIO makes no calls to them.
     Configured,
-    /// The client is installed and answered `--version`.
+    /// The client is installed and answered `--version` (and a local server listed its models).
     Available,
     /// The client is missing or failed to answer.
     Unavailable,
@@ -45,6 +47,12 @@ pub struct Provider {
     /// The subscription limits the client last answered with.
     #[serde(default)]
     pub usage: Option<ProviderUsage>,
+    /// A local server's loopback address, such as `http://127.0.0.1:8080`.
+    #[serde(default)]
+    pub endpoint: Option<String>,
+    /// The model ids a local server listed at its last check.
+    #[serde(default)]
+    pub models: Vec<String>,
 }
 
 /// One rolling subscription limit.

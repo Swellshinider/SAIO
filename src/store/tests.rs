@@ -359,6 +359,7 @@ fn providers_are_seeded_once_and_checks_are_recorded() {
             "claude-code",
             ProviderStatus::Available,
             Some("1.2.3".into()),
+            Vec::new(),
         )
         .unwrap();
     assert_eq!(checked.version.as_deref(), Some("1.2.3"));
@@ -384,6 +385,8 @@ fn legacy_api_providers_are_purged_on_open_app() {
                     last_checked_at: None,
                     version: None,
                     usage: None,
+                    endpoint: None,
+                    models: Vec::new(),
                 },
             )
             .unwrap();
@@ -392,8 +395,8 @@ fn legacy_api_providers_are_purged_on_open_app() {
 
     let reopened = Store::open_app(&path).unwrap();
     let list = reopened.providers().unwrap();
-    assert_eq!(list.len(), 3);
-    assert!(list.iter().all(|p| p.kind == ProviderKind::NativeClient));
+    assert_eq!(list.len(), 5);
+    assert!(list.iter().all(|p| p.kind != ProviderKind::Api));
     assert!(reopened.provider("anthropic").is_err());
     assert!(reopened.provider("openai").is_err());
 }
@@ -1091,4 +1094,62 @@ fn global_skills_crud_versioning_validation_and_budget_work() {
     // Delete removes the record.
     store.delete_skill(&created.id).unwrap();
     assert!(store.skills().unwrap().is_empty());
+}
+
+#[test]
+fn a_local_server_keeps_a_checked_loopback_address_and_its_models() {
+    let store = memory();
+    let lm = store.provider("lm-studio").unwrap();
+    assert_eq!(lm.kind, ProviderKind::LocalServer);
+    assert_eq!(lm.endpoint.as_deref(), Some("http://127.0.0.1:1234"));
+    let checked = store
+        .record_check(
+            "lm-studio",
+            ProviderStatus::Available,
+            Some("2.1.0".into()),
+            vec!["openai/gpt-oss-20b".into()],
+        )
+        .unwrap();
+    assert_eq!(checked.models, ["openai/gpt-oss-20b"]);
+    // A failed check keeps the last list.
+    let failed = store
+        .record_check("lm-studio", ProviderStatus::Unavailable, None, Vec::new())
+        .unwrap();
+    assert_eq!(failed.models, ["openai/gpt-oss-20b"]);
+    for bad in [
+        "http://192.168.0.2:1234",
+        "https://localhost:1234",
+        "localhost:1234",
+    ] {
+        assert_eq!(
+            store.set_provider_endpoint("lm-studio", bad).err(),
+            Some(Error::Validation("endpoint_invalid")),
+            "{bad}"
+        );
+    }
+    assert_eq!(
+        store
+            .set_provider_endpoint("codex", "http://localhost:1")
+            .err(),
+        Some(Error::Validation("provider_not_runnable"))
+    );
+    // The same address changes nothing; a new one clears what belonged to the old one.
+    let same = store
+        .set_provider_endpoint("lm-studio", "http://127.0.0.1:1234/")
+        .unwrap();
+    assert_eq!(same.models, ["openai/gpt-oss-20b"]);
+    let moved = store
+        .set_provider_endpoint("lm-studio", "http://localhost:5555")
+        .unwrap();
+    assert_eq!(moved.endpoint.as_deref(), Some("http://localhost:5555"));
+    assert!(moved.models.is_empty() && moved.status == ProviderStatus::Configured);
+}
+
+#[test]
+fn a_provider_stored_before_local_servers_still_loads() {
+    let old = r#"{"id":"codex","name":"Codex","kind":"native_client","enabled":true,
+        "status":"available","last_checked_at":null,"version":"1"}"#;
+    let provider: Provider = serde_json::from_str(old).unwrap();
+    assert_eq!(provider.endpoint, None);
+    assert!(provider.models.is_empty());
 }

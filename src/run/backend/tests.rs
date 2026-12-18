@@ -349,6 +349,7 @@ impl Fx {
             session: None,
             recovery_checkpoint: None,
             memory: false,
+            endpoint: None,
         }
     }
 

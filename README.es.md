@@ -21,7 +21,9 @@ tarea, usando el cliente de Claude Code, de Codex o de Antigravity que ya usas. 
   un commit.
 - [Claude Code](https://claude.com/claude-code), [Codex](https://openai.com/codex/) o
   [Antigravity CLI](https://antigravity.google/) (`agy` `1.5.x`), instalado y con la sesión
-  iniciada.
+  iniciada. Para ejecutar un modelo en tu propio equipo, Claude Code con un
+  `llama-server` de [llama.cpp](https://github.com/ggml-org/llama.cpp) o un servidor de
+  [LM Studio](https://lmstudio.ai/) ([modelos locales](docs/user-guide.md#use-a-local-model-llamacpp-or-lm-studio)).
 - [GitHub CLI](https://cli.github.com/) (`gh`), solo para abrir pull requests y hacer merge de ellos.
 
 | | Windows x64 | Linux x64 |
