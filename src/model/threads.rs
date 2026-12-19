@@ -10,6 +10,7 @@ use super::*;
 #[serde(rename_all = "snake_case")]
 pub enum PermissionMode {
     ReadOnly,
+    Plan,
     #[default]
     Ask,
     Auto,
@@ -17,14 +18,19 @@ pub enum PermissionMode {
 
 impl PermissionMode {
     #[cfg(test)]
-    pub const ALL: [Self; 3] = [Self::ReadOnly, Self::Ask, Self::Auto];
+    pub const ALL: [Self; 4] = [Self::ReadOnly, Self::Plan, Self::Ask, Self::Auto];
 
     pub const fn key(self) -> &'static str {
         match self {
             Self::ReadOnly => "read_only",
+            Self::Plan => "plan",
             Self::Ask => "ask",
             Self::Auto => "auto",
         }
+    }
+
+    pub const fn is_read_only(self) -> bool {
+        matches!(self, Self::ReadOnly | Self::Plan)
     }
 
     /// Profiles without write permission use `ReadOnly`, others use `Auto`, except Codex and
@@ -351,6 +357,7 @@ pub struct ThreadCreate {
     pub task_id: Option<String>,
     pub skill_overrides: ThreadSkillOverrides,
     pub instruction_overrides: ThreadSkillOverrides,
+    pub permission_mode: Option<PermissionMode>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -430,6 +437,26 @@ impl ThreadApprovalStatus {
             Self::Denied => "denied",
             Self::PolicyDenied => "policy_denied",
             Self::Withdrawn => "withdrawn",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanProposalStatus {
+    Pending,
+    Approved,
+    Superseded,
+    Dismissed,
+}
+
+impl PlanProposalStatus {
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Approved => "approved",
+            Self::Superseded => "superseded",
+            Self::Dismissed => "dismissed",
         }
     }
 }
@@ -519,6 +546,15 @@ pub enum ThreadItemKind {
     },
     /// Embedded workflow run card (populated when workflow-from-thread integration lands).
     RunCard { run_id: String },
+    PlanProposal {
+        proposal_id: String,
+        turn: u32,
+        status: PlanProposalStatus,
+        #[serde(default)]
+        decided_at: Option<Iso8601>,
+        #[serde(default)]
+        build_profile_id: Option<String>,
+    },
 }
 
 /// One ordered entry in a thread's persisted transcript.

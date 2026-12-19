@@ -247,6 +247,7 @@
   "error.memory_text_required": "Una entrada de memoria necesita algo de texto.",
   "error.memory_text_too_long": "Una entrada de memoria admite como máximo 2000 caracteres.",
   "error.memory_full": "La memoria del proyecto admite como máximo 200 entradas. Elimina una primero.",
+  "error.plan_profile_read_only": "Elige un perfil de agente con permiso de escritura para implementar este plan.",
   "error.skill_name_required": "Escribe el nombre de la habilidad.",
   "error.skill_name_too_long": "El nombre de la habilidad debe tener como máximo 120 caracteres.",
   "error.skill_content_required": "Escribe las instrucciones de la habilidad.",

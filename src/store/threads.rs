@@ -27,7 +27,11 @@ impl Store {
             Some(t) if !t.is_empty() => (t, false),
             _ => (String::new(), true),
         };
-        let permission_mode = PermissionMode::default_for(profile);
+        let permission_mode = if input.permission_mode == Some(PermissionMode::Plan) {
+            PermissionMode::Plan
+        } else {
+            PermissionMode::default_for(profile)
+        };
         let budget = ThreadBudget::from_project_budget(&self.budget()?);
         let now = self.now()?;
         Ok(Thread {
@@ -226,7 +230,9 @@ impl Store {
             return Err(Error::Validation("thread_active"));
         }
         thread.model_override = model_override;
-        thread.permission_mode = PermissionMode::default_for(profile);
+        if thread.permission_mode != PermissionMode::Plan {
+            thread.permission_mode = PermissionMode::default_for(profile);
+        }
         thread.updated_at = self.now()?;
         self.save_thread(&thread)?;
         Ok(thread)

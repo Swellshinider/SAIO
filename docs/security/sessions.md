@@ -33,15 +33,19 @@ turn.
 
 ## Permission modes and the effect gate
 
-A conversation derives its execution mode from its current agent profile before each turn.
-A profile without write permission (file write, file delete, Git commit or Git push) uses
+A conversation derives its execution mode from its current agent profile unless it is in `Plan`
+mode. A profile without write permission (file write, file delete, Git commit or Git push) uses
 Read-only. A profile with write permission uses Ask on Codex, which cannot enforce the denied
 paths and commands unattended, and on Antigravity, which is held through its permission
 prompts, and Auto on Claude Code.
-The mode stays fixed for the active turn, and a stored mode is refreshed when the next turn
-starts. The composer changes the model between turns; permissions belong to the agent profile.
+The mode stays fixed for the active turn, and a stored non-`Plan` mode is refreshed when the next
+turn starts. The composer changes the model and toggles `Plan` mode between turns; other
+permissions belong to the agent profile.
 
 - **Read-only** prevents writes, including through commands.
+- **Plan** keeps turns read-only across Claude Code, Codex and Antigravity until the operator
+  approves a plan or exits Plan mode. `evaluate_effect` denies every side effect fail-closed with
+  `plan_mode` (`PolicyDenied("plan_mode")`), never prompting.
 - **Ask** requires a distinct operator approval before each write, command or network effect.
 - **Auto** permits actions within the thread's workspace and effective policy without an
   inline prompt.
@@ -73,7 +77,7 @@ permission, and pending requests are denied before a session shuts down.
 - **Opaque tool calls.** A tool call SAIO cannot check against the file, command and network
   rules (a Codex multi-file patch, move or root grant, terminal input, an Antigravity folder search, any
   unmapped tool) asks
-  in `Ask` and is denied in Read-only. In `Auto` an assigned custom tool whose command clears
+  in `Ask` and is denied in Read-only and Plan. In `Auto` an assigned custom tool whose command clears
   the policy runs, and anything else follows the tool policy's escalation default ("When a
   request is outside the policy"): allow, deny (`tool_denied`) or ask, which is the default.
 - **Guarded shell.** A profile with "Shell with best-effort rules" (`guarded_shell`) is told
@@ -98,11 +102,17 @@ The first turn of every new interactive session process includes the sanitized, 
 profile identity, role, preset and custom instructions (each instruction field bounded to 4,000
 characters), plus its active mode and effective permission and capability boundaries (listing
 only enabled, policy-permitted assigned custom commands in `Ask` and `Auto`, as operator text).
-The preamble forbids effects in Read-only mode, warns about disabled writing and shell
+The preamble forbids effects in Read-only and Plan modes, warns about disabled writing and shell
 execution, and states that operator chat cannot override permissions. This is model guidance;
-the runtime and client controls still enforce permissions. SQLite stores only the clean
-operator message, without the preamble or conversation-history wrapper. Reused live sessions
-receive only that message.
+the runtime and client controls still enforce permissions. Switching to or from `Plan` mode
+(`ThreadCommand::SetPermissionMode`, `ThreadCommand::ApprovePlan`, `ThreadCommand::DismissPlan`)
+requires an idle, unarchived thread and closes any live client session whose adapter cannot switch
+between those modes in place. `ApprovePlan` verifies that the target profile has write permission
+(`plan_profile_read_only` otherwise), atomically records approval and switches the thread to the
+profile's default execution mode, denies pending approvals while closing the read-only session,
+and opens a fresh session with the bounded conversation history excerpt before sending the build
+turn. SQLite stores only the clean operator message, without the preamble or conversation-history
+wrapper. Reused live sessions receive only that message.
 
 ## Thread budget
 
@@ -162,25 +172,27 @@ client's start-up controls before it accepts a turn.
   actions that permission covers. Its settings file allows only the read tools, so every write,
   command and web request reaches the effect gate as a `can_use_tool` request, which
   `ThreadSupervisor` evaluates against the active `permission_mode`. A change to or from
-  `ReadOnly` restarts the client with its narrowed or restored tool list.
+  `ReadOnly` or `Plan` restarts the client with its narrowed or restored tool list (`READ_TOOLS` in
+  `ReadOnly` and `Plan`).
 - Codex runs `app-server` with the runner's disabled features (less the policy's "Codex
   features to keep on"), a `read-only` or `workspace-write` sandbox whose writable roots are the
   profile's "Extra writable folders", `approvalPolicy: "untrusted"` and
   `approvalsReviewer: "user"`. Every command and file change therefore reaches the gate as an
   approval request, and never goes to Codex's own reviewer agent. A Codex conversation runs in
-  Read-only or Ask, so the gate and the operator apply the denied commands and paths. Every
+  Read-only, Plan or Ask, so the gate and the operator apply the denied commands and paths. Every
   Codex mode switch starts a fresh session process.
 - Codex input to a running terminal asks as the tool call `codex:write_stdin`, with the input
   as its summary. A file change that grants a writable root asks with the root it writes under.
   A multi-file patch or a move is one opaque request. Each of these is an opaque tool call (see
-  above): asked in Ask and denied in Read-only. MCP elicitation requests and
+  above): asked in Ask and denied in Read-only and Plan. MCP elicitation requests and
   dynamic tool calls are declined, except the approval of a `saio_memory` tool call when project
   memory is on: SAIO has no form for an elicitation and registers no dynamic
   tools. Web search, which asks no one, is off in Codex conversations.
 
 - Antigravity runs `agy acp --gemini-dir=.saio/sessions/<thread>/agy` (an absolute path), a
   configuration folder of SAIO's in place of `~/.gemini`, with `toolPermission: strict` and a
-  hook that denies the tools the profile and mode do not allow. Every other tool arrives as a
+  hook that denies the tools the profile and mode do not allow (including write and shell tools in
+  `ReadOnly` and `Plan`). Every other tool arrives as a
   `session/request_permission`, answered once. A read of an absolute path inside the workspace,
   whose name as given and resolved file both pass the gate's path check, is answered without
   asking, as is the project memory ([below](#project-memory)). A search of a folder goes to the

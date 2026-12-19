@@ -23,8 +23,7 @@ use super::session::{
 use super::session_claude::url_authority;
 use super::session_wire::{self, Launch, Wire};
 use crate::model::{
-    FileChangeKind, PermissionMode, ThreadApprovalAction, ThreadSessionRef, ThreadUsage,
-    ToolItemState, ToolPolicy,
+    FileChangeKind, ThreadApprovalAction, ThreadSessionRef, ThreadUsage, ToolItemState, ToolPolicy,
 };
 
 /// How long each handshake request may take. `agy` waits 15 s for its stored sign-in before it renews an expired one, inside `session/new`.
@@ -72,7 +71,7 @@ pub(super) fn open(
         &launch.files,
         launch.shim,
         &controls,
-        config.permission_mode == PermissionMode::ReadOnly,
+        config.permission_mode.is_read_only(),
         launch.memory.is_some(),
     )?;
 

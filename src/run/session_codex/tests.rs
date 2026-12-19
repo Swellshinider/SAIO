@@ -616,3 +616,97 @@ fn handshake_responses_go_to_the_waiting_caller() {
     assert!(matches!(&feed(&mut state, reply.clone())[..], [Out::Response(v)] if *v == reply));
     assert_eq!(state.request("thread/start", json!({})).0, id + 1);
 }
+
+#[test]
+fn plan_mode_uses_read_only_sandbox_and_disables_web_search() {
+    use crate::model::{
+        AgentLimits, AgentPermissions, AgentProfile, FilesystemPermissions, GitPermissions,
+        Instructions, ModelPolicy, NetworkMode, SecretsMode, ToolPolicy,
+    };
+
+    let profile = AgentProfile {
+        id: "ag-1".into(),
+        name: "Builder".into(),
+        description: String::new(),
+        role: "worker".into(),
+        version: 1,
+        enabled: true,
+        model_policy: ModelPolicy {
+            provider: "codex".into(),
+            model: "default".into(),
+            fallbacks: vec![],
+        },
+        instructions: Instructions {
+            preset: "worker".into(),
+            custom: None,
+        },
+        permissions: AgentPermissions {
+            filesystem: FilesystemPermissions {
+                read: true,
+                write: true,
+                delete: true,
+                allowed_paths: vec!["**".into()],
+            },
+            shell_execute: true,
+            git: GitPermissions {
+                read: true,
+                commit: true,
+                push: false,
+                pull_request: false,
+            },
+            network: NetworkMode::Unrestricted,
+            secrets: SecretsMode::None,
+            tools: vec![],
+            can_ask: false,
+            guarded_shell: false,
+            load_user_config: false,
+            writable_roots: vec![],
+        },
+        limits: AgentLimits::default(),
+        output_schema: String::new(),
+        skill_ids: vec![],
+        excluded_skill_ids: vec![],
+        instruction_ids: vec![],
+        excluded_instruction_ids: vec![],
+        updated_at: "2026-01-01T00:00:00Z".into(),
+        versions: vec![],
+    };
+    let controls = Controls {
+        read: true,
+        write: true,
+        shell: true,
+        web: true,
+        allow: vec![],
+        deny: vec![],
+        codex_off: vec![],
+    };
+    let open_for = |mode: PermissionMode| SessionOpen {
+        thread_id: "th-1".into(),
+        profile: profile.clone(),
+        model_override: None,
+        policy: ToolPolicy::default(),
+        permission_mode: mode,
+        workdir: std::path::PathBuf::from("/work"),
+        memory: false,
+        endpoint: None,
+    };
+
+    let plan_params =
+        thread_start_params(&open_for(PermissionMode::Plan), "default", &controls, None);
+    assert_eq!(plan_params["sandbox"], "read-only");
+    assert_eq!(plan_params["config"]["web_search"], "disabled");
+
+    let ro_params = thread_start_params(
+        &open_for(PermissionMode::ReadOnly),
+        "default",
+        &controls,
+        None,
+    );
+    assert_eq!(ro_params["sandbox"], "read-only");
+    assert_eq!(ro_params["config"]["web_search"], "disabled");
+
+    let auto_params =
+        thread_start_params(&open_for(PermissionMode::Auto), "default", &controls, None);
+    assert_eq!(auto_params["sandbox"], "workspace-write");
+    assert_eq!(auto_params["config"]["web_search"], "live");
+}

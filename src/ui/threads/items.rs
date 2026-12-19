@@ -708,6 +708,21 @@ pub(super) fn render_thread_item(
             changes::render_job(app, index, thread, item, "stream", cx)
         }
         ThreadItemKind::RunCard { run_id } => run_card::render(app, index, &item.id, run_id, cx),
+        ThreadItemKind::PlanProposal {
+            proposal_id,
+            status,
+            build_profile_id,
+            ..
+        } => plan_card::render(
+            app,
+            index,
+            thread,
+            &item.id,
+            proposal_id,
+            *status,
+            build_profile_id.as_deref(),
+            cx,
+        ),
     }
 }
 

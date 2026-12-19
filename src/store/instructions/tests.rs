@@ -136,6 +136,7 @@ fn profile_and_conversation_overrides_are_normalized_and_backward_compatible() {
             task_id: None,
             skill_overrides: ThreadSkillOverrides::default(),
             instruction_overrides: ThreadSkillOverrides::default(),
+            permission_mode: None,
         })
         .unwrap();
     let mut document = serde_json::to_value(&thread).unwrap();

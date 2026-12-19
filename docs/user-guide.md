@@ -78,9 +78,9 @@ workspace are fixed. Hover over the workspace control or an option to read how i
 In the composer you can:
 
 - attach project files with `@file`;
-- type `/` to add **Skills** to the context or toggle **Instructions** on and off, including
-  instructions inherited from the agent; the selected skill's description appears in a tooltip
-  when using the mouse or arrow keys;
+- type `/` to run **Commands** (`/plan`, `/build`), add **Skills** to the context or toggle
+  **Instructions** on and off, including instructions inherited from the agent; the selected
+  entry's description appears in a tooltip when using the mouse or arrow keys;
 - remove a skill you added with the button on its chip;
 - queue follow-up messages while the agent is working;
 - start from an existing task.
@@ -89,6 +89,23 @@ In the composer you can:
 You can invert Enter and Ctrl+Enter under **Settings → Conversations**. The send icon's
 tooltip shows the current action and shortcuts. When autocomplete is open, Enter selects its
 highlighted item.
+
+### Plan before building
+
+To explore the codebase and agree on an approach before any files change, click **Plan** in the
+composer toolbar, pick `/plan` from the `/` menu, or start your message with `/plan` (for example
+`/plan Refactor the authentication flow`).
+
+While Plan mode is active, the agent runs read-only and blocks writes and commands until you
+approve. When a planning turn finishes, an inline **Plan ready for approval** card appears in the
+conversation:
+
+- **Approve & build** exits Plan mode, switches to the agent's build permissions and starts
+  implementing the plan. If you planned with a read-only agent profile, pick an enabled writable
+  agent in the card's **Build agent** menu before approving.
+- **Request changes** keeps you in Plan mode and focuses the composer so you can ask for revisions.
+- **Exit plan mode** (or `/build`, or clicking **Plan** again) leaves Plan mode without starting a
+  turn.
 
 ### Choose where the agent works
 

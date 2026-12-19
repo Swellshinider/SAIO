@@ -55,6 +55,7 @@ fn tools_follow_controls_and_read_only_mode() {
         ]
     );
     assert_eq!(tools(&all, PermissionMode::ReadOnly), READ_TOOLS);
+    assert_eq!(tools(&all, PermissionMode::Plan), READ_TOOLS);
     assert!(
         tools(
             &controls(false, true, true, false),
@@ -62,6 +63,7 @@ fn tools_follow_controls_and_read_only_mode() {
         )
         .is_empty()
     );
+    assert!(tools(&controls(false, true, true, false), PermissionMode::Plan).is_empty());
 }
 
 #[test]
@@ -620,6 +622,13 @@ fn supports_mode_switch_only_allows_ask_and_auto_transitions() {
         (PermissionMode::Ask, PermissionMode::ReadOnly),
         (PermissionMode::Auto, PermissionMode::ReadOnly),
         (PermissionMode::ReadOnly, PermissionMode::ReadOnly),
+        (PermissionMode::Plan, PermissionMode::Ask),
+        (PermissionMode::Plan, PermissionMode::Auto),
+        (PermissionMode::Plan, PermissionMode::ReadOnly),
+        (PermissionMode::Plan, PermissionMode::Plan),
+        (PermissionMode::Ask, PermissionMode::Plan),
+        (PermissionMode::Auto, PermissionMode::Plan),
+        (PermissionMode::ReadOnly, PermissionMode::Plan),
         (PermissionMode::Ask, PermissionMode::Ask),
         (PermissionMode::Auto, PermissionMode::Auto),
     ] {
